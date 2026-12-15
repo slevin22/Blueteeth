@@ -1,6 +1,6 @@
-# BT Roam service
+# Roamba service
 
-The host-side program of BT Roam (see `../docs/plan.md`). It will talk to the
+The host-side program of Roamba (see `../docs/plan.md`). It will talk to the
 nodes over USB and present each Bluetooth device as a virtual device: USB/IP
 on Windows, uhid on Linux.
 

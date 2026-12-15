@@ -19,7 +19,7 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The tray's entry under [`RUN_KEY`].
 #[cfg(target_os = "windows")]
-const RUN_VALUE: &str = "BT Roam tray";
+const RUN_VALUE: &str = "Roamba tray";
 
 // =============================================================================
 // Public API

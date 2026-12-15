@@ -1,13 +1,13 @@
 [package]
-name = "bt-roam-service"
+name = "roamba-service"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "BT Roam host service: presents Bluetooth devices tunnelled from the nodes as virtual devices (USB/IP on Windows, uhid on Linux)"
+description = "Roamba host service: presents Bluetooth devices tunnelled from the nodes as virtual devices (USB/IP on Windows, uhid on Linux)"
 license = "MIT"
 
 [lib]
-name = "btroam"
+name = "roamba"
 path = "src/lib.rs"
 
 [[bin]]

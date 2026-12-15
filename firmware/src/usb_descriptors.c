@@ -77,7 +77,7 @@ static const tusb_desc_device_t DEVICE_DESCRIPTOR = {
     .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor           = USB_VENDOR_ID,
     .idProduct          = USB_PRODUCT_ID,
-    .bcdDevice          = 0x0100,
+    .bcdDevice          = 0x0101, // bump when descriptors change: Windows re-reads them
     .iManufacturer      = STR_MANUFACTURER,
     .iProduct           = STR_PRODUCT,
     .iSerialNumber      = STR_SERIAL,
@@ -438,12 +438,12 @@ static const uint8_t MS_OS_20_DESCRIPTOR[] = {
 TU_VERIFY_STATIC(sizeof MS_OS_20_DESCRIPTOR == MS_OS_20_TOTAL_LEN, "MS OS 2.0 length");
 
 static const char *const STRINGS[STR_COUNT] = {
-    [STR_MANUFACTURER] = "BT Roam project",
-    [STR_PRODUCT]      = "BT Roam node",
+    [STR_MANUFACTURER] = "Roamba",
+    [STR_PRODUCT]      = "Roamba node",
     [STR_SERIAL]       = NULL, // the board's unique ID, filled in on request
-    [STR_CONSOLE]      = "BT Roam console",
+    [STR_CONSOLE]      = "Roamba console",
     [STR_RESET]        = "Reset",
-    [STR_TUNNEL]       = "BT Roam tunnel",
+    [STR_TUNNEL]       = "Roamba tunnel",
 };
 
 // =============================================================================

@@ -16,9 +16,9 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::Duration;
 
-use btroam::demo_devices::{self, CircleMotion};
-use btroam::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use log::{error, info};
+use roamba::demo_devices::{self, CircleMotion};
+use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 
 // =============================================================================
 // Constants

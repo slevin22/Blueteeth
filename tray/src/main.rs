@@ -1,6 +1,6 @@
-//! BT Roam tray icon. See the library docs (`lib.rs`) and `README.md`.
+//! Roamba tray icon. See the library docs (`lib.rs`) and `README.md`.
 //!
-//! Usage: `bt-roam-tray [--demo] [--port N]`. `--demo` shows made-up status
+//! Usage: `roamba-tray [--demo] [--port N]`. `--demo` shows made-up status
 //! (labelled as such) instead of asking the service. Set `RUST_LOG=debug`
 //! for more detail.
 
@@ -18,12 +18,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use btroam_tray::client::Client;
-use btroam_tray::icon::{self, ICON_SIZE, IconKind};
-use btroam_tray::menu_model::{self, Action, Entry};
-use btroam_tray::platform;
-use btroam_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use log::{error, info, warn};
+use roamba_tray::client::Client;
+use roamba_tray::icon::{self, ICON_SIZE, IconKind};
+use roamba_tray::menu_model::{self, Action, Entry};
+use roamba_tray::platform;
+use roamba_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
@@ -37,7 +37,7 @@ use winit::window::WindowId;
 // Constants
 // =============================================================================
 
-const USAGE: &str = "usage: bt-roam-tray [--demo] [--port N]";
+const USAGE: &str = "usage: roamba-tray [--demo] [--port N]";
 
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);

@@ -1,5 +1,5 @@
 # Build output normally lives outside this synced folder
-# (%USERPROFILE%\.cache\bt-roam, CARGO_TARGET_DIR); these catch in-tree builds.
+# (%USERPROFILE%\.cache\roamba, CARGO_TARGET_DIR); these catch in-tree builds.
 /service/target/
 /firmware/build*/
 /firmware/tests/build*/

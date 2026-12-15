@@ -1,5 +1,5 @@
 # =============================================================================
-# BT Roam node firmware
+# Roamba node firmware
 # =============================================================================
 #
 # Builds for the Pimoroni Pico Plus 2 W (default), the Pico 2 W and the
@@ -14,15 +14,15 @@ cmake_minimum_required(VERSION 3.13)
 # =============================================================================
 
 set(PICO_BOARD pimoroni_pico_plus2_w_rp2350 CACHE STRING "Target board")
-set(BT_ROAM_SUPPORTED_BOARDS pimoroni_pico_plus2_w_rp2350 pico2_w pico_w)
-if(NOT PICO_BOARD IN_LIST BT_ROAM_SUPPORTED_BOARDS)
-    message(FATAL_ERROR "PICO_BOARD must be one of: ${BT_ROAM_SUPPORTED_BOARDS}")
+set(ROAMBA_SUPPORTED_BOARDS pimoroni_pico_plus2_w_rp2350 pico2_w pico_w)
+if(NOT PICO_BOARD IN_LIST ROAMBA_SUPPORTED_BOARDS)
+    message(FATAL_ERROR "PICO_BOARD must be one of: ${ROAMBA_SUPPORTED_BOARDS}")
 endif()
 
 # Must come before project(): it sets up the cross toolchain.
 include(pico_sdk_import.cmake)
 
-project(bt_roam_firmware C CXX ASM)
+project(roamba_firmware C CXX ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -37,20 +37,20 @@ pico_sdk_init()
 
 # Debug only: BTstack's HCI dump and info log print link keys and LTKs
 # (standards §1.2). Never share logs from a build with this on.
-option(BT_ROAM_DEBUG_HCI_DUMP "Print BTstack's HCI dump and info log (contains KEYS)" OFF)
+option(ROAMBA_DEBUG_HCI_DUMP "Print BTstack's HCI dump and info log (contains KEYS)" OFF)
 
 # M1 only: the console's `export` prints keys so bonds can be copied between
 # nodes by hand. Removed or gated off before M6 (standards §1.2).
-option(BT_ROAM_BOND_EXPORT "Allow the console's export command (prints keys)" ON)
+option(ROAMBA_BOND_EXPORT "Allow the console's export command (prints keys)" ON)
 
 # Directory-wide (so before the targets): btstack_config.h reads it, and the
 # SDK's BTstack sources compile into each target with that header.
-add_compile_definitions(BT_ROAM_DEBUG_HCI_DUMP=$<BOOL:${BT_ROAM_DEBUG_HCI_DUMP}>)
+add_compile_definitions(ROAMBA_DEBUG_HCI_DUMP=$<BOOL:${ROAMBA_DEBUG_HCI_DUMP}>)
 
 # Strict warnings apply to our sources only. The SDK, BTstack and TinyUSB are
 # compiled into the same targets, but we can't fix their warnings
 # (standards §3.1).
-set(BT_ROAM_WARNINGS -Wall -Wextra -Werror)
+set(ROAMBA_WARNINGS -Wall -Wextra -Werror)
 
 
 # =============================================================================
@@ -59,18 +59,18 @@ set(BT_ROAM_WARNINGS -Wall -Wextra -Werror)
 
 set(M0_SOURCES src/m0_main.c)
 
-add_executable(bt_roam_m0 ${M0_SOURCES})
-set_source_files_properties(${M0_SOURCES} PROPERTIES COMPILE_OPTIONS "${BT_ROAM_WARNINGS}")
+add_executable(roamba_m0 ${M0_SOURCES})
+set_source_files_properties(${M0_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
 
-target_include_directories(bt_roam_m0 PRIVATE src config)
+target_include_directories(roamba_m0 PRIVATE src config)
 
-target_compile_definitions(bt_roam_m0 PRIVATE
-    BT_ROAM_BOARD_NAME="${PICO_BOARD}"
+target_compile_definitions(roamba_m0 PRIVATE
+    ROAMBA_BOARD_NAME="${PICO_BOARD}"
     # Give the owner time to open the serial terminal before the first logs.
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=3000
 )
 
-target_link_libraries(bt_roam_m0
+target_link_libraries(roamba_m0
     pico_stdlib
     pico_unique_id
     pico_cyw43_arch_none
@@ -80,10 +80,10 @@ target_link_libraries(bt_roam_m0
 )
 
 # Logs go to USB CDC now; UART is also on for when a Debug Probe arrives.
-pico_enable_stdio_usb(bt_roam_m0 1)
-pico_enable_stdio_uart(bt_roam_m0 1)
+pico_enable_stdio_usb(roamba_m0 1)
+pico_enable_stdio_uart(roamba_m0 1)
 
-pico_add_extra_outputs(bt_roam_m0)
+pico_add_extra_outputs(roamba_m0)
 
 
 # =============================================================================
@@ -103,18 +103,18 @@ set(M1_SOURCES
     src/report_stats.c
 )
 
-add_executable(bt_roam_m1 ${M1_SOURCES})
-set_source_files_properties(${M1_SOURCES} PROPERTIES COMPILE_OPTIONS "${BT_ROAM_WARNINGS}")
+add_executable(roamba_m1 ${M1_SOURCES})
+set_source_files_properties(${M1_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
 
-target_include_directories(bt_roam_m1 PRIVATE src config)
+target_include_directories(roamba_m1 PRIVATE src config)
 
-target_compile_definitions(bt_roam_m1 PRIVATE
-    BT_ROAM_BOARD_NAME="${PICO_BOARD}"
-    BT_ROAM_BOND_EXPORT=$<BOOL:${BT_ROAM_BOND_EXPORT}>
+target_compile_definitions(roamba_m1 PRIVATE
+    ROAMBA_BOARD_NAME="${PICO_BOARD}"
+    ROAMBA_BOND_EXPORT=$<BOOL:${ROAMBA_BOND_EXPORT}>
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=3000
 )
 
-target_link_libraries(bt_roam_m1
+target_link_libraries(roamba_m1
     pico_stdlib
     pico_unique_id
     hardware_watchdog
@@ -124,10 +124,10 @@ target_link_libraries(bt_roam_m1
     pico_btstack_classic
 )
 
-pico_enable_stdio_usb(bt_roam_m1 1)
-pico_enable_stdio_uart(bt_roam_m1 1)
+pico_enable_stdio_usb(roamba_m1 1)
+pico_enable_stdio_uart(roamba_m1 1)
 
-pico_add_extra_outputs(bt_roam_m1)
+pico_add_extra_outputs(roamba_m1)
 
 # =============================================================================
 # M4: the M1 node plus the USB tunnel (composite device: console, picotool
@@ -141,16 +141,16 @@ set(M4_SOURCES
     src/usb_link.c
 )
 
-add_executable(bt_roam_m4 ${M4_SOURCES})
-set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${BT_ROAM_WARNINGS}")
+add_executable(roamba_m4 ${M4_SOURCES})
+set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
 
 # config/usb first: its tusb_config.h replaces pico_stdio_usb's.
-target_include_directories(bt_roam_m4 PRIVATE config/usb src config)
+target_include_directories(roamba_m4 PRIVATE config/usb src config)
 
-target_compile_definitions(bt_roam_m4 PRIVATE
-    BT_ROAM_BOARD_NAME="${PICO_BOARD}"
-    BT_ROAM_BOND_EXPORT=$<BOOL:${BT_ROAM_BOND_EXPORT}>
-    BT_ROAM_USB_LINK=1
+target_compile_definitions(roamba_m4 PRIVATE
+    ROAMBA_BOARD_NAME="${PICO_BOARD}"
+    ROAMBA_BOND_EXPORT=$<BOOL:${ROAMBA_BOND_EXPORT}>
+    ROAMBA_USB_LINK=1
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
     PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1
@@ -158,7 +158,7 @@ target_compile_definitions(bt_roam_m4 PRIVATE
     PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=1
 )
 
-target_link_libraries(bt_roam_m4
+target_link_libraries(roamba_m4
     pico_stdlib
     pico_unique_id
     hardware_watchdog
@@ -169,7 +169,7 @@ target_link_libraries(bt_roam_m4
     tinyusb_device
 )
 
-pico_enable_stdio_usb(bt_roam_m4 1)
-pico_enable_stdio_uart(bt_roam_m4 1)
+pico_enable_stdio_usb(roamba_m4 1)
+pico_enable_stdio_uart(roamba_m4 1)
 
-pico_add_extra_outputs(bt_roam_m4)
+pico_add_extra_outputs(roamba_m4)

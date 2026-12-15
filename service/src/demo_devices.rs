@@ -201,7 +201,7 @@ pub fn circle_mouse() -> Result<VirtualDevice, DescriptorError> {
             serial_index: 0,
         },
         configuration,
-        strings: vec!["BT Roam".into(), "BT Roam demo mouse".into()],
+        strings: vec!["Roamba".into(), "Roamba demo mouse".into()],
         report_descriptors: vec![(0, MOUSE_REPORT_DESCRIPTOR.to_vec())],
     };
     Ok(VirtualDevice::new(descriptors, Box::new(PlainHandler)))
@@ -235,7 +235,7 @@ pub fn xbox360_pad() -> Result<VirtualDevice, DescriptorError> {
             serial_index: 0,
         },
         configuration,
-        strings: vec!["BT Roam".into(), "Controller".into()],
+        strings: vec!["Roamba".into(), "Controller".into()],
         report_descriptors: Vec::new(),
     };
     Ok(VirtualDevice::new(descriptors, Box::new(Xbox360Handler)))

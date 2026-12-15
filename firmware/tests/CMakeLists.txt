@@ -6,7 +6,7 @@
 # the Arm toolchain. Run with the presets in this folder.
 
 cmake_minimum_required(VERSION 3.25)
-project(bt_roam_firmware_tests C)
+project(roamba_firmware_tests C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

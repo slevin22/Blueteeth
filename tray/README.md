@@ -1,6 +1,6 @@
-# BT Roam tray icon
+# Roamba tray icon
 
-A small program that puts a BT Roam icon in the Windows notification area. It shows
+A small program that puts a Roamba icon in the Windows notification area. It shows
 whether the service is running and what is connected, and opens the service's local
 web page, which is where everything else happens (plan §4.2).
 
@@ -13,7 +13,7 @@ only reads the service's status; quitting it leaves the service running.
 Windows, from this folder:
 
 ```powershell
-$env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\bt-roam\tray-target"
+$env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\roamba\tray-target"
 cargo run -- --demo
 ```
 
@@ -40,14 +40,14 @@ says it in words.
 **Left click** opens the web page. **Right click** opens the menu:
 
 ```text
-BT Roam: 2 devices connected
+Roamba: 2 devices connected
 ──────────
 Devices  ▸   Xbox Wireless Controller: connected through Node A
              TH80 keyboard: not connected
 Nodes    ▸   Node A: plugged in, 2 devices
              Node B: not plugged in
 ──────────
-Open BT Roam
+Open Roamba
 Add device…
 ──────────
 ✓ Start tray icon with Windows
@@ -55,7 +55,7 @@ Quit tray icon
 ```
 
 When the service isn't answering, the same items stay in the same places, greyed out,
-with the reason: "Open BT Roam (service not running)".
+with the reason: "Open Roamba (service not running)".
 
 ## Status API (draft)
 

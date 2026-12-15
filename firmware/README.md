@@ -1,17 +1,17 @@
-# BT Roam node firmware
+# Roamba node firmware
 
 C firmware for the nodes (plan §4.1): Pico SDK 2.2.0, BTstack, TinyUSB,
 CMake. Targets the Pimoroni Pico Plus 2 W. The `pico2_w` and `pico_w` builds
 are kept working but only built for releases.
 
 **Current state:** two images.
-- `bt_roam_m0`: bring-up. It blinks the LED and prints the board's factory
+- `roamba_m0`: bring-up. It blinks the LED and prints the board's factory
   Bluetooth address every 10 seconds.
-- `bt_roam_m1`: the address-cloning test (plan §7 M1). A Classic + BLE HID
+- `roamba_m1`: the address-cloning test (plan §7 M1). A Classic + BLE HID
   host with a serial console (`help` lists commands) for pairing devices and
   copying the node identity and bonds between nodes. Test procedure:
   `../docs/tests/M1-address-cloning.md`.
-- `bt_roam_m4`: the M1 node plus the USB tunnel (plan §7 M4, in progress).
+- `roamba_m4`: the M1 node plus the USB tunnel (plan §7 M4, in progress).
   The node is one composite USB device, `1209:0002` (a pid.codes test ID):
   serial console, picotool reset, and a vendor bulk interface that Windows
   binds to WinUSB by itself. Step 1: the tunnel echoes what it receives;
@@ -51,7 +51,7 @@ cmake --build --preset pimoroni
 ```
 
 The first command is only needed once, or after changing `CMakeLists.txt`.
-The images are `%USERPROFILE%\.cache\bt-roam\firmware\pimoroni\bt_roam_m*.uf2`,
+The images are `%USERPROFILE%\.cache\roamba\firmware\pimoroni\roamba_m*.uf2`,
 outside the synced folder.
 
 `cmake --list-presets` shows the others: `pico2_w` and `pico_w` for releases,
@@ -61,10 +61,10 @@ Linux presets expect `arm-none-eabi-gcc` on `PATH` and `PICO_SDK_PATH` set.
 For a fresh configure, delete the preset's build folder.
 
 **Options:**
-- `-DBT_ROAM_DEBUG_HCI_DUMP=ON` (default OFF) prints BTstack's HCI dump and
+- `-DROAMBA_DEBUG_HCI_DUMP=ON` (default OFF) prints BTstack's HCI dump and
   info log. Both contain link keys and LTKs, so it's for debugging only, and
   its logs must not be shared or kept.
-- `-DBT_ROAM_BOND_EXPORT=OFF` removes the console's `export` command, which
+- `-DROAMBA_BOND_EXPORT=OFF` removes the console's `export` command, which
   prints keys. M1 needs it; it goes before M6.
 
 ## Unit tests
@@ -88,19 +88,19 @@ ctest --preset host
 A board already running this firmware can be flashed over USB, no buttons:
 
 ```powershell
-& "$env:USERPROFILE\.pico-sdk\picotool\2.2.0-a4\picotool\picotool.exe" load -x "$env:USERPROFILE\.cache\bt-roam\firmware\pimoroni\bt_roam_m1.uf2" -t uf2 --ser 2307530000006681 -f
+& "$env:USERPROFILE\.pico-sdk\picotool\2.2.0-a4\picotool\picotool.exe" load -x "$env:USERPROFILE\.cache\roamba\firmware\pimoroni\roamba_m1.uf2" -t uf2 --ser 2307530000006681 -f
 ```
 
 Use the node's unique ID after `--ser` (see `../HANDOFF.md`).
 
-A node running **`bt_roam_m4`** has its own USB ID, and picotool applies
+A node running **`roamba_m4`** has its own USB ID, and picotool applies
 `--vid`/`--pid` to the bootloader as well, so flash it in two steps: reboot it
 into the bootloader by its USB ID, then load by serial number.
 
 ```powershell
 $pt = "$env:USERPROFILE\.pico-sdk\picotool\2.2.0-a4\picotool\picotool.exe"
 & $pt reboot -u -f --vid 0x1209 --pid 0x0002 --ser 2307530000006681
-& $pt load -x "$env:USERPROFILE\.cache\bt-roam\firmware\pimoroni\bt_roam_m4.uf2" -t uf2 --ser 2307530000006681
+& $pt load -x "$env:USERPROFILE\.cache\roamba\firmware\pimoroni\roamba_m4.uf2" -t uf2 --ser 2307530000006681
 ```
 
 Otherwise hold

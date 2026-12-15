@@ -4,12 +4,12 @@
 //! Layout, top to bottom:
 //!
 //! ```text
-//! BT Roam: 2 devices connected            status line (not clickable)
+//! Roamba: 2 devices connected            status line (not clickable)
 //! ──────────
 //! Devices  ▸                              each device and where it's connected
 //! Nodes    ▸                              each node and what it carries
 //! ──────────
-//! Open BT Roam                            the web page (also a left click)
+//! Open Roamba                            the web page (also a left click)
 //! Add device…
 //! ──────────
 //! ✓ Start tray icon with Windows
@@ -174,14 +174,14 @@ impl Action {
 #[must_use]
 pub fn summary(state: &ServiceState, demo: bool) -> String {
     let text = match state {
-        ServiceState::Checking => "BT Roam: checking the service…".to_owned(),
-        ServiceState::Unreachable => "BT Roam: the service isn't running".to_owned(),
+        ServiceState::Checking => "Roamba: checking the service…".to_owned(),
+        ServiceState::Unreachable => "Roamba: the service isn't running".to_owned(),
         ServiceState::Running(status) if status.plugged_in_count() == 0 => {
-            "BT Roam: no node plugged in".to_owned()
+            "Roamba: no node plugged in".to_owned()
         }
         ServiceState::Running(status) => match status.connected_count() {
-            0 => "BT Roam: no devices connected".to_owned(),
-            count => format!("BT Roam: {} connected", plural(count, "device", "devices")),
+            0 => "Roamba: no devices connected".to_owned(),
+            count => format!("Roamba: {} connected", plural(count, "device", "devices")),
         },
     };
     if demo { text + DEMO_SUFFIX } else { text }
@@ -221,7 +221,7 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool) -> Vec<Entry> {
             entries: running.map(node_entries).unwrap_or_default(),
         },
         Entry::Separator,
-        item(Action::Open, "Open BT Roam"),
+        item(Action::Open, "Open Roamba"),
         item(Action::AddDevice, "Add device…"),
         Entry::Separator,
         Entry::Check {
@@ -292,26 +292,26 @@ mod tests {
         let mut status = Status::demo();
         assert_eq!(
             summary(&ServiceState::Running(status.clone()), false),
-            "BT Roam: 2 devices connected"
+            "Roamba: 2 devices connected"
         );
         status.devices.truncate(1);
         assert_eq!(
             summary(&ServiceState::Running(status.clone()), false),
-            "BT Roam: 1 device connected"
+            "Roamba: 1 device connected"
         );
         status.devices.clear();
         assert_eq!(
             summary(&ServiceState::Running(status.clone()), false),
-            "BT Roam: no devices connected"
+            "Roamba: no devices connected"
         );
         status.nodes.clear();
         assert_eq!(
             summary(&ServiceState::Running(status), false),
-            "BT Roam: no node plugged in"
+            "Roamba: no node plugged in"
         );
         assert_eq!(
             summary(&ServiceState::Unreachable, false),
-            "BT Roam: the service isn't running"
+            "Roamba: the service isn't running"
         );
         assert!(summary(&ServiceState::Checking, true).ends_with("(demo data)"));
     }
@@ -377,7 +377,7 @@ mod tests {
         assert!(!enabled(&down, Action::Open));
         assert!(down.contains(&Entry::Item {
             action: Action::Open,
-            label: "Open BT Roam (service not running)".to_owned(),
+            label: "Open Roamba (service not running)".to_owned(),
             enabled: false,
         }));
         // Quit and the autostart tick always work.

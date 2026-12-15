@@ -1,4 +1,4 @@
-//! M4 step 1 check (plan §7): finds every BT Roam node on USB, sends data
+//! M4 step 1 check (plan §7): finds every Roamba node on USB, sends data
 //! through its tunnel interface and checks it comes back unchanged (the step 1
 //! firmware echoes), then times round trips.
 //!
@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     info!("{} node(s) found", nodes.len());
     if nodes.is_empty() {
-        return Err("no BT Roam node found on USB (is it running the M4 firmware?)".into());
+        return Err("no Roamba node found on USB (is it running the M4 firmware?)".into());
     }
     let mut failed = false;
     for node in &nodes {

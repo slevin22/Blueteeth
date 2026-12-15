@@ -1,4 +1,4 @@
-//! BT Roam service library.
+//! Roamba service library.
 //!
 //! - [`usbip`]: USB/IP wire format (encode/decode), independent of I/O.
 //! - [`descriptors`]: builders for USB descriptors.

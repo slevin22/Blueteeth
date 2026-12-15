@@ -1,5 +1,5 @@
 /*
- * BT Roam firmware, M1 address-cloning image (plan §7, M1).
+ * Roamba firmware, M1 address-cloning image (plan §7, M1).
  *
  * The go/no-go test for the whole design: two nodes share one Bluetooth
  * identity (address, IR/ER, bonds), and a device paired with node A
@@ -30,7 +30,7 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
 #include "usb_link.h"
 #endif
 
@@ -42,7 +42,7 @@ enum {
     M1_LED_SLOW_MS  = 500,
     M1_LED_FAST_MS  = 100,
     M1_LED_CHECK_MS = 100, // how often a solid LED re-checks the state
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
 };
@@ -101,30 +101,29 @@ static void m1_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
 
 int main(void)
 {
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
     usb_link_init(); // before stdio, which expects TinyUSB running
 #endif
     stdio_init_all();
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
     usb_link_wait_for_console(M1_CONSOLE_WAIT_MS);
 #endif
 
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
-    printf("[m1] BT Roam M1 address cloning, board %s, unique ID %s\n", BT_ROAM_BOARD_NAME,
-           board_id);
+    printf("[m1] Roamba M1 address cloning, board %s, unique ID %s\n", ROAMBA_BOARD_NAME, board_id);
 
     // Also sets up BTstack on the CYW43 transport and the flash TLV store.
     if (cyw43_arch_init() != 0) {
         printf("[m1] CYW43 init failed; halting\n");
         return 1;
     }
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
     usb_link_start();
     printf("[m1] USB tunnel interface on (M4 step 1: echo)\n");
 #endif
 
-#if BT_ROAM_DEBUG_HCI_DUMP
+#if ROAMBA_DEBUG_HCI_DUMP
     printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");
     hci_dump_init(hci_dump_embedded_stdout_get_instance());
 #endif

@@ -9,8 +9,8 @@
  * by TinyUSB's vendor class).
  */
 
-#ifndef BT_ROAM_TUSB_CONFIG_H
-#define BT_ROAM_TUSB_CONFIG_H
+#ifndef ROAMBA_TUSB_CONFIG_H
+#define ROAMBA_TUSB_CONFIG_H
 
 // The SDK's reset driver (reset_interface.c) takes its settings from here.
 #include "pico/stdio_usb.h"

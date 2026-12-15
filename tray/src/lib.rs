@@ -1,4 +1,4 @@
-//! BT Roam tray icon (plan §4.2): shows at a glance whether the service is
+//! Roamba tray icon (plan §4.2): shows at a glance whether the service is
 //! running and what is connected, and opens the service's local web page.
 //!
 //! The tray is a separate program from the service: a Windows service runs in

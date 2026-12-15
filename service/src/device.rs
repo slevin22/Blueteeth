@@ -309,7 +309,7 @@ impl VirtualDevice {
     pub fn exported(&self, busid: &str, busnum: u32, devnum: u32) -> ExportedDevice {
         let device = &self.descriptors.device;
         ExportedDevice {
-            path: format!("/sys/devices/btroam/{busid}"),
+            path: format!("/sys/devices/roamba/{busid}"),
             busid: busid.to_owned(),
             busnum,
             devnum,

@@ -624,7 +624,7 @@ mod tests {
 
     fn sample_device() -> ExportedDevice {
         ExportedDevice {
-            path: "/sys/devices/btroam/1-1".into(),
+            path: "/sys/devices/roamba/1-1".into(),
             busid: "1-1".into(),
             busnum: 1,
             devnum: 1,

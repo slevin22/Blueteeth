@@ -22,7 +22,7 @@
 #include "hid_le.h"
 #include "identity.h"
 #include "report_log.h"
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
 #include "usb_link.h"
 #endif
 
@@ -50,7 +50,7 @@ static const char CONSOLE_HELP[] =
     "  stats [reset]        report timing per device (M3 capacity test)\n"
     "  reports on|off       show or hide sampled report lines\n"
     "  radio on|off         switch Bluetooth on or off\n"
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
     "  usb                  USB tunnel status\n"
 #endif
     "  reboot               restart the node\n";
@@ -172,7 +172,7 @@ static void console_execute(const char *line)
     } else if (strcmp(line, "radio off") == 0) {
         hci_power_control(HCI_POWER_OFF);
         printf("radio off\n");
-#if BT_ROAM_USB_LINK
+#if ROAMBA_USB_LINK
     } else if (strcmp(line, "usb") == 0) {
         usb_link_print_status();
 #endif

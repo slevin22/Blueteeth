@@ -1,4 +1,4 @@
-# BT Roam: Bluetooth input roaming for a stationary Windows or Linux PC
+# Roamba: Bluetooth input roaming for a stationary Windows or Linux PC
 
 **Status:** Design agreed, hardware ordered, nothing built yet.
 **Coding standards:** see `docs/CODING_STANDARDS.md`; all code must follow it.
@@ -58,7 +58,7 @@ The Pico Plus 2 W uses the same radio and processor family as the reference **Pi
 ```
                          Room A                                     Windows PC
  ┌──────────────┐   BT   ┌──────────────────────┐  USB extender  ┌───────────────────────────────┐
- │ Controller,  │ ~~~~~> │ Pico Plus 2 W  (A)   │ ─────────────> │  BT Roam service              │
+ │ Controller,  │ ~~~~~> │ Pico Plus 2 W  (A)   │ ─────────────> │  Roamba service              │
  │ keyboard,    │        │ BTstack: BT host     │   (WinUSB      │  - talks to every node        │
  │ mouse...     │        │ TinyUSB: tunnel +    │    tunnel)     │  - controller translation     │
  └──────────────┘        │   fallback kbd/mouse │                │  - coordination between rooms │
@@ -140,7 +140,7 @@ A Classic device reconnects by paging the host address. Whichever node answers f
 Suggested repository layout:
 
 ```
-bt-roam/
+roamba/
   firmware/      C, Pico SDK 2.x, BTstack + TinyUSB (bundled with the SDK), CMake
   service/       Cross-platform service (Rust): Windows service / systemd unit, plus a local web UI
   protocol/      Tunnel protocol spec (single source of truth), with code generated or shared by both sides
@@ -243,7 +243,7 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
 ## 5. Pairing flow (user's view)
 
 1. Put the device in pairing mode.
-2. Open the BT Roam web page (or its tray icon), click **Add device**, and choose a room or node.
+2. Open the Roamba web page (or its tray icon), click **Add device**, and choose a room or node.
 3. The node scans; matching devices appear in the list.
 4. Pick one. If the device needs a passkey (common for keyboards), the web page shows it and the user types it on the keyboard.
 5. The service stores the record and syncs it to every node.
@@ -251,7 +251,7 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
 
 **Standalone pairing:** press BOOTSEL on a node, and it pairs with the first eligible device it finds. The record syncs to the service the next time the service connects.
 
-**Note:** pairing a device to BT Roam replaces its pairing with the PC's built-in Bluetooth, because most devices remember one host. Multi-host devices (e.g. Logitech Easy-Switch) can use one slot for BT Roam.
+**Note:** pairing a device to Roamba replaces its pairing with the PC's built-in Bluetooth, because most devices remember one host. Multi-host devices (e.g. Logitech Easy-Switch) can use one slot for Roamba.
 
 ---
 

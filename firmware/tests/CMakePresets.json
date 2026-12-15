@@ -6,7 +6,7 @@
             "name": "host",
             "displayName": "Host unit tests (LLVM clang, Windows)",
             "generator": "Ninja",
-            "binaryDir": "$env{USERPROFILE}/.cache/bt-roam/firmware-tests",
+            "binaryDir": "$env{USERPROFILE}/.cache/roamba/firmware-tests",
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
             "cacheVariables": {
                 "CMAKE_C_COMPILER":  "C:/Program Files/LLVM/bin/clang.exe",
@@ -17,7 +17,7 @@
             "name": "linux-host",
             "displayName": "Host unit tests (Linux)",
             "generator": "Ninja",
-            "binaryDir": "$env{HOME}/.cache/bt-roam/firmware-tests",
+            "binaryDir": "$env{HOME}/.cache/roamba/firmware-tests",
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
         }
     ],
