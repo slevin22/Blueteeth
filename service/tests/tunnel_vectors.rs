@@ -1,0 +1,270 @@
+//! The tunnel codec against the shared vectors in `protocol/vectors.txt`
+//! (protocol/tunnel.md §6). The firmware's C codec is tested against the
+//! same file.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
+
+use roamba::tunnel::frame::{Frame, Reader};
+use roamba::tunnel::message::{DevConnected, Hello, IdSource, Message, Transport};
+
+const VECTORS: &str = include_str!("../../protocol/vectors.txt");
+
+struct VectorFrame {
+    name: String,
+    frame: Frame,
+    bytes: Vec<u8>,
+}
+
+struct VectorStream {
+    name: String,
+    input: Vec<u8>,
+    expected: Vec<String>,
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    if text == "-" {
+        return Vec::new();
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex in vectors"))
+        .collect()
+}
+
+fn load() -> (Vec<VectorFrame>, Vec<VectorStream>) {
+    let mut frames = Vec::new();
+    let mut streams = Vec::new();
+    for line in VECTORS.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        match fields.as_slice() {
+            ["frame", name, kind, seq, timestamp, payload, bytes] => frames.push(VectorFrame {
+                name: (*name).to_owned(),
+                frame: Frame {
+                    kind: kind.parse().unwrap(),
+                    flags: 0,
+                    seq: seq.parse().unwrap(),
+                    timestamp: timestamp.parse().unwrap(),
+                    payload: hex(payload),
+                },
+                bytes: hex(bytes),
+            }),
+            ["stream", name, input, expected] => streams.push(VectorStream {
+                name: (*name).to_owned(),
+                input: hex(input),
+                expected: if *expected == "-" {
+                    Vec::new()
+                } else {
+                    expected.split(',').map(str::to_owned).collect()
+                },
+            }),
+            _ => {} // comments and blank lines
+        }
+    }
+    assert!(frames.len() >= 12 && streams.len() >= 7, "vectors missing");
+    (frames, streams)
+}
+
+fn named<'a>(frames: &'a [VectorFrame], name: &str) -> &'a VectorFrame {
+    frames.iter().find(|f| f.name == name).expect("named frame")
+}
+
+/// Reads `input` in chunks of `step` bytes with a fresh reader.
+fn read(input: &[u8], step: usize) -> Vec<Frame> {
+    let mut reader = Reader::new();
+    let mut found = Vec::new();
+    for chunk in input.chunks(step) {
+        reader.push(chunk);
+        while let Some(frame) = reader.next_frame() {
+            found.push(frame);
+        }
+    }
+    found
+}
+
+#[test]
+fn frames_encode_to_the_vectors() {
+    let (frames, _) = load();
+    for f in &frames {
+        assert_eq!(f.frame.encode().unwrap(), f.bytes, "frame {}", f.name);
+    }
+}
+
+#[test]
+fn frames_decode_whole_and_byte_by_byte() {
+    let (frames, _) = load();
+    for f in &frames {
+        for step in [1, f.bytes.len()] {
+            assert_eq!(
+                read(&f.bytes, step),
+                std::slice::from_ref(&f.frame),
+                "frame {} step {step}",
+                f.name
+            );
+        }
+    }
+}
+
+#[test]
+fn streams_give_the_expected_frames() {
+    let (frames, streams) = load();
+    for s in &streams {
+        let expected: Vec<Frame> = s
+            .expected
+            .iter()
+            .map(|name| named(&frames, name).frame.clone())
+            .collect();
+        for step in [1, 7, 64, s.input.len().max(1)] {
+            assert_eq!(
+                read(&s.input, step),
+                expected,
+                "stream {} step {step}",
+                s.name
+            );
+        }
+    }
+}
+
+#[test]
+fn every_message_vector_round_trips() {
+    let (frames, _) = load();
+    for f in frames.iter().filter(|f| f.name != "max") {
+        let message = Message::decode(f.frame.kind, &f.frame.payload).unwrap();
+        assert_eq!(message.kind(), f.frame.kind, "{}", f.name);
+        assert_eq!(message.encode().unwrap(), f.frame.payload, "{}", f.name);
+    }
+}
+
+#[test]
+fn messages_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    assert_eq!(
+        decode("hello"),
+        Message::Hello(Hello {
+            protocol_version: 1,
+            firmware: [0, 4, 0],
+            max_devices: 5,
+            max_payload: 2048,
+        })
+    );
+    assert_eq!(decode("sync"), Message::Sync);
+    assert_eq!(
+        decode("dev_connected"),
+        Message::DevConnected(DevConnected {
+            dev: 1,
+            transport: Transport::Le,
+            address_type: 0,
+            address: [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2],
+            id_source: IdSource::BluetoothSig,
+            vendor_id: 0x045E,
+            product_id: 0x0B13,
+            version: 0x0509,
+            name: "Xbox Wireless Controller".to_owned(),
+            descriptor: vec![0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0],
+        })
+    );
+    assert_eq!(
+        decode("input"),
+        Message::InputReport {
+            dev: 0,
+            report: vec![0x01, 0x80, 0x80, 0x7F, 0x7F, 0, 0, 0],
+        }
+    );
+    assert_eq!(
+        decode("dev_disconnected"),
+        Message::DevDisconnected {
+            dev: 1,
+            reason: 0x13
+        }
+    );
+    assert_eq!(
+        decode("output"),
+        Message::OutputReport {
+            dev: 1,
+            report_type: 2,
+            report: vec![1, 2],
+        }
+    );
+    assert_eq!(decode("ping"), Message::Ping { cookie: 1 });
+    assert_eq!(
+        decode("pong"),
+        Message::Pong {
+            cookie: 0xDEAD_BEEF,
+            ping_time: 123_456,
+        }
+    );
+    assert_eq!(
+        decode("log"),
+        Message::Log {
+            level: 3,
+            text: "node ready".to_owned(),
+        }
+    );
+    assert_eq!(
+        decode("error"),
+        Message::Error {
+            code: 1,
+            frame_type: 0x7F,
+            frame_seq: 7,
+        }
+    );
+    assert_eq!(
+        decode("unknown"),
+        Message::Unknown {
+            kind: 0x99,
+            payload: b"ab".to_vec(),
+        }
+    );
+}
+
+#[test]
+fn short_payloads_are_refused_and_long_ones_accepted() {
+    use roamba::tunnel::message::{kind, MessageError};
+    let short = |k: u8, n: usize| Message::decode(k, &vec![0; n]);
+    assert_eq!(
+        short(kind::HELLO, 7),
+        Err(MessageError::TooShort {
+            kind: kind::HELLO,
+            got: 7
+        })
+    );
+    assert!(short(kind::INPUT_REPORT, 1).is_err()); // no report byte
+    assert!(short(kind::OUTPUT_REPORT, 2).is_err());
+    assert!(short(kind::PONG, 7).is_err());
+    assert!(short(kind::DEV_CONNECTED, 18).is_err());
+    // Later versions may add fields at the end.
+    assert_eq!(short(kind::PING, 9), Ok(Message::Ping { cookie: 0 }));
+}
+
+#[test]
+fn encode_enforces_the_limits() {
+    let dev = |name: &str, descriptor: Vec<u8>| {
+        Message::DevConnected(DevConnected {
+            dev: 0,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0; 6],
+            id_source: IdSource::Unknown,
+            vendor_id: 0,
+            product_id: 0,
+            version: 0,
+            name: name.to_owned(),
+            descriptor,
+        })
+    };
+    assert!(dev(&"n".repeat(65), vec![1]).encode().is_err());
+    assert!(dev("ok", Vec::new()).encode().is_err());
+    assert_eq!(dev("", vec![0; 2048 - 19]).encode().unwrap().len(), 2048);
+    assert!(dev("", vec![0; 2048 - 18]).encode().is_err());
+    let log = |n: usize| {
+        Message::Log {
+            level: 1,
+            text: "x".repeat(n),
+        }
+        .encode()
+    };
+    assert!(log(200).is_ok() && log(201).is_err());
+}

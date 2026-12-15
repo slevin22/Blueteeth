@@ -1,0 +1,249 @@
+# Roamba tunnel protocol, version 1
+
+How a node and the service talk over the node's USB tunnel interface
+(plan §4.3). This file is the reference: the C code (`firmware/src/tunnel_*`)
+and the Rust code (`service/src/tunnel/`) both follow it, and both are tested
+against `vectors.txt` in this folder. Change all three together.
+
+## 1. Transport
+
+- The tunnel is interface 3 of the node's USB device (`1209:0002` during
+  development), with one bulk endpoint each way: OUT `0x03` (service to node)
+  and IN `0x83` (node to service), 64-byte packets.
+- On Windows, Microsoft OS 2.0 descriptors bind WinUSB to it, so no driver is
+  installed. Its device interface GUID is `{b3a4598a-2a53-4631-981c-a6b169b94ffd}`.
+- Each direction is a **byte stream**. Frame boundaries don't follow USB
+  packet boundaries: one packet may hold several frames, and one frame may
+  span several packets.
+- All multi-byte numbers are **little-endian**.
+
+## 2. Frames
+
+```text
+offset  size  field
+0       2     magic       0x52 0x4D ("RM")
+2       1     type        message type (§4)
+3       1     flags       0 in version 1; receivers ignore it
+4       2     seq         sequence number (§2.1)
+6       2     length      payload length, 0 to 2048
+8       4     timestamp   sender's clock in microseconds (§2.2)
+12      n     payload     `length` bytes, laid out per message type (§4)
+12+n    2     crc         CRC-16 of bytes 0 to 12+n-1 (§2.3)
+```
+
+A frame is 14 bytes plus its payload, so 14 to 2062 bytes.
+
+### 2.1 Sequence numbers
+
+Each sender counts its own frames from 0, adding 1 per frame and wrapping
+after 65535. The two directions count separately. A receiver that sees a gap
+knows frames were lost (for example, the node dropped them because the service
+wasn't reading). It logs the gap and carries on; nothing is resent.
+
+### 2.2 Timestamps
+
+The sender's own microsecond clock (the node's `time_us_32()`), when the frame
+was made; it wraps every 71.6 minutes. The two ends' clocks are unrelated:
+compare them only through `PING`/`PONG` (§4.3), which lets the service
+estimate the offset. For `INPUT_REPORT` the timestamp is when the report
+arrived over Bluetooth, which is what latency is measured from.
+
+### 2.3 Checksum
+
+CRC-16/CCITT-FALSE: polynomial `0x1021`, initial value `0xFFFF`, no
+reflection, no final XOR. The check value for the ASCII bytes `123456789` is
+`0x29B1`.
+
+USB already checks every packet, so the CRC isn't there to catch line noise.
+It lets a receiver find frame boundaries again after starting mid-stream (§3).
+
+### 2.4 Limits
+
+The payload is at most **2048 bytes** (`TUNNEL_MAX_PAYLOAD`). Report
+descriptors are usually under 600 bytes, so this leaves plenty of room in
+`DEV_CONNECTED`. A sender never makes a bigger frame. A receiver treats a header
+with a larger length as not a frame (§3).
+
+## 3. Reading a stream
+
+Read bytes into a buffer and repeat:
+
+1. Find the magic. Throw away any bytes before it.
+2. Wait for the 12-byte header. If `length` is over 2048, it isn't a frame:
+   throw away the first magic byte and go back to 1.
+3. Wait for the payload and CRC. If the CRC doesn't match, throw away the
+   first magic byte and go back to 1.
+4. It's a frame. Hand it on, remove it from the buffer, and go back to 1.
+
+Throwing away just one byte means a frame hidden in what looked like a broken
+one is still found. A receiver counts the bytes it throws away; any nonzero
+count outside start-up suggests a bug.
+
+When the service opens a node's tunnel it doesn't know what is left in the
+node's transmit buffer, so it starts reading mid-stream and relies on these
+rules, then sends `SYNC` (§4.1).
+
+## 4. Messages
+
+Types are grouped by purpose. A receiver **ignores a type it doesn't know**,
+since the length tells it how far to skip, and may answer with `ERROR`. A
+message's payload may be longer than its layout below: receivers ignore the
+extra bytes, so later versions can add fields at the end. A payload shorter
+than its layout is an error.
+
+| Type | Name | Direction | Version |
+|---|---|---|---|
+| `0x01` | `HELLO` | node → service | 1 |
+| `0x02` | `SYNC` | service → node | 1 |
+| `0x10` | `DEV_CONNECTED` | node → service | 1 |
+| `0x11` | `DEV_DISCONNECTED` | node → service | 1 |
+| `0x12` | `INPUT_REPORT` | node → service | 1 |
+| `0x13` | `OUTPUT_REPORT` | service → node | 1 |
+| `0x20` | `PING` | either | 1 |
+| `0x21` | `PONG` | either | 1 |
+| `0x22` | `LOG` | node → service | 1 |
+| `0x23` | `ERROR` | either | 1 |
+| `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
+| `0x40`–`0x4F` | coordination, arbitration | | reserved (M7) |
+| `0x50`–`0x5F` | fallback mode | | reserved (M5) |
+| `0x60`–`0x6F` | feature reports | | reserved |
+| `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
+
+In the layouts, `dev` is the node's index for a connected Bluetooth device,
+0 to 254. It's valid from that device's `DEV_CONNECTED` until its
+`DEV_DISCONNECTED`, and may be reused afterwards.
+
+### 4.1 Start-up
+
+**`HELLO`** (node → service): who the node is. Sent when the tunnel opens and
+in answer to `SYNC`.
+
+```text
+0  2  protocol_version   1
+2  1  firmware_major
+3  1  firmware_minor
+4  1  firmware_patch
+5  1  max_devices        how many devices the node can hold at once
+6  2  max_payload        largest payload it accepts (2048 in version 1)
+```
+
+The node's serial number is its USB serial number, so `HELLO` doesn't repeat it.
+
+**`SYNC`** (service → node): no payload. "Tell me everything." The node
+answers with `HELLO`, then one `DEV_CONNECTED` for each device connected now.
+The service sends it after opening the tunnel, so it never depends on frames
+sent before it was listening.
+
+### 4.2 Devices
+
+**`DEV_CONNECTED`** (node → service): a Bluetooth HID device is connected and
+its report descriptor is known.
+
+```text
+0     1  dev
+1     1  transport          1 = Classic, 2 = LE
+2     1  address_type       0 = public, 1 = random (LE only; 0 for Classic)
+3     6  address            as written, most significant byte first
+                            (28:CD:C1:00:00:A1 is 28 CD C1 00 00 A1)
+9     1  id_source          0 = unknown, 1 = Bluetooth SIG, 2 = USB-IF
+10    2  vendor_id          from the Device ID record or PnP ID; 0 if unknown
+12    2  product_id         as above
+14    2  version            as above
+16    1  name_length        n, 0 to 64
+17    n  name               UTF-8, not NUL-terminated
+17+n  2  descriptor_length  m, at least 1
+19+n  m  descriptor         the HID report descriptor, as the device gave it
+```
+
+If the whole message would be over 2048 bytes, the node doesn't announce the
+device. It sends a `LOG` error naming it instead.
+
+**`DEV_DISCONNECTED`** (node → service): the device is gone.
+
+```text
+0  1  dev
+1  1  reason   the Bluetooth (HCI) disconnect reason, such as 0x08 (timeout)
+                or 0x13 (device ended the link); 0 if not known
+```
+
+**`INPUT_REPORT`** (node → service): one input report from a device.
+
+```text
+0  1  dev
+1  n  report   the report as a USB HID host would see it: starting with its
+               report ID if the descriptor uses IDs. At least 1 byte.
+```
+
+The frame's timestamp is when the report arrived over Bluetooth.
+
+**`OUTPUT_REPORT`** (service → node): send a report to a device (keyboard
+LEDs, rumble).
+
+```text
+0  1  dev
+1  1  report_type  2 = output, 3 = feature
+2  n  report       starting with its report ID if the descriptor uses IDs.
+                   At least 1 byte.
+```
+
+A node that has no such `dev` drops it and answers `ERROR`.
+
+### 4.3 Diagnostics
+
+**`PING`** (either way): asks the other end to answer.
+
+```text
+0  4  cookie   any value; echoed in the PONG
+```
+
+**`PONG`** (either way): the answer, sent at once.
+
+```text
+0  4  cookie      from the PING
+4  4  ping_time   the PING frame's timestamp, copied
+```
+
+The frame's own timestamp is the answerer's clock as it answers. A service
+that sends a `PING` at its time `t0`, and gets the `PONG` back at `t1` with
+node time `n`, knows the node's clock read `n` at about `(t0 + t1) / 2`.
+
+**`LOG`** (node → service): a line for the service's log.
+
+```text
+0  1  level   1 = error, 2 = warning, 3 = info, 4 = debug
+1  n  text    UTF-8, no line break, at most 200 bytes
+```
+
+Never secrets: no keys, as with the node's serial console.
+
+**`ERROR`** (either way): a received frame couldn't be acted on.
+
+```text
+0  1  code         1 = unknown type, 2 = payload too short,
+                   3 = no such device, 4 = device can't take that report
+1  1  frame_type   type of the frame that caused it
+2  2  frame_seq    seq of the frame that caused it
+```
+
+## 5. Versions
+
+`HELLO.protocol_version` is the node's version. The service supports version
+1. A later version may add message types and add fields at the end of
+payloads (§4); anything else that a version 1 reader would misread needs a new
+`protocol_version`, and the service then refuses nodes it can't speak to,
+with a log line saying which firmware to install.
+
+## 6. Test vectors
+
+`vectors.txt` holds frames and streams that both implementations must agree
+on, one per line:
+
+```text
+frame  <name> <type> <seq> <timestamp> <payload hex or -> <frame hex>
+stream <name> <input hex> <frame names, comma-separated, or ->
+```
+
+All numbers are decimal except the hex fields. For a `frame` line, encoding the
+fields must give exactly the frame bytes, and decoding the bytes must give the
+fields. For a `stream` line, reading the input as one stream (§3) must produce
+exactly the named frames, in order. Lines starting with `#` are comments.

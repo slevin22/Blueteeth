@@ -1,0 +1,396 @@
+/*
+ * Unit tests for tunnel_frame and tunnel_msg, against the shared vectors in
+ * protocol/vectors.txt (path in TUNNEL_VECTORS_PATH, set by CMake). The Rust
+ * codec in the service is tested against the same file.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_harness.h"
+#include "tunnel_frame.h"
+#include "tunnel_msg.h"
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    MAX_FRAMES    = 32,
+    MAX_STREAMS   = 16,
+    MAX_NAME      = 32,
+    MAX_LINE      = 3 * TUNNEL_MAX_FRAME * 2, // generous: hex doubles the size
+    MAX_IN_STREAM = 8,
+};
+
+// =============================================================================
+// Types
+// =============================================================================
+
+typedef struct {
+    char     name[MAX_NAME];
+    uint8_t  type;
+    uint16_t seq;
+    uint32_t timestamp;
+    uint8_t  payload[TUNNEL_MAX_PAYLOAD];
+    size_t   payload_length;
+    uint8_t  bytes[TUNNEL_MAX_FRAME];
+    size_t   length;
+} vector_frame_t;
+
+typedef struct {
+    char    name[MAX_NAME];
+    uint8_t input[2 * TUNNEL_MAX_FRAME];
+    size_t  input_length;
+    int     expected[MAX_IN_STREAM]; // indexes into vector_frames
+    size_t  expected_count;
+} vector_stream_t;
+
+// =============================================================================
+// State
+// =============================================================================
+
+static vector_frame_t  vector_frames[MAX_FRAMES];
+static size_t          vector_frame_count;
+static vector_stream_t vector_streams[MAX_STREAMS];
+static size_t          vector_stream_count;
+static char            line[MAX_LINE];
+
+// =============================================================================
+// Helpers: loading the vectors
+// =============================================================================
+
+static size_t from_hex(const char *hex, uint8_t *out, size_t out_size)
+{
+    if (strcmp(hex, "-") == 0) {
+        return 0;
+    }
+    size_t length = strlen(hex) / 2;
+    if (length > out_size) {
+        printf("  vector too long\n");
+        exit(1);
+    }
+    for (size_t i = 0; i < length; i++) {
+        unsigned int byte;
+        if (sscanf(hex + 2 * i, "%2x", &byte) != 1) {
+            printf("  bad hex in vectors\n");
+            exit(1);
+        }
+        out[i] = (uint8_t)byte;
+    }
+    return length;
+}
+
+static int frame_index(const char *name)
+{
+    for (size_t i = 0; i < vector_frame_count; i++) {
+        if (strcmp(vector_frames[i].name, name) == 0) {
+            return (int)i;
+        }
+    }
+    printf("  stream names unknown frame %s\n", name);
+    exit(1);
+}
+
+static const vector_frame_t *vector(const char *name)
+{
+    return &vector_frames[frame_index(name)];
+}
+
+static void load_vectors(void)
+{
+    FILE *file = fopen(TUNNEL_VECTORS_PATH, "r");
+    if (file == NULL) {
+        printf("can't open %s\n", TUNNEL_VECTORS_PATH);
+        exit(1);
+    }
+    while (fgets(line, sizeof line, file) != NULL) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char *kind                  = strtok(line, " ");
+        if (kind == NULL || kind[0] == '#') {
+            continue;
+        }
+        if (strcmp(kind, "frame") == 0) {
+            vector_frame_t *f = &vector_frames[vector_frame_count++];
+            snprintf(f->name, sizeof f->name, "%s", strtok(NULL, " "));
+            f->type           = (uint8_t)strtoul(strtok(NULL, " "), NULL, 10);
+            f->seq            = (uint16_t)strtoul(strtok(NULL, " "), NULL, 10);
+            f->timestamp      = (uint32_t)strtoul(strtok(NULL, " "), NULL, 10);
+            f->payload_length = from_hex(strtok(NULL, " "), f->payload, sizeof f->payload);
+            f->length         = from_hex(strtok(NULL, " "), f->bytes, sizeof f->bytes);
+        } else if (strcmp(kind, "stream") == 0) {
+            vector_stream_t *s = &vector_streams[vector_stream_count++];
+            snprintf(s->name, sizeof s->name, "%s", strtok(NULL, " "));
+            s->input_length = from_hex(strtok(NULL, " "), s->input, sizeof s->input);
+            char *names     = strtok(NULL, " ");
+            if (strcmp(names, "-") != 0) {
+                for (char *name = strtok(names, ","); name != NULL; name = strtok(NULL, ",")) {
+                    s->expected[s->expected_count++] = frame_index(name);
+                }
+            }
+        }
+    }
+    fclose(file);
+}
+
+// =============================================================================
+// Helpers: checking
+// =============================================================================
+
+static int same_frame(const tunnel_frame_t *frame, const vector_frame_t *expected)
+{
+    return frame->type == expected->type && frame->seq == expected->seq &&
+           frame->timestamp == expected->timestamp && frame->flags == 0 &&
+           frame->length == expected->payload_length &&
+           (frame->length == 0 || memcmp(frame->payload, expected->payload, frame->length) == 0);
+}
+
+// Reads `input` with a fresh reader, `step` bytes at a time, and checks the
+// frames found are exactly `expected`.
+static void check_reading(const uint8_t *input, size_t length, size_t step, const int *expected,
+                          size_t expected_count, const char *what)
+{
+    static tunnel_reader_t reader;
+    tunnel_reader_init(&reader);
+    size_t found = 0;
+    size_t at    = 0;
+    while (at < length) {
+        size_t chunk = length - at < step ? length - at : step;
+        at += tunnel_reader_add(&reader, input + at, chunk);
+        tunnel_frame_t frame;
+        while (tunnel_reader_next(&reader, &frame)) {
+            if (found >= expected_count || !same_frame(&frame, &vector_frames[expected[found]])) {
+                printf("  %s (step %zu): frame %zu wrong or unexpected\n", what, step, found);
+                test_harness_failures++;
+                return;
+            }
+            found++;
+        }
+    }
+    test_harness_checks++;
+    if (found != expected_count) {
+        test_harness_failures++;
+        printf("  %s (step %zu): %zu frames, expected %zu\n", what, step, found, expected_count);
+    }
+}
+
+static int payload_is(const uint8_t *payload, size_t length, const char *vector_name)
+{
+    const vector_frame_t *f = vector(vector_name);
+    return length == f->payload_length && memcmp(payload, f->payload, length) == 0;
+}
+
+// =============================================================================
+// Tests: frames
+// =============================================================================
+
+static void crc_matches_the_check_value(void)
+{
+    CHECK(tunnel_crc16((const uint8_t *)"123456789", 9) == 0x29B1);
+}
+
+static void frames_encode_to_the_vectors(void)
+{
+    static uint8_t out[TUNNEL_MAX_FRAME];
+    for (size_t i = 0; i < vector_frame_count; i++) {
+        const vector_frame_t *f     = &vector_frames[i];
+        tunnel_frame_t        frame = {.type      = f->type,
+                                       .seq       = f->seq,
+                                       .timestamp = f->timestamp,
+                                       .length    = (uint16_t)f->payload_length,
+                                       .payload   = f->payload};
+        size_t                n     = tunnel_frame_encode(&frame, out, sizeof out);
+        CHECK(n == f->length && memcmp(out, f->bytes, n) == 0);
+    }
+}
+
+static void frames_decode_whole_and_byte_by_byte(void)
+{
+    for (size_t i = 0; i < vector_frame_count; i++) {
+        int index = (int)i;
+        check_reading(vector_frames[i].bytes, vector_frames[i].length, TUNNEL_MAX_FRAME, &index, 1,
+                      vector_frames[i].name);
+        check_reading(vector_frames[i].bytes, vector_frames[i].length, 1, &index, 1,
+                      vector_frames[i].name);
+    }
+}
+
+static void streams_give_the_expected_frames(void)
+{
+    for (size_t i = 0; i < vector_stream_count; i++) {
+        const vector_stream_t *s       = &vector_streams[i];
+        size_t                 steps[] = {1, 7, 64, sizeof s->input};
+        for (size_t k = 0; k < sizeof steps / sizeof steps[0]; k++) {
+            check_reading(s->input, s->input_length, steps[k], s->expected, s->expected_count,
+                          s->name);
+        }
+    }
+}
+
+static void encode_refuses_what_breaks_the_limits(void)
+{
+    static uint8_t payload[TUNNEL_MAX_PAYLOAD + 1];
+    static uint8_t out[TUNNEL_MAX_FRAME + 1];
+    tunnel_frame_t frame = {.type = 1, .length = TUNNEL_MAX_PAYLOAD + 1, .payload = payload};
+    CHECK(tunnel_frame_encode(&frame, out, sizeof out) == 0);
+    frame.length = 4;
+    CHECK(tunnel_frame_encode(&frame, out, TUNNEL_OVERHEAD + 3) == 0); // no room
+    CHECK(tunnel_frame_encode(&frame, out, TUNNEL_OVERHEAD + 4) == TUNNEL_OVERHEAD + 4);
+}
+
+static void junk_is_counted(void)
+{
+    static tunnel_reader_t reader;
+    tunnel_reader_init(&reader);
+    const uint8_t junk[] = {0x00, 0x01, 0x02};
+    tunnel_reader_add(&reader, junk, sizeof junk);
+    tunnel_frame_t frame;
+    CHECK(!tunnel_reader_next(&reader, &frame));
+    CHECK(reader.discarded == 3);
+}
+
+// =============================================================================
+// Tests: messages
+// =============================================================================
+
+static void node_messages_encode_to_the_vectors(void)
+{
+    uint8_t out[TUNNEL_MAX_PAYLOAD];
+    size_t  n;
+
+    tunnel_hello_t hello = {.protocol_version = 1,
+                            .firmware_major   = 0,
+                            .firmware_minor   = 4,
+                            .firmware_patch   = 0,
+                            .max_devices      = 5,
+                            .max_payload      = TUNNEL_MAX_PAYLOAD};
+    n                    = tunnel_hello_encode(&hello, out, sizeof out);
+    CHECK(payload_is(out, n, "hello"));
+
+    static const char      name[]       = "Xbox Wireless Controller";
+    static const uint8_t   descriptor[] = {0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0};
+    tunnel_dev_connected_t dev          = {.dev               = 1,
+                                           .transport         = TUNNEL_TRANSPORT_LE,
+                                           .address_type      = 0,
+                                           .address           = {0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2},
+                                           .id_source         = TUNNEL_ID_SOURCE_SIG,
+                                           .vendor_id         = 0x045E,
+                                           .product_id        = 0x0B13,
+                                           .version           = 0x0509,
+                                           .name_length       = (uint8_t)strlen(name),
+                                           .name              = name,
+                                           .descriptor_length = sizeof descriptor,
+                                           .descriptor        = descriptor};
+    n                                   = tunnel_dev_connected_encode(&dev, out, sizeof out);
+    CHECK(payload_is(out, n, "dev_connected"));
+
+    static const uint8_t  report[] = {0x01, 0x80, 0x80, 0x7F, 0x7F, 0x00, 0x00, 0x00};
+    tunnel_input_report_t input    = {.dev = 0, .length = sizeof report, .report = report};
+    n                              = tunnel_input_report_encode(&input, out, sizeof out);
+    CHECK(payload_is(out, n, "input"));
+
+    tunnel_dev_disconnected_t gone = {.dev = 1, .reason = 0x13};
+    n                              = tunnel_dev_disconnected_encode(&gone, out, sizeof out);
+    CHECK(payload_is(out, n, "dev_disconnected"));
+
+    tunnel_log_t log = {.level = TUNNEL_LOG_INFO, .length = 10, .text = "node ready"};
+    n                = tunnel_log_encode(&log, out, sizeof out);
+    CHECK(payload_is(out, n, "log"));
+
+    tunnel_ping_t ping = {.cookie = 1};
+    n                  = tunnel_ping_encode(&ping, out, sizeof out);
+    CHECK(payload_is(out, n, "ping"));
+
+    tunnel_ping_t pong = {.cookie = 0xDEADBEEF, .ping_time = 123456};
+    n                  = tunnel_pong_encode(&pong, out, sizeof out);
+    CHECK(payload_is(out, n, "pong"));
+
+    tunnel_error_t error = {.code = TUNNEL_ERROR_UNKNOWN_TYPE, .frame_type = 0x7F, .frame_seq = 7};
+    n                    = tunnel_error_encode(&error, out, sizeof out);
+    CHECK(payload_is(out, n, "error"));
+}
+
+static void received_messages_decode_from_the_vectors(void)
+{
+    const vector_frame_t  *f = vector("output");
+    tunnel_output_report_t output;
+    CHECK(tunnel_output_report_decode(f->payload, f->payload_length, &output));
+    CHECK(output.dev == 1 && output.report_type == TUNNEL_REPORT_OUTPUT && output.length == 2);
+    CHECK(output.report[0] == 1 && output.report[1] == 2);
+
+    tunnel_ping_t ping;
+    f = vector("ping");
+    CHECK(tunnel_ping_decode(f->payload, f->payload_length, &ping) && ping.cookie == 1);
+    f = vector("pong");
+    CHECK(tunnel_pong_decode(f->payload, f->payload_length, &ping));
+    CHECK(ping.cookie == 0xDEADBEEF && ping.ping_time == 123456);
+
+    tunnel_error_t error;
+    f = vector("error");
+    CHECK(tunnel_error_decode(f->payload, f->payload_length, &error));
+    CHECK(error.code == 1 && error.frame_type == 0x7F && error.frame_seq == 7);
+}
+
+static void short_payloads_are_refused(void)
+{
+    const uint8_t          bytes[8] = {0};
+    tunnel_output_report_t output;
+    tunnel_ping_t          ping;
+    tunnel_error_t         error;
+    CHECK(!tunnel_output_report_decode(bytes, 2, &output)); // no report byte
+    CHECK(!tunnel_ping_decode(bytes, 3, &ping));
+    CHECK(!tunnel_pong_decode(bytes, 7, &ping));
+    CHECK(!tunnel_error_decode(bytes, 3, &error));
+    // Longer is fine: later versions may add fields.
+    CHECK(tunnel_ping_decode(bytes, 8, &ping));
+}
+
+static void encoders_enforce_message_limits(void)
+{
+    static uint8_t         descriptor[TUNNEL_MAX_PAYLOAD];
+    static uint8_t         out[TUNNEL_MAX_PAYLOAD];
+    tunnel_dev_connected_t dev = {.name_length = 0, .descriptor = descriptor};
+
+    dev.descriptor_length = 0;
+    CHECK(tunnel_dev_connected_encode(&dev, out, sizeof out) == 0); // needs a descriptor
+    dev.descriptor_length = TUNNEL_MAX_PAYLOAD - 19;
+    CHECK(tunnel_dev_connected_encode(&dev, out, sizeof out) == TUNNEL_MAX_PAYLOAD);
+    dev.descriptor_length++;
+    CHECK(tunnel_dev_connected_encode(&dev, out, sizeof out) == 0); // one byte over
+
+    tunnel_input_report_t empty = {.dev = 0, .length = 0, .report = NULL};
+    CHECK(tunnel_input_report_encode(&empty, out, sizeof out) == 0);
+
+    static char  text[TUNNEL_MAX_LOG_TEXT + 50];
+    tunnel_log_t log = {.level = 1, .length = sizeof text, .text = text};
+    CHECK(tunnel_log_encode(&log, out, sizeof out) == 1 + TUNNEL_MAX_LOG_TEXT); // cut short
+}
+
+// =============================================================================
+// Entry point
+// =============================================================================
+
+int main(void)
+{
+    load_vectors();
+    printf("%zu frame and %zu stream vectors\n", vector_frame_count, vector_stream_count);
+    CHECK(vector_frame_count >= 12 && vector_stream_count >= 7);
+
+    RUN_TEST(crc_matches_the_check_value);
+    RUN_TEST(frames_encode_to_the_vectors);
+    RUN_TEST(frames_decode_whole_and_byte_by_byte);
+    RUN_TEST(streams_give_the_expected_frames);
+    RUN_TEST(encode_refuses_what_breaks_the_limits);
+    RUN_TEST(junk_is_counted);
+    RUN_TEST(node_messages_encode_to_the_vectors);
+    RUN_TEST(received_messages_decode_from_the_vectors);
+    RUN_TEST(short_payloads_are_refused);
+    RUN_TEST(encoders_enforce_message_limits);
+    return test_harness_summary();
+}

@@ -6,7 +6,9 @@ on Windows, uhid on Linux.
 
 **Current state:** the M2 spike. A USB/IP server on 127.0.0.1 serves demo
 devices (a mouse that moves in a circle, an Xbox 360 controller) to
-usbip-win2 or Linux `usbip attach`. There is no node communication yet.
+usbip-win2 or Linux `usbip attach`. M4 has started: `tunnel-check` talks to a
+node's USB tunnel, and `src/tunnel/` implements the tunnel protocol
+(`../protocol/tunnel.md`). The service doesn't run the tunnel yet.
 
 ## Layout
 
@@ -17,8 +19,11 @@ usbip-win2 or Linux `usbip attach`. There is no node communication yet.
 | `src/device.rs` | A virtual USB device: control requests, interrupt queues |
 | `src/server.rs` | USB/IP TCP server |
 | `src/demo_devices.rs` | The M2 demo mouse and Xbox 360 pad |
+| `src/tunnel/` | The node tunnel protocol: `frame` (frames, CRC, stream reader) and `message` (payloads) |
 | `src/bin/usbip-demo.rs` | Runs the M2 demo |
-| `tests/` | Integration tests that act as a USB/IP client over TCP |
+| `src/bin/tunnel-check.rs` | Checks each node's USB tunnel with the step 1 echo firmware |
+| `tests/usbip_enumeration.rs` | Acts as a USB/IP client over TCP |
+| `tests/tunnel_vectors.rs` | The tunnel codec against the shared `../protocol/vectors.txt` |
 
 ## Build and run
 

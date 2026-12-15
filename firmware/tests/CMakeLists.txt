@@ -35,3 +35,13 @@ add_executable(test_report_stats test_report_stats.c ${FIRMWARE_SRC}/report_stat
 target_include_directories(test_report_stats PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_report_stats PRIVATE ${TEST_WARNINGS})
 add_test(NAME report_stats COMMAND test_report_stats)
+
+add_executable(test_tunnel test_tunnel.c ${FIRMWARE_SRC}/tunnel_frame.c ${FIRMWARE_SRC}/tunnel_msg.c)
+target_include_directories(test_tunnel PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_tunnel PRIVATE ${TEST_WARNINGS})
+# The shared vectors, also read by the service's Rust tests.
+target_compile_definitions(test_tunnel PRIVATE
+    TUNNEL_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/vectors.txt"
+    _CRT_SECURE_NO_WARNINGS # fopen, sscanf and strtok are fine in a test
+)
+add_test(NAME tunnel COMMAND test_tunnel)

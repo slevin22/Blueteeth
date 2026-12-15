@@ -1,0 +1,159 @@
+/*
+ * Tunnel message payloads (protocol/tunnel.md §4): the node builds the ones
+ * it sends and reads the ones it receives.
+ *
+ * Encoders write a payload into `out` and return its length, or 0 if it
+ * doesn't fit (or, for DEV_CONNECTED, would break a limit). Decoders return
+ * false for a payload shorter than its layout; longer payloads are fine
+ * (later versions may add fields). Pointers in decoded structs point into the
+ * payload.
+ *
+ * Pure module: tested on the host against protocol/vectors.txt.
+ */
+
+#ifndef TUNNEL_MSG_H
+#define TUNNEL_MSG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    TUNNEL_PROTOCOL_VERSION = 1,
+
+    TUNNEL_TYPE_HELLO            = 0x01,
+    TUNNEL_TYPE_SYNC             = 0x02,
+    TUNNEL_TYPE_DEV_CONNECTED    = 0x10,
+    TUNNEL_TYPE_DEV_DISCONNECTED = 0x11,
+    TUNNEL_TYPE_INPUT_REPORT     = 0x12,
+    TUNNEL_TYPE_OUTPUT_REPORT    = 0x13,
+    TUNNEL_TYPE_PING             = 0x20,
+    TUNNEL_TYPE_PONG             = 0x21,
+    TUNNEL_TYPE_LOG              = 0x22,
+    TUNNEL_TYPE_ERROR            = 0x23,
+
+    TUNNEL_TRANSPORT_CLASSIC = 1,
+    TUNNEL_TRANSPORT_LE      = 2,
+
+    TUNNEL_ID_SOURCE_UNKNOWN = 0,
+    TUNNEL_ID_SOURCE_SIG     = 1,
+    TUNNEL_ID_SOURCE_USB     = 2,
+
+    TUNNEL_REPORT_OUTPUT  = 2,
+    TUNNEL_REPORT_FEATURE = 3,
+
+    TUNNEL_LOG_ERROR   = 1,
+    TUNNEL_LOG_WARNING = 2,
+    TUNNEL_LOG_INFO    = 3,
+    TUNNEL_LOG_DEBUG   = 4,
+
+    TUNNEL_ERROR_UNKNOWN_TYPE   = 1,
+    TUNNEL_ERROR_TOO_SHORT      = 2,
+    TUNNEL_ERROR_NO_DEVICE      = 3,
+    TUNNEL_ERROR_REPORT_REFUSED = 4,
+
+    TUNNEL_MAX_NAME     = 64,
+    TUNNEL_MAX_LOG_TEXT = 200,
+    TUNNEL_ADDRESS_LEN  = 6,
+};
+
+// =============================================================================
+// Types
+// =============================================================================
+
+typedef struct {
+    uint16_t protocol_version;
+    uint8_t  firmware_major;
+    uint8_t  firmware_minor;
+    uint8_t  firmware_patch;
+    uint8_t  max_devices;
+    uint16_t max_payload;
+} tunnel_hello_t;
+
+typedef struct {
+    uint8_t        dev;
+    uint8_t        transport;
+    uint8_t        address_type;
+    uint8_t        address[TUNNEL_ADDRESS_LEN]; // most significant byte first
+    uint8_t        id_source;
+    uint16_t       vendor_id;
+    uint16_t       product_id;
+    uint16_t       version;
+    uint8_t        name_length;
+    const char    *name; // UTF-8, not NUL-terminated
+    uint16_t       descriptor_length;
+    const uint8_t *descriptor;
+} tunnel_dev_connected_t;
+
+typedef struct {
+    uint8_t dev;
+    uint8_t reason;
+} tunnel_dev_disconnected_t;
+
+typedef struct {
+    uint8_t        dev;
+    uint16_t       length;
+    const uint8_t *report;
+} tunnel_input_report_t;
+
+typedef struct {
+    uint8_t        dev;
+    uint8_t        report_type;
+    uint16_t       length;
+    const uint8_t *report;
+} tunnel_output_report_t;
+
+typedef struct {
+    uint32_t cookie;
+    uint32_t ping_time; // PONG only
+} tunnel_ping_t;
+
+typedef struct {
+    uint8_t     level;
+    uint16_t    length;
+    const char *text;
+} tunnel_log_t;
+
+typedef struct {
+    uint8_t  code;
+    uint8_t  frame_type;
+    uint16_t frame_seq;
+} tunnel_error_t;
+
+// =============================================================================
+// Public API: node to service
+// =============================================================================
+
+size_t tunnel_hello_encode(const tunnel_hello_t *hello, uint8_t *out, size_t out_size);
+size_t tunnel_dev_connected_encode(const tunnel_dev_connected_t *dev, uint8_t *out,
+                                   size_t out_size);
+size_t tunnel_dev_disconnected_encode(const tunnel_dev_disconnected_t *dev, uint8_t *out,
+                                      size_t out_size);
+size_t tunnel_input_report_encode(const tunnel_input_report_t *report, uint8_t *out,
+                                  size_t out_size);
+// Text longer than TUNNEL_MAX_LOG_TEXT is cut short.
+size_t tunnel_log_encode(const tunnel_log_t *log, uint8_t *out, size_t out_size);
+
+// =============================================================================
+// Public API: service to node
+// =============================================================================
+
+bool tunnel_output_report_decode(const uint8_t *payload, size_t length,
+                                 tunnel_output_report_t *report);
+
+// =============================================================================
+// Public API: either way
+// =============================================================================
+
+size_t tunnel_ping_encode(const tunnel_ping_t *ping, uint8_t *out, size_t out_size);
+size_t tunnel_pong_encode(const tunnel_ping_t *pong, uint8_t *out, size_t out_size);
+size_t tunnel_error_encode(const tunnel_error_t *error, uint8_t *out, size_t out_size);
+bool   tunnel_ping_decode(const uint8_t *payload, size_t length, tunnel_ping_t *ping);
+bool   tunnel_pong_decode(const uint8_t *payload, size_t length, tunnel_ping_t *pong);
+bool   tunnel_error_decode(const uint8_t *payload, size_t length, tunnel_error_t *error);
+
+#endif

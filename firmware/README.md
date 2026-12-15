@@ -32,6 +32,7 @@ are kept working but only built for releases.
 | `src/console.*`, `src/discovery.*` | Serial console and the `scan` command |
 | `src/hid_classic.*`, `src/hid_le.*` | Classic and BLE HID hosts |
 | `src/report_log.*`, `src/report_stats.*` | Printing and timing of HID reports (`stats`) |
+| `src/tunnel_frame.*`, `src/tunnel_msg.*` | Tunnel protocol (`../protocol/tunnel.md`): frames, stream reader, message payloads |
 | `src/usb_descriptors.*` | M4 USB identity: composite device and Microsoft OS 2.0 descriptors |
 | `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface |
 | `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |

@@ -137,6 +137,8 @@ pico_add_extra_outputs(roamba_m1)
 
 set(M4_SOURCES
     ${M1_SOURCES}
+    src/tunnel_frame.c
+    src/tunnel_msg.c
     src/usb_descriptors.c
     src/usb_link.c
 )
