@@ -1,0 +1,17 @@
+# Build output normally lives outside this synced folder
+# (%USERPROFILE%\.cache\bt-roam, CARGO_TARGET_DIR); these catch in-tree builds.
+/service/target/
+/firmware/build*/
+/firmware/tests/build*/
+
+# Serial logs and bond exports can contain keys (standards §1.2).
+*.log
+*bonds*.txt
+*export*.txt
+
+# Editor and OS noise
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store

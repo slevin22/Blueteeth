@@ -1,0 +1,47 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "windows-base",
+            "hidden": true,
+            "description": "Tools as installed on the owner's Windows PC (see HANDOFF.md, 'Local toolchain'). The explicit paths stop older copies elsewhere on PATH (DaisyToolchain) from being used.",
+            "generator": "Ninja",
+            "binaryDir": "$env{USERPROFILE}/.cache/bt-roam/firmware/${presetName}",
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+            "cacheVariables": {
+                "PICO_SDK_PATH":       "$env{USERPROFILE}/.pico-sdk/sdk/2.2.0",
+                "PICO_TOOLCHAIN_PATH": "C:/Program Files (x86)/Arm GNU Toolchain arm-none-eabi/14.2 rel1",
+                "picotool_DIR":        "$env{USERPROFILE}/.pico-sdk/picotool/2.2.0-a4/picotool",
+                "pioasm_DIR":          "$env{USERPROFILE}/.pico-sdk/tools/2.2.0/pioasm"
+            }
+        },
+        {
+            "name": "linux-base",
+            "hidden": true,
+            "description": "Linux: arm-none-eabi-gcc from PATH, Pico SDK from PICO_SDK_PATH; the SDK builds picotool and pioasm itself.",
+            "generator": "Ninja",
+            "binaryDir": "$env{HOME}/.cache/bt-roam/firmware/${presetName}",
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+            "cacheVariables": {
+                "PICO_SDK_PATH": "$env{PICO_SDK_PATH}"
+            }
+        },
+
+        { "name": "pimoroni",       "inherits": "windows-base", "displayName": "Pimoroni Pico Plus 2 W (day to day)", "cacheVariables": { "PICO_BOARD": "pimoroni_pico_plus2_w_rp2350" } },
+        { "name": "pico2_w",        "inherits": "windows-base", "displayName": "Pico 2 W (releases)",                  "cacheVariables": { "PICO_BOARD": "pico2_w" } },
+        { "name": "pico_w",         "inherits": "windows-base", "displayName": "Pico W (releases)",                    "cacheVariables": { "PICO_BOARD": "pico_w" } },
+
+        { "name": "linux-pimoroni", "inherits": "linux-base",   "displayName": "Pimoroni Pico Plus 2 W (Linux)",       "cacheVariables": { "PICO_BOARD": "pimoroni_pico_plus2_w_rp2350" } },
+        { "name": "linux-pico2_w",  "inherits": "linux-base",   "displayName": "Pico 2 W (Linux)",                     "cacheVariables": { "PICO_BOARD": "pico2_w" } },
+        { "name": "linux-pico_w",   "inherits": "linux-base",   "displayName": "Pico W (Linux)",                       "cacheVariables": { "PICO_BOARD": "pico_w" } }
+    ],
+    "buildPresets": [
+        { "name": "pimoroni",       "configurePreset": "pimoroni" },
+        { "name": "pico2_w",        "configurePreset": "pico2_w" },
+        { "name": "pico_w",         "configurePreset": "pico_w" },
+        { "name": "linux-pimoroni", "configurePreset": "linux-pimoroni" },
+        { "name": "linux-pico2_w",  "configurePreset": "linux-pico2_w" },
+        { "name": "linux-pico_w",   "configurePreset": "linux-pico_w" }
+    ]
+}

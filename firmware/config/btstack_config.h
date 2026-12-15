@@ -1,0 +1,99 @@
+/*
+ * BTstack configuration for BT Roam nodes.
+ *
+ * BTstack reads this header by name. ENABLE_BLE and ENABLE_CLASSIC come from
+ * the pico_btstack_ble / pico_btstack_classic CMake libraries. Values follow
+ * the Pico SDK examples' CYW43 settings except where noted; the limits are
+ * sized for plan §1's five simultaneous devices.
+ */
+
+#ifndef BTSTACK_CONFIG_H
+#define BTSTACK_CONFIG_H
+
+// =============================================================================
+// Features
+// =============================================================================
+
+// BTstack's info log prints raw keys (log_info_key in sm.c, and the HCI dump
+// shows link keys and LTKs inside packets). Standards §1.2: never log keys,
+// so it is only on in debug builds made with -DBT_ROAM_DEBUG_HCI_DUMP=ON,
+// whose logs must not be shared or kept.
+#if BT_ROAM_DEBUG_HCI_DUMP
+#define ENABLE_LOG_INFO
+#endif
+#define ENABLE_LOG_ERROR
+#define ENABLE_PRINTF_HEXDUMP
+
+// Serial console input on the run loop (btstack_stdin_pico.c).
+#define HAVE_BTSTACK_STDIN
+
+#ifdef ENABLE_BLE
+#define ENABLE_LE_CENTRAL
+// Nodes never advertise, but BTstack's hci.c (in the SDK 2.2.0 copy) reads
+// peripheral-only state outside its #ifdef, so a central-only build fails.
+#define ENABLE_LE_PERIPHERAL
+#define ENABLE_LE_SECURE_CONNECTIONS
+#define ENABLE_LE_PRIVACY_ADDRESS_RESOLUTION
+#define ENABLE_LE_DATA_LENGTH_EXTENSION
+#define ENABLE_GATT_CLIENT_PAIRING
+#define ENABLE_L2CAP_LE_CREDIT_BASED_FLOW_CONTROL_MODE
+#endif
+
+#ifdef ENABLE_CLASSIC
+#define ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE
+#endif
+
+// =============================================================================
+// Buffers and limits
+// =============================================================================
+
+// Must be a multiple of 4 for the CYW43 transport.
+#define HCI_OUTGOING_PRE_BUFFER_SIZE 4
+#define HCI_ACL_CHUNK_SIZE_ALIGNMENT 4
+
+#ifdef ENABLE_CLASSIC
+#define HCI_ACL_PAYLOAD_SIZE (1691 + 4)
+#else
+#define HCI_ACL_PAYLOAD_SIZE (255 + 4)
+#endif
+
+// Five devices (plan §1) plus one spare for a pairing attempt.
+#define MAX_NR_HCI_CONNECTIONS      6
+#define MAX_NR_GATT_CLIENTS         5
+#define MAX_NR_L2CAP_SERVICES       4
+#define MAX_NR_L2CAP_CHANNELS       12 // HID Classic: control + interrupt per device
+#define MAX_NR_SM_LOOKUP_ENTRIES    3
+#define MAX_NR_WHITELIST_ENTRIES    16
+#define MAX_NR_LE_DEVICE_DB_ENTRIES 16
+#define MAX_NR_HID_HOST_CONNECTIONS 5
+#define MAX_NR_HIDS_CLIENTS         5
+
+// Fewer controller buffers than the CYW43 offers, so the shared SPI bus
+// between the RP2 and the radio can't be overrun.
+#define MAX_NR_CONTROLLER_ACL_BUFFERS 3
+#define MAX_NR_CONTROLLER_SCO_PACKETS 3
+
+#define ENABLE_HCI_CONTROLLER_TO_HOST_FLOW_CONTROL
+#define HCI_HOST_ACL_PACKET_LEN (255 + 4)
+#define HCI_HOST_ACL_PACKET_NUM 3
+#define HCI_HOST_SCO_PACKET_LEN 120
+#define HCI_HOST_SCO_PACKET_NUM 3
+
+// Bonds: link keys and the LE device database, in flash via BTstack's TLV.
+#define NVM_NUM_DEVICE_DB_ENTRIES 16
+#define NVM_NUM_LINK_KEYS         16
+
+// No malloc (standards §3.3), so the ATT database has a fixed size.
+#define MAX_ATT_DB_SIZE 512
+
+// =============================================================================
+// Platform
+// =============================================================================
+
+#define HAVE_EMBEDDED_TIME_MS
+#define HAVE_ASSERT
+#define HCI_RESET_RESEND_TIMEOUT_MS 1000
+#define ENABLE_SOFTWARE_AES128
+#define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS
+
+#endif // BTSTACK_CONFIG_H

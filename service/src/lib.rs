@@ -1,0 +1,19 @@
+//! BT Roam service library.
+//!
+//! - [`usbip`]: USB/IP wire format (encode/decode), independent of I/O.
+//! - [`descriptors`]: builders for USB descriptors.
+//! - [`device`]: a virtual USB device: descriptors, standard and HID control
+//!   requests, and interrupt endpoint queues.
+//! - [`server`]: a USB/IP server that serves virtual devices to a client such
+//!   as usbip-win2 (normally on 127.0.0.1).
+//! - [`demo_devices`]: the M2 spike's circle mouse and Xbox 360 pad.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
+pub mod demo_devices;
+pub mod descriptors;
+pub mod device;
+pub mod server;
+pub mod usbip;

@@ -1,0 +1,138 @@
+# Handoff: BT Roam
+
+Read this first, then `docs/plan.md`, which holds the full design.
+
+## What the project is
+A Bluetooth "roaming" system for a stationary PC. Each room has a USB extender to the PC, with a **Pimoroni Pico Plus 2 W** ("node") plugged into it. All nodes share one Bluetooth identity, so a keyboard, mouse or controller paired once connects in either room. Nodes tunnel raw HID data over USB to a service on the PC, which creates one virtual device per Bluetooth device.
+
+## Decisions already made with the owner (don't re-litigate)
+- **Hardware:** 2× Pimoroni Pico Plus 2 W, **both arrived and connected to the owner's PC**. No Debug Probe yet, though one is recommended; until then, logs go over USB CDC stdio. The firmware must also build for `pico2_w` and `pico_w` (RP2040).
+- **Up to 5 devices active at once**, on a single node if needed. The owner rejected designs with one board per device.
+- **Host OS:** Windows **and** Linux.
+  - Windows: a USB/IP server on localhost plus the usbip-win2 driver.
+  - Linux: uhid with `BUS_BLUETOOTH`, so no controller translation is needed; USB/IP + `vhci-hcd` is the fallback.
+- **Languages:** firmware in **C** (Pico SDK 2.x, BTstack, TinyUSB, CMake); service in **Rust**, cross-platform, with `nusb` for USB, a local web UI, and a Windows service / systemd unit.
+- **Node selection when both rooms are in range** (plan §3.4):
+  - BLE: the service picks the node with the strongest RSSI.
+  - Classic: drop weak links, then deny that device on the dropping node for a while.
+  - Build first-come coordination first (M7), then this (M7b).
+- **Naming:** keep calling the boards "nodes" in the docs. The owner may ask to rename them "receivers" later; **don't rename them unless asked.**
+- **Plan is complete through Linux support.** `docs/plan.md` is the source of truth.
+
+## Coding standards (done, approved 2026-12-15)
+`docs/CODING_STANDARDS.md` is written and the owner approved it. It **adds to** the owner's general standards at `3 Resources/Claude Standards/CODING_STANDARDS.md` (in the owner's Documents tree), which apply in full: vertical alignment, section banners, comments explain *why* and never record history, Conventional Commits, no new branches unless asked. Read both. Original brief, kept for reference:
+- **General:**
+  - Comments explain *why*.
+  - Protocol constants are named, and cite their spec section.
+  - All data from the radio or USB is untrusted, so bounds-check every length.
+  - Never log link keys or LTK/IRK.
+  - Unit tests for pure logic.
+  - Formatters and linters are enforced.
+- **Rust:**
+  - `rustfmt`; `clippy -D warnings`.
+  - No `unwrap`/`expect` outside tests or startup invariants.
+  - Typed error enums in the library.
+  - `#![forbid(unsafe_code)]` except in platform backend modules, which need `// SAFETY:` comments.
+  - Doc comments on public items.
+  - Platform code behind `cfg`, inside backend modules.
+  - Minimal, vetted dependencies.
+- **C (firmware):**
+  - C11 (gnu11), with a `.clang-format`; `-Wall -Wextra -Werror`.
+  - `snake_case`, with a module prefix per file (`tunnel_`, `bonds_`, ...); `static` for file-local symbols.
+  - Fixed-width integer types; explicit endianness helpers.
+  - No `malloc` and no VLAs.
+  - Never block in BTstack or TinyUSB callbacks.
+  - `static_assert` on wire struct sizes.
+  - Pure modules also compile on the host for unit tests.
+- **CI:** `cargo fmt --check`, `cargo clippy`, `cargo test`, and firmware builds for all three boards.
+
+## Current state of the files (2026-12-15)
+| Path | State |
+|---|---|
+| `docs/plan.md` | **Complete.** Latest plan (§3.4 arbitration, Linux support). |
+| `docs/CODING_STANDARDS.md` | **Approved.** |
+| `bt-roaming-plan.md` (root) | Older, Windows-only copy of the plan. Superseded by `docs/plan.md`; left in place for the owner to decide. |
+| `service/` | **M2 Windows spike done and passing** `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test` (44 unit + 6 TCP integration tests). Modules: `usbip` (wire format), `descriptors`, `device` (standard/HID control, IN queue, unlink), `server` (threaded TCP, one client per device), `demo_devices` (circle mouse 1209:0001, Xbox 360 045E:028E). Bin `usbip-demo [mouse\|x360]`. Toolchain pinned to 1.100.1. |
+| `docs/tests/M2-windows-usbip.md` | Written. **Waiting for the owner to run it and report back.** |
+| `firmware/` | Two images, both building clean for the Pimoroni with `-Werror` and clang-format clean. **`bt_roam_m0`** (`src/m0_main.c`): bring-up, **passed**. **`bt_roam_m1`** (address cloning, plan §7 M1): `m1_main.c` plus modules `identity` (shared address + IR/ER in TLV), `bonds` (list/export/import/forget), `bond_text` (pure text format for export/import lines), `console` (serial commands; `help` lists them), `discovery` (`scan`), `hid_classic` (BTstack hid_host), `hid_le` (hids_client, continuous scan, reconnects to bonded devices incl. RPA resolution), `report_log` (rate-limited report printing). Each HID module logs whether a link was encrypted with **STORED** keys or a **NEW** pairing: that's the M1 evidence. |
+| `firmware/tests/` | Host unit tests for pure modules (own CMake project, LLVM clang, preset `host`; `ctest --preset host`). `test_bond_text.c`: 65 checks pass. |
+| `docs/tests/M1-address-cloning.md` | Written. **Waiting for the owner to pair real devices and report back.** |
+| `firmware/CMakePresets.json` | **How to build.** Windows presets `pimoroni` (day to day), `pico2_w` and `pico_w` (releases), with all tool paths built in. Linux presets `linux-*` are untested; they're for releases and CI. Build with `cmake --preset pimoroni` and then `cmake --build --preset pimoroni`. This replaced a PowerShell build script, because the owner said general standards §1 (language choice) doesn't apply and tooling must work on Windows and Linux. |
+| `docs/tests/M0-bringup.md` | **Passed** on both nodes (2026-12-15); owner confirmed the LED. |
+
+**Nodes (both run `bt_roam_m1` as of 2026-12-15):**
+
+| Node | Unique ID | Factory BD_ADDR | Port on this PC |
+|---|---|---|---|
+| A | `2307530000006681` | `28:CD:C1:00:00:A1`, **the shared address** | COM3 |
+| B | `D04C810000004002` | `28:CD:C1:00:00:A9` | COM6 |
+
+- Both are Raspberry Pi OUIs, read from the radio's OTP as MAC + 1.
+- **Node B already holds node A's identity** (address, IR, ER), copied by a script that passed `export` lines port-to-port without displaying them. B's `addr` shows active address `28:CD:C1:00:00:A1`, so the BD_ADDR override works on hardware. No bonds yet on either node.
+- **Reading serial without a terminal program:** `System.IO.Ports.SerialPort` with `DtrEnable = $true` (the SDK's USB stdio waits for DTR). Never send `export` from an agent session in a way that prints its output: it contains keys.
+- **Reflashing without BOOTSEL works:** `picotool load -x <file>.uf2 -t uf2 --ser <unique ID> -f` (device-selection options go after the file). Tested on both nodes.
+- **HCI dump is now opt-in:** `-DBT_ROAM_DEBUG_HCI_DUMP=ON` (default OFF) turns on the dump and BTstack's info log. Both print raw keys (`log_info_key` in `sm.c`, link keys inside HCI packets), so the plan's always-on dump would break standards §1.2. `BT_ROAM_BOND_EXPORT` (default ON) gates the `export` command; turn it off or remove it before M6.
+- **IR/ER:** `sm_set_ir`/`sm_set_er` are ignored whenever a TLV exists (always on Pico). The SM loads TLV tags `SMIR`/`SMER` at HCI_STATE_WORKING, so `identity_import` writes those tags (plus our `BRAD` address tag) and the node reboots.
+
+**Owner's build scope:** routine builds are Pimoroni firmware plus the Windows service only. Build `pico2_w`/`pico_w`, or for Linux, only on request or for a release.
+
+**BTstack config quirk:** `ENABLE_LE_PERIPHERAL` must stay defined even though nodes never advertise. SDK 2.2.0's `hci.c` reads `le_advertisements_state` outside its `#ifdef`, so a central-only build doesn't compile.
+
+**Git:** the owner asked for a repository on 2026-12-15. It's initialised on `main` with a root `.gitignore`. **Nothing is committed yet**; commit only when the owner asks.
+
+**Unverified in the spike:** RET_SUBMIT sends `number_of_packets = 0` for non-isochronous URBs (as the Linux stub does); the protocol doc's alternative is 0xFFFFFFFF. If usbip-win2 rejects replies, check this first. The Xbox 360 "unknown" 0x21 descriptor bytes come from open-source XInput projects, not a dump we took. `xusb22` may also send vendor requests we stall; the demo logs them.
+
+## Findings this session
+- **Board name confirmed:** `pimoroni_pico_plus2_w_rp2350` exists in SDK 2.2.0 (plan §8 item 5 resolved).
+- **BD_ADDR override timing:** in SDK 2.2.0, `hci_transport_cyw43_open()` (`btstack_hci_transport_cyw43.c` lines 73–95) calls `hci_set_bd_addr(wifi MAC + 1)`. `open()` runs inside `hci_power_control(HCI_POWER_ON)`, so a `hci_set_bd_addr()` made *before* power-on is overwritten. Call it right after `hci_power_control(HCI_POWER_ON)` returns: the chipset's set-address vendor command is only sent later in the HCI init sequence. Wrapping the transport's `open` is the more robust alternative. **Confirmed on hardware in M1** (`identity_power_on()` in `firmware/src/identity.c`).
+
+## Local toolchain (installed 2026-12-15)
+| Tool | Where |
+|---|---|
+| Rust 1.100.1 (rustup), MSVC Build Tools 2022 | `%USERPROFILE%\.cargo`, VS Build Tools |
+| Pico SDK 2.2.0 + submodules | `C:\Users\you\.pico-sdk\sdk\2.2.0`; `PICO_SDK_PATH` user env var points there |
+| CMake 4.4, Ninja, LLVM 23 (clang-format), Arm GNU Toolchain 14.2 | winget; Arm GCC at `C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1` |
+| picotool 2.2.0-a4, pioasm 2.2.0 (official prebuilt, raspberrypi/pico-sdk-tools) | `%USERPROFILE%\.pico-sdk\picotool\2.2.0-a4\picotool`, `%USERPROFILE%\.pico-sdk\tools\2.2.0\pioasm`; `picotool_DIR` / `pioasm_DIR` user env vars. Needed because the SDK otherwise builds them from source with whatever host g++ is on PATH, which fails here. |
+| Firmware build output | `%USERPROFILE%\.cache\bt-roam\firmware\<preset>` |
+
+An older Arm GCC 10.2 and clang-format 10 from `C:\Program Files\DaisyToolchain\bin` are on PATH first; they're for another project. Don't use them here: pass the 14.2 toolchain to CMake with `PICO_TOOLCHAIN_PATH`, and call LLVM's clang-format by its full path.
+
+## Next steps, in order
+1. ~~Write `docs/CODING_STANDARDS.md` and get the owner's OK.~~ Done.
+2. **M2 spike, service.** The Windows half is done; the rest is still open:
+   - `usbip.rs`: wire encode/decode, big-endian. It needs:
+     - `OP_REQ_DEVLIST` 0x8005 / `OP_REP_DEVLIST` 0x0005, and `OP_REQ_IMPORT` 0x8003 / `OP_REP_IMPORT` 0x0003, both version 0x0111.
+     - `CMD_SUBMIT`=1, `CMD_UNLINK`=2, `RET_SUBMIT`=3, `RET_UNLINK`=4, with 48-byte headers.
+     - Speed full = 2.
+     - Status codes: stall `-EPIPE` (-32); successful unlink `-ECONNRESET` (-104), sent **without** a `RET_SUBMIT` for the unlinked URB.
+   - `device.rs`: standard and HID class control requests; interrupt IN queue with pending URBs and buffered reports; OUT and `SET_REPORT` callbacks; a vendor-control hook for Xbox 360 and MS OS descriptors.
+   - `server.rs`: a threaded TCP server on 127.0.0.1:3240.
+   - `bin/usbip-demo.rs`:
+     - A mouse that moves in a circle, using pid.codes test VID/PID 0x1209:0x0001.
+     - An `x360` mode: VID/PID 045E:028E; vendor class FF/FF/FF device; a 48-byte config with interface FF/5D/01, the 16-byte 0x21 descriptor, EP 0x81 IN (32 bytes, interval 1) and EP 0x02 OUT (32 bytes, interval 8); 20-byte input reports.
+   - A test client in `tests/` that enumerates over TCP.
+   - **Linux uhid backend** plus a demo; it can be tested on any Linux PC.
+   - Write `docs/tests/M2-*.md` for the owner (usbip-win2 install, `usbip attach -r 127.0.0.1 -b 1-1`).
+3. ~~**M0/M1 firmware.**~~ Done: built, flashed to both nodes, console smoke-tested, identity copied to B. **Waiting on the owner's device test** (`docs/tests/M1-address-cloning.md`). Original brief:
+   - CMake project, board `pimoroni_pico_plus2_w_rp2350`; verify the name in `pico-sdk/src/boards/include/boards/`.
+   - Override the BD_ADDR. The SDK's `src/rp2_common/pico_cyw43_driver/btstack_hci_transport_cyw43.c` calls `hci_set_bd_addr()` with the Wi-Fi MAC + 1; check where, so our address isn't overwritten.
+   - Set fixed LE IR/ER (`sm_set_ir` / `sm_set_er`) and use the public address for LE (`gap_random_address_set_mode(GAP_RANDOM_ADDRESS_TYPE_OFF)`).
+   - A serial console over USB CDC with commands `scan`, `pair`, `bonds`, `export`, `import`, `addr`, so the owner can copy a bond from node A to node B by hand.
+   - Base it on BTstack's `hid_host_demo.c` (Classic) and `hog_host_demo.c` (BLE).
+   - Write `docs/tests/M1-address-cloning.md` with exact steps and what to report back.
+4. Then follow plan §7 (M3 onward).
+
+## Still needed from the owner
+- Exact controller, keyboard and mouse models, which set the order of family profiles.
+- Windows version, and which Linux distro (if any) they'll use.
+- Games with kernel anti-cheat, to test against usbip-win2 virtual devices.
+
+### M2 status detail
+Done: `usbip.rs`, `device.rs`, `server.rs`, `bin/usbip-demo.rs`, the TCP test client (`service/tests/usbip_enumeration.rs`), and `docs/tests/M2-windows-usbip.md`.
+Still to do:
+- The Linux uhid backend plus its demo. Plain `write()` of `struct uhid_event` to `/dev/uhid` needs no `unsafe`. Its doc goes in `docs/tests/M2-linux-uhid.md`.
+- Latency measurement for M2. The test doc says it's not measured yet.
+
+## Environment notes
+- This project now lives on the owner's Windows PC in a synced (Filen) folder. Keep build output out of it: the sessions so far built with `CARGO_TARGET_DIR` set to a scratch folder. The owner hasn't yet decided where build output goes long-term.
+- The agent can't touch hardware. For every hardware step, give the owner exact instructions and say what to report back.

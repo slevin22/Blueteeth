@@ -1,0 +1,32 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "host",
+            "displayName": "Host unit tests (LLVM clang, Windows)",
+            "generator": "Ninja",
+            "binaryDir": "$env{USERPROFILE}/.cache/bt-roam/firmware-tests",
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+            "cacheVariables": {
+                "CMAKE_C_COMPILER":  "C:/Program Files/LLVM/bin/clang.exe",
+                "CMAKE_RC_COMPILER": "C:/Program Files/LLVM/bin/llvm-rc.exe"
+            }
+        },
+        {
+            "name": "linux-host",
+            "displayName": "Host unit tests (Linux)",
+            "generator": "Ninja",
+            "binaryDir": "$env{HOME}/.cache/bt-roam/firmware-tests",
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+        }
+    ],
+    "buildPresets": [
+        { "name": "host",       "configurePreset": "host" },
+        { "name": "linux-host", "configurePreset": "linux-host" }
+    ],
+    "testPresets": [
+        { "name": "host",       "configurePreset": "host",       "output": { "outputOnFailure": true } },
+        { "name": "linux-host", "configurePreset": "linux-host", "output": { "outputOnFailure": true } }
+    ]
+}

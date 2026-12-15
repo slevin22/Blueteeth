@@ -1,0 +1,4 @@
+# Pinned so every machine and CI lints with the same clippy (standards §2.1).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

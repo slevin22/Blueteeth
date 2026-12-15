@@ -1,0 +1,143 @@
+/*
+ * BT Roam firmware, M1 address-cloning image (plan §7, M1).
+ *
+ * The go/no-go test for the whole design: two nodes share one Bluetooth
+ * identity (address, IR/ER, bonds), and a device paired with node A
+ * reconnects to node B without pairing again.
+ *
+ * Each node is a Classic and LE HID host driven from the serial console.
+ * Identity and bonds are copied from A to B by hand with `export` and
+ * `import` (secure sync between nodes comes in M6).
+ *
+ * LED: slow blink = idle, fast blink = scanning, solid = a device connected.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "btstack.h"
+#include "console.h"
+#include "discovery.h"
+#include "hci_dump_embedded_stdout.h"
+#include "hid_classic.h"
+#include "hid_le.h"
+#include "identity.h"
+#include "pico/cyw43_arch.h"
+#include "pico/stdlib.h"
+#include "pico/unique_id.h"
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    M1_LED_SLOW_MS  = 500,
+    M1_LED_FAST_MS  = 100,
+    M1_LED_CHECK_MS = 100, // how often a solid LED re-checks the state
+};
+
+// =============================================================================
+// State
+// =============================================================================
+
+static btstack_timer_source_t                 m1_led_timer;
+static btstack_packet_callback_registration_t m1_hci_registration;
+static bool                                   m1_led_on;
+
+// =============================================================================
+// Callbacks (run on the BTstack run loop; must not block)
+// =============================================================================
+
+static void m1_on_led(btstack_timer_source_t *timer)
+{
+    uint32_t next_ms;
+    if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
+        m1_led_on = true;
+        next_ms   = M1_LED_CHECK_MS;
+    } else {
+        m1_led_on = !m1_led_on;
+        next_ms   = discovery_active() ? M1_LED_FAST_MS : M1_LED_SLOW_MS;
+    }
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, m1_led_on);
+    btstack_run_loop_set_timer(timer, next_ms);
+    btstack_run_loop_add_timer(timer);
+}
+
+static void m1_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET ||
+        hci_event_packet_get_type(packet) != BTSTACK_EVENT_STATE) {
+        return;
+    }
+    switch (btstack_event_state_get_state(packet)) {
+    case HCI_STATE_WORKING:
+        printf("[m1] radio on\n");
+        identity_print_status();
+        break;
+    case HCI_STATE_OFF:
+        printf("[m1] radio off\n");
+        break;
+    default:
+        break;
+    }
+}
+
+// =============================================================================
+// Entry point
+// =============================================================================
+
+int main(void)
+{
+    stdio_init_all();
+
+    char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
+    pico_get_unique_board_id_string(board_id, sizeof board_id);
+    printf("[m1] BT Roam M1 address cloning, board %s, unique ID %s\n", BT_ROAM_BOARD_NAME,
+           board_id);
+
+    // Also sets up BTstack on the CYW43 transport and the flash TLV store.
+    if (cyw43_arch_init() != 0) {
+        printf("[m1] CYW43 init failed; halting\n");
+        return 1;
+    }
+
+#if BT_ROAM_DEBUG_HCI_DUMP
+    printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");
+    hci_dump_init(hci_dump_embedded_stdout_get_instance());
+#endif
+
+    l2cap_init();
+    sm_init();
+    // A display but no keyboard: keyboards show a passkey to type in, other
+    // devices use Just Works. Secure Connections preferred; always bond.
+    sm_set_io_capabilities(IO_CAPABILITY_DISPLAY_ONLY);
+    sm_set_authentication_requirements(SM_AUTHREQ_SECURE_CONNECTION | SM_AUTHREQ_BONDING);
+    gatt_client_init();
+
+    // LE connections use the shared public address, never a random one, so
+    // every node looks the same to a device (plan §3.1).
+    gap_random_address_set_mode(GAP_RANDOM_ADDRESS_TYPE_OFF);
+
+    hid_classic_init();
+    hid_le_init();
+    discovery_init();
+
+    m1_hci_registration.callback = &m1_on_hci_event;
+    hci_add_event_handler(&m1_hci_registration);
+
+    btstack_run_loop_set_timer_handler(&m1_led_timer, &m1_on_led);
+    btstack_run_loop_set_timer(&m1_led_timer, M1_LED_SLOW_MS);
+    btstack_run_loop_add_timer(&m1_led_timer);
+
+    console_init();
+    identity_power_on();
+    btstack_run_loop_execute();
+    return 0;
+}

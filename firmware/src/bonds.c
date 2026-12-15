@@ -1,0 +1,216 @@
+/*
+ * Bond storage: list, export and import. See bonds.h.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include "bonds.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "btstack.h"
+#include "identity.h"
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+// Reads LE device DB entry `index`. False for an empty slot.
+static bool bonds_le_entry(int index, bond_le_t *out)
+{
+    int      address_type = BD_ADDR_TYPE_UNKNOWN;
+    sm_key_t irk;
+    le_device_db_info(index, &address_type, out->address, irk);
+    if (address_type == BD_ADDR_TYPE_UNKNOWN) {
+        return false;
+    }
+
+    int key_size          = 0;
+    int authenticated     = 0;
+    int authorized        = 0;
+    int secure_connection = 0;
+    le_device_db_encryption_get(index, &out->ediv, out->rand, out->ltk, &key_size, &authenticated,
+                                &authorized, &secure_connection);
+
+    memcpy(out->irk, irk, BOND_TEXT_KEY_LEN);
+    out->address_type      = (uint8_t)address_type;
+    out->key_size          = (uint8_t)key_size;
+    out->authenticated     = authenticated != 0;
+    out->authorized        = authorized != 0;
+    out->secure_connection = secure_connection != 0;
+    return true;
+}
+
+static int bonds_le_find(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    for (int index = 0; index < le_device_db_max_count(); index++) {
+        int       entry_type = BD_ADDR_TYPE_UNKNOWN;
+        bd_addr_t entry_address;
+        sm_key_t  irk;
+        le_device_db_info(index, &entry_type, entry_address, irk);
+        if (entry_type == (int)address_type &&
+            memcmp(entry_address, address, BOND_TEXT_ADDRESS_LEN) == 0) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+static bool bonds_import_le(const bond_le_t *le)
+{
+    // Replace rather than duplicate an existing entry for the same device.
+    int existing = bonds_le_find(le->address_type, le->address);
+    if (existing >= 0) {
+        le_device_db_remove(existing);
+    }
+
+    bd_addr_t address;
+    sm_key_t  irk;
+    uint8_t   rand[BOND_TEXT_RAND_LEN];
+    sm_key_t  ltk;
+    memcpy(address, le->address, sizeof address);
+    memcpy(irk, le->irk, sizeof irk);
+    memcpy(rand, le->rand, sizeof rand);
+    memcpy(ltk, le->ltk, sizeof ltk);
+
+    int index = le_device_db_add(le->address_type, address, irk);
+    if (index < 0) {
+        return false;
+    }
+    le_device_db_encryption_set(index, le->ediv, rand, ltk, le->key_size, le->authenticated,
+                                le->authorized, le->secure_connection);
+    memset(ltk, 0, sizeof ltk);
+    return true;
+}
+
+static bool bonds_import_classic(const bond_classic_t *classic)
+{
+    bd_addr_t  address;
+    link_key_t key;
+    memcpy(address, classic->address, sizeof address);
+    memcpy(key, classic->link_key, sizeof key);
+    gap_store_link_key_for_bd_addr(address, key, (link_key_type_t)classic->key_type);
+    memset(key, 0, sizeof key);
+    return true;
+}
+
+#if BT_ROAM_BOND_EXPORT
+static void bonds_print_record(const bond_record_t *record)
+{
+    char line[BOND_TEXT_MAX_LINE];
+    if (bond_text_format(record, line, sizeof line) > 0) {
+        printf("%s\n", line);
+    }
+    memset(line, 0, sizeof line);
+}
+#endif
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+void bonds_list(void)
+{
+    int count = 0;
+
+    btstack_link_key_iterator_t iterator;
+    if (gap_link_key_iterator_init(&iterator)) {
+        bd_addr_t       address;
+        link_key_t      key;
+        link_key_type_t type;
+        while (gap_link_key_iterator_get_next(&iterator, address, key, &type)) {
+            printf("[bonds] classic %s, link key type %u\n", bd_addr_to_str(address),
+                   (unsigned)type);
+            count++;
+        }
+        memset(key, 0, sizeof key);
+        gap_link_key_iterator_done(&iterator);
+    }
+
+    for (int index = 0; index < le_device_db_max_count(); index++) {
+        bond_le_t le;
+        if (bonds_le_entry(index, &le)) {
+            printf("[bonds] le      %s (%s), key size %u, %s\n", bd_addr_to_str(le.address),
+                   le.address_type == BD_ADDR_TYPE_LE_PUBLIC ? "public" : "random",
+                   (unsigned)le.key_size, le.secure_connection ? "secure connections" : "legacy");
+            count++;
+        }
+        memset(&le, 0, sizeof le);
+    }
+
+    printf("[bonds] %d bond(s)\n", count);
+}
+
+void bonds_export(void)
+{
+#if BT_ROAM_BOND_EXPORT
+    bond_record_t record;
+
+    record.kind = BOND_RECORD_IDENTITY;
+    if (!identity_export(&record.as.identity)) {
+        printf("[bonds] identity keys not stored yet; wait for the radio to start\n");
+        return;
+    }
+    printf("[bonds] --- copy the lines below into the other node, each as: import <line> ---\n");
+    bonds_print_record(&record);
+
+    btstack_link_key_iterator_t iterator;
+    if (gap_link_key_iterator_init(&iterator)) {
+        link_key_type_t type;
+        record.kind = BOND_RECORD_CLASSIC;
+        while (gap_link_key_iterator_get_next(&iterator, record.as.classic.address,
+                                              record.as.classic.link_key, &type)) {
+            record.as.classic.key_type = (uint8_t)type;
+            bonds_print_record(&record);
+        }
+        gap_link_key_iterator_done(&iterator);
+    }
+
+    record.kind = BOND_RECORD_LE;
+    for (int index = 0; index < le_device_db_max_count(); index++) {
+        if (bonds_le_entry(index, &record.as.le)) {
+            bonds_print_record(&record);
+        }
+    }
+
+    printf("[bonds] --- end ---\n");
+    memset(&record, 0, sizeof record);
+#else
+    printf("[bonds] export is disabled in this build\n");
+#endif
+}
+
+bool bonds_import(const bond_record_t *record)
+{
+    switch (record->kind) {
+    case BOND_RECORD_IDENTITY:
+        return identity_import(&record->as.identity);
+    case BOND_RECORD_CLASSIC:
+        return bonds_import_classic(&record->as.classic);
+    case BOND_RECORD_LE:
+        return bonds_import_le(&record->as.le);
+    default:
+        return false;
+    }
+}
+
+void bonds_forget_all(void)
+{
+    gap_delete_all_link_keys();
+    for (int index = 0; index < le_device_db_max_count(); index++) {
+        le_device_db_remove(index);
+    }
+}
+
+bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    return bonds_le_find(address_type, address) >= 0;
+}
+
+int bonds_le_count(void)
+{
+    return le_device_db_count();
+}

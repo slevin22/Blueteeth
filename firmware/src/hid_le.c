@@ -1,0 +1,425 @@
+/*
+ * BLE HID host. See hid_le.h.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include "hid_le.h"
+
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "bonds.h"
+#include "btstack.h"
+#include "discovery.h"
+#include "report_log.h"
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    HID_LE_DESCRIPTOR_STORAGE = 2048, // report descriptors of all devices
+    HID_LE_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
+
+    // Scan continuously (window == interval), in 0.625 ms units:
+    // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10).
+    HID_LE_SCAN_INTERVAL = 48,
+    HID_LE_SCAN_WINDOW   = 48,
+    HID_LE_SCAN_ACTIVE   = 1, // active, so scans also get names from scan responses
+    HID_LE_SCAN_FILTER   = 0, // accept all advertisements
+
+    // Give up a connection attempt the device doesn't answer.
+    HID_LE_CONNECT_TIMEOUT_MS = 10000,
+};
+
+// Top two bits of a resolvable private address are 0b01 (Core 5.3, Vol 6,
+// Part B, 1.3.2.2).
+enum {
+    HID_LE_ADDRESS_SUBTYPE_MASK = 0xC0,
+    HID_LE_RESOLVABLE_PRIVATE   = 0x40,
+};
+
+// =============================================================================
+// Types and state
+// =============================================================================
+
+typedef struct {
+    bool             used;
+    hci_con_handle_t handle;
+    uint8_t          address_type;
+    bd_addr_t        address;
+    bool             paired_now;
+    uint16_t         hids_cid;
+} hid_le_link_t;
+
+static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
+static hid_le_link_t                          hid_le_links[HID_LE_MAX_LINKS];
+static bool                                   hid_le_radio_working;
+static bool                                   hid_le_connecting;
+static bd_addr_t                              hid_le_connecting_address;
+static btstack_timer_source_t                 hid_le_connect_timer;
+static btstack_packet_callback_registration_t hid_le_hci_registration;
+static btstack_packet_callback_registration_t hid_le_sm_registration;
+
+// =============================================================================
+// Helpers: link table
+// =============================================================================
+
+static hid_le_link_t *hid_le_link_by_handle(hci_con_handle_t handle)
+{
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        if (hid_le_links[i].used && hid_le_links[i].handle == handle) {
+            return &hid_le_links[i];
+        }
+    }
+    return NULL;
+}
+
+static bool hid_le_is_connected(const uint8_t address[6])
+{
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        if (hid_le_links[i].used && memcmp(hid_le_links[i].address, address, BD_ADDR_LEN) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_type,
+                                      const bd_addr_t address)
+{
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        hid_le_link_t *link = &hid_le_links[i];
+        if (!link->used) {
+            memset(link, 0, sizeof *link);
+            link->used         = true;
+            link->handle       = handle;
+            link->address_type = address_type;
+            memcpy(link->address, address, BD_ADDR_LEN);
+            return link;
+        }
+    }
+    return NULL;
+}
+
+// =============================================================================
+// Helpers: scanning and connecting
+// =============================================================================
+
+static void hid_le_start_scan(void)
+{
+    gap_set_scan_params(HID_LE_SCAN_ACTIVE, HID_LE_SCAN_INTERVAL, HID_LE_SCAN_WINDOW,
+                        HID_LE_SCAN_FILTER);
+    gap_start_scan();
+}
+
+static void hid_le_connect(uint8_t address_type, const uint8_t address[6], const char *why)
+{
+    if (hid_le_connecting) {
+        printf("[le] busy connecting to %s; try again shortly\n",
+               bd_addr_to_str(hid_le_connecting_address));
+        return;
+    }
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+
+    gap_stop_scan();
+    uint8_t status = gap_connect(target, (bd_addr_type_t)address_type);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("[le] can't connect to %s (status 0x%02x)\n", bd_addr_to_str(target), status);
+        hid_le_start_scan();
+        return;
+    }
+    hid_le_connecting = true;
+    memcpy(hid_le_connecting_address, target, BD_ADDR_LEN);
+    btstack_run_loop_set_timer(&hid_le_connect_timer, HID_LE_CONNECT_TIMEOUT_MS);
+    btstack_run_loop_add_timer(&hid_le_connect_timer);
+    printf("[le] %s %s...\n", why, bd_addr_to_str(target));
+}
+
+static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    printf("[le] %s didn't answer; cancelling\n", bd_addr_to_str(hid_le_connecting_address));
+    // The cancel produces a failed connection-complete event, which resumes
+    // scanning.
+    gap_connect_cancel();
+}
+
+static void hid_le_on_advertisement(const uint8_t *packet)
+{
+    bd_addr_t address;
+    gap_event_advertising_report_get_address(packet, address);
+    uint8_t address_type = gap_event_advertising_report_get_address_type(packet);
+
+    if (discovery_active()) {
+        discovery_on_le_report(address_type, address,
+                               (int8_t)gap_event_advertising_report_get_rssi(packet),
+                               gap_event_advertising_report_get_data(packet),
+                               gap_event_advertising_report_get_data_length(packet));
+    }
+    if (hid_le_connecting || hid_le_is_connected(address)) {
+        return;
+    }
+
+    if (bonds_le_is_bonded(address_type, address)) {
+        hid_le_connect(address_type, address, "bonded device advertising; connecting to");
+        return;
+    }
+    // A private address can't be matched directly; ask the Security Manager
+    // to resolve it against our bonds' IRKs. Success arrives as
+    // SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED.
+    bool resolvable = address_type == BD_ADDR_TYPE_LE_RANDOM &&
+                      (address[0] & HID_LE_ADDRESS_SUBTYPE_MASK) == HID_LE_RESOLVABLE_PRIVATE;
+    if (resolvable && bonds_le_count() > 0) {
+        sm_address_resolution_lookup(address_type, address);
+    }
+}
+
+static void hid_le_on_connection_complete(const uint8_t *packet)
+{
+    btstack_run_loop_remove_timer(&hid_le_connect_timer);
+    hid_le_connecting = false;
+
+    uint8_t status = gap_subevent_le_connection_complete_get_status(packet);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("[le] connection failed (status 0x%02x)\n", status);
+        hid_le_start_scan();
+        return;
+    }
+    if (gap_subevent_le_connection_complete_get_role(packet) != HCI_ROLE_MASTER) {
+        return; // we never advertise, so this isn't one of ours
+    }
+
+    bd_addr_t address;
+    gap_subevent_le_connection_complete_get_peer_address(packet, address);
+    hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
+    hid_le_link_t   *link   = hid_le_link_add(
+        handle, gap_subevent_le_connection_complete_get_peer_address_type(packet), address);
+    printf("[le] %s: connected\n", bd_addr_to_str(address));
+
+    // Encrypts with stored keys if bonded, otherwise starts pairing.
+    if (link != NULL) {
+        sm_request_pairing(handle);
+    }
+    hid_le_start_scan();
+}
+
+static void hid_le_on_disconnection(const uint8_t *packet)
+{
+    hid_le_link_t *link =
+        hid_le_link_by_handle(hci_event_disconnection_complete_get_connection_handle(packet));
+    if (link == NULL) {
+        return;
+    }
+    printf("[le] %s: disconnected (reason 0x%02x)\n", bd_addr_to_str(link->address),
+           hci_event_disconnection_complete_get_reason(packet));
+    report_log_forget("le", link->hids_cid);
+    link->used = false;
+}
+
+// =============================================================================
+// Callbacks (run on the BTstack run loop; must not block)
+// =============================================================================
+
+static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                 uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET ||
+        hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
+        return;
+    }
+
+    uint8_t status;
+    switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
+    case GATTSERVICE_SUBEVENT_HID_SERVICE_CONNECTED:
+        status = gattservice_subevent_hid_service_connected_get_status(packet);
+        printf("[le] id %u: HID service %s (status 0x%02x)\n",
+               (unsigned)gattservice_subevent_hid_service_connected_get_hids_cid(packet),
+               status == ERROR_CODE_SUCCESS ? "connected" : "failed", status);
+        break;
+
+    case GATTSERVICE_SUBEVENT_HID_REPORT:
+        report_log_report("le", gattservice_subevent_hid_report_get_hids_cid(packet),
+                          gattservice_subevent_hid_report_get_report(packet),
+                          gattservice_subevent_hid_report_get_report_len(packet));
+        break;
+
+    case GATTSERVICE_SUBEVENT_HID_SERVICE_DISCONNECTED:
+        printf("[le] id %u: HID service closed\n",
+               (unsigned)gattservice_subevent_hid_service_disconnected_get_hids_cid(packet));
+        break;
+
+    default:
+        break;
+    }
+}
+
+static void hid_le_start_hid(hid_le_link_t *link)
+{
+    uint8_t status = hids_client_connect(link->handle, &hid_le_on_gatt_event,
+                                         HID_PROTOCOL_MODE_REPORT, &link->hids_cid);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("[le] %s: can't start the HID client (status 0x%02x)\n",
+               bd_addr_to_str(link->address), status);
+    }
+}
+
+static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                               uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET) {
+        return;
+    }
+
+    hid_le_link_t *link = NULL;
+    uint8_t        status;
+    bd_addr_t      address;
+    switch (hci_event_packet_get_type(packet)) {
+    case SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED:
+        sm_event_identity_resolving_succeeded_get_address(packet, address);
+        if (!hid_le_connecting && !hid_le_is_connected(address)) {
+            hid_le_connect(sm_event_identity_resolving_succeeded_get_addr_type(packet), address,
+                           "bonded device (private address) advertising; connecting to");
+        }
+        break;
+
+    case SM_EVENT_PAIRING_STARTED:
+        link = hid_le_link_by_handle(sm_event_pairing_started_get_handle(packet));
+        if (link != NULL) {
+            link->paired_now = true;
+            printf("[le] %s: NEW pairing started\n", bd_addr_to_str(link->address));
+        }
+        break;
+
+    case SM_EVENT_JUST_WORKS_REQUEST:
+        sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
+        break;
+
+    case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
+        sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet));
+        break;
+
+    case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
+        printf("[le] type %06" PRIu32 " on the keyboard, then press Enter\n",
+               sm_event_passkey_display_number_get_passkey(packet));
+        break;
+
+    case SM_EVENT_PAIRING_COMPLETE:
+        link   = hid_le_link_by_handle(sm_event_pairing_complete_get_handle(packet));
+        status = sm_event_pairing_complete_get_status(packet);
+        if (link == NULL) {
+            break;
+        }
+        if (status != ERROR_CODE_SUCCESS) {
+            printf("[le] %s: pairing failed (status 0x%02x, reason 0x%02x)\n",
+                   bd_addr_to_str(link->address), status,
+                   sm_event_pairing_complete_get_reason(packet));
+            break;
+        }
+        printf("[le] %s: paired and bonded\n", bd_addr_to_str(link->address));
+        hid_le_start_hid(link);
+        break;
+
+    case SM_EVENT_REENCRYPTION_COMPLETE:
+        link   = hid_le_link_by_handle(sm_event_reencryption_complete_get_handle(packet));
+        status = sm_event_reencryption_complete_get_status(packet);
+        if (link == NULL) {
+            break;
+        }
+        if (status != ERROR_CODE_SUCCESS) {
+            printf("[le] %s: stored keys REJECTED (status 0x%02x)\n", bd_addr_to_str(link->address),
+                   status);
+            break;
+        }
+        printf("[le] %s: encrypted with STORED keys (no pairing)\n", bd_addr_to_str(link->address));
+        hid_le_start_hid(link);
+        break;
+
+    default:
+        break;
+    }
+}
+
+static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET) {
+        return;
+    }
+
+    switch (hci_event_packet_get_type(packet)) {
+    case BTSTACK_EVENT_STATE:
+        hid_le_radio_working = btstack_event_state_get_state(packet) == HCI_STATE_WORKING;
+        if (hid_le_radio_working) {
+            hid_le_start_scan();
+        } else {
+            btstack_run_loop_remove_timer(&hid_le_connect_timer);
+            hid_le_connecting = false;
+            memset(hid_le_links, 0, sizeof hid_le_links);
+        }
+        break;
+
+    case GAP_EVENT_ADVERTISING_REPORT:
+        hid_le_on_advertisement(packet);
+        break;
+
+    case HCI_EVENT_META_GAP:
+        if (hci_event_gap_meta_get_subevent_code(packet) == GAP_SUBEVENT_LE_CONNECTION_COMPLETE) {
+            hid_le_on_connection_complete(packet);
+        }
+        break;
+
+    case HCI_EVENT_DISCONNECTION_COMPLETE:
+        hid_le_on_disconnection(packet);
+        break;
+
+    default:
+        break;
+    }
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+void hid_le_init(void)
+{
+    hids_client_init(hid_le_descriptors, sizeof hid_le_descriptors);
+
+    hid_le_hci_registration.callback = &hid_le_on_hci_event;
+    hci_add_event_handler(&hid_le_hci_registration);
+    hid_le_sm_registration.callback = &hid_le_on_sm_event;
+    sm_add_event_handler(&hid_le_sm_registration);
+
+    btstack_run_loop_set_timer_handler(&hid_le_connect_timer, &hid_le_on_connect_timeout);
+}
+
+void hid_le_pair(uint8_t address_type, const uint8_t address[6])
+{
+    if (!hid_le_radio_working) {
+        printf("[le] radio is off\n");
+        return;
+    }
+    hid_le_connect(address_type, address, "pairing with");
+}
+
+int hid_le_connected_count(void)
+{
+    int count = 0;
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        count += hid_le_links[i].used ? 1 : 0;
+    }
+    return count;
+}

@@ -1,0 +1,27 @@
+[package]
+name = "bt-roam-service"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "BT Roam host service: presents Bluetooth devices tunnelled from the nodes as virtual devices (USB/IP on Windows, uhid on Linux)"
+license = "MIT"
+
+[lib]
+name = "btroam"
+path = "src/lib.rs"
+
+[[bin]]
+name = "usbip-demo"
+path = "src/bin/usbip-demo.rs"
+
+[dependencies]
+# Typed error enums in the library (standards §2.2).
+thiserror = "2"
+# Logging facade (standards §2.6).
+log = "0.4"
+# Logger for the binaries; RUST_LOG selects the level.
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[profile.release]
+opt-level = 3
+lto = true
