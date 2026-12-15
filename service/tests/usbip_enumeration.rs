@@ -24,12 +24,21 @@ use roamba::server::{DeviceHandle, Server};
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn start_server() -> (SocketAddr, DeviceHandle) {
-    let mut server = Server::new();
-    let handle = server.add_device(demo_devices::circle_mouse().unwrap());
+    let (address, _server, handle) = start_server_keeping_it();
+    (address, handle)
+}
+
+/// As [`start_server`], also returning the server for adding and removing.
+fn start_server_keeping_it() -> (SocketAddr, Server, DeviceHandle) {
+    let server = Server::new();
+    let handle = server
+        .add_device(demo_devices::circle_mouse().unwrap())
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    thread::spawn(move || server.serve(&listener));
-    (address, handle)
+    let serving = server.clone();
+    thread::spawn(move || serving.serve(&listener));
+    (address, server, handle)
 }
 
 fn connect(address: SocketAddr) -> TcpStream {
@@ -247,4 +256,26 @@ fn detach_frees_the_device_for_the_next_client() {
     }
     let (_stream, header) = import(address, "1-1");
     assert_eq!(be_u32(&header, 4), 0, "re-import after detach succeeds");
+}
+
+#[test]
+fn removing_a_device_unplugs_it_and_numbers_are_not_reused() {
+    let (address, server, handle) = start_server_keeping_it();
+    let (mut stream, header) = import(address, "1-1");
+    assert_eq!(be_u32(&header, 4), 0);
+    read_bytes(&mut stream, 312);
+
+    server.remove_device(&handle).unwrap();
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).unwrap(); // the server closed it
+    assert!(!handle.is_attached().unwrap());
+    handle.send_input(1, vec![0, 1, 1, 0]).unwrap(); // ignored, no error
+
+    let (_stream, header) = import(address, "1-1");
+    assert_eq!(be_u32(&header, 4), 4, "ST_NODEV once removed");
+
+    let added = server
+        .add_device(demo_devices::circle_mouse().unwrap())
+        .unwrap();
+    assert_eq!(added.busid(), "1-2");
 }

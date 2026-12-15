@@ -6,9 +6,10 @@ on Windows, uhid on Linux.
 
 **Current state:** the M2 spike. A USB/IP server on 127.0.0.1 serves demo
 devices (a mouse that moves in a circle, an Xbox 360 controller) to
-usbip-win2 or Linux `usbip attach`. M4 is under way: `src/tunnel/` implements the
-tunnel protocol (`../protocol/tunnel.md`) and `tunnel-check` uses it to talk to
-nodes. The service itself doesn't use the tunnel yet.
+usbip-win2 or Linux `usbip attach`. M4 is under way: `roamba-service` finds nodes on
+USB, opens their tunnels (`../protocol/tunnel.md`), and presents each
+Bluetooth device as a USB HID device in Windows through the USB/IP server and
+usbip-win2. It runs as a console program for now.
 
 ## Layout
 
@@ -19,7 +20,9 @@ nodes. The service itself doesn't use the tunnel yet.
 | `src/device.rs` | A virtual USB device: control requests, interrupt queues |
 | `src/server.rs` | USB/IP TCP server |
 | `src/demo_devices.rs` | The M2 demo mouse and Xbox 360 pad |
-| `src/tunnel/` | The node tunnel protocol: `frame` (frames, CRC, stream reader) and `message` (payloads) |
+| `src/passthrough.rs` | A Bluetooth HID device as a USB HID device: the device's own report descriptor, reports passed through, output reports back to the node |
+| `src/tunnel/` | The node tunnel protocol: `frame` (frames, CRC, stream reader), `message` (payloads) and `link` (a node's USB tunnel, opening handshake) |
+| `src/bin/roamba-service.rs` | The service: nodes → passthrough devices → `usbip attach --once`. `--no-attach` only exports |
 | `src/bin/usbip-demo.rs` | Runs the M2 demo |
 | `src/bin/tunnel-check.rs` | Opens each node's tunnel (fence, `SYNC`), checks `ERROR` answers, times `PING`; `--watch SECONDS` shows devices and report rates |
 | `tests/usbip_enumeration.rs` | Acts as a USB/IP client over TCP |

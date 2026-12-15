@@ -27,8 +27,8 @@
 #if ROAMBA_USB_LINK
 
 // A device is connected and its report descriptor known. `id` is the
-// transport's handle for it (the HID cid). `descriptor` must stay valid until
-// tunnel_node_device_down(); BTstack's descriptor storage does.
+// transport's handle for it (the HID cid). `descriptor` is only read during
+// the call; later announcements look it up in BTstack again.
 void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
                            const uint8_t address[TUNNEL_ADDRESS_LEN], const uint8_t *descriptor,
                            uint16_t descriptor_length);

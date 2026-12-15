@@ -18,34 +18,19 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::{ErrorKind, Read, Write};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use log::{debug, info};
-use nusb::transfer::{Bulk, In, Out};
-use nusb::MaybeFuture;
-use roamba::tunnel::frame::{Frame, Reader};
+use roamba::tunnel::frame::Frame;
+use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{kind, Message, Transport};
 
 // =============================================================================
 // Constants
 // =============================================================================
 
-/// The node's USB ID (firmware `usb_descriptors.h`; pid.codes test ID).
-const NODE_VENDOR_ID: u16 = 0x1209;
-const NODE_PRODUCT_ID: u16 = 0x0002;
-
-/// Tunnel interface and its bulk endpoints (firmware `usb_descriptors.h`).
-const TUNNEL_INTERFACE: u8 = 3;
-const TUNNEL_OUT: u8 = 0x03;
-const TUNNEL_IN: u8 = 0x83;
-const PACKET_SIZE: usize = 64;
-
 /// How long to wait for the fence's `PONG` and for answers.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
-/// Reads return at least this often, so deadlines are kept.
-const READ_TIMEOUT: Duration = Duration::from_millis(50);
-
 /// `PING` round trips timed.
 const TIMED_PINGS: usize = 1000;
 
@@ -62,12 +47,8 @@ const UNKNOWN_TYPE: u8 = 0x7E;
 
 /// One node's open tunnel.
 struct Tunnel {
-    writer: nusb::io::EndpointWrite<Bulk>,
-    reader: nusb::io::EndpointRead<Bulk>,
-    frames: Reader,
-    next_seq: u16,
-    expected_seq: Option<u16>,
-    lost: u32,
+    reader: LinkReader,
+    writer: LinkWriter,
 }
 
 /// Report counts for one device, for `--watch`.
@@ -80,14 +61,6 @@ struct Rate {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn now_us() -> u32 {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    // Truncation intended: the timestamp wraps (protocol/tunnel.md §2.2).
-    since.as_micros() as u32
-}
 
 /// Percentile of sorted durations, in microseconds.
 fn percentile_us(sorted: &[Duration], fraction: f64) -> u128 {
@@ -108,74 +81,8 @@ fn address(bytes: &[u8; 6]) -> String {
 }
 
 impl Tunnel {
-    fn open(info: &nusb::DeviceInfo) -> Result<Self, Box<dyn Error>> {
-        let device = info.open().wait()?;
-        let interface = device.claim_interface(TUNNEL_INTERFACE).wait()?;
-        let writer = interface
-            .endpoint::<Bulk, Out>(TUNNEL_OUT)?
-            .writer(PACKET_SIZE)
-            .with_num_transfers(4);
-        let reader = interface
-            .endpoint::<Bulk, In>(TUNNEL_IN)?
-            .reader(PACKET_SIZE)
-            .with_num_transfers(4)
-            .with_read_timeout(READ_TIMEOUT);
-        Ok(Self {
-            writer,
-            reader,
-            frames: Reader::new(),
-            next_seq: 0,
-            expected_seq: None,
-            lost: 0,
-        })
-    }
-
-    fn send(&mut self, kind: u8, payload: Vec<u8>) -> Result<(), Box<dyn Error>> {
-        let frame = Frame {
-            kind,
-            flags: 0,
-            seq: self.next_seq,
-            timestamp: now_us(),
-            payload,
-        };
-        self.next_seq = self.next_seq.wrapping_add(1);
-        self.writer.write_all(&frame.encode()?)?;
-        self.writer.flush()?;
-        Ok(())
-    }
-
-    fn send_message(&mut self, message: &Message) -> Result<(), Box<dyn Error>> {
-        self.send(message.kind(), message.encode()?)
-    }
-
-    /// The next frame, or `None` once `deadline` passes.
     fn next(&mut self, deadline: Instant) -> Result<Option<Frame>, Box<dyn Error>> {
-        let mut buffer = [0; 512];
-        loop {
-            if let Some(frame) = self.frames.next_frame() {
-                self.track_seq(frame.seq);
-                return Ok(Some(frame));
-            }
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
-            match self.reader.read(&mut buffer) {
-                Ok(count) => self.frames.push(&buffer[..count]),
-                Err(e) if e.kind() == ErrorKind::TimedOut => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-
-    fn track_seq(&mut self, seq: u16) {
-        if let Some(expected) = self.expected_seq {
-            let gap = seq.wrapping_sub(expected);
-            if gap != 0 {
-                self.lost += u32::from(gap);
-                println!("  seq gap: expected {expected}, got {seq} ({gap} frame(s) lost)");
-            }
-        }
-        self.expected_seq = Some(seq.wrapping_add(1));
+        Ok(self.reader.next(deadline)?)
     }
 }
 
@@ -238,26 +145,14 @@ fn show(frame: &Frame, rates: &mut BTreeMap<u8, Rate>) {
     }
 }
 
-/// Opens the tunnel: `PING` fence, `SYNC`, then everything up to the fence's
-/// `PONG` is old and dropped (protocol/tunnel.md §3).
+/// Opens the tunnel the way the service will (protocol/tunnel.md §3).
 fn fence(tunnel: &mut Tunnel) -> Result<(), Box<dyn Error>> {
-    let cookie = now_us() ^ 0x5A5A_0000;
-    tunnel.send_message(&Message::Ping { cookie })?;
-    tunnel.send_message(&Message::Sync)?;
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
-    let mut old = 0;
-    while let Some(frame) = tunnel.next(deadline)? {
-        if is_pong(&frame, cookie) {
-            println!(
-                "  fence: {old} old frame(s) and {} junk byte(s) dropped",
-                tunnel.frames.discarded()
-            );
-            tunnel.lost = 0; // gaps before the fence don't count
-            return Ok(());
-        }
-        old += 1;
-    }
-    Err("no PONG for the opening PING (is the node running the M4 step 3 firmware?)".into())
+    let stats = link::fence(&mut tunnel.reader, &mut tunnel.writer)?;
+    println!(
+        "  fence: {} old frame(s) and {} junk byte(s) dropped",
+        stats.old_frames, stats.junk_bytes
+    );
+    Ok(())
 }
 
 /// Sends `bad` and waits for the node's `ERROR` with `code`.
@@ -269,8 +164,8 @@ fn expect_error(
     payload: Vec<u8>,
     code: u8,
 ) -> Result<(), Box<dyn Error>> {
-    let seq = tunnel.next_seq;
-    tunnel.send(kind, payload)?;
+    let seq = tunnel.writer.next_seq();
+    tunnel.writer.send_raw(kind, payload)?;
     let deadline = Instant::now() + ANSWER_TIMEOUT;
     while let Some(frame) = tunnel.next(deadline)? {
         if let Ok(Message::Error {
@@ -297,7 +192,7 @@ fn time_pings(tunnel: &mut Tunnel, rates: &mut BTreeMap<u8, Rate>) -> Result<(),
     let mut times = Vec::with_capacity(TIMED_PINGS);
     for cookie in 0..TIMED_PINGS as u32 {
         let start = Instant::now();
-        tunnel.send_message(&Message::Ping { cookie })?;
+        tunnel.writer.send(&Message::Ping { cookie })?;
         let deadline = start + ANSWER_TIMEOUT;
         loop {
             let frame = tunnel
@@ -351,7 +246,8 @@ fn watch(
 
 fn check_node(info: &nusb::DeviceInfo, watch_seconds: u64) -> Result<(), Box<dyn Error>> {
     println!("node {}", info.serial_number().unwrap_or("?"));
-    let mut tunnel = Tunnel::open(info)?;
+    let (reader, writer) = link::open(info)?;
+    let mut tunnel = Tunnel { reader, writer };
     let mut rates = BTreeMap::new();
 
     fence(&mut tunnel)?;
@@ -392,11 +288,11 @@ fn check_node(info: &nusb::DeviceInfo, watch_seconds: u64) -> Result<(), Box<dyn
     }
     println!(
         "  frames lost after the fence: {}, junk bytes: {}",
-        tunnel.lost,
-        tunnel.frames.discarded()
+        tunnel.reader.lost(),
+        tunnel.reader.junk_bytes()
     );
-    if tunnel.lost > 0 {
-        return Err(format!("{} frame(s) lost", tunnel.lost).into());
+    if tunnel.reader.lost() > 0 {
+        return Err(format!("{} frame(s) lost", tunnel.reader.lost()).into());
     }
     Ok(())
 }
@@ -417,10 +313,7 @@ fn parse_watch() -> Result<u64, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
     let watch_seconds = parse_watch()?;
-    let nodes: Vec<_> = nusb::list_devices()
-        .wait()?
-        .filter(|d| d.vendor_id() == NODE_VENDOR_ID && d.product_id() == NODE_PRODUCT_ID)
-        .collect();
+    let nodes = link::find_nodes()?;
     info!("{} node(s) found", nodes.len());
     if nodes.is_empty() {
         return Err("no Roamba node found on USB (is it running the M4 firmware?)".into());

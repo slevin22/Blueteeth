@@ -8,6 +8,8 @@
 //!   as usbip-win2 (normally on 127.0.0.1).
 //! - [`demo_devices`]: the M2 spike's circle mouse and Xbox 360 pad.
 //! - [`tunnel`]: the protocol between the service and the nodes.
+//! - [`latency`]: report latency from Bluetooth to the host (M3b).
+//! - [`passthrough`]: a Bluetooth HID device presented as a USB HID device.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -16,6 +18,8 @@
 pub mod demo_devices;
 pub mod descriptors;
 pub mod device;
+pub mod latency;
+pub mod passthrough;
 pub mod server;
 pub mod tunnel;
 pub mod usbip;

@@ -100,8 +100,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mode::Mouse => demo_devices::circle_mouse()?,
         Mode::Xbox360 => demo_devices::xbox360_pad()?,
     };
-    let mut server = Server::new();
-    let handle = server.add_device(device);
+    let server = Server::new();
+    let handle = server.add_device(device)?;
 
     let listener = TcpListener::bind(DEFAULT_ADDRESS)?;
     info!("serving {mode:?} as bus ID {}", handle.busid());

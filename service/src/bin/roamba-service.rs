@@ -1,0 +1,475 @@
+//! The Roamba service (plan §5, M4 step 4), run as a console program for now.
+//!
+//! Watches USB for nodes. For each node it opens the tunnel, and for each
+//! Bluetooth device the node announces it exports a passthrough USB HID
+//! device on the local USB/IP server and attaches it with usbip-win2, so the
+//! device appears in Windows as if plugged in. Input reports flow node →
+//! virtual device; output reports (LEDs, rumble) flow back. When a device or
+//! node goes away, its virtual devices are removed (unplugged).
+//!
+//! Usage: `roamba-service [--no-attach] [--stats]`. `--no-attach` exports
+//! devices without attaching them, for attaching by hand or from Linux.
+//! `--stats` prints each device's report latency every 10 s (M3b): from the
+//! report's arrival over Bluetooth to the service, and on to the USB/IP
+//! client. Set `RUST_LOG=debug` for more detail.
+
+#![forbid(unsafe_code)]
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::{debug, error, info, warn};
+use roamba::latency::{ClockSync, LatencyStats, Summary};
+use roamba::passthrough;
+use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
+use roamba::tunnel::link::{self, LinkWriter};
+use roamba::tunnel::message::{DevConnected, Message};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// How often USB is checked for newly plugged-in nodes.
+const NODE_SCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long a node read waits before checking again (no work happens then;
+/// it only bounds how long the thread can't notice it should stop).
+const READ_WAIT: Duration = Duration::from_secs(1);
+
+/// How often the node's clock is checked, for latency (M3b).
+const PING_INTERVAL: Duration = Duration::from_millis(200);
+
+/// How often `--stats` prints.
+const STATS_INTERVAL: Duration = Duration::from_secs(10);
+
+/// usbip-win2's command-line tool, where its installer puts it. Override
+/// with the `ROAMBA_USBIP` environment variable.
+const DEFAULT_USBIP: &str = r"C:\Program Files\USBip\usbip.exe";
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// What the service does once a device is exported.
+#[derive(Clone)]
+struct Attach {
+    /// The usbip tool to run, or `None` with `--no-attach`.
+    usbip: Option<PathBuf>,
+    /// usbip-win2's port for each attached bus ID, for detaching.
+    ports: Arc<Mutex<HashMap<String, u8>>>,
+}
+
+/// Command-line options.
+#[derive(Clone)]
+struct Options {
+    attach: Attach,
+    stats: bool,
+}
+
+/// Nodes with a running thread, by USB serial number.
+type ActiveNodes = Arc<Mutex<HashSet<String>>>;
+
+/// Latencies of one device: Bluetooth → service, and → USB/IP client.
+#[derive(Default)]
+struct DeviceLatency {
+    tunnel: LatencyStats,
+    delivered: LatencyStats,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// Microseconds on the host's monotonic clock, since the service started.
+#[allow(clippy::cast_possible_truncation)] // u64 µs lasts 584 000 years
+fn host_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+fn lock_sync(sync: &Mutex<ClockSync>) -> std::sync::MutexGuard<'_, ClockSync> {
+    // A panic elsewhere can't leave ClockSync inconsistent; keep going.
+    sync.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn show_summary(node: &str, dev: u8, what: &str, summary: Option<Summary>) {
+    if let Some(s) = summary {
+        info!(
+            "node {node} dev {dev}: {what}: {} reports, median {} us, p95 {} us, p99 {} us, min {} us, max {} us",
+            s.count, s.median, s.p95, s.p99, s.min, s.max
+        );
+    }
+}
+
+fn address(bytes: &[u8; 6]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+impl Attach {
+    /// Attaches `busid` in the background: usbip connects back to our server,
+    /// so this must not run on a thread the server needs.
+    fn start(&self, busid: &str) {
+        let Some(usbip) = self.usbip.clone() else {
+            info!("{busid}: exported; attach with: usbip attach -r 127.0.0.1 -b {busid}");
+            return;
+        };
+        let busid = busid.to_owned();
+        let ports = self.ports.clone();
+        thread::spawn(move || {
+            // --once: don't keep trying if the first attempt fails.
+            // --terse: print just the port, needed to detach.
+            let result = Command::new(&usbip)
+                .args([
+                    "attach",
+                    "-r",
+                    "127.0.0.1",
+                    "-b",
+                    &busid,
+                    "--once",
+                    "--terse",
+                ])
+                .output();
+            match result {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    match text.trim().parse::<u8>() {
+                        Ok(port) => {
+                            info!("{busid}: attached to Windows on port {port}");
+                            if let Ok(mut ports) = ports.lock() {
+                                ports.insert(busid, port);
+                            }
+                        }
+                        Err(_) => warn!("{busid}: attached, but no port in {:?}", text.trim()),
+                    }
+                }
+                Ok(output) => warn!(
+                    "{busid}: usbip attach failed ({}): {} {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                Err(e) => warn!("{busid}: can't run {}: {e}", usbip.display()),
+            }
+        });
+    }
+}
+
+impl Attach {
+    /// Unplugs `busid` from Windows. usbip-win2 treats a closed connection as
+    /// a dropout and keeps the port, retrying; while it does, Windows still
+    /// has the old device, and the same device coming back (same serial) can
+    /// be ignored. So the port is detached, and any retrying stopped, before
+    /// the server drops the device.
+    fn detach(&self, busid: &str) {
+        let Some(usbip) = &self.usbip else {
+            return;
+        };
+        let port = self
+            .ports
+            .lock()
+            .ok()
+            .and_then(|mut ports| ports.remove(busid));
+        if let Some(port) = port {
+            let result = Command::new(usbip)
+                .args(["detach", "-p", &port.to_string()])
+                .output();
+            match result {
+                Ok(output) if output.status.success() => debug!("{busid}: port {port} detached"),
+                Ok(output) => warn!(
+                    "{busid}: usbip detach -p {port} failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                Err(e) => warn!("can't run {}: {e}", usbip.display()),
+            }
+        }
+        let _ = Command::new(usbip)
+            .args(["attach", "-r", "127.0.0.1", "-b", busid, "--stop"])
+            .output();
+    }
+
+    /// Stops attach attempts left over from an earlier run, whose bus IDs
+    /// may now belong to other devices.
+    fn clear_leftovers(&self) {
+        let Some(usbip) = &self.usbip else {
+            return;
+        };
+        match Command::new(usbip).args(["attach", "--stop-all"]).output() {
+            Ok(output) if output.status.success() => debug!("old usbip attach attempts stopped"),
+            Ok(output) => debug!(
+                "usbip attach --stop-all: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            Err(e) => warn!("can't run {}: {e}", usbip.display()),
+        }
+    }
+}
+
+/// Exports and attaches one announced device.
+fn add_device(
+    server: &Server,
+    attach: &Attach,
+    node: &str,
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+) -> Result<DeviceHandle, Box<dyn Error>> {
+    let device = passthrough::build(dev, outputs)?;
+    let handle = server.add_device(device)?;
+    info!(
+        "node {node} dev {}: {} ({} byte descriptor) exported as {}",
+        dev.dev,
+        address(&dev.address),
+        dev.descriptor.len(),
+        handle.busid()
+    );
+    debug!(
+        "node {node} dev {}: report descriptor {}",
+        dev.dev,
+        dev.descriptor
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    attach.start(handle.busid());
+    Ok(handle)
+}
+
+fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
+    info!("node {node} dev {dev}: removing {}", handle.busid());
+    attach.detach(handle.busid());
+    if let Err(e) = server.remove_device(handle) {
+        error!("node {node} dev {dev}: remove failed: {e}");
+    }
+}
+
+/// Sends the host's output reports and the latency `PING`s to the node,
+/// until every sender is gone.
+fn run_writer(
+    node: String,
+    mut writer: LinkWriter,
+    outputs: mpsc::Receiver<Message>,
+    sync: Arc<Mutex<ClockSync>>,
+) {
+    for message in outputs {
+        if let Message::Ping { cookie } = message {
+            lock_sync(&sync).ping_sent(cookie, host_us());
+        }
+        if let Err(e) = writer.send(&message) {
+            warn!("node {node}: can't send {message:?}: {e}");
+        }
+    }
+}
+
+/// Runs one node until it's unplugged or its tunnel fails.
+fn run_node(
+    node: &str,
+    info: &nusb::DeviceInfo,
+    server: &Server,
+    options: &Options,
+) -> Result<(), Box<dyn Error>> {
+    let attach = &options.attach;
+    let (mut reader, mut writer) = link::open(info)?;
+    let stats = link::fence(&mut reader, &mut writer)?;
+    info!(
+        "node {node}: tunnel open ({} old frame(s), {} junk byte(s) dropped)",
+        stats.old_frames, stats.junk_bytes
+    );
+
+    let (outputs, outputs_rx) = mpsc::channel();
+    let sync = Arc::new(Mutex::new(ClockSync::default()));
+    let writer_node = node.to_owned();
+    let writer_sync = sync.clone();
+    thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync));
+
+    let mut devices: HashMap<u8, DeviceHandle> = HashMap::new();
+    let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
+    let mut next_ping = Instant::now();
+    let mut next_stats = Instant::now() + STATS_INTERVAL;
+    let mut cookie: u32 = 0;
+    let result = loop {
+        let now = Instant::now();
+        if now >= next_ping {
+            cookie = cookie.wrapping_add(1);
+            let _ = outputs.send(Message::Ping { cookie });
+            next_ping = now + PING_INTERVAL;
+        }
+        if options.stats && now >= next_stats {
+            for (dev, stats) in &mut latency {
+                show_summary(node, *dev, "Bluetooth to service", stats.tunnel.take());
+                show_summary(node, *dev, "Bluetooth to USB/IP", stats.delivered.take());
+            }
+            if let Some(rtt) = lock_sync(&sync).best_round_trip() {
+                info!("node {node}: clock estimate within ±{} us", rtt / 2);
+            }
+            next_stats = now + STATS_INTERVAL;
+        }
+        let wait = next_ping.min(next_stats).min(now + READ_WAIT);
+        let frame = match reader.next(wait) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => continue,
+            Err(e) => break Err(e.into()),
+        };
+        let received = host_us();
+        match Message::decode(frame.kind, &frame.payload) {
+            Ok(Message::Hello(hello)) => info!(
+                "node {node}: firmware {}.{}.{}, protocol {}",
+                hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
+            ),
+            Ok(Message::DevConnected(dev)) => {
+                if let Some(old) = devices.remove(&dev.dev) {
+                    remove_device(server, attach, node, dev.dev, &old); // announced again
+                }
+                match add_device(server, attach, node, &dev, outputs.clone()) {
+                    Ok(handle) => {
+                        devices.insert(dev.dev, handle);
+                    }
+                    Err(e) => error!("node {node} dev {}: can't export: {e}", dev.dev),
+                }
+            }
+            Ok(Message::DevDisconnected { dev, reason }) => {
+                info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
+                if let Some(handle) = devices.remove(&dev) {
+                    remove_device(server, attach, node, dev, &handle);
+                }
+                latency.remove(&dev);
+            }
+            Ok(Message::InputReport { dev, report }) => match devices.get(&dev) {
+                Some(handle) => {
+                    if let Err(e) = handle.send_input(passthrough::IN_ENDPOINT, report) {
+                        error!("node {node} dev {dev}: {e}");
+                    }
+                    let delivered = host_us();
+                    if let Some(arrived) = lock_sync(&sync).to_host(frame.timestamp) {
+                        let stats = latency.entry(dev).or_default();
+                        stats.tunnel.add(i64::try_from(received).unwrap_or(i64::MAX) - arrived);
+                        stats.delivered.add(i64::try_from(delivered).unwrap_or(i64::MAX) - arrived);
+                    }
+                }
+                None => debug!("node {node}: report for unknown dev {dev}"),
+            },
+            Ok(Message::Pong { cookie, .. }) => {
+                lock_sync(&sync).pong_received(cookie, frame.timestamp, received);
+            }
+            Ok(Message::Log { level, text }) => match level {
+                1 => error!("node {node}: {text}"),
+                2 => warn!("node {node}: {text}"),
+                3 => info!("node {node}: {text}"),
+                _ => debug!("node {node}: {text}"),
+            },
+            Ok(Message::Error {
+                code,
+                frame_type,
+                frame_seq,
+            }) => warn!(
+                "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
+            ),
+            Ok(other) => debug!("node {node}: ignoring {other:?}"),
+            Err(e) => warn!("node {node}: bad message: {e}"),
+        }
+    };
+
+    for (dev, handle) in &devices {
+        remove_device(server, attach, node, *dev, handle);
+    }
+    result
+}
+
+/// Starts a thread for each node not already running.
+fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
+    let nodes = match link::find_nodes() {
+        Ok(nodes) => nodes,
+        Err(e) => {
+            warn!("can't list USB devices: {e}");
+            return;
+        }
+    };
+    for info in nodes {
+        let Some(serial) = info.serial_number().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(mut running) = active.lock() else {
+            return;
+        };
+        if !running.insert(serial.clone()) {
+            continue;
+        }
+        drop(running);
+
+        let (server, options, active) = (server.clone(), options.clone(), active.clone());
+        thread::spawn(move || {
+            info!("node {serial}: found");
+            match run_node(&serial, &info, &server, &options) {
+                Ok(()) => info!("node {serial}: stopped"),
+                Err(e) => warn!("node {serial}: stopped: {e}"),
+            }
+            if let Ok(mut running) = active.lock() {
+                running.remove(&serial);
+            }
+        });
+    }
+}
+
+fn parse_options() -> Result<Options, String> {
+    let mut attach = true;
+    let mut stats = false;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--no-attach" => attach = false,
+            "--stats" => stats = true,
+            _ => return Err("usage: roamba-service [--no-attach] [--stats]".to_owned()),
+        }
+    }
+    let usbip = attach.then(|| {
+        std::env::var_os("ROAMBA_USBIP").map_or_else(|| PathBuf::from(DEFAULT_USBIP), PathBuf::from)
+    });
+    Ok(Options {
+        attach: Attach {
+            usbip,
+            ports: Arc::default(),
+        },
+        stats,
+    })
+}
+
+// =============================================================================
+// Entry point
+// =============================================================================
+
+fn main() -> Result<(), Box<dyn Error>> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let options = parse_options()?;
+    host_us(); // starts the clock
+
+    let server = Server::new();
+    let listener = TcpListener::bind(DEFAULT_ADDRESS)?;
+    let serving = server.clone();
+    thread::spawn(move || {
+        if let Err(e) = serving.serve(&listener) {
+            error!("USB/IP server stopped: {e}");
+            std::process::exit(1);
+        }
+    });
+
+    options.attach.clear_leftovers();
+    info!("Roamba service running; waiting for nodes");
+    let active = ActiveNodes::default();
+    loop {
+        start_new_nodes(&server, &options, &active);
+        thread::sleep(NODE_SCAN_INTERVAL);
+    }
+}

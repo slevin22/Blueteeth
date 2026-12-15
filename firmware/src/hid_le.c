@@ -56,6 +56,7 @@ typedef struct {
     bd_addr_t        address;
     bool             paired_now;
     uint16_t         hids_cid;
+    bool             hid_waiting; // encrypted, waiting its turn to start HID
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
@@ -66,6 +67,13 @@ static bd_addr_t                              hid_le_connecting_address;
 static btstack_timer_source_t                 hid_le_connect_timer;
 static btstack_packet_callback_registration_t hid_le_hci_registration;
 static btstack_packet_callback_registration_t hid_le_sm_registration;
+
+// The link whose HID client is starting, or HCI_CON_HANDLE_INVALID. Only one
+// at a time: BTstack's hids_client gives each starting client the storage
+// after the descriptors read so far, so two reading at once are given the
+// same place and overwrite each other's descriptors (seen on hardware when
+// two devices reconnected together, 2026-12-15).
+static hci_con_handle_t hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
 
 // =============================================================================
 // Helpers: link table
@@ -117,6 +125,8 @@ static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_t
     }
     return NULL;
 }
+
+static void hid_le_hid_started(hci_con_handle_t handle);
 
 // =============================================================================
 // Helpers: scanning and connecting
@@ -252,7 +262,9 @@ static void hid_le_on_disconnection(const uint8_t *packet)
     report_log_forget("le", link->hids_cid);
     tunnel_node_device_down(TUNNEL_TRANSPORT_LE, link->hids_cid,
                             hci_event_disconnection_complete_get_reason(packet));
-    link->used = false;
+    link->used        = false;
+    link->hid_waiting = false;
+    hid_le_hid_started(link->handle);
 }
 
 // =============================================================================
@@ -283,6 +295,9 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
                status == ERROR_CODE_SUCCESS ? "connected" : "failed", status,
                (unsigned)gattservice_subevent_hid_service_connected_get_num_instances(packet));
         link = hid_le_link_by_hids_cid(cid);
+        if (link != NULL) {
+            hid_le_hid_started(link->handle);
+        }
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
             // Only the first HID service is passed on; devices with more
             // than one are rare and handled later if needed.
@@ -315,11 +330,34 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
 
 static void hid_le_start_hid(hid_le_link_t *link)
 {
-    uint8_t status = hids_client_connect(link->handle, &hid_le_on_gatt_event,
-                                         HID_PROTOCOL_MODE_REPORT, &link->hids_cid);
+    if (hid_le_hid_starting != HCI_CON_HANDLE_INVALID && hid_le_hid_starting != link->handle) {
+        link->hid_waiting = true; // hid_le_hid_started() starts it
+        return;
+    }
+    link->hid_waiting   = false;
+    hid_le_hid_starting = link->handle;
+    uint8_t status      = hids_client_connect(link->handle, &hid_le_on_gatt_event,
+                                              HID_PROTOCOL_MODE_REPORT, &link->hids_cid);
     if (status != ERROR_CODE_SUCCESS) {
         printf("[le] %s: can't start the HID client (status 0x%02x)\n",
                bd_addr_to_str(link->address), status);
+        hid_le_hid_started(link->handle);
+    }
+}
+
+// The HID client on `handle` has finished starting (or failed, or the link
+// went away): start the next waiting one.
+static void hid_le_hid_started(hci_con_handle_t handle)
+{
+    if (hid_le_hid_starting != handle) {
+        return;
+    }
+    hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        if (hid_le_links[i].used && hid_le_links[i].hid_waiting) {
+            hid_le_start_hid(&hid_le_links[i]);
+            return;
+        }
     }
 }
 
@@ -426,7 +464,8 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
             hid_le_start_scan();
         } else {
             btstack_run_loop_remove_timer(&hid_le_connect_timer);
-            hid_le_connecting = false;
+            hid_le_connecting   = false;
+            hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
             memset(hid_le_links, 0, sizeof hid_le_links);
         }
         break;

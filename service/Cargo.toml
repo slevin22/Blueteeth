@@ -15,6 +15,10 @@ name = "usbip-demo"
 path = "src/bin/usbip-demo.rs"
 
 [[bin]]
+name = "roamba-service"
+path = "src/bin/roamba-service.rs"
+
+[[bin]]
 name = "tunnel-check"
 path = "src/bin/tunnel-check.rs"
 

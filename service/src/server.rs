@@ -1,6 +1,10 @@
 //! A USB/IP server that exports virtual devices to a client on the same
 //! machine: usbip-win2 on Windows, or `usbip attach` with `vhci-hcd` on Linux.
 //!
+//! Devices can be added and removed while the server runs (Bluetooth devices
+//! come and go). Removing a device closes its client's connection, which the
+//! client sees as the device being unplugged.
+//!
 //! One thread per connection. A client opens a connection per operation:
 //! `OP_REQ_DEVLIST` connections close after the reply; an `OP_REQ_IMPORT`
 //! connection then carries that device's URB traffic until it detaches.
@@ -14,7 +18,8 @@
 // =============================================================================
 
 use std::io;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
@@ -60,6 +65,8 @@ pub enum ServerError {
 struct DeviceSlot {
     device: VirtualDevice,
     client: Option<TcpStream>,
+    /// Set by [`Server::remove_device`]; the slot then takes no more input.
+    removed: bool,
 }
 
 /// One exported device, shared between the server and whoever produces its
@@ -82,10 +89,29 @@ pub struct DeviceHandle {
     exported: Arc<ExportedSlot>,
 }
 
-/// The USB/IP server. Add devices, then call [`serve`](Server::serve).
-#[derive(Default)]
+/// The USB/IP server. Cheap to clone: clones share the same devices, so one
+/// thread can [`serve`](Server::serve) while others add and remove devices.
+#[derive(Clone, Default)]
 pub struct Server {
-    devices: Vec<Arc<ExportedSlot>>,
+    registry: Arc<Registry>,
+}
+
+#[derive(Default)]
+struct Registry {
+    devices: Mutex<Vec<Arc<ExportedSlot>>>,
+    /// Device numbers are never reused while the server runs, so a client
+    /// still holding an old bus ID can't reach a different device.
+    last_devnum: AtomicU32,
+}
+
+impl Registry {
+    fn snapshot(&self) -> Result<Vec<Arc<ExportedSlot>>, ServerError> {
+        Ok(self
+            .devices
+            .lock()
+            .map_err(|_| ServerError::LockPoisoned)?
+            .clone())
+    }
 }
 
 // =============================================================================
@@ -115,7 +141,7 @@ impl DeviceHandle {
     /// it means the client went away, and its connection thread cleans up.
     pub fn send_input(&self, endpoint: u8, report: Vec<u8>) -> Result<(), ServerError> {
         let mut slot = self.exported.lock()?;
-        if slot.client.is_none() {
+        if slot.client.is_none() || slot.removed {
             return Ok(());
         }
         let Some(reply) = slot.device.push_input(endpoint, report) else {
@@ -141,26 +167,54 @@ impl Server {
     }
 
     /// Exports `device` under the next bus ID (`1-1`, `1-2`, ...).
-    pub fn add_device(&mut self, device: VirtualDevice) -> DeviceHandle {
-        let devnum = u32::try_from(self.devices.len() + 1).unwrap_or(u32::MAX);
+    ///
+    /// # Errors
+    /// [`ServerError::LockPoisoned`].
+    pub fn add_device(&self, device: VirtualDevice) -> Result<DeviceHandle, ServerError> {
+        let devnum = self.registry.last_devnum.fetch_add(1, Ordering::Relaxed) + 1;
         let exported = Arc::new(ExportedSlot {
             busid: format!("{VIRTUAL_BUS}-{devnum}"),
             devnum,
             slot: Mutex::new(DeviceSlot {
                 device,
                 client: None,
+                removed: false,
             }),
         });
-        self.devices.push(exported.clone());
-        DeviceHandle { exported }
+        self.registry
+            .devices
+            .lock()
+            .map_err(|_| ServerError::LockPoisoned)?
+            .push(exported.clone());
+        Ok(DeviceHandle { exported })
+    }
+
+    /// Stops exporting a device and closes its client's connection, so the
+    /// client unplugs it. Its handle then ignores input.
+    ///
+    /// # Errors
+    /// [`ServerError::LockPoisoned`].
+    pub fn remove_device(&self, handle: &DeviceHandle) -> Result<(), ServerError> {
+        self.registry
+            .devices
+            .lock()
+            .map_err(|_| ServerError::LockPoisoned)?
+            .retain(|entry| !Arc::ptr_eq(entry, &handle.exported));
+        let mut slot = handle.exported.lock()?;
+        slot.removed = true;
+        if let Some(client) = slot.client.take() {
+            // The connection thread's next read fails, and it cleans up.
+            let _ = client.shutdown(Shutdown::Both);
+        }
+        info!("{}: removed", handle.exported.busid);
+        Ok(())
     }
 
     /// Accepts clients on `listener` forever, one thread per connection.
     ///
     /// # Errors
     /// Only if accepting fails in a way that won't recover.
-    pub fn serve(self, listener: &TcpListener) -> Result<(), ServerError> {
-        let devices = Arc::new(self.devices);
+    pub fn serve(&self, listener: &TcpListener) -> Result<(), ServerError> {
         info!("USB/IP server listening on {}", listener.local_addr()?);
         for stream in listener.incoming() {
             let stream = match stream {
@@ -170,10 +224,10 @@ impl Server {
                     continue;
                 }
             };
-            let devices = devices.clone();
+            let registry = self.registry.clone();
             thread::spawn(move || {
                 let peer = stream.peer_addr().ok();
-                if let Err(error) = handle_connection(stream, &devices) {
+                if let Err(error) = handle_connection(stream, &registry) {
                     log_connection_end(peer, &error);
                 }
             });
@@ -201,17 +255,15 @@ fn log_connection_end(peer: Option<SocketAddr>, error: &ServerError) {
     }
 }
 
-fn handle_connection(
-    mut stream: TcpStream,
-    devices: &[Arc<ExportedSlot>],
-) -> Result<(), ServerError> {
+fn handle_connection(mut stream: TcpStream, registry: &Registry) -> Result<(), ServerError> {
     // Input reports are small and latency matters more than throughput.
     stream.set_nodelay(true)?;
 
     match usbip::read_op_request(&mut stream)? {
         OpRequest::DevList => {
+            let devices = registry.snapshot()?;
             let mut exported = Vec::with_capacity(devices.len());
-            for entry in devices {
+            for entry in &devices {
                 let slot = entry.lock()?;
                 exported.push(
                     slot.device
@@ -222,6 +274,7 @@ fn handle_connection(
             Ok(())
         }
         OpRequest::Import { busid } => {
+            let devices = registry.snapshot()?;
             let Some(entry) = devices.iter().find(|entry| entry.busid == busid) else {
                 info!("import of unknown bus ID {busid:?} refused");
                 usbip::write_message(
@@ -238,6 +291,13 @@ fn handle_connection(
 fn import(mut stream: TcpStream, entry: &ExportedSlot) -> Result<(), ServerError> {
     {
         let mut slot = entry.lock()?;
+        if slot.removed {
+            usbip::write_message(
+                &mut stream,
+                &usbip::encode_import_reply(Err(code::ST_NODEV))?,
+            )?;
+            return Ok(());
+        }
         if slot.client.is_some() {
             info!("{}: import refused, already attached", entry.busid);
             usbip::write_message(

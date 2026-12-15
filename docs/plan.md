@@ -180,6 +180,7 @@ roamba/
   - A tunnel log message type.
 - **Maintenance:** a tunnel command to reboot into the bootloader for firmware updates.
 - Wi-Fi is **not used** in v1, to avoid Wi-Fi/Bluetooth coexistence latency on the shared antenna.
+- **Later option (owner request, 2026-12-15): nodes on Wi-Fi instead of USB.** The tunnel protocol already suits it: frames carry their own length and CRC and the receiver resyncs, so the same frames can run over TCP. Open questions to settle first: Wi-Fi/Bluetooth coexistence on the shared CYW43439 antenna (measure M3a capacity and M3b latency with Wi-Fi on), power (a USB charger still needed), pairing the node to the PC securely (TLS or a pre-shared key; the tunnel must not be open to the LAN unauthenticated), and how the service finds nodes (mDNS). Not before v1 works over USB.
 
 ### 4.2 Service (Windows and Linux)
 - One Rust codebase. Runs as a **Windows service** or a **systemd service** from boot.
@@ -269,6 +270,7 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
      - Keep gyro, touchpad, rumble, lightbar and adaptive triggers.
    - **Nintendo Switch Pro / Joy-Con:** USB mode, including the `0x80` USB handshake commands that Steam expects.
    - **Microsoft Xbox (BLE models):** present as a wired **Xbox 360 controller** (VID 045E, PID 028E, vendor class FF/5D/01), so Windows' `xusb22` driver gives XInput. A real Xbox controller over USB uses Microsoft's GIP protocol, not HID, so presenting a USB Xbox One/Series controller is out of scope.
+     - **Required for v1 (owner, 2026-12-15):** Xbox controllers must work fully, as intended: both triggers, all buttons, XInput, rumble. Found in M4: under generic passthrough the triggers (Simulation Controls Accelerator/Brake usages) don't appear in Windows' generic game controller driver, so passthrough alone is not acceptable for Xbox controllers.
 3. **"Act as Xbox 360" (opt-in, any controller).** Map any gamepad to an emulated Xbox 360 controller for maximum game compatibility. This loses gyro and other extras.
 
 **Known limitations to accept:**

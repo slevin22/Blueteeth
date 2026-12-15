@@ -33,14 +33,12 @@ enum {
 // =============================================================================
 
 typedef struct {
-    bool           used;
-    uint8_t        transport;
-    uint16_t       id;
-    uint8_t        address_type;
-    uint8_t        address[TUNNEL_ADDRESS_LEN];
-    const uint8_t *descriptor;
-    uint16_t       descriptor_length;
-    bool           uses_report_ids;
+    bool     used;
+    uint8_t  transport;
+    uint16_t id;
+    uint8_t  address_type;
+    uint8_t  address[TUNNEL_ADDRESS_LEN];
+    bool     uses_report_ids;
     // BTstack sends output reports later, from this buffer, so it must
     // outlive the frame. A second report before the first has gone out
     // replaces its bytes: for LEDs and rumble the newest is what matters.
@@ -107,18 +105,37 @@ static void tunnel_node_send_hello(void)
     tunnel_node_send(TUNNEL_TYPE_HELLO, length, time_us_32());
 }
 
+// The device's report descriptor, looked up afresh each time: BTstack keeps
+// all descriptors in one buffer and moves them up when a device goes away,
+// so a pointer kept from connection time can go stale.
+static const uint8_t *tunnel_node_descriptor(const tunnel_node_device_t *device, uint16_t *length)
+{
+    if (device->transport == TUNNEL_TRANSPORT_CLASSIC) {
+        *length = hid_descriptor_storage_get_descriptor_len(device->id);
+        return hid_descriptor_storage_get_descriptor_data(device->id);
+    }
+    *length = hids_client_descriptor_storage_get_descriptor_len(device->id, 0);
+    return hids_client_descriptor_storage_get_descriptor_data(device->id, 0);
+}
+
 static void tunnel_node_send_connected(uint8_t dev)
 {
-    const tunnel_node_device_t *device  = &tunnel_node_devices[dev];
-    tunnel_dev_connected_t      message = {
+    const tunnel_node_device_t *device = &tunnel_node_devices[dev];
+    uint16_t                    descriptor_length;
+    const uint8_t              *descriptor = tunnel_node_descriptor(device, &descriptor_length);
+    if (descriptor == NULL || descriptor_length == 0) {
+        tunnel_node_send_log(TUNNEL_LOG_ERROR, "device's report descriptor is gone");
+        return;
+    }
+    tunnel_dev_connected_t message = {
         .dev               = dev,
         .transport         = device->transport,
         .address_type      = device->address_type,
         .id_source         = TUNNEL_ID_SOURCE_UNKNOWN, // IDs are read in a later step
         .name_length       = 0,                        // names too
         .name              = "",
-        .descriptor_length = device->descriptor_length,
-        .descriptor        = device->descriptor,
+        .descriptor_length = descriptor_length,
+        .descriptor        = descriptor,
     };
     memcpy(message.address, device->address, TUNNEL_ADDRESS_LEN);
     size_t length =
@@ -249,9 +266,7 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     device->id                   = id;
     device->address_type         = address_type;
     memcpy(device->address, address, TUNNEL_ADDRESS_LEN);
-    device->descriptor        = descriptor;
-    device->descriptor_length = descriptor_length;
-    device->uses_report_ids   = btstack_hid_report_id_declared(descriptor, descriptor_length);
+    device->uses_report_ids = btstack_hid_report_id_declared(descriptor, descriptor_length);
     printf("[tunnel] dev %d: %s %s, descriptor %u bytes, %s\n", dev,
            transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
            bd_addr_to_str(device->address), (unsigned)descriptor_length,
