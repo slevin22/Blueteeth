@@ -53,7 +53,7 @@ A Bluetooth "roaming" system for a stationary PC. Each room has a USB extender t
 | `docs/CODING_STANDARDS.md` | **Approved.** |
 | `bt-roaming-plan.md` (root) | Older, Windows-only copy of the plan. Superseded by `docs/plan.md`; left in place for the owner to decide. |
 | `service/` | **M2 Windows spike done and passing** `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test` (44 unit + 6 TCP integration tests). Modules: `usbip` (wire format), `descriptors`, `device` (standard/HID control, IN queue, unlink), `server` (threaded TCP, one client per device), `demo_devices` (circle mouse 1209:0001, Xbox 360 045E:028E). Bin `usbip-demo [mouse\|x360]`. Toolchain pinned to 1.100.1. |
-| `docs/tests/M2-windows-usbip.md` | Written. **Waiting for the owner to run it and report back.** |
+| `docs/tests/M2-windows-usbip.md` | **PASSED (2026-12-15)** on Windows 11 Pro 26H2 (build 26300.10251) with usbip-win2 0.9.8.1, no test mode. Mouse: pointer circled, attach/detach 3×. Xbox 360: `xusb22` bound ("Xbox 360 Controller for Windows"), XInput slot 0 saw the stick circling at ~120 updates/s. Latency not measured. |
 | `firmware/` | Two images, both building clean for the Pimoroni with `-Werror` and clang-format clean. **`bt_roam_m0`** (`src/m0_main.c`): bring-up, **passed**. **`bt_roam_m1`** (address cloning, plan §7 M1): `m1_main.c` plus modules `identity` (shared address + IR/ER in TLV), `bonds` (list/export/import/forget), `bond_text` (pure text format for export/import lines), `console` (serial commands; `help` lists them), `discovery` (`scan`), `hid_classic` (BTstack hid_host), `hid_le` (hids_client, continuous scan, reconnects to bonded devices incl. RPA resolution), `report_log` (rate-limited report printing). Each HID module logs whether a link was encrypted with **STORED** keys or a **NEW** pairing: that's the M1 evidence. |
 | `firmware/tests/` | Host unit tests for pure modules (own CMake project, LLVM clang, preset `host`; `ctest --preset host`). `test_bond_text.c`: 65 checks pass. |
 | `docs/tests/M1-address-cloning.md` | **BLE: PASSED (2026-12-15)** with the owner's Xbox Wireless Controller (BLE, public address `3C:FA:06:00:00:C2`, LE Secure Connections). Paired on A; reconnected to A with stored keys; bond copied to B; with A's radio off it connected to B with **stored keys, no pairing**, and input arrived; back to A the same way. **Classic: PASSED (2026-12-15)** with an Epomaker TH80 keyboard (Just Works, stored link key on A and on B). **M1 go/no-go passed on both transports.** |
@@ -80,7 +80,9 @@ A Bluetooth "roaming" system for a stationary PC. Each room has a USB extender t
 
 **Git:** the owner asked for a repository on 2026-12-15. It's on `main`, with author `the owner` set for this repository only. Initial commit `7d865f9`. No remote. Commit only when the owner asks, using Conventional Commits.
 
-**Unverified in the spike:** RET_SUBMIT sends `number_of_packets = 0` for non-isochronous URBs (as the Linux stub does); the protocol doc's alternative is 0xFFFFFFFF. If usbip-win2 rejects replies, check this first. The Xbox 360 "unknown" 0x21 descriptor bytes come from open-source XInput projects, not a dump we took. `xusb22` may also send vendor requests we stall; the demo logs them.
+**Verified against usbip-win2 0.9.8.1:** `number_of_packets = 0` in RET_SUBMIT is accepted, and the 0x21 descriptor bytes are good enough for `xusb22` to bind. Attach and detach need no administrator rights. `usbip.exe` is at `C:\Program Files\USBip\usbip.exe` and is **not** on PATH.
+
+**Requests we stall (all harmless so far):** string descriptor 0xEE (Microsoft OS descriptor probe, sent to every device), and for the Xbox 360 pad three vendor requests from `xusb22`: `c1 01 0100 0000 len 20`, `c1 01 0000 0000 len 8`, `c0 01 0000 0000 len 4`. Real pads answer these (serial/security data, per open-source XInput projects); answering them may matter for some games, so revisit in M3 if anything misbehaves. OUT reports seen: LED `01 03 02` (player 1 flashing), `01 03 06` (player 1 on), and an unidentified `02 08 03`.
 
 ## Findings this session
 - **M1 go/no-go passed for BLE**: a node holding the shared address, IR/ER and the bond is indistinguishable from the pairing node to an Xbox controller.
@@ -129,7 +131,7 @@ An older Arm GCC 10.2 and clang-format 10 from `C:\Program Files\DaisyToolchain\
 
 ## Still needed from the owner
 - Exact controller, keyboard and mouse models, which set the order of family profiles.
-- Windows version, and which Linux distro (if any) they'll use.
+- Which Linux distro (if any) they'll use. (Windows: 11 Pro 26H2, build 26300.)
 - Games with kernel anti-cheat, to test against usbip-win2 virtual devices.
 
 ### M2 status detail
@@ -139,5 +141,5 @@ Still to do:
 - Latency measurement for M2. The test doc says it's not measured yet.
 
 ## Environment notes
-- This project now lives on the owner's Windows PC in a synced (Filen) folder. Keep build output out of it: the sessions so far built with `CARGO_TARGET_DIR` set to a scratch folder. The owner hasn't yet decided where build output goes long-term.
+- This project now lives on the owner's Windows PC in a synced (Filen) folder. Keep build output out of it: service builds use `CARGO_TARGET_DIR=%USERPROFILE%\.cache\bt-roam\service-target`, next to the firmware builds.
 - The agent can't touch hardware. For every hardware step, give the owner exact instructions and say what to report back.

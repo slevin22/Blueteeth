@@ -5,6 +5,11 @@ own program over USB/IP. The rest of the design depends on it. No Pico is needed
 
 **Time:** about 20 minutes.
 
+**Result (2026-12-15): PASS** on Windows 11 Pro 26H2 (build 26300.10251) with usbip-win2
+0.9.8.1, run together with Claude. No test mode. The mouse circled, and attach and detach
+worked 3 times. The Xbox 360 pad bound to `xusb22` ("Xbox 360 Controller for Windows"), and
+XInput read the stick circling. Latency is still to be measured.
+
 ---
 
 ## Before you start
@@ -30,7 +35,9 @@ own program over USB/IP. The rest of the design depends on it. No Pico is needed
    usbip --version
    ```
 
-   If it says the command isn't found, use the full path: `& "C:\Program Files\USBip\usbip.exe" --version`.
+   The 0.9.8.1 installer doesn't add it to PATH, so use the full path:
+   `& "C:\Program Files\USBip\usbip.exe" --version`. The same applies to every `usbip`
+   command below.
 
 ---
 
@@ -56,7 +63,7 @@ own program over USB/IP. The rest of the design depends on it. No Pico is needed
    ```
 
    Expected: one device, `1-1`, `1209:0001`.
-3. Attach it (this one may need an **administrator** PowerShell window):
+3. Attach it (no administrator rights needed with 0.9.8.1):
 
    ```powershell
    usbip attach -r 127.0.0.1 -b 1-1
