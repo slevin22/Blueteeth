@@ -230,10 +230,13 @@ static void hid_le_on_disconnection(const uint8_t *packet)
 static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                  uint16_t size)
 {
+    // packet_type is not checked: hids_client sends status events as
+    // HCI_EVENT_PACKET but input reports as HCI_EVENT_GATTSERVICE_META
+    // (handle_notification_event in BTstack hids_client.c).
+    (void)packet_type;
     (void)channel;
     (void)size;
-    if (packet_type != HCI_EVENT_PACKET ||
-        hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
         return;
     }
 
@@ -336,9 +339,18 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
         if (link == NULL) {
             break;
         }
-        if (status != ERROR_CODE_SUCCESS) {
+        // Only these statuses mean the device refused our keys; anything
+        // else (e.g. 0x13, 0x3e) means the link went away mid-encryption,
+        // which is normal when another node won the connection race.
+        if (status == ERROR_CODE_PIN_OR_KEY_MISSING ||
+            status == ERROR_CODE_AUTHENTICATION_FAILURE) {
             printf("[le] %s: stored keys REJECTED (status 0x%02x)\n", bd_addr_to_str(link->address),
                    status);
+            break;
+        }
+        if (status != ERROR_CODE_SUCCESS) {
+            printf("[le] %s: link lost before encryption finished (status 0x%02x)\n",
+                   bd_addr_to_str(link->address), status);
             break;
         }
         printf("[le] %s: encrypted with STORED keys (no pairing)\n", bd_addr_to_str(link->address));

@@ -13,6 +13,14 @@ holds node A's identity: B's `addr` shows active address
 `28:CD:C1:00:00:A1`, the same as A. So you only need to pair a device and
 copy its bond (steps 2–4).
 
+**Results so far:**
+
+| Date | Device | Transport | Result |
+|---|---|---|---|
+| 2026-12-15 | Xbox Wireless Controller | BLE | **Pass**: stored keys on B, input received, and back to A. With both radios on, the race was harmless (see "Recognising a connection race") |
+
+Still to test: at least one Classic device.
+
 ---
 
 ## Setup
@@ -68,6 +76,66 @@ copy its bond (steps 2–4).
 - `NEW pairing started`, a passkey prompt, or `pairing failed` on B.
 - `stored keys REJECTED`, or `encryption failed`.
 - The device never connects to B (nothing printed within 30 s of waking it).
+
+## Recognising a connection race (both radios on)
+
+Until M7 adds coordination, two nodes in range both try to connect to a
+bonded device as soon as it advertises. Tested with the Xbox controller on
+2026-12-15. A race is **harmless**: the device always ends up with exactly
+one working connection, and the losing node keeps its bond. It looks like
+one of these two patterns.
+
+**Pattern 1: the loser gets no answer** (the device took the other node's
+connect request first). Seen once out of two.
+
+```
+ 4.6s A  [le] bonded device advertising; connecting to 3C:FA:06:00:00:C2...
+ 4.6s B  [le] bonded device advertising; connecting to 3C:FA:06:00:00:C2...
+ 4.8s A  [le] 3C:FA:06:00:00:C2: connected
+ 5.1s A  [le] 3C:FA:06:00:00:C2: encrypted with STORED keys (no pairing)
+14.6s B  [le] 3C:FA:06:00:00:C2 didn't answer; cancelling
+14.7s B  [le] connection failed (status 0x02)
+```
+
+Signs: both nodes print `connecting to` within the same ~0.1 s. The loser
+prints `didn't answer; cancelling` 10 s later, then `connection failed
+(status 0x02)`. Status 0x02 comes from the cancel, not from the device.
+
+**Pattern 2: both briefly connect** (the device heard both connect requests
+and only answered one). Seen once out of two.
+
+```
+4.0s A  [le] bonded device advertising; connecting to 3C:FA:06:00:00:C2...
+4.0s B  [le] bonded device advertising; connecting to 3C:FA:06:00:00:C2...
+4.2s A  [le] 3C:FA:06:00:00:C2: connected
+4.2s B  [le] 3C:FA:06:00:00:C2: connected
+4.4s A  [le] 3C:FA:06:00:00:C2: link lost before encryption finished (status 0x13)
+4.4s A  [le] 3C:FA:06:00:00:C2: disconnected (reason 0x3e)
+4.5s B  [le] 3C:FA:06:00:00:C2: encrypted with STORED keys (no pairing)
+```
+
+Signs: both print `connected` at the same moment. Within about 0.2 s the
+loser prints `link lost before encryption finished` and `disconnected
+(reason 0x3e)`: 0x3E means "connection failed to be established" (Core 5.3,
+Vol 1, Part F, 2.62). Before the 2026-12-15 log fix, the first of those
+lines read `stored keys REJECTED (status 0x13)`; that was the same event.
+
+**Either way:** exactly one node prints `encrypted with STORED keys` and
+receives reports. `bonds` on the loser still lists the device.
+
+**Not a race (a real problem):**
+- `stored keys REJECTED` with status 0x05 or 0x06: the device refused the
+  keys. Check that the bond was copied and the identity matches.
+- `NEW pairing started` on a node that should already hold the bond.
+- Both nodes receiving reports at the same time: a device that kept two
+  connections. That would mean doubled input; it didn't happen with the
+  Xbox controller.
+- A device that connects, drops and reconnects over and over.
+
+**Known cost:** in pattern 1 the losing node stops scanning until its 10 s
+connect timeout, so it can't pick the device up during that time. M7 should
+shorten the timeout (a successful connect took about 0.2 s) or let the PC
+service decide which node connects.
 
 ## What to report back
 
