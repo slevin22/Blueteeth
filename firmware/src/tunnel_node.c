@@ -40,6 +40,8 @@ typedef struct {
     uint8_t           address[TUNNEL_ADDRESS_LEN];
     bool              uses_report_ids;
     tunnel_node_ids_t ids;
+    uint8_t           name_length;
+    char              name[TUNNEL_MAX_NAME];
     // BTstack sends output reports later, from this buffer, so it must
     // outlive the frame. A second report before the first has gone out
     // replaces its bytes: for LEDs and rumble the newest is what matters.
@@ -119,6 +121,25 @@ static const uint8_t *tunnel_node_descriptor(const tunnel_node_device_t *device,
     return hids_client_descriptor_storage_get_descriptor_data(device->id, 0);
 }
 
+// How many bytes of `name` fit in a DEV_CONNECTED name: at most
+// TUNNEL_MAX_NAME, never ending inside a UTF-8 character.
+static uint8_t tunnel_node_name_length(const char *name)
+{
+    if (name == NULL) {
+        return 0;
+    }
+    size_t length = strnlen(name, TUNNEL_MAX_NAME + 1);
+    if (length > TUNNEL_MAX_NAME) {
+        length = TUNNEL_MAX_NAME;
+        // Back up over continuation bytes (10xxxxxx) and the lead byte of
+        // the character they belong to.
+        while (length > 0 && ((uint8_t)name[length] & 0xC0) == 0x80) {
+            length--;
+        }
+    }
+    return (uint8_t)length;
+}
+
 static void tunnel_node_send_connected(uint8_t dev)
 {
     const tunnel_node_device_t *device = &tunnel_node_devices[dev];
@@ -136,8 +157,8 @@ static void tunnel_node_send_connected(uint8_t dev)
         .vendor_id         = device->ids.vendor_id,
         .product_id        = device->ids.product_id,
         .version           = device->ids.version,
-        .name_length       = 0, // names too
-        .name              = "",
+        .name_length       = device->name_length,
+        .name              = device->name,
         .descriptor_length = descriptor_length,
         .descriptor        = descriptor,
     };
@@ -250,7 +271,7 @@ static void tunnel_node_on_output(const tunnel_frame_t *frame)
 
 void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
                            const uint8_t address[TUNNEL_ADDRESS_LEN], const tunnel_node_ids_t *ids,
-                           const uint8_t *descriptor, uint16_t descriptor_length)
+                           const char *name, const uint8_t *descriptor, uint16_t descriptor_length)
 {
     if (descriptor == NULL || descriptor_length == 0) {
         tunnel_node_send_log(TUNNEL_LOG_ERROR, "device connected without a report descriptor");
@@ -276,11 +297,14 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     } else {
         memset(&device->ids, 0, sizeof device->ids); // TUNNEL_ID_SOURCE_UNKNOWN
     }
-    printf("[tunnel] dev %d: %s %s, IDs %04x:%04x (source %u), descriptor %u bytes, %s\n", dev,
-           transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
-           bd_addr_to_str(device->address), device->ids.vendor_id, device->ids.product_id,
-           (unsigned)device->ids.source, (unsigned)descriptor_length,
-           device->uses_report_ids ? "report IDs" : "no report IDs");
+    device->name_length = tunnel_node_name_length(name);
+    memcpy(device->name, name == NULL ? "" : name, device->name_length);
+    printf("[tunnel] dev %d: %s %s \"%.*s\", IDs %04x:%04x (source %u), descriptor %u bytes, "
+           "%s\n",
+           dev, transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
+           bd_addr_to_str(device->address), (int)device->name_length, device->name,
+           device->ids.vendor_id, device->ids.product_id, (unsigned)device->ids.source,
+           (unsigned)descriptor_length, device->uses_report_ids ? "report IDs" : "no report IDs");
     tunnel_node_send_connected((uint8_t)dev);
 }
 

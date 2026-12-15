@@ -26,6 +26,9 @@
 enum {
     HID_LE_DESCRIPTOR_STORAGE = 4096, // report descriptors of all devices (5 × ~800 bytes)
     HID_LE_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
+    // Name bytes kept: the tunnel's 64, plus room for tunnel_node to see
+    // where a cut-off UTF-8 character starts.
+    HID_LE_NAME_MAX = 68,
 
     // Scan continuously (window == interval), in 0.625 ms units:
     // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10).
@@ -58,6 +61,8 @@ typedef struct {
     uint16_t          hids_cid;
     bool              hid_waiting; // encrypted, waiting its turn to start HID
     tunnel_node_ids_t ids;         // from the Device Information Service, if it has one
+    char              name[HID_LE_NAME_MAX + 1]; // GAP Device Name, if readable
+    uint16_t          name_handle;               // set while a long read of the name is due
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
@@ -128,6 +133,7 @@ static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_t
 }
 
 static void hid_le_hid_started(hci_con_handle_t handle);
+static void hid_le_read_name(hid_le_link_t *link);
 
 // =============================================================================
 // Helpers: scanning and connecting
@@ -303,7 +309,7 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
             // Only the first HID service is passed on; devices with more
             // than one are rare and handled later if needed.
             tunnel_node_device_up(TUNNEL_TRANSPORT_LE, cid, link->address_type, link->address,
-                                  &link->ids,
+                                  &link->ids, link->name,
                                   hids_client_descriptor_storage_get_descriptor_data(cid, 0),
                                   hids_client_descriptor_storage_get_descriptor_len(cid, 0));
         }
@@ -377,7 +383,7 @@ static void hid_le_on_dis_event(uint8_t packet_type, uint16_t channel, uint8_t *
         link = hid_le_link_by_handle(
             gattservice_subevent_device_information_done_get_con_handle(packet));
         if (link != NULL && hid_le_hid_starting == link->handle) {
-            hid_le_connect_hids(link);
+            hid_le_read_name(link);
         }
         break;
     default:
@@ -385,7 +391,90 @@ static void hid_le_on_dis_event(uint8_t packet_type, uint16_t channel, uint8_t *
     }
 }
 
-// Starts reading the device's IDs and then its HID service. One device at a
+// GAP Device Name answers; then the HID client starts. A plain read returns
+// at most MTU - 4 bytes (19 at the default MTU), so a name that fills it is
+// read again with a long read.
+static void hid_le_on_name_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                 uint16_t size)
+{
+    (void)packet_type;
+    (void)channel;
+    (void)size;
+    hid_le_link_t *link;
+    switch (hci_event_packet_get_type(packet)) {
+    case GATT_EVENT_CHARACTERISTIC_VALUE_QUERY_RESULT: {
+        link =
+            hid_le_link_by_handle(gatt_event_characteristic_value_query_result_get_handle(packet));
+        if (link == NULL) {
+            break;
+        }
+        uint16_t length = gatt_event_characteristic_value_query_result_get_value_length(packet);
+        if (length > HID_LE_NAME_MAX) {
+            length = HID_LE_NAME_MAX;
+        }
+        memcpy(link->name, gatt_event_characteristic_value_query_result_get_value(packet), length);
+        link->name[length] = '\0';
+        uint16_t mtu       = 0;
+        link->name_handle  = 0;
+        if (gatt_client_get_mtu(link->handle, &mtu) == ERROR_CODE_SUCCESS && mtu > 4 &&
+            length >= mtu - 4 && length < HID_LE_NAME_MAX) {
+            link->name_handle =
+                gatt_event_characteristic_value_query_result_get_value_handle(packet);
+        }
+        break;
+    }
+    case GATT_EVENT_LONG_CHARACTERISTIC_VALUE_QUERY_RESULT: {
+        link = hid_le_link_by_handle(
+            gatt_event_long_characteristic_value_query_result_get_handle(packet));
+        if (link == NULL) {
+            break;
+        }
+        uint16_t offset =
+            gatt_event_long_characteristic_value_query_result_get_value_offset(packet);
+        uint16_t length =
+            gatt_event_long_characteristic_value_query_result_get_value_length(packet);
+        if (offset >= HID_LE_NAME_MAX) {
+            break;
+        }
+        if (length > HID_LE_NAME_MAX - offset) {
+            length = HID_LE_NAME_MAX - offset;
+        }
+        memcpy(link->name + offset,
+               gatt_event_long_characteristic_value_query_result_get_value(packet), length);
+        link->name[offset + length] = '\0';
+        break;
+    }
+    case GATT_EVENT_QUERY_COMPLETE:
+        link = hid_le_link_by_handle(gatt_event_query_complete_get_handle(packet));
+        if (link == NULL || hid_le_hid_starting != link->handle) {
+            break;
+        }
+        if (link->name_handle != 0) {
+            uint16_t name_handle = link->name_handle;
+            link->name_handle    = 0;
+            if (gatt_client_read_long_value_of_characteristic_using_value_handle(
+                    &hid_le_on_name_event, link->handle, name_handle) == ERROR_CODE_SUCCESS) {
+                break; // completes here again
+            }
+        }
+        hid_le_connect_hids(link);
+        break;
+    default:
+        break;
+    }
+}
+
+static void hid_le_read_name(hid_le_link_t *link)
+{
+    link->name_handle = 0;
+    if (gatt_client_read_value_of_characteristics_by_uuid16(
+            &hid_le_on_name_event, link->handle, 0x0001, 0xFFFF,
+            ORG_BLUETOOTH_CHARACTERISTIC_GAP_DEVICE_NAME) != ERROR_CODE_SUCCESS) {
+        hid_le_connect_hids(link); // no name
+    }
+}
+
+// Starts reading the device's IDs, name, and then its HID service. One device at a
 // time (see hid_le_hid_starting).
 static void hid_le_start_hid(hid_le_link_t *link)
 {
@@ -396,9 +485,10 @@ static void hid_le_start_hid(hid_le_link_t *link)
     link->hid_waiting   = false;
     hid_le_hid_starting = link->handle;
     memset(&link->ids, 0, sizeof link->ids);
+    link->name[0] = '\0';
     if (device_information_service_client_query(link->handle, &hid_le_on_dis_event) !=
         ERROR_CODE_SUCCESS) {
-        hid_le_connect_hids(link); // IDs stay unknown
+        hid_le_read_name(link); // IDs stay unknown
     }
 }
 

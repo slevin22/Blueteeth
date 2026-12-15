@@ -24,7 +24,23 @@
 enum {
     HID_CLASSIC_DESCRIPTOR_STORAGE = 4096, // report descriptors of all devices (5 × ~800 bytes)
     HID_CLASSIC_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
+    // Name bytes kept: the tunnel's 64, plus room for tunnel_node to see
+    // where a cut-off UTF-8 character starts.
+    HID_CLASSIC_NAME_MAX = 68,
+    // How long a device's announcement waits for its name.
+    HID_CLASSIC_NAME_WAIT_MS = 3000,
 };
+
+// Device ID profile 1.3 attributes (PnP Information record).
+enum {
+    HID_CLASSIC_DID_VENDOR_ID        = 0x0201,
+    HID_CLASSIC_DID_PRODUCT_ID       = 0x0202,
+    HID_CLASSIC_DID_VERSION          = 0x0203,
+    HID_CLASSIC_DID_VENDOR_ID_SOURCE = 0x0204,
+};
+
+// Remote name request: page scan repetition mode R1, no clock offset.
+enum { HID_CLASSIC_PAGE_SCAN_R1 = 0x01 };
 
 // Legacy (pre-2.1) devices that ask for a PIN almost always expect this one.
 static const char HID_CLASSIC_LEGACY_PIN[] = "0000";
@@ -42,18 +58,34 @@ static const hid_protocol_mode_t HID_CLASSIC_PROTOCOL =
 // Types and state
 // =============================================================================
 
-// One ACL link, tracked to tell a stored-key reconnection from a new pairing.
+// One ACL link, tracked to tell a stored-key reconnection from a new pairing,
+// and to collect what the device is before it's announced: its report
+// descriptor (from hid_host), Device ID (SDP) and name (remote name request).
 typedef struct {
     bool             used;
     hci_con_handle_t handle;
     bd_addr_t        address;
     bool             paired_now;
     uint16_t         hid_cid; // 0 until the HID connection opens
+
+    bool                                    descriptor_ready;
+    bool                                    ids_done;
+    bool                                    name_wanted; // name request not sent yet
+    bool                                    name_done;
+    bool                                    announced;
+    tunnel_node_ids_t                       ids;
+    char                                    name[HID_CLASSIC_NAME_MAX + 1];
+    btstack_context_callback_registration_t sdp_request;
+    btstack_timer_source_t                  name_timer;
 } hid_classic_link_t;
 
 static uint8_t            hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
 static hid_classic_link_t hid_classic_links[HID_CLASSIC_MAX_LINKS];
 static int                hid_classic_open;
+// The link whose Device ID SDP query is running (BTstack runs one at a time).
+static hid_classic_link_t *hid_classic_ids_link;
+// Device ID attribute being reassembled from SDP's byte-at-a-time events.
+static uint8_t                                hid_classic_attribute[8];
 static btstack_packet_callback_registration_t hid_classic_hci_registration;
 
 // =============================================================================
@@ -101,9 +133,180 @@ static void hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t addres
             link->paired_now = false;
             link->hid_cid    = 0;
             memcpy(link->address, address, BD_ADDR_LEN);
+            link->descriptor_ready = false;
+            link->ids_done         = false;
+            link->name_wanted      = true;
+            link->name_done        = false;
+            link->announced        = false;
+            memset(&link->ids, 0, sizeof link->ids);
+            link->name[0] = '\0';
             return;
         }
     }
+}
+
+// =============================================================================
+// Helpers: what the device is (Device ID and name), then announcing it
+// =============================================================================
+
+// Announces the device once its descriptor, Device ID and name are all in
+// (the ID and name may have failed; it's announced without them then).
+static void hid_classic_maybe_announce(hid_classic_link_t *link)
+{
+    if (!link->used || link->announced || !link->descriptor_ready || !link->ids_done ||
+        !link->name_done) {
+        return;
+    }
+    link->announced = true;
+    btstack_run_loop_remove_timer(&link->name_timer);
+    uint16_t cid = link->hid_cid;
+    tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address, &link->ids, link->name,
+                          hid_descriptor_storage_get_descriptor_data(cid),
+                          hid_descriptor_storage_get_descriptor_len(cid));
+}
+
+// Sends the next waiting remote name request. BTstack runs one at a time, so
+// this is called again whenever one completes.
+static void hid_classic_request_names(void)
+{
+    for (int i = 0; i < HID_CLASSIC_MAX_LINKS; i++) {
+        hid_classic_link_t *link = &hid_classic_links[i];
+        if (!link->used || !link->name_wanted) {
+            continue;
+        }
+        if (gap_remote_name_request(link->address, HID_CLASSIC_PAGE_SCAN_R1, 0) == 0) {
+            link->name_wanted = false;
+        }
+        return; // one at a time, sent or not
+    }
+}
+
+static void hid_classic_on_name_timeout(btstack_timer_source_t *timer)
+{
+    hid_classic_link_t *link = btstack_run_loop_get_timer_context(timer);
+    if (link->used && !link->name_done) {
+        printf("[classic] %s: no name in time; announcing without one\n",
+               bd_addr_to_str(link->address));
+        link->name_wanted = false;
+        link->name_done   = true;
+        hid_classic_maybe_announce(link);
+    }
+}
+
+static void hid_classic_on_name(const uint8_t *packet)
+{
+    bd_addr_t address;
+    hci_event_remote_name_request_complete_get_bd_addr(packet, address);
+    hid_classic_link_t *link = hid_classic_link_by_address(address);
+    if (link != NULL && !link->name_done) {
+        if (hci_event_remote_name_request_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+            const char *name   = hci_event_remote_name_request_complete_get_remote_name(packet);
+            size_t      length = strnlen(name, HID_CLASSIC_NAME_MAX);
+            memcpy(link->name, name, length);
+            link->name[length] = '\0';
+        }
+        link->name_done = true;
+        hid_classic_maybe_announce(link);
+    }
+    hid_classic_request_names();
+}
+
+// Device ID record answers, one attribute byte at a time.
+static void hid_classic_on_sdp_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                     uint16_t size)
+{
+    (void)packet_type;
+    (void)channel;
+    (void)size;
+    hid_classic_link_t *link = hid_classic_ids_link;
+    if (link == NULL) {
+        return;
+    }
+    switch (hci_event_packet_get_type(packet)) {
+    case SDP_EVENT_QUERY_ATTRIBUTE_BYTE: {
+        if (sdp_event_query_attribute_byte_get_record_id(packet) != 0) {
+            break; // only the primary record
+        }
+        uint16_t offset = sdp_event_query_attribute_byte_get_data_offset(packet);
+        uint16_t length = sdp_event_query_attribute_byte_get_attribute_length(packet);
+        if (length > sizeof hid_classic_attribute) {
+            break;
+        }
+        hid_classic_attribute[offset] = sdp_event_query_attribute_byte_get_data(packet);
+        if (offset + 1 != length) {
+            break;
+        }
+        uint16_t value;
+        if (!de_element_get_uint16(hid_classic_attribute, &value)) {
+            break;
+        }
+        switch (sdp_event_query_attribute_byte_get_attribute_id(packet)) {
+        case HID_CLASSIC_DID_VENDOR_ID:
+            link->ids.vendor_id = value;
+            break;
+        case HID_CLASSIC_DID_PRODUCT_ID:
+            link->ids.product_id = value;
+            break;
+        case HID_CLASSIC_DID_VERSION:
+            link->ids.version = value;
+            break;
+        case HID_CLASSIC_DID_VENDOR_ID_SOURCE:
+            link->ids.source = (uint8_t)value;
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    case SDP_EVENT_QUERY_COMPLETE:
+        hid_classic_ids_link = NULL;
+        if (link->ids.source != TUNNEL_ID_SOURCE_SIG && link->ids.source != TUNNEL_ID_SOURCE_USB) {
+            memset(&link->ids, 0, sizeof link->ids); // none, or a source we don't know
+        }
+        printf("[classic] %s: IDs %04x:%04x v%04x (source %u)\n", bd_addr_to_str(link->address),
+               link->ids.vendor_id, link->ids.product_id, link->ids.version,
+               (unsigned)link->ids.source);
+        link->ids_done = true;
+        hid_classic_maybe_announce(link);
+        break;
+    default:
+        break;
+    }
+}
+
+// SDP is free: query this link's Device ID record.
+static void hid_classic_start_ids_query(void *context)
+{
+    hid_classic_link_t *link = context;
+    if (!link->used || link->ids_done) {
+        return;
+    }
+    hid_classic_ids_link = link;
+    if (sdp_client_query_uuid16(&hid_classic_on_sdp_event, link->address,
+                                BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION) != ERROR_CODE_SUCCESS) {
+        hid_classic_ids_link = NULL;
+        link->ids_done       = true;
+        hid_classic_maybe_announce(link);
+    }
+}
+
+// The report descriptor is in: read the Device ID (queued behind any other
+// SDP query, such as another device's descriptor) and wait for the name.
+static void hid_classic_descriptor_ready(hid_classic_link_t *link)
+{
+    link->descriptor_ready     = true;
+    link->sdp_request.callback = &hid_classic_start_ids_query;
+    link->sdp_request.context  = link;
+    if (sdp_client_register_query_callback(&link->sdp_request) != ERROR_CODE_SUCCESS) {
+        link->ids_done = true;
+    }
+    if (!link->name_done) {
+        btstack_run_loop_set_timer_handler(&link->name_timer, &hid_classic_on_name_timeout);
+        btstack_run_loop_set_timer_context(&link->name_timer, link);
+        btstack_run_loop_set_timer(&link->name_timer, HID_CLASSIC_NAME_WAIT_MS);
+        btstack_run_loop_add_timer(&link->name_timer);
+    }
+    hid_classic_maybe_announce(link);
 }
 
 static void hid_classic_mark_pairing(const bd_addr_t address)
@@ -167,7 +370,12 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
             hci_event_connection_complete_get_bd_addr(packet, address);
             hid_classic_link_add(hci_event_connection_complete_get_connection_handle(packet),
                                  address);
+            hid_classic_request_names();
         }
+        break;
+
+    case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
+        hid_classic_on_name(packet);
         break;
 
     case HCI_EVENT_PIN_CODE_REQUEST:
@@ -214,7 +422,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
             hci_event_disconnection_complete_get_connection_handle(packet));
         if (link != NULL) {
             link->used = false;
+            btstack_run_loop_remove_timer(&link->name_timer);
         }
+        hid_classic_request_names(); // a request for it may have been refused
         break;
     }
 
@@ -272,9 +482,7 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
                (unsigned)hid_descriptor_storage_get_descriptor_len(cid), status);
         link = hid_classic_link_by_cid(cid);
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
-            tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address, NULL,
-                                  hid_descriptor_storage_get_descriptor_data(cid),
-                                  hid_descriptor_storage_get_descriptor_len(cid));
+            hid_classic_descriptor_ready(link);
         }
         break;
 

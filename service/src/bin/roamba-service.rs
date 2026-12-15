@@ -231,9 +231,10 @@ fn add_device(
     let presented = profile::build(dev, outputs)?;
     let handle = server.add_device(presented.device)?;
     info!(
-        "node {node} dev {}: {} ({:04x}:{:04x}, {} byte descriptor) exported as {} ({})",
+        "node {node} dev {}: {} \"{}\" ({:04x}:{:04x}, {} byte descriptor) exported as {} ({})",
         dev.dev,
         address(&dev.address),
+        dev.name,
         dev.vendor_id,
         dev.product_id,
         dev.descriptor.len(),

@@ -58,8 +58,13 @@ considers active):
 
 ## Known gaps (later steps)
 
-- Names are empty. LE vendor/product IDs are read from the Device Information Service
-  (added for the Xbox profile); Classic IDs (SDP Device ID) come later.
+- Names and IDs (added after M4, 2026-12-15): LE devices give theirs from the Device
+  Information Service (PnP ID) and the GAP Device Name (long read when it fills one
+  packet); Classic devices from their SDP Device ID record and a remote name request.
+  The node announces a Classic device once its descriptor, ID query and name are in
+  (the name waits at most 3 s). Checked on node A: Xbox "Xbox Wireless Controller"
+  045E:0B13, MX Master "MX Master 3S" 046D:B034 (now presented with Logitech's IDs,
+  Windows OK), TH80 "BT3.0 KB" with no Device ID record (keeps the test IDs).
 - LE devices with more than one HID service: only the first is passed on.
 - Output reports (keyboard LEDs, rumble) are wired up but only checked once the service
   presents devices to Windows (step 4).

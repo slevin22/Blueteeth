@@ -40,12 +40,14 @@ typedef struct {
 #if ROAMBA_USB_LINK
 
 // A device is connected and its report descriptor known. `id` is the
-// transport's handle for it (the HID cid). `ids` may be NULL if unknown.
+// transport's handle for it (the HID cid). `ids` may be NULL if unknown;
+// `name` (UTF-8, NUL-terminated) may be NULL or empty. Names over 64 bytes
+// are cut at a character boundary.
 // `descriptor` is only read during the call; later announcements look it up
 // in BTstack again.
 void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
                            const uint8_t address[TUNNEL_ADDRESS_LEN], const tunnel_node_ids_t *ids,
-                           const uint8_t *descriptor, uint16_t descriptor_length);
+                           const char *name, const uint8_t *descriptor, uint16_t descriptor_length);
 
 // An input report. For LE, `report` always starts with a report ID (BTstack
 // adds one); it's removed here if the descriptor doesn't use IDs.
@@ -59,10 +61,11 @@ void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason);
 
 static inline void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
                                          const uint8_t *address, const tunnel_node_ids_t *ids,
-                                         const uint8_t *descriptor, uint16_t descriptor_length)
+                                         const char *name, const uint8_t *descriptor,
+                                         uint16_t descriptor_length)
 {
-    (void)transport, (void)id, (void)address_type, (void)address, (void)ids, (void)descriptor;
-    (void)descriptor_length;
+    (void)transport, (void)id, (void)address_type, (void)address, (void)ids, (void)name;
+    (void)descriptor, (void)descriptor_length;
 }
 
 static inline void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *report,
