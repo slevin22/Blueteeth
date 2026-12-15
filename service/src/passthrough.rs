@@ -104,7 +104,7 @@ impl DeviceHandler for PassthroughHandler {
 // =============================================================================
 
 /// The product string: the device's name, or what it is.
-fn product_name(dev: &DevConnected) -> String {
+pub(crate) fn product_name(dev: &DevConnected) -> String {
     if !dev.name.is_empty() {
         return dev.name.clone();
     }
@@ -117,7 +117,7 @@ fn product_name(dev: &DevConnected) -> String {
 
 /// The serial string: the Bluetooth address, so the host tells devices apart
 /// and remembers each one's settings.
-fn serial(dev: &DevConnected) -> String {
+pub(crate) fn serial(dev: &DevConnected) -> String {
     dev.address.iter().map(|b| format!("{b:02X}")).collect()
 }
 

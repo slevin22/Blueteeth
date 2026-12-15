@@ -1,0 +1,463 @@
+//! Xbox Wireless controllers (Xbox One S, Series X|S, Elite 2 on current
+//! firmware), presented as a wired Xbox 360 controller.
+//!
+//! Over Bluetooth LE these controllers are HID devices whose triggers use
+//! the Simulation Controls usages Brake and Accelerator. Windows' generic
+//! game controller driver ignores those, so passthrough loses the triggers
+//! (found in M4). As an Xbox 360 controller they reach games through XInput
+//! with every control, the way the controller is meant to work.
+//!
+//! The Bluetooth report is read through its own report descriptor
+//! ([`InputMap`]), so the profile doesn't depend on fixed offsets. Button
+//! numbers are those of the firmware 5 layout (15 buttons, plus Share as
+//! Consumer Record), as SDL maps them. Rumble follows the controller's
+//! rumble report as the Linux `xpadneo` driver sends it.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::sync::mpsc::Sender;
+
+use log::{debug, warn};
+
+use crate::descriptors::DescriptorError;
+use crate::device::{DeviceHandler, VirtualDevice};
+use crate::hid_report::{page, Field, InputMap};
+use crate::passthrough;
+use crate::tunnel::message::{DevConnected, IdSource, Message};
+use crate::xbox360::{self, button, Output, State};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+const MICROSOFT_VENDOR_ID: u16 = 0x045E;
+
+/// Usages the profile reads (HID Usage Tables 1.5 §4, §5).
+#[rustfmt::skip]
+mod usage {
+    pub const X           : u16 = 0x30;
+    pub const Y           : u16 = 0x31;
+    pub const Z           : u16 = 0x32;
+    pub const RZ          : u16 = 0x35;
+    pub const HAT_SWITCH  : u16 = 0x39;
+    pub const ACCELERATOR : u16 = 0xC4;
+    pub const BRAKE       : u16 = 0xC5;
+}
+
+/// Firmware 5 button numbers (Button page, 1-based) and the Xbox 360
+/// button each becomes. Share (Consumer Record) has no Xbox 360 button.
+#[rustfmt::skip]
+const BUTTONS: [(u16, u16); 11] = [
+    (1,  button::A),
+    (2,  button::B),
+    (4,  button::X),
+    (5,  button::Y),
+    (7,  button::LB),
+    (8,  button::RB),
+    (11, button::BACK),
+    (12, button::START),
+    (13, button::GUIDE),
+    (14, button::LEFT_STICK),
+    (15, button::RIGHT_STICK),
+];
+
+/// The firmware 5 report has 15 buttons; older layouts have other counts
+/// and other numbering, so they stay on passthrough until mapped.
+const BUTTON_COUNT: u16 = 15;
+
+/// Hat switch directions from north clockwise, as Xbox 360 D-pad bits.
+#[rustfmt::skip]
+const HAT: [u16; 8] = [
+    button::DPAD_UP,
+    button::DPAD_UP | button::DPAD_RIGHT,
+    button::DPAD_RIGHT,
+    button::DPAD_DOWN | button::DPAD_RIGHT,
+    button::DPAD_DOWN,
+    button::DPAD_DOWN | button::DPAD_LEFT,
+    button::DPAD_LEFT,
+    button::DPAD_UP | button::DPAD_LEFT,
+];
+
+/// The controller's rumble output report (`xpadneo`): ID 3, then enable
+/// bits, magnitudes (0..=100) for the left trigger, right trigger, strong
+/// and weak motors, then sustain (10 ms units), release, loop count.
+#[rustfmt::skip]
+mod rumble {
+    pub const REPORT_ID      : u8 = 0x03;
+    pub const OUTPUT_REPORT  : u8 = 2;     // tunnel report type
+    pub const ENABLE_MAIN    : u8 = 0x03;  // weak 0x01 | strong 0x02
+    pub const MAX_MAGNITUDE  : u32 = 100;
+    // Rumble until told otherwise, as Windows' own driver does.
+    pub const SUSTAIN        : u8 = 0xFF;
+    pub const LOOP_COUNT     : u8 = 0xEB;
+}
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// Where the controls are in the controller's input report.
+#[derive(Debug, Clone)]
+pub struct Converter {
+    uses_report_ids: bool,
+    report_id: u8,
+    left_x: Field,
+    left_y: Field,
+    right_x: Field,
+    right_y: Field,
+    left_trigger: Field,
+    right_trigger: Field,
+    hat: Field,
+    buttons: Vec<(Field, u16)>,
+}
+
+/// Sends the host's rumble to the controller.
+struct RumbleHandler {
+    dev: u8,
+    outputs: Sender<Message>,
+    last: Option<(u8, u8)>,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// `field`'s value in `report` as a fraction of its logical range, scaled to
+/// 0..=`top`. Out-of-range values are clamped.
+fn scaled(field: &Field, report: &[u8], uses_ids: bool, top: i64) -> i64 {
+    let value = field.read(report, uses_ids).unwrap_or(0);
+    let min = i64::from(field.logical_min);
+    let range = (i64::from(field.logical_max) - min).max(1);
+    ((value - min).clamp(0, range) * top + range / 2) / range
+}
+
+/// A stick axis as an Xbox 360 one: -32768..=32767, centre 0. HID Y grows
+/// downwards and XInput's upwards, so `invert` flips it around the centre
+/// (full down is then -32767).
+fn axis(field: &Field, report: &[u8], uses_ids: bool, invert: bool) -> i16 {
+    let value = scaled(field, report, uses_ids, 65535) - 32768;
+    let value = if invert { (-value).min(32767) } else { value };
+    i16::try_from(value).unwrap_or(0)
+}
+
+/// Motor speed 0..=255 as a rumble magnitude 0..=100.
+fn magnitude(speed: u8) -> u8 {
+    let value = (u32::from(speed) * rumble::MAX_MAGNITUDE + 127) / 255;
+    u8::try_from(value).unwrap_or(100)
+}
+
+impl DeviceHandler for RumbleHandler {
+    fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
+        match xbox360::parse_output(data) {
+            Some(Output::Rumble { strong, weak }) => {
+                // Games repeat the same speeds often; Bluetooth only needs
+                // the changes.
+                if self.last == Some((strong, weak)) {
+                    return;
+                }
+                self.last = Some((strong, weak));
+                let on = strong != 0 || weak != 0;
+                let report = vec![
+                    rumble::REPORT_ID,
+                    rumble::ENABLE_MAIN,
+                    0,
+                    0,
+                    magnitude(strong),
+                    magnitude(weak),
+                    if on { rumble::SUSTAIN } else { 0 },
+                    0,
+                    if on { rumble::LOOP_COUNT } else { 0 },
+                ];
+                let message = Message::OutputReport {
+                    dev: self.dev,
+                    report_type: rumble::OUTPUT_REPORT,
+                    report,
+                };
+                if self.outputs.send(message).is_err() {
+                    debug!("dev {}: node link gone; rumble dropped", self.dev);
+                }
+            }
+            Some(Output::Led(pattern)) => debug!("dev {}: LED pattern {pattern}", self.dev),
+            None => debug!("dev {}: Xbox 360 output ignored: {data:02x?}", self.dev),
+        }
+    }
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+impl Converter {
+    /// The converter for `dev` if it's an Xbox Wireless controller with the
+    /// firmware 5 report layout, else `None`.
+    pub fn for_device(dev: &DevConnected) -> Option<Self> {
+        let is_microsoft = dev.id_source == IdSource::UsbIf && dev.vendor_id == MICROSOFT_VENDOR_ID;
+        // Without IDs (Classic devices so far), the layout alone decides:
+        // no other device family reports Brake and Accelerator plus 15
+        // buttons.
+        if !is_microsoft && dev.id_source != IdSource::Unknown {
+            return None;
+        }
+        let map = match InputMap::parse(&dev.descriptor) {
+            Ok(map) => map,
+            Err(e) => {
+                if is_microsoft {
+                    warn!(
+                        "dev {}: Xbox controller descriptor unreadable: {e}",
+                        dev.dev
+                    );
+                }
+                return None;
+            }
+        };
+        let converter = Self::from_map(&map);
+        if converter.is_none() && is_microsoft {
+            warn!(
+                "dev {}: Microsoft device {:04x}:{:04x} without the known Xbox layout; passed through",
+                dev.dev, dev.vendor_id, dev.product_id
+            );
+        }
+        converter
+    }
+
+    fn from_map(map: &InputMap) -> Option<Self> {
+        let desktop = |usage| map.find(page::GENERIC_DESKTOP, usage);
+        let left_x = desktop(usage::X)?;
+        let report_id = left_x.report_id;
+        let in_report = |field: Field| (field.report_id == report_id).then_some(field);
+        let buttons: Vec<(Field, u16)> = BUTTONS
+            .iter()
+            .map(|&(number, bit)| Some((in_report(map.find(page::BUTTON, number)?)?, bit)))
+            .collect::<Option<_>>()?;
+        if map.find(page::BUTTON, BUTTON_COUNT).is_none()
+            || map.find(page::BUTTON, BUTTON_COUNT + 1).is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            uses_report_ids: map.uses_report_ids,
+            report_id,
+            left_x,
+            left_y: in_report(desktop(usage::Y)?)?,
+            right_x: in_report(desktop(usage::Z)?)?,
+            right_y: in_report(desktop(usage::RZ)?)?,
+            left_trigger: in_report(map.find(page::SIMULATION, usage::BRAKE)?)?,
+            right_trigger: in_report(map.find(page::SIMULATION, usage::ACCELERATOR)?)?,
+            hat: in_report(desktop(usage::HAT_SWITCH)?)?,
+            buttons,
+        })
+    }
+
+    /// The controller's state in a Bluetooth input report, or `None` for
+    /// other reports.
+    pub fn state(&self, report: &[u8]) -> Option<State> {
+        if self.uses_report_ids && report.first() != Some(&self.report_id) {
+            return None;
+        }
+        let ids = self.uses_report_ids;
+        let mut buttons = 0;
+        for (field, bit) in &self.buttons {
+            if field.read(report, ids)? != 0 {
+                buttons |= bit;
+            }
+        }
+        // Hat: logical minimum is north, then clockwise; anything outside
+        // the range (the null state) is centred.
+        let hat = self.hat.read(report, ids)? - i64::from(self.hat.logical_min);
+        if let Some(bits) = usize::try_from(hat).ok().and_then(|i| HAT.get(i)) {
+            buttons |= bits;
+        }
+        let trigger = |field| u8::try_from(scaled(field, report, ids, 255)).unwrap_or(0);
+        Some(State {
+            buttons,
+            left_trigger: trigger(&self.left_trigger),
+            right_trigger: trigger(&self.right_trigger),
+            left_x: axis(&self.left_x, report, ids, false),
+            left_y: axis(&self.left_y, report, ids, true),
+            right_x: axis(&self.right_x, report, ids, false),
+            right_y: axis(&self.right_y, report, ids, true),
+        })
+    }
+
+    /// The Xbox 360 endpoint and report for a Bluetooth input report.
+    pub fn input(&self, report: &[u8]) -> Option<(u8, Vec<u8>)> {
+        let state = self.state(report)?;
+        Some((xbox360::IN_ENDPOINT, state.report().to_vec()))
+    }
+}
+
+/// The Xbox 360 controller presenting `dev`, sending rumble to `outputs`.
+///
+/// # Errors
+/// Only if the built-in descriptors are inconsistent, which tests rule out.
+pub fn device(
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+) -> Result<VirtualDevice, DescriptorError> {
+    let product = if dev.name.is_empty() {
+        "Xbox Wireless Controller (Roamba)".to_owned()
+    } else {
+        passthrough::product_name(dev)
+    };
+    let handler = RumbleHandler {
+        dev: dev.dev,
+        outputs,
+        last: None,
+    };
+    xbox360::device(&product, &passthrough::serial(dev), Box::new(handler))
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::tunnel::message::Transport;
+
+    /// The Xbox Series X|S controller's BLE report descriptor (firmware 5),
+    /// as node A announced it in M4.
+    const SERIES_DESCRIPTOR: &str = "05010905a10185010901a10009300931150027ffff0000950275108102c0\
+        0901a10009320935150027ffff0000950275108102c0050209c5150026ff039501750a810215002500750695\
+        018103050209c4150026ff039501750a81021500250075069501810305010939150125083500463b01661400\
+        7504950181427504950115002500350045006500810305091901290f150025017501950f8102150025007501\
+        95018103050c0ab2001500250195017501810215002500750795018103050f09218503a10209971500250175\
+        0495019102150025007504950191030970150025647508950491020950660110550e150026ff007508950191\
+        0209a7150026ff0075089501910265005500097c150026ff00750895019102c0c0";
+
+    fn descriptor() -> Vec<u8> {
+        (0..SERIES_DESCRIPTOR.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&SERIES_DESCRIPTOR[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn controller(id_source: IdSource, vendor_id: u16) -> DevConnected {
+        DevConnected {
+            dev: 1,
+            transport: Transport::Le,
+            address_type: 0,
+            address: [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2],
+            id_source,
+            vendor_id,
+            product_id: 0x0B13,
+            version: 0x0517,
+            name: String::new(),
+            descriptor: descriptor(),
+        }
+    }
+
+    /// A Bluetooth report: ID 1, sticks, triggers (10 bits), hat, buttons.
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        lx: u16,
+        ly: u16,
+        rx: u16,
+        ry: u16,
+        lt: u16,
+        rt: u16,
+        hat: u8,
+        buttons: u16,
+    ) -> Vec<u8> {
+        let mut r = vec![0x01];
+        for v in [lx, ly, rx, ry, lt, rt] {
+            r.extend_from_slice(&v.to_le_bytes());
+        }
+        r.push(hat);
+        r.extend_from_slice(&buttons.to_le_bytes());
+        r.push(0); // Share
+        r
+    }
+
+    #[test]
+    fn recognises_the_series_controller() {
+        assert_eq!(descriptor().len(), 283);
+        assert!(Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).is_some());
+        assert!(Converter::for_device(&controller(IdSource::Unknown, 0)).is_some());
+        assert!(Converter::for_device(&controller(IdSource::UsbIf, 0x054C)).is_none());
+        let mouse = DevConnected {
+            descriptor: vec![0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0xC0],
+            ..controller(IdSource::UsbIf, 0x045E)
+        };
+        assert!(Converter::for_device(&mouse).is_none());
+    }
+
+    #[test]
+    fn centred_and_idle() {
+        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        let state = converter
+            .state(&report(32768, 32768, 32768, 32768, 0, 0, 0, 0))
+            .unwrap();
+        assert_eq!(state, State::default());
+    }
+
+    #[test]
+    fn sticks_triggers_hat_and_buttons() {
+        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        // Left stick full left and up; right stick full right and down;
+        // left trigger full, right trigger half; hat south-west; A, LB,
+        // Menu, Xbox and right stick click (buttons 1, 7, 12, 13, 15).
+        let pressed = 1 << 0 | 1 << 6 | 1 << 11 | 1 << 12 | 1 << 14;
+        let state = converter
+            .state(&report(0, 0, 65535, 65535, 1023, 512, 6, pressed))
+            .unwrap();
+        assert_eq!((state.left_x, state.left_y), (-32768, 32767));
+        assert_eq!((state.right_x, state.right_y), (32767, -32767));
+        assert_eq!((state.left_trigger, state.right_trigger), (255, 128));
+        assert_eq!(
+            state.buttons,
+            button::DPAD_DOWN
+                | button::DPAD_LEFT
+                | button::A
+                | button::LB
+                | button::START
+                | button::GUIDE
+                | button::RIGHT_STICK
+        );
+    }
+
+    #[test]
+    fn other_reports_and_short_ones_are_dropped() {
+        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        let mut other = report(32768, 32768, 32768, 32768, 0, 0, 0, 0);
+        other[0] = 0x02;
+        assert!(converter.input(&other).is_none());
+        assert!(converter.input(&[0x01, 0x00]).is_none());
+    }
+
+    #[test]
+    fn rumble_becomes_the_controllers_report_once_per_change() {
+        let (tx, rx) = mpsc::channel();
+        let mut handler = RumbleHandler {
+            dev: 1,
+            outputs: tx,
+            last: None,
+        };
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]);
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]); // same
+        handler.interrupt_out(2, &[0x01, 0x03, 0x06]); // LEDs
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0x00, 0x00, 0, 0, 0]);
+        let sent: Vec<Message> = rx.try_iter().collect();
+        assert_eq!(
+            sent,
+            vec![
+                Message::OutputReport {
+                    dev: 1,
+                    report_type: 2,
+                    report: vec![0x03, 0x03, 0, 0, 100, 50, 0xFF, 0, 0xEB],
+                },
+                Message::OutputReport {
+                    dev: 1,
+                    report_type: 2,
+                    report: vec![0x03, 0x03, 0, 0, 0, 0, 0, 0, 0],
+                },
+            ]
+        );
+    }
+}

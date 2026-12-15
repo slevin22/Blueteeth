@@ -21,17 +21,31 @@
 #include "tunnel_msg.h"
 
 // =============================================================================
+// Types
+// =============================================================================
+
+// A device's vendor and product IDs, and who assigned them (protocol/tunnel.md
+// §4.2: TUNNEL_ID_SOURCE_*).
+typedef struct {
+    uint8_t  source;
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint16_t version;
+} tunnel_node_ids_t;
+
+// =============================================================================
 // Public API: device events (from hid_classic and hid_le)
 // =============================================================================
 
 #if ROAMBA_USB_LINK
 
 // A device is connected and its report descriptor known. `id` is the
-// transport's handle for it (the HID cid). `descriptor` is only read during
-// the call; later announcements look it up in BTstack again.
+// transport's handle for it (the HID cid). `ids` may be NULL if unknown.
+// `descriptor` is only read during the call; later announcements look it up
+// in BTstack again.
 void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
-                           const uint8_t address[TUNNEL_ADDRESS_LEN], const uint8_t *descriptor,
-                           uint16_t descriptor_length);
+                           const uint8_t address[TUNNEL_ADDRESS_LEN], const tunnel_node_ids_t *ids,
+                           const uint8_t *descriptor, uint16_t descriptor_length);
 
 // An input report. For LE, `report` always starts with a report ID (BTstack
 // adds one); it's removed here if the descriptor doesn't use IDs.
@@ -44,10 +58,10 @@ void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason);
 #else
 
 static inline void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
-                                         const uint8_t *address, const uint8_t *descriptor,
-                                         uint16_t descriptor_length)
+                                         const uint8_t *address, const tunnel_node_ids_t *ids,
+                                         const uint8_t *descriptor, uint16_t descriptor_length)
 {
-    (void)transport, (void)id, (void)address_type, (void)address, (void)descriptor;
+    (void)transport, (void)id, (void)address_type, (void)address, (void)ids, (void)descriptor;
     (void)descriptor_length;
 }
 

@@ -58,8 +58,8 @@ considers active):
 
 ## Known gaps (later steps)
 
-- Names are empty and vendor/product IDs unknown (`source Unknown`): reading them
-  (LE Device Information, Classic SDP Device ID) comes later.
+- Names are empty. LE vendor/product IDs are read from the Device Information Service
+  (added for the Xbox profile); Classic IDs (SDP Device ID) come later.
 - LE devices with more than one HID service: only the first is passed on.
 - Output reports (keyboard LEDs, rumble) are wired up but only checked once the service
   presents devices to Windows (step 4).

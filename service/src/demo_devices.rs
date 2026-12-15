@@ -11,6 +11,7 @@ use log::info;
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, VirtualDevice};
 use crate::usbip::InterfaceClass;
+use crate::xbox360;
 
 // =============================================================================
 // Constants
@@ -24,20 +25,11 @@ mod test_ids {
     pub const PRODUCT_ID : u16 = 0x0001;
 }
 
-/// Wired Xbox 360 controller identity, which Windows' `xusb22` driver binds
-/// to (plan §6).
-#[rustfmt::skip]
-mod xbox360_ids {
-    pub const VENDOR_ID  : u16 = 0x045E;
-    pub const PRODUCT_ID : u16 = 0x028E;
-    pub const BCD_DEVICE : u16 = 0x0114;
-}
-
 /// Interrupt IN endpoint number the mouse reports on.
 pub const MOUSE_IN_ENDPOINT: u8 = 1;
 
 /// Interrupt IN endpoint number the Xbox 360 pad reports on.
-pub const XBOX360_IN_ENDPOINT: u8 = 1;
+pub const XBOX360_IN_ENDPOINT: u8 = xbox360::IN_ENDPOINT;
 
 /// Report interval, matching what a Bluetooth mouse manages (plan §6).
 pub const DEMO_REPORT_INTERVAL_MS: u8 = 8;
@@ -47,14 +39,6 @@ const HID_BOOT_MOUSE: InterfaceClass = InterfaceClass {
     class: 0x03,
     subclass: 0x01,
     protocol: 0x02,
-};
-
-/// Vendor-specific interface triple of the Xbox 360 controller's gamepad
-/// interface, as the real device reports it.
-const XBOX360_GAMEPAD: InterfaceClass = InterfaceClass {
-    class: 0xFF,
-    subclass: 0x5D,
-    protocol: 0x01,
 };
 
 /// Report descriptor: 3 buttons, then relative X, Y and wheel, one byte each.
@@ -89,23 +73,6 @@ const MOUSE_REPORT_DESCRIPTOR: [u8; 52] = [
     0xC0,        //   End Collection
     0xC0,        // End Collection
 ];
-
-/// Undocumented class descriptor (type 0x21) that follows the Xbox 360
-/// controller's gamepad interface. Its contents come from descriptor dumps of
-/// real controllers, as reproduced by open-source XInput device projects.
-/// `xusb22` is believed to check it; M2's stretch goal tests that.
-#[rustfmt::skip]
-const XBOX360_UNKNOWN_DESCRIPTOR: [u8; 16] = [
-    0x10, 0x21, 0x10, 0x01, 0x01, 0x24, 0x81, 0x14,
-    0x03, 0x00, 0x03, 0x13, 0x02, 0x00, 0x03, 0x00,
-];
-
-/// Xbox 360 input report: message type 0x00, length 0x14 (20 bytes).
-#[rustfmt::skip]
-mod xbox360_report {
-    pub const LEN          : usize = 20;
-    pub const MESSAGE_TYPE : u8    = 0x00;
-}
 
 /// Radius and period of the demo mouse's circle.
 #[rustfmt::skip]
@@ -207,53 +174,24 @@ pub fn circle_mouse() -> Result<VirtualDevice, DescriptorError> {
     Ok(VirtualDevice::new(descriptors, Box::new(PlainHandler)))
 }
 
-/// A wired Xbox 360 controller: vendor class FF/FF/FF device, one gamepad
-/// interface (FF/5D/01) with a 48-byte configuration, per plan §6.
+/// A wired Xbox 360 controller (see [`xbox360`]) that logs what the host
+/// sends it.
 ///
 /// # Errors
 /// Only if the built-in descriptors are inconsistent, which tests rule out.
 pub fn xbox360_pad() -> Result<VirtualDevice, DescriptorError> {
-    let configuration = ConfigurationBuilder::new(1, 500)
-        .interface(0, 2, XBOX360_GAMEPAD, 0)
-        .raw(&XBOX360_UNKNOWN_DESCRIPTOR)?
-        .interrupt_endpoint(0x80 | XBOX360_IN_ENDPOINT, 32, 1)
-        .interrupt_endpoint(0x02, 32, 8)
-        .build()?;
-
-    let descriptors = DeviceDescriptors {
-        device: DeviceDescriptor {
-            usb_version: 0x0200,
-            class: 0xFF,
-            subclass: 0xFF,
-            protocol: 0xFF,
-            max_packet_size0: 8,
-            vendor_id: xbox360_ids::VENDOR_ID,
-            product_id: xbox360_ids::PRODUCT_ID,
-            bcd_device: xbox360_ids::BCD_DEVICE,
-            manufacturer_index: 1,
-            product_index: 2,
-            serial_index: 0,
-        },
-        configuration,
-        strings: vec!["Roamba".into(), "Controller".into()],
-        report_descriptors: Vec::new(),
-    };
-    Ok(VirtualDevice::new(descriptors, Box::new(Xbox360Handler)))
+    xbox360::device("Controller", "", Box::new(Xbox360Handler))
 }
 
 /// An Xbox 360 input report with no buttons pressed and the left stick at
 /// (`left_x`, `left_y`), each -32768..=32767 with up positive.
-pub fn xbox360_report(left_x: i16, left_y: i16) -> [u8; xbox360_report::LEN] {
-    let mut report = [0u8; xbox360_report::LEN];
-    let [x_lo, x_hi] = left_x.to_le_bytes();
-    let [y_lo, y_hi] = left_y.to_le_bytes();
-    report[0] = xbox360_report::MESSAGE_TYPE;
-    report[1] = xbox360_report::LEN as u8;
-    report[6] = x_lo;
-    report[7] = x_hi;
-    report[8] = y_lo;
-    report[9] = y_hi;
-    report
+pub fn xbox360_report(left_x: i16, left_y: i16) -> [u8; xbox360::REPORT_LEN] {
+    xbox360::State {
+        left_x,
+        left_y,
+        ..xbox360::State::default()
+    }
+    .report()
 }
 
 // =============================================================================
@@ -281,23 +219,6 @@ mod tests {
     fn demo_devices_build() {
         circle_mouse().unwrap();
         xbox360_pad().unwrap();
-    }
-
-    #[test]
-    fn xbox360_configuration_is_48_bytes() {
-        let device = xbox360_pad().unwrap();
-        let exported = device.exported("1-1", 1, 1);
-        assert_eq!(exported.interfaces, vec![XBOX360_GAMEPAD]);
-        assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
-        let configuration = ConfigurationBuilder::new(1, 500)
-            .interface(0, 2, XBOX360_GAMEPAD, 0)
-            .raw(&XBOX360_UNKNOWN_DESCRIPTOR)
-            .unwrap()
-            .interrupt_endpoint(0x81, 32, 1)
-            .interrupt_endpoint(0x02, 32, 8)
-            .build()
-            .unwrap();
-        assert_eq!(configuration.bytes.len(), 48);
     }
 
     #[test]

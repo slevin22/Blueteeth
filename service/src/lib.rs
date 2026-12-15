@@ -10,6 +10,10 @@
 //! - [`tunnel`]: the protocol between the service and the nodes.
 //! - [`latency`]: report latency from Bluetooth to the host (M3b).
 //! - [`passthrough`]: a Bluetooth HID device presented as a USB HID device.
+//! - [`hid_report`]: finds the controls in a HID report descriptor.
+//! - [`xbox360`]: the wired Xbox 360 controller Windows knows (XInput).
+//! - [`profile`]: how each device is presented: passthrough or a family
+//!   profile such as Xbox controllers as Xbox 360 controllers.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -18,8 +22,11 @@
 pub mod demo_devices;
 pub mod descriptors;
 pub mod device;
+pub mod hid_report;
 pub mod latency;
 pub mod passthrough;
+pub mod profile;
 pub mod server;
 pub mod tunnel;
 pub mod usbip;
+pub mod xbox360;

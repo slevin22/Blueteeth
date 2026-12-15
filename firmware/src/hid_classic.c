@@ -272,7 +272,7 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
                (unsigned)hid_descriptor_storage_get_descriptor_len(cid), status);
         link = hid_classic_link_by_cid(cid);
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
-            tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address,
+            tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address, NULL,
                                   hid_descriptor_storage_get_descriptor_data(cid),
                                   hid_descriptor_storage_get_descriptor_len(cid));
         }

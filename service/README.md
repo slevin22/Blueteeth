@@ -22,7 +22,10 @@ usbip-win2. It runs as a console program for now.
 | `src/demo_devices.rs` | The M2 demo mouse and Xbox 360 pad |
 | `src/passthrough.rs` | A Bluetooth HID device as a USB HID device: the device's own report descriptor, reports passed through, output reports back to the node |
 | `src/tunnel/` | The node tunnel protocol: `frame` (frames, CRC, stream reader), `message` (payloads) and `link` (a node's USB tunnel, opening handshake) |
-| `src/bin/roamba-service.rs` | The service: nodes → passthrough devices → `usbip attach --once`. `--no-attach` only exports |
+| `src/profile/` | How each device is presented: a family profile if one matches (`xbox.rs`: Xbox Wireless controllers as wired Xbox 360 controllers, reports and rumble converted), else passthrough |
+| `src/hid_report.rs` | Finds each input control in a HID report descriptor, so profiles read controls by usage, not fixed offsets |
+| `src/xbox360.rs` | The wired Xbox 360 controller (045E:028E, `xusb22`/XInput): descriptors, input report, rumble/LED messages |
+| `src/bin/roamba-service.rs` | The service: nodes → profile or passthrough devices → `usbip attach --once`. `--no-attach` only exports |
 | `src/bin/usbip-demo.rs` | Runs the M2 demo |
 | `src/bin/tunnel-check.rs` | Opens each node's tunnel (fence, `SYNC`), checks `ERROR` answers, times `PING`; `--watch SECONDS` shows devices and report rates |
 | `tests/usbip_enumeration.rs` | Acts as a USB/IP client over TCP |

@@ -50,13 +50,14 @@ enum {
 // =============================================================================
 
 typedef struct {
-    bool             used;
-    hci_con_handle_t handle;
-    uint8_t          address_type;
-    bd_addr_t        address;
-    bool             paired_now;
-    uint16_t         hids_cid;
-    bool             hid_waiting; // encrypted, waiting its turn to start HID
+    bool              used;
+    hci_con_handle_t  handle;
+    uint8_t           address_type;
+    bd_addr_t         address;
+    bool              paired_now;
+    uint16_t          hids_cid;
+    bool              hid_waiting; // encrypted, waiting its turn to start HID
+    tunnel_node_ids_t ids;         // from the Device Information Service, if it has one
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
@@ -302,6 +303,7 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
             // Only the first HID service is passed on; devices with more
             // than one are rare and handled later if needed.
             tunnel_node_device_up(TUNNEL_TRANSPORT_LE, cid, link->address_type, link->address,
+                                  &link->ids,
                                   hids_client_descriptor_storage_get_descriptor_data(cid, 0),
                                   hids_client_descriptor_storage_get_descriptor_len(cid, 0));
         }
@@ -328,6 +330,63 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
     }
 }
 
+static void hid_le_connect_hids(hid_le_link_t *link)
+{
+    uint8_t status = hids_client_connect(link->handle, &hid_le_on_gatt_event,
+                                         HID_PROTOCOL_MODE_REPORT, &link->hids_cid);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("[le] %s: can't start the HID client (status 0x%02x)\n",
+               bd_addr_to_str(link->address), status);
+        hid_le_hid_started(link->handle);
+    }
+}
+
+// Device Information Service answers. Its PnP ID gives the vendor and
+// product IDs, which tell the service what the device is (a controller
+// family, say). Then the HID client starts.
+static void hid_le_on_dis_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                uint16_t size)
+{
+    (void)packet_type;
+    (void)channel;
+    (void)size;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
+        return;
+    }
+    hid_le_link_t *link;
+    switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
+    case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_PNP_ID:
+        link = hid_le_link_by_handle(
+            gattservice_subevent_device_information_pnp_id_get_con_handle(packet));
+        if (link != NULL && gattservice_subevent_device_information_pnp_id_get_att_status(packet) ==
+                                ATT_ERROR_SUCCESS) {
+            link->ids.source =
+                gattservice_subevent_device_information_pnp_id_get_vendor_source_id(packet);
+            link->ids.vendor_id =
+                gattservice_subevent_device_information_pnp_id_get_vendor_id(packet);
+            link->ids.product_id =
+                gattservice_subevent_device_information_pnp_id_get_product_id(packet);
+            link->ids.version =
+                gattservice_subevent_device_information_pnp_id_get_product_version(packet);
+            printf("[le] %s: IDs %04x:%04x v%04x (source %u)\n", bd_addr_to_str(link->address),
+                   link->ids.vendor_id, link->ids.product_id, link->ids.version,
+                   (unsigned)link->ids.source);
+        }
+        break;
+    case GATTSERVICE_SUBEVENT_DEVICE_INFORMATION_DONE:
+        link = hid_le_link_by_handle(
+            gattservice_subevent_device_information_done_get_con_handle(packet));
+        if (link != NULL && hid_le_hid_starting == link->handle) {
+            hid_le_connect_hids(link);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// Starts reading the device's IDs and then its HID service. One device at a
+// time (see hid_le_hid_starting).
 static void hid_le_start_hid(hid_le_link_t *link)
 {
     if (hid_le_hid_starting != HCI_CON_HANDLE_INVALID && hid_le_hid_starting != link->handle) {
@@ -336,12 +395,10 @@ static void hid_le_start_hid(hid_le_link_t *link)
     }
     link->hid_waiting   = false;
     hid_le_hid_starting = link->handle;
-    uint8_t status      = hids_client_connect(link->handle, &hid_le_on_gatt_event,
-                                              HID_PROTOCOL_MODE_REPORT, &link->hids_cid);
-    if (status != ERROR_CODE_SUCCESS) {
-        printf("[le] %s: can't start the HID client (status 0x%02x)\n",
-               bd_addr_to_str(link->address), status);
-        hid_le_hid_started(link->handle);
+    memset(&link->ids, 0, sizeof link->ids);
+    if (device_information_service_client_query(link->handle, &hid_le_on_dis_event) !=
+        ERROR_CODE_SUCCESS) {
+        hid_le_connect_hids(link); // IDs stay unknown
     }
 }
 
@@ -503,6 +560,7 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 void hid_le_init(void)
 {
     hids_client_init(hid_le_descriptors, sizeof hid_le_descriptors);
+    device_information_service_client_init();
 
     hid_le_hci_registration.callback = &hid_le_on_hci_event;
     hci_add_event_handler(&hid_le_hci_registration);

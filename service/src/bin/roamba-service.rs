@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use log::{debug, error, info, warn};
 use roamba::latency::{ClockSync, LatencyStats, Summary};
-use roamba::passthrough;
+use roamba::profile::{self, Converter};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use roamba::tunnel::link::{self, LinkWriter};
 use roamba::tunnel::message::{DevConnected, Message};
@@ -227,15 +227,18 @@ fn add_device(
     node: &str,
     dev: &DevConnected,
     outputs: Sender<Message>,
-) -> Result<DeviceHandle, Box<dyn Error>> {
-    let device = passthrough::build(dev, outputs)?;
-    let handle = server.add_device(device)?;
+) -> Result<(DeviceHandle, Converter), Box<dyn Error>> {
+    let presented = profile::build(dev, outputs)?;
+    let handle = server.add_device(presented.device)?;
     info!(
-        "node {node} dev {}: {} ({} byte descriptor) exported as {}",
+        "node {node} dev {}: {} ({:04x}:{:04x}, {} byte descriptor) exported as {} ({})",
         dev.dev,
         address(&dev.address),
+        dev.vendor_id,
+        dev.product_id,
         dev.descriptor.len(),
-        handle.busid()
+        handle.busid(),
+        presented.converter.family()
     );
     debug!(
         "node {node} dev {}: report descriptor {}",
@@ -246,7 +249,7 @@ fn add_device(
             .collect::<String>()
     );
     attach.start(handle.busid());
-    Ok(handle)
+    Ok((handle, presented.converter))
 }
 
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
@@ -296,7 +299,7 @@ fn run_node(
     let writer_sync = sync.clone();
     thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync));
 
-    let mut devices: HashMap<u8, DeviceHandle> = HashMap::new();
+    let mut devices: HashMap<u8, (DeviceHandle, Converter)> = HashMap::new();
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -331,27 +334,29 @@ fn run_node(
                 hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
             ),
             Ok(Message::DevConnected(dev)) => {
-                if let Some(old) = devices.remove(&dev.dev) {
+                if let Some((old, _)) = devices.remove(&dev.dev) {
                     remove_device(server, attach, node, dev.dev, &old); // announced again
                 }
                 match add_device(server, attach, node, &dev, outputs.clone()) {
-                    Ok(handle) => {
-                        devices.insert(dev.dev, handle);
+                    Ok(added) => {
+                        devices.insert(dev.dev, added);
                     }
                     Err(e) => error!("node {node} dev {}: can't export: {e}", dev.dev),
                 }
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
                 info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
-                if let Some(handle) = devices.remove(&dev) {
+                if let Some((handle, _)) = devices.remove(&dev) {
                     remove_device(server, attach, node, dev, &handle);
                 }
                 latency.remove(&dev);
             }
-            Ok(Message::InputReport { dev, report }) => match devices.get(&dev) {
-                Some(handle) => {
-                    if let Err(e) = handle.send_input(passthrough::IN_ENDPOINT, report) {
-                        error!("node {node} dev {dev}: {e}");
+            Ok(Message::InputReport { dev, report }) => match devices.get_mut(&dev) {
+                Some((handle, converter)) => {
+                    if let Some((endpoint, report)) = converter.input(report) {
+                        if let Err(e) = handle.send_input(endpoint, report) {
+                            error!("node {node} dev {dev}: {e}");
+                        }
                     }
                     let delivered = host_us();
                     if let Some(arrived) = lock_sync(&sync).to_host(frame.timestamp) {
@@ -383,7 +388,7 @@ fn run_node(
         }
     };
 
-    for (dev, handle) in &devices {
+    for (dev, (handle, _)) in &devices {
         remove_device(server, attach, node, *dev, handle);
     }
     result
