@@ -11,6 +11,11 @@ are kept working but only built for releases.
   host with a serial console (`help` lists commands) for pairing devices and
   copying the node identity and bonds between nodes. Test procedure:
   `../docs/tests/M1-address-cloning.md`.
+- `bt_roam_m4`: the M1 node plus the USB tunnel (plan §7 M4, in progress).
+  The node is one composite USB device, `1209:0002` (a pid.codes test ID):
+  serial console, picotool reset, and a vendor bulk interface that Windows
+  binds to WinUSB by itself. Step 1: the tunnel echoes what it receives;
+  check it with `cargo run --release --bin tunnel-check` in `../service`.
 
 ## Layout
 
@@ -26,7 +31,10 @@ are kept working but only built for releases.
 | `src/bonds.*`, `src/bond_text.*` | Listing, exporting and importing bonds; the text line format |
 | `src/console.*`, `src/discovery.*` | Serial console and the `scan` command |
 | `src/hid_classic.*`, `src/hid_le.*` | Classic and BLE HID hosts |
-| `src/report_log.*` | Rate-limited printing of HID reports |
+| `src/report_log.*`, `src/report_stats.*` | Printing and timing of HID reports (`stats`) |
+| `src/usb_descriptors.*` | M4 USB identity: composite device and Microsoft OS 2.0 descriptors |
+| `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface |
+| `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |
 | `tests/` | Host unit tests for pure modules (own CMake project, preset `host`) |
 | `.clang-format` | C formatting (`docs/CODING_STANDARDS.md` §1.5) |
 
@@ -83,7 +91,19 @@ A board already running this firmware can be flashed over USB, no buttons:
 & "$env:USERPROFILE\.pico-sdk\picotool\2.2.0-a4\picotool\picotool.exe" load -x "$env:USERPROFILE\.cache\bt-roam\firmware\pimoroni\bt_roam_m1.uf2" -t uf2 --ser 2307530000006681 -f
 ```
 
-Use the node's unique ID after `--ser` (see `../HANDOFF.md`). Otherwise hold
+Use the node's unique ID after `--ser` (see `../HANDOFF.md`).
+
+A node running **`bt_roam_m4`** has its own USB ID, and picotool applies
+`--vid`/`--pid` to the bootloader as well, so flash it in two steps: reboot it
+into the bootloader by its USB ID, then load by serial number.
+
+```powershell
+$pt = "$env:USERPROFILE\.pico-sdk\picotool\2.2.0-a4\picotool\picotool.exe"
+& $pt reboot -u -f --vid 0x1209 --pid 0x0002 --ser 2307530000006681
+& $pt load -x "$env:USERPROFILE\.cache\bt-roam\firmware\pimoroni\bt_roam_m4.uf2" -t uf2 --ser 2307530000006681
+```
+
+Otherwise hold
 **BOOTSEL** while plugging the board in, then copy the `.uf2` onto the
 `RP2350` drive that appears.
 

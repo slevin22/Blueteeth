@@ -1,0 +1,35 @@
+[package]
+name = "bt-roam-tray"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "BT Roam tray icon: service status at a glance, and a shortcut to its web page"
+license = "MIT"
+
+[lib]
+name = "btroam_tray"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bt-roam-tray"
+path = "src/main.rs"
+
+[dependencies]
+# Each crate was agreed with the owner on 2026-12-15 (standards §2.5).
+# tray-icon: the notification-area icon and its menu (Tauri project; menus via muda).
+# winit: runs the Windows message loop the icon needs, with no unsafe code here.
+# ureq (no TLS; localhost only) + serde/serde_json: reads the service's status API.
+# log/env_logger: as in the service. (serde_json is for tests; ureq uses it too.)
+env_logger = { version = "0.11.13", default-features = false, features = ["auto-color", "humantime"] }
+log = "0.4.35"
+serde = { version = "1.0.230", features = ["derive"] }
+tray-icon = "0.28.0"
+ureq = { version = "3.6.0", default-features = false, features = ["json"] }
+winit = "0.30.13"
+
+[profile.release]
+opt-level = 3
+lto = true
+
+[dev-dependencies]
+serde_json = "1.0.157"

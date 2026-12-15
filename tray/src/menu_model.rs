@@ -1,0 +1,391 @@
+//! What the tray menu says, worked out from the service state. Pure: the
+//! event loop turns these entries into a real menu (`main.rs`).
+//!
+//! Layout, top to bottom:
+//!
+//! ```text
+//! BT Roam: 2 devices connected            status line (not clickable)
+//! ──────────
+//! Devices  ▸                              each device and where it's connected
+//! Nodes    ▸                              each node and what it carries
+//! ──────────
+//! Open BT Roam                            the web page (also a left click)
+//! Add device…
+//! ──────────
+//! ✓ Start tray icon with Windows
+//! Quit tray icon                          the service keeps running
+//! ```
+//!
+//! Devices and nodes keep the service's order, so nothing moves around
+//! between refreshes. When the service isn't answering, the same items stay
+//! in place, greyed out, and say why.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use crate::status::{ServiceState, Status};
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// Something the user can choose from the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Open the service's web page.
+    Open,
+    /// Open the web page's pairing screen.
+    AddDevice,
+    /// Turn starting the tray at sign-in on or off.
+    ToggleAutostart,
+    /// Close the tray icon (not the service).
+    Quit,
+}
+
+/// One menu line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    /// Text that can't be clicked.
+    Info(String),
+    /// A dividing line.
+    Separator,
+    /// A clickable item, greyed out when not `enabled`.
+    Item {
+        /// What it does.
+        action: Action,
+        /// What it says.
+        label: String,
+        /// Whether it can be chosen now.
+        enabled: bool,
+    },
+    /// An item with a tick.
+    Check {
+        /// What it does.
+        action: Action,
+        /// What it says.
+        label: String,
+        /// Whether the tick shows.
+        checked: bool,
+    },
+    /// An item that opens a further list.
+    Submenu {
+        /// What it says.
+        label: String,
+        /// Whether it opens.
+        enabled: bool,
+        /// Its lines.
+        entries: Vec<Entry>,
+    },
+}
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+const ACTIONS: [(Action, &str); 4] = [
+    (Action::Open, "open"),
+    (Action::AddDevice, "add-device"),
+    (Action::ToggleAutostart, "autostart"),
+    (Action::Quit, "quit"),
+];
+
+const DEMO_SUFFIX: &str = " (demo data)";
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
+fn device_entries(status: &Status) -> Vec<Entry> {
+    if status.devices.is_empty() {
+        return vec![Entry::Info("No devices paired yet".to_owned())];
+    }
+    status
+        .devices
+        .iter()
+        .map(|device| {
+            let place = match device.node.as_deref() {
+                Some(serial) => {
+                    let node = status.node_name(serial).unwrap_or(serial);
+                    format!("connected through {node}")
+                }
+                None => "not connected".to_owned(),
+            };
+            Entry::Info(format!("{}: {place}", device.name))
+        })
+        .collect()
+}
+
+fn node_entries(status: &Status) -> Vec<Entry> {
+    if status.nodes.is_empty() {
+        return vec![Entry::Info("No nodes plugged in yet".to_owned())];
+    }
+    status
+        .nodes
+        .iter()
+        .map(|node| {
+            let state = if node.plugged_in {
+                match status.devices_on(&node.serial) {
+                    0 => "plugged in, no devices".to_owned(),
+                    count => format!("plugged in, {}", plural(count, "device", "devices")),
+                }
+            } else {
+                "not plugged in".to_owned()
+            };
+            Entry::Info(format!("{}: {state}", node.name))
+        })
+        .collect()
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+impl Action {
+    /// The menu ID that stands for this action.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        ACTIONS
+            .iter()
+            .find(|(action, _)| *action == self)
+            .map_or("", |(_, id)| id)
+    }
+
+    /// The action a menu ID stands for, if any.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        ACTIONS
+            .iter()
+            .find(|(_, known)| *known == id)
+            .map(|(action, _)| *action)
+    }
+}
+
+/// One line saying how things stand: the menu's first line and the icon's
+/// tooltip.
+#[must_use]
+pub fn summary(state: &ServiceState, demo: bool) -> String {
+    let text = match state {
+        ServiceState::Checking => "BT Roam: checking the service…".to_owned(),
+        ServiceState::Unreachable => "BT Roam: the service isn't running".to_owned(),
+        ServiceState::Running(status) if status.plugged_in_count() == 0 => {
+            "BT Roam: no node plugged in".to_owned()
+        }
+        ServiceState::Running(status) => match status.connected_count() {
+            0 => "BT Roam: no devices connected".to_owned(),
+            count => format!("BT Roam: {} connected", plural(count, "device", "devices")),
+        },
+    };
+    if demo { text + DEMO_SUFFIX } else { text }
+}
+
+/// Every line of the menu, top to bottom.
+#[must_use]
+pub fn build(state: &ServiceState, autostart: bool, demo: bool) -> Vec<Entry> {
+    let running = match state {
+        ServiceState::Running(status) => Some(status),
+        ServiceState::Checking | ServiceState::Unreachable => None,
+    };
+    let why_not = match state {
+        ServiceState::Checking => " (checking the service…)",
+        _ => " (service not running)",
+    };
+    let item = |action, label: &str| Entry::Item {
+        action,
+        label: match running {
+            Some(_) => label.to_owned(),
+            None => format!("{label}{why_not}"),
+        },
+        enabled: running.is_some(),
+    };
+
+    vec![
+        Entry::Info(summary(state, demo)),
+        Entry::Separator,
+        Entry::Submenu {
+            label: "Devices".to_owned(),
+            enabled: running.is_some(),
+            entries: running.map(device_entries).unwrap_or_default(),
+        },
+        Entry::Submenu {
+            label: "Nodes".to_owned(),
+            enabled: running.is_some(),
+            entries: running.map(node_entries).unwrap_or_default(),
+        },
+        Entry::Separator,
+        item(Action::Open, "Open BT Roam"),
+        item(Action::AddDevice, "Add device…"),
+        Entry::Separator,
+        Entry::Check {
+            action: Action::ToggleAutostart,
+            label: "Start tray icon with Windows".to_owned(),
+            checked: autostart,
+        },
+        Entry::Item {
+            action: Action::Quit,
+            label: "Quit tray icon".to_owned(),
+            enabled: true,
+        },
+    ]
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
+mod tests {
+    use super::*;
+    use crate::status::{Device, Node};
+
+    fn submenu<'a>(entries: &'a [Entry], name: &str) -> &'a [Entry] {
+        entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Submenu { label, entries, .. } if label == name => Some(entries.as_slice()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn info(entries: &[Entry]) -> Vec<&str> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Info(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn enabled(entries: &[Entry], wanted: Action) -> bool {
+        entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Item {
+                    action, enabled, ..
+                } if *action == wanted => Some(*enabled),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn action_ids_round_trip() {
+        for (action, _) in ACTIONS {
+            assert_eq!(Action::from_id(action.id()), Some(action));
+        }
+        assert_eq!(Action::from_id("nonsense"), None);
+    }
+
+    #[test]
+    fn summary_covers_every_state() {
+        let mut status = Status::demo();
+        assert_eq!(
+            summary(&ServiceState::Running(status.clone()), false),
+            "BT Roam: 2 devices connected"
+        );
+        status.devices.truncate(1);
+        assert_eq!(
+            summary(&ServiceState::Running(status.clone()), false),
+            "BT Roam: 1 device connected"
+        );
+        status.devices.clear();
+        assert_eq!(
+            summary(&ServiceState::Running(status.clone()), false),
+            "BT Roam: no devices connected"
+        );
+        status.nodes.clear();
+        assert_eq!(
+            summary(&ServiceState::Running(status), false),
+            "BT Roam: no node plugged in"
+        );
+        assert_eq!(
+            summary(&ServiceState::Unreachable, false),
+            "BT Roam: the service isn't running"
+        );
+        assert!(summary(&ServiceState::Checking, true).ends_with("(demo data)"));
+    }
+
+    #[test]
+    fn running_menu_lists_devices_and_nodes() {
+        let menu = build(&ServiceState::Running(Status::demo()), false, false);
+        assert_eq!(
+            info(submenu(&menu, "Devices")),
+            [
+                "Xbox Wireless Controller: connected through Node A",
+                "MX Master 3: connected through Node A",
+                "TH80 keyboard: not connected",
+            ]
+        );
+        assert_eq!(
+            info(submenu(&menu, "Nodes")),
+            ["Node A: plugged in, 2 devices", "Node B: not plugged in"]
+        );
+        assert!(enabled(&menu, Action::Open));
+        assert!(enabled(&menu, Action::AddDevice));
+    }
+
+    #[test]
+    fn empty_lists_say_so() {
+        let status = Status {
+            nodes: vec![Node {
+                serial: "S".to_owned(),
+                name: "Den".to_owned(),
+                plugged_in: true,
+            }],
+            devices: vec![],
+        };
+        let menu = build(&ServiceState::Running(status), false, false);
+        assert_eq!(info(submenu(&menu, "Devices")), ["No devices paired yet"]);
+        assert_eq!(
+            info(submenu(&menu, "Nodes")),
+            ["Den: plugged in, no devices"]
+        );
+    }
+
+    #[test]
+    fn unknown_node_falls_back_to_its_serial() {
+        let status = Status {
+            nodes: vec![],
+            devices: vec![Device {
+                name: "Pad".to_owned(),
+                node: Some("S9".to_owned()),
+            }],
+        };
+        let menu = build(&ServiceState::Running(status), false, false);
+        assert_eq!(
+            info(submenu(&menu, "Devices")),
+            ["Pad: connected through S9"]
+        );
+    }
+
+    #[test]
+    fn unreachable_keeps_items_in_place_and_says_why() {
+        let running = build(&ServiceState::Running(Status::demo()), true, false);
+        let down = build(&ServiceState::Unreachable, true, false);
+        assert_eq!(running.len(), down.len());
+        assert!(!enabled(&down, Action::Open));
+        assert!(down.contains(&Entry::Item {
+            action: Action::Open,
+            label: "Open BT Roam (service not running)".to_owned(),
+            enabled: false,
+        }));
+        // Quit and the autostart tick always work.
+        assert!(enabled(&down, Action::Quit));
+        assert!(down.contains(&Entry::Check {
+            action: Action::ToggleAutostart,
+            label: "Start tray icon with Windows".to_owned(),
+            checked: true,
+        }));
+    }
+}

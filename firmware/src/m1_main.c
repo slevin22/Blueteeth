@@ -30,6 +30,9 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
+#if BT_ROAM_USB_LINK
+#include "usb_link.h"
+#endif
 
 // =============================================================================
 // Constants
@@ -39,6 +42,9 @@ enum {
     M1_LED_SLOW_MS  = 500,
     M1_LED_FAST_MS  = 100,
     M1_LED_CHECK_MS = 100, // how often a solid LED re-checks the state
+#if BT_ROAM_USB_LINK
+    M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
+#endif
 };
 
 // =============================================================================
@@ -95,7 +101,13 @@ static void m1_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
 
 int main(void)
 {
+#if BT_ROAM_USB_LINK
+    usb_link_init(); // before stdio, which expects TinyUSB running
+#endif
     stdio_init_all();
+#if BT_ROAM_USB_LINK
+    usb_link_wait_for_console(M1_CONSOLE_WAIT_MS);
+#endif
 
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
@@ -107,6 +119,10 @@ int main(void)
         printf("[m1] CYW43 init failed; halting\n");
         return 1;
     }
+#if BT_ROAM_USB_LINK
+    usb_link_start();
+    printf("[m1] USB tunnel interface on (M4 step 1: echo)\n");
+#endif
 
 #if BT_ROAM_DEBUG_HCI_DUMP
     printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");

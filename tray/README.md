@@ -1,0 +1,86 @@
+# BT Roam tray icon
+
+A small program that puts a BT Roam icon in the Windows notification area. It shows
+whether the service is running and what is connected, and opens the service's local
+web page, which is where everything else happens (plan §4.2).
+
+It is separate from the service because a Windows service runs with no desktop and
+can't show an icon itself. It starts at sign-in (its own menu turns that on or off) and
+only reads the service's status; quitting it leaves the service running.
+
+## Build and run
+
+Windows, from this folder:
+
+```powershell
+$env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\bt-roam\tray-target"
+cargo run -- --demo
+```
+
+| Option | Does |
+|---|---|
+| `--demo` | Shows made-up status, labelled "(demo data)", instead of asking the service |
+| `--port N` | The service's port on 127.0.0.1 (default 47800) |
+
+Debug builds keep a console window for logs (`RUST_LOG=debug`); release builds have none.
+Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+
+## What it shows
+
+**Icon.** Each state has its own shape, so it reads without colour, and the tooltip
+says it in words.
+
+| State | Icon |
+|---|---|
+| Devices connected | Cyan ring with a solid centre |
+| Running, nothing connected | Grey ring |
+| Checking (just started) | Faint grey ring |
+| Service not running, or no node plugged in | Red ring with a gap at the top right |
+
+**Left click** opens the web page. **Right click** opens the menu:
+
+```text
+BT Roam: 2 devices connected
+──────────
+Devices  ▸   Xbox Wireless Controller: connected through Node A
+             TH80 keyboard: not connected
+Nodes    ▸   Node A: plugged in, 2 devices
+             Node B: not plugged in
+──────────
+Open BT Roam
+Add device…
+──────────
+✓ Start tray icon with Windows
+Quit tray icon
+```
+
+When the service isn't answering, the same items stay in the same places, greyed out,
+with the reason: "Open BT Roam (service not running)".
+
+## Status API (draft)
+
+The tray asks `GET http://127.0.0.1:47800/api/v1/status` every 2 seconds and treats
+no answer within 1 second as "not running". The service implements this with its web
+page (M6); until then the tray shows "the service isn't running" unless run with
+`--demo`. Unknown fields are ignored, so the service can add more.
+
+```json
+{
+  "nodes": [
+    { "serial": "2307530000006681", "name": "Node A", "plugged_in": true }
+  ],
+  "devices": [
+    { "name": "Xbox Wireless Controller", "node": "2307530000006681" },
+    { "name": "TH80 keyboard", "node": null }
+  ]
+}
+```
+
+`devices[].node` is the serial of the node the device is connected through, or `null`
+when it isn't connected. The menu's **Add device…** opens `/add-device` on the same page.
+
+## Not done yet
+
+- Only one copy should run at a time; starting it twice shows two icons.
+- Colours are the dark-theme tokens. They read on the dark taskbar (Windows 11's
+  default); a light taskbar would want the light tokens.

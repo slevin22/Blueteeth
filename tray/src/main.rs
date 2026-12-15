@@ -1,0 +1,297 @@
+//! BT Roam tray icon. See the library docs (`lib.rs`) and `README.md`.
+//!
+//! Usage: `bt-roam-tray [--demo] [--port N]`. `--demo` shows made-up status
+//! (labelled as such) instead of asking the service. Set `RUST_LOG=debug`
+//! for more detail.
+
+#![forbid(unsafe_code)]
+// No console window when started at sign-in; logs then go nowhere, as with
+// any Windows tray program. Debug builds keep the console for development.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::error::Error;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use btroam_tray::client::Client;
+use btroam_tray::icon::{self, ICON_SIZE, IconKind};
+use btroam_tray::menu_model::{self, Action, Entry};
+use btroam_tray::platform;
+use btroam_tray::status::{DEFAULT_PORT, ServiceState, Status};
+use log::{error, info, warn};
+use tray_icon::menu::{
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use winit::application::ApplicationHandler;
+use winit::event::{StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::WindowId;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+const USAGE: &str = "usage: bt-roam-tray [--demo] [--port N]";
+
+/// How often the service is asked for its status.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Web page path of the pairing screen.
+const ADD_DEVICE_PATH: &str = "add-device";
+
+// =============================================================================
+// Types
+// =============================================================================
+
+struct Options {
+    demo: bool,
+    port: u16,
+}
+
+/// Everything that wakes the event loop.
+enum UserEvent {
+    Tray(TrayIconEvent),
+    Menu(MenuEvent),
+    State(ServiceState),
+}
+
+struct App {
+    options: Options,
+    client: Client,
+    proxy: EventLoopProxy<UserEvent>,
+    tray: Option<TrayIcon>,
+    state: ServiceState,
+    autostart: bool,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn parse_options() -> Result<Options, String> {
+    let mut options = Options {
+        demo: false,
+        port: DEFAULT_PORT,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--demo" => options.demo = true,
+            "--port" => {
+                options.port = args
+                    .next()
+                    .and_then(|p| p.parse().ok())
+                    .ok_or_else(|| format!("--port needs a port number\n{USAGE}"))?;
+            }
+            _ => return Err(format!("unknown argument {arg:?}\n{USAGE}")),
+        }
+    }
+    Ok(options)
+}
+
+fn make_icon(kind: IconKind) -> Result<Icon, tray_icon::BadIcon> {
+    Icon::from_rgba(icon::render(kind, ICON_SIZE), ICON_SIZE, ICON_SIZE)
+}
+
+/// Turns one model entry into a real menu item.
+fn make_item(entry: &Entry) -> Result<Box<dyn IsMenuItem>, tray_icon::menu::Error> {
+    Ok(match entry {
+        Entry::Info(text) => Box::new(MenuItem::new(text, false, None)),
+        Entry::Separator => Box::new(PredefinedMenuItem::separator()),
+        Entry::Item {
+            action,
+            label,
+            enabled,
+        } => Box::new(MenuItem::with_id(action.id(), label, *enabled, None)),
+        Entry::Check {
+            action,
+            label,
+            checked,
+        } => Box::new(CheckMenuItem::with_id(
+            action.id(),
+            label,
+            true,
+            *checked,
+            None,
+        )),
+        Entry::Submenu {
+            label,
+            enabled,
+            entries,
+        } => {
+            let submenu = Submenu::new(label, *enabled);
+            for child in entries {
+                submenu.append(make_item(child)?.as_ref())?;
+            }
+            Box::new(submenu)
+        }
+    })
+}
+
+fn make_menu(entries: &[Entry]) -> Result<Menu, tray_icon::menu::Error> {
+    let menu = Menu::new();
+    for entry in entries {
+        menu.append(make_item(entry)?.as_ref())?;
+    }
+    Ok(menu)
+}
+
+/// Asks the service for its status every `POLL_INTERVAL`, until the event
+/// loop has gone. In demo mode, sends the demo status once instead.
+fn start_polling(options: &Options, proxy: EventLoopProxy<UserEvent>) {
+    if options.demo {
+        let _ = proxy.send_event(UserEvent::State(ServiceState::Running(Status::demo())));
+        return;
+    }
+    let client = Client::new(options.port);
+    thread::spawn(move || {
+        loop {
+            if proxy.send_event(UserEvent::State(client.fetch())).is_err() {
+                return; // the event loop has ended
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    });
+}
+
+// =============================================================================
+// Event handling
+// =============================================================================
+
+impl App {
+    fn create_tray(&mut self) -> Result<(), Box<dyn Error>> {
+        let entries = menu_model::build(&self.state, self.autostart, self.options.demo);
+        let tray = TrayIconBuilder::new()
+            .with_icon(make_icon(IconKind::for_state(&self.state))?)
+            .with_tooltip(menu_model::summary(&self.state, self.options.demo))
+            .with_menu(Box::new(make_menu(&entries)?))
+            .with_menu_on_left_click(false) // left click opens the page
+            .build()?;
+        self.tray = Some(tray);
+        start_polling(&self.options, self.proxy.clone());
+        Ok(())
+    }
+
+    /// Redraws icon, tooltip and menu from the current state.
+    fn refresh(&self) -> Result<(), Box<dyn Error>> {
+        let Some(tray) = &self.tray else {
+            return Ok(());
+        };
+        let entries = menu_model::build(&self.state, self.autostart, self.options.demo);
+        tray.set_icon(Some(make_icon(IconKind::for_state(&self.state))?))?;
+        tray.set_tooltip(Some(menu_model::summary(&self.state, self.options.demo)))?;
+        tray.set_menu(Some(Box::new(make_menu(&entries)?)));
+        Ok(())
+    }
+
+    fn open_page(&self, path: &str) {
+        if !matches!(self.state, ServiceState::Running(_)) {
+            return; // nothing to open; the menu already says why
+        }
+        let url = self.client.page(path);
+        if let Err(e) = platform::open_url(&url) {
+            error!("couldn't open {url} in the browser: {e}");
+        }
+    }
+
+    fn on_action(&mut self, event_loop: &ActiveEventLoop, action: Action) {
+        match action {
+            Action::Open => self.open_page(""),
+            Action::AddDevice => self.open_page(ADD_DEVICE_PATH),
+            Action::ToggleAutostart => {
+                let wanted = !self.autostart;
+                match platform::set_autostart(wanted) {
+                    Ok(()) => info!("start with Windows: {}", if wanted { "on" } else { "off" }),
+                    Err(e) => error!("couldn't change starting with Windows: {e}"),
+                }
+                // Show what is actually set, whether or not the change worked.
+                self.autostart = platform::autostart_enabled();
+                if let Err(e) = self.refresh() {
+                    error!("couldn't update the tray icon: {e}");
+                }
+            }
+            Action::Quit => {
+                self.tray = None; // removes the icon now, not at process exit
+                event_loop.exit();
+            }
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        // The icon must be made once the event loop is running.
+        if cause == StartCause::Init {
+            if let Err(e) = self.create_tray() {
+                error!("couldn't create the tray icon: {e}");
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Tray(TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }) => self.open_page(""),
+            UserEvent::Tray(_) => {}
+            UserEvent::Menu(event) => match Action::from_id(&event.id.0) {
+                Some(action) => self.on_action(event_loop, action),
+                None => warn!("unknown menu item {:?}", event.id.0),
+            },
+            UserEvent::State(state) => {
+                if state != self.state {
+                    self.state = state;
+                    if let Err(e) = self.refresh() {
+                        error!("couldn't update the tray icon: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Entry point
+// =============================================================================
+
+fn main() -> Result<(), Box<dyn Error>> {
+    env_logger::init();
+    let options = parse_options()?;
+
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+
+    let proxy = event_loop.create_proxy();
+    let tray_proxy = proxy.clone();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let _ = tray_proxy.send_event(UserEvent::Tray(event));
+    }));
+    let menu_proxy = proxy.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+        let _ = menu_proxy.send_event(UserEvent::Menu(event));
+    })));
+
+    let mut app = App {
+        client: Client::new(options.port),
+        options,
+        proxy,
+        tray: None,
+        state: ServiceState::Checking,
+        autostart: platform::autostart_enabled(),
+    };
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}

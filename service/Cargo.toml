@@ -14,6 +14,10 @@ path = "src/lib.rs"
 name = "usbip-demo"
 path = "src/bin/usbip-demo.rs"
 
+[[bin]]
+name = "tunnel-check"
+path = "src/bin/tunnel-check.rs"
+
 [dependencies]
 # Typed error enums in the library (standards §2.2).
 thiserror = "2"
@@ -21,6 +25,8 @@ thiserror = "2"
 log = "0.4"
 # Logger for the binaries; RUST_LOG selects the level.
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+# USB access to the nodes' tunnel interface, no driver install (plan §5).
+nusb = "0.2.9"
 
 [profile.release]
 opt-level = 3

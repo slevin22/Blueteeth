@@ -128,3 +128,48 @@ pico_enable_stdio_usb(bt_roam_m1 1)
 pico_enable_stdio_uart(bt_roam_m1 1)
 
 pico_add_extra_outputs(bt_roam_m1)
+
+# =============================================================================
+# M4: the M1 node plus the USB tunnel (composite device: console, picotool
+# reset, tunnel). TinyUSB runs on the BTstack run loop (src/usb_link.c), so
+# the SDK's background USB task, descriptors and connect wait are off.
+# =============================================================================
+
+set(M4_SOURCES
+    ${M1_SOURCES}
+    src/usb_descriptors.c
+    src/usb_link.c
+)
+
+add_executable(bt_roam_m4 ${M4_SOURCES})
+set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${BT_ROAM_WARNINGS}")
+
+# config/usb first: its tusb_config.h replaces pico_stdio_usb's.
+target_include_directories(bt_roam_m4 PRIVATE config/usb src config)
+
+target_compile_definitions(bt_roam_m4 PRIVATE
+    BT_ROAM_BOARD_NAME="${PICO_BOARD}"
+    BT_ROAM_BOND_EXPORT=$<BOOL:${BT_ROAM_BOND_EXPORT}>
+    BT_ROAM_USB_LINK=1
+    PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
+    PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
+    PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1
+    PICO_STDIO_USB_RESET_INTERFACE_SUPPORT_MS_OS_20_DESCRIPTOR=0
+    PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=1
+)
+
+target_link_libraries(bt_roam_m4
+    pico_stdlib
+    pico_unique_id
+    hardware_watchdog
+    pico_cyw43_arch_none
+    pico_btstack_cyw43
+    pico_btstack_ble
+    pico_btstack_classic
+    tinyusb_device
+)
+
+pico_enable_stdio_usb(bt_roam_m4 1)
+pico_enable_stdio_uart(bt_roam_m4 1)
+
+pico_add_extra_outputs(bt_roam_m4)
