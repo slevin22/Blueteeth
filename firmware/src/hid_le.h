@@ -11,6 +11,7 @@
 #ifndef HID_LE_H
 #define HID_LE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // =============================================================================
@@ -26,5 +27,11 @@ void hid_le_pair(uint8_t address_type, const uint8_t address[6]);
 
 // Number of connected LE devices.
 int hid_le_connected_count(void);
+
+// Sends an output (2) or feature (3) report to the device with HID client id
+// `hids_cid`. `report_id` is -1 for devices without report IDs. `report` must
+// stay valid until BTstack has sent it. Returns false if BTstack refused it.
+bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
+                        const uint8_t *report, uint8_t length);
 
 #endif // HID_LE_H

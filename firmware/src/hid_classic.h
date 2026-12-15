@@ -7,6 +7,7 @@
 #ifndef HID_CLASSIC_H
 #define HID_CLASSIC_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // =============================================================================
@@ -21,5 +22,11 @@ void hid_classic_pair(const uint8_t address[6]);
 
 // Number of open HID connections.
 int hid_classic_connected_count(void);
+
+// Sends an output (2) or feature (3) report to device `cid`. `report_id` is
+// -1 for devices without report IDs. `report` must stay valid until BTstack
+// has sent it. Returns false if BTstack refused it (busy or too long).
+bool hid_classic_send_report(uint16_t cid, uint8_t report_type, int report_id,
+                             const uint8_t *report, uint8_t length);
 
 #endif // HID_CLASSIC_H

@@ -1,0 +1,77 @@
+/*
+ * The node's end of the tunnel protocol (protocol/tunnel.md, M4 step 3).
+ *
+ * Keeps the table of connected Bluetooth HID devices the service is told
+ * about, turns their events into DEV_CONNECTED, INPUT_REPORT and
+ * DEV_DISCONNECTED frames, and acts on frames from the service (SYNC, PING,
+ * OUTPUT_REPORT). Frames go out through usb_link.
+ *
+ * hid_classic and hid_le call the device functions below in every image;
+ * without the USB link (the M1 image) they compile to nothing.
+ *
+ * Everything runs on the BTstack run loop.
+ */
+
+#ifndef TUNNEL_NODE_H
+#define TUNNEL_NODE_H
+
+#include <stdint.h>
+
+#include "tunnel_frame.h"
+#include "tunnel_msg.h"
+
+// =============================================================================
+// Public API: device events (from hid_classic and hid_le)
+// =============================================================================
+
+#if ROAMBA_USB_LINK
+
+// A device is connected and its report descriptor known. `id` is the
+// transport's handle for it (the HID cid). `descriptor` must stay valid until
+// tunnel_node_device_down(); BTstack's descriptor storage does.
+void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
+                           const uint8_t address[TUNNEL_ADDRESS_LEN], const uint8_t *descriptor,
+                           uint16_t descriptor_length);
+
+// An input report. For LE, `report` always starts with a report ID (BTstack
+// adds one); it's removed here if the descriptor doesn't use IDs.
+void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *report,
+                               uint16_t length);
+
+// The device went away. `reason` is the HCI reason, 0 if unknown.
+void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason);
+
+#else
+
+static inline void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
+                                         const uint8_t *address, const uint8_t *descriptor,
+                                         uint16_t descriptor_length)
+{
+    (void)transport, (void)id, (void)address_type, (void)address, (void)descriptor;
+    (void)descriptor_length;
+}
+
+static inline void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *report,
+                                             uint16_t length)
+{
+    (void)transport, (void)id, (void)report, (void)length;
+}
+
+static inline void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason)
+{
+    (void)transport, (void)id, (void)reason;
+}
+
+#endif
+
+// =============================================================================
+// Public API: link (from usb_link)
+// =============================================================================
+
+// A frame arrived from the service.
+void tunnel_node_on_frame(const tunnel_frame_t *frame);
+
+// Prints the device table and frame counts (console `usb`).
+void tunnel_node_print_status(void);
+
+#endif // TUNNEL_NODE_H

@@ -11,12 +11,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "hardware/irq.h"
 #include "pico/async_context.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdio_usb.h"
 #include "pico/stdlib.h"
+#include "tunnel_frame.h"
+#include "tunnel_node.h"
 #include "tusb.h"
 #include "usb_descriptors.h"
 
@@ -28,6 +31,7 @@ enum {
     USB_LINK_TUNNEL       = 0,     // TinyUSB's index of the tunnel interface
     USB_LINK_SAFETY_US    = 10000, // runs TinyUSB even if an interrupt was missed
     USB_LINK_WAIT_STEP_MS = 1,
+    USB_LINK_QUEUE_SIZE   = 8192, // frames waiting for room in TinyUSB's 512-byte buffer
 };
 
 // =============================================================================
@@ -39,25 +43,77 @@ static async_when_pending_worker_t usb_link_worker;
 static async_at_time_worker_t      usb_link_safety_worker;
 static uint32_t                    usb_link_bytes_in;
 static uint32_t                    usb_link_bytes_out;
-static uint32_t                    usb_link_bytes_dropped;
+
+// Silent until the service sends a frame after USB is configured
+// (protocol/tunnel.md §3), so nothing piles up while no one is reading.
+static bool usb_link_active;
+
+// Outgoing frames, whole frames only. A ring: `queue_start` is the oldest
+// byte, `queue_used` how many are waiting.
+static uint8_t         usb_link_queue[USB_LINK_QUEUE_SIZE];
+static size_t          usb_link_queue_start;
+static size_t          usb_link_queue_used;
+static tunnel_reader_t usb_link_reader;
 
 // =============================================================================
 // Helpers
 // =============================================================================
 
-// Step 1: send back whatever arrived. If the host isn't reading, the transmit
-// buffer fills and the rest is dropped (and counted) rather than blocking.
-static void usb_link_echo(void)
+static void usb_link_reset(void)
+{
+    usb_link_active      = false;
+    usb_link_queue_start = 0;
+    usb_link_queue_used  = 0;
+    tunnel_reader_init(&usb_link_reader);
+}
+
+// Moves queued bytes into TinyUSB's buffer, as many as fit.
+static void usb_link_drain(void)
+{
+    while (usb_link_queue_used > 0) {
+        size_t room  = tud_vendor_n_write_available(USB_LINK_TUNNEL);
+        size_t run   = USB_LINK_QUEUE_SIZE - usb_link_queue_start; // up to the ring's end
+        size_t count = usb_link_queue_used;
+        count        = count < run ? count : run;
+        count        = count < room ? count : room;
+        if (count == 0) {
+            break;
+        }
+        count = tud_vendor_n_write(USB_LINK_TUNNEL, &usb_link_queue[usb_link_queue_start],
+                                   (uint32_t)count);
+        if (count == 0) {
+            break;
+        }
+        usb_link_bytes_out += (uint32_t)count;
+        usb_link_queue_start = (usb_link_queue_start + count) % USB_LINK_QUEUE_SIZE;
+        usb_link_queue_used -= count;
+    }
+    tud_vendor_n_write_flush(USB_LINK_TUNNEL);
+}
+
+// Hands received bytes to the frame reader, and frames to tunnel_node.
+static void usb_link_receive(void)
 {
     uint8_t buffer[USB_TUNNEL_PACKET];
     while (tud_vendor_n_available(USB_LINK_TUNNEL) > 0) {
         uint32_t count = tud_vendor_n_read(USB_LINK_TUNNEL, buffer, sizeof buffer);
         usb_link_bytes_in += count;
-        uint32_t written = tud_vendor_n_write(USB_LINK_TUNNEL, buffer, count);
-        usb_link_bytes_out += written;
-        usb_link_bytes_dropped += count - written;
+        size_t offset = 0;
+        while (offset < count) {
+            size_t taken = tunnel_reader_add(&usb_link_reader, &buffer[offset], count - offset);
+            offset += taken;
+            bool           found = false;
+            tunnel_frame_t frame;
+            while (tunnel_reader_next(&usb_link_reader, &frame)) {
+                found           = true;
+                usb_link_active = true;
+                tunnel_node_on_frame(&frame);
+            }
+            if (taken == 0 && !found) {
+                break; // can't happen (see tunnel_reader_add); never spin
+            }
+        }
     }
-    tud_vendor_n_write_flush(USB_LINK_TUNNEL);
 }
 
 // Runs TinyUSB, then the work that depends on it. Never printf from inside a
@@ -68,9 +124,14 @@ static void usb_link_service(void)
     if (tud_cdc_available() > 0) {
         stdio_usb_call_chars_available_callback(); // wakes the console
     }
-    if (tud_vendor_n_mounted(USB_LINK_TUNNEL)) {
-        usb_link_echo();
+    if (!tud_vendor_n_mounted(USB_LINK_TUNNEL)) {
+        if (usb_link_active || usb_link_queue_used > 0) {
+            usb_link_reset();
+        }
+        return;
     }
+    usb_link_receive();
+    usb_link_drain();
 }
 
 // =============================================================================
@@ -106,6 +167,7 @@ static void usb_link_on_safety(async_context_t *context, async_at_time_worker_t 
 
 void usb_link_init(void)
 {
+    usb_link_reset();
     tusb_init();
 }
 
@@ -131,10 +193,27 @@ void usb_link_start(void)
     async_context_set_work_pending(usb_link_context, &usb_link_worker);
 }
 
+bool usb_link_send(const uint8_t *frame, size_t length)
+{
+    if (!usb_link_active || length > USB_LINK_QUEUE_SIZE - usb_link_queue_used) {
+        return false;
+    }
+    size_t end   = (usb_link_queue_start + usb_link_queue_used) % USB_LINK_QUEUE_SIZE;
+    size_t first = USB_LINK_QUEUE_SIZE - end; // room before the ring wraps
+    first        = length < first ? length : first;
+    memcpy(&usb_link_queue[end], frame, first);
+    memcpy(usb_link_queue, frame + first, length - first);
+    usb_link_queue_used += length;
+    usb_link_drain();
+    return true;
+}
+
 void usb_link_print_status(void)
 {
-    printf("[usb] tunnel %s; echoed %lu bytes in, %lu out, %lu dropped\n",
-           tud_vendor_n_mounted(USB_LINK_TUNNEL) ? "open" : "closed",
+    printf("[usb] tunnel %s, %s; %lu bytes in, %lu out, %u queued, %lu junk bytes skipped\n",
+           tud_vendor_n_mounted(USB_LINK_TUNNEL) ? "configured" : "not configured",
+           usb_link_active ? "service talking" : "waiting for the service",
            (unsigned long)usb_link_bytes_in, (unsigned long)usb_link_bytes_out,
-           (unsigned long)usb_link_bytes_dropped);
+           (unsigned)usb_link_queue_used, (unsigned long)usb_link_reader.discarded);
+    tunnel_node_print_status();
 }

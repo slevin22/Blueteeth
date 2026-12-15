@@ -14,8 +14,11 @@ are kept working but only built for releases.
 - `roamba_m4`: the M1 node plus the USB tunnel (plan §7 M4, in progress).
   The node is one composite USB device, `1209:0002` (a pid.codes test ID):
   serial console, picotool reset, and a vendor bulk interface that Windows
-  binds to WinUSB by itself. Step 1: the tunnel echoes what it receives;
-  check it with `cargo run --release --bin tunnel-check` in `../service`.
+  binds to WinUSB by itself. The tunnel carries the framed protocol
+  (`../protocol/tunnel.md`): connected devices, their report descriptors and
+  input reports go to the PC. Check it with `tunnel-check` in `../service`;
+  test procedure `../docs/tests/M4-tunnel.md`. Console `usb` shows the
+  tunnel's state, counts and device table.
 
 ## Layout
 
@@ -34,7 +37,8 @@ are kept working but only built for releases.
 | `src/report_log.*`, `src/report_stats.*` | Printing and timing of HID reports (`stats`) |
 | `src/tunnel_frame.*`, `src/tunnel_msg.*` | Tunnel protocol (`../protocol/tunnel.md`): frames, stream reader, message payloads |
 | `src/usb_descriptors.*` | M4 USB identity: composite device and Microsoft OS 2.0 descriptors |
-| `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface |
+| `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface's send queue and frame reader |
+| `src/tunnel_node.*` | M4: the node's end of the protocol: device table, `SYNC`/`PING`/`OUTPUT_REPORT` handling; `hid_classic` and `hid_le` feed it |
 | `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |
 | `tests/` | Host unit tests for pure modules (own CMake project, preset `host`) |
 | `.clang-format` | C formatting (`docs/CODING_STANDARDS.md` §1.5) |

@@ -6,13 +6,15 @@
  * Bluetooth code can write to the tunnel without locks and nothing waits for
  * a polling tick. The SDK's own background USB task is off in these images.
  *
- * Step 1 of M4: the tunnel echoes everything it receives, to prove the
- * interface end to end. The framed protocol replaces the echo in step 3.
+ * The tunnel carries the framed protocol (protocol/tunnel.md); usb_link
+ * moves bytes and finds frames, and tunnel_node acts on them.
  */
 
 #ifndef USB_LINK_H
 #define USB_LINK_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // =============================================================================
@@ -30,7 +32,11 @@ void usb_link_wait_for_console(uint32_t timeout_ms);
 // Moves USB servicing onto the BTstack run loop. Call after cyw43_arch_init().
 void usb_link_start(void);
 
-// Prints whether the tunnel is open, and its byte counts (console `usb`).
+// Queues one whole frame to send. Returns false, sending nothing, if the
+// service hasn't spoken since USB was configured or the queue is full.
+bool usb_link_send(const uint8_t *frame, size_t length);
+
+// Prints the tunnel's state and counts (console `usb`).
 void usb_link_print_status(void);
 
 #endif

@@ -120,7 +120,7 @@ int main(void)
     }
 #if ROAMBA_USB_LINK
     usb_link_start();
-    printf("[m1] USB tunnel interface on (M4 step 1: echo)\n");
+    printf("[m1] USB tunnel on; waiting for the service\n");
 #endif
 
 #if ROAMBA_DEBUG_HCI_DUMP

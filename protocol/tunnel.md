@@ -81,7 +81,15 @@ count outside start-up suggests a bug.
 
 When the service opens a node's tunnel it doesn't know what is left in the
 node's transmit buffer, so it starts reading mid-stream and relies on these
-rules, then sends `SYNC` (§4.1).
+rules. It then fences off the old frames:
+
+1. The service sends `PING` with a cookie it hasn't used before, then `SYNC`.
+2. It reads and drops every frame until the `PONG` carrying that cookie.
+3. Everything after that `PONG` is new: `HELLO`, then the connected devices
+   (§4.1), then live traffic.
+
+The node sends nothing after USB is configured until it receives its first
+frame, so a node with no service listening doesn't fill its buffers.
 
 ## 4. Messages
 
@@ -115,8 +123,7 @@ In the layouts, `dev` is the node's index for a connected Bluetooth device,
 
 ### 4.1 Start-up
 
-**`HELLO`** (node → service): who the node is. Sent when the tunnel opens and
-in answer to `SYNC`.
+**`HELLO`** (node → service): who the node is. Sent in answer to `SYNC`.
 
 ```text
 0  2  protocol_version   1

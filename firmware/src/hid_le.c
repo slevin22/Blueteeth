@@ -17,6 +17,7 @@
 #include "btstack.h"
 #include "discovery.h"
 #include "report_log.h"
+#include "tunnel_node.h"
 
 // =============================================================================
 // Constants
@@ -74,6 +75,16 @@ static hid_le_link_t *hid_le_link_by_handle(hci_con_handle_t handle)
 {
     for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
         if (hid_le_links[i].used && hid_le_links[i].handle == handle) {
+            return &hid_le_links[i];
+        }
+    }
+    return NULL;
+}
+
+static hid_le_link_t *hid_le_link_by_hids_cid(uint16_t hids_cid)
+{
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        if (hid_le_links[i].used && hid_le_links[i].hids_cid == hids_cid) {
             return &hid_le_links[i];
         }
     }
@@ -239,6 +250,8 @@ static void hid_le_on_disconnection(const uint8_t *packet)
     printf("[le] %s: disconnected (reason 0x%02x)\n", bd_addr_to_str(link->address),
            hci_event_disconnection_complete_get_reason(packet));
     report_log_forget("le", link->hids_cid);
+    tunnel_node_device_down(TUNNEL_TRANSPORT_LE, link->hids_cid,
+                            hci_event_disconnection_complete_get_reason(packet));
     link->used = false;
 }
 
@@ -259,19 +272,35 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
         return;
     }
 
-    uint8_t status;
+    uint8_t        status;
+    uint16_t       cid;
+    hid_le_link_t *link;
     switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
     case GATTSERVICE_SUBEVENT_HID_SERVICE_CONNECTED:
         status = gattservice_subevent_hid_service_connected_get_status(packet);
-        printf("[le] id %u: HID service %s (status 0x%02x)\n",
-               (unsigned)gattservice_subevent_hid_service_connected_get_hids_cid(packet),
-               status == ERROR_CODE_SUCCESS ? "connected" : "failed", status);
+        cid    = gattservice_subevent_hid_service_connected_get_hids_cid(packet);
+        printf("[le] id %u: HID service %s (status 0x%02x, %u instance(s))\n", (unsigned)cid,
+               status == ERROR_CODE_SUCCESS ? "connected" : "failed", status,
+               (unsigned)gattservice_subevent_hid_service_connected_get_num_instances(packet));
+        link = hid_le_link_by_hids_cid(cid);
+        if (status == ERROR_CODE_SUCCESS && link != NULL) {
+            // Only the first HID service is passed on; devices with more
+            // than one are rare and handled later if needed.
+            tunnel_node_device_up(TUNNEL_TRANSPORT_LE, cid, link->address_type, link->address,
+                                  hids_client_descriptor_storage_get_descriptor_data(cid, 0),
+                                  hids_client_descriptor_storage_get_descriptor_len(cid, 0));
+        }
         break;
 
     case GATTSERVICE_SUBEVENT_HID_REPORT:
-        report_log_report("le", gattservice_subevent_hid_report_get_hids_cid(packet),
-                          gattservice_subevent_hid_report_get_report(packet),
+        cid = gattservice_subevent_hid_report_get_hids_cid(packet);
+        report_log_report("le", cid, gattservice_subevent_hid_report_get_report(packet),
                           gattservice_subevent_hid_report_get_report_len(packet));
+        if (gattservice_subevent_hid_report_get_service_index(packet) == 0) {
+            tunnel_node_device_report(TUNNEL_TRANSPORT_LE, cid,
+                                      gattservice_subevent_hid_report_get_report(packet),
+                                      gattservice_subevent_hid_report_get_report_len(packet));
+        }
         break;
 
     case GATTSERVICE_SUBEVENT_HID_SERVICE_DISCONNECTED:
@@ -451,6 +480,16 @@ void hid_le_pair(uint8_t address_type, const uint8_t address[6])
         return;
     }
     hid_le_connect(address_type, address, "pairing with");
+}
+
+bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
+                        const uint8_t *report, uint8_t length)
+{
+    // Devices without report IDs have ID 0 in their Report Reference.
+    uint8_t id = report_id < 0 ? 0 : (uint8_t)report_id;
+    uint8_t status =
+        hids_client_send_write_report(hids_cid, id, (hid_report_type_t)report_type, report, length);
+    return status == ERROR_CODE_SUCCESS;
 }
 
 int hid_le_connected_count(void)

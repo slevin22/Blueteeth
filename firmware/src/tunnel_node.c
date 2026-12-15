@@ -1,0 +1,337 @@
+/*
+ * The node's end of the tunnel protocol. See tunnel_node.h.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include "tunnel_node.h"
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "btstack.h"
+#include "hid_classic.h"
+#include "hid_le.h"
+#include "pico/time.h"
+#include "usb_link.h"
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    TUNNEL_NODE_MAX_DEVICES = 6,   // matches MAX_NR_HCI_CONNECTIONS
+    TUNNEL_NODE_MAX_OUTPUT  = 255, // BTstack's report length is a uint8_t
+    TUNNEL_NODE_NO_ID       = -1,
+};
+
+// =============================================================================
+// Types and state
+// =============================================================================
+
+typedef struct {
+    bool           used;
+    uint8_t        transport;
+    uint16_t       id;
+    uint8_t        address_type;
+    uint8_t        address[TUNNEL_ADDRESS_LEN];
+    const uint8_t *descriptor;
+    uint16_t       descriptor_length;
+    bool           uses_report_ids;
+    // BTstack sends output reports later, from this buffer, so it must
+    // outlive the frame. A second report before the first has gone out
+    // replaces its bytes: for LEDs and rumble the newest is what matters.
+    uint8_t output[TUNNEL_NODE_MAX_OUTPUT];
+} tunnel_node_device_t;
+
+static tunnel_node_device_t tunnel_node_devices[TUNNEL_NODE_MAX_DEVICES];
+static uint8_t              tunnel_node_frame[TUNNEL_MAX_FRAME];
+static uint8_t              tunnel_node_payload[TUNNEL_MAX_PAYLOAD];
+static uint16_t             tunnel_node_seq;
+static uint32_t             tunnel_node_frames_sent;
+static uint32_t             tunnel_node_frames_dropped;
+static uint32_t             tunnel_node_frames_received;
+static uint32_t             tunnel_node_errors_sent;
+
+// =============================================================================
+// Helpers: sending
+// =============================================================================
+
+// Every frame takes a seq even if it's dropped, so the service sees the gap.
+static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
+{
+    tunnel_frame_t frame = {
+        .type      = type,
+        .seq       = tunnel_node_seq++,
+        .timestamp = timestamp,
+        .length    = (uint16_t)length,
+        .payload   = tunnel_node_payload,
+    };
+    size_t size = tunnel_frame_encode(&frame, tunnel_node_frame, sizeof tunnel_node_frame);
+    if (size > 0 && usb_link_send(tunnel_node_frame, size)) {
+        tunnel_node_frames_sent++;
+    } else {
+        tunnel_node_frames_dropped++;
+    }
+}
+
+static void tunnel_node_send_log(uint8_t level, const char *text)
+{
+    tunnel_log_t log    = {.level = level, .length = (uint16_t)strlen(text), .text = text};
+    size_t       length = tunnel_log_encode(&log, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_LOG, length, time_us_32());
+}
+
+static void tunnel_node_send_error(uint8_t code, const tunnel_frame_t *cause)
+{
+    tunnel_error_t error = {.code = code, .frame_type = cause->type, .frame_seq = cause->seq};
+    size_t length = tunnel_error_encode(&error, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_errors_sent++;
+    tunnel_node_send(TUNNEL_TYPE_ERROR, length, time_us_32());
+}
+
+static void tunnel_node_send_hello(void)
+{
+    tunnel_hello_t hello = {
+        .protocol_version = TUNNEL_PROTOCOL_VERSION,
+        .firmware_major   = ROAMBA_VERSION_MAJOR,
+        .firmware_minor   = ROAMBA_VERSION_MINOR,
+        .firmware_patch   = ROAMBA_VERSION_PATCH,
+        .max_devices      = TUNNEL_NODE_MAX_DEVICES,
+        .max_payload      = TUNNEL_MAX_PAYLOAD,
+    };
+    size_t length = tunnel_hello_encode(&hello, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_HELLO, length, time_us_32());
+}
+
+static void tunnel_node_send_connected(uint8_t dev)
+{
+    const tunnel_node_device_t *device  = &tunnel_node_devices[dev];
+    tunnel_dev_connected_t      message = {
+        .dev               = dev,
+        .transport         = device->transport,
+        .address_type      = device->address_type,
+        .id_source         = TUNNEL_ID_SOURCE_UNKNOWN, // IDs are read in a later step
+        .name_length       = 0,                        // names too
+        .name              = "",
+        .descriptor_length = device->descriptor_length,
+        .descriptor        = device->descriptor,
+    };
+    memcpy(message.address, device->address, TUNNEL_ADDRESS_LEN);
+    size_t length =
+        tunnel_dev_connected_encode(&message, tunnel_node_payload, sizeof tunnel_node_payload);
+    if (length == 0) {
+        // Too big for one frame (§4.2): say so instead of announcing it.
+        tunnel_node_send_log(TUNNEL_LOG_ERROR, "device's report descriptor is too long to send");
+        return;
+    }
+    tunnel_node_send(TUNNEL_TYPE_DEV_CONNECTED, length, time_us_32());
+}
+
+// =============================================================================
+// Helpers: device table
+// =============================================================================
+
+static int tunnel_node_find(uint8_t transport, uint16_t id)
+{
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        const tunnel_node_device_t *device = &tunnel_node_devices[i];
+        if (device->used && device->transport == transport && device->id == id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int tunnel_node_free_slot(void)
+{
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        if (!tunnel_node_devices[i].used) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// =============================================================================
+// Helpers: frames from the service
+// =============================================================================
+
+static void tunnel_node_on_sync(void)
+{
+    tunnel_node_send_hello();
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        if (tunnel_node_devices[i].used) {
+            tunnel_node_send_connected((uint8_t)i);
+        }
+    }
+}
+
+static void tunnel_node_on_ping(const tunnel_frame_t *frame)
+{
+    tunnel_ping_t ping;
+    if (!tunnel_ping_decode(frame->payload, frame->length, &ping)) {
+        tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        return;
+    }
+    ping.ping_time = frame->timestamp;
+    size_t length  = tunnel_pong_encode(&ping, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_PONG, length, time_us_32());
+}
+
+static void tunnel_node_on_output(const tunnel_frame_t *frame)
+{
+    tunnel_output_report_t report;
+    if (!tunnel_output_report_decode(frame->payload, frame->length, &report)) {
+        tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        return;
+    }
+    if (report.dev >= TUNNEL_NODE_MAX_DEVICES || !tunnel_node_devices[report.dev].used) {
+        tunnel_node_send_error(TUNNEL_ERROR_NO_DEVICE, frame);
+        return;
+    }
+    tunnel_node_device_t *device = &tunnel_node_devices[report.dev];
+
+    // The protocol puts the report ID first when the device uses IDs;
+    // BTstack takes it separately.
+    int            report_id = TUNNEL_NODE_NO_ID;
+    const uint8_t *data      = report.report;
+    uint16_t       length    = report.length;
+    if (device->uses_report_ids) {
+        report_id = data[0];
+        data++;
+        length--;
+    }
+    bool type_ok =
+        report.report_type == TUNNEL_REPORT_OUTPUT || report.report_type == TUNNEL_REPORT_FEATURE;
+    if (!type_ok || length > TUNNEL_NODE_MAX_OUTPUT) {
+        tunnel_node_send_error(TUNNEL_ERROR_REPORT_REFUSED, frame);
+        return;
+    }
+    memcpy(device->output, data, length);
+
+    bool sent = device->transport == TUNNEL_TRANSPORT_CLASSIC
+                    ? hid_classic_send_report(device->id, report.report_type, report_id,
+                                              device->output, (uint8_t)length)
+                    : hid_le_send_report(device->id, report.report_type, report_id, device->output,
+                                         (uint8_t)length);
+    if (!sent) {
+        tunnel_node_send_error(TUNNEL_ERROR_REPORT_REFUSED, frame);
+    }
+}
+
+// =============================================================================
+// Public API: device events
+// =============================================================================
+
+void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
+                           const uint8_t address[TUNNEL_ADDRESS_LEN], const uint8_t *descriptor,
+                           uint16_t descriptor_length)
+{
+    if (descriptor == NULL || descriptor_length == 0) {
+        tunnel_node_send_log(TUNNEL_LOG_ERROR, "device connected without a report descriptor");
+        return;
+    }
+    int dev = tunnel_node_find(transport, id);
+    if (dev < 0) {
+        dev = tunnel_node_free_slot();
+    }
+    if (dev < 0) {
+        tunnel_node_send_log(TUNNEL_LOG_ERROR, "device table full; device not announced");
+        return;
+    }
+    tunnel_node_device_t *device = &tunnel_node_devices[dev];
+    device->used                 = true;
+    device->transport            = transport;
+    device->id                   = id;
+    device->address_type         = address_type;
+    memcpy(device->address, address, TUNNEL_ADDRESS_LEN);
+    device->descriptor        = descriptor;
+    device->descriptor_length = descriptor_length;
+    device->uses_report_ids   = btstack_hid_report_id_declared(descriptor, descriptor_length);
+    printf("[tunnel] dev %d: %s %s, descriptor %u bytes, %s\n", dev,
+           transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
+           bd_addr_to_str(device->address), (unsigned)descriptor_length,
+           device->uses_report_ids ? "report IDs" : "no report IDs");
+    tunnel_node_send_connected((uint8_t)dev);
+}
+
+void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *report,
+                               uint16_t length)
+{
+    uint32_t arrived = time_us_32();
+    int      dev     = tunnel_node_find(transport, id);
+    if (dev < 0) {
+        return; // not announced yet (or couldn't be)
+    }
+    if (transport == TUNNEL_TRANSPORT_LE && !tunnel_node_devices[dev].uses_report_ids &&
+        length > 0) {
+        report++; // BTstack's added report ID
+        length--;
+    }
+    if (length == 0) {
+        return;
+    }
+    tunnel_input_report_t message = {.dev = (uint8_t)dev, .length = length, .report = report};
+    size_t                size =
+        tunnel_input_report_encode(&message, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_INPUT_REPORT, size, arrived);
+}
+
+void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason)
+{
+    int dev = tunnel_node_find(transport, id);
+    if (dev < 0) {
+        return;
+    }
+    tunnel_node_devices[dev].used = false;
+    printf("[tunnel] dev %d: gone\n", dev);
+    tunnel_dev_disconnected_t message = {.dev = (uint8_t)dev, .reason = reason};
+    size_t                    length =
+        tunnel_dev_disconnected_encode(&message, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_DEV_DISCONNECTED, length, time_us_32());
+}
+
+// =============================================================================
+// Public API: link
+// =============================================================================
+
+void tunnel_node_on_frame(const tunnel_frame_t *frame)
+{
+    tunnel_node_frames_received++;
+    switch (frame->type) {
+    case TUNNEL_TYPE_SYNC:
+        tunnel_node_on_sync();
+        break;
+    case TUNNEL_TYPE_PING:
+        tunnel_node_on_ping(frame);
+        break;
+    case TUNNEL_TYPE_OUTPUT_REPORT:
+        tunnel_node_on_output(frame);
+        break;
+    case TUNNEL_TYPE_PONG:
+    case TUNNEL_TYPE_ERROR:
+        break; // the node doesn't ping, and has nothing to retry
+    default:
+        tunnel_node_send_error(TUNNEL_ERROR_UNKNOWN_TYPE, frame);
+        break;
+    }
+}
+
+void tunnel_node_print_status(void)
+{
+    printf("[tunnel] frames sent %lu, dropped %lu, received %lu, errors sent %lu\n",
+           (unsigned long)tunnel_node_frames_sent, (unsigned long)tunnel_node_frames_dropped,
+           (unsigned long)tunnel_node_frames_received, (unsigned long)tunnel_node_errors_sent);
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        const tunnel_node_device_t *device = &tunnel_node_devices[i];
+        if (device->used) {
+            printf("[tunnel] dev %d: %s %s (id %u)\n", i,
+                   device->transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
+                   bd_addr_to_str(device->address), (unsigned)device->id);
+        }
+    }
+}

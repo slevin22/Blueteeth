@@ -15,6 +15,7 @@
 
 #include "btstack.h"
 #include "report_log.h"
+#include "tunnel_node.h"
 
 // =============================================================================
 // Constants
@@ -27,6 +28,10 @@ enum {
 
 // Legacy (pre-2.1) devices that ask for a PIN almost always expect this one.
 static const char HID_CLASSIC_LEGACY_PIN[] = "0000";
+
+// Every report on the interrupt channel starts with this DATA | INPUT header
+// (HID profile 1.1.1, 3.1.1), which BTstack leaves in.
+enum { HID_CLASSIC_INPUT_HEADER = 0xA1 };
 
 // Report mode gives full reports; boot mode is the fallback for devices
 // that don't support it.
@@ -43,6 +48,7 @@ typedef struct {
     hci_con_handle_t handle;
     bd_addr_t        address;
     bool             paired_now;
+    uint16_t         hid_cid; // 0 until the HID connection opens
 } hid_classic_link_t;
 
 static uint8_t            hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
@@ -58,6 +64,16 @@ static hid_classic_link_t *hid_classic_link_by_handle(hci_con_handle_t handle)
 {
     for (int i = 0; i < HID_CLASSIC_MAX_LINKS; i++) {
         if (hid_classic_links[i].used && hid_classic_links[i].handle == handle) {
+            return &hid_classic_links[i];
+        }
+    }
+    return NULL;
+}
+
+static hid_classic_link_t *hid_classic_link_by_cid(uint16_t cid)
+{
+    for (int i = 0; i < HID_CLASSIC_MAX_LINKS; i++) {
+        if (hid_classic_links[i].used && hid_classic_links[i].hid_cid == cid) {
             return &hid_classic_links[i];
         }
     }
@@ -83,6 +99,7 @@ static void hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t addres
             link->used       = true;
             link->handle     = handle;
             link->paired_now = false;
+            link->hid_cid    = 0;
             memcpy(link->address, address, BD_ADDR_LEN);
             return;
         }
@@ -216,9 +233,10 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
         return;
     }
 
-    bd_addr_t address;
-    uint16_t  cid;
-    uint8_t   status;
+    bd_addr_t           address;
+    uint16_t            cid;
+    uint8_t             status;
+    hid_classic_link_t *link;
     switch (hci_event_hid_meta_get_subevent_code(packet)) {
     case HID_SUBEVENT_INCOMING_CONNECTION:
         hid_subevent_incoming_connection_get_address(packet, address);
@@ -236,24 +254,40 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
             break;
         }
         hid_classic_open++;
+        cid  = hid_subevent_connection_opened_get_hid_cid(packet);
+        link = hid_classic_link_by_address(address);
+        if (link != NULL) {
+            link->hid_cid = cid;
+        }
         printf("[classic] %s: HID connected (%s, id %u)\n", bd_addr_to_str(address),
                hid_subevent_connection_opened_get_incoming(packet) ? "device reconnected"
                                                                    : "we connected",
-               (unsigned)hid_subevent_connection_opened_get_hid_cid(packet));
+               (unsigned)cid);
         break;
 
     case HID_SUBEVENT_DESCRIPTOR_AVAILABLE:
-        cid = hid_subevent_descriptor_available_get_hid_cid(packet);
+        cid    = hid_subevent_descriptor_available_get_hid_cid(packet);
+        status = hid_subevent_descriptor_available_get_status(packet);
         printf("[classic] id %u: report descriptor %u bytes (status 0x%02x)\n", (unsigned)cid,
-               (unsigned)hid_descriptor_storage_get_descriptor_len(cid),
-               hid_subevent_descriptor_available_get_status(packet));
+               (unsigned)hid_descriptor_storage_get_descriptor_len(cid), status);
+        link = hid_classic_link_by_cid(cid);
+        if (status == ERROR_CODE_SUCCESS && link != NULL) {
+            tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address,
+                                  hid_descriptor_storage_get_descriptor_data(cid),
+                                  hid_descriptor_storage_get_descriptor_len(cid));
+        }
         break;
 
-    case HID_SUBEVENT_REPORT:
-        report_log_report("classic", hid_subevent_report_get_hid_cid(packet),
-                          hid_subevent_report_get_report(packet),
-                          hid_subevent_report_get_report_len(packet));
+    case HID_SUBEVENT_REPORT: {
+        cid                   = hid_subevent_report_get_hid_cid(packet);
+        const uint8_t *report = hid_subevent_report_get_report(packet);
+        uint16_t       length = hid_subevent_report_get_report_len(packet);
+        report_log_report("classic", cid, report, length);
+        if (length > 1 && report[0] == HID_CLASSIC_INPUT_HEADER) {
+            tunnel_node_device_report(TUNNEL_TRANSPORT_CLASSIC, cid, report + 1, length - 1);
+        }
         break;
+    }
 
     case HID_SUBEVENT_CONNECTION_CLOSED:
         cid = hid_subevent_connection_closed_get_hid_cid(packet);
@@ -261,6 +295,11 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
             hid_classic_open--;
         }
         report_log_forget("classic", cid);
+        tunnel_node_device_down(TUNNEL_TRANSPORT_CLASSIC, cid, 0);
+        link = hid_classic_link_by_cid(cid);
+        if (link != NULL) {
+            link->hid_cid = 0;
+        }
         printf("[classic] id %u: HID disconnected\n", (unsigned)cid);
         break;
 
@@ -314,4 +353,17 @@ void hid_classic_pair(const uint8_t address[6])
 int hid_classic_connected_count(void)
 {
     return hid_classic_open;
+}
+
+bool hid_classic_send_report(uint16_t cid, uint8_t report_type, int report_id,
+                             const uint8_t *report, uint8_t length)
+{
+    uint16_t id = report_id < 0 ? HID_REPORT_ID_UNDEFINED : (uint16_t)report_id;
+    uint8_t  status;
+    if (report_type == HID_REPORT_TYPE_OUTPUT) {
+        status = hid_host_send_report(cid, id, report, length); // interrupt channel
+    } else {
+        status = hid_host_send_set_report(cid, (hid_report_type_t)report_type, id, report, length);
+    }
+    return status == ERROR_CODE_SUCCESS;
 }
