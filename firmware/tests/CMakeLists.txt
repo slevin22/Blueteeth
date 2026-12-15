@@ -30,3 +30,8 @@ add_executable(test_bond_text test_bond_text.c ${FIRMWARE_SRC}/bond_text.c)
 target_include_directories(test_bond_text PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_bond_text PRIVATE ${TEST_WARNINGS})
 add_test(NAME bond_text COMMAND test_bond_text)
+
+add_executable(test_report_stats test_report_stats.c ${FIRMWARE_SRC}/report_stats.c)
+target_include_directories(test_report_stats PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_report_stats PRIVATE ${TEST_WARNINGS})
+add_test(NAME report_stats COMMAND test_report_stats)

@@ -14,6 +14,8 @@
 #include <string.h>
 
 #include "btstack.h"
+#include "pico/time.h"
+#include "report_stats.h"
 
 // =============================================================================
 // Constants
@@ -30,14 +32,16 @@ enum {
 // =============================================================================
 
 typedef struct {
-    bool        used;
-    const char *transport;
-    uint16_t    id;
-    uint32_t    count;
-    uint32_t    last_print_ms;
+    bool           used;
+    const char    *transport;
+    uint16_t       id;
+    uint32_t       count;
+    uint32_t       last_print_ms;
+    report_stats_t stats;
 } report_log_source_t;
 
 static report_log_source_t report_log_sources[REPORT_LOG_MAX_SOURCES];
+static bool                report_log_printing = true;
 
 // =============================================================================
 // Helpers
@@ -65,17 +69,43 @@ static report_log_source_t *report_log_find(const char *transport, uint16_t id, 
     return free_slot;
 }
 
+static void report_log_print_source_stats(const report_log_source_t *source)
+{
+    report_stats_summary_t s;
+    report_stats_summarize(&source->stats, &s);
+    if (s.streaming_gaps == 0) {
+        printf("[stats] %-7s id %u: %" PRIu32 " reports, no streaming yet\n", source->transport,
+               (unsigned)source->id, s.reports);
+        return;
+    }
+    // Rate while streaming = 1 / mean gap, in reports per second.
+    uint32_t rate = 1000000u / s.mean_us;
+    printf("[stats] %-7s id %u: %" PRIu32 " reports, %" PRIu32 " streaming gaps, %" PRIu32
+           " idle; %" PRIu32 "/s, mean %" PRIu32 ".%" PRIu32 " ms, jitter %" PRIu32 ".%" PRIu32
+           " ms, p99 %" PRIu32 " ms, max %" PRIu32 ".%" PRIu32 " ms\n",
+           source->transport, (unsigned)source->id, s.reports, s.streaming_gaps, s.idle_gaps, rate,
+           s.mean_us / 1000, (s.mean_us % 1000) / 100, s.stddev_us / 1000,
+           (s.stddev_us % 1000) / 100, s.p99_us / 1000, s.max_us / 1000, (s.max_us % 1000) / 100);
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
 
 void report_log_report(const char *transport, uint16_t id, const uint8_t *report, uint16_t len)
 {
+    // Timestamp first, before any printing, so the stats see arrival time.
+    uint32_t now_us = time_us_32();
+
     report_log_source_t *source = report_log_find(transport, id, true);
     if (source == NULL) {
         return;
     }
     source->count++;
+    report_stats_add(&source->stats, now_us);
+    if (!report_log_printing) {
+        return;
+    }
 
     uint32_t now = btstack_run_loop_get_time_ms();
     if (source->count > 1 && now - source->last_print_ms < REPORT_LOG_INTERVAL_MS) {
@@ -96,6 +126,36 @@ void report_log_forget(const char *transport, uint16_t id)
 {
     report_log_source_t *source = report_log_find(transport, id, false);
     if (source != NULL) {
+        printf("[stats] final, as it disconnected:\n");
+        report_log_print_source_stats(source);
         source->used = false;
     }
+}
+
+void report_log_set_printing(bool enabled)
+{
+    report_log_printing = enabled;
+}
+
+void report_log_print_stats(void)
+{
+    int count = 0;
+    for (int i = 0; i < REPORT_LOG_MAX_SOURCES; i++) {
+        if (report_log_sources[i].used) {
+            report_log_print_source_stats(&report_log_sources[i]);
+            count++;
+        }
+    }
+    if (count == 0) {
+        printf("[stats] no devices have sent reports\n");
+    }
+}
+
+void report_log_reset_stats(void)
+{
+    for (int i = 0; i < REPORT_LOG_MAX_SOURCES; i++) {
+        report_stats_reset(&report_log_sources[i].stats);
+        report_log_sources[i].count = 0;
+    }
+    printf("[stats] reset\n");
 }

@@ -21,6 +21,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "identity.h"
+#include "report_log.h"
 
 // =============================================================================
 // Constants
@@ -43,6 +44,8 @@ static const char CONSOLE_HELP[] =
     "  export               print identity and bonds as import lines (KEYS!)\n"
     "  import <line>        store one exported line; reboot after importing\n"
     "  forget all           delete every bond (keeps the identity)\n"
+    "  stats [reset]        report timing per device (M3 capacity test)\n"
+    "  reports on|off       show or hide sampled report lines\n"
     "  radio on|off         switch Bluetooth on or off\n"
     "  reboot               restart the node\n";
 
@@ -147,6 +150,16 @@ static void console_execute(const char *line)
     } else if (strcmp(line, "forget all") == 0) {
         bonds_forget_all();
         printf("all bonds deleted\n");
+    } else if (strcmp(line, "stats") == 0) {
+        report_log_print_stats();
+    } else if (strcmp(line, "stats reset") == 0) {
+        report_log_reset_stats();
+    } else if (strcmp(line, "reports on") == 0) {
+        report_log_set_printing(true);
+        printf("report lines on\n");
+    } else if (strcmp(line, "reports off") == 0) {
+        report_log_set_printing(false);
+        printf("report lines off (stats still collected)\n");
     } else if (strcmp(line, "radio on") == 0) {
         identity_power_on();
         printf("radio on\n");

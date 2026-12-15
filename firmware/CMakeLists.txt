@@ -100,6 +100,7 @@ set(M1_SOURCES
     src/hid_le.c
     src/identity.c
     src/report_log.c
+    src/report_stats.c
 )
 
 add_executable(bt_roam_m1 ${M1_SOURCES})

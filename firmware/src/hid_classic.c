@@ -21,7 +21,7 @@
 // =============================================================================
 
 enum {
-    HID_CLASSIC_DESCRIPTOR_STORAGE = 2048, // report descriptors of all devices
+    HID_CLASSIC_DESCRIPTOR_STORAGE = 4096, // report descriptors of all devices (5 × ~800 bytes)
     HID_CLASSIC_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
 };
 
@@ -118,6 +118,22 @@ static void hid_classic_on_encryption(const uint8_t *packet)
            link->paired_now ? "after a NEW pairing" : "with a STORED link key (no pairing)");
 }
 
+static void hid_classic_on_mode_change(const uint8_t *packet)
+{
+    hid_classic_link_t *link = hid_classic_link_by_handle(hci_event_mode_change_get_handle(packet));
+    if (link == NULL) {
+        return;
+    }
+    // Mode 0 = active, 2 = sniff; interval in 0.625 ms slots (Core 5.3,
+    // Vol 4, Part E, 7.7.20). In sniff the device can only send once per
+    // interval, so it bounds the report rate.
+    uint8_t  mode     = hci_event_mode_change_get_mode(packet);
+    uint16_t interval = hci_event_mode_change_get_interval(packet);
+    printf("[classic] %s: %s mode, interval %u.%03u ms\n", bd_addr_to_str(link->address),
+           mode == 0 ? "active" : (mode == 2 ? "sniff" : "other"),
+           (unsigned)(interval * 625 / 1000), (unsigned)(interval * 625 % 1000));
+}
+
 static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                      uint16_t size)
 {
@@ -170,6 +186,10 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
 
     case HCI_EVENT_ENCRYPTION_CHANGE:
         hid_classic_on_encryption(packet);
+        break;
+
+    case HCI_EVENT_MODE_CHANGE:
+        hid_classic_on_mode_change(packet);
         break;
 
     case HCI_EVENT_DISCONNECTION_COMPLETE: {

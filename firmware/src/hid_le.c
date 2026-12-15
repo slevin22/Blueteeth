@@ -23,7 +23,7 @@
 // =============================================================================
 
 enum {
-    HID_LE_DESCRIPTOR_STORAGE = 2048, // report descriptors of all devices
+    HID_LE_DESCRIPTOR_STORAGE = 4096, // report descriptors of all devices (5 × ~800 bytes)
     HID_LE_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
 
     // Scan continuously (window == interval), in 0.625 ms units:
@@ -201,13 +201,32 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
     hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
     hid_le_link_t   *link   = hid_le_link_add(
         handle, gap_subevent_le_connection_complete_get_peer_address_type(packet), address);
-    printf("[le] %s: connected\n", bd_addr_to_str(address));
+    // Interval in 1.25 ms units (Core 5.3, Vol 4, Part E, 7.7.65.1): how
+    // often the device may send, so it bounds the report rate.
+    uint16_t interval = gap_subevent_le_connection_complete_get_conn_interval(packet);
+    printf("[le] %s: connected, interval %u.%02u ms, latency %u\n", bd_addr_to_str(address),
+           (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
+           (unsigned)gap_subevent_le_connection_complete_get_conn_latency(packet));
 
     // Encrypts with stored keys if bonded, otherwise starts pairing.
     if (link != NULL) {
         sm_request_pairing(handle);
     }
     hid_le_start_scan();
+}
+
+static void hid_le_on_connection_update(const uint8_t *packet)
+{
+    hid_le_link_t *link = hid_le_link_by_handle(
+        hci_subevent_le_connection_update_complete_get_connection_handle(packet));
+    if (link == NULL) {
+        return;
+    }
+    // Devices often ask for a different interval just after connecting.
+    uint16_t interval = hci_subevent_le_connection_update_complete_get_conn_interval(packet);
+    printf("[le] %s: interval now %u.%02u ms (status 0x%02x)\n", bd_addr_to_str(link->address),
+           (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
+           hci_subevent_le_connection_update_complete_get_status(packet));
 }
 
 static void hid_le_on_disconnection(const uint8_t *packet)
@@ -395,6 +414,13 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 
     case HCI_EVENT_DISCONNECTION_COMPLETE:
         hid_le_on_disconnection(packet);
+        break;
+
+    case HCI_EVENT_LE_META:
+        if (hci_event_le_meta_get_subevent_code(packet) ==
+            HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE) {
+            hid_le_on_connection_update(packet);
+        }
         break;
 
     default:
