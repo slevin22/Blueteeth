@@ -18,8 +18,11 @@ copy its bond (steps 2–4).
 | Date | Device | Transport | Result |
 |---|---|---|---|
 | 2026-12-15 | Xbox Wireless Controller | BLE | **Pass**: stored keys on B, input received, and back to A. With both radios on, the race was harmless (see "Recognising a connection race") |
+| 2026-12-15 | Epomaker TH80 keyboard (dual-mode; tested over Classic, `B4:EE:25:00:00:2A`) | Classic | **Pass**: Just Works pairing (no code), stored link key on A after a power cycle, stored link key on B with A's radio off, keystrokes received; repeated back to A, pass |
 
-Still to test: at least one Classic device.
+Both transports pass. More device models are welcome but not required.
+
+The TH80 also advertises over BLE as "BT5.0 KB" (`F4:EE:25:00:00:2B`), separately from its Classic identity; that path is untested.
 
 ---
 
@@ -131,6 +134,10 @@ receives reports. `bonds` on the loser still lists the device.
   connections. That would mean doubled input; it didn't happen with the
   Xbox controller.
 - A device that connects, drops and reconnects over and over.
+
+**Classic (one observation):** with both radios on, the TH80 paged the
+shared address and only node A answered; node B printed nothing. One clean
+result, not proof that Classic races are always harmless.
 
 **Known cost:** in pattern 1 the losing node stops scanning until its 10 s
 connect timeout, so it can't pick the device up during that time. M7 should
