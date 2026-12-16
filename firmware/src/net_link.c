@@ -88,6 +88,12 @@ static uint32_t net_unreported;
 static size_t                 net_rx_used;
 static uint8_t                net_plain[TUNNEL_MAX_FRAME];
 static uint8_t                net_record[2 + NET_RECORD_MAX];
+// An encrypted record lwIP had no memory for. Its counter is spent, so it
+// must go before any other: it's sent again when memory frees up (a segment
+// acknowledged, or the next timer tick) and new frames are refused meanwhile
+// (dropped, as USB does when full). Closing the link instead (before 0.11.7)
+// dropped node B's Wi-Fi link whenever a Joy-Con's reports backed up.
+static size_t                 net_pending_length;
 static tunnel_reader_t        net_reader;
 static uint32_t               net_connections;
 static uint32_t               net_failures;
@@ -160,7 +166,8 @@ static void net_close(const char *why)
         net_note(why);
     }
     net_wipe_keys();
-    net_rx_used = 0;
+    net_rx_used        = 0;
+    net_pending_length = 0;
     net_set_state(NET_IDLE);
     net_next_try_ms = net_now_ms() + NET_RETRY_MS;
 }
@@ -304,6 +311,38 @@ static void net_process(void)
 // Callbacks (lwIP and the BTstack run loop; same async context)
 // =============================================================================
 
+// Sends the held-back record, if any. False while it still waits (or the
+// link was closed).
+static bool net_flush_pending(void)
+{
+    if (net_pending_length == 0) {
+        return true;
+    }
+    if (net_pcb == NULL) {
+        return false;
+    }
+    err_t err = tcp_write(net_pcb, net_record, net_pending_length, TCP_WRITE_FLAG_COPY);
+    if (err == ERR_MEM) {
+        return false; // still no memory: try again later
+    }
+    net_pending_length = 0;
+    if (err != ERR_OK) {
+        net_close("send failed");
+        return false;
+    }
+    tcp_output(net_pcb);
+    return true;
+}
+
+static err_t net_on_sent(void *arg, struct tcp_pcb *pcb, u16_t length)
+{
+    (void)arg;
+    (void)pcb;
+    (void)length;
+    net_flush_pending();
+    return net_pcb == NULL ? ERR_ABRT : ERR_OK;
+}
+
 static err_t net_on_receive(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
 {
     (void)arg;
@@ -384,6 +423,7 @@ static void net_connect(void)
     tcp_arg(net_pcb, NULL);
     tcp_recv(net_pcb, net_on_receive);
     tcp_err(net_pcb, net_on_error);
+    tcp_sent(net_pcb, net_on_sent);
     net_rx_used = 0;
     net_set_state(NET_CONNECTING);
     if (tcp_connect(net_pcb, &address, port, net_on_connected) != ERR_OK) {
@@ -397,6 +437,9 @@ static void net_on_timer(btstack_timer_source_t *timer)
     bool on_usb  = usb_link_service_present();
     uint32_t now = net_now_ms();
 
+    if (net_state == NET_READY) {
+        net_flush_pending();
+    }
     if (net_state != NET_IDLE) {
         if (on_usb) {
             net_close("the service is on USB");
@@ -474,7 +517,7 @@ bool net_link_ready(void)
 
 bool net_link_send(const uint8_t *frame, size_t length)
 {
-    if (net_state != NET_READY || length > TUNNEL_MAX_FRAME) {
+    if (net_state != NET_READY || length > TUNNEL_MAX_FRAME || !net_flush_pending()) {
         return false;
     }
     size_t record_length = length + NET_TAG_SIZE;
@@ -494,10 +537,10 @@ bool net_link_send(const uint8_t *frame, size_t length)
     net_tx_counter++;
     err_t err = tcp_write(net_pcb, net_record, 2 + record_length, TCP_WRITE_FLAG_COPY);
     if (err == ERR_MEM) {
-        // Out of memory for now. The record's counter is spent, though, so
-        // the service would fail to open the next one: reconnect cleanly.
-        net_close("out of send memory");
-        return false;
+        // Out of memory for now: hold this record (its counter is spent)
+        // and send it first once memory frees up. This frame counts as sent.
+        net_pending_length = 2 + record_length;
+        return true;
     }
     if (err != ERR_OK) {
         net_close("send failed");
