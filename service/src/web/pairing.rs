@@ -1570,11 +1570,22 @@ impl Shared {
             .collect()
     }
 
-    /// `POST /api/v1/nodes/<serial>/settings`.
+    /// Whether `serial` is a node this service knows: connected now, found
+    /// since it started, or with settings of its own.
+    fn knows_node(&self, serial: &str) -> bool {
+        // One lock at a time.
+        let connected = self.outputs().contains_key(serial);
+        let found = connected || self.model().nodes.iter().any(|n| n.serial == serial);
+        found || self.config().nodes.contains_key(serial)
+    }
+
+    /// `POST /api/v1/nodes/<serial>/settings`. The room name and signal
+    /// correction are saved only once the node's own settings in the same
+    /// change have gone to it.
     ///
     /// # Errors
-    /// [`Refused`] if a value is out of range, or the node can't take a
-    /// setting meant for it; nothing changes then.
+    /// [`Refused`] if the node isn't known (404), a value is out of range,
+    /// or the node can't take a setting meant for it; nothing changes then.
     pub fn change_node(&self, serial: &str, change: &NodeChange) -> Result<Value, Refused> {
         if let Some(Some(name)) = &change.name {
             if name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -1596,6 +1607,9 @@ impl Shared {
         {
             return Err(refused(400, "Transmit power is -30 to 20 dBm"));
         }
+        if !self.knows_node(serial) {
+            return Err(refused(404, "There's no such node"));
+        }
         let mut send = Vec::new();
         if let Some(v) = change.max_devices {
             send.push(NodeSetting::byte(setting::MAX_DEVICES, v));
@@ -1606,8 +1620,12 @@ impl Shared {
         if let Some(v) = change.tx_power_dbm {
             send.push(NodeSetting::byte(setting::TX_POWER, v.to_le_bytes()[0]));
         }
+        let restart = change.tx_power_dbm.is_some();
         if !send.is_empty() {
             self.node_can_take(serial, &send)?;
+            if !self.send_to_node(serial, Message::NodeSettings(send)) {
+                return Err(refused(409, "The node has just gone"));
+            }
         }
         if change.name.is_some() || change.signal_offset_db.is_some() {
             let mut config = self.config();
@@ -1623,10 +1641,6 @@ impl Shared {
                     .map_err(|e| refused(500, format!("couldn't save the settings: {e}")))?;
             }
             *config = next;
-        }
-        let restart = change.tx_power_dbm.is_some();
-        if !send.is_empty() && !self.send_to_node(serial, Message::NodeSettings(send)) {
-            return Err(refused(409, "The node has just gone"));
         }
         info!("window: node {serial}: settings changed");
         Ok(json!({ "applies": if restart { "restart" } else { "now" } }))

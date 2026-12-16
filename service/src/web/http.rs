@@ -1773,6 +1773,23 @@ mod tests {
         let (status, refusal) = call("POST", url, r#"{"max_devices": 3}"#);
         assert_eq!(status, 409);
         assert_eq!(refusal["error"], pairing::NEEDS_FIRMWARE);
+        // A refused change saves none of its parts.
+        let (status, _) = call(
+            "POST",
+            url,
+            r#"{"max_devices": 3, "name": "Hall", "signal_offset_db": 5}"#,
+        );
+        assert_eq!(status, 409);
+        assert_eq!(shared.config().node_name("A"), None);
+        assert!(!shared.config().nodes.contains_key("A"));
+        // A node this service has never seen: nothing is made for it.
+        let (status, _) = call(
+            "POST",
+            "/api/v1/nodes/NEVERSEEN1/settings",
+            r#"{"name": "Attic", "signal_offset_db": 3}"#,
+        );
+        assert_eq!(status, 404);
+        assert!(!shared.config().nodes.contains_key("NEVERSEEN1"));
         shared.radio_message(
             "A",
             Message::NodeSettings(vec![
