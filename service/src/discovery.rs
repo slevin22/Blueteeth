@@ -1,0 +1,607 @@
+//! Finding the service when its address changes (protocol/tunnel.md §18):
+//! the beacon the service broadcasts so its nodes follow it to a new IPv4
+//! address.
+//!
+//! Every [`BEACON_INTERVAL`], for each node key held here, one 39-byte UDP
+//! datagram goes to `255.255.255.255:`[`BEACON_PORT`]: `RMBB`, version 1,
+//! the service's TCP port, the IPv4 address it was sent from, a timestamp
+//! (Unix seconds), a random nonce, and a 16-byte tag, HMAC-SHA256 under
+//! `K_disc` = HMAC-SHA256(node key, `roamba discovery`) over the node's
+//! serial and the beacon's first 23 bytes. The serial isn't sent. Only the
+//! node with that key accepts it, and only while its link has been down for
+//! 10 s; it then stores the new address (never a new key).
+//!
+//! The pieces: [`encode_beacon`] and [`open_beacon`] (pure, tested against
+//! `protocol/discovery-vectors.txt` like the firmware), [`lan_addresses`]
+//! (std can't list interfaces: the address the system would reach the LAN
+//! from, found with a connected UDP socket that sends nothing), [`store_keys`]
+//! (every node key in a [`KeyStore`]) and [`Beaconer`], the sending loop.
+//!
+//! # Wiring it (not done here)
+//!
+//! In `src/bin/roamba-service.rs`, where the Wi-Fi listener is started with
+//! `Listener::start(address, keys, handler)` (`options.keys` is the
+//! `Arc<KeyStore>`), and only while `network.wifi_nodes` is on and
+//! `network.discovery` asks for it (today's values are `"mdns"` | `"manual"`:
+//! `"mdns"` is the automatic one; renaming it `"auto"` is up to the settings
+//! owner), start a thread next to the listener and stop it with it:
+//!
+//! ```no_run
+//! use std::sync::atomic::{AtomicBool, Ordering};
+//! use std::sync::Arc;
+//! use roamba::discovery::{store_keys, Beaconer};
+//! use roamba::tunnel::keys::KeyStore;
+//!
+//! # fn wire(keys: Arc<KeyStore>, port: u16) -> std::io::Result<()> {
+//! let stop = Arc::new(AtomicBool::new(false));
+//! let handle = Beaconer::spawn(stop.clone(), move || store_keys(&keys), port)?;
+//! // ... when Wi-Fi nodes or discovery are switched off, or the port changes:
+//! stop.store(true, Ordering::Relaxed);
+//! let _ = handle.join(); // returns within about 100 ms
+//! # Ok(()) }
+//! ```
+//!
+//! `port` is `network.port`, the TCP port the listener uses. The keys are
+//! read again every [`KEY_REFRESH`], so a node set up meanwhile is included
+//! without a restart. Nothing here logs a key, a `K_disc` or a tag.
+//!
+//! When a node follows a beacon, its `node-<serial>.setup` file (see
+//! [`KeyStore::set_up_with`]) still names the old address; the next time it
+//! is on USB the service sends `NET_SETUP` again, which is harmless.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use hmac::{Hmac, KeyInit, Mac};
+use log::{debug, warn};
+use sha2::Sha256;
+
+use crate::tunnel::keys::KeyStore;
+use crate::tunnel::net::{self, NodeKey, KEY_LEN, SERIAL_LEN};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// The UDP port nodes listen on for beacons.
+pub const BEACON_PORT: u16 = 47131;
+/// The first four bytes of a beacon.
+pub const BEACON_MAGIC: [u8; 4] = *b"RMBB";
+/// The beacon version this code makes.
+pub const BEACON_VERSION: u8 = 1;
+/// A beacon's nonce.
+pub const BEACON_NONCE_LEN: usize = 8;
+/// A beacon's tag: the first 16 bytes of the HMAC.
+pub const BEACON_TAG_LEN: usize = 16;
+/// Everything before the tag.
+pub const BEACON_BODY_LEN: usize = 23;
+/// A whole beacon.
+pub const BEACON_LEN: usize = BEACON_BODY_LEN + BEACON_TAG_LEN;
+/// How often a round of beacons is sent.
+pub const BEACON_INTERVAL: Duration = Duration::from_secs(2);
+/// How often [`Beaconer::run`] asks for the node keys again.
+pub const KEY_REFRESH: Duration = Duration::from_secs(10);
+
+/// The label `K_disc` is made with.
+const KEY_LABEL: &[u8] = b"roamba discovery";
+/// How often the loop checks whether it should stop.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// One node's beacon key: its serial and `K_disc`. `Debug` shows only the
+/// serial; the key is wiped when dropped.
+pub struct BeaconKey {
+    serial: [u8; SERIAL_LEN],
+    k_disc: [u8; KEY_LEN],
+}
+
+/// A beacon's fields, once its tag has been checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beacon {
+    /// Where the service is: the address and its TCP port.
+    pub service: SocketAddrV4,
+    /// Seconds on the service's clock (Unix time).
+    pub timestamp: u32,
+    /// The beacon's random nonce.
+    pub nonce: [u8; BEACON_NONCE_LEN],
+}
+
+/// Sends the beacons: one round every [`BEACON_INTERVAL`] from each LAN
+/// address of this computer.
+#[derive(Default)]
+pub struct Beaconer {
+    /// The socket for each address sent from, kept while the address is.
+    sockets: Vec<(Ipv4Addr, UdpSocket)>,
+    /// The keys from the last refresh.
+    keys: Vec<BeaconKey>,
+    /// When the keys were last read.
+    keys_read: Option<Instant>,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// HMAC-SHA256(key, data).
+fn hmac(key: &[u8], data: &[&[u8]]) -> [u8; 32] {
+    // HMAC takes a key of any length, so this can't fail.
+    let Ok(mut mac) = <Hmac<Sha256> as KeyInit>::new_from_slice(key) else {
+        return [0; 32];
+    };
+    for part in data {
+        mac.update(part);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// Whether an address could be a service's: not `0.x`, loopback, or
+/// multicast, reserved or broadcast (224 and up). The node refuses others.
+fn usable(address: Ipv4Addr) -> bool {
+    let first = address.octets()[0];
+    first != 0 && first != 127 && first < 224
+}
+
+fn tag(key: &BeaconKey, body: &[u8]) -> [u8; BEACON_TAG_LEN] {
+    let mut full = hmac(&key.k_disc, &[&key.serial, body]);
+    let mut tag = [0; BEACON_TAG_LEN];
+    tag.copy_from_slice(&full[..BEACON_TAG_LEN]);
+    full.fill(0);
+    tag
+}
+
+/// Compares in time that doesn't depend on where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn now_seconds() -> Option<u32> {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    u32::try_from(seconds).ok()
+}
+
+fn random_nonce() -> Option<[u8; BEACON_NONCE_LEN]> {
+    let mut nonce = [0; BEACON_NONCE_LEN];
+    getrandom::fill(&mut nonce).ok()?;
+    Some(nonce)
+}
+
+fn broadcast_socket(from: Ipv4Addr) -> io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(SocketAddrV4::new(from, 0))?;
+    socket.set_broadcast(true)?;
+    Ok(socket)
+}
+
+// =============================================================================
+// Public API: the beacon
+// =============================================================================
+
+impl BeaconKey {
+    /// The beacon key for a node: `K_disc` from its key, and its serial
+    /// (the 16 ASCII characters of its hello). `None` for another serial.
+    #[must_use]
+    pub fn new(serial: &str, key: &NodeKey) -> Option<Self> {
+        let serial: [u8; SERIAL_LEN] = serial.as_bytes().try_into().ok()?;
+        if !serial.iter().all(u8::is_ascii_alphanumeric) {
+            return None;
+        }
+        Some(Self {
+            serial,
+            k_disc: hmac(key.as_bytes(), &[KEY_LABEL]),
+        })
+    }
+
+    /// The node's serial.
+    #[must_use]
+    pub fn serial(&self) -> &str {
+        // Checked ASCII in `new`.
+        std::str::from_utf8(&self.serial).unwrap_or("")
+    }
+}
+
+impl fmt::Debug for BeaconKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BeaconKey")
+            .field("serial", &self.serial())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for BeaconKey {
+    fn drop(&mut self) {
+        self.k_disc.fill(0);
+    }
+}
+
+/// The beacon for one node (§18).
+#[must_use]
+pub fn encode_beacon(
+    key: &BeaconKey,
+    service: SocketAddrV4,
+    timestamp: u32,
+    nonce: [u8; BEACON_NONCE_LEN],
+) -> [u8; BEACON_LEN] {
+    let mut beacon = [0; BEACON_LEN];
+    beacon[0..4].copy_from_slice(&BEACON_MAGIC);
+    beacon[4] = BEACON_VERSION;
+    beacon[5..7].copy_from_slice(&service.port().to_le_bytes());
+    beacon[7..11].copy_from_slice(&service.ip().octets());
+    beacon[11..15].copy_from_slice(&timestamp.to_le_bytes());
+    beacon[15..23].copy_from_slice(&nonce);
+    let tag = tag(key, &beacon[..BEACON_BODY_LEN]);
+    beacon[BEACON_BODY_LEN..].copy_from_slice(&tag);
+    beacon
+}
+
+/// A beacon as the node with this key reads it: its fields if the layout,
+/// port, address and tag are right (§18 rules 1 and 2), else `None`.
+/// Freshness (rule 3) is the node's to keep.
+#[must_use]
+pub fn open_beacon(key: &BeaconKey, bytes: &[u8]) -> Option<Beacon> {
+    let bytes: &[u8; BEACON_LEN] = bytes.try_into().ok()?;
+    if bytes[0..4] != BEACON_MAGIC || bytes[4] != BEACON_VERSION {
+        return None;
+    }
+    let port = u16::from_le_bytes([bytes[5], bytes[6]]);
+    let address = Ipv4Addr::new(bytes[7], bytes[8], bytes[9], bytes[10]);
+    if port == 0 || !usable(address) {
+        return None;
+    }
+    if !same(
+        &tag(key, &bytes[..BEACON_BODY_LEN]),
+        &bytes[BEACON_BODY_LEN..],
+    ) {
+        return None;
+    }
+    let mut nonce = [0; BEACON_NONCE_LEN];
+    nonce.copy_from_slice(&bytes[15..23]);
+    Some(Beacon {
+        service: SocketAddrV4::new(address, port),
+        timestamp: u32::from_le_bytes([bytes[11], bytes[12], bytes[13], bytes[14]]),
+        nonce,
+    })
+}
+
+// =============================================================================
+// Public API: addresses and keys
+// =============================================================================
+
+/// This computer's IPv4 addresses to send beacons from. std can't list
+/// interfaces, so this is the one address the system would reach the LAN
+/// from ([`net::lan_ipv4`], which sends nothing), when it is usable. Empty
+/// without a network.
+#[must_use]
+pub fn lan_addresses() -> Vec<Ipv4Addr> {
+    net::lan_ipv4().filter(|a| usable(*a)).into_iter().collect()
+}
+
+/// Every node key in `store`: `(serial, key)` for each `node-<serial>.key`.
+/// A file that can't be read is skipped (logged without its contents).
+#[must_use]
+pub fn store_keys(store: &KeyStore) -> Vec<(String, NodeKey)> {
+    let entries = match fs::read_dir(store.dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            warn!("discovery: can't list the node keys: {e}");
+            return Vec::new();
+        }
+    };
+    let mut keys = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(serial) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("node-"))
+            .and_then(|n| n.strip_suffix(".key"))
+        else {
+            continue;
+        };
+        match store.key(serial) {
+            Ok(Some(key)) => keys.push((serial.to_owned(), key)),
+            Ok(None) => {}
+            Err(e) => warn!("discovery: node {serial}'s key: {e}"),
+        }
+    }
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    keys
+}
+
+// =============================================================================
+// Public API: sending
+// =============================================================================
+
+impl Beaconer {
+    /// A beaconer with no sockets or keys yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Runs `run` on a new thread named `roamba-beacon`.
+    ///
+    /// # Errors
+    /// If the thread can't be started.
+    pub fn spawn<K>(stop: Arc<AtomicBool>, keys: K, port: u16) -> io::Result<JoinHandle<()>>
+    where
+        K: FnMut() -> Vec<(String, NodeKey)> + Send + 'static,
+    {
+        thread::Builder::new()
+            .name("roamba-beacon".into())
+            .spawn(move || Self::new().run(&stop, keys, port))
+    }
+
+    /// Sends a round of beacons every [`BEACON_INTERVAL`] until `stop` is
+    /// set (checked every 100 ms). `keys` gives every node's serial and key
+    /// (see [`store_keys`]) and is asked again every [`KEY_REFRESH`]; `port`
+    /// is the TCP port nodes connect to. Failures are logged and retried
+    /// next round; this never returns early.
+    pub fn run(
+        &mut self,
+        stop: &AtomicBool,
+        mut keys: impl FnMut() -> Vec<(String, NodeKey)>,
+        port: u16,
+    ) {
+        while !stop.load(Ordering::Relaxed) {
+            let due = self
+                .keys_read
+                .is_none_or(|read| read.elapsed() >= KEY_REFRESH);
+            if due {
+                self.set_keys(&keys());
+            }
+            let target = SocketAddr::from((Ipv4Addr::BROADCAST, BEACON_PORT));
+            self.send_round(&lan_addresses(), target, port);
+            let until = Instant::now() + BEACON_INTERVAL;
+            while !stop.load(Ordering::Relaxed) && Instant::now() < until {
+                thread::sleep(STOP_POLL.min(until.saturating_duration_since(Instant::now())));
+            }
+        }
+    }
+
+    /// Replaces the keys (serials that aren't 16 characters are skipped).
+    pub fn set_keys(&mut self, keys: &[(String, NodeKey)]) {
+        self.keys = keys
+            .iter()
+            .filter_map(|(serial, key)| {
+                let made = BeaconKey::new(serial, key);
+                if made.is_none() {
+                    debug!("discovery: node {serial:?} has no beacon (serial isn't 16 characters)");
+                }
+                made
+            })
+            .collect();
+        self.keys_read = Some(Instant::now());
+    }
+
+    /// Sends one beacon per key from each of `addresses` to `target`, and
+    /// returns how many went. Sockets for addresses no longer given are
+    /// closed.
+    pub fn send_round(&mut self, addresses: &[Ipv4Addr], target: SocketAddr, port: u16) -> usize {
+        self.sockets.retain(|(a, _)| addresses.contains(a));
+        if self.keys.is_empty() {
+            return 0;
+        }
+        let Some(timestamp) = now_seconds() else {
+            warn!("discovery: the clock is before 1970 or after 2106; no beacons");
+            return 0;
+        };
+        let mut sent = 0;
+        for &address in addresses {
+            if !self.sockets.iter().any(|(a, _)| *a == address) {
+                match broadcast_socket(address) {
+                    Ok(socket) => self.sockets.push((address, socket)),
+                    Err(e) => {
+                        warn!("discovery: can't send beacons from {address}: {e}");
+                        continue;
+                    }
+                }
+            }
+            let Some((_, socket)) = self.sockets.iter().find(|(a, _)| *a == address) else {
+                continue;
+            };
+            let service = SocketAddrV4::new(address, port);
+            for key in &self.keys {
+                let Some(nonce) = random_nonce() else {
+                    warn!("discovery: no random numbers; no beacons this round");
+                    return sent;
+                };
+                match socket.send_to(&encode_beacon(key, service, timestamp, nonce), target) {
+                    Ok(_) => sent += 1,
+                    Err(e) => debug!("discovery: beacon from {address} not sent: {e}"),
+                }
+            }
+        }
+        sent
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    const VECTORS: &str = include_str!("../../protocol/discovery-vectors.txt");
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex in vectors"))
+            .collect()
+    }
+
+    fn node_key(text: &str) -> NodeKey {
+        NodeKey::from_bytes(hex(text).try_into().unwrap())
+    }
+
+    #[test]
+    fn the_vectors_match() {
+        let (mut kdiscs, mut beacons, mut rejects) = (0, 0, 0);
+        for line in VECTORS.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                ["kdisc", key, k_disc] => {
+                    let beacon_key = BeaconKey::new("0000000000000000", &node_key(key)).unwrap();
+                    assert_eq!(beacon_key.k_disc.to_vec(), hex(k_disc));
+                    kdiscs += 1;
+                }
+                ["beacon", name, serial, key, address, port, timestamp, nonce, bytes] => {
+                    let key = BeaconKey::new(serial, &node_key(key)).unwrap();
+                    let service =
+                        SocketAddrV4::new(address.parse().unwrap(), port.parse().unwrap());
+                    let timestamp: u32 = timestamp.parse().unwrap();
+                    let nonce: [u8; 8] = hex(nonce).try_into().unwrap();
+                    let made = encode_beacon(&key, service, timestamp, nonce);
+                    assert_eq!(made.to_vec(), hex(bytes), "{name}");
+                    let opened = open_beacon(&key, &made).expect(name);
+                    assert_eq!(
+                        opened,
+                        Beacon {
+                            service,
+                            timestamp,
+                            nonce
+                        },
+                        "{name}"
+                    );
+                    beacons += 1;
+                }
+                ["reject", name, serial, key, bytes] => {
+                    let key = BeaconKey::new(serial, &node_key(key)).unwrap();
+                    assert_eq!(open_beacon(&key, &hex(bytes)), None, "{name}");
+                    rejects += 1;
+                }
+                [] => {}
+                [first, ..] if first.starts_with('#') => {}
+                other => panic!("unknown vector line {other:?}"),
+            }
+        }
+        assert_eq!((kdiscs, beacons), (2, 3));
+        assert!(rejects >= 10);
+    }
+
+    #[test]
+    fn serials_must_be_sixteen_characters_and_debug_hides_the_key() {
+        let key = NodeKey::from_bytes([7; KEY_LEN]);
+        assert!(BeaconKey::new("ABC", &key).is_none());
+        assert!(BeaconKey::new("E6614C311B7A8B2C0", &key).is_none());
+        assert!(BeaconKey::new("E6614C311B7A8B2/", &key).is_none());
+        let made = BeaconKey::new("E6614C311B7A8B2C", &key).unwrap();
+        assert_eq!(made.serial(), "E6614C311B7A8B2C");
+        let shown = format!("{made:?}");
+        assert!(shown.contains("E6614C311B7A8B2C"));
+        assert!(!shown.contains("k_disc"), "{shown}");
+    }
+
+    #[test]
+    fn a_round_reaches_each_node_with_its_own_beacon() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let keys = vec![
+            (
+                "E6614C311B7A8B2C".to_owned(),
+                NodeKey::from_bytes([1; KEY_LEN]),
+            ),
+            (
+                "0000000000000001".to_owned(),
+                NodeKey::from_bytes([2; KEY_LEN]),
+            ),
+            ("short".to_owned(), NodeKey::from_bytes([3; KEY_LEN])),
+        ];
+        let mut beaconer = Beaconer::new();
+        beaconer.set_keys(&keys);
+        let from = Ipv4Addr::new(127, 0, 0, 1);
+        let sent = beaconer.send_round(&[from], receiver.local_addr().unwrap(), 47130);
+        assert_eq!(sent, 2, "the short serial has no beacon");
+
+        let first = BeaconKey::new(&keys[0].0, &keys[0].1).unwrap();
+        let second = BeaconKey::new(&keys[1].0, &keys[1].1).unwrap();
+        let mut opened = (0, 0);
+        for _ in 0..2 {
+            let mut buffer = [0; 64];
+            let (length, _) = receiver.recv_from(&mut buffer).unwrap();
+            assert_eq!(length, BEACON_LEN);
+            // Sent from loopback, which a node refuses: check the tag by hand.
+            let tag_of = |key: &BeaconKey| tag(key, &buffer[..BEACON_BODY_LEN]);
+            if tag_of(&first)[..] == buffer[BEACON_BODY_LEN..length] {
+                opened.0 += 1;
+            }
+            if tag_of(&second)[..] == buffer[BEACON_BODY_LEN..length] {
+                opened.1 += 1;
+            }
+            assert_eq!(&buffer[5..7], &47130u16.to_le_bytes());
+            assert_eq!(&buffer[7..11], &[127, 0, 0, 1]);
+        }
+        assert_eq!(opened, (1, 1));
+
+        // An address no longer given loses its socket.
+        assert_eq!(
+            beaconer.send_round(&[], receiver.local_addr().unwrap(), 47130),
+            0
+        );
+        assert!(beaconer.sockets.is_empty());
+    }
+
+    #[test]
+    fn a_beacon_opens_only_for_its_node() {
+        let a = BeaconKey::new("AAAAAAAAAAAAAAAA", &NodeKey::from_bytes([1; KEY_LEN])).unwrap();
+        let same_key_other_serial =
+            BeaconKey::new("BBBBBBBBBBBBBBBB", &NodeKey::from_bytes([1; KEY_LEN])).unwrap();
+        let service: SocketAddrV4 = "192.168.1.20:47130".parse().unwrap();
+        let beacon = encode_beacon(&a, service, 5, [9; 8]);
+        assert_eq!(open_beacon(&a, &beacon).map(|b| b.service), Some(service));
+        assert_eq!(open_beacon(&same_key_other_serial, &beacon), None);
+        for i in 0..BEACON_LEN {
+            let mut changed = beacon;
+            changed[i] ^= 0x40;
+            assert_eq!(open_beacon(&a, &changed), None, "byte {i}");
+        }
+    }
+
+    #[test]
+    fn store_keys_lists_every_node_key() {
+        let dir = std::env::temp_dir().join(format!("roamba-disc-keys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = KeyStore::new(dir.clone());
+        assert!(store_keys(&store).is_empty(), "no folder yet");
+        let one = store.key_or_new("E6614C311B7A8B2C").unwrap();
+        let two = store.key_or_new("0000000000000001").unwrap();
+        fs::write(dir.join("node-0000000000000001.setup"), "1.2.3.4:5\n").unwrap();
+        fs::write(dir.join("bonds.bin"), b"x").unwrap();
+        let listed = store_keys(&store);
+        assert_eq!(
+            listed,
+            vec![
+                ("0000000000000001".to_owned(), two),
+                ("E6614C311B7A8B2C".to_owned(), one)
+            ]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unusable_addresses_are_never_sent() {
+        assert!(!usable(Ipv4Addr::UNSPECIFIED));
+        assert!(!usable(Ipv4Addr::LOCALHOST));
+        assert!(!usable(Ipv4Addr::BROADCAST));
+        assert!(!usable(Ipv4Addr::new(224, 0, 0, 251)));
+        assert!(usable(Ipv4Addr::new(192, 168, 1, 20)));
+        assert!(lan_addresses().iter().all(|a| usable(*a)));
+    }
+}
