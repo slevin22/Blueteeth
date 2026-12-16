@@ -1,0 +1,153 @@
+import { store, patchDevice, post, emit } from '../api.js';
+import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
+
+function listRow(st, d, cur, weakDbm) {
+  const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
+  const where = d.connected ? (nodeName(st, d.node) || 'Connected') + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') : 'Asleep';
+  const slot = slotOf(st, d);
+  return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
+    mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
+    h('span', { class: 'grow0' }, h('span', { class: 'block strong500 ell' }, devLabel(d)), h('span', { class: 'block sm muted' }, where)),
+    h('span', { class: 'sm muted nowrap' }, slot ? 'P' + slot : ''));
+}
+
+function spark(st, d, weakDbm) {
+  const hist = (store.history[d.address] || []).slice(-25);
+  if (hist.length < 2) return null;
+  const pts = hist.map((p, i) => ((i * 240) / (hist.length - 1)).toFixed(1) + ',' + (48 - Math.max(0, Math.min(100, weakPct(p.v))) / 100 * 48).toFixed(1)).join(' ');
+  const wy = (48 - weakPct(weakDbm) / 100 * 48).toFixed(1);
+  return s('svg', { viewBox: '0 0 240 48', width: '100%', height: 48, 'aria-hidden': 'true', preserveAspectRatio: 'none' },
+    s('path', { d: 'M0 ' + wy + 'H240', stroke: 'var(--edge)', 'stroke-dasharray': '3 3', fill: 'none' }),
+    s('polyline', { points: pts, fill: 'none', stroke: 'var(--live)', 'stroke-width': 2 }));
+}
+
+function joyPic(single) {
+  return s('svg', { width: 220, height: 96, viewBox: '0 0 220 96', role: 'img', 'aria-label': single ? 'Two Joy-Cons held sideways, each its own controller' : 'Two Joy-Cons joined as one controller' },
+    single ? [
+      s('rect', { x: 8, y: 26, width: 88, height: 44, rx: 18, fill: 'none', stroke: 'var(--live)', 'stroke-width': 3 }),
+      s('rect', { x: 124, y: 26, width: 88, height: 44, rx: 18, fill: 'none', stroke: 'var(--brand)', 'stroke-width': 3 }),
+      s('circle', { cx: 30, cy: 48, r: 7, fill: 'var(--live)' }), s('circle', { cx: 190, cy: 48, r: 7, fill: 'var(--brand)' }),
+    ] : [
+      s('rect', { x: 62, y: 10, width: 44, height: 76, rx: 18, fill: 'none', stroke: 'var(--live)', 'stroke-width': 3 }),
+      s('rect', { x: 114, y: 10, width: 44, height: 76, rx: 18, fill: 'none', stroke: 'var(--live)', 'stroke-width': 3 }),
+      s('path', { d: 'M106 48h8', stroke: 'var(--live)', 'stroke-width': 3 }),
+      s('circle', { cx: 84, cy: 34, r: 7, fill: 'var(--live)' }), s('circle', { cx: 136, cy: 56, r: 7, fill: 'var(--live)' }),
+    ]);
+}
+
+const PRES_NOTE = {
+  native: 'Wired form of the same controller, so Steam and games use their own support for it.',
+  xbox360: 'Works in every game that takes an Xbox controller. Gyro and touchpad are lost.',
+  passthrough: 'The raw Bluetooth device, unchanged. For testing and tools that read it directly.',
+};
+
+function detail(st, d, features, weakDbm) {
+  const set = d.settings || {};
+  const key = 'device:' + d.address;
+  const slots = st.players?.slots || 4;
+  const joy = isJoyCon(d);
+  const single = joy && set.joycon === 'single';
+  const own = d.name;
+  const nm = set.name == null ? own : set.name;
+  const nodeN = nodeName(st, d.node);
+  const status = d.connected
+    ? 'Connected to ' + (nodeN || 'a node') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Low Energy' : 'Classic') + ' Bluetooth'
+    : 'Asleep. It connects again when you wake it.';
+  const nativeLabel = single ? 'As Joy-Con (sideways)' : 'As ' + String(d.family || 'itself').split(',')[0];
+  const ctl = store.settings?.controllers;
+  const tuning = ctl ? [
+    ['Stick dead zone', ctl.deadzone + ' %'], ['Rumble strength', ctl.rumble + ' %'],
+    ['Face buttons', ctl.nintendo_layout === 'label' ? 'by label' : 'by position'],
+    ['Warn at battery', ctl.battery_warning ? ctl.battery_warning + ' %' : 'off'],
+    ['Disconnect after idle', ctl.idle_minutes ? ctl.idle_minutes + ' min' : 'never'],
+  ] : [];
+  const stats = [
+    ['Reports', num(d.reports_per_s, '/s', 0)], ['Through the tunnel', num(d.latency_ms, 'ms')],
+    ['Battery', d.battery == null ? '—' : pct(d.battery)], ['Signal', dbm(d.rssi)],
+    ['Address', d.address], ['Transport', d.transport || '—'],
+    ['USB/IP bus id', d.busid || '—'],
+    ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
+  ];
+  const sp = spark(st, d, weakDbm);
+  const canForget = features.forget;
+  const askForget = store.ui.confirmForget === d.address;
+
+  return h('section', { class: 'panel c-tr detail', 'aria-labelledby': 'det-h' },
+    h('div', { class: 'between wrap gap12' },
+      h('div', { class: 'grow' },
+        h('label', { for: 'nm', class: 'lbl block' }, 'Name'),
+        h('input', {
+          id: 'nm', class: 'fld bigname', value: nm, placeholder: own, maxlength: 60,
+          onchange: (e) => {
+            const v = e.target.value.trim();
+            patchDevice(d.address, { name: !v || v === own ? null : v });
+          },
+        }),
+        h('h2', { id: 'det-h', class: 'status' }, status)),
+      savedBadge(store, key)),
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc' },
+        h('p', { class: 'lbl' }, 'How Windows sees it'),
+        group({ label: 'How Windows sees it', value: set.presentation, onPick: (v) => patchDevice(d.address, { presentation: v }),
+          options: [['native', nativeLabel], ['xbox360', 'Xbox 360'], ['passthrough', 'Passthrough']] }),
+        h('p', { class: 'note' }, PRES_NOTE[set.presentation] || '')),
+      h('div', { class: 'colc' },
+        h('p', { class: 'lbl' }, 'Player'),
+        group({ label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }),
+          options: [['auto', 'Auto']].concat(Array.from({ length: slots }, (_, i) => [String(i + 1), String(i + 1)])) }),
+        h('p', { class: 'note' }, 'Auto takes the next free slot when it connects. Sets its player lights.'))),
+    joy ? h('div', { class: 'joybox' },
+      h('div', { class: 'grow' },
+        h('p', { class: 'lbl' }, 'Joy-Con'),
+        group({ label: 'Joy-Con mode', value: set.joycon, onPick: (v) => patchDevice(d.address, { joycon: v }),
+          options: [['pair', 'One controller (pair)'], ['single', 'Two controllers (single)']] }),
+        h('p', { class: 'note' }, single
+          ? 'Each half is its own controller, held sideways: SL and SR become shoulder buttons. Each takes its own player slot.'
+          : 'Both halves act as one Pro Controller. Both must be on the same node for now.' + (d.pair_with ? ' Partner: ' + d.pair_with + '.' : ''))),
+      joyPic(single)) : null,
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc' },
+        h('p', { class: 'lbl' }, 'Tuning (controller defaults)'),
+        tuning.map(([k, v]) => h('div', { class: 'trow' }, h('span', null, k), h('span', { class: 'strong' }, v), h('span', { class: 'sm muted r84' }, 'default'))),
+        h('p', { class: 'note' }, 'Change these for every controller in ', h('a', { class: 'link', href: '#/settings' }, 'Settings'), '. Per-device overrides come with node firmware 0.8.')),
+      h('div', { class: 'colc' },
+        h('p', { class: 'lbl' }, 'Right now'),
+        h('div', { class: 'sparkbox' },
+          h('div', { class: 'between sm muted' }, h('span', null, 'Signal, last minutes'), h('span', { class: 'mono text' }, dbm(d.rssi))),
+          sp || h('p', { class: 'sm muted nomar' }, d.connected ? 'No signal readings yet. They need node firmware 0.8.' : 'Asleep.')),
+        stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))))),
+    h('div', { class: 'actions' },
+      ['Reconnect', 'Identify (rumble)', 'Diagnose'].map((t) => h('button', { type: 'button', class: 'act', disabled: true, title: 'Needs node firmware 0.8' }, t)),
+      h('span', { class: 'sm muted self' }, 'Reconnect, Identify and Diagnose need node firmware 0.8.'),
+      askForget
+        ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) },
+          h('span', null, 'It will need pairing mode to connect again. Removed from all nodes.'),
+          h('button', { type: 'button', class: 'act danger', onclick: async () => { await post('/devices/' + d.address + '/forget', {}, key); store.ui.confirmForget = null; location.hash = '#/devices'; } }, 'Forget ' + devLabel(d)),
+          h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Keep'))
+        : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs node firmware 0.8',
+          onclick: () => { store.ui.confirmForget = d.address; emit(); } },
+          icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…')));
+}
+
+export default function devices({ route, chip }) {
+  const st = store.state;
+  const weakDbm = store.settings?.roaming?.weak_dbm ?? -80;
+  const all = visibleDevices(st);
+  const nConn = all.filter((d) => d.connected).length;
+  const flt = store.ui.devFilter;
+  const shown = all.filter((d) => flt === 'all' || (flt === 'conn' ? d.connected : !d.connected));
+  const cur = all.find((d) => d.address === route.arg) || (route.arg ? null : all[0]);
+
+  const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
+    h('div', { class: 'between pad8' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),
+      h('a', { class: 'plus', href: '#/add', 'aria-label': 'Add device' }, icon('M12 5v14M5 12h14', 16))),
+    h('div', { class: 'pad8' }, group({ label: 'Show', value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
+      options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
+    shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'));
+
+  let right;
+  if (cur) right = detail(st, cur, st.features || {}, weakDbm);
+  else right = h('section', { class: 'panel c-tr detail' }, route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Add to pair one.', 'info'));
+
+  return h('main', { class: 'main' }, h('div', { class: 'row grow' }, list, right));
+}

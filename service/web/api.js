@@ -1,0 +1,200 @@
+// Data layer: talks to /api/v1 (or the demo backend), keeps the store, applies theme.
+export const store = {
+  state: null,
+  settings: null,
+  log: [],
+  history: {},        // address -> [{t, v, node}]
+  saved: {},          // key -> {state, applies, msg, at}
+  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null },
+  demo: false,
+  live: false,        // event stream connected
+  unauthorized: false,
+  loading: true,
+  fatal: null,
+};
+
+const subs = new Set();
+export function subscribe(fn) { subs.add(fn); return () => subs.delete(fn); }
+let queued = false;
+export function emit() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => { queued = false; subs.forEach((f) => f()); });
+}
+
+class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' + status); this.status = status; } }
+
+const real = {
+  async request(method, path, body) {
+    const opt = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    const r = await fetch('/api/v1' + path, opt);
+    if (r.status === 401) throw new HttpError(401, 'Unauthorized');
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status;
+      try { const j = await r.json(); if (j && (j.error || j.message)) msg = String(j.error || j.message); } catch (e) { /* not JSON */ }
+      throw new HttpError(r.status, msg);
+    }
+    const ct = r.headers.get('content-type') || '';
+    if (!ct.includes('json')) throw new HttpError(502, 'Not the Roamba service');
+    return r.json();
+  },
+  get(path) { return this.request('GET', path); },
+  send(method, path, body) { return this.request(method, path, body); },
+  events(onState, onLog, onStatus) {
+    const es = new EventSource('/api/v1/events');
+    es.addEventListener('state', (e) => { try { onState(JSON.parse(e.data)); } catch (err) { /* ignore bad frame */ } });
+    es.addEventListener('log', (e) => { try { onLog(JSON.parse(e.data)); } catch (err) { /* ignore */ } });
+    es.onopen = () => onStatus(true);
+    es.onerror = () => onStatus(false);
+    return () => es.close();
+  },
+};
+
+let backend = real;
+let pending = 0;
+
+// ---------- theme ----------
+const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+let themePref = 'dark';
+export function applyTheme(pref) {
+  themePref = pref || 'dark';
+  const light = themePref === 'light' || (themePref === 'system' && mq && mq.matches);
+  document.documentElement.className = light ? 'light' : 'dark';
+  try { localStorage.setItem('roamba-theme', themePref); } catch (e) { /* storage may be blocked */ }
+}
+if (mq) mq.addEventListener('change', () => { if (themePref === 'system') applyTheme('system'); });
+try { applyTheme(localStorage.getItem('roamba-theme') || 'dark'); } catch (e) { applyTheme('dark'); }
+
+// ---------- loading ----------
+function applyState(st) {
+  if (pending > 0) return; // don't let a poll overwrite an edit that is still in flight
+  store.state = st;
+  const now = Date.now();
+  for (const d of st.devices || []) {
+    if (typeof d.rssi === 'number') {
+      const a = (store.history[d.address] ||= []);
+      a.push({ t: now, v: d.rssi, node: d.node });
+      if (a.length > 700) a.splice(0, a.length - 700);
+    }
+  }
+  emit();
+}
+
+function addLog(line) {
+  if (!line || store.log.some((l) => l.seq === line.seq)) return;
+  store.log.push(line);
+  if (store.log.length > 500) store.log.splice(0, store.log.length - 500);
+  emit();
+}
+
+async function useDemo() {
+  const m = await import('./demo.js');
+  backend = m.createBackend();
+  store.demo = true;
+  if (backend.seedHistory) Object.assign(store.history, backend.seedHistory());
+}
+
+export async function init() {
+  const wantDemo = new URLSearchParams(location.search).has('demo');
+  try {
+    if (wantDemo) await useDemo();
+    else {
+      try { store.state = await real.get('/state'); }
+      catch (e) {
+        if (e.status === 401) { store.unauthorized = true; store.loading = false; emit(); return; }
+        await useDemo();
+      }
+    }
+    if (!store.state) store.state = await backend.get('/state');
+    try { store.settings = await backend.get('/settings'); applyTheme(store.settings.general?.theme); } catch (e) { store.settings = null; }
+    try { const r = await backend.get('/log?after=0'); (r.lines || []).forEach((l) => addLog(l)); } catch (e) { /* log optional */ }
+  } catch (e) {
+    store.fatal = e.message || String(e);
+    store.loading = false; emit(); return;
+  }
+  store.loading = false;
+  backend.events(applyState, addLog, (up) => { store.live = up; emit(); });
+  emit();
+}
+
+export async function refreshState() {
+  try { store.state = await backend.get('/state'); emit(); } catch (e) { /* the next event will fix it */ }
+}
+export async function refreshSettings() {
+  try { store.settings = await backend.get('/settings'); applyTheme(store.settings.general?.theme); emit(); } catch (e) { /* keep old */ }
+}
+
+function setSaved(key, v) {
+  store.saved[key] = Object.assign({ at: Date.now() }, v);
+  if (v.state === 'saved') setTimeout(emit, 8200);
+  emit();
+}
+
+// ---------- edits ----------
+export async function patchDevice(address, partial) {
+  const d = store.state.devices.find((x) => x.address === address);
+  if (!d) return;
+  const key = 'device:' + address;
+  const before = { ...d.settings };
+  Object.assign(d.settings, partial);
+  pending++;
+  setSaved(key, { state: 'saving' });
+  try {
+    const r = await backend.send('PATCH', '/devices/' + address, partial);
+    const i = store.state.devices.findIndex((x) => x.address === address);
+    if (i >= 0 && r.device) store.state.devices[i] = r.device;
+    setSaved(key, { state: 'saved', applies: r.applies });
+  } catch (e) {
+    d.settings = before;
+    if (e.status === 401) store.unauthorized = true;
+    setSaved(key, { state: 'error', msg: e.message });
+  } finally {
+    pending--;
+    if (pending === 0) await refreshState(); // slot assignments change with player/joycon edits
+    emit();
+  }
+}
+
+function merge(dst, src) {
+  for (const [k, v] of Object.entries(src)) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) merge((dst[k] ||= {}), v); else dst[k] = v;
+  }
+}
+
+export async function patchSettings(partial, key = 'settings') {
+  const before = JSON.parse(JSON.stringify(store.settings));
+  merge(store.settings, partial);
+  if (partial.general && partial.general.theme) applyTheme(partial.general.theme);
+  pending++;
+  setSaved(key, { state: 'saving' });
+  try {
+    const r = await backend.send('PATCH', '/settings', partial);
+    if (r.settings) store.settings = r.settings;
+    applyTheme(store.settings.general?.theme);
+    setSaved(key, { state: 'saved', applies: r.applies });
+  } catch (e) {
+    store.settings = before;
+    applyTheme(before.general?.theme);
+    if (e.status === 401) store.unauthorized = true;
+    setSaved(key, { state: 'error', msg: e.message });
+  } finally {
+    pending--;
+    if (pending === 0 && partial.players) await refreshState();
+    emit();
+  }
+}
+
+// Actions that only exist when the matching feature flag is true.
+export async function post(path, body, key) {
+  setSaved(key || path, { state: 'saving' });
+  try {
+    const r = await backend.send('POST', path, body ?? {});
+    setSaved(key || path, { state: 'saved', applies: 'now' });
+    await refreshState();
+    return r;
+  } catch (e) {
+    setSaved(key || path, { state: 'error', msg: e.message });
+    return null;
+  }
+}

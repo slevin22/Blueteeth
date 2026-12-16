@@ -1,0 +1,111 @@
+import { store } from '../api.js';
+import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, weakPct, nodeName } from '../dom.js';
+
+function disc(n, kind) {
+  return h('span', { class: 'disc ' + kind, 'aria-hidden': 'true' }, n || '');
+}
+
+function deviceRow(st, d, weakDbm) {
+  const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
+  const slot = slotOf(st, d);
+  const extra = [];
+  if (d.settings?.joycon === 'pair' && d.pair_with) extra.push('pair');
+  if (d.battery != null) extra.push((extra.length ? '' : 'battery ') + Math.round(d.battery) + '%');
+  if (!extra.length && !slot) extra.push('no player');
+  const bar = h('span', { class: 'bar' },
+    d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
+    h('span', { class: 'tick', style: { left: weakPct(weakDbm) + '%' } }));
+  return h('a', { class: 'dev', href: '#/devices/' + d.address },
+    disc(slot, weak ? 'weak' : slot ? 'on' : 'ring'),
+    h('span', { class: 'devbody' },
+      h('span', { class: 'between' }, h('span', { class: 'devname' }, devLabel(d)), h('span', { class: 'mono muted sm' }, dbm(d.rssi))),
+      bar,
+      h('span', { class: 'between sm muted' }, h('span', null, weak ? '▲ Weak, watching' : 'Connected'), h('span', null, extra.join(' · ')))));
+}
+
+function nodeColumn(st, n, devs, weakDbm) {
+  const mine = devs.filter((d) => d.connected && d.node === n.serial);
+  return h('div', { class: 'room' },
+    h('div', { class: 'roomhead' },
+      mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
+      h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
+        h('div', { class: 'sm muted' }, n.plugged_in ? 'USB · ' + n.devices + ' of ' + n.max_devices : 'Not plugged in'))),
+    h('div', { class: 'stack6' },
+      mine.map((d) => deviceRow(st, d, weakDbm)),
+      !n.plugged_in ? h('div', { class: 'dashed' }, 'Not plugged in. Its devices connect to the other nodes.') : null,
+      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, 'No devices connected here.') : null));
+}
+
+function ring(taken, total) {
+  const f = total ? Math.min(1, taken / total) : 0;
+  const a = Math.PI * f;
+  const x = (100 - 80 * Math.cos(a)).toFixed(1), y = (100 - 80 * Math.sin(a)).toFixed(1);
+  return s('svg', { viewBox: '0 0 200 110', class: 'ringsvg', role: 'img', 'aria-label': taken + ' of ' + total + ' player slots taken' },
+    s('path', { d: 'M20 100a80 80 0 0 1 160 0', fill: 'none', stroke: 'var(--line)', 'stroke-width': 14, 'stroke-linecap': 'round' }),
+    f > 0 ? s('path', { d: 'M20 100a80 80 0 0 1 ' + (f >= 1 ? '160 0' : (x - 20) + ' ' + (y - 100)), fill: 'none', stroke: 'var(--live)', 'stroke-width': 14, 'stroke-linecap': 'round' }) : null,
+    s('text', { x: 100, y: 84, 'text-anchor': 'middle', 'font-size': 30, 'font-weight': 700, fill: 'var(--text)' }, taken + ' of ' + total),
+    s('text', { x: 100, y: 104, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--muted)' }, 'player slots taken'));
+}
+
+export default function home({ chip }) {
+  const st = store.state;
+  const devs = visibleDevices(st);
+  const weakDbm = store.settings?.roaming?.weak_dbm ?? -80;
+  const connected = devs.filter((d) => d.connected);
+  const plugged = st.nodes.filter((n) => n.plugged_in).length;
+  const asleep = devs.filter((d) => !d.connected);
+  const known = new Set(st.nodes.map((n) => n.serial));
+  const strays = connected.filter((d) => !d.node || !known.has(d.node));
+  const slots = st.players?.slots || 4;
+  const assigned = st.players?.assigned || {};
+  const taken = Object.values(assigned).filter(Boolean).length;
+  const lines = store.log.slice(-4).reverse();
+
+  const header = h('header', { class: 'panel head' },
+    h('h1', { class: 'brand' }, h('span', { class: 'roam' }, 'Roam'), 'ba'),
+    chip(),
+    store.live
+      ? h('span', { class: 'inl muted' }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 5, fill: 'var(--live)' })), 'Service running')
+      : h('span', { class: 'inl warnt' }, triIcon(12), 'Not connected to the service'),
+    h('span', { class: 'muted' }, '·'),
+    h('span', { class: 'muted' }, plugged + ' of ' + st.nodes.length + ' nodes'),
+    h('span', { class: 'muted' }, '·'),
+    h('span', { class: 'muted' }, connected.length + ' device' + (connected.length === 1 ? '' : 's') + ' connected'),
+    h('span', { class: 'muted' }, '·'),
+    st.service.usbip
+      ? h('span', { class: 'inl muted' }, checkIcon(), 'usbip-win2 driver')
+      : h('span', { class: 'inl warnt' }, triIcon(12), 'usbip-win2 driver not found'),
+    h('a', { class: 'pri add', href: '#/add' }, h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Add device'));
+
+  const rooms = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
+    h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),
+      h('span', { class: 'sm muted' }, 'Where each device is connected now. Signal bars show −100 to −30 dBm; the tick is the weak-link limit (' + weakDbm + ').')),
+    st.nodes.length === 0
+      ? notice('No nodes yet. Plug a node in by USB. The Firmware page shows how to set up a new board.', 'info')
+      : h('div', { class: 'rooms' },
+        st.nodes.map((n) => nodeColumn(st, n, devs, weakDbm)),
+        strays.length ? h('div', { class: 'room' }, h('div', { class: 'roomhead' }, mark('nodeoff'), h('div', { class: 'strong' }, 'Elsewhere')), h('div', { class: 'stack6' }, strays.map((d) => deviceRow(st, d, weakDbm)))) : null),
+    h('div', { class: 'sleepers' }, h('span', { class: 'sm muted' }, asleep.length ? 'Paired, asleep:' : 'No sleeping devices.'),
+      asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 4.5, fill: 'none', stroke: 'var(--skipped)', 'stroke-width': 1.5 })), devLabel(d)))));
+
+  const players = h('section', { class: 'panel c-br', 'aria-labelledby': 'pl-h' },
+    h('h2', { id: 'pl-h', class: 'h2' }, 'Players'),
+    ring(taken, slots),
+    h('div', { class: 'stack2' },
+      Array.from({ length: slots }, (_, i) => i + 1).map((n) => {
+        const addr = assigned[n];
+        const d = addr && st.devices.find((x) => x.address === addr);
+        return h('a', { class: 'prow', href: '#/players' },
+          h('span', { class: 'disc sm22 ' + (d ? 'on' : 'free'), 'aria-hidden': 'true' }, n),
+          h('span', { class: 'ell' }, d ? devLabel(d) : 'Free'),
+          h('span', { class: 'sm muted' }, d ? (d.settings.player === 'auto' ? 'auto' : 'pinned') : ''));
+      })));
+
+  const recent = h('section', { class: 'panel', 'aria-labelledby': 'ev-h' },
+    h('h2', { id: 'ev-h', class: 'h3' }, 'Recently'),
+    lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
+    h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
+
+  return h('main', { class: 'main' }, header,
+    h('div', { class: 'row grow' }, rooms, h('aside', { class: 'col side' }, players, recent)));
+}

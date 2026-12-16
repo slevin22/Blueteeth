@@ -1,0 +1,194 @@
+// Small DOM helpers. Everything is built with createElement/textContent/setAttribute:
+// no innerHTML, no inline handlers, no style attributes (CSP: default-src 'self').
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+export function h(tag, props, ...kids) { return build(document.createElement(tag), props, kids); }
+export function s(tag, props, ...kids) { return build(document.createElementNS(SVGNS, tag), props, kids); }
+
+function on(el, type, fn) {
+  (el.__h ||= {})[type] = fn;
+  const reg = (el.__r ||= new Set());
+  if (!reg.has(type)) {
+    reg.add(type);
+    el.addEventListener(type, (e) => { const f = el.__h[type]; if (f) f(e); });
+  }
+}
+
+function build(el, props, kids) {
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null) continue;
+      if (k.startsWith('on') && typeof v === 'function') on(el, k.slice(2), v);
+      else if (k === 'style') {
+        for (const [p, val] of Object.entries(v)) {
+          if (val == null) continue;
+          if (p.startsWith('--')) el.style.setProperty(p, String(val)); else el.style[p] = val;
+        }
+      } else if (k === 'value') el.value = v;
+      else if (k === 'checked') el.checked = !!v;
+      else if (k.startsWith('aria-')) el.setAttribute(k, String(v));
+      else if (v === false) continue;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  add(el, kids);
+  return el;
+}
+
+function add(el, kids) {
+  for (const k of kids) {
+    if (k == null || k === false) continue;
+    if (Array.isArray(k)) add(el, k);
+    else if (k instanceof Node) el.appendChild(k);
+    else el.appendChild(document.createTextNode(String(k)));
+  }
+}
+
+// Update `old` in place so it matches `neu`, keeping focus, caret, scroll and open <details>.
+export function morph(old, neu) {
+  syncAttrs(old, neu);
+  const ok = Array.from(old.childNodes);
+  const nk = Array.from(neu.childNodes);
+  const max = Math.max(ok.length, nk.length);
+  for (let i = 0; i < max; i++) {
+    const o = ok[i], n = nk[i];
+    if (!n) { o.remove(); continue; }
+    if (!o) { old.appendChild(n); continue; }
+    if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName ||
+        (o.nodeType === 1 && o.getAttribute('data-key') !== n.getAttribute('data-key'))) {
+      old.replaceChild(n, o);
+      continue;
+    }
+    if (o.nodeType === 3) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; continue; }
+    if (o.nodeType === 1) morph(o, n);
+  }
+  const tag = old.nodeName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+    if (old !== document.activeElement) {
+      if (old.value !== neu.value) old.value = neu.value;
+      if (old.checked !== neu.checked) old.checked = neu.checked;
+    }
+  }
+}
+
+function syncAttrs(o, n) {
+  if (o.nodeType !== 1) return;
+  const keepOpen = o.nodeName === 'DETAILS';
+  for (const a of Array.from(o.attributes)) {
+    if (a.name === 'style' || (keepOpen && a.name === 'open')) continue;
+    if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  }
+  for (const a of Array.from(n.attributes)) {
+    if (a.name === 'style' || (keepOpen && a.name === 'open')) continue;
+    if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  }
+  if (o.style.cssText !== n.style.cssText) o.style.cssText = n.style.cssText;
+  o.__h = {};
+  if (n.__h) for (const [t, f] of Object.entries(n.__h)) on(o, t, f);
+}
+
+// ---------- shared pieces ----------
+export const CHECK = 'M1 6l4 4 8-8';
+
+export function checkIcon() {
+  return s('svg', { width: 14, height: 12, 'aria-hidden': 'true' }, s('path', { d: CHECK, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
+}
+export function triIcon(size = 12) {
+  return s('svg', { width: size, height: size, viewBox: '0 0 12 12', 'aria-hidden': 'true' }, s('path', { d: 'M6 1l5 10H1z', fill: 'currentColor' }));
+}
+export function icon(d, size = 22, extra) {
+  return s('svg', Object.assign({ width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, extra), s('path', { d }));
+}
+
+// Plain text with `code` segments: still built from text nodes only.
+export function rich(text) {
+  return String(text).split('`').map((part, i) => (i % 2 ? h('code', { class: 'mono' }, part) : part));
+}
+
+export function notice(text, kind = 'warn') {
+  return h('div', { class: 'notice ' + kind, role: 'note' }, kind === 'warn' ? triIcon(14) : null, h('span', null, rich(text)));
+}
+
+export function group({ label, options, value, onPick, disabled }) {
+  return h('div', { class: 'grp', role: 'group', 'aria-label': label },
+    options.map(([v, l]) => h('button', { type: 'button', 'aria-pressed': v === value, disabled: !!disabled, onclick: () => onPick(v) }, l)));
+}
+
+export function slider({ id, label, min, max, step, value, fmt, onCommit, disabled }) {
+  const out = h('span', { class: 'mono val', id: id + '-out' }, fmt(value));
+  const input = h('input', {
+    id, type: 'range', min, max, step: step || 1, value, 'aria-label': label, disabled: !!disabled,
+    oninput: (e) => { out.textContent = fmt(Number(e.target.value)); },
+    onchange: (e) => onCommit(Number(e.target.value)),
+  });
+  return h('div', { class: 'slider' }, input, out);
+}
+
+export function field({ id, value, label, mono, width, onCommit, type, disabled, placeholder, min, max }) {
+  return h('input', {
+    id, class: 'fld' + (mono ? ' mono' : ''), type: type || 'text', value: value ?? '', 'aria-label': label,
+    placeholder, disabled: !!disabled, min, max, style: width ? { width: width + 'px' } : null,
+    onchange: (e) => onCommit(e.target.value),
+  });
+}
+
+// One settings row: label | control | hint.
+export function row({ label, forId, control, hint }) {
+  return h('div', { class: 'set' },
+    forId ? h('label', { for: forId }, label) : h('span', { class: 'sl' }, label),
+    control,
+    hint ? h('span', { class: 'hint' }, hint) : null);
+}
+
+export function savedBadge(store, key, idleText) {
+  const st = store.saved[key];
+  const idle = idleText ?? 'All saved';
+  let kind = 'ok', text = idle, mark = checkIcon();
+  if (st && st.state === 'saving') { kind = 'busy'; text = 'Saving…'; mark = h('span', { class: 'spin', 'aria-hidden': 'true' }); }
+  else if (st && st.state === 'error') { kind = 'bad'; text = "Couldn't save: " + st.msg; mark = triIcon(14); }
+  else if (st && st.state === 'saved' && Date.now() - st.at < 8000) {
+    const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
+    text = 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
+  }
+  return h('span', { class: 'saved ' + kind, role: 'status', 'aria-live': 'polite' }, mark, text);
+}
+
+export function mark(kind) { return h('span', { class: 'mark ' + kind, 'aria-hidden': 'true' }); }
+
+export function hhmm(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+export function hhmmss(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+export function dbm(v) { return v == null ? '—' : '−' + Math.abs(Math.round(v)) + ' dBm'; }
+export function pct(v) { return v == null ? '—' : Math.round(v) + ' %'; }
+export function num(v, unit, digits = 1) { return v == null ? '—' : (Number.isInteger(v) ? v : v.toFixed(digits)) + (unit ? ' ' + unit : ''); }
+
+// ---------- data helpers ----------
+export function devLabel(d) { return d.label || d.settings?.name || d.name || d.address; }
+export function nodeBySerial(st, serial) { return st.nodes.find((n) => n.serial === serial); }
+export function nodeName(st, serial) {
+  if (!serial) return null;
+  const n = nodeBySerial(st, serial);
+  return n ? (n.name || '…' + n.serial.slice(-4)) : '…' + String(serial).slice(-4);
+}
+export function isPad(d) { return !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
+export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }
+// Joy-Con halves merged into one controller show as one row (the L half is hidden).
+export function visibleDevices(st) {
+  return st.devices.filter((d) => {
+    if (d.settings?.joycon !== 'pair' || !/^Joy-Con \(L\)/i.test(d.name || '') || !d.pair_with) return true;
+    const mate = st.devices.find((x) => x.address === d.pair_with);
+    return !(mate && /^Joy-Con \(R\)/i.test(mate.name || '') && mate.settings?.joycon === 'pair');
+  });
+}
+export function slotOf(st, d) {
+  for (const [k, v] of Object.entries(st.players?.assigned || {})) {
+    if (v && (v === d.address || (d.settings?.joycon === 'pair' && v === d.pair_with))) return Number(k);
+  }
+  return 0;
+}
+export function weakPct(dbmv) { return Math.max(0, Math.min(100, ((dbmv + 100) / 70) * 100)); }

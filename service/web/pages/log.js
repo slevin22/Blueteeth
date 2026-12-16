@@ -1,0 +1,32 @@
+import { store, emit } from '../api.js';
+import { h, s, group, hhmmss } from '../dom.js';
+
+const ICON = {
+  info: ['M7 3v1M7 6v5', 'none', 'var(--muted)', 'information'],
+  warn: ['M7 1l6 11H1z', 'var(--changed)', 'none', 'warning'],
+  error: ['M3 3l8 8M11 3l-8 8', 'none', 'var(--failed)', 'problem'],
+};
+
+export default function log({ chip }) {
+  const f = store.ui.logFilter, q = store.ui.logQuery.trim().toLowerCase();
+  const pass = (l) => {
+    if (f === 'problems' && l.level !== 'warn' && l.level !== 'error') return false;
+    if (f === 'conn' && !/connect/i.test(l.text)) return false;
+    return !q || (l.text + ' ' + l.source).toLowerCase().includes(q);
+  };
+  const lines = store.log.filter(pass).slice().reverse();
+  return h('main', { class: 'main' },
+    h('section', { class: 'panel c-br grow2', 'aria-labelledby': 'log-h' },
+      h('div', { class: 'phead wrap gap12' }, h('h1', { id: 'log-h', class: 'h1' }, 'Log'), chip(),
+        group({ label: 'Filter', value: f, onPick: (v) => { store.ui.logFilter = v; emit(); }, options: [['all', 'Everything'], ['conn', 'Connections'], ['problems', 'Problems']] }),
+        h('input', { class: 'fld grow2', type: 'search', 'aria-label': 'Search the log', placeholder: 'Search, or a device or room', value: store.ui.logQuery,
+          oninput: (e) => { store.ui.logQuery = e.target.value; emit(); } }),
+        h('button', { type: 'button', class: 'act', disabled: true, title: 'Not built yet' }, 'Save diagnostics…')),
+      h('div', { role: 'log', 'aria-label': 'Log lines', class: 'loglist' },
+        lines.length ? lines.map((l) => {
+          const [d, fill, stroke, kind] = ICON[l.level] || ICON.info;
+          return h('div', { class: 'ln', 'data-key': 'l' + l.seq }, h('span', { class: 'muted' }, hhmmss(l.time)),
+            s('svg', { width: 14, height: 14, viewBox: '0 0 14 14', class: 'lnicon', role: 'img', 'aria-label': kind }, s('path', { d, fill, stroke, 'stroke-width': 2 })),
+            h('span', { class: 'muted ell' }, l.source), h('span', { class: 'wrapany' }, l.text));
+        }) : h('p', { class: 'sm muted' }, store.log.length ? 'Nothing matches.' : 'No log lines yet.'))));
+}

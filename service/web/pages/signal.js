@@ -1,0 +1,78 @@
+import { store, patchSettings, emit } from '../api.js';
+import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, visibleDevices, isPad } from '../dom.js';
+
+const STYLES = [['var(--live)', ''], ['var(--brand)', '7 4'], ['var(--ok)', '2 4']];
+const X0 = 40, X1 = 636, WINDOW = 10 * 60 * 1000;
+const y = (v) => 20 + (-40 - v) * 3;
+
+function chart(st, d, weak) {
+  const hist = d ? (store.history[d.address] || []) : [];
+  const now = Date.now();
+  const pts = hist.filter((p) => now - p.t <= WINDOW);
+  const nodes = [];
+  for (const p of pts) if (!nodes.includes(p.node)) nodes.push(p.node);
+  const lines = nodes.map((nd, i) => {
+    const mine = pts.filter((p) => p.node === nd);
+    const [col, dash] = STYLES[i % STYLES.length];
+    return s('polyline', { points: mine.map((p) => (X0 + (1 - (now - p.t) / WINDOW) * (X1 - X0)).toFixed(1) + ',' + y(Math.max(-100, Math.min(-40, p.v))).toFixed(1)).join(' '),
+      fill: 'none', stroke: col, 'stroke-width': 2.5, 'stroke-dasharray': dash || null });
+  });
+  const label = d ? (pts.length ? devLabel(d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n)).join(' and ') : devLabel(d) + ': no signal readings') : 'No device chosen';
+  const chartEl = s('svg', { viewBox: '0 0 640 260', width: '100%', role: 'img', 'aria-label': label, class: 'chart' },
+    s('g', { 'font-size': 11, fill: 'var(--muted)' },
+      [[-40, 24], [-60, 84], [-80, 144], [-100, 204]].map(([t, yy]) => s('text', { x: 0, y: yy }, '−' + Math.abs(t))),
+      s('text', { x: 40, y: 252 }, '10 min ago'), s('text', { x: 340, y: 252, 'text-anchor': 'middle' }, '5 min'), s('text', { x: 636, y: 252, 'text-anchor': 'end' }, 'now')),
+    s('path', { d: 'M40 20H636M40 80H636M40 200H636', stroke: 'var(--line)', fill: 'none' }),
+    s('rect', { x: 40, y: y(weak), width: 596, height: 200 - y(weak), fill: 'var(--failed)', opacity: 0.08 }),
+    s('path', { d: 'M40 ' + y(weak) + 'H636', stroke: 'var(--failed)', 'stroke-width': 1.5, 'stroke-dasharray': '6 4', fill: 'none' }),
+    s('text', { x: 632, y: y(weak) + 16, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--failed)' }, 'weak-link limit −' + Math.abs(weak)),
+    lines);
+  const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
+    s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
+    h('span', null, 'Only the node a device is connected to hears a Classic device.'));
+  return [chartEl, legend];
+}
+
+export default function signal({ chip }) {
+  const st = store.state;
+  const f = st.features || {};
+  const set = store.settings;
+  const r = set?.roaming;
+  const devs = visibleDevices(st).filter((d) => d.connected && isPad(d));
+  const all = visibleDevices(st).filter((d) => d.connected);
+  const list = devs.length ? devs : all;
+  const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
+  const weak = r?.weak_dbm ?? -80;
+  const dis = !set;
+  const P = (o) => patchSettings({ roaming: o }, 'roaming');
+
+  const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
+    h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
+      list.length ? group({ label: 'Device', value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
+    !f.signal ? notice('Signal readings need node firmware 0.8.') : null,
+    chart(st, d, weak));
+
+  const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },
+    h('h2', { id: 'dec-h', class: 'h2' }, 'Why it connected where it did'),
+    h('p', { class: 'sm muted' }, 'The reasons for each room choice need node firmware 0.8. Connections so far are in the log.'),
+    store.log.filter((l) => /connected|let go|refus/i.test(l.text)).slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, new Date(l.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('span', null, l.text))),
+    h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
+
+  const knob = (id, label, min, max, val, fmt, patch, help, step) => h('div', null,
+    h('div', { class: 'between' }, h('label', { for: id, class: 'lbl' }, label)),
+    slider({ id, label, min, max, step, value: val ?? min, fmt, onCommit: patch, disabled: dis }),
+    h('p', { class: 'note tight' }, help));
+
+  const rules = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'r-h' },
+    h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a room'), savedBadge(store, 'roaming')),
+    h('div', null, h('p', { class: 'lbl' }, 'When a device wakes near two nodes (BLE)'), group({ label: 'Choosing a room', disabled: dis, value: r?.by_signal, onPick: (v) => P({ by_signal: v }), options: [[true, 'Strongest signal'], [false, 'First to answer']] })),
+    knob('k-win', 'Listening window', 50, 500, r?.window_ms, (v) => v + ' ms', (v) => P({ window_ms: v }), 'How long to compare nodes before connecting. Longer is surer and slower.', 10),
+    knob('k-mar', 'Better by at least', 0, 20, r?.margin_db, (v) => v + ' dB', (v) => P({ margin_db: v }), 'A new room must beat the last one by this much.'),
+    knob('k-thr', 'Weak-link limit (Classic)', -95, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm', (v) => P({ weak_dbm: v }), 'Below this, a node lets the device go so another can take it.'),
+    knob('k-chk', 'Check for', 500, 5000, r?.check_ms, (v) => (v / 1000).toFixed(1) + ' s', (v) => P({ check_ms: v }), 'How long the link is measured after connecting.', 100),
+    knob('k-deny', 'Then refuse it for', 2, 60, r?.deny_s, (v) => v + ' s', (v) => P({ deny_s: v }), 'So its next attempt reaches another room. Never locks it out.'),
+    h('div', null, h('p', { class: 'lbl' }, 'Prefer the room it used last'), group({ label: 'Prefer the room it used last', disabled: dis, value: r?.prefer_last, onPick: (v) => P({ prefer_last: v }), options: [[true, 'Yes'], [false, 'No']] })),
+    h('div', null, h('p', { class: 'lbl' }, 'Move a connected device with a weak link (later)'), group({ label: 'Weak-link handoff', disabled: dis, value: r?.handoff, onPick: (v) => P({ handoff: v }), options: [[false, 'Off'], [true, 'On']] })));
+
+  return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
+}
