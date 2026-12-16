@@ -50,6 +50,14 @@ USB-to-serial chip (CP2102 or CH340) only matters for the console; Windows has d
 If 1–3 pass, the port is worth doing. If 3 fails only with power saving forced on, look at
 ESP-IDF's coexistence settings before giving up.
 
+## Status (2026-12-16)
+
+Built with ESP-IDF v5.5.7 (`C:\Users\you\esp\esp-idf`) and flashed to an M5Stack ATOM U:
+ESP32-PICO-D4 rev 1.0, FTDI FT232R USB-serial (COM9 here; flash at `-b 115200`, faster fails).
+Wi-Fi plus Classic and LE overflowed IRAM by 12.7 KB; some Wi-Fi, lwIP and FreeRTOS code now
+runs from flash (`sdkconfig.defaults`). Bluetooth comes up (Classic inquiry works); no
+controller tested yet.
+
 ## Running it
 
 1. Install ESP-IDF v5 (Espressif's Windows installer, or `git clone` plus `install.ps1 esp32`).
