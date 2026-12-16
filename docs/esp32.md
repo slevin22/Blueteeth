@@ -92,7 +92,54 @@ controllers, and LE reconnect after a restart (this test doesn't reload LE bonds
 3. `idf.py -B $env:USERPROFILE\.cache\roambt\esp32-test -p COMn flash monitor`. Commands: `help`.
 4. `wifi <ssid> <password>` stores the network (type it yourself; it isn't printed back).
 
-## If it passes: the port
+## The port (plan, 2026-12-16)
+
+The owner asked for full ESP32 support after the test: every feature the Pico boards have, the
+window and docs covering compatible ESP32 boards and their limits, and flashing from Roam BT.
+Only the ATOM U is built for now.
+
+### How the firmware is shared
+
+`firmware/esp32/` is an ESP-IDF project that compiles the node's portable sources straight from
+`firmware/src/` (Bluetooth host, pairing, rooms, identity, bonds, settings, the tunnel messages,
+the Wi-Fi link's crypto and records, the node page) plus ESP32 versions of the Pico-specific
+parts in `firmware/esp32/platform/`:
+
+| Part | Pico (`firmware/src`) | ESP32 (`firmware/esp32/platform`) |
+|---|---|---|
+| Start-up | `m1_main.c`, `cyw43_arch_init` | `app_main`, BTstack's ESP32 port (VHCI) |
+| Threading | one loop: CYW43, lwIP and BTstack share the async context | one big lock: BTstack's run loop holds lwIP's core lock while it runs, so lwIP callbacks and BTstack never overlap, as on the Pico |
+| Pico SDK calls in shared files (`time_us_32`, `watchdog_update`, `get_rand_32`, the unique ID, `cyw43_arch_lwip_begin`) | SDK | small headers of the same names in `platform/include` |
+| Tunnel to the PC | USB interface 3 (TinyUSB) | the console UART, through the board's USB-serial chip; text between frames, the node's printouts as `LOG` frames while the service is connected |
+| Wi-Fi | cyw43 + lwIP | esp_wifi + lwIP (raw API, core locking) |
+| Storage | BTstack TLV in two flash sectors | BTstack TLV on NVS |
+| Address | CYW43 HCI command | base MAC set before the controller starts |
+| Updates | two partitions, RP2350 trial boot | two OTA slots, app rollback; the same signature (ECDSA P-256) and anti-rollback |
+| Status light | one LED on the CYW43 | the board's RGB LED: the owner's scheme (dim pulse standing by, flashing while pairing, dim green connected), plus the window's on/off/Quiet |
+| Button | BOOTSEL (held: pair; 5 s: Wi-Fi setup network) | the board's button, same gestures |
+| Reset report | watchdog, POWMAN | `esp_reset_reason` |
+
+### Service and window
+
+- Serial nodes are found by themselves: USB-serial chips (FTDI, Silicon Labs CP210x, WCH
+  CH34x/CH9102) are probed with the tunnel's `PING`; `ROAMBT_SERIAL_NODES` stays for testing.
+- A second image type: the ESP-IDF `.bin`, its version and board read from the app description,
+  signed like the `.uf2`.
+- Flashing a new board from the Firmware page: the ESP32's ROM loader over the serial port
+  (SLIP, written in Rust; no esptool), the bootloader, partition table and app at 115200 baud
+  (the ATOM U's FTDI failed faster).
+- The board list, the Nodes page and the docs name each ESP32 board and its limits.
+
+### Order
+
+1. The ESP-IDF project builds the shared sources with the platform layer (ATOM U).
+2. Tunnel over serial, Bluetooth host, devices relayed: a controller plays through it on USB.
+3. Wi-Fi, the encrypted link, node page and setup network.
+4. Updates over the link (OTA slots, signature, rollback).
+5. Service: automatic serial nodes, `.bin` images, flashing.
+6. Window and docs.
+
+## Rough port notes (before the test)
 
 The node's own code is C on BTstack and lwIP, so most of it moves across; the Pico-specific parts
 need ESP32 versions:
