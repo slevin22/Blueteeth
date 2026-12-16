@@ -5,7 +5,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 
 use roamba::tunnel::frame::{Frame, Reader};
-use roamba::tunnel::message::{DevConnected, Hello, IdSource, Message, ReplyStatus, Transport};
+use roamba::tunnel::message::{
+    setting, DevConnected, Hello, IdSource, Message, NodeSetting, ReplyStatus, ScanResult,
+    Transport,
+};
 
 const VECTORS: &str = include_str!("../../protocol/vectors.txt");
 
@@ -296,4 +299,81 @@ fn encode_enforces_the_limits() {
         .encode()
     };
     assert!(log(200).is_ok() && log(201).is_err());
+}
+
+/// The pairing and node-settings vectors (§12, §13), from the firmware's codec.
+#[test]
+fn pairing_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    let Message::BondRecord(le) = decode("bond_record_le") else {
+        panic!("bond_record_le isn't a BOND_RECORD");
+    };
+    assert_eq!(le.len(), 54);
+    assert_eq!(le.transport(), Transport::Le);
+    assert_eq!(le.address_type(), 1);
+    assert_eq!(le.address(), [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    let shown = format!("{le:?}");
+    assert!(
+        shown.contains("C0:11:22:33:44:55") && !shown.contains("0102"),
+        "{shown}"
+    );
+    let Message::BondRecord(classic) = decode("bond_record_classic") else {
+        panic!("bond_record_classic isn't a BOND_RECORD");
+    };
+    assert_eq!(classic.len(), 25);
+    assert_eq!(classic.transport(), Transport::Classic);
+    assert_eq!(classic.address_type(), 0);
+    assert_eq!(classic.address(), [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1]);
+    // The same bytes go back to a node as BOND_PUSH.
+    let push = Message::BondPush(classic.clone());
+    assert_eq!(
+        push.encode().unwrap(),
+        named(&frames, "bond_record_classic").frame.payload
+    );
+
+    assert_eq!(
+        decode("scan_result"),
+        Message::ScanResult(ScanResult {
+            transport: Transport::Le,
+            address_type: 0,
+            address: [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2],
+            rssi: -60,
+            class_of_device: 0,
+            appearance: 0x03C4,
+            flags: 2,
+            name: "Xbox".to_owned(),
+        })
+    );
+    assert_eq!(
+        decode("scan_result_classic"),
+        Message::ScanResult(ScanResult {
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            rssi: 127,
+            class_of_device: 0x00_2508,
+            appearance: 0,
+            flags: 3,
+            name: String::new(),
+        })
+    );
+    assert_eq!(
+        decode("pair_prompt"),
+        Message::PairPrompt {
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            kind: 2,
+            passkey: 123_456,
+        }
+    );
+    assert_eq!(
+        decode("node_settings"),
+        Message::NodeSettings(vec![
+            NodeSetting::byte(setting::MAX_DEVICES, 4),
+            NodeSetting::byte(setting::STATUS_LIGHT, 1),
+        ])
+    );
 }

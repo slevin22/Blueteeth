@@ -67,7 +67,8 @@ const MAX_IDENTIFY_S: u8 = 30;
 /// One node's signal for a device heard while scanning.
 #[derive(Debug, Clone)]
 struct Heard {
-    rssi: i8,
+    /// dBm; `None` when the node didn't get one (rssi 127).
+    rssi: Option<i8>,
     at: Instant,
     paired_here: bool,
 }
@@ -107,6 +108,9 @@ struct PairJob {
     prompt: Option<(u8, u32)>,
     /// How it ended.
     result: Option<&'static str>,
+    /// The address its bond is under, when the node sent it: for LE the
+    /// device's identity address, which may differ from `address`.
+    bond: Option<Address>,
 }
 
 /// What each node can do and its last settings.
@@ -328,9 +332,25 @@ impl Found {
     ) -> Option<String> {
         self.heard
             .iter()
-            .filter(|(node, h)| now.saturating_duration_since(h.at) <= SIGNAL_FRESH && usable(node))
-            .max_by_key(|(node, h)| i16::from(h.rssi) + i16::from(offset(node)))
+            .filter(|(node, h)| {
+                h.rssi.is_some()
+                    && now.saturating_duration_since(h.at) <= SIGNAL_FRESH
+                    && usable(node)
+            })
+            .max_by_key(|(node, h)| {
+                h.rssi
+                    .map_or(i16::MIN, |r| i16::from(r) + i16::from(offset(node)))
+            })
             .map(|(node, _)| node.clone())
+            .or_else(|| {
+                // No node has a reading: any usable node that heard it lately.
+                self.heard
+                    .iter()
+                    .find(|(node, h)| {
+                        now.saturating_duration_since(h.at) <= SIGNAL_FRESH && usable(node)
+                    })
+                    .map(|(node, _)| node.clone())
+            })
     }
 }
 
@@ -449,7 +469,7 @@ impl Radio {
         found.heard.insert(
             serial.to_owned(),
             Heard {
-                rssi: result.rssi,
+                rssi: Message::link_quality_dbm(result.rssi),
                 at: now,
                 paired_here: result.flags & 0x01 != 0,
             },
@@ -526,6 +546,7 @@ impl Radio {
             step: 0,
             prompt: None,
             result: None,
+            bond: None,
         });
         Ok((node, message))
     }
@@ -577,11 +598,14 @@ impl Radio {
         let Some(job) = self.pair.as_mut().filter(|j| j.result.is_none()) else {
             return Err(refused(409, "No pairing is waiting for an answer"));
         };
-        let Some((prompt, _)) = job.prompt else {
-            return Err(refused(409, "The device isn't asking for anything now"));
+        // Reject works at any time: it's the window's Cancel (status 6).
+        let prompt = match (job.prompt, answer) {
+            (Some((prompt, _)), _) => prompt,
+            (None, "reject") => 0,
+            (None, _) => return Err(refused(409, "The device isn't asking for anything now")),
         };
         let (kind, passkey) = match answer {
-            "accept" if prompt != 3 => (1, 0),
+            "accept" if prompt == 2 => (1, 0),
             "reject" => (2, 0),
             "passkey" if prompt == 3 => match passkey {
                 Some(p) if p <= 999_999 => (3, p),
@@ -605,23 +629,30 @@ impl Radio {
         ))
     }
 
-    /// Clears a finished pairing (for Pair another). A pairing waiting on a
-    /// prompt is rejected instead: returns that `PAIR_INPUT`.
+    /// Clears a finished pairing (for Pair another). One under way is
+    /// cancelled instead (a reject, which the node ends with status 6):
+    /// returns that `PAIR_INPUT`.
     ///
     /// # Errors
-    /// [`Refused`] for a pairing that can't be stopped now.
+    /// None in practice; kept for the caller's shape.
     pub fn dismiss_pair(&mut self, now: Instant) -> Result<Option<(String, Message)>, Refused> {
         if !self.pairing(now) {
             self.pair = None;
             return Ok(None);
         }
-        if self.pair.as_ref().is_some_and(|j| j.prompt.is_some()) {
-            return self.pair_input("reject", None).map(Some);
-        }
-        Err(refused(
-            409,
-            "The node is pairing now; it finishes within 30 seconds",
-        ))
+        self.pair_input("reject", None).map(Some)
+    }
+
+    /// A node sent a bond: if it's the node pairing now (or just paired),
+    /// notes the bond's address (an LE device's identity address may differ
+    /// from the one paired) and returns the device's name.
+    pub fn bonded(&mut self, serial: &str, address: Address) -> Option<String> {
+        let job = self
+            .pair
+            .as_mut()
+            .filter(|j| j.node == serial && matches!(j.result, None | Some("paired")))?;
+        job.bond = Some(address);
+        Some(job.name.clone()).filter(|n| *n != address_text(&job.address))
     }
 
     /// A device's name as the pairing or the scan heard it, if any.
@@ -677,7 +708,7 @@ impl Radio {
                     let strongest = f
                         .heard
                         .iter()
-                        .map(|(n, h)| i16::from(h.rssi) + i16::from(offset(n)))
+                        .filter_map(|(n, h)| h.rssi.map(|r| i16::from(r) + i16::from(offset(n))))
                         .max()
                         .unwrap_or(i16::MIN);
                     let signals: Vec<Value> = f
@@ -728,11 +759,16 @@ impl Radio {
         let pair = self.pair.as_ref().map(|job| {
             let timed_out =
                 job.result.is_none() && now.saturating_duration_since(job.started) >= PAIR_TIMEOUT;
-            let entry = book.entry(&job.address);
+            let bonded = job.bond.unwrap_or(job.address);
+            let entry = book.entry(&bonded);
             let on = entry.map_or(0, |e| e.on.len());
             let here = entry.is_some_and(|e| e.on.contains(&job.node));
+            let lower = job.name.to_ascii_lowercase();
             json!({
                 "address": address_text(&job.address),
+                "device": address_text(&bonded),
+                // Switch 2 controllers don't bond: they work on every node already.
+                "no_bond": lower.starts_with("joy-con 2") || lower.contains("switch 2") || lower.contains("switch2"),
                 "name": job.name,
                 "kind": job.kind,
                 "node": job.node,
@@ -745,8 +781,8 @@ impl Radio {
                 "elapsed_s": age_s(job.started, now),
                 "stored": entry.is_some(),
                 "copied_to": on.saturating_sub(usize::from(here)),
-                "copying": book.copying(&job.address),
-                "full_on": book.full_on(&job.address),
+                "copying": book.copying(&bonded),
+                "full_on": book.full_on(&bonded),
                 "nodes_total": book.nodes().len(),
             })
         });
@@ -930,7 +966,13 @@ impl Shared {
                 let mut book = self.bonds();
                 let had = book.entry(&address).is_some();
                 let mut outcome = book.record(serial, record);
-                if let Some(name) = self.radio().name_for(&address) {
+                let name = {
+                    let mut radio = self.radio();
+                    radio
+                        .bonded(serial, address)
+                        .or_else(|| radio.name_for(&address))
+                };
+                if let Some(name) = name {
                     outcome.changed |= book.set_name(address, &name);
                 }
                 if outcome.changed && !had {
@@ -1194,8 +1236,8 @@ impl Shared {
         {
             return Err(refused(400, "Signal correction is -20 to 20 dB"));
         }
-        if change.max_devices.is_some_and(|v| !(1..=7).contains(&v)) {
-            return Err(refused(400, "Most devices at once is 1 to 7"));
+        if change.max_devices.is_some_and(|v| !(1..=8).contains(&v)) {
+            return Err(refused(400, "Most devices at once is 1 to 8"));
         }
         if change
             .tx_power_dbm
@@ -1539,9 +1581,13 @@ mod tests {
             }
         );
         assert_eq!(
-            radio.dismiss_pair(now).unwrap_err().status,
-            409,
-            "can't stop mid-step"
+            radio.dismiss_pair(now).unwrap().unwrap().1,
+            Message::PairInput {
+                address: PAD,
+                kind: 2,
+                passkey: 0
+            },
+            "cancel at any time"
         );
 
         radio.pair_result("B", &PAD, 0); // another node: ignored
@@ -1611,6 +1657,50 @@ mod tests {
         );
         radio.refused("A", kind::SCAN_START);
         assert_eq!(radio.pairing_supported("A"), Some(false));
+    }
+
+    #[test]
+    fn unknown_signals_and_identity_addresses() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        radio.scan_started(&["A".to_owned(), "B".to_owned()], 20, now);
+        radio.scan_result("A", &heard(127, 2, ""), now);
+        let json = radio.json(&BondBook::default(), &|_| 0, now);
+        assert_eq!(
+            json["scan"]["results"][0]["signals"][0]["rssi"],
+            Value::Null
+        );
+        assert_eq!(
+            json["scan"]["results"][0]["best"], "A",
+            "heard, if without a reading"
+        );
+        radio.scan_result("B", &heard(-80, 2, ""), now);
+        assert_eq!(
+            radio.json(&BondBook::default(), &|_| 0, now)["scan"]["results"][0]["best"],
+            "B"
+        );
+
+        // Cancel before any prompt; then an LE bond under its identity address.
+        radio
+            .start_pair(PAD, Some("A"), &|_| 0, &|_| true, now)
+            .unwrap();
+        let (_, cancel) = radio.pair_input("reject", None).unwrap();
+        assert_eq!(
+            cancel,
+            Message::PairInput {
+                address: PAD,
+                kind: 2,
+                passkey: 0
+            }
+        );
+        let identity = [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55];
+        assert_eq!(radio.bonded("B", identity), None, "not the pairing node");
+        radio.bonded("A", identity);
+        radio.pair_result("A", &PAD, 0);
+        let json = radio.json(&BondBook::default(), &|_| 0, now);
+        assert_eq!(json["pair"]["device"], "C0:11:22:33:44:55");
+        assert_eq!(json["pair"]["address"], "98:B6:E9:01:02:7C");
+        assert_eq!(json["pair"]["no_bond"], false);
     }
 
     #[test]
