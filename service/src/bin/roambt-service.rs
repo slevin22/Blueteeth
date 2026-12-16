@@ -104,7 +104,7 @@ use roambt::signing;
 use roambt::tunnel::bonds::BOND_FILE;
 use roambt::tunnel::identity::IDENTITY_FILE;
 use roambt::tunnel::keys::KeyStore;
-use roambt::tunnel::link::{self, LinkReader, LinkWriter};
+use roambt::tunnel::link::{self, LinkReader, LinkWriter, ProbeBackoff};
 use roambt::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
 use roambt::tunnel::net::{self, Incoming, Listener, NodeKey};
 use roambt::web::devtools::IDENTIFY_FOR;
@@ -2110,26 +2110,44 @@ fn wifi_only(serial: &str) -> bool {
     std::env::var("ROAMBT_WIFI_ONLY").is_ok_and(|list| list.split(',').any(|s| s.trim() == serial))
 }
 
-/// Serial ports to run as nodes (ESP32 boards behind a USB-serial chip,
-/// docs/esp32.md), from `ROAMBT_SERIAL_NODES`: a comma-separated list such
-/// as `COM9`. Only while ESP32 nodes are being tried out; nothing finds
-/// them by itself yet.
-fn serial_node_ports() -> Vec<String> {
-    std::env::var("ROAMBT_SERIAL_NODES")
-        .map(|list| {
-            list.split(',')
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned)
+/// Serial ports to try as nodes (ESP32 boards behind a USB-serial chip,
+/// docs/esp32.md): every port on such a chip ([`link::node_serial_ports`]),
+/// or the comma-separated list in `ROAMBT_SERIAL_NODES` (`COM9`), or none
+/// if that's `off`. Ports found by themselves that didn't answer as a node
+/// wait their turn ([`ProbeBackoff`]); listed ones are tried every scan.
+fn serial_node_ports(now: Instant) -> Vec<(String, bool)> {
+    match std::env::var("ROAMBT_SERIAL_NODES") {
+        Ok(list) if list.trim().eq_ignore_ascii_case("off") => Vec::new(),
+        Ok(list) if !list.trim().is_empty() => list
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| (p.to_owned(), false))
+            .collect(),
+        _ => {
+            let probes = serial_probes();
+            link::node_serial_ports()
+                .into_iter()
+                .filter(|port| probes.due(port, now))
+                .map(|port| (port, true))
                 .collect()
-        })
-        .unwrap_or_default()
+        }
+    }
+}
+
+/// Serial ports that didn't answer as a node, and when to try them again.
+fn serial_probes() -> MutexGuard<'static, ProbeBackoff> {
+    static PROBES: OnceLock<Mutex<ProbeBackoff>> = OnceLock::new();
+    PROBES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Starts a thread for each serial node not already running. Its name is
 /// the USB-serial chip's serial number, or the port if that's unknown.
 fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
-    for port in serial_node_ports() {
+    for (port, found) in serial_node_ports(Instant::now()) {
         // The port is held while it's probed, so it's opened once at a time.
         let port_key = format!("port:{port}");
         let Some(port_stop) = claim(active, &port_key, Link::Usb) else {
@@ -2137,7 +2155,15 @@ fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) 
         };
         let (server, options, active) = (server.clone(), options.clone(), active.clone());
         thread::spawn(move || {
-            run_serial_port(&port, &server, &options, &active);
+            let answered = run_serial_port(&port, &server, &options, &active);
+            if found {
+                let mut probes = serial_probes();
+                if answered {
+                    probes.forget(&port);
+                } else {
+                    probes.failed(&port, Instant::now());
+                }
+            }
             release_node(&active, &port_key, &port_stop);
         });
     }
@@ -2147,19 +2173,19 @@ fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) 
 const SERIAL_NUMBER_WAIT: Duration = Duration::from_millis(1500);
 
 /// One serial port: opened, fenced, asked who it is, then run as that node.
-/// Shown only once it answers, so a board running something else (tried
-/// every scan) never flickers in the window.
-fn run_serial_port(port: &str, server: &Server, options: &Options, active: &ActiveNodes) {
+/// Shown only once it answers, so a board running something else never
+/// flickers in the window. Whether it answered as a node.
+fn run_serial_port(port: &str, server: &Server, options: &Options, active: &ActiveNodes) -> bool {
     let (mut reader, mut writer) = match link::open_serial(port) {
         Ok(pair) => pair,
         Err(e) => {
             debug!("serial port {port}: {e}");
-            return;
+            return false;
         }
     };
     if let Err(e) = link::fence(&mut reader, &mut writer) {
         debug!("serial port {port}: {e}");
-        return;
+        return false;
     }
     // The node's serial number from its NODE_BOARD (firmware 0.11.26); before
     // that, the USB-serial chip's, or the port's name.
@@ -2167,13 +2193,15 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         .or_else(|| link::serial_port_number(port))
         .unwrap_or_else(|| port.to_owned());
     if computers::is_computer_id(&serial) {
-        warn_once(&format!("serial port {port} gives the computer id {serial}; ignored"));
-        return;
+        warn_once(&format!(
+            "serial port {port} gives the computer id {serial}; ignored"
+        ));
+        return true;
     }
     // On a serial port now: its Wi-Fi link, if any, is closed (claim) and
     // the next scan takes it.
     let Some(stop) = claim(active, &serial, Link::Usb) else {
-        return;
+        return true;
     };
     // Again from the start: run_fenced wants the node's HELLO and device list.
     let result = link::fence(&mut reader, &mut writer)
@@ -2190,6 +2218,7 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         Err(e) => warn!("node {serial}: stopped: {e}"),
     }
     release_node(active, &serial, &stop);
+    true
 }
 
 /// Reads the frames after a fence until the node's `NODE_BOARD`, and returns

@@ -11,6 +11,7 @@
 // Imports
 // =============================================================================
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -210,6 +211,70 @@ pub fn open_serial(port: &str) -> Result<(LinkReader, LinkWriter), LinkError> {
     reader.write_request_to_send(false)?;
     let writer = reader.try_clone()?;
     Ok(pair(Box::new(reader), Box::new(writer), false))
+}
+
+/// USB vendors of the USB-serial chips ESP32 boards use (docs/esp32.md):
+/// FTDI, Silicon Labs (CP210x), WCH (CH340/CH343/CH9102), and Espressif's
+/// own USB. A Pico's console (Raspberry Pi's vendor) is never one: Picos are
+/// found by their vendor interface.
+pub const NODE_SERIAL_VENDORS: [u16; 4] = [0x0403, 0x10C4, 0x1A86, 0x303A];
+
+/// Serial ports on a USB-serial chip an ESP32 node could be behind
+/// ([`NODE_SERIAL_VENDORS`]), by name (`COM9`, `/dev/ttyUSB0`).
+#[must_use]
+pub fn node_serial_ports() -> Vec<String> {
+    let Ok(ports) = serialport::available_ports() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = ports
+        .into_iter()
+        .filter(|p| match &p.port_type {
+            serialport::SerialPortType::UsbPort(usb) => NODE_SERIAL_VENDORS.contains(&usb.vid),
+            _ => false,
+        })
+        .map(|p| p.port_name)
+        // Linux lists a port twice, as /dev/tty… and /dev/cu…, on macOS.
+        .filter(|name| !name.starts_with("/dev/cu."))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// When to try a serial port again that didn't answer as a node: after 5 s,
+/// then twice as long each time, up to [`PROBE_BACKOFF_MAX`]. Another
+/// device on the same kind of chip is then opened (and sent a `PING`) only
+/// now and then.
+#[derive(Debug, Default)]
+pub struct ProbeBackoff {
+    ports: HashMap<String, (Instant, u32)>,
+}
+
+/// The first wait after a port didn't answer.
+const PROBE_BACKOFF_FIRST: Duration = Duration::from_secs(5);
+/// The longest wait between tries of a port that doesn't answer.
+pub const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(300);
+
+impl ProbeBackoff {
+    /// Whether `port` may be tried at `now`.
+    #[must_use]
+    pub fn due(&self, port: &str, now: Instant) -> bool {
+        self.ports.get(port).is_none_or(|&(next, _)| now >= next)
+    }
+
+    /// `port` didn't answer as a node at `now`.
+    pub fn failed(&mut self, port: &str, now: Instant) {
+        let entry = self.ports.entry(port.to_owned()).or_insert((now, 0));
+        let wait = PROBE_BACKOFF_FIRST
+            .saturating_mul(1 << entry.1.min(8))
+            .min(PROBE_BACKOFF_MAX);
+        *entry = (now + wait, entry.1 + 1);
+    }
+
+    /// `port` answered (or went away): it's tried at once next time.
+    pub fn forget(&mut self, port: &str) {
+        self.ports.remove(port);
+    }
 }
 
 /// The USB serial number behind a serial port, when the system knows it
@@ -448,5 +513,26 @@ mod tests {
         let mut reader = reader_over(&[0, 1]);
         assert_eq!(seqs(&mut reader), [Ok(0), Ok(1)]);
         assert_eq!(reader.lost, 0);
+    }
+
+    #[test]
+    fn ports_that_dont_answer_are_tried_less_often() {
+        let start = Instant::now();
+        let mut probes = ProbeBackoff::default();
+        assert!(probes.due("COM9", start));
+        probes.failed("COM9", start);
+        assert!(!probes.due("COM9", start + Duration::from_secs(4)));
+        assert!(probes.due("COM9", start + Duration::from_secs(5)));
+        assert!(probes.due("COM3", start), "other ports aren't held back");
+        // 5, 10, 20 … s, then at most 5 minutes.
+        let mut at = start;
+        for _ in 0..20 {
+            probes.failed("COM9", at);
+            at += Duration::from_secs(1);
+        }
+        assert!(!probes.due("COM9", at + PROBE_BACKOFF_MAX - Duration::from_secs(2)));
+        assert!(probes.due("COM9", at + PROBE_BACKOFF_MAX));
+        probes.forget("COM9");
+        assert!(probes.due("COM9", at));
     }
 }
