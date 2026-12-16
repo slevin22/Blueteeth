@@ -1411,7 +1411,7 @@ mod tests {
         );
         // The Pico W takes none over the link; it says why.
         assert!(matches!(
-            shared.start_update("PW"),
+            shared.start_update("PW", false),
             Err(super::super::NodeUpdateError::BoardNoUpdates(why)) if why.contains("BOOTSEL")
         ));
         let model = shared.model();

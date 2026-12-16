@@ -491,6 +491,11 @@ signature again over the hash of what it wrote, and answers `UPDATE_DONE` status
 fails. Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
 the 39-byte form. Keys, the rule and the recovery path (BOOTSEL): `docs/ota.md` §9.
 
+From 0.11.25 a flags byte may follow the signature (104 bytes). Bit 0: the owner confirmed going
+back to an older version; the node then takes any version from 0.11.13 up instead of nothing
+older than it runs or has run (status 6 below 0.11.13). Other bits are 0. The service sends the
+byte only when going back; nodes before 0.11.25 answer a 104-byte request with status 4.
+
 ### 9.2 Boards (firmware 0.11.16)
 
 - `UPDATE_READY` status 7: this board takes no updates over the tunnel (the Pico W; its

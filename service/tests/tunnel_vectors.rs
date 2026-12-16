@@ -665,6 +665,7 @@ fn firmware_signatures_match_the_vectors() {
         sha256: good.sha256,
         version: good.version,
         signature: Some(good.signature),
+        older: false,
     };
     assert_eq!(decode("update_begin_signed"), signed);
     assert_eq!(
@@ -678,6 +679,7 @@ fn firmware_signatures_match_the_vectors() {
             sha256: good.sha256,
             version: good.version,
             signature: None,
+            older: false,
         }
     );
     // This PC's signer makes signatures the vectors' checker accepts.

@@ -77,8 +77,12 @@ int fw_version_compare(const uint8_t a[3], const uint8_t b[3])
 }
 
 bool fw_version_allowed(const uint8_t candidate[3], const uint8_t running[3],
-                        const uint8_t *minimum)
+                        const uint8_t *minimum, bool older)
 {
+    if (older) {
+        static const uint8_t floor[3] = FW_DOWNGRADE_FLOOR;
+        return fw_version_compare(candidate, floor) >= 0;
+    }
     if (fw_version_compare(candidate, running) < 0) {
         return false;
     }

@@ -64,7 +64,7 @@ the slim bar into a bottom row.
 | **Players** | Who is player 1-8? | Eight slots on a baseline, device discs standing on them |
 | **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
 | **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load |
-| **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version |
+| **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version (a node newer than this PC's firmware shows "Newer than this PC's"; the Nodes page offers **Go back to x.y.z**, always confirmed first, node firmware 0.11.25+, docs/ota.md §9) |
 | **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in (built, §6.3) |
 | **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
 | **Settings** | Everything global: startup, look, presentation defaults, advanced | One-column form groups |

@@ -39,7 +39,7 @@ use std::time::{Instant, SystemTime};
 use log::{info, warn};
 
 use crate::firmware::{self, FirmwareImage};
-use crate::ota::{UpdateRequest, OTA_FIRMWARE};
+use crate::ota::{UpdateRequest, GO_BACK_FIRMWARE, GO_BACK_FLOOR, OTA_FIRMWARE};
 use crate::profile::Choices;
 use crate::signing::{self, SigningError, SIGNED_FIRMWARE};
 use crate::tunnel::bonds::BondBook;
@@ -133,6 +133,30 @@ pub enum NodeUpdateError {
     /// Roam BT has no firmware for the node's board.
     #[error("Roam BT has no firmware for this node's board ({0})")]
     UnknownBoard(String),
+    /// The firmware on this PC is older than the node's, and going back
+    /// wasn't confirmed.
+    #[error(
+        "The firmware on this PC ({}.{}.{}) is older than the node's ({}.{}.{}); confirm going back first",
+        .image[0], .image[1], .image[2], .node[0], .node[1], .node[2]
+    )]
+    Older {
+        /// The version that would be sent.
+        image: [u8; 3],
+        /// The node's.
+        node: [u8; 3],
+    },
+    /// The node's firmware can't go back over the link.
+    #[error(
+        "This node's firmware ({}.{}.{}) can't go back to an older version over the link; update it to 0.11.25 or later first, or flash the older one by USB drive (BOOTSEL)",
+        .0[0], .0[1], .0[2]
+    )]
+    CantGoBack([u8; 3]),
+    /// Going back below the first firmware that checks signatures.
+    #[error(
+        "Nodes don't go back below 0.11.13 over the link (older firmware takes unsigned updates); this PC has {}.{}.{}",
+        .0[0], .0[1], .0[2]
+    )]
+    BelowFloor([u8; 3]),
     /// The node takes only signed updates and there's no signing key.
     #[error("Make a signing key first: run `{command}` on this PC ({0})", command = signing::MAKE_COMMAND)]
     NoSigningKey(String),
@@ -343,7 +367,10 @@ impl Shared {
     ///
     /// # Errors
     /// [`NodeUpdateError`] says why it wasn't started.
-    pub fn start_update(&self, serial: &str) -> Result<[u8; 3], NodeUpdateError> {
+    ///
+    /// `older`: the owner confirmed going back, if the firmware on this PC
+    /// is older than the node's (ignored otherwise).
+    pub fn start_update(&self, serial: &str, older: bool) -> Result<[u8; 3], NodeUpdateError> {
         // Its board's firmware (docs/boards.md); the Pico W takes none.
         let (sdk, updates) = self.model().board_of(serial);
         let board = firmware::board(&sdk).ok_or(NodeUpdateError::UnknownBoard(sdk))?;
@@ -361,6 +388,23 @@ impl Shared {
         let firmware = firmware.ok_or(NodeUpdateError::FirmwareUnknown)?;
         if firmware < OTA_FIRMWARE {
             return Err(NodeUpdateError::OldFirmware(firmware));
+        }
+        // Going back: only when confirmed, only for nodes that can, and
+        // never below the first firmware that checks signatures.
+        let going_back = image.version < firmware;
+        if going_back {
+            if !older {
+                return Err(NodeUpdateError::Older {
+                    image: image.version,
+                    node: firmware,
+                });
+            }
+            if firmware < GO_BACK_FIRMWARE {
+                return Err(NodeUpdateError::CantGoBack(firmware));
+            }
+            if image.version < GO_BACK_FLOOR {
+                return Err(NodeUpdateError::BelowFloor(image.version));
+            }
         }
         if model.update_running(serial, Instant::now()) {
             return Err(NodeUpdateError::Running);
@@ -389,7 +433,14 @@ impl Shared {
             );
         }
         self.requests()
-            .insert(serial.to_owned(), UpdateRequest { image, signature });
+            .insert(
+                serial.to_owned(),
+                UpdateRequest {
+                    image,
+                    signature,
+                    older: going_back,
+                },
+            );
         Ok(version)
     }
 
@@ -792,7 +843,7 @@ mod tests {
 
         // An old node: the unsigned form, key or not.
         shared.model().node_hello("N1", [0, 11, 12], 1, 5);
-        assert_eq!(shared.start_update("N1"), Ok([0, 11, 14]));
+        assert_eq!(shared.start_update("N1", false), Ok([0, 11, 14]));
         let request = shared.take_update_request("N1").unwrap();
         assert_eq!(request.signature, None);
         shared.model().update_failed("N1", "test");
@@ -803,7 +854,7 @@ mod tests {
         shared.decorate_signing(&mut state);
         assert_eq!(state["firmware_signing"]["key"], false);
         assert_eq!(state["firmware_signing"]["first_signed"], "0.11.13");
-        let e = shared.start_update("N1").unwrap_err();
+        let e = shared.start_update("N1", false).unwrap_err();
         assert!(matches!(e, NodeUpdateError::NoSigningKey(_)));
         assert!(e
             .to_string()
@@ -817,7 +868,7 @@ mod tests {
             state["firmware_signing"]["fingerprint"],
             signing::fingerprint(&created.public)
         );
-        assert_eq!(shared.start_update("N1"), Ok([0, 11, 14]));
+        assert_eq!(shared.start_update("N1", false), Ok([0, 11, 14]));
         let request = shared.take_update_request("N1").unwrap();
         let signature = request.signature.unwrap();
         assert!(signing::verify(
@@ -826,6 +877,23 @@ mod tests {
             request.size(),
             &request.sha256,
             &signature
+        ));
+        assert!(!request.older);
+        shared.model().update_failed("N1", "test");
+
+        // A newer node: going back only when confirmed, and only from
+        // firmware that can.
+        shared.model().node_hello("N1", [0, 11, 25], 1, 5);
+        let e = shared.start_update("N1", false).unwrap_err();
+        assert!(matches!(e, NodeUpdateError::Older { .. }));
+        assert!(e.to_string().contains("confirm going back"));
+        assert_eq!(shared.start_update("N1", true), Ok([0, 11, 14]));
+        assert!(shared.take_update_request("N1").unwrap().older);
+        shared.model().update_failed("N1", "test");
+        shared.model().node_hello("N1", [0, 11, 24], 1, 5);
+        assert!(matches!(
+            shared.start_update("N1", true),
+            Err(NodeUpdateError::CantGoBack([0, 11, 24]))
         ));
         let _ = fs::remove_dir_all(&dir);
     }

@@ -548,6 +548,10 @@ pub enum Message {
         /// 0.11.13 and later refuse an update without it; older firmware
         /// refuses one with it (`None` is the 39-byte form they take).
         signature: Option<[u8; 64]>,
+        /// The owner confirmed going back to an older version: a flags byte
+        /// (bit 0) after the signature, for firmware 0.11.25 and later
+        /// (docs/ota.md §9). Sent only when set, and only with a signature.
+        older: bool,
     },
     /// Node → service: the answer to `UPDATE_BEGIN`.
     UpdateReady {
@@ -1372,6 +1376,11 @@ impl Message {
                 } else {
                     Some(c.array()?)
                 },
+                older: if c.bytes.is_empty() {
+                    false
+                } else {
+                    c.u8()? & 0x01 != 0
+                },
             },
             kind::UPDATE_READY => Self::UpdateReady {
                 status: c.u8()?,
@@ -1788,12 +1797,16 @@ impl Message {
                 sha256,
                 version,
                 signature,
+                older,
             } => {
                 out.extend_from_slice(&size.to_le_bytes());
                 out.extend_from_slice(sha256);
                 out.extend_from_slice(version);
                 if let Some(signature) = signature {
                     out.extend_from_slice(signature);
+                    if *older {
+                        out.push(0x01);
+                    }
                 }
             }
             Self::UpdateReady { status, chunk } => {
@@ -2072,6 +2085,7 @@ mod tests {
             sha256: [0xAB; 32],
             version: [0, 9, 1],
             signature: None,
+            older: false,
         };
         let payload = begin.encode().unwrap();
         assert_eq!(payload.len(), 39);
@@ -2087,6 +2101,7 @@ mod tests {
             sha256: [0xAB; 32],
             version: [0, 11, 13],
             signature: Some([0x5A; 64]),
+            older: false,
         };
         let payload = signed.encode().unwrap();
         assert_eq!(payload.len(), 103);
@@ -2100,6 +2115,18 @@ mod tests {
             Message::decode(kind::UPDATE_BEGIN, &payload[..70]).is_err(),
             "a cut signature"
         );
+        // Going back (firmware 0.11.25): a flags byte follows, 104 bytes.
+        let back = Message::UpdateBegin {
+            size: 0x0008_7600,
+            sha256: [0xAB; 32],
+            version: [0, 11, 24],
+            signature: Some([0x5A; 64]),
+            older: true,
+        };
+        let payload = back.encode().unwrap();
+        assert_eq!(payload.len(), 104);
+        assert_eq!(payload[103], 0x01);
+        assert_eq!(Message::decode(kind::UPDATE_BEGIN, &payload).unwrap(), back);
         assert_eq!(
             Message::decode(kind::UPDATE_READY, &[3, 0x00, 0x04]).unwrap(),
             Message::UpdateReady {

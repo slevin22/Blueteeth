@@ -17,6 +17,10 @@ export function isOlder(fw, newest) { if (!fw || !newest) return false; const v 
 
 // The first node firmware that can update itself over its link.
 const OTA_FIRMWARE = '0.9.0';
+// The first that goes back to older firmware when asked, and the oldest it goes back to
+// (older takes unsigned updates); the service and the node hold the same rules.
+const GO_BACK_FIRMWARE = '0.11.25';
+const GO_BACK_FLOOR = '0.11.13';
 const RUNNING = ['sending', 'verifying', 'restarting', 'confirming'];
 // The first node firmware that can switch its Bluetooth off.
 const BLUETOOTH_FIRMWARE = '0.9.2';
@@ -158,15 +162,35 @@ export function updateAsk(st, n) {
     h('button', { type: 'button', class: 'act', onclick: () => { store.ui.updateAsk = null; emit(); } }, 'Not now'));
 }
 
-// Firmware: the version, the update button when the service has a newer one, progress and the result.
+// Going back to the older firmware this PC has: always asked first.
+function backAsk(st, n) {
+  if (store.ui.backAsk !== n.serial) return null;
+  const name = n.name || 'this node';
+  const avail = availFor(st, n);
+  const wifi = n.link === 'wifi';
+  const why = ['It replaces ' + n.firmware + ' with older firmware: fixes and features added since ' + avail + ' stop working on this node until you update it again.'];
+  if (wifi) why.push(WIFI_UPDATE_RISK);
+  if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
+  return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Go back to ' + avail + ' on ' + name + '?', 'aria-describedby': 'back-why-' + n.serial },
+    h('span', { id: 'back-why-' + n.serial }, h('b', null, 'Go back to ' + avail + ' on ' + name + '? '), why.join(' ')),
+    h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.backAsk = null; updateNode(n.serial, true); } }, 'Go back to ' + avail),
+    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.backAsk = null; emit(); } }, 'Keep ' + n.firmware));
+}
+
+// Firmware: the version, the update button when the service has a newer one (or going back,
+// asked first, when the node's is newer), progress and the result.
 function updateSection(st, n) {
   const avail = boardUpdates(n) ? availFor(st, n) : null;
   const u = updateInfo(st, n);
   const running = u.state === 'starting' || RUNNING.includes(u.state);
   const newer = !!avail && isOlder(n.firmware, avail);
   const tooOld = !!n.firmware && isOlder(n.firmware, OTA_FIRMWARE);
+  const back = !!avail && !!n.firmware && isOlder(avail, n.firmware);
+  const belowFloor = back && isOlder(avail, GO_BACK_FLOOR);
+  const canBack = back && !belowFloor && !isOlder(n.firmware, GO_BACK_FIRMWARE);
   let status = 'Firmware ' + (n.firmware || 'not known yet');
-  if (avail && !newer && n.firmware) status += ' · up to date';
+  if (avail && !newer && !back && n.firmware) status += ' · up to date';
+  if (back) status += ' · newer than this PC’s ' + avail;
   if (n.board) status += ' · ' + n.board.name;
   return h('div', { class: 'wifibox', 'data-key': 'fw-' + n.serial, 'aria-labelledby': 'fw-h' },
     h('h3', { id: 'fw-h', class: 'h3' }, 'Firmware'),
@@ -183,6 +207,12 @@ function updateSection(st, n) {
     newer && n.plugged_in && !tooOld ? (updateAsk(st, n) || h('div', { class: 'wrap gap8' },
       updateButton(n, 'Update to ' + avail, running),
       h('span', { class: 'sm muted' }, 'Over ' + linkName(n) + '. Controllers stay connected while it sends, then drop for a few seconds while the node restarts.'))) : null,
+    back && n.plugged_in && !canBack ? h('p', { class: 'sm muted' }, belowFloor
+      ? 'Nodes don’t go back to ' + avail + ' from here: firmware older than ' + GO_BACK_FLOOR + ' takes unsigned updates.'
+      : 'Going back to ' + avail + ' from here needs node firmware ' + GO_BACK_FIRMWARE + ' or later. You can still flash it by USB drive (see the Firmware page).') : null,
+    back && n.plugged_in && canBack ? (backAsk(st, n) || h('div', { class: 'wrap gap8' },
+      h('button', { type: 'button', class: 'act', disabled: running, onclick: () => { store.ui.backAsk = n.serial; emit(); } }, 'Go back to ' + avail),
+      h('span', { class: 'sm muted' }, 'Installs the older firmware this PC has. You’re asked to confirm first.'))) : null,
     u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
     u.text ? h('p', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : u.kind === 'ok' ? 'strong' : 'muted'), role: u.kind === 'bad' ? 'alert' : 'status' }, u.text) : null);
 }

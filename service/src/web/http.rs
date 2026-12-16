@@ -550,14 +550,7 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
-            Route::UpdateNode(serial) => match self.shared.start_update(&serial) {
-                Ok(version) => {
-                    let version = version_text(version);
-                    info!("window: updating node {serial} to firmware {version}");
-                    json_answer(202, &json!({ "updating": true, "version": version }))
-                }
-                Err(e) => error(409, &e.to_string()),
-            },
+            Route::UpdateNode(serial) => self.update_node(&serial, &request.body),
             Route::SetNodeBluetooth(serial) => self.set_node_bluetooth(&serial, &request.body),
             Route::FlashBoard(drive) => {
                 match boards::start_flash_request(&self.shared, &drive, &request.body) {
@@ -871,6 +864,37 @@ impl Window {
 
     /// Keeps the owner's wish for a node's Bluetooth, and sends it at once
     /// if the node is connected; otherwise it's applied when it connects.
+    /// Starts a node's firmware update. The body may be empty, or
+    /// `{"older": true}` once the owner confirmed going back to an older
+    /// version (the window asks first).
+    fn update_node(&self, serial: &str, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize, Default)]
+        struct Ask {
+            #[serde(default)]
+            older: bool,
+        }
+        let ask = if body.iter().all(u8::is_ascii_whitespace) {
+            Ask::default()
+        } else {
+            let Ok(ask) = serde_json::from_slice::<Ask>(body) else {
+                return error(400, "send nothing, or {\"older\": true} to go back to an older version");
+            };
+            ask
+        };
+        match self.shared.start_update(serial, ask.older) {
+            Ok(version) => {
+                let version = version_text(version);
+                if ask.older {
+                    info!("window: updating node {serial} to firmware {version} (going back allowed)");
+                } else {
+                    info!("window: updating node {serial} to firmware {version}");
+                }
+                json_answer(202, &json!({ "updating": true, "version": version }))
+            }
+            Err(e) => error(409, &e.to_string()),
+        }
+    }
+
     fn set_node_bluetooth(&self, serial: &str, body: &[u8]) -> Answer {
         #[derive(serde::Deserialize)]
         struct Switch {

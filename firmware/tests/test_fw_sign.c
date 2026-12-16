@@ -142,16 +142,25 @@ static void older_versions_are_refused(void)
     CHECK(fw_version_compare(major, newer) > 0);
 
     // No stored minimum: the running version is the floor.
-    CHECK(fw_version_allowed(newer, running, NULL));
-    CHECK(fw_version_allowed(running, running, NULL)); // the same again: fine
-    CHECK(!fw_version_allowed(older, running, NULL));
+    CHECK(fw_version_allowed(newer, running, NULL, false));
+    CHECK(fw_version_allowed(running, running, NULL, false)); // the same again: fine
+    CHECK(!fw_version_allowed(older, running, NULL, false));
     // A stored minimum above the running version (after a BOOTSEL
     // downgrade not yet confirmed) still holds.
-    CHECK(!fw_version_allowed(between, running, minimum));
-    CHECK(fw_version_allowed(minimum, running, minimum));
-    CHECK(fw_version_allowed(major, running, minimum));
+    CHECK(!fw_version_allowed(between, running, minimum, false));
+    CHECK(fw_version_allowed(minimum, running, minimum, false));
+    CHECK(fw_version_allowed(major, running, minimum, false));
     // A lower stored minimum doesn't let anything below the running one in.
-    CHECK(!fw_version_allowed(older, running, older));
+    CHECK(!fw_version_allowed(older, running, older, false));
+    // Going back when asked: anything from the floor up, never below it
+    // (older than 0.11.13 takes unsigned updates).
+    const uint8_t floor[3]       = FW_DOWNGRADE_FLOOR;
+    const uint8_t below_floor[3] = {0, 11, 12};
+    CHECK(fw_version_allowed(floor, running, minimum, true));
+    CHECK(fw_version_allowed(between, newer, minimum, true));
+    CHECK(fw_version_allowed(newer, running, minimum, true));
+    CHECK(!fw_version_allowed(below_floor, running, NULL, true));
+    CHECK(!fw_version_allowed(below_floor, running, below_floor, true));
 }
 
 // =============================================================================

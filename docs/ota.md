@@ -44,7 +44,7 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 
 | ID | Name | Direction | Payload |
 |---|---|---|---|
-| 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3, signature [64] (103 bytes; before 0.11.13 without the signature, 39 bytes) |
+| 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3, signature [64], then from 0.11.25 an optional flags u8 (bit 0: going back confirmed, §9) (103 or 104 bytes; before 0.11.13 without the signature, 39 bytes) |
 | 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request, 5 not signed by this node's key, 6 older than the node takes, 7 this board takes no updates over the tunnel), chunk u16 LE (largest data chunk it accepts) |
 | 0x79 | `UPDATE_DATA` | service → node | offset u32, data (≤ chunk bytes) |
 | 0x7A | `UPDATE_ACK` | node → service | offset u32 LE of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error, 3 not started) |
@@ -354,7 +354,7 @@ With a key, the Firmware page shows "Signed by this PC" and the key's fingerprin
    restart; a failure answers `UPDATE_DONE` 5 and nothing changes.
 
 The service shows statuses 5 as "The update isn't signed by this PC's Roam BT key…" and 6 as
-"The node refuses firmware older than…".
+"The node refuses firmware older than…" (going back: "The node doesn't go back below 0.11.13…").
 
 **Anti-rollback.** The minimum version is kept in flash (BTstack TLV, tag `RFWM`, 3 bytes): when
 a new image confirms itself (`rom_explicit_buy`), the minimum becomes its version. The same
@@ -362,9 +362,21 @@ version again is allowed (reinstalling); anything older than the running version
 minimum is refused over either link. Console `ota` shows the key's first bytes and the lowest
 version taken.
 
-**Recovery and downgrades: BOOTSEL only.** Hold BOOTSEL, plug in, and copy an older
+**Going back from the window (firmware 0.11.25).** When the firmware on this PC is older than a
+node's, the Nodes page offers **Go back to x.y.z** and always asks first ("Go back to x.y.z on
+<room>?", with what goes away). Confirmed, the window sends `{"older": true}` with
+`POST /api/v1/nodes/<serial>/update`; without it the service refuses an older image. The
+service then sets bit 0 of `UPDATE_BEGIN`'s flags byte, and the node takes anything from
+0.11.13 up (the first firmware that checks signatures: going lower would leave a node that
+takes unsigned updates). The image must still be signed by this PC's key, so the flag only
+lifts the version rule. When the older image confirms, the minimum follows it down. Nodes before
+0.11.25 refuse going back (status 6) and say so; the window offers it only from 0.11.25.
+Tested 2026-12-16: node B 0.11.25 → 0.11.24 over USB, confirmed, and still on 0.11.24 after a
+restart (the images carry no bootrom version, so the bootrom doesn't prefer the newer one).
+
+**Recovery: BOOTSEL.** Hold BOOTSEL, plug in, and copy an older
 `roambt_m4.uf2` onto the `RP2350` drive (or use **Flash Roam BT**). That needs the board in
-hand. When that image confirms, the minimum follows it down. The same goes for a node whose
+hand, and works below 0.11.13 too. When that image confirms, the minimum follows it down. The same goes for a node whose
 firmware was built with another PC's key (or a lost key): flash it by BOOTSEL once with
 firmware built on this PC.
 

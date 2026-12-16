@@ -141,7 +141,7 @@ export default function firmware({ chip }) {
           can && n.link === 'wifi' ? h('span', { class: 'sm block warnt' }, triIcon(11), ' ' + WIFI_UPDATE_RISK) : null,
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
+          : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
         ask);
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,

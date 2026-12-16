@@ -419,11 +419,12 @@ export async function forgetNodeWifi(serial) {
 
 // ---------- node firmware update ----------
 // Asks the service to send its firmware to the node; progress arrives in the node's `update` in the state.
-export async function updateNode(serial) {
+// `older`: the owner confirmed going back to the older firmware this PC has.
+export async function updateNode(serial, older = false) {
   store.ui.update[serial] = { state: 'starting' };
   emit();
   try {
-    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/update');
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/update', older ? { older: true } : undefined);
     store.ui.update[serial] = undefined;
     await refreshState();
     return true;

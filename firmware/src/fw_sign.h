@@ -47,10 +47,17 @@ bool fw_sign_verify(const uint8_t public_key[FW_SIGN_PUBLIC_KEY_SIZE], const uin
 // <0, 0, >0 as a is older than, the same as, or newer than b.
 int fw_version_compare(const uint8_t a[3], const uint8_t b[3]);
 
+// The oldest firmware a node goes back to when asked to (FW_VERSION_ALLOWED
+// with `older`): the first that checks signatures, so a downgrade never
+// leaves a node that takes unsigned updates.
+#define FW_DOWNGRADE_FLOOR {0, 11, 13}
+
 // Anti-rollback: whether an update to `candidate` may be installed by a node
 // running `running`, whose stored minimum is `minimum` (NULL if none is
-// stored). Nothing older than either; the same version again is fine.
+// stored). Nothing older than either; the same version again is fine. With
+// `older` (the owner confirmed going back, docs/ota.md §9), anything from
+// FW_DOWNGRADE_FLOOR up.
 bool fw_version_allowed(const uint8_t candidate[3], const uint8_t running[3],
-                        const uint8_t *minimum);
+                        const uint8_t *minimum, bool older);
 
 #endif // FW_SIGN_H

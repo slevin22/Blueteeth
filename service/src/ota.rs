@@ -42,6 +42,13 @@ pub const RETRIES: u8 = 3;
 /// The first firmware that takes updates over the tunnel.
 pub const OTA_FIRMWARE: [u8; 3] = [0, 9, 0];
 
+/// The first firmware that goes back to an older version when asked to.
+pub const GO_BACK_FIRMWARE: [u8; 3] = [0, 11, 25];
+
+/// The oldest firmware a node goes back to: the first that checks
+/// signatures (older takes unsigned updates). The node holds the same floor.
+pub const GO_BACK_FLOOR: [u8; 3] = [0, 11, 13];
+
 /// A flash page: chunks other than the last must be whole pages.
 const PAGE: usize = 256;
 
@@ -57,6 +64,8 @@ pub struct UpdateRequest {
     pub image: Arc<FirmwareImage>,
     /// This PC's signature over it (`crate::signing`).
     pub signature: Option<[u8; 64]>,
+    /// The owner confirmed going back to this older version.
+    pub older: bool,
 }
 
 impl Deref for UpdateRequest {
@@ -104,6 +113,8 @@ enum Step {
 #[derive(Debug)]
 pub struct Updater {
     image: Arc<FirmwareImage>,
+    /// Going back to an older version (the node's refusal reads differently).
+    older: bool,
     step: Step,
     chunk: usize,
     /// When the last message was sent.
@@ -126,9 +137,11 @@ impl Updater {
             sha256: image.sha256,
             version: image.version,
             signature: request.signature,
+            older: request.older,
         };
         let updater = Self {
             image,
+            older: request.older,
             step: Step::Begin,
             chunk: 0,
             sent_at: now,
@@ -239,10 +252,16 @@ impl Updater {
             3 => return self.fail("This node needs one USB flash to set up updates first"),
             4 => return self.fail("The node refused the update request"),
             5 => return self.fail(NOT_SIGNED),
+            6 if self.older => {
+                return self.fail(
+                    "The node doesn't go back below 0.11.13 (older firmware takes unsigned \
+                     updates). Flash it by USB drive (BOOTSEL) instead",
+                )
+            }
             6 => {
                 return self.fail(
                     "The node refuses firmware older than what it runs or has run. Going back \
-                     is only possible by flashing by USB drive (BOOTSEL)",
+                     needs your confirmation in the window, or a flash by USB drive (BOOTSEL)",
                 )
             }
             7 => return self.fail(crate::firmware::NO_UPDATES_WHY),
@@ -325,6 +344,7 @@ mod tests {
                 family: crate::firmware::RP2350_ARM_S,
             }),
             signature: None,
+            older: false,
         }
     }
 
@@ -361,6 +381,7 @@ mod tests {
                 sha256: [7; 32],
                 version: [0, 9, 1],
                 signature: None,
+                older: false,
             }
         );
         let a = u.on_message(
@@ -560,6 +581,20 @@ mod tests {
             t,
         );
         assert!(matches!(a.as_slice(), [Action::Failed(why)] if why.contains("older")));
+        // Going back, the same refusal means the floor.
+        let mut back = image(100);
+        back.signature = Some([9; 64]);
+        back.older = true;
+        let (mut u, begin) = Updater::start(back, t);
+        assert_eq!(begin.encode().unwrap().len(), 104);
+        let a = u.on_message(
+            &Message::UpdateReady {
+                status: 6,
+                chunk: 1024,
+            },
+            t,
+        );
+        assert!(matches!(a.as_slice(), [Action::Failed(why)] if why.contains("below 0.11.13")));
 
         // Refused at the end (the node checks again after hashing).
         let (mut u, _) = Updater::start(image(100), t);
