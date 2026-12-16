@@ -49,7 +49,7 @@ export default function signal({ chip }) {
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
       list.length ? group({ label: 'Device', value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
-    !f.signal ? notice('Signal readings need node firmware 0.8.') : null,
+    !f.signal ? notice('Signal readings aren’t built yet: the nodes don’t report signal strength so far.') : null,
     chart(st, d, weak));
 
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },
