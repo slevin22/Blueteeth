@@ -13,6 +13,7 @@
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
 #include "hardware/structs/watchdog.h"
+#include "hardware/watchdog.h"
 #include "mbedtls/sha256.h"
 #include "pico/bootrom.h"
 #include "pico/flash.h"
@@ -41,6 +42,29 @@ enum { OTA_TRIAL_MS = 60 * 1000, OTA_TRIAL_TICK_MS = 4000 };
 static btstack_timer_source_t ota_trial_timer;
 static uint32_t               ota_trial_left_ms;
 static void                   ota_trial_tick(btstack_timer_source_t *timer);
+
+// Outside a trial the watchdog restarts a node whose main loop has stopped
+// (a node on Wi-Fi only can't be power-cycled from the window). Fed every
+// second from the run loop; the longest wait in normal running is a flash
+// sector erase, tens of ms.
+enum { OTA_WATCHDOG_MS = 8000, OTA_WATCHDOG_FEED_MS = 1000 };
+static btstack_timer_source_t ota_watchdog_timer;
+static bool                   ota_watchdog_restarted; // until the service hears
+
+static void ota_watchdog_feed(btstack_timer_source_t *timer)
+{
+    watchdog_update();
+    btstack_run_loop_set_timer(timer, OTA_WATCHDOG_FEED_MS);
+    btstack_run_loop_add_timer(timer);
+}
+
+static void ota_watchdog_start(void)
+{
+    watchdog_enable(OTA_WATCHDOG_MS, true); // paused while a debugger halts us
+    btstack_run_loop_set_timer_handler(&ota_watchdog_timer, ota_watchdog_feed);
+    btstack_run_loop_set_timer(&ota_watchdog_timer, OTA_WATCHDOG_FEED_MS);
+    btstack_run_loop_add_timer(&ota_watchdog_timer);
+}
 
 
 static uint32_t ota_read_u32(const uint8_t *p)
@@ -111,8 +135,20 @@ static bool ota_is_trial(void)
 }
 #define ota_trial ota_is_trial()
 
+bool ota_take_watchdog_restart(void)
+{
+    bool restarted         = ota_watchdog_restarted;
+    ota_watchdog_restarted = false;
+    return restarted;
+}
+
 void ota_init(void)
 {
+    // Only a restart by our own watchdog_enable(), not an update's restart.
+    if (watchdog_enable_caused_reboot()) {
+        ota_watchdog_restarted = true;
+        printf("[ota] restarted by the watchdog: the node had stopped\n");
+    }
     // The bootrom says whether this image still has to confirm itself; the
     // boot type alone isn't reliable (picotool's restart after a load is one
     // too).
@@ -122,6 +158,8 @@ void ota_init(void)
         btstack_run_loop_set_timer_handler(&ota_trial_timer, ota_trial_tick);
         btstack_run_loop_set_timer(&ota_trial_timer, OTA_TRIAL_TICK_MS);
         btstack_run_loop_add_timer(&ota_trial_timer);
+    } else {
+        ota_watchdog_start();
     }
 }
 
@@ -151,6 +189,9 @@ void ota_service_reached(void)
     bool pending = rom_get_boot_info(&info) &&
                    (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     printf("[ota] new image %s (%d)\n", pending ? "NOT confirmed" : "confirmed", result);
+    if (!pending) {
+        ota_watchdog_start(); // the trial's watchdog is done with
+    }
 }
 
 // The partition to write: the A/B partner of the one we run from. (Not

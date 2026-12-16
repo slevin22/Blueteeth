@@ -660,6 +660,10 @@ static void tunnel_node_on_sync(void)
         tunnel_node_send_log(TUNNEL_LOG_WARNING, net_report);
     }
 #if ROAMBA_OTA
+    if (ota_take_watchdog_restart()) {
+        tunnel_node_send_log(TUNNEL_LOG_WARNING,
+                             "restarted by the watchdog: the node had stopped responding");
+    }
     ota_service_reached(); // a new image on trial is working: keep it
 #endif
 #if ROAMBA_WIFI

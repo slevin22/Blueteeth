@@ -59,4 +59,7 @@ void ota_restart(void);
 // Console: partition and update state.
 void ota_print_status(void);
 
+// Whether the watchdog restarted the node (its main loop had stopped), once.
+bool ota_take_watchdog_restart(void);
+
 #endif
