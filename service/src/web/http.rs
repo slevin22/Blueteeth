@@ -138,6 +138,8 @@ pub enum Route {
     ScanNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/update`: install the service's firmware.
     UpdateNode(String),
+    /// `POST /api/v1/nodes/<serial>/bluetooth`: turn its Bluetooth on or off.
+    SetNodeBluetooth(String),
     /// `POST /api/v1/boards/<drive>/flash`: install Roamba on a board in
     /// boot mode (the drive ID in capitals).
     FlashBoard(String),
@@ -265,6 +267,7 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
+            Route::SetNodeBluetooth(serial) => self.set_node_bluetooth(&serial, &request.body),
             Route::FlashBoard(drive) => match boards::start_flash(&self.shared, &drive) {
                 Ok(version) => json_answer(
                     202,
@@ -392,6 +395,45 @@ impl Window {
         self.send_wifi(serial, message, "join a Wi-Fi network")
     }
 
+    /// Keeps the owner's wish for a node's Bluetooth, and sends it at once
+    /// if the node is connected; otherwise it's applied when it connects.
+    fn set_node_bluetooth(&self, serial: &str, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize)]
+        struct Switch {
+            enabled: bool,
+        }
+        let Ok(switch) = serde_json::from_slice::<Switch>(body) else {
+            return error(400, "send {\"enabled\": true} or {\"enabled\": false}");
+        };
+        if !switch.enabled && self.shared.model().bluetooth_supported(serial) == Some(false) {
+            return error(
+                409,
+                "Needs node firmware 0.9.2 — update it from the Firmware box",
+            );
+        }
+        {
+            let mut config = self.shared.config();
+            let mut next = config.clone();
+            next.set_node_bluetooth(serial, switch.enabled);
+            if let Err(answer) = self.save(&next) {
+                return answer;
+            }
+            *config = next;
+        }
+        let sent = self.shared.send_bluetooth(serial, switch.enabled);
+        info!(
+            "window: node {serial}: Bluetooth {}{}",
+            if switch.enabled { "on" } else { "off" },
+            if sent { "" } else { " when it connects" }
+        );
+        let config = self.shared.config();
+        let bluetooth = self.shared.model().node_bluetooth_json(serial, &config);
+        ok(&json!({
+            "bluetooth": bluetooth,
+            "applies": if sent { "now" } else { "conn" },
+        }))
+    }
+
     fn send_wifi(&self, serial: &str, message: Message, what: &str) -> Answer {
         match self.shared.send_wifi_setup(serial, message) {
             Ok(()) => {
@@ -457,6 +499,9 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["nodes", serial, "update"] if valid_serial(serial) => {
                 only("POST", Route::UpdateNode((*serial).to_owned()))
+            }
+            ["nodes", serial, "bluetooth"] if valid_serial(serial) => {
+                only("POST", Route::SetNodeBluetooth((*serial).to_owned()))
             }
             ["nodes", serial, "wifi"] if valid_serial(serial) => match method {
                 "POST" => Route::SetNodeWifi((*serial).to_owned()),
@@ -1030,6 +1075,92 @@ mod tests {
 
         shared.model().node_found("N1", Link::Wifi);
         assert_eq!(post().status, 409, "only over USB");
+    }
+
+    #[test]
+    fn node_bluetooth_is_kept_and_sent_when_the_node_can_take_it() {
+        use crate::web::model::Link;
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let url = "/api/v1/nodes/N1/bluetooth";
+        let post = |body: &str| answer(w.handle(&request("POST", url, &[AUTH], body)));
+
+        assert_eq!(route("POST", url), Route::SetNodeBluetooth("N1".into()));
+        assert_eq!(route("GET", url), Route::WrongMethod);
+        assert_eq!(
+            route("POST", "/api/v1/nodes/a.b/bluetooth"),
+            Route::NotFound
+        );
+        let unauthorised = answer(w.handle(&request("POST", url, &[], r#"{"enabled":false}"#)));
+        assert_eq!(unauthorised.status, 401);
+        let foreign = answer(w.handle(&request(
+            "POST",
+            url,
+            &[AUTH, ("Origin", "http://evil.example")],
+            r#"{"enabled":false}"#,
+        )));
+        assert_eq!(foreign.status, 403);
+        assert_eq!(post("{").status, 400);
+        assert_eq!(post(r#"{"enabled": "no"}"#).status, 400);
+        assert!(shared.config().node_bluetooth("N1"), "nothing kept");
+
+        // Not connected: kept for later.
+        let away = post(r#"{"enabled": false}"#);
+        assert_eq!(away.status, 200);
+        assert_eq!(
+            body(&away),
+            json!({"bluetooth": {"enabled": null, "wanted": false, "supported": null},
+                   "applies": "conn"})
+        );
+        assert!(!shared.config().node_bluetooth("N1"));
+
+        // It connects and says it's on: the service turns it off, once.
+        let (outputs, sent) = std::sync::mpsc::channel();
+        shared.node_attached("N1", outputs);
+        shared.model().node_found("N1", Link::Wifi);
+        shared.model().node_hello("N1", [0, 9, 2], 1, 5);
+        assert_eq!(
+            shared.bluetooth_state("N1", true),
+            Some(Message::BluetoothSet { enabled: false })
+        );
+        assert_eq!(shared.bluetooth_state("N1", true), None);
+        assert_eq!(shared.bluetooth_state("N1", false), None);
+
+        // Connected: sent at once, over Wi-Fi too.
+        let on = post(r#"{"enabled": true}"#);
+        assert_eq!(on.status, 200);
+        assert_eq!(body(&on)["applies"], "now");
+        assert_eq!(
+            body(&on)["bluetooth"],
+            json!({"enabled": false, "wanted": true, "supported": true})
+        );
+        assert_eq!(
+            sent.try_recv().unwrap(),
+            Message::BluetoothSet { enabled: true }
+        );
+        assert_eq!(shared.bluetooth_state("N1", true), None);
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert_eq!(
+            state["nodes"][0]["bluetooth"],
+            json!({"enabled": true, "wanted": true, "supported": true})
+        );
+
+        // Older firmware: never sent; turning off is refused.
+        shared.model().node_hello("N1", [0, 9, 1], 1, 5);
+        let old = post(r#"{"enabled": false}"#);
+        assert_eq!(old.status, 409);
+        assert!(body(&old)["error"].as_str().unwrap().contains("0.9.2"));
+        assert_eq!(post(r#"{"enabled": true}"#).status, 200);
+        assert!(sent.try_recv().is_err(), "nothing sent to an old node");
     }
 
     #[test]

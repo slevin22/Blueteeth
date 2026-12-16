@@ -89,12 +89,19 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 - The update runs inside the node's session loop (`service/src/ota.rs`), one chunk per
   `UPDATE_ACK`, so reports keep flowing. No answer for 5 s sends the chunk again, 3 times, then
   the update fails; `UPDATE_DONE` may take 15 s. Nodes before 0.9.0 are refused up front.
-- State gains `update: {state: idle|sending|verifying|restarting|done|failed, percent, error}`
+- State gains `update: {state: idle|sending|verifying|restarting|confirming|done|failed, percent, error}`
   per node, and `firmware_available` (the version the service would install).
 - The window's node card shows "Update to 0.9.0" when `firmware_available` is newer than the
   node's firmware, a progress bar while sending, and the result.
 - After `UPDATE_DONE` 0, the service expects the node back within 30 s on the new version, and
   reports "rolled back" if it comes back on the old one.
+- Back on the new version is not done yet: the image runs on trial and the node can still roll
+  back for up to about a minute (§8). The update is `confirming` (the window shows
+  "Confirming…") until 70 s have passed with the node still connected on the new version
+  (→ `done`), or the node says `HELLO` on another version (→ `failed`, "Rolled back: the node
+  came back on X, not Y. It may not have confirmed the new firmware in time."). A node whose
+  link drops while confirming stays `confirming` until it says which version it came back on;
+  not back within 30 s after the window → `failed`. No new update starts while confirming.
 
 ## 6. First install (once per node, by USB)
 

@@ -109,7 +109,7 @@ export default function firmware({ chip }) {
       if (ota) {
         const u = updateInfo(st, n);
         const can = old && n.plugged_in && st.firmware_available && !isOlder(n.firmware, '0.9.0');
-        const busy = ['starting', 'sending', 'verifying', 'restarting'].includes(u.state);
+        const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
         return h('div', { class: 'frow' },
           mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
           h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),

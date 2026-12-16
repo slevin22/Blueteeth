@@ -242,6 +242,7 @@ mod tests {
             "2307AB71".into(),
             super::super::settings::NodeSettings {
                 name: Some("Den".into()),
+                ..Default::default()
             },
         );
         let lines = ring.after(0);

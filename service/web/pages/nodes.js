@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
@@ -13,7 +13,9 @@ export function isOlder(fw, newest) { if (!fw || !newest) return false; const v 
 
 // The first node firmware that can update itself over its link.
 const OTA_FIRMWARE = '0.9.0';
-const RUNNING = ['sending', 'verifying', 'restarting'];
+const RUNNING = ['sending', 'verifying', 'restarting', 'confirming'];
+// The first node firmware that can switch its Bluetooth off.
+const BLUETOOTH_FIRMWARE = '0.9.2';
 
 // A node's update as the window shows it: the state from the service, or the request still on its way.
 // -> { state, percent, version, text, kind: 'busy' | 'ok' | 'bad' | null }
@@ -27,6 +29,7 @@ export function updateInfo(st, n) {
     case 'sending': return { state: u.state, percent: u.percent, text: 'Sending firmware ' + to + '… ' + u.percent + ' %', kind: 'busy' };
     case 'verifying': return { state: u.state, percent: 100, text: 'Sent. The node is checking the firmware…', kind: 'busy' };
     case 'restarting': return { state: u.state, percent: 100, text: 'The node is restarting into ' + to + '. Its devices drop for a moment.', kind: 'busy' };
+    case 'confirming': return { state: u.state, percent: 100, text: 'Confirming… The node is back on ' + to + ' and has about a minute to keep it, or it goes back to the old firmware.', kind: 'busy' };
     case 'done': return { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
     case 'failed': return { state: u.state, percent: 0, text: 'Update failed. ' + (u.error || 'Try again.') + (u.error && !/[.!?]$/.test(u.error) ? '.' : ''), kind: 'bad' };
     default: return { state: 'idle', percent: 0, text: null, kind: null };
@@ -39,8 +42,20 @@ function progress(percent, label) {
     h('span', { style: { width: p + '%' } }));
 }
 
+// A node's Bluetooth switch as the window shows it.
+// -> { wanted, enabled (true | false | null), unsupported, off (it is or will be off), waiting }
+export function bluetoothInfo(n) {
+  const bt = n.bluetooth || { enabled: null, wanted: true, supported: null };
+  const unsupported = bt.supported === false || (!!n.firmware && isOlder(n.firmware, BLUETOOTH_FIRMWARE));
+  const enabled = unsupported ? null : bt.enabled;
+  const waiting = !unsupported && enabled !== bt.wanted && !(enabled === null && bt.wanted);
+  const off = !unsupported && (enabled === false || !bt.wanted);
+  return { wanted: bt.wanted, enabled, unsupported, off, waiting };
+}
+
 function card(st, n, sel, newest) {
   const on = n.serial === sel;
+  const bt = st.features?.node_bluetooth ? bluetoothInfo(n) : null;
   const old = isOlder(n.firmware, newest);
   const slots = Array.from({ length: n.max_devices || 5 }, (_, i) => i);
   const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' device slots in use' : 'unreachable';
@@ -51,8 +66,9 @@ function card(st, n, sel, newest) {
     [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
     ['Protocol', n.protocol != null ? String(n.protocol) : '—'],
   ];
-  return h('button', { type: 'button', class: 'ncard' + (on ? ' sel' : ''), 'aria-pressed': on, onclick: () => { store.ui.node = n.serial; emit(); } },
-    h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4))),
+  return h('button', { type: 'button', class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), 'aria-pressed': on, onclick: () => { store.ui.node = n.serial; emit(); } },
+    h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
+      bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
     h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + (n.plugged_in ? linkName(n) : 'not plugged in')),
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
@@ -65,7 +81,7 @@ function card(st, n, sel, newest) {
 function cardUpdate(st, n) {
   const u = updateInfo(st, n);
   if (!u.text || u.state === 'error') return null;
-  const words = { starting: 'Starting update…', sending: 'Updating… ' + u.percent + ' %', verifying: 'Checking firmware…', restarting: 'Restarting…', done: u.text, failed: 'Update failed' };
+  const words = { starting: 'Starting update…', sending: 'Updating… ' + u.percent + ' %', verifying: 'Checking firmware…', restarting: 'Restarting…', confirming: 'Confirming…', done: u.text, failed: 'Update failed' };
   return h('span', { class: 'cardupd' },
     u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
     h('span', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : 'muted') }, words[u.state] || u.text));
@@ -94,6 +110,26 @@ function updateSection(st, n) {
     u.text ? h('p', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : u.kind === 'ok' ? 'strong' : 'muted'), role: u.kind === 'bad' ? 'alert' : 'status' }, u.text) : null);
 }
 
+// Bluetooth on or off for the whole node; the service remembers it and the node keeps it across restarts.
+function bluetoothSection(st, n) {
+  const bt = bluetoothInfo(n);
+  const local = store.ui.bluetooth[n.serial];
+  const sending = !!(local && local.state === 'sending');
+  const pick = (v) => { if ((v === 'on') !== bt.wanted) setNodeBluetooth(n.serial, v === 'on'); };
+  let status = null;
+  if (local && local.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, local.msg);
+  else if (sending) status = h('p', { class: 'sm muted', role: 'status' }, 'Saving…');
+  else if (bt.waiting) status = h('p', { class: 'sm muted', role: 'status' }, 'Waiting for the node…' + (n.plugged_in ? '' : ' It changes when the node next connects.'));
+  else if (bt.enabled === false) status = h('p', { class: 'sm strong', role: 'status' }, 'The node has Bluetooth off.');
+  const drops = bt.wanted && n.plugged_in && n.devices > 0
+    ? ' Turning it off disconnects the ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it now.' : '';
+  return h('div', { class: 'wifibox', 'data-key': 'bt-' + n.serial, 'aria-labelledby': 'bt-h' },
+    h('h3', { id: 'bt-h', class: 'h3' }, 'Bluetooth'),
+    group({ label: 'Bluetooth', disabled: bt.unsupported || sending, value: bt.wanted ? 'on' : 'off', onPick: pick, options: [['on', 'On'], ['off', 'Off']] }),
+    h('p', { class: 'sm muted' }, 'Off: no controllers connect through this node. It stays off after restarts.' + drops),
+    bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware box.', 'info') : null,
+    status);
+}
 
 // 1 to 4 bars for a signal in dBm.
 function bars(rssi) {
@@ -240,6 +276,7 @@ export default function nodes({ chip }) {
         h('div', { class: 'actions' },
           ['Identify (blink)', 'Restart'].map((t) => h('button', { type: 'button', class: 'act', disabled: true }, t)),
           f.ota ? null : h('a', { class: 'act', href: '#/firmware' }, isOlder(sel.firmware, newest) ? 'Update firmware…' : 'Firmware is current')))),
+    f.node_bluetooth ? bluetoothSection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
     f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 

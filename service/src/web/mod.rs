@@ -305,6 +305,33 @@ impl Shared {
         }
     }
 
+    /// Sends `BLUETOOTH_SET` to a node if it's connected with firmware that
+    /// takes it (0.9.2), by USB or Wi-Fi. Returns whether it was sent; if
+    /// not, the wish in the settings is applied when the node next says
+    /// its `BLUETOOTH_STATE`.
+    pub fn send_bluetooth(&self, serial: &str, enabled: bool) -> bool {
+        let mut model = self.model();
+        if !model.bluetooth_reachable(serial) {
+            return false;
+        }
+        let Some(outputs) = self.outputs().get(serial).cloned() else {
+            return false;
+        };
+        model.bluetooth_asked(serial, enabled);
+        outputs.send(Message::BluetoothSet { enabled }).is_ok()
+    }
+
+    /// A node sent its `BLUETOOTH_STATE`: notes it, and returns the
+    /// `BLUETOOTH_SET` to send when it disagrees with the owner's wish (once
+    /// per disagreement).
+    #[must_use]
+    pub fn bluetooth_state(&self, serial: &str, enabled: bool) -> Option<Message> {
+        let wanted = self.config().node_bluetooth(serial);
+        self.model()
+            .node_bluetooth_state(serial, enabled, wanted)
+            .then_some(Message::BluetoothSet { enabled: wanted })
+    }
+
     /// Whether the settings ask for every report to be read at connect.
     #[must_use]
     pub fn read_reports(&self) -> bool {

@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, flash: null },
+  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -266,6 +266,24 @@ export async function updateNode(serial) {
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     store.ui.update[serial] = { state: 'error', msg: e.message };
+    emit();
+    return false;
+  }
+}
+
+// ---------- node Bluetooth on/off ----------
+// Keeps the owner's wish in the service; the node's own state arrives in its `bluetooth` in the state.
+export async function setNodeBluetooth(serial, enabled) {
+  store.ui.bluetooth[serial] = { state: 'sending' };
+  emit();
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/bluetooth', { enabled });
+    store.ui.bluetooth[serial] = undefined;
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.bluetooth[serial] = { state: 'error', msg: e.message };
     emit();
     return false;
   }

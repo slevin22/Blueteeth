@@ -52,10 +52,10 @@ use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use roamba::tunnel::keys::KeyStore;
 use roamba::tunnel::link::{self, LinkReader, LinkWriter};
-use roamba::tunnel::message::{DevConnected, Message, ReplyStatus};
+use roamba::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
 use roamba::tunnel::net::{self, Incoming, Listener};
 use roamba::web::logs::{Capture, LogRing};
-use roamba::web::model::{Link, Presented, UpdatePhase};
+use roamba::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
 use roamba::web::settings::{self, Config};
 use roamba::web::{http, token, Shared};
 
@@ -669,7 +669,7 @@ fn run_session(
         }
         match message {
             Ok(Message::Hello(hello)) => {
-                options.shared.model().node_hello(
+                let event = options.shared.model().node_hello(
                     node,
                     hello.firmware,
                     hello.protocol_version,
@@ -679,6 +679,18 @@ fn run_session(
                     "node {node}: firmware {}.{}.{}, protocol {}",
                     hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
                 );
+                match event {
+                    Some(UpdateEvent::Confirming) => {
+                        info!(
+                            "node {node}: back on the new firmware; waiting for it to confirm it"
+                        );
+                    }
+                    Some(UpdateEvent::Done) => info!("node {node}: firmware update done"),
+                    Some(UpdateEvent::RolledBack(why)) => {
+                        warn!("node {node}: firmware update failed: {why}");
+                    }
+                    None => {}
+                }
                 can_get_reports = ReportRequests::supported_by(hello.firmware);
                 if !can_get_reports {
                     warn!("node {node}: firmware before 0.5 can't read reports; update it");
@@ -702,6 +714,19 @@ fn run_session(
                 0 => info!("node {node}: Wi-Fi network stored; joining"),
                 _ => info!("node {node}: Wi-Fi network refused (status {status})"),
             },
+            Ok(Message::BluetoothState { enabled }) => {
+                info!(
+                    "node {node}: Bluetooth {}",
+                    if enabled { "on" } else { "off" }
+                );
+                if let Some(set) = options.shared.bluetooth_state(node, enabled) {
+                    info!(
+                        "node {node}: turning its Bluetooth {} as the owner asked",
+                        if enabled { "off" } else { "on" }
+                    );
+                    let _ = outputs.send(set);
+                }
+            }
             Ok(Message::WifiStatus(status)) => {
                 debug!(
                     "node {node}: Wi-Fi status {}, link {}",
@@ -774,10 +799,15 @@ fn run_session(
                     if let (Some(arrived), Some(tunnel)) = (arrived, tunnel) {
                         let stats = latency.entry(dev).or_default();
                         stats.tunnel.add(tunnel);
-                        stats.delivered.add(i64::try_from(delivered).unwrap_or(i64::MAX) - arrived);
+                        stats
+                            .delivered
+                            .add(i64::try_from(delivered).unwrap_or(i64::MAX) - arrived);
                     }
                     let battery = converter.battery();
-                    options.shared.model().input_report(node, dev, Instant::now(), tunnel, battery);
+                    options
+                        .shared
+                        .model()
+                        .input_report(node, dev, Instant::now(), tunnel, battery);
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),
             },
@@ -820,9 +850,14 @@ fn run_session(
                 code,
                 frame_type,
                 frame_seq,
-            }) => warn!(
-                "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
-            ),
+            }) => {
+                warn!(
+                    "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
+                );
+                if frame_type == kind::BLUETOOTH_SET {
+                    options.shared.model().node_bluetooth_refused(node);
+                }
+            }
             Ok(
                 Message::UpdateReady { .. }
                 | Message::UpdateAck { .. }

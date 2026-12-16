@@ -184,11 +184,15 @@ pub struct DeviceSettings {
 }
 
 /// One node's settings, keyed by its serial number.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodeSettings {
     /// The owner's name for it, such as a room.
     pub name: Option<String>,
+    /// Whether the owner wants its Bluetooth on (`protocol/tunnel.md`
+    /// §10). Only written to the file when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub bluetooth: bool,
 }
 
 /// The whole settings file.
@@ -331,6 +335,15 @@ impl Default for Advanced {
     }
 }
 
+impl Default for NodeSettings {
+    fn default() -> Self {
+        Self {
+            name: None,
+            bluetooth: true,
+        }
+    }
+}
+
 impl Default for DeviceSettings {
     fn default() -> Self {
         Self {
@@ -467,6 +480,23 @@ impl Config {
         self.nodes.get(serial).and_then(|n| n.name.clone())
     }
 
+    /// Whether the owner wants a node's Bluetooth on (it is unless they
+    /// turned it off).
+    #[must_use]
+    pub fn node_bluetooth(&self, serial: &str) -> bool {
+        self.nodes.get(serial).is_none_or(|n| n.bluetooth)
+    }
+
+    /// Notes whether the owner wants a node's Bluetooth on. A node left
+    /// with only defaults is dropped from the file.
+    pub fn set_node_bluetooth(&mut self, serial: &str, enabled: bool) {
+        let node = self.nodes.entry(serial.to_owned()).or_default();
+        node.bluetooth = enabled;
+        if *node == NodeSettings::default() {
+            self.nodes.remove(serial);
+        }
+    }
+
     /// Devices to pass through as they are: `VID:PID` pairs from the
     /// advanced settings. Entries that don't parse are skipped (they were
     /// checked on the way in).
@@ -508,6 +538,11 @@ fn merged<T: Serialize + for<'de> Deserialize<'de>>(
         serde_json::to_value(current).map_err(|e| SettingsError::Shape(e.to_string()))?;
     merge(&mut value, patch);
     serde_json::from_value(value).map_err(|e| SettingsError::Shape(e.to_string()))
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if takes a reference
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn merge(target: &mut Value, patch: &Value) {
@@ -708,10 +743,47 @@ mod tests {
             "2307".into(),
             NodeSettings {
                 name: Some("Living room".into()),
+                bluetooth: true,
+            },
+        );
+        config.nodes.insert(
+            "2308".into(),
+            NodeSettings {
+                name: None,
+                bluetooth: false,
             },
         );
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(Config::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn node_bluetooth_is_on_unless_turned_off() {
+        let mut config = Config::default();
+        assert!(config.node_bluetooth("N1"));
+        config.set_node_bluetooth("N1", false);
+        assert!(!config.node_bluetooth("N1"));
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("bluetooth = false"), "{text}");
+        assert!(!Config::from_toml(&text).unwrap().node_bluetooth("N1"));
+        config.set_node_bluetooth("N1", true);
+        assert!(config.nodes.is_empty(), "nothing left to keep");
+        assert!(!toml::to_string_pretty(&config)
+            .unwrap()
+            .contains("bluetooth"));
+
+        config.nodes.insert(
+            "N2".into(),
+            NodeSettings {
+                name: Some("Hall".into()),
+                ..NodeSettings::default()
+            },
+        );
+        config.set_node_bluetooth("N2", false);
+        config.set_node_bluetooth("N2", true);
+        assert_eq!(config.node_name("N2").as_deref(), Some("Hall"), "name kept");
+        let old = Config::from_toml("[nodes.N3]\nname = \"Den\"\n").unwrap();
+        assert!(old.node_bluetooth("N3"), "files from before default to on");
     }
 
     #[test]

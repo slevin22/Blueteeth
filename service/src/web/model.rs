@@ -47,6 +47,14 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 /// (docs/ota.md §5).
 pub const UPDATE_RESTART_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a node back on new firmware is watched before the update counts
+/// as done: the image runs on trial and the node can still roll back for up
+/// to about a minute while it confirms it (docs/ota.md §5, §8).
+pub const UPDATE_CONFIRM_WINDOW: Duration = Duration::from_secs(70);
+
+/// The first firmware that takes `BLUETOOTH_SET` (`protocol/tunnel.md` §10).
+pub const BLUETOOTH_FIRMWARE: [u8; 3] = [0, 9, 2];
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -90,7 +98,11 @@ pub enum UpdatePhase {
     Verifying,
     /// The node is restarting into it, since this time.
     Restarting(Instant),
-    /// The node came back on the new firmware.
+    /// The node came back on the new firmware at this time and runs it on
+    /// trial; it can still roll back until [`UPDATE_CONFIRM_WINDOW`] has
+    /// passed.
+    Confirming(Instant),
+    /// The node came back on the new firmware and kept it.
     Done,
     /// It failed (see the error).
     Failed,
@@ -109,6 +121,20 @@ pub struct NodeUpdate {
     pub sent: u32,
     /// Why it failed.
     pub error: Option<String>,
+    /// While confirming: the node's link dropped and it hasn't said `HELLO`
+    /// since, so which firmware it runs isn't known.
+    pub away: bool,
+}
+
+/// What a node's `HELLO` meant for its update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateEvent {
+    /// It came back on the new firmware, on trial: confirming.
+    Confirming,
+    /// It's still on the new firmware after the confirm window: done.
+    Done,
+    /// It came back on other firmware (why, as the window shows it).
+    RolledBack(String),
 }
 
 /// One node.
@@ -142,6 +168,13 @@ pub struct NodeState {
     pub round_trip_us: Option<u64>,
     /// Its device indexes and their addresses.
     pub devs: BTreeMap<u8, String>,
+    /// Whether its Bluetooth is on, from its last `BLUETOOTH_STATE`.
+    pub bluetooth: Option<bool>,
+    /// It answered `BLUETOOTH_SET` with `ERROR` (firmware too old).
+    pub bluetooth_refused: bool,
+    /// The `BLUETOOTH_SET` sent for the current disagreement, so it's sent
+    /// once and not again for every `BLUETOOTH_STATE`.
+    pub bluetooth_sent: Option<bool>,
 }
 
 /// One device.
@@ -250,6 +283,9 @@ impl Model {
                     dropped: 0,
                     round_trip_us: None,
                     devs: BTreeMap::new(),
+                    bluetooth: None,
+                    bluetooth_refused: false,
+                    bluetooth_sent: None,
                 });
                 self.nodes.len() - 1
             }
@@ -276,29 +312,68 @@ impl Model {
         node.frames = Rate::default();
     }
 
-    /// A node said `HELLO`. A node restarting into an update is done if
-    /// it runs the new version now, rolled back if not.
-    pub fn node_hello(&mut self, serial: &str, firmware: [u8; 3], protocol: u16, max_devices: u8) {
+    /// A node said `HELLO`. A node restarting into an update is confirming
+    /// it if it runs the new version now, rolled back if not; one that was
+    /// confirming has rolled back if it comes back on another version.
+    /// Returns what that meant for its update, if anything.
+    pub fn node_hello(
+        &mut self,
+        serial: &str,
+        firmware: [u8; 3],
+        protocol: u16,
+        max_devices: u8,
+    ) -> Option<UpdateEvent> {
+        let now = Instant::now();
         let node = self.node_mut(serial);
         node.firmware = Some(firmware);
-        node.hello_at = Some(Instant::now());
+        node.hello_at = Some(now);
         node.protocol = Some(protocol);
         node.max_devices = max_devices;
-        if let Some(update) = &mut node.update {
-            if let UpdatePhase::Restarting(since) = update.phase {
-                if since.elapsed() <= UPDATE_RESTART_TIMEOUT {
-                    if firmware == update.version {
-                        update.phase = UpdatePhase::Done;
-                    } else {
-                        update.phase = UpdatePhase::Failed;
-                        update.error = Some(format!(
-                            "Rolled back: the node came back on {}, not {}",
-                            crate::firmware::version_text(firmware),
-                            crate::firmware::version_text(update.version)
-                        ));
-                    }
+        node.bluetooth_sent = None;
+        node.bluetooth_refused = false;
+        if firmware < BLUETOOTH_FIRMWARE {
+            node.bluetooth = None;
+        }
+        let update = node.update.as_mut()?;
+        let rolled_back = |update: &NodeUpdate| {
+            format!(
+                "Rolled back: the node came back on {}, not {}",
+                crate::firmware::version_text(firmware),
+                crate::firmware::version_text(update.version)
+            )
+        };
+        match update.phase {
+            UpdatePhase::Restarting(since) if since.elapsed() <= UPDATE_RESTART_TIMEOUT => {
+                if firmware == update.version {
+                    update.phase = UpdatePhase::Confirming(now);
+                    update.away = false;
+                    Some(UpdateEvent::Confirming)
+                } else {
+                    let why = rolled_back(update);
+                    update.phase = UpdatePhase::Failed;
+                    update.error = Some(why.clone());
+                    Some(UpdateEvent::RolledBack(why))
                 }
             }
+            UpdatePhase::Confirming(since) => {
+                if firmware == update.version {
+                    update.away = false;
+                    if now.saturating_duration_since(since) >= UPDATE_CONFIRM_WINDOW {
+                        update.phase = UpdatePhase::Done;
+                        return Some(UpdateEvent::Done);
+                    }
+                    None
+                } else {
+                    let why = format!(
+                        "{}. It may not have confirmed the new firmware in time.",
+                        rolled_back(update)
+                    );
+                    update.phase = UpdatePhase::Failed;
+                    update.error = Some(why.clone());
+                    Some(UpdateEvent::RolledBack(why))
+                }
+            }
+            _ => None,
         }
     }
 
@@ -309,13 +384,11 @@ impl Model {
         self.nodes
             .iter()
             .find(|n| n.serial == serial)
-            .and_then(|n| n.update.as_ref())
-            .is_some_and(|u| match u.phase {
-                UpdatePhase::Sending | UpdatePhase::Verifying => true,
-                UpdatePhase::Restarting(since) => {
-                    now.saturating_duration_since(since) <= UPDATE_RESTART_TIMEOUT
-                }
-                UpdatePhase::Done | UpdatePhase::Failed => false,
+            .is_some_and(|n| {
+                matches!(
+                    update_view(n, now),
+                    Some(("sending" | "verifying" | "restarting" | "confirming", _))
+                )
             })
     }
 
@@ -327,6 +400,7 @@ impl Model {
             size,
             sent: 0,
             error: None,
+            away: false,
         });
     }
 
@@ -350,6 +424,65 @@ impl Model {
             update.phase = UpdatePhase::Failed;
             update.error = Some(error.to_owned());
         }
+    }
+
+    /// A node sent its `BLUETOOTH_STATE`; the owner wants it `wanted`.
+    /// Returns whether to send `BLUETOOTH_SET` with `wanted`: once per
+    /// disagreement, so a node that stays at the other state isn't asked
+    /// again and again.
+    pub fn node_bluetooth_state(&mut self, serial: &str, enabled: bool, wanted: bool) -> bool {
+        let node = self.node_mut(serial);
+        node.bluetooth = Some(enabled);
+        node.bluetooth_refused = false;
+        if enabled == wanted {
+            node.bluetooth_sent = None;
+            return false;
+        }
+        if node.bluetooth_sent == Some(wanted) {
+            return false;
+        }
+        node.bluetooth_sent = Some(wanted);
+        true
+    }
+
+    /// A `BLUETOOTH_SET` with `enabled` is being sent to a node.
+    pub fn bluetooth_asked(&mut self, serial: &str, enabled: bool) {
+        self.node_mut(serial).bluetooth_sent = Some(enabled);
+    }
+
+    /// A node answered `BLUETOOTH_SET` with `ERROR`: its firmware can't.
+    pub fn node_bluetooth_refused(&mut self, serial: &str) {
+        let node = self.node_mut(serial);
+        node.bluetooth_refused = true;
+        node.bluetooth = None;
+        node.bluetooth_sent = None;
+    }
+
+    /// Whether a node can turn its Bluetooth off: `None` until its firmware
+    /// is known.
+    #[must_use]
+    pub fn bluetooth_supported(&self, serial: &str) -> Option<bool> {
+        self.nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .and_then(bluetooth_supported)
+    }
+
+    /// Whether a node is connected now with firmware that takes
+    /// `BLUETOOTH_SET`.
+    #[must_use]
+    pub fn bluetooth_reachable(&self, serial: &str) -> bool {
+        self.nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .is_some_and(|n| n.plugged_in && bluetooth_supported(n) == Some(true))
+    }
+
+    /// A node's `bluetooth` object, as the state shows it.
+    #[must_use]
+    pub fn node_bluetooth_json(&self, serial: &str, config: &Config) -> Value {
+        let node = self.nodes.iter().find(|n| n.serial == serial);
+        bluetooth_json(node, config.node_bluetooth(serial))
     }
 
     /// A node sent its Wi-Fi state.
@@ -414,15 +547,30 @@ impl Model {
 
     /// A node's thread stopped (unplugged or failed): its devices are gone.
     pub fn node_stopped(&mut self, serial: &str) {
+        let now = Instant::now();
         let node = self.node_mut(serial);
+        let on_new = node_on_new_firmware(node);
         if let Some(update) = &mut node.update {
-            if matches!(update.phase, UpdatePhase::Sending | UpdatePhase::Verifying) {
-                update.phase = UpdatePhase::Failed;
-                update.error =
-                    Some("The link to the node dropped during the update; nothing changed".into());
+            match update.phase {
+                UpdatePhase::Sending | UpdatePhase::Verifying => {
+                    update.phase = UpdatePhase::Failed;
+                    update.error = Some(
+                        "The link to the node dropped during the update; nothing changed".into(),
+                    );
+                }
+                // Kept the new firmware for the whole window: done, whatever
+                // happens next.
+                UpdatePhase::Confirming(since)
+                    if on_new && now.saturating_duration_since(since) >= UPDATE_CONFIRM_WINDOW =>
+                {
+                    update.phase = UpdatePhase::Done;
+                }
+                UpdatePhase::Confirming(_) => update.away = true,
+                _ => {}
             }
         }
         node.plugged_in = false;
+        node.bluetooth_sent = None;
         node.frames = Rate::default();
         node.round_trip_us = None;
         let devs: Vec<u8> = node.devs.keys().copied().collect();
@@ -620,7 +768,8 @@ impl Model {
                     "link": link_text(n.link),
                     "wifi": n.wifi.as_ref().map(wifi_json),
                     "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
-                    "update": update_json(n.update.as_ref(), now),
+                    "update": update_json(n, now),
+                    "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
                 })
             })
             .collect();
@@ -641,6 +790,7 @@ impl Model {
                 "wifi_setup": true,
                 "wifi_scan": true,
                 "ota": true,
+                "node_bluetooth": true,
             },
             "nodes": nodes,
             "devices": devices,
@@ -745,28 +895,15 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
 }
 
 /// A node's `update` object in the state: `state` is `idle`, `sending`,
-/// `verifying`, `restarting`, `done` or `failed`; `percent` is how much is
-/// written. A node restarting for longer than [`UPDATE_RESTART_TIMEOUT`]
-/// shows as failed.
+/// `verifying`, `restarting`, `confirming`, `done` or `failed`; `percent` is
+/// how much is written. A node restarting for longer than
+/// [`UPDATE_RESTART_TIMEOUT`] shows as failed; one confirming is done once
+/// [`UPDATE_CONFIRM_WINDOW`] has passed with it still on the new firmware.
 #[must_use]
-pub fn update_json(update: Option<&NodeUpdate>, now: Instant) -> Value {
-    let Some(update) = update else {
+pub fn update_json(node: &NodeState, now: Instant) -> Value {
+    let (Some(update), Some((state, error))) = (node.update.as_ref(), update_view(node, now))
+    else {
         return json!({"state": "idle", "percent": 0, "error": null, "version": null});
-    };
-    let (state, error) = match update.phase {
-        UpdatePhase::Sending => ("sending", None),
-        UpdatePhase::Verifying => ("verifying", None),
-        UpdatePhase::Restarting(since)
-            if now.saturating_duration_since(since) <= UPDATE_RESTART_TIMEOUT =>
-        {
-            ("restarting", None)
-        }
-        UpdatePhase::Restarting(_) => (
-            "failed",
-            Some("The node didn't come back within 30 s after restarting".to_owned()),
-        ),
-        UpdatePhase::Done => ("done", None),
-        UpdatePhase::Failed => ("failed", update.error.clone()),
     };
     let percent = if update.size == 0 {
         0
@@ -779,6 +916,18 @@ pub fn update_json(update: Option<&NodeUpdate>, now: Instant) -> Value {
         "error": error,
         "version": crate::firmware::version_text(update.version),
     })
+}
+
+/// A node's `bluetooth` object in the state: `enabled` from its last
+/// `BLUETOOTH_STATE` (`null` if unknown, or its firmware can't), `wanted`
+/// from the settings, and `supported` (`null` until its firmware is known).
+#[must_use]
+pub fn bluetooth_json(node: Option<&NodeState>, wanted: bool) -> Value {
+    let supported = node.and_then(bluetooth_supported);
+    let enabled = node
+        .and_then(|n| n.bluetooth)
+        .filter(|_| supported != Some(false));
+    json!({"enabled": enabled, "wanted": wanted, "supported": supported})
 }
 
 /// `AA:BB:CC:DD:EE:FF` from the address bytes, most significant first.
@@ -794,6 +943,63 @@ pub fn address_text(bytes: &[u8; 6]) -> String {
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// Where a node's update is at `now`, as the state names it, and why it
+/// failed; `None` when it never had one.
+fn update_view(node: &NodeState, now: Instant) -> Option<(&'static str, Option<String>)> {
+    let update = node.update.as_ref()?;
+    Some(match update.phase {
+        UpdatePhase::Sending => ("sending", None),
+        UpdatePhase::Verifying => ("verifying", None),
+        UpdatePhase::Restarting(since)
+            if now.saturating_duration_since(since) <= UPDATE_RESTART_TIMEOUT =>
+        {
+            ("restarting", None)
+        }
+        UpdatePhase::Restarting(_) => (
+            "failed",
+            Some("The node didn't come back within 30 s after restarting".to_owned()),
+        ),
+        UpdatePhase::Confirming(since) => {
+            let waited = now.saturating_duration_since(since);
+            if waited < UPDATE_CONFIRM_WINDOW {
+                ("confirming", None)
+            } else if node_on_new_firmware(node) {
+                ("done", None)
+            } else if waited <= UPDATE_CONFIRM_WINDOW + UPDATE_RESTART_TIMEOUT {
+                // It went away while confirming: wait a little for it to
+                // say which firmware it came back on.
+                ("confirming", None)
+            } else {
+                (
+                    "failed",
+                    Some(
+                        "The node went away while confirming the new firmware and didn't come back"
+                            .to_owned(),
+                    ),
+                )
+            }
+        }
+        UpdatePhase::Done => ("done", None),
+        UpdatePhase::Failed => ("failed", update.error.clone()),
+    })
+}
+
+/// Whether a node is connected and has said `HELLO` on its update's
+/// version since it last went away.
+fn node_on_new_firmware(node: &NodeState) -> bool {
+    node.update
+        .as_ref()
+        .is_some_and(|u| node.plugged_in && !u.away && node.firmware == Some(u.version))
+}
+
+/// See [`Model::bluetooth_supported`].
+fn bluetooth_supported(node: &NodeState) -> Option<bool> {
+    if node.bluetooth_refused {
+        return Some(false);
+    }
+    node.firmware.map(|f| f >= BLUETOOTH_FIRMWARE)
+}
 
 /// µs as ms to one decimal.
 #[allow(clippy::cast_precision_loss)] // µs round trips are small
@@ -1171,12 +1377,21 @@ mod tests {
             .contains("30 s"));
         assert!(!model.update_running("N1", late));
         model.node_found("N1", Link::Wifi);
-        model.node_hello("N1", [0, 9, 1], 1, 5);
-        assert_eq!(update(&model, now)["state"], "done");
+        assert_eq!(
+            model.node_hello("N1", [0, 9, 1], 1, 5),
+            Some(UpdateEvent::Confirming)
+        );
+        assert_eq!(update(&model, now)["state"], "confirming");
+        let confirmed = Instant::now() + UPDATE_CONFIRM_WINDOW;
+        assert_eq!(update(&model, confirmed)["state"], "done");
+        assert!(!model.update_running("N1", confirmed));
 
         model.update_started("N1", [0, 9, 2], 2000);
         model.update_phase("N1", UpdatePhase::Restarting(Instant::now()));
-        model.node_hello("N1", [0, 9, 1], 1, 5);
+        assert!(matches!(
+            model.node_hello("N1", [0, 9, 1], 1, 5),
+            Some(UpdateEvent::RolledBack(_))
+        ));
         let rolled = update(&model, now);
         assert_eq!(rolled["state"], "failed");
         assert_eq!(
@@ -1189,5 +1404,170 @@ mod tests {
         let dropped = update(&model, now);
         assert_eq!(dropped["state"], "failed");
         assert!(dropped["error"].as_str().unwrap().contains("dropped"));
+    }
+
+    #[test]
+    fn a_rollback_while_confirming_fails_the_update() {
+        let config = Config::default();
+        let service = json!({});
+        let update = |model: &Model, at: Instant| {
+            model.state_json(&config, &service, at)["nodes"][0]["update"].clone()
+        };
+        let mut model = Model::default();
+        model.node_found("N1", Link::Wifi);
+        model.node_hello("N1", [0, 9, 3], 1, 5);
+        model.update_started("N1", [0, 9, 4], 2000);
+        model.update_phase("N1", UpdatePhase::Restarting(Instant::now()));
+        model.node_stopped("N1");
+        model.node_found("N1", Link::Wifi);
+        model.node_hello("N1", [0, 9, 4], 1, 5);
+        let start = Instant::now();
+        assert_eq!(update(&model, start)["state"], "confirming");
+        assert!(model.update_running("N1", start), "no new update on trial");
+
+        // The trial ends badly: the node restarts on the old image.
+        model.node_stopped("N1");
+        let later = start + Duration::from_secs(40);
+        assert_eq!(update(&model, later)["state"], "confirming");
+        model.node_found("N1", Link::Wifi);
+        assert_eq!(
+            update(
+                &model,
+                start + UPDATE_CONFIRM_WINDOW + Duration::from_secs(5)
+            )["state"],
+            "confirming",
+            "back, but it hasn't said which firmware yet"
+        );
+        let event = model.node_hello("N1", [0, 9, 3], 1, 5);
+        let why = "Rolled back: the node came back on 0.9.3, not 0.9.4. \
+                   It may not have confirmed the new firmware in time.";
+        assert_eq!(event, Some(UpdateEvent::RolledBack(why.into())));
+        let failed = update(&model, later);
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["error"], why);
+        assert!(!model.update_running("N1", later));
+    }
+
+    #[test]
+    fn confirming_ends_done_or_gives_up_on_a_node_that_went_away() {
+        let config = Config::default();
+        let service = json!({});
+        let update = |model: &Model, at: Instant| {
+            model.state_json(&config, &service, at)["nodes"][0]["update"].clone()
+        };
+        let mut model = Model::default();
+        model.node_found("N1", Link::Usb);
+        model.update_started("N1", [0, 9, 4], 2000);
+        model.update_phase("N1", UpdatePhase::Restarting(Instant::now()));
+        model.node_hello("N1", [0, 9, 4], 1, 5);
+        let start = Instant::now();
+
+        // Gone before the window ended, and not back.
+        model.node_stopped("N1");
+        let after = start + UPDATE_CONFIRM_WINDOW + Duration::from_secs(1);
+        assert_eq!(update(&model, after)["state"], "confirming");
+        let gave_up = after + UPDATE_RESTART_TIMEOUT;
+        assert_eq!(update(&model, gave_up)["state"], "failed");
+        assert!(update(&model, gave_up)["error"]
+            .as_str()
+            .unwrap()
+            .contains("went away while confirming"));
+        // It comes back later on the new firmware: that counts.
+        let long_ago = Instant::now()
+            .checked_sub(UPDATE_CONFIRM_WINDOW + Duration::from_secs(1))
+            .unwrap();
+        model.update_phase("N1", UpdatePhase::Confirming(long_ago));
+        model.node_found("N1", Link::Usb);
+        assert_eq!(
+            model.node_hello("N1", [0, 9, 4], 1, 5),
+            Some(UpdateEvent::Done)
+        );
+        assert_eq!(update(&model, start)["state"], "done");
+
+        // Kept through the window, then unplugged: done for good, even if
+        // it comes back on something else (flashed by hand).
+        model.update_started("N1", [0, 9, 5], 2000);
+        model.update_phase("N1", UpdatePhase::Restarting(Instant::now()));
+        model.node_hello("N1", [0, 9, 5], 1, 5);
+        model.update_phase("N1", UpdatePhase::Confirming(long_ago));
+        model.node_stopped("N1");
+        model.node_found("N1", Link::Usb);
+        assert_eq!(model.node_hello("N1", [0, 9, 3], 1, 5), None);
+        assert_eq!(update(&model, Instant::now())["state"], "done");
+    }
+
+    #[test]
+    fn bluetooth_follows_the_owner_once_per_disagreement() {
+        let mut config = Config::default();
+        let service = json!({});
+        let mut model = Model::default();
+        let bluetooth = |model: &Model, config: &Config| {
+            model.state_json(config, &service, Instant::now())["nodes"][0]["bluetooth"].clone()
+        };
+        model.node_found("N1", Link::Usb);
+        assert_eq!(
+            bluetooth(&model, &config),
+            json!({"enabled": null, "wanted": true, "supported": null})
+        );
+        assert_eq!(
+            model.state_json(&config, &service, Instant::now())["features"]["node_bluetooth"],
+            true
+        );
+        assert!(!model.bluetooth_reachable("N1"), "firmware not known yet");
+        model.node_hello("N1", [0, 9, 2], 1, 5);
+        assert!(model.bluetooth_reachable("N1"));
+        assert!(!model.node_bluetooth_state("N1", true, true), "agrees");
+        assert_eq!(
+            bluetooth(&model, &config),
+            json!({"enabled": true, "wanted": true, "supported": true})
+        );
+
+        // The owner turns it off while the node is away; it comes back on.
+        config.set_node_bluetooth("N1", false);
+        model.node_stopped("N1");
+        assert!(!model.bluetooth_reachable("N1"));
+        assert_eq!(
+            bluetooth(&model, &config),
+            json!({"enabled": true, "wanted": false, "supported": true}),
+            "last known while away"
+        );
+        model.node_found("N1", Link::Wifi);
+        model.node_hello("N1", [0, 9, 2], 1, 5);
+        assert!(model.node_bluetooth_state("N1", true, false), "send SET 0");
+        assert!(
+            !model.node_bluetooth_state("N1", true, false),
+            "not again for the same disagreement"
+        );
+        assert!(!model.node_bluetooth_state("N1", false, false));
+        assert_eq!(bluetooth(&model, &config)["enabled"], false);
+        // The console turns it on: a new disagreement, one SET.
+        assert!(model.node_bluetooth_state("N1", true, false));
+        assert!(!model.node_bluetooth_state("N1", true, false));
+        // A reconnect retries once more.
+        model.node_stopped("N1");
+        model.node_found("N1", Link::Wifi);
+        model.node_hello("N1", [0, 9, 2], 1, 5);
+        assert!(model.node_bluetooth_state("N1", true, false));
+
+        // The window's own SET counts as sent.
+        model.node_bluetooth_state("N1", false, false);
+        model.bluetooth_asked("N1", true);
+        assert!(!model.node_bluetooth_state("N1", false, true));
+
+        // A refusal or old firmware: unsupported, no state.
+        model.node_bluetooth_refused("N1");
+        assert_eq!(model.bluetooth_supported("N1"), Some(false));
+        assert_eq!(bluetooth(&model, &config)["enabled"], Value::Null);
+        model.node_hello("N1", [0, 9, 1], 1, 5);
+        assert_eq!(
+            bluetooth(&model, &config),
+            json!({"enabled": null, "wanted": false, "supported": false})
+        );
+        assert!(!model.bluetooth_reachable("N1"));
+        assert_eq!(
+            model.node_bluetooth_json("N9", &config),
+            json!({"enabled": null, "wanted": true, "supported": null}),
+            "an unseen node"
+        );
     }
 }

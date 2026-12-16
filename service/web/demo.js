@@ -13,13 +13,13 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true },
+    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true },
     boot_boards: [],
-    firmware_available: '0.9.1',
+    firmware_available: '0.9.4',
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.8.3', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
-      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.0', protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
-      { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.8.3', bluetooth: { enabled: null, wanted: true, supported: false }, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
+      { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair' } }),
@@ -157,7 +157,7 @@ export function createBackend() {
         const nd = state.nodes.find((x) => x.serial === decodeURIComponent(up[1]));
         if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
         if (!nd.plugged_in) throw Object.assign(new Error("The node isn't connected"), { status: 409 });
-        if (nd.update && ['sending', 'verifying', 'restarting'].includes(nd.update.state)) throw Object.assign(new Error('An update is already running for this node'), { status: 409 });
+        if (nd.update && ['sending', 'verifying', 'restarting', 'confirming'].includes(nd.update.state)) throw Object.assign(new Error('An update is already running for this node'), { status: 409 });
         const version = state.firmware_available;
         nd.update = { state: 'sending', percent: 0, error: null, version };
         const step = setInterval(() => {
@@ -167,7 +167,13 @@ export function createBackend() {
           clearInterval(step);
           nd.update.state = 'verifying';
           setTimeout(() => { nd.update.state = 'restarting'; nd.plugged_in = false; }, 1000);
-          setTimeout(() => { nd.plugged_in = true; nd.firmware = version; nd.update.state = 'done'; }, 5000);
+          setTimeout(() => {
+            nd.plugged_in = true; nd.firmware = version; nd.update.state = 'confirming';
+            // From 0.9.2 the node says whether its Bluetooth is on; it was on before the update.
+            if (nd.bluetooth && !nd.bluetooth.supported) nd.bluetooth = { enabled: true, wanted: nd.bluetooth.wanted, supported: true };
+            if (nd.bluetooth && nd.bluetooth.enabled !== nd.bluetooth.wanted) setTimeout(() => { nd.bluetooth.enabled = nd.bluetooth.wanted; }, 800);
+          }, 5000);
+          setTimeout(() => { nd.update.state = 'done'; }, 12000);
         }, 500);
         return { updating: true, version };
       }
@@ -182,10 +188,28 @@ export function createBackend() {
         setTimeout(() => { b.state = 'flashing_firmware'; }, 2500);
         setTimeout(() => { b.state = 'waiting_for_node'; }, 6000);
         setTimeout(() => {
-          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
+          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
           Object.assign(b, { state: 'done', serial: D });
         }, 9500);
         return { flashing: true, drive, version };
+      }
+      const bt = path.match(/^\/nodes\/([^/]+)\/bluetooth$/);
+      if (bt && method === 'POST') {
+        const nd = state.nodes.find((x) => x.serial === decodeURIComponent(bt[1]));
+        if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
+        if (typeof body.enabled !== 'boolean') throw Object.assign(new Error('send {"enabled": true} or {"enabled": false}'), { status: 400 });
+        if (!body.enabled && !nd.bluetooth.supported) throw Object.assign(new Error('Needs node firmware 0.9.2 — update it from the Firmware box'), { status: 409 });
+        nd.bluetooth.wanted = body.enabled;
+        const now = nd.plugged_in && nd.bluetooth.supported;
+        if (now) {
+          setTimeout(() => {
+            nd.bluetooth.enabled = nd.bluetooth.wanted;
+            // Off: everything connected through the node drops.
+            if (!nd.bluetooth.enabled) for (const d of state.devices) if (d.node === nd.serial) Object.assign(d, { connected: false, node: null, busid: null, reports_per_s: 0, latency_ms: null });
+            recompute();
+          }, 900);
+        }
+        return { bluetooth: clone(nd.bluetooth), applies: now ? 'now' : 'conn' };
       }
       const sc = path.match(/^\/nodes\/([^/]+)\/wifi\/scan$/);
       if (sc && method === 'POST') {

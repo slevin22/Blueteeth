@@ -389,9 +389,26 @@ The Network page and node "Connection" setting above are its UI.
 
 ## 9. To-do (owner requests, not started)
 
-- **Per-node "disable" toggle (2026-12-16).** A switch on each node card on the Nodes page
-  that turns off Bluetooth connections through that node. Remembered by the service and
-  re-applied whenever the node connects.
+- **Per-node "disable" toggle (2026-12-16, done).** Turns off Bluetooth connections through a
+  node (node firmware 0.9.2+, `protocol/tunnel.md` §10). How it works:
+  - The wish is kept per node serial in the settings (`[nodes.<serial>] bluetooth = false`,
+    written only when off). `POST /api/v1/nodes/<serial>/bluetooth` with `{"enabled": bool}`
+    (same host, origin and token checks as every API call) stores it and, if the node is
+    connected by USB or Wi-Fi on 0.9.2+, sends `BLUETOOTH_SET` at once (`applies: "now"`);
+    otherwise it's applied when the node connects (`applies: "conn"`). Turning a node off is
+    refused (409) when its firmware is known to be older.
+  - The node sends `BLUETOOTH_STATE` after every `HELLO`; when it disagrees with the wish the
+    service sends `BLUETOOTH_SET` once per disagreement (again after a reconnect, never in a
+    loop). Older nodes never send it and are never sent to; an `ERROR` for 0x7D marks a node
+    unsupported.
+  - State: each node has `bluetooth: {enabled, wanted, supported}`; `enabled` is the node's last
+    `BLUETOOTH_STATE` (`null` unknown or unsupported), `supported` `null` until its firmware is
+    known. `features.node_bluetooth` is true.
+  - Window: node cards are buttons, so the On/Off switch is in the selected node's settings
+    panel (a "Bluetooth" box above Firmware and Wi-Fi); the card shows a "Bluetooth off" badge
+    and is dimmed. "Waiting for the node…" while the wish and the node differ; "Needs node
+    firmware 0.9.2 — update it from the Firmware box" for older nodes. Devices connected
+    through a node switched off disconnect (the node drops them). Demo mode supports it.
 - **Several Roamba computers (2026-12-16).** Another Roamba instance (a second PC running the
   service) can join, and each device can be routed to a chosen computer: e.g. one controller
   to the living-room PC and another to the desk PC, through the same nodes. To design:

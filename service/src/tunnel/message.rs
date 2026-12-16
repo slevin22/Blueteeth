@@ -57,6 +57,8 @@ pub mod kind {
     pub const UPDATE_ACK: u8 = 0x7A;
     pub const UPDATE_END: u8 = 0x7B;
     pub const UPDATE_DONE: u8 = 0x7C;
+    pub const BLUETOOTH_SET: u8 = 0x7D;
+    pub const BLUETOOTH_STATE: u8 = 0x7E;
 }
 
 /// Longest Wi-Fi network name (SSID), bytes.
@@ -377,6 +379,18 @@ pub enum Message {
         /// 3 flash error, 4 not started.
         status: u8,
     },
+    /// Service → node: turn the node's Bluetooth on or off (firmware
+    /// 0.9.2, `protocol/tunnel.md` §10). The node keeps it in flash.
+    BluetoothSet {
+        /// On (1) or off (0).
+        enabled: bool,
+    },
+    /// Node → service: whether its Bluetooth is on. Sent after `HELLO`, in
+    /// answer to every `BLUETOOTH_SET`, and when the console changes it.
+    BluetoothState {
+        /// On (1) or off (0).
+        enabled: bool,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -568,6 +582,8 @@ impl Message {
             Self::UpdateAck { .. } => kind::UPDATE_ACK,
             Self::UpdateEnd => kind::UPDATE_END,
             Self::UpdateDone { .. } => kind::UPDATE_DONE,
+            Self::BluetoothSet { .. } => kind::BLUETOOTH_SET,
+            Self::BluetoothState { .. } => kind::BLUETOOTH_STATE,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -742,6 +758,12 @@ impl Message {
             },
             kind::UPDATE_END => Self::UpdateEnd,
             kind::UPDATE_DONE => Self::UpdateDone { status: c.u8()? },
+            kind::BLUETOOTH_SET => Self::BluetoothSet {
+                enabled: c.u8()? != 0,
+            },
+            kind::BLUETOOTH_STATE => Self::BluetoothState {
+                enabled: c.u8()? != 0,
+            },
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -927,6 +949,9 @@ impl Message {
             }
             Self::UpdateEnd => {}
             Self::UpdateDone { status } => out.push(*status),
+            Self::BluetoothSet { enabled } | Self::BluetoothState { enabled } => {
+                out.push(u8::from(*enabled));
+            }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
@@ -1046,6 +1071,27 @@ mod tests {
             Message::decode(kind::UPDATE_DONE, &[0]).unwrap(),
             Message::UpdateDone { status: 0 }
         );
+    }
+
+    #[test]
+    fn bluetooth_messages_match_the_node() {
+        let set = Message::BluetoothSet { enabled: false };
+        assert_eq!(set.kind(), 0x7D);
+        assert_eq!(set.encode().unwrap(), [0]);
+        assert_eq!(
+            Message::BluetoothSet { enabled: true }.encode().unwrap(),
+            [1]
+        );
+        assert_eq!(Message::decode(kind::BLUETOOTH_SET, &[0]).unwrap(), set);
+        let state = Message::BluetoothState { enabled: true };
+        assert_eq!(state.kind(), 0x7E);
+        assert_eq!(state.encode().unwrap(), [1]);
+        assert_eq!(Message::decode(kind::BLUETOOTH_STATE, &[1]).unwrap(), state);
+        assert_eq!(
+            Message::decode(kind::BLUETOOTH_STATE, &[0]).unwrap(),
+            Message::BluetoothState { enabled: false }
+        );
+        assert!(Message::decode(kind::BLUETOOTH_STATE, &[]).is_err());
     }
 
     #[test]
