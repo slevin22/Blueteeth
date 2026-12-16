@@ -100,6 +100,8 @@ const AT_BUTTONS: usize = 0x04;
 const AT_LEFT_STICK: usize = 0x0A;
 const AT_RIGHT_STICK: usize = 0x0D;
 const AT_BATTERY: usize = 0x1F;
+/// Charge state: 0 on battery; set (0x20-0x34) on USB power.
+const AT_CHARGE: usize = 0x21;
 const AT_ACCEL: usize = 0x30;
 const AT_GYRO: usize = 0x36;
 const STATE_LEN: usize = 0x3C;
@@ -546,6 +548,9 @@ impl Link {
         full[1] = state[0];
         self.battery_mv = u16::from_le_bytes([state[AT_BATTERY], state[AT_BATTERY + 1]]);
         full[2] = battery_level(self.battery_mv) << 4;
+        if state[AT_CHARGE] != 0 {
+            full[2] |= 0x10; // charging
+        }
         // Buttons: the same bits as Switch 1's bytes 3-5, plus C (dropped).
         full[3] = state[AT_BUTTONS];
         full[4] = state[AT_BUTTONS + 1] & 0x3F;
@@ -893,9 +898,13 @@ mod tests {
         assert_eq!(event, Event::Full);
         let full = link.full.unwrap();
         assert_eq!(full[0], report::FULL);
-        assert_eq!(full[2] >> 4, 8);
+        assert_eq!(full[2] >> 4, 8, "full, on battery");
         assert_eq!(&full[3..6], &[0x08, 0x12, 0x01]); // C (0x40) dropped
         assert_eq!(&full[6..12], &[1, 2, 3, 4, 5, 6]);
+        let mut charging = state_report([0; 3], [0; 3], [0; 3]);
+        charging[1 + AT_CHARGE] = 0x34; // after the report ID
+        link.input(&charging, now);
+        assert_eq!(link.full.unwrap()[2] >> 4, 9, "full, charging");
         // Accel (0x1000, 0x2000, 0x3000) → (y, −x, z).
         assert_eq!(i16_at(&full, 13), 0x2000);
         assert_eq!(i16_at(&full, 15), -0x1000);
