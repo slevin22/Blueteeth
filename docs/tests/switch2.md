@@ -12,6 +12,7 @@ Research: `docs/research/controllers-nintendo.md` §9 and §13.
 
 | Date | Controller | Result |
 |---|---|---|
+| 2026-12-16 | Joy-Con 2 pair, firmware 0.7.2 | **Passed** (owner: "All working"). Fixed on the way: the Joy-Con 2 never answers the CCCD discovery BTstack does before enabling notifications, so the node now writes each CCCD by handle (value handle + 1); and a timed-out LE connect no longer leaves the node stuck "busy connecting". The connect buzz was removed at the owner's request |
 | 2026-12-15 | — | **Pending owner test** (Joy-Con 2 pair). Unit tests cover the init commands and retries, flash reads, the state → 0x30 conversion, stick calibration reordering, relayed-subcommand replies, rumble refresh and stop, and player lights |
 
 ## Owner test: Joy-Con 2 pair (about 3 minutes)

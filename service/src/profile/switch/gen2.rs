@@ -70,8 +70,6 @@ const CMD_FLASH: u8 = 0x02;
 const SUB_FLASH_READ: u8 = 0x04;
 const CMD_LEDS: u8 = 0x09;
 const SUB_LEDS: u8 = 0x07;
-const CMD_VIBRATION: u8 = 0x0A;
-const SUB_SAMPLE: u8 = 0x02;
 const CMD_FEATURES: u8 = 0x0C;
 const SUB_FEATURE_MASK: u8 = 0x02;
 const SUB_FEATURE_ENABLE: u8 = 0x04;
@@ -79,8 +77,6 @@ const CMD_INIT: u8 = 0x07;
 /// Buttons, sticks, motion and rumble (SDL's choice; no mouse, no
 /// magnetometer).
 const FEATURES: u8 = 0x01 | 0x02 | 0x04 | 0x20;
-/// The built-in "connected" buzz.
-const CONNECT_SAMPLE: u8 = 0x03;
 
 /// Flash blocks read at connect: identity and colours, then the two stick
 /// calibration blocks (factory calibration at +0x28 in each).
@@ -236,8 +232,8 @@ impl Link {
         }
         link.command(CMD_FEATURES, SUB_FEATURE_MASK, &[FEATURES, 0, 0, 0]);
         link.command(CMD_FEATURES, SUB_FEATURE_ENABLE, &[FEATURES, 0, 0, 0]);
+        // No connect buzz (owner's choice): the player light shows it.
         link.command(CMD_LEDS, SUB_LEDS, &leds(0x01));
-        link.command(CMD_VIBRATION, SUB_SAMPLE, &[CONNECT_SAMPLE, 0, 0, 0]);
         link
     }
 
@@ -801,7 +797,6 @@ mod tests {
                 (CMD_FEATURES, SUB_FEATURE_MASK),
                 (CMD_FEATURES, SUB_FEATURE_ENABLE),
                 (CMD_LEDS, SUB_LEDS),
-                (CMD_VIBRATION, SUB_SAMPLE),
             ]
         );
         // Colours come from the identity block.
