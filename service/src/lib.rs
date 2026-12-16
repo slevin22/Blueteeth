@@ -43,6 +43,7 @@ pub mod firmware;
 pub mod grace;
 pub mod hid_report;
 pub mod latency;
+pub mod linux_attach;
 pub mod mqtt;
 pub mod ota;
 pub mod passthrough;

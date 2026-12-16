@@ -22,6 +22,18 @@ path = "src/bin/roamba-service.rs"
 name = "tunnel-check"
 path = "src/bin/tunnel-check.rs"
 
+# Test helper for the multi-computer container test
+# (packaging/containers/multi-computer): a fake node over the network link.
+# Only with `--features fake-node`; never in a release or a package.
+[[bin]]
+name = "roamba-fake-node"
+path = "src/bin/fake-node.rs"
+required-features = ["fake-node"]
+
+[features]
+# Builds `roamba-fake-node` (above). No code in the library depends on it.
+fake-node = []
+
 [dependencies]
 # Typed error enums in the library (standards §2.2).
 thiserror = "2"

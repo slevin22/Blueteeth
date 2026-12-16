@@ -528,10 +528,13 @@ impl Shared {
     }
 }
 
-/// The development build's firmware:
+/// The firmware to offer: the development build's,
 /// `%USERPROFILE%\.cache\roamba\firmware\pimoroni\roamba_m4.uf2` on
 /// Windows, `~/.cache/roamba/firmware/pimoroni/roamba_m4.uf2` elsewhere
-/// (docs/ota.md §5). An installer's copy beside the service comes later.
+/// (docs/ota.md §5), when there is one; otherwise the copy the installer
+/// put beside the service (docs/packaging.md): `firmware\pimoroni\` next to
+/// `roamba-service.exe` on Windows, `../share/roamba/firmware/pimoroni/`
+/// from the program's folder elsewhere (`/usr/share/roamba/…`).
 #[must_use]
 pub fn default_firmware_path() -> Option<PathBuf> {
     let home = if cfg!(windows) {
@@ -539,15 +542,37 @@ pub fn default_firmware_path() -> Option<PathBuf> {
     } else {
         std::env::var_os("HOME")
     };
-    let home = home.filter(|h| !h.is_empty())?;
-    Some(
+    let development = home.filter(|h| !h.is_empty()).map(|home| {
         PathBuf::from(home)
             .join(".cache")
             .join("roamba")
             .join("firmware")
             .join("pimoroni")
-            .join("roamba_m4.uf2"),
-    )
+            .join("roamba_m4.uf2")
+    });
+    if development.as_ref().is_some_and(|path| path.is_file()) {
+        return development;
+    }
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(installed_firmware_path));
+    installed.filter(|path| path.is_file()).or(development)
+}
+
+/// The installed firmware for the service in `program_dir` (see
+/// [`default_firmware_path`]).
+#[must_use]
+pub fn installed_firmware_path(program_dir: &Path) -> PathBuf {
+    let base = if cfg!(windows) {
+        program_dir.join("firmware")
+    } else {
+        program_dir
+            .join("..")
+            .join("share")
+            .join("roamba")
+            .join("firmware")
+    };
+    base.join("pimoroni").join("roamba_m4.uf2")
 }
 
 /// Where the remembered device names live: beside the settings file.
@@ -652,6 +677,29 @@ pub fn node_name(config: &Config, serial: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
+
+    #[test]
+    fn the_installed_firmware_is_beside_the_program() {
+        let path = super::installed_firmware_path(Path::new("program"));
+        let parts: Vec<String> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let expected: &[&str] = if cfg!(windows) {
+            &["program", "firmware", "pimoroni", "roamba_m4.uf2"]
+        } else {
+            &[
+                "program",
+                "..",
+                "share",
+                "roamba",
+                "firmware",
+                "pimoroni",
+                "roamba_m4.uf2",
+            ]
+        };
+        assert_eq!(parts, expected);
+    }
 
     #[test]
     fn a_name_is_stored_on_first_connect_and_only_rewritten_when_it_changes() {

@@ -14,7 +14,9 @@
 //! (docs/ota.md §9). The service also makes the key at start-up if missing.
 //!
 //! Usage: `roamba-service [--no-attach] [--stats]`. `--no-attach` exports
-//! devices without attaching them, for attaching by hand or from Linux.
+//! devices without attaching them, for attaching by hand or from another
+//! computer. On Linux, devices are attached through the packages' systemd
+//! helper unit instead of usbip-win2 (`roamba::linux_attach`).
 //! `--stats` prints each device's report latency every 10 s (M3b): from the
 //! report's arrival over Bluetooth to the service, and on to the USB/IP
 //! client. Set `RUST_LOG=debug` for more detail.
@@ -89,6 +91,7 @@ use roamba::computers::{self, Route, Target};
 use roamba::grace::{self, GraceBook, Relay};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
+use roamba::linux_attach;
 use roamba::ota::{self, Updater};
 use roamba::players::AttachQueue;
 use roamba::profile::switch::partners::{Member, Partners};
@@ -177,6 +180,8 @@ fn usbip_command(usbip: &Path) -> Command {
 struct Attach {
     /// The usbip tool to run, or `None` with `--no-attach`.
     usbip: Option<PathBuf>,
+    /// Attach through the systemd helper unit (Linux), not `usbip`.
+    helper: bool,
     /// usbip-win2's port for each attached bus ID, for detaching.
     ports: Arc<Mutex<HashMap<String, u8>>>,
     /// Virtual devices waiting to be attached, in slot order
@@ -384,6 +389,17 @@ impl Attach {
         // A detach while usbip runs can't find the port yet: it's noted,
         // and done once the attach ends.
         lock_attaching(self).begin(busid);
+        if self.helper {
+            match linux_attach::attach(USBIP_PORT.load(Ordering::Relaxed), busid) {
+                Ok(()) => info!("{busid}: attached"),
+                Err(e) => warn!("{busid}: attach failed: {e}"),
+            }
+            if lock_attaching(self).end(busid) {
+                info!("{busid}: removed while it was being attached; detaching it");
+                self.detach(busid);
+            }
+            return;
+        }
         // --once: don't keep trying if the first attempt fails.
         // --terse: print just the port, needed to detach.
         let result = usbip_command(usbip)
@@ -460,6 +476,12 @@ impl Attach {
         if lock_attaching(self).detach(busid) {
             debug!("{busid}: removed while being attached; detached when that ends");
         }
+        if self.helper {
+            if let Err(e) = linux_attach::detach(USBIP_PORT.load(Ordering::Relaxed), busid) {
+                warn!("{busid}: detach failed: {e}");
+            }
+            return;
+        }
         let port = self
             .ports
             .lock()
@@ -489,6 +511,13 @@ impl Attach {
         let Some(usbip) = &self.usbip else {
             return;
         };
+        if self.helper {
+            match linux_attach::stop_all() {
+                Ok(()) => debug!("old attaches stopped"),
+                Err(e) => debug!("stopping old attaches: {e}"),
+            }
+            return;
+        }
         match usbip_command(usbip).args(["attach", "--stop-all"]).output() {
             Ok(output) if output.status.success() => debug!("old usbip attach attempts stopped"),
             Ok(output) => debug!(
@@ -2282,10 +2311,13 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     let usbip = attach.then(|| {
         std::env::var_os("ROAMBA_USBIP").map_or_else(|| PathBuf::from(DEFAULT_USBIP), PathBuf::from)
     });
+    // Linux: root attaches, through the packages' helper unit.
+    let helper = cfg!(target_os = "linux");
     let keys = KeyStore::default_dir().map(|dir| Arc::new(KeyStore::new(dir)));
     Ok(Options {
         attach: Attach {
             usbip,
+            helper,
             ports: Arc::default(),
             queue: Arc::default(),
             attaching: Arc::default(),
@@ -2507,6 +2539,7 @@ mod tests {
         Options {
             attach: Attach {
                 usbip: None,
+                helper: false,
                 ports: Arc::default(),
                 queue: Arc::default(),
                 attaching: Arc::default(),
