@@ -1,0 +1,39 @@
+/*
+ * The tunnel over Wi-Fi (gui-plan §7.1, protocol/tunnel.md §8): an
+ * encrypted TCP connection from the node to the service.
+ *
+ * The service gives the node a 256-bit key and its address while the node is
+ * on USB (NET_SETUP). On Wi-Fi, the node connects to that address whenever
+ * the service isn't talking to it over USB. Each connection starts with a
+ * nonce exchange; both directions then carry tunnel frames sealed with
+ * ChaCha20-Poly1305 under keys made from the shared key and both nonces.
+ */
+
+#ifndef NET_LINK_H
+#define NET_LINK_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+// Starts watching for the moment to connect. Call after wifi_init.
+void net_link_init(void);
+
+// Stores the key and the service's address from a NET_SETUP payload
+// (key[32], IPv4[4], port u16 LE). Returns false if it can't be stored.
+bool net_link_setup(const uint8_t *payload, size_t length);
+
+// Whether the encrypted connection is up, so frames go over it.
+bool net_link_ready(void);
+
+// Seals and sends one tunnel frame. False if not ready or no room.
+bool net_link_send(const uint8_t *frame, size_t length);
+
+// Prints the link state (console `net`; never the key).
+void net_link_print_status(void);
+
+#endif // NET_LINK_H

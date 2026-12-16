@@ -18,6 +18,9 @@
 #include "pico/time.h"
 #include "switch2.h"
 #include "usb_link.h"
+#if ROAMBA_WIFI
+#include "net_link.h"
+#endif
 
 // =============================================================================
 // Constants
@@ -84,7 +87,13 @@ static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
         .payload   = tunnel_node_payload,
     };
     size_t size = tunnel_frame_encode(&frame, tunnel_node_frame, sizeof tunnel_node_frame);
-    if (size > 0 && usb_link_send(tunnel_node_frame, size)) {
+#if ROAMBA_WIFI
+    bool sent = size > 0 && (net_link_ready() ? net_link_send(tunnel_node_frame, size)
+                                              : usb_link_send(tunnel_node_frame, size));
+#else
+    bool sent = size > 0 && usb_link_send(tunnel_node_frame, size);
+#endif
+    if (sent) {
         tunnel_node_frames_sent++;
     } else {
         tunnel_node_frames_dropped++;
@@ -482,6 +491,13 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_GET_REPORT:
         tunnel_node_on_get_report(frame);
         break;
+#if ROAMBA_WIFI
+    case TUNNEL_TYPE_NET_SETUP:
+        // The network link drops these, so this one came over USB.
+        tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
+        tunnel_node_send(TUNNEL_TYPE_NET_SETUP_DONE, 1, time_us_32());
+        break;
+#endif
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:
         break; // the node doesn't ping, and has nothing to retry

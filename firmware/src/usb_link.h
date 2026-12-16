@@ -36,6 +36,10 @@ void usb_link_start(void);
 // service hasn't spoken since USB was configured or the queue is full.
 bool usb_link_send(const uint8_t *frame, size_t length);
 
+// Whether the service has sent a frame over USB in the last few seconds (it
+// pings several times a second), so the Wi-Fi link should stay off.
+bool usb_link_service_present(void);
+
 // Prints the tunnel's state and counts (console `usb`).
 void usb_link_print_status(void);
 

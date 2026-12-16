@@ -29,6 +29,7 @@
 #include "identity.h"
 #include "pico/cyw43_arch.h"
 #if ROAMBA_WIFI
+#include "net_link.h"
 #include "wifi.h"
 #endif
 #include "pico/stdlib.h"
@@ -158,6 +159,7 @@ int main(void)
     identity_power_on();
 #if ROAMBA_WIFI
     wifi_init();
+    net_link_init();
 #endif
     btstack_run_loop_execute();
     return 0;

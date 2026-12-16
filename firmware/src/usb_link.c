@@ -47,6 +47,7 @@ static uint32_t                    usb_link_bytes_out;
 // Silent until the service sends a frame after USB is configured
 // (protocol/tunnel.md §3), so nothing piles up while no one is reading.
 static bool usb_link_active;
+static uint32_t usb_link_last_frame_ms; // when the service last sent a frame
 
 // Outgoing frames, whole frames only. A ring: `queue_start` is the oldest
 // byte, `queue_used` how many are waiting.
@@ -106,7 +107,8 @@ static void usb_link_receive(void)
             tunnel_frame_t frame;
             while (tunnel_reader_next(&usb_link_reader, &frame)) {
                 found           = true;
-                usb_link_active = true;
+                usb_link_active        = true;
+                usb_link_last_frame_ms = to_ms_since_boot(get_absolute_time());
                 tunnel_node_on_frame(&frame);
             }
             if (taken == 0 && !found) {
@@ -191,6 +193,13 @@ void usb_link_start(void)
     irq_add_shared_handler(USBCTRL_IRQ, &usb_link_on_irq,
                            PICO_SHARED_IRQ_HANDLER_LOWEST_ORDER_PRIORITY);
     async_context_set_work_pending(usb_link_context, &usb_link_worker);
+}
+
+bool usb_link_service_present(void)
+{
+    enum { USB_LINK_PRESENT_MS = 3000 };
+    return usb_link_active &&
+           to_ms_since_boot(get_absolute_time()) - usb_link_last_frame_ms < USB_LINK_PRESENT_MS;
 }
 
 bool usb_link_send(const uint8_t *frame, size_t length)

@@ -37,6 +37,9 @@ enum {
     TUNNEL_TYPE_ERROR            = 0x23,
     TUNNEL_TYPE_GET_REPORT       = 0x60,
     TUNNEL_TYPE_REPORT_REPLY     = 0x61,
+    // Network link setup, over USB only (gui-plan §7.1).
+    TUNNEL_TYPE_NET_SETUP        = 0x70, // service → node: key[32], IPv4[4], port u16
+    TUNNEL_TYPE_NET_SETUP_DONE   = 0x71, // node → service: status u8 (0 = stored)
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,

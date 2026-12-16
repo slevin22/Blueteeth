@@ -299,3 +299,33 @@ All numbers are decimal except the hex fields. For a `frame` line, encoding the
 fields must give exactly the frame bytes, and decoding the bytes must give the
 fields. For a `stream` line, reading the input as one stream (§3) must produce
 exactly the named frames, in order. Lines starting with `#` are comments.
+
+## 8. The tunnel over Wi-Fi (firmware 0.8)
+
+The same frames can run over an encrypted TCP connection instead of USB (gui-plan §7.1).
+
+**Setup, over USB only.** The service sends `NET_SETUP` (0x70): a 32-byte key made for this
+node, the service's IPv4 address (4 bytes, in order a.b.c.d) and its port (u16 LE): 38 bytes.
+The node stores it in flash and answers `NET_SETUP_DONE` (0x71) with one status byte (0 =
+stored, 1 = refused). A `NET_SETUP` arriving over the network is dropped.
+
+**Connecting.** The node connects to the stored address whenever it has Wi-Fi and the service
+hasn't sent it a frame over USB for 3 s (USB always wins). It sends a 37-byte hello:
+
+| Bytes | Field |
+|---|---|
+| 4 | `RMBA` |
+| 1 | link version, 1 |
+| 16 | the node's serial (its USB serial number, ASCII hex) |
+| 16 | node nonce, random |
+
+The service looks up that node's key and answers with its own 16-byte random nonce. Both then
+make two keys, each HMAC-SHA256(node key, label ‖ node nonce ‖ service nonce), with labels
+`roamba n2s` (node to service) and `roamba s2n` (service to node).
+
+**Records.** After that, each direction is a stream of records: a u16 LE length, then that many
+bytes of ChaCha20-Poly1305 ciphertext with its 16-byte tag at the end. The plaintext is tunnel
+bytes (whole frames, read as in §3). The nonce is the record count in that direction (u64 LE,
+from 0) followed by four zero bytes; no associated data. A record that fails to open, a length
+over the largest frame plus 16, or no nonce within 5 s closes the connection. Both sides
+reconnect from scratch, with fresh nonces, every time.

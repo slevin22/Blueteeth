@@ -144,6 +144,7 @@ set(M4_SOURCES
     src/usb_descriptors.c
     src/usb_link.c
     src/wifi.c
+    src/net_link.c
 )
 
 add_executable(roamba_m4 ${M4_SOURCES})
@@ -160,7 +161,7 @@ target_compile_definitions(roamba_m4 PRIVATE
     # Reported in the tunnel's HELLO; 0.4 = milestone M4.
     ROAMBA_VERSION_MAJOR=0
     ROAMBA_VERSION_MINOR=8
-    ROAMBA_VERSION_PATCH=0
+    ROAMBA_VERSION_PATCH=1
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
     PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1
@@ -173,6 +174,9 @@ target_link_libraries(roamba_m4
     pico_unique_id
     hardware_watchdog
     pico_cyw43_arch_lwip_threadsafe_background
+    pico_mbedtls_crypto
+    pico_mbedtls_headers
+    pico_rand
     pico_btstack_cyw43
     pico_btstack_ble
     pico_btstack_classic
