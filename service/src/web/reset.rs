@@ -56,6 +56,7 @@ impl Shared {
         let answer = json!({ "settings": config.settings, "restart": restart });
         let changed = before != config.settings.roaming;
         drop(config);
+        self.presentation_changed();
         if changed {
             // As a settings change does: nodes on 0.11 get the room settings.
             self.roaming_changed(&before);

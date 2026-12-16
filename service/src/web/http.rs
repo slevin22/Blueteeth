@@ -151,6 +151,12 @@ pub enum Route {
     FlashBoard(String),
     /// `POST /api/v1/devices/<address>/forget`: unpair it everywhere.
     ForgetDevice(String),
+    /// `POST /api/v1/devices/<address>/reconnect`: unplug its virtual USB
+    /// device and plug a fresh one in; Bluetooth stays connected.
+    ReconnectDevice(String),
+    /// `POST /api/v1/devices/<address>/reconnect-bluetooth`: have its node
+    /// drop the Bluetooth link so it connects again.
+    ReconnectBluetooth(String),
     /// `POST /api/v1/scan`: look for devices to pair.
     StartScan,
     /// `DELETE /api/v1/scan`: stop looking.
@@ -315,6 +321,10 @@ impl Window {
                 Some(bytes) => ok(&self.shared.forget_device(bytes)),
                 None => error(404, "not found"),
             },
+            Route::ReconnectDevice(address) => refusable(self.shared.reconnect(&address), 202),
+            Route::ReconnectBluetooth(address) => {
+                refusable(self.shared.reconnect_bluetooth(&address), 202)
+            }
             Route::StartScan => self.start_scan(&request.body),
             Route::StopScan => ok(&self.shared.stop_scan()),
             Route::Pair => self.pair(&request.body),
@@ -360,6 +370,8 @@ impl Window {
         let mut state = model.state_json(&config, &service, now);
         drop(model);
         self.shared.decorate_state(&mut state, &config, now);
+        let grace = Duration::from_secs(u64::from(config.settings.roaming.grace_s));
+        self.shared.decorate_reconnects(&mut state, grace, now);
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state
@@ -405,6 +417,8 @@ impl Window {
         }
         *config = next;
         info!("window: settings of {address} changed ({})", keys(&patch));
+        // Connected devices whose presentation changed are rebuilt now.
+        self.shared.presentation_changed();
         let device = self
             .shared
             .model()
@@ -428,6 +442,7 @@ impl Window {
         }
         let before = std::mem::replace(&mut *config, next).settings.roaming;
         info!("window: settings changed ({})", keys(&patch));
+        self.shared.presentation_changed();
         let answer = json!({ "settings": config.settings, "applies": applies });
         drop(config);
         if before != self.shared.config().settings.roaming {
@@ -639,6 +654,14 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["devices", address, "forget"] => match parse_address(address) {
                 Some(address) => only("POST", Route::ForgetDevice(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "reconnect"] => match parse_address(address) {
+                Some(address) => only("POST", Route::ReconnectDevice(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "reconnect-bluetooth"] => match parse_address(address) {
+                Some(address) => only("POST", Route::ReconnectBluetooth(address)),
                 None => Route::NotFound,
             },
             ["scan"] => match method {
@@ -2128,5 +2151,124 @@ mod tests {
             seen.push_str(&line);
         }
         assert!(seen.contains("event: log"));
+    }
+
+    #[test]
+    fn reconnects_go_to_the_device_s_node_and_bluetooth_needs_0_11_1() {
+        use crate::tunnel::message::{DevConnected, IdSource, Transport};
+        use crate::web::model::{Link, Presented};
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let pad = "28:CD:C1:00:00:A1";
+        let post = |action: &str| {
+            let url = format!("/api/v1/devices/{pad}/{action}");
+            answer(w.handle(&request("POST", &url, &[AUTH], "")))
+        };
+        let state = || w.state_json()["devices"][0].clone();
+        assert_eq!(
+            route("POST", "/api/v1/devices/28:cd:c1:00:00:a1/reconnect"),
+            Route::ReconnectDevice(pad.into())
+        );
+        assert_eq!(
+            route(
+                "POST",
+                "/api/v1/devices/28:cd:c1:00:00:a1/reconnect-bluetooth"
+            ),
+            Route::ReconnectBluetooth(pad.into())
+        );
+        assert_eq!(
+            route("GET", "/api/v1/devices/28:cd:c1:00:00:a1/reconnect"),
+            Route::WrongMethod
+        );
+        assert_eq!(
+            route("POST", "/api/v1/devices/nope/reconnect"),
+            Route::NotFound
+        );
+        assert_eq!(post("reconnect").status, 404, "unknown");
+        assert_eq!(post("reconnect-bluetooth").status, 404, "unknown");
+
+        // Two nodes; the device is on N2, on firmware 0.11.0.
+        let (to_n1, n1) = std::sync::mpsc::channel();
+        let (to_n2, n2) = std::sync::mpsc::channel();
+        shared.node_attached("N1", to_n1);
+        shared.node_attached("N2", to_n2);
+        for (serial, firmware) in [("N1", [0, 11, 1]), ("N2", [0, 11, 0])] {
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, firmware, 1, 4);
+        }
+        let dev = DevConnected {
+            dev: 2,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            id_source: IdSource::UsbIf,
+            vendor_id: 0x054C,
+            product_id: 0x09CC,
+            version: 0,
+            name: "Wireless Controller".into(),
+            descriptor: Vec::new(),
+        };
+        let presented = Presented {
+            dev: &dev,
+            family: "DualShock 4",
+            busid: "1-1",
+        };
+        shared.model().device_connected("N2", &presented);
+        assert_eq!(state()["reconnect_bluetooth"], false);
+        let old = post("reconnect-bluetooth");
+        assert_eq!(old.status, 409);
+        assert!(body(&old)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Update the node first"));
+        assert!(n2.try_recv().is_err());
+
+        // "Reconnect": left for N2's thread; nothing sent over the tunnel.
+        let reconnect = post("reconnect");
+        assert_eq!(reconnect.status, 202);
+        assert_eq!(body(&reconnect), json!({"reconnecting": true}));
+        assert!(shared.take_reconnects("N1").is_empty());
+        assert_eq!(shared.take_reconnects("N2"), vec![dev.address]);
+        assert!(shared.take_reconnects("N2").is_empty(), "taken once");
+
+        // N2 updated: DEV_DROP goes to N2 only.
+        shared.model().node_hello("N2", [0, 11, 1], 1, 4);
+        assert_eq!(state()["reconnect_bluetooth"], true);
+        assert_eq!(state()["bluetooth_reconnect"], Value::Null);
+        assert_eq!(post("reconnect-bluetooth").status, 202);
+        assert_eq!(
+            n2.try_recv().unwrap(),
+            Message::DevDrop {
+                address: dev.address
+            }
+        );
+        assert!(n1.try_recv().is_err());
+        assert_eq!(state()["bluetooth_reconnect"], "asked");
+        assert!(shared.bluetooth_drop_disconnected(&dev.address));
+        assert!(
+            !shared.bluetooth_drop_disconnected(&dev.address),
+            "only the disconnect that follows"
+        );
+        shared.model().device_disconnected("N2", 2);
+        assert_eq!(state()["bluetooth_reconnect"], "dropped");
+        assert_eq!(state()["reconnect_bluetooth"], false, "not connected");
+        assert_eq!(post("reconnect").status, 404, "not connected");
+        shared.bluetooth_drop_back(&dev.address);
+        assert_eq!(state()["bluetooth_reconnect"], "back");
+
+        // A node that says it wasn't connected.
+        shared.model().device_connected("N2", &presented);
+        assert_eq!(post("reconnect-bluetooth").status, 202);
+        shared.dev_dropped("N2", &dev.address, 1);
+        assert_eq!(state()["bluetooth_reconnect"], "not_connected");
+        assert!(!shared.bluetooth_drop_disconnected(&dev.address));
+
+        let url = format!("/api/v1/devices/{pad}/reconnect");
+        let unauthorised = answer(w.handle(&request("POST", &url, &[], "")));
+        assert_eq!(unauthorised.status, 401);
     }
 }

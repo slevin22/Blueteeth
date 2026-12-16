@@ -735,17 +735,16 @@ impl DeviceSettings {
     }
 }
 
-/// Only the name shows at once; presentation is used when the device next
-/// connects; player numbers and Joy-Con mode aren't used yet.
+/// The name shows at once, and a connected device whose presentation or
+/// Joy-Con mode changes is unplugged and plugged in again at once, in
+/// Windows (`roamba::web::reconnect`); player numbers aren't used yet.
 fn device_applies(patch: &Value) -> Applies {
     let keys: Vec<&str> = patch
         .as_object()
         .map(|o| o.keys().map(String::as_str).collect())
         .unwrap_or_default();
-    if keys.iter().any(|k| *k == "player" || *k == "joycon") {
+    if keys.contains(&"player") {
         Applies::Stored
-    } else if keys.contains(&"presentation") {
-        Applies::Conn
     } else {
         Applies::Now
     }
@@ -753,9 +752,10 @@ fn device_applies(patch: &Value) -> Applies {
 
 /// The theme shows at once, and Wi-Fi nodes and their port within the
 /// service's 2-second check (the listener starts, stops or moves; a node on
-/// USB gets the new port at its next plug-in); the pass-through list and
-/// report reading are used when a device next connects; the rest isn't used
-/// yet.
+/// USB gets the new port at its next plug-in); the default presentation,
+/// Joy-Con mode and pass-through list apply at once (connected devices they
+/// change are unplugged and plugged in again, in Windows); report reading
+/// is used when a device next connects; the rest isn't used yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
     let mut used_at_connect = false;
@@ -771,8 +771,9 @@ fn settings_applies(patch: &Value) -> Applies {
                         | "deny_s" | "handoff" | "handoff_dbm" | "handoff_s" | "handoff_cooldown_s"
                         | "grace_s",
                     )
-                    | ("advanced", "firmware_file") => {}
-                    ("advanced", "passthrough" | "read_reports") => used_at_connect = true,
+                    | ("advanced", "firmware_file" | "passthrough")
+                    | ("controllers", "presentation" | "joycon") => {}
+                    ("advanced", "read_reports") => used_at_connect = true,
                     _ => used_now = false,
                 }
             }
@@ -893,7 +894,21 @@ mod tests {
         let applies = config
             .patch_settings(&json!({"advanced": {"passthrough": ["054C:0CE6"]}}))
             .unwrap();
-        assert_eq!(applies, Applies::Conn);
+        assert_eq!(applies, Applies::Now, "affected devices are rebuilt");
+        assert_eq!(
+            config
+                .patch_settings(&json!({"advanced": {"read_reports": true}}))
+                .unwrap(),
+            Applies::Conn
+        );
+        assert_eq!(
+            config
+                .patch_settings(
+                    &json!({"controllers": {"presentation": "xbox360", "joycon": "single"}})
+                )
+                .unwrap(),
+            Applies::Now
+        );
         assert_eq!(config.passthrough_ids(), vec![(0x054C, 0x0CE6)]);
 
         let applies = config
@@ -953,6 +968,14 @@ mod tests {
             .unwrap();
         assert_eq!(named.name.as_deref(), Some("Desk pad"));
         assert_eq!(applies, Applies::Now);
+        let (_, applies) = config
+            .patch_device("A", &json!({"presentation": "xbox360", "joycon": "single"}))
+            .unwrap();
+        assert_eq!(
+            applies,
+            Applies::Now,
+            "a connected device is rebuilt at once"
+        );
         let (cleared, _) = config.patch_device("A", &json!({"name": "  "})).unwrap();
         assert_eq!(cleared.name, None);
 

@@ -762,6 +762,14 @@ impl Model {
                 .and_then(|node| self.signal.latest(&device.address, node, now)),
             "battery": device.battery,
             "settings": settings,
+            "reconnect_bluetooth": device.connected
+                && crate::web::reconnect::can_drop(
+                    device
+                        .node
+                        .as_deref()
+                        .and_then(|node| self.nodes.iter().find(|n| n.serial == node))
+                        .and_then(|n| n.firmware),
+                ),
         })
     }
 
@@ -838,6 +846,7 @@ impl Model {
                 "ota": true,
                 "node_bluetooth": true,
                 "identity": true,
+                "reconnect": true,
             },
             "nodes": nodes,
             "devices": devices,

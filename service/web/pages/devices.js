@@ -1,4 +1,4 @@
-import { store, patchDevice, forgetDevice, emit } from '../api.js';
+import { store, patchDevice, forgetDevice, deviceAction, emit } from '../api.js';
 import { roomLine, roomEvents } from './signal.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
@@ -38,7 +38,7 @@ function joyPic(single) {
 
 const PRES_NOTE = {
   native: 'Wired form of the same controller, so Steam and games use their own support for it.',
-  xbox360: 'Works in every game that takes an Xbox controller. Gyro, touchpad and lights are lost. Applies when it next connects.',
+  xbox360: 'Works in every game that takes an Xbox controller. Gyro, touchpad and lights are lost.',
   passthrough: 'The raw Bluetooth device, unchanged. For testing and tools that read it directly.',
   already: 'Already appears as an Xbox 360 controller, which every game that takes an Xbox controller can use.',
   none: 'Windows sees it as it is. Keyboards, mice and other devices that aren’t game controllers are never changed.',
@@ -73,6 +73,31 @@ function presentation(d, set, single) {
     options: [['native', single ? 'As Joy-Con (sideways)' : 'As ' + own], ['xbox360', 'Xbox 360'], ['passthrough', 'Passthrough']] };
 }
 
+const RECONNECT_HINT = 'Unplugs and plugs it back in, in Windows. Bluetooth stays connected.';
+const RECONNECT_BT_HINT = 'Drops the Bluetooth link so it connects again. Some controllers switch off instead; press their home button.';
+const BT_PHASE = {
+  asked: 'Reconnecting…',
+  dropped: 'Reconnecting… waiting for it to connect again.',
+  away: "It hasn't come back. If it switched off, press its home button.",
+  back: 'Connected again.',
+  not_connected: 'The node says it wasn’t connected there, so nothing was dropped.',
+};
+
+// "Reconnect" and "Reconnect Bluetooth": what each is doing, or how it went.
+function reconnectStatus(d) {
+  const rc = store.saved['reconnect:' + d.address];
+  const rb = store.saved['reconnect-bluetooth:' + d.address];
+  const line = (text, bad) => h('p', { class: 'sm nomar ' + (bad ? 'bad' : 'muted'), role: bad ? 'alert' : 'status' }, text);
+  const out = [];
+  if (rc && rc.state === 'saving') out.push(line('Reconnecting…'));
+  else if (rc && rc.state === 'error') out.push(line("Couldn't reconnect: " + rc.msg, true));
+  else if (rc && rc.state === 'saved' && Date.now() - rc.at < 8000) out.push(line('Plugged back in, in Windows.'));
+  if (rb && rb.state === 'saving') out.push(line('Reconnecting…'));
+  else if (rb && rb.state === 'error') out.push(line("Couldn't reconnect Bluetooth: " + rb.msg, true));
+  else if (BT_PHASE[d.bluetooth_reconnect]) out.push(line(BT_PHASE[d.bluetooth_reconnect], d.bluetooth_reconnect === 'away'));
+  return out;
+}
+
 function detail(st, d, features, weakDbm) {
   const set = d.settings || {};
   const key = 'device:' + d.address;
@@ -102,6 +127,12 @@ function detail(st, d, features, weakDbm) {
     ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
   ];
   const sp = spark(st, d, weakDbm);
+  const rcBusy = store.saved['reconnect:' + d.address]?.state === 'saving';
+  const rbBusy = store.saved['reconnect-bluetooth:' + d.address]?.state === 'saving' || ['asked', 'dropped'].includes(d.bluetooth_reconnect);
+  const canRc = !!features.reconnect && d.connected;
+  const canRb = canRc && !!d.reconnect_bluetooth;
+  const rcWhy = !features.reconnect ? 'Needs a newer Roamba service' : 'Connect it first';
+  const rbWhy = !canRc ? rcWhy : 'Needs node firmware 0.11.1';
   const canForget = features.forget;
   const askForget = store.ui.confirmForget === d.address;
   const nNodes = d.paired ? d.paired.of : st.nodes.length;
@@ -155,8 +186,11 @@ function detail(st, d, features, weakDbm) {
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))))),
     h('div', { class: 'actions' },
       h('a', { class: 'act', href: '#/test' }, 'Test'),
-      ['Reconnect', 'Identify (rumble)', 'Diagnose'].map((t) => h('button', { type: 'button', class: 'act', disabled: true, title: 'Needs node firmware 0.8' }, t)),
-      h('span', { class: 'sm muted self' }, 'Reconnect, Identify and Diagnose need node firmware 0.8.'),
+      h('button', { type: 'button', class: 'act', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
+        onclick: () => deviceAction(d.address, 'reconnect') }, 'Reconnect'),
+      h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
+        onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
+      ['Identify (rumble)', 'Diagnose'].map((t) => h('button', { type: 'button', class: 'act', disabled: true, title: 'Not built yet.' }, t)),
       askForget
         ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
           h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '.'),
@@ -164,7 +198,12 @@ function detail(st, d, features, weakDbm) {
           h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Keep'))
         : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs a newer Roamba service',
           onclick: () => { store.ui.confirmForget = d.address; emit(); } },
-          icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…')));
+          icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…'),
+      h('div', { class: 'rchints' },
+        reconnectStatus(d),
+        h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT),
+        h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
+        h('p', { class: 'note nomar' }, 'Identify and Diagnose: not built yet.'))));
 }
 
 export default function devices({ route, chip }) {

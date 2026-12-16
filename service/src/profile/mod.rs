@@ -396,6 +396,25 @@ pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role
     switch::role(dev).filter(|role| *role != switch::Role::Whole)
 }
 
+/// Whether `before` and `after` present `dev` the same way: only the
+/// choices that matter for it are compared (passthrough for a device with
+/// a profile, Xbox 360 for PlayStation and Switch controllers, single or
+/// pair for Joy-Con), so a change elsewhere doesn't rebuild it.
+pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) -> bool {
+    let option = xbox360_option(dev);
+    if option == Xbox360Option::NotApplicable {
+        return true; // passed through whatever the choices
+    }
+    let through = chosen_passthrough(dev, before);
+    if through != chosen_passthrough(dev, after) {
+        return false;
+    }
+    let joycon = switch::role(dev).is_some_and(|role| role != switch::Role::Whole);
+    through
+        || ((option != Xbox360Option::Available || before.xbox360 == after.xbox360)
+            && (!joycon || before.joycon_single == after.joycon_single))
+}
+
 /// Whether the owner chose to pass `dev` through as it is.
 fn chosen_passthrough(dev: &DevConnected, choices: &Choices) -> bool {
     dev.id_source != IdSource::Unknown
@@ -522,5 +541,42 @@ mod tests {
         };
         let presented = build(&ds4, mpsc::channel().0, &choices).unwrap();
         assert!(matches!(presented.converter, Converter::Passthrough));
+    }
+
+    #[test]
+    fn only_choices_that_matter_for_a_device_change_its_presentation() {
+        let plain = Choices::default();
+        let xbox = Choices {
+            xbox360: true,
+            ..Choices::default()
+        };
+        let single = Choices {
+            joycon_single: true,
+            ..Choices::default()
+        };
+        let through = |ids| Choices {
+            passthrough: vec![ids],
+            ..Choices::default()
+        };
+        let ds4 = dev(0x054C, 0x09CC, "Wireless Controller", &GAMEPAD);
+        assert!(!same_presentation(&ds4, &plain, &xbox));
+        assert!(same_presentation(&ds4, &plain, &single), "not a Joy-Con");
+        assert!(!same_presentation(&ds4, &plain, &through((0x054C, 0x09CC))));
+        assert!(same_presentation(&ds4, &plain, &through((1, 2))));
+        let joycon = dev(0x057E, 0x2006, "Joy-Con (L)", &GAMEPAD);
+        assert!(!same_presentation(&joycon, &plain, &single));
+        assert!(!same_presentation(&joycon, &plain, &xbox));
+        let pro = dev(0x057E, 0x2009, "Pro Controller", &GAMEPAD);
+        assert!(same_presentation(&pro, &plain, &single), "not a Joy-Con");
+        let wii = dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD);
+        assert!(same_presentation(&wii, &plain, &xbox), "already Xbox 360");
+        assert!(!same_presentation(&wii, &plain, &through((0x057E, 0x0330))));
+        let keyboard = dev(0x046D, 0xB35B, "Keyboard", &KEYBOARD);
+        assert!(same_presentation(&keyboard, &plain, &xbox));
+        assert!(same_presentation(
+            &keyboard,
+            &plain,
+            &through((0x046D, 0xB35B))
+        ));
     }
 }

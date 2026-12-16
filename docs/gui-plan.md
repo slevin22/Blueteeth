@@ -125,7 +125,9 @@ Built 2026-12-16 without the undo (§6.4).
   (Steam: "Joy-Con (L)" layout) or Xbox 360, chosen in the presentation setting (built: the
   stick becomes the Xbox left stick, SL/SR the bumpers).
 - Same for Joy-Con 2.
-- Changing it takes effect **now**: the virtual device(s) are replaced.
+- Changing it takes effect **now**: the virtual device(s) are replaced (built 2026-12-16). Pair →
+  single: the pair device is unplugged and each half gets its own. Single → pair: each half is
+  presented as on connect, so the first makes a pair device and its partner joins it.
 
 ### 4.6 Add a node
 A blank board is flashed first (§4.7). Plug it in → Nodes shows "New node, not set up" → **Set up**: name/room, use the shared
@@ -177,7 +179,7 @@ Applies: now, conn (next connect), restart (node restart).
 | Setting | Scope | Values | Default | Applies |
 |---|---|---|---|---|
 | Name | D | text | the device's own | now |
-| Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | conn (now once reconnect-on-change lands) |
+| Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | now (a connected device is plugged in again in Windows, built 2026-12-16) |
 | Player slot | D | auto · 1-8 pinned | auto | now |
 | Joy-Con mode | D | pair · single | pair | now |
 | Face button layout (Nintendo → Xbox) | D* | by position · by label | by position | now |
@@ -192,7 +194,27 @@ Applies: now, conn (next connect), restart (node restart).
 | Disconnect after idle | D* | never · 5-60 min | 15 min (controllers), never (keyboards) | now |
 | Wake PC from sleep | D | on · off | off | restart |
 
-Actions: **Reconnect**, **Identify** (rumble or blink), **Diagnose**, **Forget device…**.
+Actions: **Reconnect**, **Reconnect Bluetooth**, **Identify** (rumble or blink), **Diagnose**,
+**Forget device…**. Built 2026-12-16 (`service/src/web/reconnect.rs`); Identify and Diagnose are
+shown disabled, "Not built yet."
+
+- **Reconnect** ("Unplugs and plugs it back in, in Windows. Bluetooth stays connected."):
+  `POST /api/v1/devices/{addr}/reconnect` → 202 `{"reconnecting": true}`, 404 if it isn't
+  connected. The device's node thread removes its virtual USB device and exports a freshly built
+  one (the current presentation and Joy-Con mode); either half of a Joy-Con pair rebuilds the
+  pair. For a game that lost the controller, or a stuck driver. The same rebuild runs by itself
+  for each connected device whose presentation, Joy-Con mode or pass-through changes (its own
+  setting or the defaults); devices the change doesn't affect are left alone.
+- **Reconnect Bluetooth** ("Drops the Bluetooth link so it connects again. Some controllers
+  switch off instead; press their home button."): `POST /api/v1/devices/{addr}/reconnect-bluetooth`
+  → 202, 404 if not connected, 409 "Update the node first…" if its node is before firmware
+  0.11.1. Sends `DEV_DROP` (tunnel §16); the disconnect that follows is held for the grace
+  period whatever its reason (Joy-Con pairs and passthrough excepted, as always), so a game
+  keeps the controller if it comes back in time. Enabled only when the device's
+  `reconnect_bluetooth` is true (connected, node on 0.11.1+; otherwise "Needs node firmware
+  0.11.1"). Progress is the device's `bluetooth_reconnect` in the state: `asked`, `dropped`
+  (waiting), `away` (not back within the grace period), `back`, `not_connected` (the node's
+  `DEV_DROPPED` status 1), for a minute.
 
 Read-only detail: address, transport, IDs (VID:PID), firmware family, node now, signal now and
 history, report rate, dropped reports, latency through the tunnel, battery, virtual device
@@ -327,7 +349,7 @@ Advanced (behind "Show advanced", in the same page):
 |---|---|
 | `GET /api/state` | nodes, devices, players, setup checklist: everything for Home in one call |
 | `GET/PATCH /api/devices/{addr}` | device detail and its settings |
-| `POST /api/devices/{addr}/forget`, `/reconnect`, `/identify` | actions |
+| `POST /api/devices/{addr}/forget`, `/reconnect`, `/reconnect-bluetooth` (built, §5.1), `/identify` | actions |
 | `POST /api/scan`, `DELETE /api/scan` | start / stop a scan on chosen nodes |
 | `POST /api/pair` | pair a scan result; progress and passkeys come as events |
 | `GET/PATCH /api/players` | slots |

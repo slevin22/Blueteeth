@@ -171,6 +171,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .srow{min-height:24px}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:14px;border-top:1px solid var(--line);margin-top:auto}
 .actions .right{margin-left:auto}
+.rchints{flex-basis:100%;display:flex;flex-direction:column;gap:2px}
 .confirm{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;border-radius:10px;background:var(--raised)}
 
 /* Players */

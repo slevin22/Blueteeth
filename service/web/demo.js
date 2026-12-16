@@ -8,6 +8,7 @@ function dev(address, name, o) {
   return Object.assign({
     address, name, label: name, family: name, connected: true, node: A, transport: 'classic', vendor_id: 0, product_id: 0,
     busid: null, pair_with: null, reports_per_s: 66, latency_ms: 0.6, rssi: null, battery: null, paired: { on: 1, of: 1 },
+    reconnect_bluetooth: false, bluetooth_reconnect: null,
     settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' },
   }, o);
 }
@@ -16,13 +17,13 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true },
+    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true },
     shared_identity: SHARED,
     boot_boards: [],
-    firmware_available: '0.10.1',
+    firmware_available: '0.11.2',
     pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
       { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
       { serial: E, name: 'Garage', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1 },
@@ -91,6 +92,12 @@ export function createBackend() {
     }
     state.players.assigned = as;
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
+    // "Reconnect Bluetooth" needs the device's node on firmware 0.11.1 (DEV_DROP, tunnel §16).
+    for (const d of state.devices) {
+      const n = d.connected && state.nodes.find((x) => x.serial === d.node && x.plugged_in);
+      const v = n ? (n.firmware || '0.0.0').split('.').map(Number) : [0, 0, 0];
+      d.reconnect_bluetooth = v[0] * 1e6 + v[1] * 1e3 + v[2] >= 11001;
+    }
   }
   recompute();
 
@@ -344,6 +351,25 @@ export function createBackend() {
         if (body.players) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
+      }
+      const rc = path.match(/^\/devices\/([^/]+)\/(reconnect|reconnect-bluetooth)$/);
+      if (rc && method === 'POST') {
+        const d = state.devices.find((x) => x.address === rc[1]);
+        if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
+        const mates = [d].concat(state.devices.filter((x) => x.address === d.pair_with));
+        if (rc[2] === 'reconnect') {
+          // A fresh virtual device: a new bus ID, for the pair too.
+          const busid = (d.busid || '1-1').split('-')[0] + '-' + (10 + Math.floor(Math.random() * 80));
+          for (const x of mates) if (x.busid) x.busid = busid;
+          return { reconnecting: true };
+        }
+        if (!d.reconnect_bluetooth) throw Object.assign(new Error('Update the node first: this needs node firmware 0.11.1'), { status: 409 });
+        d.bluetooth_reconnect = 'asked';
+        const node = d.node;
+        setTimeout(() => { d.bluetooth_reconnect = 'dropped'; Object.assign(d, { connected: false, node: null, reports_per_s: 0 }); recompute(); }, 700);
+        setTimeout(() => { d.bluetooth_reconnect = 'back'; Object.assign(d, { connected: true, node, reports_per_s: 66 }); recompute(); }, 3500);
+        setTimeout(() => { d.bluetooth_reconnect = null; }, 60000);
+        return { reconnecting: true };
       }
       const up = path.match(/^\/nodes\/([^/]+)\/update$/);
       if (up && method === 'POST') {

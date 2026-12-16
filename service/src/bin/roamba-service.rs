@@ -36,6 +36,13 @@
 //! virtual device for the grace period (`roaming.grace_s`, `roamba::grace`):
 //! if it connects again on any node within it, the same virtual device
 //! carries on and Windows sees no unplug.
+//!
+//! The window's "Reconnect" unplugs a device's virtual device and plugs a
+//! freshly built one in, with Bluetooth left connected; a change to how a
+//! connected device is presented (or its Joy-Con mode) does the same at
+//! once. "Reconnect Bluetooth" has the node drop the link (firmware 0.11.1,
+//! `DEV_DROP`), and the disconnect that follows gets the grace period
+//! (`roamba::web::reconnect`).
 
 #![forbid(unsafe_code)]
 
@@ -43,7 +50,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
@@ -367,16 +374,17 @@ impl Held {
 }
 
 /// A device has gone: keeps its virtual device for the grace period if it
-/// was handed off or its link was lost (`roamba::grace`), else releases it.
+/// was handed off, its link was lost, or the window asked for the drop
+/// (`asked`, "Reconnect Bluetooth"; `roamba::grace`), else releases it.
 #[allow(clippy::too_many_arguments)] // the session's pieces, as release takes
 fn depart(
     server: &Server,
     options: &Options,
     node: &str,
-    dev: u8,
-    reason: u8,
+    (dev, reason): (u8, u8),
     device: (DeviceHandle, Converter),
     held: Option<Held>,
+    asked: bool,
     pairs: &mut Pairs,
 ) {
     let grace = options.shared.grace_period();
@@ -385,7 +393,7 @@ fn depart(
             && grace::should_park(
                 grace,
                 device.1.can_hold(),
-                options.shared.handed_off_recently(&h.address),
+                asked || options.shared.handed_off_recently(&h.address),
                 reason,
             )
     }) else {
@@ -526,6 +534,173 @@ fn join_pair(
         converter.family()
     );
     Some((handle.clone(), Converter::Switch(Box::new(converter))))
+}
+
+/// The devices a node presents, and what's needed to present them again.
+#[derive(Default)]
+struct Presenting {
+    devices: HashMap<u8, (DeviceHandle, Converter)>,
+    pairs: Pairs,
+    /// What's needed to keep each device through a gap (not Joy-Con pairs).
+    held: HashMap<u8, Held>,
+    /// What each presented device announced, and the choices it was
+    /// presented with: to build it again, and to see when they change.
+    announced: HashMap<u8, (DevConnected, Choices)>,
+}
+
+impl Presenting {
+    /// Presents a device that has just connected (and isn't back from its
+    /// grace period): it joins a Joy-Con pair with room for it, or is
+    /// exported. Returns whether its reports should be read.
+    fn present(
+        &mut self,
+        server: &Server,
+        options: &Options,
+        node: &str,
+        dev: &DevConnected,
+        outputs: &Sender<Message>,
+        choices: Choices,
+    ) -> bool {
+        if let Some(joined) = join_pair(node, dev, outputs, &choices, &self.pairs) {
+            show_connected(options, node, dev, &joined);
+            self.devices.insert(dev.dev, joined);
+            self.announced.insert(dev.dev, (dev.clone(), choices));
+            return false;
+        }
+        let relay = Relay::new(outputs.clone(), dev.dev);
+        match add_device(server, &options.attach, node, dev, relay.sender(), &choices) {
+            Ok(added) => {
+                self.held.insert(dev.dev, Held::new(dev, relay));
+                show_connected(options, node, dev, &added);
+                if let Some(pair) = added.1.pair() {
+                    self.pairs.push((pair, added.0.clone()));
+                }
+                self.devices.insert(dev.dev, added);
+                self.announced.insert(dev.dev, (dev.clone(), choices));
+                true
+            }
+            Err(e) => {
+                error!("node {node} dev {}: can't export: {e}", dev.dev);
+                false
+            }
+        }
+    }
+
+    /// Takes a device out and releases its virtual device (unless the
+    /// other Joy-Con of its pair keeps it).
+    fn release(&mut self, server: &Server, attach: &Attach, node: &str, dev: u8) {
+        self.held.remove(&dev);
+        if let Some(old) = self.devices.remove(&dev) {
+            release(server, attach, node, dev, &old, &mut self.pairs);
+        }
+    }
+
+    /// A device disconnected: it leaves, kept for the grace period if it
+    /// can be (`depart`).
+    fn disconnected(
+        &mut self,
+        server: &Server,
+        options: &Options,
+        node: &str,
+        dev: u8,
+        reason: u8,
+    ) {
+        let announced = self.announced.remove(&dev);
+        let Some(gone) = self.devices.remove(&dev) else {
+            return;
+        };
+        let kept = self.held.remove(&dev);
+        // Asked for from the window: held whatever the reason (§16).
+        let asked =
+            announced.is_some_and(|(d, _)| options.shared.bluetooth_drop_disconnected(&d.address));
+        depart(
+            server,
+            options,
+            node,
+            (dev, reason),
+            gone,
+            kept,
+            asked,
+            &mut self.pairs,
+        );
+    }
+
+    /// The device presented for `address`, if any.
+    fn dev_of(&self, address: &[u8; 6]) -> Option<u8> {
+        self.announced
+            .iter()
+            .find(|(dev, (d, _))| d.address == *address && self.devices.contains_key(dev))
+            .map(|(dev, _)| *dev)
+    }
+
+    /// The devices the current settings would present otherwise than they
+    /// are.
+    fn changed(&self, options: &Options) -> Vec<u8> {
+        let mut changed: Vec<u8> = self
+            .announced
+            .iter()
+            .filter(|(dev, (d, used))| {
+                self.devices.contains_key(dev)
+                    && !profile::same_presentation(
+                        d,
+                        used,
+                        &options.shared.choices_for(&options.choices, d),
+                    )
+            })
+            .map(|(dev, _)| *dev)
+            .collect();
+        changed.sort_unstable();
+        changed
+    }
+
+    /// Unplugs the virtual devices of `devs` and plugs freshly built ones
+    /// in, with the current settings, as if each had just connected; the
+    /// other Joy-Con of a pair among them too, so the pair is rebuilt (or
+    /// split, or joined). Bluetooth isn't touched. Returns the devices
+    /// whose reports should be read.
+    fn rebuild(
+        &mut self,
+        server: &Server,
+        options: &Options,
+        node: &str,
+        devs: &[u8],
+        outputs: &Sender<Message>,
+    ) -> Vec<u8> {
+        let mut chosen: BTreeSet<u8> = devs
+            .iter()
+            .copied()
+            .filter(|dev| self.devices.contains_key(dev) && self.announced.contains_key(dev))
+            .collect();
+        let pairs: Vec<Pair> = chosen
+            .iter()
+            .filter_map(|dev| self.devices.get(dev)?.1.pair())
+            .collect();
+        for (dev, (_, converter)) in &self.devices {
+            if converter
+                .pair()
+                .is_some_and(|pair| pairs.iter().any(|p| p.same(&pair)))
+            {
+                chosen.insert(*dev);
+            }
+        }
+        for &dev in &chosen {
+            self.release(server, &options.attach, node, dev);
+        }
+        let mut read = Vec::new();
+        for dev in chosen {
+            let Some((announced, _)) = self.announced.remove(&dev) else {
+                continue;
+            };
+            let choices = options.shared.choices_for(&options.choices, &announced);
+            if self.present(server, options, node, &announced, outputs, choices) {
+                read.push(dev);
+            }
+            if !self.devices.contains_key(&dev) {
+                options.shared.model().device_disconnected(node, dev);
+            }
+        }
+        read
+    }
 }
 
 /// Tells the window a device is presented.
@@ -726,10 +901,8 @@ fn run_session(
     let writer_failed = failed.clone();
     thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync, writer_failed));
 
-    let mut devices: HashMap<u8, (DeviceHandle, Converter)> = HashMap::new();
-    let mut pairs: Pairs = Vec::new();
-    // What's needed to keep each device through a gap (not Joy-Con pairs).
-    let mut held: HashMap<u8, Held> = HashMap::new();
+    let mut presenting = Presenting::default();
+    let mut presentation_epoch = options.shared.presentation_epoch();
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -781,6 +954,40 @@ fn run_session(
         if let Some(actions) = update.as_mut().map(|u| u.poll(now)) {
             apply_update(node, &mut update, actions, &outputs, &options.shared);
         }
+        // "Reconnect" from the window, and presentation changes: plugged in
+        // again in Windows, Bluetooth untouched.
+        let mut rebuild: Vec<u8> = options
+            .shared
+            .take_reconnects(node)
+            .iter()
+            .filter_map(|address| presenting.dev_of(address))
+            .collect();
+        let epoch = options.shared.presentation_epoch();
+        if epoch != presentation_epoch {
+            presentation_epoch = epoch;
+            let changed = presenting.changed(options);
+            if !changed.is_empty() {
+                info!("node {node}: presentation changed for dev {changed:?}; plugging in again");
+            }
+            rebuild.extend(changed);
+        }
+        if !rebuild.is_empty() {
+            for dev in &rebuild {
+                requests.forget(*dev);
+                latency.remove(dev);
+            }
+            for dev in presenting.rebuild(server, options, node, &rebuild, &outputs) {
+                if let (Some((announced, _)), Some((_, converter))) =
+                    (presenting.announced.get(&dev), presenting.devices.get(&dev))
+                {
+                    if can_get_reports {
+                        for asked in reports_to_read(announced, converter, options) {
+                            let _ = outputs.send(requests.ask(asked, Instant::now()));
+                        }
+                    }
+                }
+            }
+        }
         if now >= next_ping {
             options.shared.identity_tick(now);
             cookie = cookie.wrapping_add(1);
@@ -802,7 +1009,7 @@ fn run_session(
                 "node {node} dev {}: no answer to GET_REPORT type {} ID {}",
                 asked.dev, asked.report_type, asked.report_id
             );
-            if let Some((_, converter)) = devices.get_mut(&asked.dev) {
+            if let Some((_, converter)) = presenting.devices.get_mut(&asked.dev) {
                 converter.report_reply(
                     asked.report_type,
                     asked.report_id,
@@ -811,12 +1018,16 @@ fn run_session(
                 );
             }
         }
-        for (_, converter) in devices.values_mut() {
+        for (_, converter) in presenting.devices.values_mut() {
             if converter.wake_at().is_some_and(|at| at <= now) {
                 converter.tick(now);
             }
         }
-        let wake = devices.values().filter_map(|(_, c)| c.wake_at()).min();
+        let wake = presenting
+            .devices
+            .values()
+            .filter_map(|(_, c)| c.wake_at())
+            .min();
         // The stats deadline counts only when stats are on: otherwise it
         // stays in the past and the read would never wait (or read) again.
         let mut wait = next_ping.min(now + READ_WAIT);
@@ -929,13 +1140,12 @@ fn run_session(
                 }
             }
             Ok(Message::DevConnected(dev)) => {
-                if let Some(old) = devices.remove(&dev.dev) {
-                    held.remove(&dev.dev);
-                    release(server, attach, node, dev.dev, &old, &mut pairs); // announced again
-                }
+                presenting.release(server, attach, node, dev.dev); // announced again
+                presenting.announced.remove(&dev.dev);
                 requests.forget(dev.dev);
                 options.shared.bond_name(dev.address, &dev.name);
                 options.shared.room_connected(node, dev.address);
+                options.shared.bluetooth_drop_back(&dev.address);
                 let choices = options.shared.choices_for(&options.choices, &dev);
                 let parked = lock_grace(&options.grace).take(&dev.address);
                 if let Some(parked) = parked {
@@ -947,8 +1157,9 @@ fn run_session(
                                     let _ = outputs.send(requests.ask(asked, Instant::now()));
                                 }
                             }
-                            devices.insert(dev.dev, resumed);
-                            held.insert(dev.dev, kept);
+                            presenting.devices.insert(dev.dev, resumed);
+                            presenting.held.insert(dev.dev, kept);
+                            presenting.announced.insert(dev.dev, (dev.clone(), choices));
                             continue;
                         }
                         Err(parked) => {
@@ -966,43 +1177,29 @@ fn run_session(
                         }
                     }
                 }
-                if let Some(joined) = join_pair(node, &dev, &outputs, &choices, &pairs) {
-                    show_connected(options, node, &dev, &joined);
-                    devices.insert(dev.dev, joined);
+                if !presenting.present(server, options, node, &dev, &outputs, choices) {
                     continue;
                 }
-                let relay = Relay::new(outputs.clone(), dev.dev);
-                match add_device(server, attach, node, &dev, relay.sender(), &choices) {
-                    Ok(added) => {
-                        held.insert(dev.dev, Held::new(&dev, relay));
-                        show_connected(options, node, &dev, &added);
-                        if let Some(pair) = added.1.pair() {
-                            pairs.push((pair, added.0.clone()));
-                        }
-                        let wanted = reports_to_read(&dev, &added.1, options);
-                        if can_get_reports {
-                            for asked in wanted {
-                                let _ = outputs.send(requests.ask(asked, Instant::now()));
-                            }
-                        } else if !wanted.is_empty() {
-                            warn!("node {node} dev {}: can't read its reports", dev.dev);
-                        }
-                        devices.insert(dev.dev, added);
+                let Some((_, converter)) = presenting.devices.get(&dev.dev) else {
+                    continue;
+                };
+                let wanted = reports_to_read(&dev, converter, options);
+                if can_get_reports {
+                    for asked in wanted {
+                        let _ = outputs.send(requests.ask(asked, Instant::now()));
                     }
-                    Err(e) => error!("node {node} dev {}: can't export: {e}", dev.dev),
+                } else if !wanted.is_empty() {
+                    warn!("node {node} dev {}: can't read its reports", dev.dev);
                 }
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
                 info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
-                if let Some(gone) = devices.remove(&dev) {
-                    let kept = held.remove(&dev);
-                    depart(server, options, node, dev, reason, gone, kept, &mut pairs);
-                }
+                presenting.disconnected(server, options, node, dev, reason);
                 options.shared.model().device_disconnected(node, dev);
                 latency.remove(&dev);
                 requests.forget(dev);
             }
-            Ok(Message::InputReport { dev, report }) => match devices.get_mut(&dev) {
+            Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
                     if let Some((endpoint, report)) = converter.input(report) {
                         if let Err(e) = handle.send_input(endpoint, report) {
@@ -1045,7 +1242,7 @@ fn run_session(
                         hex(&report)
                     );
                 }
-                if let Some((_, converter)) = devices.get_mut(&dev) {
+                if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
                     converter.report_reply(asked.report_type, asked.report_id, status, &report);
                 }
             }
@@ -1081,6 +1278,9 @@ fn run_session(
                     options.shared.radio_refused(node, frame_type);
                 }
             }
+            Ok(Message::DevDropped { address, status }) => {
+                options.shared.dev_dropped(node, &address, status);
+            }
             Ok(Message::LinkQuality { dev, rssi }) => {
                 options.shared.model().link_quality(
                     node,
@@ -1102,6 +1302,9 @@ fn run_session(
         }
     };
 
+    let Presenting {
+        devices, mut pairs, ..
+    } = presenting;
     for (dev, gone) in &devices {
         release(server, attach, node, *dev, gone, &mut pairs);
     }
@@ -1381,5 +1584,269 @@ fn main() -> Result<(), Box<dyn Error>> {
         update_wifi_listener(&mut listening, &server, &options, &active);
         start_new_nodes(&server, &options, &active);
         thread::sleep(NODE_SCAN_INTERVAL);
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+    use roamba::tunnel::message::{IdSource, Transport};
+    use serde_json::json;
+
+    const NODE: &str = "N1";
+    const GAMEPAD: [u8; 7] = [0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0];
+
+    fn options() -> Options {
+        let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        Options {
+            attach: Attach {
+                usbip: None,
+                ports: Arc::default(),
+            },
+            stats: false,
+            read_reports: false,
+            choices: Choices::default(),
+            shared: Arc::new(shared),
+            keys: None,
+            grace: Grace::default(),
+        }
+    }
+
+    fn pad(dev: u8, product_id: u16, name: &str) -> DevConnected {
+        DevConnected {
+            dev,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, dev],
+            id_source: IdSource::UsbIf,
+            vendor_id: if product_id == 0x09CC { 0x054C } else { 0x057E },
+            product_id,
+            version: 0x0100,
+            name: name.to_owned(),
+            descriptor: GAMEPAD.to_vec(),
+        }
+    }
+
+    fn ds4() -> DevConnected {
+        pad(0, 0x09CC, "Wireless Controller")
+    }
+
+    fn joycons() -> [DevConnected; 2] {
+        [pad(1, 0x2006, "Joy-Con (L)"), pad(2, 0x2007, "Joy-Con (R)")]
+    }
+
+    /// Presents `dev` as the session does when it connects.
+    fn connect(
+        presenting: &mut Presenting,
+        server: &Server,
+        options: &Options,
+        dev: &DevConnected,
+        outputs: &Sender<Message>,
+    ) {
+        let choices = options.shared.choices_for(&options.choices, dev);
+        presenting.present(server, options, NODE, dev, outputs, choices);
+    }
+
+    fn busid(presenting: &Presenting, dev: u8) -> String {
+        presenting.devices[&dev].0.busid().to_owned()
+    }
+
+    fn family(presenting: &Presenting, dev: u8) -> &'static str {
+        presenting.devices[&dev].1.family()
+    }
+
+    fn patch_device(options: &Options, dev: &DevConnected, patch: &serde_json::Value) {
+        let address = roamba::web::model::address_text(&dev.address);
+        options
+            .shared
+            .config()
+            .patch_device(&address, patch)
+            .unwrap();
+        options.shared.presentation_changed();
+    }
+
+    #[test]
+    fn reconnect_plugs_in_a_fresh_device_with_bluetooth_left_alone() {
+        let (server, options) = (Server::new(), options());
+        let (outputs, sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let dev = ds4();
+        connect(&mut presenting, &server, &options, &dev, &outputs);
+        let before = busid(&presenting, 0);
+        while sent.try_recv().is_ok() {}
+
+        assert_eq!(presenting.dev_of(&dev.address), Some(0));
+        let read = presenting.rebuild(&server, &options, NODE, &[0], &outputs);
+        assert_eq!(read, vec![0], "a DS4's reports are read again");
+        assert_ne!(busid(&presenting, 0), before, "a new virtual device");
+        assert_eq!(family(&presenting, 0), "DualShock 4");
+        // Only the fresh device's own output (its light) goes to the node:
+        // nothing that touches the Bluetooth link.
+        assert!(sent
+            .try_iter()
+            .all(|m| matches!(m, Message::OutputReport { .. } | Message::GetReport { .. })));
+        let model = options.shared.model();
+        assert_eq!(model.devices.len(), 1);
+        assert!(model.devices[0].connected);
+        assert_eq!(
+            model.devices[0].busid.as_deref(),
+            Some(busid(&presenting, 0).as_str())
+        );
+    }
+
+    #[test]
+    fn a_presentation_change_rebuilds_only_the_devices_it_changes() {
+        let (server, options) = (Server::new(), options());
+        let (outputs, _sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let dev = ds4();
+        let wii = pad(5, 0x0330, "Nintendo RVL-CNT-01-UC");
+        connect(&mut presenting, &server, &options, &dev, &outputs);
+        connect(&mut presenting, &server, &options, &wii, &outputs);
+        assert!(presenting.changed(&options).is_empty());
+
+        // The default to Xbox 360: the DS4 changes, the Wii U pad already is one.
+        options
+            .shared
+            .config()
+            .patch_settings(&json!({"controllers": {"presentation": "xbox360"}}))
+            .unwrap();
+        assert_eq!(presenting.changed(&options), vec![0]);
+        let wii_busid = busid(&presenting, 5);
+        presenting.rebuild(&server, &options, NODE, &[0], &outputs);
+        assert_eq!(
+            family(&presenting, 0),
+            "Xbox 360 controller, from DualShock 4"
+        );
+        assert_eq!(busid(&presenting, 5), wii_busid);
+        assert!(presenting.changed(&options).is_empty(), "applied");
+
+        // Its own setting back to native, then passthrough.
+        patch_device(&options, &dev, &json!({"presentation": "native"}));
+        assert_eq!(presenting.changed(&options), vec![0]);
+        presenting.rebuild(&server, &options, NODE, &[0], &outputs);
+        assert_eq!(family(&presenting, 0), "DualShock 4");
+        patch_device(&options, &dev, &json!({"presentation": "passthrough"}));
+        presenting.rebuild(
+            &server,
+            &options,
+            NODE,
+            &presenting.changed(&options),
+            &outputs,
+        );
+        assert_eq!(family(&presenting, 0), "HID passthrough");
+    }
+
+    #[test]
+    fn joycons_split_and_join_when_their_mode_changes() {
+        let (server, options) = (Server::new(), options());
+        let (outputs, _sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let [left, right] = joycons();
+        connect(&mut presenting, &server, &options, &left, &outputs);
+        connect(&mut presenting, &server, &options, &right, &outputs);
+        let paired = busid(&presenting, 1);
+        assert_eq!(busid(&presenting, 2), paired, "one pair device");
+        assert_eq!(presenting.pairs.len(), 1);
+
+        // Reconnecting either half rebuilds the pair device.
+        presenting.rebuild(&server, &options, NODE, &[2], &outputs);
+        let rebuilt = busid(&presenting, 1);
+        assert_ne!(rebuilt, paired);
+        assert_eq!(busid(&presenting, 2), rebuilt);
+        assert_eq!(presenting.pairs.len(), 1);
+
+        // Pair → single (the default): the pair goes, each half gets its own.
+        options
+            .shared
+            .config()
+            .patch_settings(&json!({"controllers": {"joycon": "single"}}))
+            .unwrap();
+        let changed = presenting.changed(&options);
+        assert_eq!(changed, vec![1, 2]);
+        presenting.rebuild(&server, &options, NODE, &changed, &outputs);
+        assert_ne!(busid(&presenting, 1), busid(&presenting, 2));
+        assert_ne!(busid(&presenting, 1), rebuilt);
+        assert_ne!(busid(&presenting, 2), rebuilt);
+
+        // Single → pair for one half only: it becomes a pair device of its
+        // own, waiting for its partner; the other stays single.
+        let single_right = busid(&presenting, 2);
+        patch_device(&options, &left, &json!({"joycon": "pair"}));
+        let changed = presenting.changed(&options);
+        assert_eq!(changed, vec![1]);
+        let single_left = busid(&presenting, 1);
+        presenting.rebuild(&server, &options, NODE, &changed, &outputs);
+        assert_ne!(busid(&presenting, 1), single_left);
+        assert_eq!(busid(&presenting, 2), single_right);
+        assert_ne!(busid(&presenting, 1), single_right, "not into the single");
+
+        // And the other: it joins the first.
+        patch_device(&options, &right, &json!({"joycon": "pair"}));
+        let changed = presenting.changed(&options);
+        assert_eq!(changed, vec![2]);
+        presenting.rebuild(&server, &options, NODE, &changed, &outputs);
+        assert_eq!(busid(&presenting, 1), busid(&presenting, 2));
+        assert_eq!(presenting.pairs.len(), 1);
+    }
+
+    #[test]
+    fn a_disconnect_after_reconnect_bluetooth_is_held_whatever_the_reason() {
+        let (server, options) = (Server::new(), options());
+        let (outputs, sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let dev = ds4();
+        let shared = &options.shared;
+        shared.node_attached(NODE, outputs.clone());
+        shared
+            .model()
+            .node_found(NODE, roamba::web::model::Link::Usb);
+        shared.model().node_hello(NODE, [0, 11, 1], 1, 4);
+        connect(&mut presenting, &server, &options, &dev, &outputs);
+        while sent.try_recv().is_ok() {}
+
+        let address = roamba::web::model::address_text(&dev.address);
+        shared.reconnect_bluetooth(&address).unwrap();
+        assert_eq!(
+            sent.try_recv().unwrap(),
+            Message::DevDrop {
+                address: dev.address
+            }
+        );
+        // 0x13: the remote ended it, which otherwise isn't held.
+        presenting.disconnected(&server, &options, NODE, 0, 0x13);
+        assert!(presenting.devices.is_empty());
+        assert_eq!(lock_grace(&options.grace).len(), 1, "held");
+
+        // Without asking first, the same reason isn't held.
+        let other = pad(3, 0x09CC, "Wireless Controller");
+        connect(&mut presenting, &server, &options, &other, &outputs);
+        presenting.disconnected(&server, &options, NODE, 3, 0x13);
+        assert_eq!(lock_grace(&options.grace).len(), 1, "released");
+    }
+
+    #[test]
+    fn a_joycon_pair_is_never_held_even_after_reconnect_bluetooth() {
+        let (server, options) = (Server::new(), options());
+        let (outputs, _sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let shared = &options.shared;
+        shared.node_attached(NODE, outputs.clone());
+        shared
+            .model()
+            .node_found(NODE, roamba::web::model::Link::Usb);
+        shared.model().node_hello(NODE, [0, 11, 2], 1, 4);
+        let [left, right] = joycons();
+        connect(&mut presenting, &server, &options, &left, &outputs);
+        connect(&mut presenting, &server, &options, &right, &outputs);
+        let address = roamba::web::model::address_text(&left.address);
+        shared.reconnect_bluetooth(&address).unwrap();
+        presenting.disconnected(&server, &options, NODE, 1, 0x16);
+        assert!(lock_grace(&options.grace).is_empty());
     }
 }

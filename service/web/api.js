@@ -405,6 +405,23 @@ export async function forgetDevice(address) {
   }
 }
 
+// ---------- device actions ----------
+// action: 'reconnect' (unplug and plug in again, in Windows) | 'reconnect-bluetooth' (the node drops the link, tunnel
+// §16). The service answers 202 at once; a Bluetooth reconnect's progress is the device's `bluetooth_reconnect`.
+export async function deviceAction(address, action) {
+  const key = action + ':' + address;
+  setSaved(key, { state: 'saving' });
+  try {
+    await backend.send('POST', '/devices/' + address + '/' + action, {});
+    setSaved(key, { state: 'saved', applies: 'now' });
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+
 // ---------- node settings (service: tunnel §13) ----------
 // partial: { name, signal_offset_db } kept by the service; { max_devices, status_light, tx_power_dbm } sent to the node,
 // which answers with its full list (in the node's `settings` in the state).

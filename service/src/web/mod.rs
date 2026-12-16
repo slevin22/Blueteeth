@@ -14,6 +14,8 @@
 //!   settings.
 //! - [`identity`]: the shared Bluetooth identity, copied to every node.
 //! - [`rooms`]: choosing which node a device connects through, by signal.
+//! - [`reconnect`]: the Devices page's Reconnect and Reconnect Bluetooth,
+//!   and presentation changes that take effect at once.
 //! - [`tools`]: the file tools' routes and where their files go:
 //!   [`backup`] (export and import pairings), [`diagnostics`] (the
 //!   diagnostics file) and [`reset`] (settings back to defaults).
@@ -26,6 +28,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
@@ -48,6 +51,7 @@ pub mod identity;
 pub mod logs;
 pub mod model;
 pub mod pairing;
+pub mod reconnect;
 pub mod reset;
 pub mod rooms;
 pub mod settings;
@@ -150,6 +154,11 @@ pub struct Shared {
     rooms: Mutex<rooms::Rooms>,
     /// Wakes the room chooser's thread when a burst starts.
     room_wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    /// Reconnects asked for from the window, and Bluetooth drops under way.
+    reconnects: Mutex<reconnect::Reconnects>,
+    /// Counts changes to the settings that decide how devices are
+    /// presented; node threads compare it to rebuild what changed.
+    presentation_epoch: AtomicU64,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -186,6 +195,8 @@ impl Shared {
             identity_file: Mutex::new(None),
             rooms: Mutex::new(rooms::Rooms::default()),
             room_wake: Mutex::new(None),
+            reconnects: Mutex::new(reconnect::Reconnects::default()),
+            presentation_epoch: AtomicU64::new(0),
             config: Mutex::new(config),
             config_path,
             logs,
@@ -244,6 +255,7 @@ impl Shared {
     pub fn node_detached(&self, serial: &str) {
         self.outputs().remove(serial);
         self.requests().remove(serial);
+        let _ = self.take_reconnects(serial); // its devices are unplugged anyway
         self.radio_gone(serial);
     }
 
