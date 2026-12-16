@@ -96,9 +96,11 @@ export default function home({ chip }) {
         const addr = assigned[n];
         const d = addr && st.devices.find((x) => x.address === addr);
         return h('a', { class: 'prow', href: '#/players' },
-          h('span', { class: 'disc sm22 ' + (d ? 'on' : 'free'), 'aria-hidden': 'true' }, n),
-          h('span', { class: 'ell' }, d ? devLabel(d) : 'Free'),
-          h('span', { class: 'sm muted' }, d ? (d.settings.player === 'auto' ? 'auto' : 'pinned') : ''));
+          h('span', { class: 'disc sm22 ' + (d ? 'on' : addr ? 'off' : 'free'), 'aria-hidden': 'true' }, n),
+          // Pinned to a device that hasn't connected since the service started:
+          // the slot is kept for it, so it isn't Free.
+          h('span', { class: 'ell' }, d ? devLabel(d) : addr ? 'Device …' + addr.slice(-5) : 'Free'),
+          h('span', { class: 'sm muted' }, d ? (d.settings.player === 'auto' ? 'auto' : 'pinned') : addr ? 'pinned · away' : ''));
       })));
 
   const recent = h('section', { class: 'panel', 'aria-labelledby': 'ev-h' },

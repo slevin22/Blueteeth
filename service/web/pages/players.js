@@ -25,13 +25,16 @@ export default function players({ chip }) {
     const chosen = n === sel;
     return h('button', {
       type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen,
-      'aria-label': 'Player ' + n + (d ? ': ' + devLabel(d) : ': free'), onclick: () => { store.ui.slot = n; emit(); },
+      'aria-label': 'Player ' + n + (d ? ': ' + devLabel(d) : assigned[n] ? ': kept for device ' + assigned[n] + ', away' : ': free'), onclick: () => { store.ui.slot = n; emit(); },
     },
       h('span', { class: 'bignum' }, n),
       d ? [h('span', { class: 'bigdisc' + (d.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
         h('span', { class: 'strong center' }, devLabel(d)),
         h('span', { class: 'sm muted' }, (d.settings.player === 'auto' ? 'auto' : 'pinned') + ' · ' + (d.connected ? 'connected' : 'asleep'))]
-        : [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'), h('span', { class: 'sm muted' }, 'next device to connect')]);
+        : assigned[n]
+          // Pinned to a device not seen since the service started: kept for it.
+          ? [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, 'Device …' + assigned[n].slice(-5)), h('span', { class: 'sm muted' }, 'pinned · away')]
+          : [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'), h('span', { class: 'sm muted' }, 'next device to connect')]);
   });
 
   const top = h('section', { class: 'panel c-tl pl-top', 'aria-labelledby': 'p-h' },

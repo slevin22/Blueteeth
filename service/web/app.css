@@ -129,6 +129,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .disc.weak{background:var(--changed);color:var(--page)}
 .disc.ring{border:2px solid var(--live);color:var(--live)}
 .disc.free{border:1.5px dashed var(--edge);color:var(--muted)}
+.disc.off{border:1.5px solid var(--skipped);color:var(--muted)}
 .disc.sm22{width:22px;height:22px;font-size:12px}
 .disc.sm22.on{box-shadow:none}
 
