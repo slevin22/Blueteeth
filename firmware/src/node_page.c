@@ -106,7 +106,7 @@ static void page_serial4(char out[5])
 
 static struct netif *page_ap_netif(void)
 {
-    return &cyw43_state.netif[CYW43_ITF_AP];
+    return wifi_ap_netif();
 }
 
 // page_out is free again once `c` no longer needs it.
@@ -519,9 +519,7 @@ static void setup_close(void)
         }
     }
     setup_net_stop();
-    cyw43_arch_disable_ap_mode();
-    // Removing the access point's interface left lwIP without a default.
-    netif_set_default(&cyw43_state.netif[CYW43_ITF_STA]);
+    wifi_ap_stop();
     setup_state = SETUP_OFF;
     memset(setup_token, 0, sizeof setup_token);
     btstack_run_loop_remove_timer(&setup_timer);
@@ -560,11 +558,9 @@ static void setup_open(void)
     page_serial4(serial4);
     char ssid[32];
     snprintf(ssid, sizeof ssid, "RoamBT-setup-%s", serial4);
-    cyw43_arch_enable_ap_mode(ssid, NULL, CYW43_AUTH_OPEN);
-    if (!setup_net_start(page_ap_netif())) {
+    if (!wifi_ap_start(ssid) || !setup_net_start(page_ap_netif())) {
         printf("[setup] can't start the setup network's DHCP and DNS\n");
-        cyw43_arch_disable_ap_mode();
-        netif_set_default(&cyw43_state.netif[CYW43_ITF_STA]);
+        wifi_ap_stop();
         setup_state = SETUP_OFF;
         wifi_pause(false);
         return;

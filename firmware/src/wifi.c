@@ -498,6 +498,29 @@ void wifi_get_state(wifi_state_t *state)
     }
 }
 
+bool wifi_ap_start(const char *ssid)
+{
+    cyw43_arch_enable_ap_mode(ssid, NULL, CYW43_AUTH_OPEN);
+    return true;
+}
+
+void wifi_ap_stop(void)
+{
+    cyw43_arch_disable_ap_mode();
+    // Removing the access point's interface left lwIP without a default.
+    netif_set_default(&cyw43_state.netif[CYW43_ITF_STA]);
+}
+
+struct netif *wifi_ap_netif(void)
+{
+    return &cyw43_state.netif[CYW43_ITF_AP];
+}
+
+bool wifi_sta_link_up(void)
+{
+    return cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_UP;
+}
+
 void wifi_print_status(void)
 {
     if (!wifi_configured) {

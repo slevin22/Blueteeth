@@ -30,6 +30,7 @@
 #include "tunnel_msg.h"
 #include "tunnel_node.h"
 #include "usb_link.h"
+#include "wifi.h"
 
 // =============================================================================
 // Constants
@@ -825,7 +826,7 @@ static void net_beacon_listen(void)
 
 static void net_on_timer(btstack_timer_source_t *timer)
 {
-    bool wifi_up = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_UP;
+    bool wifi_up = wifi_sta_link_up();
     bool on_usb  = usb_link_service_present();
     uint32_t now = net_now_ms();
 
