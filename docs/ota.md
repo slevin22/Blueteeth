@@ -1,0 +1,103 @@
+# Firmware updates over the tunnel (OTA)
+
+Owner request, 2026-12-16: update a node's firmware from Roamba (the window), over whichever link
+the node is on (USB or Wi-Fi), without picotool or the BOOTSEL button.
+
+Based on Raspberry Pi's `pico-examples/pico_w/wifi/ota_update` (RP2350 A/B partitions and
+"try before you buy"), adapted to the Roamba tunnel.
+
+## 1. Flash layout
+
+The Pico Plus 2 W has 16 MB of flash. A partition table splits the start of it into two app
+partitions; the rest stays unpartitioned, so the BTstack storage at the very end (bonds,
+Switch 2 controllers, Wi-Fi network and node key, `PICO_FLASH_BANK_STORAGE_OFFSET` =
+16 MB − 8 KB) is never touched by an update or by installing the table.
+
+| # | Name | Start | Size | Families |
+|---|---|---|---|---|
+| 0 | Roamba A | 32 KB | 4 MB | rp2350-arm-s |
+| 1 | Roamba B (linked to A) | after A | 4 MB | rp2350-arm-s |
+| – | unpartitioned | rest | ~8 MB | absolute |
+
+The firmware is about 1.1 MB today, so 4 MB leaves plenty of room. The Wi-Fi chip's firmware
+stays built into the image (no separate CYW43 partition): one file per update.
+
+`firmware/partitions.json` holds the table; `picotool partition create` turns it into
+`roamba_pt.uf2` at build time.
+
+## 2. Images
+
+- Built with `PICO_CRT0_IMAGE_TYPE_TBYB=1`: a newly installed image boots on trial.
+- On a boot after an update (`rom_get_last_boot_type() == BOOT_TYPE_FLASH_UPDATE`) the node
+  calls `rom_explicit_buy` once it's working: Bluetooth stack up and either the USB tunnel open
+  or Wi-Fi joined. If that doesn't happen within the bootrom's trial window (16.7 s), the
+  watchdog restarts it into the previous image. A bad update therefore can't leave a node
+  stuck, and BOOTSEL (in ROM) always remains as a last resort.
+- Not signed. Secure boot needs OTP fuses to be burned, which can't be undone; not worth it
+  for v1. Who may update is decided by the link instead (§4).
+
+## 3. Protocol (tunnel messages 0x77–0x7C)
+
+Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted records (§8 of
+`protocol/tunnel.md`).
+
+| ID | Name | Direction | Payload |
+|---|---|---|---|
+| 0x77 | `UPDATE_BEGIN` | service → node | size u32, sha256 [32], version major/minor/patch u8×3 |
+| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table), chunk u16 (largest data chunk it accepts) |
+| 0x79 | `UPDATE_DATA` | service → node | offset u32, data (≤ chunk bytes) |
+| 0x7A | `UPDATE_ACK` | node → service | offset u32 of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error) |
+| 0x7B | `UPDATE_END` | service → node | none |
+| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error) |
+
+- The image sent is the binary for partition A/B, taken from the build's UF2 (family
+  `rp2350-arm-s`, blocks in address order, gaps filled with 0xFF). The service checks the UF2's
+  family and that it's a Roamba image before sending.
+- `UPDATE_BEGIN`: the node finds the other partition with `rom_get_uf2_target_partition`,
+  checks the size fits, and answers `UPDATE_READY`. Controllers on the node are disconnected
+  first: erasing and writing flash stops code running from flash on both cores, which would
+  break Bluetooth timing. They reconnect on their own after the restart (about 20 s in all).
+- `UPDATE_DATA` is acknowledged one at a time (`UPDATE_ACK`), with the chunk set to 1024 bytes.
+  The node erases each 4 KB sector as it reaches it and writes in 256-byte pages
+  (`rom_flash_op`, absolute addresses).
+- `UPDATE_END`: the node hashes the whole written image (SHA-256 by the RP2350's hardware,
+  `pico_sha256`) and compares with `UPDATE_BEGIN`'s. On a match it answers `UPDATE_DONE` 0,
+  waits ~200 ms for that to leave, and restarts into the new partition with
+  `rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE, …, partition start in XIP, 0)`.
+- If the link drops mid-update, nothing changes: the running image is untouched and the next
+  `UPDATE_BEGIN` starts over.
+
+## 4. Who may update
+
+- Over USB: whoever has the service (as today with picotool).
+- Over Wi-Fi: only the service holding the node's key, since every frame is authenticated by
+  the encrypted link. The node refuses `UPDATE_BEGIN` on any other path.
+
+## 5. Service and window
+
+- `POST /api/v1/nodes/<serial>/update` with no body: the service sends the firmware it ships
+  with (for development: the newest build in `~/.cache/roamba/firmware/pimoroni/roamba_m4.uf2`,
+  later the copy the installer puts beside the service).
+- State gains `update: {state: idle|sending|verifying|restarting|done|failed, percent, error}`
+  per node, and `firmware_available` (the version the service would install).
+- The window's node card shows "Update to 0.9.0" when `firmware_available` is newer than the
+  node's firmware, a progress bar while sending, and the result.
+- After `UPDATE_DONE` 0, the service expects the node back within 30 s on the new version, and
+  reports "rolled back" if it comes back on the old one.
+
+## 6. First install (once per node, by USB)
+
+Each node needs one last ordinary flash to set up the partition table:
+
+1. `picotool load roamba_pt.uf2`, then `picotool reboot -u` (installs the table, back to
+   BOOTSEL).
+2. `picotool load -x roamba_m4.uf2` (goes into partition A).
+
+The end of flash isn't partitioned or written, so pairings, saved controllers, the Wi-Fi
+network and the node key all survive. A node without the table answers `UPDATE_READY` 3 and
+the window says it needs a USB flash first.
+
+## 7. Also fixes
+
+With two nodes plugged in, picotool can't pick one by serial (both share Roamba's USB IDs).
+Updating through the service targets a node by its serial, so this goes away.
