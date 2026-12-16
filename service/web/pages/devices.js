@@ -284,6 +284,8 @@ function detail(st, d, features, weakDbm) {
   const where = nNodes === 1 ? 'the node' : nNodes > 1 ? 'all ' + nNodes + ' nodes' : 'every node';
 
   return h('section', { class: 'panel c-tr detail', 'aria-labelledby': 'det-h' },
+    backLink(),
+    h('h2', { id: 'det-h', class: 'sr', 'data-focus': '' }, devLabel(d)),
     h('div', { class: 'between wrap gap12' },
       h('div', { class: 'grow' },
         h('label', { for: 'nm', class: 'lbl block' }, 'Name'),
@@ -294,7 +296,7 @@ function detail(st, d, features, weakDbm) {
             patchDevice(d.address, { name: !v || v === own ? null : v });
           },
         }),
-        h('h2', { id: 'det-h', class: 'status' }, status),
+        h('p', { class: 'status' }, status),
         roomLine(d) ? h('p', { class: 'sm nomar' }, roomLine(d)) : null,
         roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t))),
       savedBadge(store, key)),
@@ -356,6 +358,9 @@ function detail(st, d, features, weakDbm) {
       diagOpen && d.connected ? diagnosePanel(d) : null));
 }
 
+// On a phone the list and one device take turns (app.css .split): this goes back to the list.
+const backLink = () => h('a', { class: 'back', href: '#/devices' }, '← All devices');
+
 export default function devices({ route, chip }) {
   const st = store.state;
   const weakSet = store.settings?.roaming?.weak_dbm;
@@ -375,7 +380,7 @@ export default function devices({ route, chip }) {
 
   let right;
   if (cur) right = detail(st, cur, st.features || {}, weakDbm);
-  else right = h('section', { class: 'panel c-tr detail' }, route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Pair to pair one.', 'info'));
+  else right = h('section', { class: 'panel c-tr detail' }, backLink(), route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Pair to pair one.', 'info'));
 
-  return h('main', { class: 'main' }, h('div', { class: 'row grow' }, list, right));
+  return h('main', { class: 'main split' + (route.arg ? ' picked' : '') }, h('div', { class: 'row grow' }, list, right));
 }

@@ -68,7 +68,10 @@ function card(st, n, sel, newest) {
   ];
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push(['Bluetooth', id.address, id.shared === false ? 'changed' : '']);
-  return h('button', { type: 'button', class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), 'aria-pressed': on, onclick: () => { store.ui.node = n.serial; emit(); } },
+  // A link with a short name: the whole card read out would be far too long (the details follow it).
+  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.plugged_in ? linkName(n) + ', ' + text : 'not plugged in') + (old ? ', firmware update available' : '');
+  return h('a', { class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), href: '#/nodes/' + encodeURIComponent(n.serial), 'aria-current': on ? 'true' : null, 'aria-label': label,
+    onclick: () => { store.ui.node = n.serial; } },
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
       bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
     h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + (n.plugged_in ? linkName(n) : 'not plugged in')),
@@ -344,11 +347,12 @@ function settingsSection(st, n, f) {
       actMsg));
 }
 
-export default function nodes({ chip }) {
+export default function nodes({ route, chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
   const newest = newestFirmware(st);
-  const sel = st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];
+  const picked = route.arg && st.nodes.find((n) => n.serial === route.arg);
+  const sel = picked || st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
     h('span', { class: 'muted' }, 'The Picos that listen in each room. All share one Bluetooth identity, so a device can\'t tell them apart.'));
@@ -360,8 +364,9 @@ export default function nodes({ chip }) {
       h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')));
 
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
+    h('a', { class: 'back', href: '#/nodes' }, '← All nodes'),
     h('div', { class: 'between wrap gap12' },
-      h('h2', { id: 'ns-h', class: 'h2' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
+      h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
@@ -369,5 +374,6 @@ export default function nodes({ chip }) {
     f.ota ? updateSection(st, sel) : null,
     f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
-  return h('main', { class: 'main' }, head, cards, settings);
+  // On a phone the cards and one node's settings take turns (app.css .split).
+  return h('main', { class: 'main split' + (picked ? ' picked' : '') }, head, cards, settings);
 }

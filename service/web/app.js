@@ -37,11 +37,52 @@ function logo() {
     s('path', { fill: 'none', stroke: 'var(--brand)', 'stroke-width': 1.5, 'stroke-linecap': 'round', d: 'M19.6 5.4 22.4 2.6' }));
 }
 
-function nav() {
-  return h('nav', { class: 'nav', 'aria-label': 'Roamba' },
-    h('a', { class: 'logo', href: '#/', 'aria-label': 'Roamba home' }, logo()),
-    NAV.map(([id, label, href, d]) => h('a', { class: 'navi', href, 'aria-current': id === route.page ? 'page' : null }, icon(d), h('span', null, label))));
+// On a phone the bar holds these four and More, which lists the rest.
+const PRIMARY = ['home', 'devices', 'players', 'pair'];
+let moreOpen = false;
+
+function closeMore(refocus) {
+  if (!moreOpen) return;
+  moreOpen = false;
+  render();
+  if (refocus) { const b = document.getElementById('morebtn'); if (b) b.focus(); }
 }
+
+function moreKeys(e) {
+  const items = Array.from(document.querySelectorAll('#moremenu a'));
+  const i = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') { e.preventDefault(); closeMore(true); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = items.length;
+    const next = i < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+    items[next].focus();
+  } else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1].focus(); }
+}
+
+function nav() {
+  const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === route.page ? 'page' : null }, icon(d), h('span', null, label));
+  const rest = NAV.filter((n) => !PRIMARY.includes(n[0]));
+  const inMore = rest.some((n) => n[0] === route.page);
+  return h('nav', { class: 'nav', 'aria-label': 'Roamba', 'data-key': 'nav', 'data-view': '' },
+    h('a', { class: 'logo', href: '#/', 'aria-label': 'Roamba home' }, logo()),
+    NAV.map(link),
+    h('button', { type: 'button', id: 'morebtn', class: 'navi navmore' + (inMore ? ' cur' : ''), 'aria-expanded': moreOpen ? 'true' : 'false', 'aria-controls': 'moremenu',
+      'aria-label': inMore ? 'More pages, now on ' + TITLES[route.page] : 'More pages',
+      onkeydown: (e) => { if (e.key === 'Escape') closeMore(true); },
+      onclick: () => {
+        moreOpen = !moreOpen;
+        render();
+        if (moreOpen) { const cur = document.querySelector('#moremenu [aria-current="page"]') || document.querySelector('#moremenu a'); if (cur) cur.focus(); }
+      },
+    }, icon('M5 12h.01M12 12h.01M19 12h.01', 22, { 'stroke-width': 3 }), h('span', null, inMore ? TITLES[route.page] : 'More')),
+    moreOpen ? h('div', { id: 'moremenu', class: 'moremenu', role: 'group', 'aria-label': 'More pages', onkeydown: moreKeys },
+      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === route.page ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label))) : null);
+}
+
+// Clicking or tabbing anywhere outside More closes it.
+document.addEventListener('click', (e) => { if (moreOpen && !e.target.closest('#moremenu, #morebtn')) closeMore(false); });
+document.addEventListener('focusin', (e) => { if (moreOpen && !e.target.closest('#moremenu, #morebtn')) closeMore(false); });
 
 function chip() {
   return store.demo ? h('span', { class: 'chip demo', title: 'Opened with ?demo: this is made-up data, not the Roamba service' }, 'Demo data') : null;
@@ -122,19 +163,73 @@ function build() {
   }
   // A message page (signed out, can't start, can't reach the service) has nowhere else to go: no page bar.
   const msgPage = main.classList.contains('msgmain');
-  return h('div', { id: 'app', class: 'app' + (msgPage ? ' nonav' : '') }, msgPage ? null : nav(), main);
+  main.id = 'main';
+  // Headings that take focus keep tabindex in every build, or the next rebuild would take it away (and the focus).
+  main.setAttribute('tabindex', '-1');
+  for (const el of main.querySelectorAll('h1, [data-focus]')) el.setAttribute('tabindex', '-1');
+  return h('div', { id: 'app', class: 'app' + (msgPage ? ' nonav' : '') },
+    h('button', { type: 'button', class: 'skip', 'data-key': 'skip', 'data-view': '', onclick: () => focusPage(true) }, 'Skip to content'),
+    msgPage ? null : nav(), main);
 }
 
+const phone = () => window.matchMedia('(max-width: 640px)').matches;
+
+// The page's heading (or the one a page marks with data-focus, such as a device's on a phone) takes focus.
+function focusPage(preferMarked) {
+  const m = root.querySelector('main');
+  if (!m) return;
+  const t = (preferMarked !== false && m.querySelector('[data-focus]')) || m.querySelector('h1') || m;
+  t.focus({ preventScroll: true });
+}
+
+// What identifies a control well enough to find it again after the page is rebuilt.
+function focusKey(el) {
+  return { id: el.id || null, tag: el.nodeName, label: el.getAttribute('aria-label') || (el.textContent || '').trim(), dialog: !!el.closest('[role="alertdialog"]') };
+}
+function findByKey(k) {
+  if (!k) return null;
+  if (k.id) { const e = document.getElementById(k.id); if (e && root.contains(e)) return e; }
+  for (const e of root.querySelectorAll(k.tag)) {
+    if ((e.getAttribute('aria-label') || (e.textContent || '').trim()) === k.label && !e.disabled) return e;
+  }
+  return null;
+}
+let opener = null; // the control that opened the confirm now showing
+
+// When a rebuild removes the focused control (a confirm opening or closing, a button that changes),
+// focus goes to the closest sensible place instead of the top of the page.
+function keepFocus(before) {
+  if (!before || root.contains(document.activeElement) && document.activeElement !== document.body) return;
+  const dialog = root.querySelector('[role="alertdialog"]');
+  if (dialog && !before.dialog) {
+    const btns = dialog.querySelectorAll('button:not(:disabled)');
+    if (btns.length) { opener = before; btns[btns.length - 1].focus(); return; } // the safe choice (Keep, Cancel)
+  }
+  const again = findByKey(before) || (before.dialog && findByKey(opener));
+  if (before.dialog) opener = null;
+  if (again) { again.focus(); return; }
+  focusPage(false);
+}
+
+let lastPage = null;
 function render() {
   const neu = build();
   document.title = 'Roamba: ' + TITLES[route.page];
+  const a = document.activeElement;
+  const before = a && a !== document.body && root.contains(a) ? focusKey(a) : null;
   morph(root, neu);
   if (routeChanged) {
     routeChanged = false;
+    const samePage = lastPage === route.page;
+    lastPage = route.page;
+    // Picking another device or node on a wide window keeps the place; a new page, or a phone
+    // (where the list gives way to the detail), starts at the top with focus on its heading.
+    if (samePage && !phone()) { keepFocus(before); return; }
     window.scrollTo(0, 0);
-    const m = root.querySelector('main');
-    if (m) { m.setAttribute('tabindex', '-1'); m.focus({ preventScroll: true }); }
+    if (root.querySelector('main')) focusPage(!!route.arg);
+    return;
   }
+  keepFocus(before);
 }
 
 // Old links: #/add became #/pair.
@@ -149,6 +244,7 @@ async function go() {
   if (redirect()) return; // the hashchange that follows comes back here
   route = parseRoute();
   routeChanged = true;
+  moreOpen = false;
   if (!modules[route.page]) modules[route.page] = await loaders[route.page]();
   if (route.page === 'settings' || route.page === 'signal' || route.page === 'players') {
     // settings can change behind our back (tray, other window): refresh when entering
