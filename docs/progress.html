@@ -33,9 +33,9 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Controllers: 5 of 8 steps done</h1>
-<p class="lede">Step 5 (Switch) is committed; <b>your Joy-Con pair test is ready</b>. Next: <b>step 6, Steam controllers</b>. Updated <b id="upd">2026-12-15, after step 5</b>.</p>
-<div class="meter" aria-hidden="true"><span style="width:62.5%"></span><i style="width:3%"></i></div>
+<h1>Controllers: 6 of 8 steps done</h1>
+<p class="lede">Steps 5 and 6 are committed; <b>your Joy-Con pair test is ready</b>. Next: <b>step 7, Joy-Con 2</b> (needs new node firmware). Updated <b id="upd">2026-12-15, after step 6</b>.</p>
+<div class="meter" aria-hidden="true"><span style="width:75%"></span><i style="width:3%"></i></div>
 
 <table class="stack">
 <thead><tr><th>#</th><th>Step</th><th>Status</th><th>Notes</th></tr></thead>
@@ -60,8 +60,8 @@ const steps=[
 [3,'Generic gamepads as Xbox 360','done','Unit-tested only (no generic pad to hand).'],
 [4,'PlayStation: DS4, DualSense, Edge','done','Presented as the wired pads. Unit-tested only.'],
 [5,'Switch Pro and Joy-Con pair','done','Presented as a wired Pro Controller; a Joy-Con pair merges into one. Waiting for your Joy-Con test.'],
-[6,'Steam controllers','now','Starting: reading the research.'],
-[7,'Joy-Con 2 and Switch 2 Pro','wait','Needs new node firmware (custom BLE GATT client).'],
+[6,'Steam controllers','done','2015 (BLE firmware) and 2026 controllers presented as Xbox 360; lizard mode turned off. Unit-tested only.'],
+[7,'Joy-Con 2 and Switch 2 Pro','now','Starting. Needs new node firmware (custom BLE GATT client).'],
 [8,'Wii U Pro as Xbox 360','wait','']];
 const tasks=[
 ['done','Virtual devices can send reports of their own (for USB-only replies)'],

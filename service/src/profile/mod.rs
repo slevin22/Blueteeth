@@ -13,6 +13,8 @@
 //!   as their wired selves.
 //! - [`switch`]: Switch Pro Controller and Joy-Con pairs, presented as a
 //!   wired Pro Controller.
+//! - [`steam`]: Steam Controllers (2015 BLE, 2026), presented as an Xbox
+//!   360 controller.
 //! - [`generic`]: other standard gamepads, also presented as an Xbox 360
 //!   controller.
 //!
@@ -22,6 +24,7 @@
 pub mod generic;
 mod pad;
 pub mod playstation;
+pub mod steam;
 pub mod switch;
 pub mod xbox;
 
@@ -56,6 +59,8 @@ pub enum Converter {
     DualSense(Box<playstation::dualsense::Converter>),
     /// A Switch controller's reports become a wired Pro Controller's.
     Switch(Box<switch::Converter>),
+    /// A Steam Controller's reports become Xbox 360 reports.
+    Steam(Box<steam::Converter>),
 }
 
 /// The owner's choices about how devices are presented.
@@ -90,13 +95,16 @@ impl Converter {
             Self::Ds4(converter) => converter.input(&report),
             Self::DualSense(converter) => converter.input(&report),
             Self::Switch(converter) => converter.input(&report),
+            Self::Steam(converter) => converter.input(&report),
         }
     }
 
     /// Does what is due without waiting for input (sending queued output).
     pub fn tick(&mut self, now: Instant) {
-        if let Self::Switch(converter) = self {
-            converter.tick(now);
+        match self {
+            Self::Switch(converter) => converter.tick(now),
+            Self::Steam(converter) => converter.tick(now),
+            _ => {}
         }
     }
 
@@ -104,6 +112,7 @@ impl Converter {
     pub fn wake_at(&self) -> Option<Instant> {
         match self {
             Self::Switch(converter) => converter.wake_at(),
+            Self::Steam(converter) => converter.wake_at(),
             _ => None,
         }
     }
@@ -129,7 +138,11 @@ impl Converter {
     /// report type and ID. Their answers go to [`Self::report_reply`].
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
         match self {
-            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) | Self::Switch(_) => Vec::new(),
+            Self::Passthrough
+            | Self::Xbox(_)
+            | Self::Generic(_)
+            | Self::Switch(_)
+            | Self::Steam(_) => Vec::new(),
             Self::Ds4(converter) => converter.wanted_reports(),
             Self::DualSense(converter) => converter.wanted_reports(),
         }
@@ -145,7 +158,11 @@ impl Converter {
         report: &[u8],
     ) {
         match self {
-            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) | Self::Switch(_) => {
+            Self::Passthrough
+            | Self::Xbox(_)
+            | Self::Generic(_)
+            | Self::Switch(_)
+            | Self::Steam(_) => {
                 let _ = (report_type, report_id, status, report);
             }
             Self::Ds4(converter) => {
@@ -170,6 +187,7 @@ impl Converter {
             Self::Ds4(_) => "DualShock 4",
             Self::DualSense(_) => "DualSense",
             Self::Switch(converter) => converter.family(),
+            Self::Steam(converter) => converter.family(),
         }
     }
 }
@@ -212,6 +230,13 @@ pub fn build(
             return Ok(Presented {
                 device,
                 converter: Converter::Switch(Box::new(converter)),
+            });
+        }
+        if let Some(model) = steam::model(dev) {
+            let (device, converter) = steam::build(dev, model, outputs)?;
+            return Ok(Presented {
+                device,
+                converter: Converter::Steam(Box::new(converter)),
             });
         }
         if let Some(converter) = generic::Converter::for_device(dev) {

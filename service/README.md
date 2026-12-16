@@ -31,6 +31,7 @@ usbip-win2. It runs as a console program for now.
 | `src/profile/pad.rs` | Stick, trigger and hat scaling shared by the Xbox 360 profiles |
 | `src/profile/playstation/` | DS4, DualSense and Edge → their wired USB selves (`docs/tests/playstation.md`) |
 | `src/profile/switch/` | Switch Pro Controller and Joy-Con pairs → a wired Pro Controller (`docs/tests/switch.md`) |
+| `src/profile/steam.rs` | Steam Controllers (2015 BLE, 2026) → Xbox 360 (`docs/tests/steam.md`) |
 | `src/bin/usbip-demo.rs` | Runs the M2 demo |
 | `src/bin/tunnel-check.rs` | Opens each node's tunnel (fence, `SYNC`), checks `ERROR` answers, times `PING`; `--watch SECONDS` shows devices and report rates |
 | `tests/usbip_enumeration.rs` | Acts as a USB/IP client over TCP |
