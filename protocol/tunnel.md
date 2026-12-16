@@ -383,3 +383,18 @@ connected, by USB or Wi-Fi.
 Messages 0x77–0x7C update a node's firmware over either link. The layout, flow and statuses
 are in `docs/ota.md` §3. All integers are little-endian. A node built without update support
 answers them with `ERROR` (unknown type).
+
+## 10. Bluetooth on or off (firmware 0.9.2)
+
+The Nodes page's "disable" switch turns a node's Bluetooth off, dropping every connection
+through it; Wi-Fi and the tunnel carry on.
+
+- `BLUETOOTH_SET` (0x7D), service → node: enabled u8 (0 = off, 1 = on). Any other length or
+  value gets `ERROR` 2.
+- `BLUETOOTH_STATE` (0x7E), node → service: enabled u8. Sent after every SYNC (after HELLO),
+  in answer to every `BLUETOOTH_SET` (even when nothing changed), and when the console's
+  `radio on|off` changes it.
+
+The node keeps the setting in flash, so a disabled node stays disabled across restarts, before
+the service has talked to it. The service also remembers it per node and sends `BLUETOOTH_SET`
+when a node's `BLUETOOTH_STATE` disagrees with it.

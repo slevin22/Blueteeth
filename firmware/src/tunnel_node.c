@@ -16,6 +16,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "pico/time.h"
+#include "radio.h"
 #include "switch2.h"
 #include "usb_link.h"
 #if ROAMBA_WIFI
@@ -312,9 +313,16 @@ static void tunnel_node_ota_restart(btstack_timer_source_t *timer)
 }
 #endif
 
+static void tunnel_node_send_radio(void)
+{
+    tunnel_node_payload[0] = radio_enabled() ? 1 : 0;
+    tunnel_node_send(TUNNEL_TYPE_BLUETOOTH_STATE, 1, time_us_32());
+}
+
 static void tunnel_node_on_sync(void)
 {
     tunnel_node_send_hello();
+    tunnel_node_send_radio();
 #if ROAMBA_OTA
     ota_service_reached(); // a new image on trial is working: keep it
 #endif
@@ -624,6 +632,14 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         }
         break;
 #endif
+    case TUNNEL_TYPE_BLUETOOTH_SET:
+        if (frame->length == 1 && frame->payload[0] <= 1) {
+            radio_set_enabled(frame->payload[0] == 1);
+            tunnel_node_send_radio(); // answers even when nothing changed
+        } else {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        break;
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:
         break; // the node doesn't ping, and has nothing to retry
@@ -631,6 +647,11 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         tunnel_node_send_error(TUNNEL_ERROR_UNKNOWN_TYPE, frame);
         break;
     }
+}
+
+void tunnel_node_radio_changed(void)
+{
+    tunnel_node_send_radio();
 }
 
 void tunnel_node_print_status(void)

@@ -21,6 +21,10 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "identity.h"
+#include "radio.h"
+#if ROAMBA_USB_LINK
+#include "tunnel_node.h"
+#endif
 #include "report_log.h"
 #if ROAMBA_USB_LINK
 #include "usb_link.h"
@@ -186,11 +190,20 @@ static void console_execute(const char *line)
         report_log_set_printing(false);
         printf("report lines off (stats still collected)\n");
     } else if (strcmp(line, "radio on") == 0) {
-        identity_power_on();
-        printf("radio on\n");
+        // Same as the Nodes page's switch, and remembered like it.
+        if (!radio_set_enabled(true)) {
+            printf("radio already on\n");
+        }
+#if ROAMBA_USB_LINK
+        tunnel_node_radio_changed();
+#endif
     } else if (strcmp(line, "radio off") == 0) {
-        hci_power_control(HCI_POWER_OFF);
-        printf("radio off\n");
+        if (!radio_set_enabled(false)) {
+            printf("radio already off\n");
+        }
+#if ROAMBA_USB_LINK
+        tunnel_node_radio_changed();
+#endif
 #if ROAMBA_WIFI
     } else if (strcmp(line, "wifi") == 0) {
         wifi_print_status();

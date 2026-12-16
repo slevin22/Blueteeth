@@ -114,4 +114,7 @@ static inline void tunnel_node_wifi_changed(void) {}
 // Prints the device table and frame counts (console `usb`).
 void tunnel_node_print_status(void);
 
+// Bluetooth was switched on or off from the console: tells the service.
+void tunnel_node_radio_changed(void);
+
 #endif // TUNNEL_NODE_H

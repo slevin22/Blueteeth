@@ -99,6 +99,7 @@ set(M1_SOURCES
     src/hid_classic.c
     src/hid_le.c
     src/identity.c
+    src/radio.c
     src/report_log.c
     src/report_stats.c
     src/switch2.c
@@ -160,7 +161,7 @@ target_include_directories(roamba_m4 PRIVATE config/usb src config)
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
 set(ROAMBA_VERSION_MINOR 9)
-set(ROAMBA_VERSION_PATCH 1)
+set(ROAMBA_VERSION_PATCH 2)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 

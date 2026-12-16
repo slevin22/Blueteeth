@@ -54,6 +54,10 @@ enum {
     TUNNEL_TYPE_UPDATE_END   = 0x7B, // service → node: no payload
     TUNNEL_TYPE_UPDATE_DONE  = 0x7C, // node → service: status u8
 
+    // Bluetooth on or off for this node (the Nodes page's switch, §10).
+    TUNNEL_TYPE_BLUETOOTH_SET   = 0x7D, // service → node: enabled u8 (0 or 1)
+    TUNNEL_TYPE_BLUETOOTH_STATE = 0x7E, // node → service: enabled u8, after SYNC and on change
+
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
 

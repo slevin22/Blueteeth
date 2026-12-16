@@ -27,6 +27,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "identity.h"
+#include "radio.h"
 #include "pico/cyw43_arch.h"
 #if ROAMBA_WIFI
 #include "net_link.h"
@@ -162,7 +163,7 @@ int main(void)
 #if ROAMBA_OTA
     ota_init();
 #endif
-    identity_power_on();
+    radio_start(); // Bluetooth on, unless switched off from the Nodes page
 #if ROAMBA_WIFI
     wifi_init();
     net_link_init();
