@@ -828,3 +828,95 @@ reject <name> <serial> <node key> <beacon>
 A `beacon` line must encode to exactly those bytes and be accepted by that node with those
 fields; a `reject` line must be refused by rules 1 and 2 (tampered, another node's, wrong size,
 wrong magic or version, port 0, or an address no service can have).
+
+## 19. Several Roamba computers (service only, no firmware change)
+
+One computer, **main**, owns the nodes. Another computer running the service can **join**
+it; main then connects to the joined computer's node listener (§8, TCP port `network.port`,
+47130 by default) **as if it were a node**, and plays the devices routed there through it
+(docs/multi-computer.md). Nodes never see any of this.
+
+### 19.1 Joining (`PEER_JOIN`)
+
+The joined computer's window shows a **join code**: 20 characters of Crockford base32
+(`0-9A-Z` without `I L O U`; 100 random bits), shown in five groups of four, such as
+`KQ7M-2XPA-9RTV-HC4D-W8NB`, with its LAN address and port. A code is valid for 10 minutes and
+one use; opening a new one voids the old one. Typed codes ignore dashes, spaces and case, and
+read `O` as `0` and `I`/`L` as `1`. In what follows `code` is the 20 characters in capitals
+without dashes, used as the HMAC key.
+
+Main connects to the joined computer's listener and the two exchange, each step within the
+5 s handshake time of §8:
+
+| Step | Way | Bytes | Content |
+|---|---|---|---|
+| 1 | main → joined | 21 | `RMBJ`, version 1, main nonce Nm (16, random) |
+| 2 | joined → main | 17 | status, joined nonce Nj (16, random) |
+| 3 | main → joined | 32 | main proof = HMAC-SHA256(code, `roamba join main` ‖ Nm ‖ Nj) |
+| 4 | joined → main | 1 or 33 | status; if 0, joined proof = HMAC-SHA256(code, `roamba join joined` ‖ Nm ‖ Nj) |
+| 5 | main → joined | record | sealed with K_m2j: main id (16) ‖ link key (32) ‖ name length (1) ‖ name |
+| 6 | joined → main | record | sealed with K_j2m: status 0 (1) ‖ joined id (16) ‖ name length (1) ‖ name |
+
+- `RMBJ` is how the listener tells a join from a node's hello (`RMBA`).
+- Status in step 2: 0 go on, 1 no join code is open (none, used or expired), 2 joining is
+  locked; anything but 0 and the joined computer closes the connection.
+- Status in step 4: 0 the code is right (the code is used up at once), 1 wrong, 2 locked. Both
+  proofs are checked in constant time. **Three wrong codes** lock joining for **10 minutes**
+  and void the code (a new code can be made after the lock). Main sends nothing secret until
+  it has checked the joined proof.
+- Steps 5 and 6 are records as in §8 (u16 LE length, ChaCha20-Poly1305 ciphertext and tag,
+  nonce = record count 0 as u64 LE and four zero bytes, no associated data), with
+  K_m2j = HMAC-SHA256(code, `roamba join m2j` ‖ Nm ‖ Nj) and
+  K_j2m = HMAC-SHA256(code, `roamba join j2m` ‖ Nm ‖ Nj): one key per direction.
+- A computer's **id** is `RC` and 14 hex digits in capitals (7 random bytes), made once per
+  computer and kept. It can't be a node serial (those are hex). Names are UTF-8, at most 64
+  bytes, control characters removed.
+- The **link key** is 32 random bytes made by main for this joined computer. The joined
+  computer stores it as main's node key (`node-<main id>.key` in its secrets folder); main
+  stores it as `computer-<joined id>.key`, never as a node key, so a joined computer can't
+  connect to main as a node. Codes and keys are never logged or shown again.
+- Removing the other computer, on either side, deletes the key there.
+
+### 19.2 Main as a node
+
+Main connects with the §8 hello, its id as the serial, and the link key; reconnects with
+backoff (1 s doubling to 15 s). Over the link it is a node with firmware **0.11.11**:
+
+- It answers `PING` with `PONG` and `SYNC` with `HELLO` (protocol 1, firmware 0.11.11, max
+  devices 32) and a `DEV_CONNECTED` for every device routed there, then sends
+  `DEV_CONNECTED`, `INPUT_REPORT`, `REPORT_REPLY`, `LINK_QUALITY`, `DEV_DROPPED` and
+  `DEV_DISCONNECTED` for those devices. A device's `dev` is main's number for it on this link,
+  not the node's. It sends `PING` every second itself (the service answers a node's `PING`
+  with `PONG`) for the round trip.
+- From the joined computer it takes only `OUTPUT_REPORT` and `GET_REPORT` for devices routed
+  there (forwarded to the real node, `dev` mapped back), `DEV_DROP` for the address of a device
+  routed there, `PING`, `PONG` and `SYNC`. Any other frame is answered `ERROR` 1 (unknown
+  type); an output for any other device `ERROR` 3 (no such device). In particular `NET_SETUP`,
+  `WIFI_SETUP`, firmware updates, pairing, bonds, identity, node settings and Bluetooth on/off
+  never reach a node from a joined computer.
+- The joined computer treats main as a node with no new powers, and knows it by its id: it
+  sends it no bonds or identity, no room choosing, no firmware update, and doesn't list it as a
+  node. With "Allow nodes over Wi-Fi" off, its listener runs only while a join code is open or
+  a main uses it, and lets in only mains.
+- Either side closes a link that brings nothing for 5 s.
+
+### 19.3 Test vectors
+
+Computed by the service (`service/src/computers/join.rs`); the HMACs were checked with
+Python's `hmac`. All hex unless quoted.
+
+```text
+code            "KQ7M2XPA9RTVHC4DW8NB"
+main nonce      c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0
+joined nonce    d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0
+main proof      d84eae6510c028dbf8e8eb725246a0b7dd0f847f1c596dd87b7f0dd2dc06eafd
+joined proof    51c8980b5c414c81e570cae41f843cab488f58b84724a8f78605ba29db284163
+K_m2j           6592493b151bb0e753278b2f34b951450ca4cdc18187a27172ff693ba5f666ad
+K_j2m           9ca8950f8a5fbad8ca49711fbf7f62a52e7fb6008c3e1dc32e50c553530df9ae
+step 5 record   4c007e509224f82cba96c96552597240f960771e08ad7f0d2b60b314d4184697adf865ed2c2c7c926361073673162acaad98f6da2d855371cf3e28e414983a497017ac0124260031af7432829742
+step 6 record   260041f05de1aff62d775285c3d62d7860e84f7e633e25b21360f3035f96f27d68899635eafd7f30
+```
+
+Step 5's plaintext is main id `"RC0123456789ABCD"`, link key `42` × 32, name `"Living room"`;
+step 6's is status 0, joined id `"RCFEDCBA98765432"`, name `"Desk"`. Both records are the
+first in their direction (counter 0), length prefix included.

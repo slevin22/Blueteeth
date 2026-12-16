@@ -12,6 +12,12 @@
 //! (0600, folder 0700). On Windows the folder inherits `%ProgramData%`'s
 //! permissions, which let local users read it.
 //!
+//! Several Roamba computers (`crate::computers`) keep their link keys here
+//! too: on a main computer, `computer-<id>.key` for each computer joined to
+//! it (never `node-`, so a joined computer can't connect to it as a node);
+//! on a joined computer, the main's key as `node-<main id>.key`, since the
+//! main connects to it as a node.
+//!
 //! Keys are never logged, and never go in `config.toml` or the window's JSON.
 //! The master copy of the Bluetooth bonds (`bonds.bin`, see [`super::bonds`])
 //! lives in the same folder, written the same way.
@@ -89,6 +95,14 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&temporary, path)
+}
+
+/// Deletes `path`; one that isn't there is already gone.
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 // =============================================================================
@@ -173,6 +187,73 @@ impl KeyStore {
         Ok(key)
     }
 
+    /// Stores `key` as the node's key, replacing any it had (a main
+    /// computer's key on the computer joined to it).
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn set_key(&self, serial: &str, key: &NodeKey) -> Result<(), KeyError> {
+        let path = self.path(serial, "key")?;
+        create_dir(&self.dir)?;
+        write_private(&path, key.as_bytes())?;
+        Ok(())
+    }
+
+    /// Deletes the node's key and its setup note, if it has them.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn forget(&self, serial: &str) -> Result<(), KeyError> {
+        for extension in ["key", "setup"] {
+            remove_if_there(&self.path(serial, extension)?)?;
+        }
+        Ok(())
+    }
+
+    fn computer_path(&self, id: &str) -> Result<PathBuf, KeyError> {
+        check_serial(id)?;
+        Ok(self.dir.join(format!("computer-{id}.key")))
+    }
+
+    /// The link key for a computer joined to this one, if there is one.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`], [`KeyError::Corrupt`] or an I/O error.
+    pub fn computer_key(&self, id: &str) -> Result<Option<NodeKey>, KeyError> {
+        let path = self.computer_path(id)?;
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let bytes: [u8; KEY_LEN] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| KeyError::Corrupt(path))?;
+                Ok(Some(NodeKey::from_bytes(bytes)))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Stores the link key for a computer joined to this one.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn set_computer_key(&self, id: &str, key: &NodeKey) -> Result<(), KeyError> {
+        let path = self.computer_path(id)?;
+        create_dir(&self.dir)?;
+        write_private(&path, key.as_bytes())?;
+        Ok(())
+    }
+
+    /// Deletes the link key for a computer joined to this one.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn forget_computer(&self, id: &str) -> Result<(), KeyError> {
+        remove_if_there(&self.computer_path(id)?)?;
+        Ok(())
+    }
+
     /// The address and port the node was last set up with, if any.
     #[must_use]
     pub fn set_up_with(&self, serial: &str) -> Option<SocketAddrV4> {
@@ -228,6 +309,31 @@ mod tests {
         let address: SocketAddrV4 = "192.168.1.20:47130".parse().unwrap();
         store.remember_set_up("AB12", address).unwrap();
         assert_eq!(store.set_up_with("AB12"), Some(address));
+        let _ = fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn computer_keys_are_apart_from_node_keys_and_can_be_forgotten() {
+        let store = temporary_store("computers");
+        let key = NodeKey::from_bytes([7; 32]);
+        store.set_computer_key("../x", &key).unwrap_err();
+        store.set_computer_key("RC00112233445566", &key).unwrap();
+        assert_eq!(
+            store.computer_key("RC00112233445566").unwrap(),
+            Some(key.clone())
+        );
+        assert_eq!(
+            store.key("RC00112233445566").unwrap(),
+            None,
+            "not a node key"
+        );
+        store.set_key("RCAABBCCDDEEFF00", &key).unwrap();
+        assert_eq!(store.key("RCAABBCCDDEEFF00").unwrap(), Some(key));
+        store.forget("RCAABBCCDDEEFF00").unwrap();
+        store.forget("RCAABBCCDDEEFF00").unwrap();
+        assert_eq!(store.key("RCAABBCCDDEEFF00").unwrap(), None);
+        store.forget_computer("RC00112233445566").unwrap();
+        assert_eq!(store.computer_key("RC00112233445566").unwrap(), None);
         let _ = fs::remove_dir_all(store.dir());
     }
 

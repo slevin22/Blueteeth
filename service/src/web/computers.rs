@@ -1,0 +1,230 @@
+//! The window's side of several Roamba computers (`crate::computers`,
+//! docs/multi-computer.md): its routes and the `computers` state.
+//!
+//! - `POST /api/v1/computers` `{"code": "KQ7M-…", "address": "192.168.1.50"}`
+//!   (main): joins that computer; answers `{"id", "name"}`. The join runs
+//!   in the request (a few seconds at most).
+//! - `DELETE /api/v1/computers/<id>`: removes a joined computer (main) or a
+//!   main using this one (joined): its key is deleted, and on main the
+//!   devices that played there follow the default again.
+//! - `POST /api/v1/computers/join-code` (joined): opens a join code for 10
+//!   minutes; answers `{"code", "address", "port", "expires_s"}`. This is
+//!   the only answer that ever holds the code; the state says only that
+//!   one is open. `DELETE` voids it.
+//!
+//! [`answer`] is a hook in [`super::http`] after the host, origin and token
+//! checks, like [`super::tools::answer`].
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use log::{info, warn};
+use serde_json::{json, Value};
+
+use super::http::Answer;
+use super::model::Link;
+use super::pairing::Refused;
+use super::settings::Config;
+use super::Shared;
+use crate::computers::{self, Computers, JoinCode, Removed};
+use crate::tunnel::keys::KeyStore;
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn refused(status: u16, text: impl Into<String>) -> Refused {
+    Refused {
+        status,
+        text: text.into(),
+    }
+}
+
+fn json_answer(status: u16, value: &Value) -> Answer {
+    Answer {
+        status,
+        content_type: Some("application/json"),
+        headers: Vec::new(),
+        body: value.to_string().into_bytes(),
+    }
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// Answers a request about computers, or `None` if `path` isn't one.
+/// `path` is without the query.
+#[must_use]
+pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<Answer> {
+    let rest = path.strip_prefix("/api/v1/computers")?;
+    let result = match (method, rest) {
+        ("POST", "") => shared.add_computer(body),
+        ("POST", "/join-code") => shared.open_join_code(),
+        ("DELETE", "/join-code") => {
+            shared.computers().cancel_code();
+            Ok(json!({}))
+        }
+        ("DELETE", id) if id.strip_prefix('/').is_some_and(computers::is_computer_id) => {
+            shared.remove_computer(&id[1..])
+        }
+        (_, "" | "/join-code") => Err(refused(405, "method not allowed")),
+        (_, id) if id.strip_prefix('/').is_some_and(computers::is_computer_id) => {
+            Err(refused(405, "method not allowed"))
+        }
+        _ => Err(refused(404, "not found")),
+    };
+    Some(match result {
+        Ok(value) => json_answer(200, &value),
+        Err(refused) => json_answer(refused.status, &json!({ "error": refused.text })),
+    })
+}
+
+impl Shared {
+    /// The computers hub.
+    #[must_use]
+    pub fn computers(&self) -> &Arc<Computers> {
+        &self.computers
+    }
+
+    /// Reads the computers this one is joined with from the secrets folder
+    /// and starts main's links (`crate::computers::Computers::start`).
+    pub fn start_computers(&self, keys: Option<Arc<KeyStore>>) {
+        self.computers.set_grace(self.grace_period());
+        self.computers.start(keys);
+    }
+
+    /// Whether `serial` is a main computer connected as a node, rather
+    /// than a node.
+    #[must_use]
+    pub fn is_computer_link(&self, serial: &str) -> bool {
+        computers::is_computer_id(serial) && self.computers.is_used_by(serial)
+    }
+
+    /// `POST /api/v1/computers`.
+    fn add_computer(&self, body: &[u8]) -> Result<Value, Refused> {
+        #[derive(serde::Deserialize)]
+        struct Add {
+            code: String,
+            address: String,
+        }
+        let add: Add = serde_json::from_slice(body).map_err(|_| {
+            refused(
+                400,
+                "send {\"code\": \"XXXX-XXXX-XXXX-XXXX-XXXX\", \"address\": \"192.168.1.50\"}",
+            )
+        })?;
+        let code = JoinCode::parse(&add.code).ok_or_else(|| {
+            refused(
+                400,
+                "A join code is 20 letters and digits, such as KQ7M-2XPA-9RTV-HC4D-W8NB",
+            )
+        })?;
+        let port = self.config().settings.network.port;
+        let address = computers::parse_address(&add.address, port).ok_or_else(|| {
+            refused(
+                400,
+                "Type the other PC's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130",
+            )
+        })?;
+        info!("window: adding the computer at {address}");
+        match self.computers.add(address, &code) {
+            Ok((id, name)) => Ok(json!({ "id": id, "name": name })),
+            Err(why) => {
+                warn!("window: adding the computer at {address} failed: {why}");
+                Err(refused(409, why))
+            }
+        }
+    }
+
+    /// `POST /api/v1/computers/join-code`.
+    fn open_join_code(&self) -> Result<Value, Refused> {
+        let port = self.config().settings.network.port;
+        match self.computers.open_code() {
+            Ok((code, lifetime)) => Ok(json!({
+                "code": code.grouped(),
+                "address": crate::tunnel::net::lan_ipv4().map(|ip| ip.to_string()),
+                "port": port,
+                "expires_s": lifetime.as_secs(),
+            })),
+            Err(left) if left.is_zero() => Err(refused(500, "No random numbers for a code")),
+            Err(left) => Err(refused(
+                409,
+                format!(
+                    "Joining is locked for {} more minute(s) after three wrong codes",
+                    left.as_secs().div_ceil(60)
+                ),
+            )),
+        }
+    }
+
+    /// `DELETE /api/v1/computers/<id>`: removes the computer, and on main
+    /// sends the devices that played there back to the default.
+    ///
+    /// # Errors
+    /// 404 if there's no such computer.
+    pub fn remove_computer(&self, id: &str) -> Result<Value, Refused> {
+        match self.computers.remove(id) {
+            Some(Removed::Joined(id)) => {
+                let mut config = self.config();
+                let mut next = config.clone();
+                if next.forget_computer(&id) {
+                    if let Some(path) = &self.config_path {
+                        if let Err(e) = next.save(path) {
+                            warn!("window: can't save the settings: {e}");
+                        }
+                    }
+                    *config = next;
+                }
+                drop(config);
+                self.presentation_changed();
+                Ok(json!({ "removed": id }))
+            }
+            Some(Removed::Main(id)) => Ok(json!({ "removed": id })),
+            None => Err(refused(404, "No such computer")),
+        }
+    }
+
+    /// Adds `computers` to the state, names main computers' links (and
+    /// marks them, so the window never offers them node actions), and
+    /// names where each routed device plays.
+    pub fn decorate_computers(&self, state: &mut Value, config: &Config, now: Instant) {
+        let connected: Vec<String> = self
+            .model()
+            .nodes
+            .iter()
+            .filter(|n| n.plugged_in && n.link == Link::Computer)
+            .map(|n| n.serial.clone())
+            .collect();
+        state["computers"] = self.computers.json(
+            &|id| connected.iter().any(|c| c == id),
+            config.settings.network.port,
+            now,
+        );
+        if let Some(nodes) = state["nodes"].as_array_mut() {
+            for node in nodes {
+                let serial = node["serial"].as_str().unwrap_or_default().to_owned();
+                let is_computer = computers::is_computer_id(&serial);
+                node["computer"] = json!(is_computer);
+                if is_computer {
+                    if let Some(name) = self.computers.name_of(&serial) {
+                        node["name"] = json!(name);
+                    }
+                    node["pairing"] = json!(false);
+                    node["update"] = Value::Null;
+                }
+            }
+        }
+        if let Some(devices) = state["devices"].as_array_mut() {
+            for device in devices {
+                if let Some(id) = device["plays_on"].as_str().map(str::to_owned) {
+                    device["plays_on_name"] = json!(self.computers.name_of(&id));
+                }
+            }
+        }
+    }
+}

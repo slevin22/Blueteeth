@@ -80,6 +80,9 @@ pub enum Link {
     Usb,
     /// The encrypted tunnel over Wi-Fi.
     Wifi,
+    /// A main computer, connected as a node (`crate::computers`): its
+    /// devices play here, but it is never offered node actions.
+    Computer,
 }
 
 /// A node's Wi-Fi scan: the one running, and the last result.
@@ -221,6 +224,11 @@ pub struct DeviceState {
     pub controls: Option<xbox360::State>,
     /// When a control last really changed (not a repeated report).
     pub last_input: Option<Instant>,
+    /// While connected: the joined computer it plays on (not here), by id
+    /// (`crate::computers`).
+    pub plays_on: Option<String>,
+    /// It waits for that computer, which is away: played nowhere.
+    pub waiting: bool,
 }
 
 /// A device that has just been presented.
@@ -613,6 +621,18 @@ impl Model {
 
     /// A device is presented through a node (exported, or joined a pair).
     pub fn device_connected(&mut self, serial: &str, presented: &Presented<'_>) {
+        self.put_device(serial, presented, None);
+        self.settle_players();
+    }
+
+    /// [`Self::device_connected`] without working the slots out again;
+    /// `routed` is where it plays instead, and whether it waits there.
+    fn put_device(
+        &mut self,
+        serial: &str,
+        presented: &Presented<'_>,
+        routed: Option<(&str, bool)>,
+    ) {
         let dev = presented.dev;
         if self
             .nodes
@@ -641,19 +661,39 @@ impl Model {
             },
             vendor_id: dev.vendor_id,
             product_id: dev.product_id,
-            busid: Some(presented.busid.to_owned()),
+            busid: routed.is_none().then(|| presented.busid.to_owned()),
             reports: Rate::default(),
             latency_us: None,
             battery: None,
             identify: false,
             controls: None,
             last_input: None,
+            plays_on: routed.map(|(computer, _)| computer.to_owned()),
+            waiting: routed.is_some_and(|(_, waiting)| waiting),
         };
         match self.device_mut(&address) {
             Some(old) => *old = state,
             None => self.devices.push(state),
         }
         self.parked.remove(&address);
+    }
+
+    /// A device connected through a node plays on another computer
+    /// (`computer`), or waits for it (`waiting`): it's connected, but not
+    /// presented here, and isn't one of this computer's players.
+    pub fn device_routed(
+        &mut self,
+        serial: &str,
+        dev: &DevConnected,
+        computer: &str,
+        waiting: bool,
+    ) {
+        let presented = Presented {
+            dev,
+            family: "",
+            busid: "",
+        };
+        self.put_device(serial, &presented, Some((computer, waiting)));
         self.settle_players();
     }
 
@@ -685,6 +725,8 @@ impl Model {
             device.battery = None;
             device.controls = None;
             device.last_input = None;
+            device.plays_on = None;
+            device.waiting = false;
         }
         if let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) {
             node.devs.remove(&dev);
@@ -817,7 +859,12 @@ impl Model {
     fn player_groups(&self) -> Vec<Vec<String>> {
         let mut groups: Vec<Vec<String>> = Vec::new();
         let mut by_busid: HashMap<&str, usize> = HashMap::new();
-        for device in self.devices.iter().filter(|d| is_gamepad(d)) {
+        // A device playing on another computer is a player there, not here.
+        for device in self
+            .devices
+            .iter()
+            .filter(|d| is_gamepad(d) && d.plays_on.is_none())
+        {
             let address = device.address.clone();
             if !device.connected {
                 if self.parked.contains(&device.address) {
@@ -941,6 +988,8 @@ impl Model {
             "battery": device.battery,
             "identify": device.connected && device.identify,
             "settings": settings,
+            "plays_on": device.plays_on.as_ref().filter(|_| device.connected),
+            "waiting": device.connected && device.waiting,
             "reconnect_bluetooth": device.connected
                 && crate::web::reconnect::can_drop(
                     device
@@ -976,6 +1025,8 @@ impl Model {
                     identify: false,
                     controls: None,
                     last_input: None,
+                    plays_on: None,
+                    waiting: false,
                 };
                 self.device_json(&unseen, config, now)
             }
@@ -1096,6 +1147,7 @@ pub fn link_text(link: Link) -> &'static str {
     match link {
         Link::Usb => "usb",
         Link::Wifi => "wifi",
+        Link::Computer => "computer",
     }
 }
 

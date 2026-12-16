@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 use super::assets;
 use super::boards;
+use super::computers;
 use super::logs::line_json;
 use super::pairing::{self, NodeChange, Refused};
 use super::settings::Config;
@@ -260,6 +261,10 @@ impl Window {
         if let Some(answer) = tools::answer(&self.shared, &request.method, path, &request.body) {
             return Reply::Answer(answer);
         }
+        if let Some(answer) = computers::answer(&self.shared, &request.method, path, &request.body)
+        {
+            return Reply::Answer(answer);
+        }
         Reply::Answer(match route {
             Route::Asset(asset) => Answer {
                 status: 200,
@@ -379,6 +384,7 @@ impl Window {
         self.shared.decorate_state(&mut state, &config, now);
         let grace = Duration::from_secs(u64::from(config.settings.roaming.grace_s));
         self.shared.decorate_reconnects(&mut state, grace, now);
+        self.shared.decorate_computers(&mut state, &config, now);
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state

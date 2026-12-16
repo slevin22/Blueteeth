@@ -309,6 +309,9 @@ pub fn store_keys(store: &KeyStore) -> Vec<(String, NodeKey)> {
         else {
             continue;
         };
+        if crate::computers::is_computer_id(serial) {
+            continue; // a main computer's key: it doesn't listen for beacons
+        }
         match store.key(serial) {
             Ok(Some(key)) => keys.push((serial.to_owned(), key)),
             Ok(None) => {}

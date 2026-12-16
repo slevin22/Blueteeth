@@ -80,6 +80,10 @@ impl Shared {
             cell.set(config.tuning(address));
         }
         self.apply_log_settings(config);
+        self.computers()
+            .set_grace(std::time::Duration::from_secs(u64::from(
+                config.settings.roaming.grace_s,
+            )));
     }
 
     /// Sets the log detail and daily files from `config`. Files go in

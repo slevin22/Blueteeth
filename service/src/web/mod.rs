@@ -19,6 +19,8 @@
 //! - [`tools`]: the file tools' routes and where their files go:
 //!   [`backup`] (export and import pairings), [`diagnostics`] (the
 //!   diagnostics file) and [`reset`] (settings back to defaults).
+//! - [`computers`]: several Roamba computers: joining, removing, and the
+//!   `computers` state (`crate::computers`).
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -45,6 +47,7 @@ use crate::tunnel::message::{DevConnected, Message};
 pub mod assets;
 pub mod backup;
 pub mod boards;
+pub mod computers;
 pub mod devtools;
 pub mod diagnostics;
 pub mod http;
@@ -172,6 +175,8 @@ pub struct Shared {
     pub logs: Arc<LogRing>,
     /// When the service started.
     pub started: SystemTime,
+    /// Several Roamba computers: this one's joins and routed devices.
+    computers: Arc<crate::computers::Computers>,
 }
 
 // =============================================================================
@@ -211,6 +216,7 @@ impl Shared {
             config_path,
             logs,
             started: SystemTime::now(),
+            computers: Arc::default(),
         };
         shared.apply_log_settings(&shared.config());
         shared
@@ -321,8 +327,9 @@ impl Shared {
     pub fn start_update(&self, serial: &str) -> Result<[u8; 3], NodeUpdateError> {
         let image = self.firmware().map_err(NodeUpdateError::NoFirmware)?;
         let mut model = self.model();
-        let Some((_, firmware)) = model.node_link(serial) else {
-            return Err(NodeUpdateError::NotConnected);
+        let firmware = match model.node_link(serial) {
+            Some((Link::Computer, _)) | None => return Err(NodeUpdateError::NotConnected),
+            Some((_, firmware)) => firmware,
         };
         let firmware = firmware.ok_or(NodeUpdateError::FirmwareUnknown)?;
         if firmware < OTA_FIRMWARE {

@@ -146,6 +146,20 @@ pub struct Network {
     pub lan_window: bool,
 }
 
+/// Several Roamba computers (`crate::computers`): where devices play by
+/// default, and what happens while their computer is away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Computers {
+    /// Where a device whose own `computer` is `default` plays: `this` or a
+    /// joined computer's id.
+    pub default: String,
+    /// While a device's computer is away (its link down longer than the
+    /// grace period): `fallback` (play here until it's back) or `wait`
+    /// (stay connected, played nowhere).
+    pub when_away: String,
+}
+
 /// Advanced.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -183,6 +197,8 @@ pub struct Settings {
     pub roaming: Roaming,
     /// Network.
     pub network: Network,
+    /// Several Roamba computers.
+    pub computers: Computers,
     /// Advanced.
     pub advanced: Advanced,
 }
@@ -220,6 +236,10 @@ pub struct DeviceSettings {
     /// overriding `controllers.idle_minutes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_minutes: Option<u16>,
+    /// Where it plays: `default` (`computers.default`), `this`, or a
+    /// joined computer's id. Only written when not `default`.
+    #[serde(skip_serializing_if = "is_default_computer")]
+    pub computer: String,
 }
 
 /// One node's settings, keyed by its serial number.
@@ -369,6 +389,15 @@ impl Default for Network {
     }
 }
 
+impl Default for Computers {
+    fn default() -> Self {
+        Self {
+            default: crate::computers::THIS.into(),
+            when_away: "fallback".into(),
+        }
+    }
+}
+
 impl Default for Advanced {
     fn default() -> Self {
         Self {
@@ -404,6 +433,7 @@ impl Default for DeviceSettings {
             deadzone: None,
             rumble: None,
             idle_minutes: None,
+            computer: crate::computers::DEFAULT.into(),
         }
     }
 }
@@ -664,6 +694,43 @@ fn is_zero(value: &i8) -> bool {
     *value == 0
 }
 
+#[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
+fn is_default_computer(value: &String) -> bool {
+    value == crate::computers::DEFAULT
+}
+
+/// Checks a computer setting: one of `named` or a computer id.
+fn computer_choice(field: &str, value: &str, named: &str) -> Result<(), SettingsError> {
+    if value == named || crate::computers::is_computer_id(value) {
+        Ok(())
+    } else {
+        Err(SettingsError::Value {
+            field: field.into(),
+            problem: format!("must be \"{named}\" or a computer's id"),
+        })
+    }
+}
+
+impl Config {
+    /// A computer was removed: devices that played there follow the
+    /// default again, and a default that was it is this computer again.
+    /// Returns whether anything changed.
+    pub fn forget_computer(&mut self, id: &str) -> bool {
+        let mut changed = false;
+        if self.settings.computers.default == id {
+            self.settings.computers.default = crate::computers::THIS.into();
+            changed = true;
+        }
+        for settings in self.devices.values_mut() {
+            if settings.computer == id {
+                settings.computer = crate::computers::DEFAULT.into();
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 fn merge(target: &mut Value, patch: &Value) {
     match (target, patch) {
         (Value::Object(target), Value::Object(patch)) => {
@@ -759,6 +826,16 @@ impl Settings {
         within("network.port", n.port, 1024, 65_535)?;
         within("network.keep_devices_s", n.keep_devices_s, 0, 120)?;
         within("network.latency_warn_ms", n.latency_warn_ms, 1, 1000)?;
+        computer_choice(
+            "computers.default",
+            &self.computers.default,
+            crate::computers::THIS,
+        )?;
+        one_of(
+            "computers.when_away",
+            &self.computers.when_away,
+            &["fallback", "wait"],
+        )?;
         let a = &self.advanced;
         within("advanced.usbip_port", a.usbip_port, 1, 65_535)?;
         within("advanced.window_port", a.window_port, 1024, 65_535)?;
@@ -807,6 +884,9 @@ impl DeviceSettings {
         if let Some(idle) = self.idle_minutes {
             within("idle_minutes", idle, 0, 120)?;
         }
+        if self.computer != crate::computers::THIS {
+            computer_choice("computer", &self.computer, crate::computers::DEFAULT)?;
+        }
         let partner = &self.joycon_partner;
         if !partner.is_empty() && super::http::parse_address(partner).is_none() {
             return Err(SettingsError::Value {
@@ -834,7 +914,9 @@ impl DeviceSettings {
 /// settings move players between slots at once; the BOOTSEL and unknown
 /// device settings reach the nodes at once; the controller tuning (dead
 /// zone, rumble, face buttons, idle), log detail and retention and the
-/// latency warning apply at once; report reading is used when a device
+/// latency warning apply at once; where devices play and what happens while
+/// their computer is away apply at once (devices move between computers);
+/// report reading is used when a device
 /// next connects; the rest isn't used yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
@@ -860,7 +942,8 @@ fn settings_applies(patch: &Value) -> Applies {
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")
                     | ("players", "slots" | "on_leave" | "pinned_away")
-                    | ("pairing", "bootsel_pairing" | "unknown") => {}
+                    | ("pairing", "bootsel_pairing" | "unknown")
+                    | ("computers", "default" | "when_away") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
                     _ => used_now = false,
                 }

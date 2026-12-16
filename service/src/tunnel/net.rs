@@ -12,6 +12,11 @@
 //! [`RecordRead`] and [`RecordWrite`] turn a TCP stream into plain tunnel
 //! bytes, so `link::from_streams` gives the same reader and writer as USB.
 //!
+//! The listener also takes a main computer joining this one
+//! (protocol/tunnel.md §19, `crate::computers`): a connection whose first
+//! four bytes are [`JOIN_MAGIC`] goes to the join handler instead. A main
+//! computer then connects as a node does, with [`connect_as_node`].
+//!
 //! Keys, nonces and session keys are never logged: the types holding them
 //! don't show them in `Debug`.
 
@@ -44,6 +49,8 @@ use super::link::{self, LinkReader, LinkWriter};
 
 /// The first four bytes of a node's hello.
 pub const HELLO_MAGIC: [u8; 4] = *b"RMBA";
+/// The first four bytes of a main computer's `PEER_JOIN` (§19).
+pub const JOIN_MAGIC: [u8; 4] = *b"RMBJ";
 /// The link version this code speaks.
 pub const LINK_VERSION: u8 = 1;
 /// A node's serial in its hello: its USB serial number, ASCII hex.
@@ -174,6 +181,10 @@ pub struct Incoming {
     key: NodeKey,
     peer: SocketAddr,
 }
+
+/// What the listener does with a connection that starts with
+/// [`JOIN_MAGIC`]: the stream (those four bytes read) and where it's from.
+pub type JoinHandler = Arc<dyn Fn(TcpStream, SocketAddr) + Send + Sync>;
 
 /// Listens for nodes on a TCP port, each connection on its own thread.
 /// Dropping it stops listening (connections already let in carry on).
@@ -576,6 +587,49 @@ pub fn read_hello(stream: &mut TcpStream) -> Result<NodeHello, NetError> {
     parse_hello(&hello)
 }
 
+/// Reads exactly `buffer.len()` bytes within [`HANDSHAKE_TIMEOUT`] of now
+/// (for the join exchange, §19).
+///
+/// # Errors
+/// An I/O error, or `TimedOut`.
+pub fn read_exact_soon(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<()> {
+    read_exact_by(stream, buffer, Instant::now() + HANDSHAKE_TIMEOUT)
+}
+
+/// Connects to a service's listener as a node: sends the hello with
+/// `serial` and a fresh nonce, reads the service's nonce, and gives the
+/// tunnel's reader and writer from the node's side (records to the service
+/// sealed with `roamba n2s`), and a handle on the stream to close it with.
+/// A main computer reaches the computers joined to it this way (§19).
+///
+/// # Errors
+/// An I/O error or timeout (the service closes a connection whose serial
+/// has no key there), or no random numbers.
+pub fn connect_as_node(
+    address: SocketAddr,
+    serial: &str,
+    key: &NodeKey,
+) -> Result<(LinkReader, LinkWriter, TcpStream), NetError> {
+    let node_nonce: [u8; NONCE_LEN] = random()?;
+    let hello = encode_hello(serial, &node_nonce)?;
+    let mut stream = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT)?;
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    stream.write_all(&hello)?;
+    let mut service_nonce = [0; NONCE_LEN];
+    read_exact_by(
+        &mut stream,
+        &mut service_nonce,
+        Instant::now() + HANDSHAKE_TIMEOUT,
+    )?;
+    let keys = SessionKeys::derive(key, &node_nonce, &service_nonce);
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    let reader = RecordRead::new(stream.try_clone()?, keys.service_to_node());
+    let writer = RecordWrite::new(stream.try_clone()?, keys.node_to_service());
+    let (reader, writer) = link::from_streams(reader, writer);
+    Ok((reader, writer, stream))
+}
+
 impl Incoming {
     /// A connection whose hello was read and whose key was found.
     #[must_use]
@@ -629,17 +683,35 @@ impl fmt::Debug for Incoming {
     }
 }
 
-/// One connection: reads the hello and finds the key, then hands it on.
+/// One connection: reads the hello and finds the key, then hands it on;
+/// or, if it starts with [`JOIN_MAGIC`] and there's a join handler, hands
+/// it to that.
 fn greet(
     mut stream: TcpStream,
     peer: SocketAddr,
     keys: &KeyStore,
     handler: &(dyn Fn(Incoming) + Send + Sync),
+    join: Option<&JoinHandler>,
 ) {
-    let hello = match stream
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mut bytes = [0; HELLO_LEN];
+    let read = stream
         .set_nonblocking(false)
+        .and_then(|()| read_exact_by(&mut stream, &mut bytes[..4], deadline));
+    if let Err(e) = read {
+        warn!("Wi-Fi connection from {peer}: {e}; closed");
+        return;
+    }
+    if bytes[..4] == JOIN_MAGIC {
+        match join {
+            Some(join) => join(stream, peer),
+            None => warn!("Wi-Fi connection from {peer}: a computer asked to join; not taken here"),
+        }
+        return;
+    }
+    let hello = match read_exact_by(&mut stream, &mut bytes[4..], deadline)
         .map_err(NetError::from)
-        .and_then(|()| read_hello(&mut stream))
+        .and_then(|()| parse_hello(&bytes))
     {
         Ok(hello) => hello,
         Err(e) => {
@@ -681,6 +753,21 @@ impl Listener {
         keys: Arc<KeyStore>,
         handler: Arc<dyn Fn(Incoming) + Send + Sync>,
     ) -> io::Result<Self> {
+        Self::start_with_join(address, keys, handler, None)
+    }
+
+    /// [`start`](Self::start), with connections that start with
+    /// [`JOIN_MAGIC`] given to `join` (if any) on their own thread, counted
+    /// with the handshakes until it returns.
+    ///
+    /// # Errors
+    /// If the address can't be bound (in use, or not allowed).
+    pub fn start_with_join(
+        address: SocketAddr,
+        keys: Arc<KeyStore>,
+        handler: Arc<dyn Fn(Incoming) + Send + Sync>,
+        join: Option<JoinHandler>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -707,6 +794,7 @@ impl Listener {
                     continue;
                 }
                 let (keys, handler, greeting) = (keys.clone(), handler.clone(), greeting.clone());
+                let join = join.clone();
                 thread::spawn(move || {
                     // The handshake count drops once the handler takes over.
                     let counted = Arc::new(AtomicBool::new(true));
@@ -723,7 +811,7 @@ impl Listener {
                         release_in_handler();
                         handler(incoming);
                     };
-                    greet(stream, peer, &keys, &wrapped);
+                    greet(stream, peer, &keys, &wrapped, join.as_ref());
                     release();
                 });
             }

@@ -22,6 +22,9 @@
 //!   virtual devices in slot order.
 //! - [`discovery`]: the beacon nodes find the service by when its address
 //!   changes (protocol/tunnel.md §18).
+//! - [`computers`]: several Roamba computers: joining one to another, and
+//!   main playing a node to each joined computer for the devices routed
+//!   there.
 //! - [`web`]: the Roamba window: settings, live state, log lines and the
 //!   local web server for the page.
 
@@ -29,6 +32,7 @@
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod computers;
 pub mod demo_devices;
 pub mod descriptors;
 pub mod device;

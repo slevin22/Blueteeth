@@ -50,6 +50,16 @@
 //! (`Converter::show_player`). Virtual devices are attached a moment after
 //! they're exported, several at once in slot order, so XInput's numbers
 //! usually follow the slots.
+//!
+//! Several Roamba computers (`roamba::computers`, docs/multi-computer.md):
+//! a device whose `computer` setting (or `computers.default`) names a
+//! computer joined to this one isn't presented here: its node's thread
+//! routes it there ([`Routing`]), and moves it when the setting or the
+//! link changes. A main computer using this one connects as a node with
+//! its `RC…` id (`Link::Computer`): its devices are presented here like
+//! any node's, but it gets no node actions (no bonds, identity, rooms or
+//! updates), and with Wi-Fi nodes off the listener runs only for joining
+//! and for mains.
 
 #![forbid(unsafe_code)]
 
@@ -69,12 +79,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{debug, error, info, trace, warn};
+use roamba::computers::{self, Route, Target};
 use roamba::grace::{self, GraceBook, Relay};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::ota::{self, Updater};
 use roamba::players::AttachQueue;
 use roamba::profile::switch::partners::{Member, Partners};
+use roamba::profile::switch::Role;
 use roamba::profile::tuning::Activity;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
@@ -203,8 +215,9 @@ type ActiveNodes = Arc<Mutex<HashMap<String, ActiveNode>>>;
 /// The Wi-Fi listener as last set up from the settings.
 #[derive(Default)]
 struct WifiListening {
-    /// The settings it was set up for: on, the port, and discovery beacons.
-    wanted: Option<(bool, u16, bool)>,
+    /// What it was set up for: listening, the port, discovery beacons, and
+    /// Wi-Fi nodes (rather than only computers).
+    wanted: Option<(bool, u16, bool, bool)>,
     listener: Option<Listener>,
     /// The discovery beacon thread (protocol §18), while it runs.
     beacon: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
@@ -906,6 +919,189 @@ impl Idle {
     }
 }
 
+/// A device of a node that plays on another computer, or waits for it.
+struct Away {
+    announced: DevConnected,
+    target: Target,
+    /// Its route while it plays there (`None` while it waits).
+    route: Option<Route>,
+}
+
+/// A node's devices that don't play here (`roamba::computers`).
+#[derive(Default)]
+struct Routing {
+    devices: HashMap<u8, Away>,
+    /// Right Joy-Cons in pair mode on this node (a left half with no
+    /// partner follows the latest, on any node).
+    rights: HashMap<u8, [u8; 6]>,
+}
+
+/// Whose `computer` setting says where `dev` plays: its own, or for a
+/// Joy-Con (L) in a pair its right half's (the one it chose, else the one
+/// it's paired with here, else the right half that connected last).
+fn routing_owner(options: &Options, dev: &DevConnected, choices: &Choices) -> [u8; 6] {
+    if profile::joycon_role(dev, choices) != Some(Role::Left) {
+        return dev.address;
+    }
+    choices
+        .joycon_partner
+        .or_else(|| lock_joycons(&options.joycons).partner(&dev.address))
+        .or_else(|| options.shared.computers().latest_right_joycon())
+        .unwrap_or(dev.address)
+}
+
+/// Where `dev`, announced by `node`, plays now. Devices of a main computer
+/// connected as a node always play here (no chains of computers).
+fn target_for(options: &Options, node: &str, dev: &DevConnected, choices: &Choices) -> Target {
+    if options.shared.is_computer_link(node) {
+        return Target::Here;
+    }
+    let owner = routing_owner(options, dev, choices);
+    let config = options.shared.config();
+    options
+        .shared
+        .computers()
+        .target(&config, &owner, Instant::now())
+}
+
+impl Routing {
+    /// Routes `dev` to its computer, or has it wait for it, and shows that
+    /// in the window. `target` isn't [`Target::Here`].
+    fn place(
+        &mut self,
+        options: &Options,
+        node: &str,
+        dev: &DevConnected,
+        target: Target,
+        outputs: &Sender<Message>,
+    ) {
+        let computers = options.shared.computers();
+        let (id, mut route) = match &target {
+            Target::On(id) => (id.clone(), computers.route(id, node, dev, outputs)),
+            Target::Waiting(id) => (id.clone(), None),
+            Target::Here => return,
+        };
+        let name = computers.name_of(&id).unwrap_or_else(|| id.clone());
+        let target = match (target, &route) {
+            (Target::On(_), None) => {
+                warn!(
+                    "node {node} dev {}: can't play on {name}; it waits",
+                    dev.dev
+                );
+                Target::Waiting(id.clone())
+            }
+            (target, _) => target,
+        };
+        let waiting = matches!(target, Target::Waiting(_));
+        if waiting {
+            route = None;
+            info!(
+                "node {node} dev {}: {} \"{}\" waits for {name}, which is away",
+                dev.dev,
+                address(&dev.address),
+                dev.name
+            );
+        } else {
+            info!(
+                "node {node} dev {}: {} \"{}\" plays on {name}",
+                dev.dev,
+                address(&dev.address),
+                dev.name
+            );
+        }
+        options
+            .shared
+            .model()
+            .device_routed(node, dev, &id, waiting);
+        options
+            .shared
+            .remember_device_name(&address(&dev.address), &dev.name);
+        self.devices.insert(
+            dev.dev,
+            Away {
+                announced: dev.clone(),
+                target,
+                route,
+            },
+        );
+    }
+
+    /// Takes `dev` back: its computer is told it left (`reason`).
+    fn take(&mut self, options: &Options, dev: u8, reason: u8) -> Option<Away> {
+        let away = self.devices.remove(&dev)?;
+        if let Some(route) = &away.route {
+            options.shared.computers().unroute(route, reason);
+        }
+        Some(away)
+    }
+
+    /// Sends a message of `dev`'s stream to its computer, if it plays on
+    /// one. Returns whether `dev` is routed (played or waiting) at all.
+    fn forward(&self, options: &Options, dev: u8, message: Message) -> bool {
+        let Some(away) = self.devices.get(&dev) else {
+            return false;
+        };
+        if let Some(route) = &away.route {
+            options.shared.computers().forward(route, message);
+        }
+        true
+    }
+
+    /// A right Joy-Con came or went.
+    fn note_right(&mut self, options: &Options, dev: u8, right: Option<[u8; 6]>) {
+        let old = match right {
+            Some(address) => self.rights.insert(dev, address),
+            None => self.rights.remove(&dev),
+        };
+        if let Some(old) = old {
+            options.shared.computers().joycon_right(old, false);
+        }
+        if let Some(address) = right {
+            options.shared.computers().joycon_right(address, true);
+        }
+    }
+
+    /// The node is gone: its computers are told (`0x08`, so they can hold
+    /// the devices for their grace period).
+    fn release_all(&mut self, options: &Options) {
+        let devs: Vec<u8> = self.devices.keys().copied().collect();
+        for dev in devs {
+            self.take(options, dev, 0x08);
+        }
+        let rights: Vec<u8> = self.rights.keys().copied().collect();
+        for dev in rights {
+            self.note_right(options, dev, None);
+        }
+    }
+
+    /// The devices whose place changed (settings, a link coming or
+    /// going): each with where it plays now.
+    fn moves(&self, presenting: &Presenting, options: &Options, node: &str) -> Vec<(u8, Target)> {
+        let mut moves: Vec<(u8, Target)> = Vec::new();
+        for (dev, (announced, _)) in &presenting.announced {
+            if !presenting.devices.contains_key(dev) {
+                continue;
+            }
+            let choices = options.shared.choices_for(&options.choices, announced);
+            let target = target_for(options, node, announced, &choices);
+            if target != Target::Here {
+                moves.push((*dev, target));
+            }
+        }
+        for (dev, away) in &self.devices {
+            let choices = options
+                .shared
+                .choices_for(&options.choices, &away.announced);
+            let target = target_for(options, node, &away.announced, &choices);
+            if target != away.target {
+                moves.push((*dev, target));
+            }
+        }
+        moves.sort_by_key(|(dev, _)| *dev);
+        moves
+    }
+}
+
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
     info!("node {node} dev {dev}: removing {}", handle.busid());
     attach.detach(handle.busid());
@@ -1088,6 +1284,12 @@ fn run_session(
 
     let mut presenting = Presenting::default();
     let mut presentation_epoch = options.shared.presentation_epoch();
+    // Devices that play on other computers, and the hub's count of changes
+    // that can move them.
+    let mut routing = Routing::default();
+    let mut routes_epoch = options.shared.computers().epoch();
+    // A main computer connected as a node: no node actions for it.
+    let computer = options.shared.is_computer_link(node);
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -1116,6 +1318,10 @@ fn run_session(
         }
         if stop.load(Ordering::Relaxed) {
             info!("node {node}: closing its Wi-Fi link");
+            break Ok(());
+        }
+        if computer && !options.shared.computers().is_used_by(node) {
+            info!("node {node}: that computer was removed; closing its link");
             break Ok(());
         }
         let now = Instant::now();
@@ -1165,6 +1371,48 @@ fn run_session(
             rebuild.extend(asked);
         }
         let epoch = options.shared.presentation_epoch();
+        let computers_epoch = options.shared.computers().epoch();
+        if epoch != presentation_epoch || computers_epoch != routes_epoch {
+            routes_epoch = computers_epoch;
+            for (dev, target) in routing.moves(&presenting, options, node) {
+                // Out of where it plays now…
+                let announced = if let Some(away) = routing.take(options, dev, 0x16) {
+                    away.announced
+                } else if let Some((announced, _)) = presenting.announced.get(&dev).cloned() {
+                    presenting.release(server, options, node, dev);
+                    presenting.announced.remove(&dev);
+                    requests.forget(dev);
+                    latency.remove(&dev);
+                    shown_players.remove(&dev);
+                    idle.forget(dev);
+                    identifying.remove(&dev);
+                    announced
+                } else {
+                    continue;
+                };
+                // …and into where it plays from now on.
+                if target != Target::Here {
+                    routing.place(options, node, &announced, target, &outputs);
+                    continue;
+                }
+                info!("node {node} dev {dev}: plays here now");
+                players_epoch = None;
+                let choices = options.shared.choices_for(&options.choices, &announced);
+                if !presenting.present(server, options, node, &announced, &outputs, choices) {
+                    if !presenting.devices.contains_key(&dev) {
+                        options.shared.model().device_disconnected(node, dev);
+                    }
+                    continue;
+                }
+                if let (true, Some((_, converter))) =
+                    (can_get_reports, presenting.devices.get(&dev))
+                {
+                    for asked in reports_to_read(&announced, converter, options) {
+                        let _ = outputs.send(requests.ask(asked, Instant::now()));
+                    }
+                }
+            }
+        }
         if epoch != presentation_epoch {
             presentation_epoch = epoch;
             let changed = presenting.changed(options);
@@ -1290,8 +1538,15 @@ fn run_session(
             let actions = updater.on_message(message, Instant::now());
             apply_update(node, &mut update, actions, &outputs, &options.shared);
         }
-        // Pairing, bonds and node settings (protocol/tunnel.md §12-13).
-        let message = match message.map(|m| options.shared.radio_message(node, m)) {
+        // Pairing, bonds and node settings (protocol/tunnel.md §12-13); not
+        // for a main computer.
+        let message = match message.map(|m| {
+            if computer {
+                Some(m)
+            } else {
+                options.shared.radio_message(node, m)
+            }
+        }) {
             Ok(Some(message)) => Ok(message),
             Ok(None) => continue,
             Err(e) => Err(e),
@@ -1326,7 +1581,9 @@ fn run_session(
                 }
                 can_net_setup = !wifi && hello.firmware >= NET_SETUP_FIRMWARE;
                 next_net_setup = Instant::now();
-                options.shared.radio_hello(node, hello.firmware);
+                if !computer {
+                    options.shared.radio_hello(node, hello.firmware);
+                }
             }
             Ok(Message::NetSetupDone { status }) => {
                 if status == 0 {
@@ -1385,12 +1642,31 @@ fn run_session(
                 players_epoch = None;
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
+                routing.take(options, dev.dev, 0x08);
                 lock_joycons(&options.joycons).connected(dev.address);
                 requests.forget(dev.dev);
-                options.shared.bond_name(dev.address, &dev.name);
-                options.shared.room_connected(node, dev.address);
+                if !computer {
+                    options.shared.bond_name(dev.address, &dev.name);
+                    options.shared.room_connected(node, dev.address);
+                }
                 options.shared.bluetooth_drop_back(&dev.address);
                 let choices = options.shared.choices_for(&options.choices, &dev);
+                let right = (profile::joycon_role(&dev, &choices) == Some(Role::Right))
+                    .then_some(dev.address);
+                routing.note_right(options, dev.dev, right);
+                let target = target_for(options, node, &dev, &choices);
+                if target != Target::Here {
+                    // Kept here for its grace period: it plays elsewhere now.
+                    if let Some(parked) = lock_grace(&options.grace).take(&dev.address) {
+                        options
+                            .shared
+                            .model()
+                            .device_parked(&address(&dev.address), false);
+                        remove_device(server, attach, &parked.node, parked.dev, &parked.device.0);
+                    }
+                    routing.place(options, node, &dev, target, &outputs);
+                    continue;
+                }
                 let parked = lock_grace(&options.grace).take(&dev.address);
                 if let Some(parked) = parked {
                     match resume(node, &dev, parked, &outputs, &choices) {
@@ -1438,6 +1714,11 @@ fn run_session(
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
                 info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
+                routing.note_right(options, dev, None);
+                if routing.take(options, dev, reason).is_some() {
+                    options.shared.model().device_disconnected(node, dev);
+                    continue;
+                }
                 presenting.disconnected(server, options, node, dev, reason);
                 options.shared.model().device_disconnected(node, dev);
                 shown_players.remove(&dev);
@@ -1445,6 +1726,13 @@ fn run_session(
                 requests.forget(dev);
                 idle.forget(dev);
                 identifying.remove(&dev);
+            }
+            Ok(Message::InputReport { dev, report }) if routing.devices.contains_key(&dev) => {
+                routing.forward(options, dev, Message::InputReport { dev, report });
+                options
+                    .shared
+                    .model()
+                    .input_report(node, dev, Instant::now(), None, None);
             }
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
@@ -1485,6 +1773,22 @@ fn run_session(
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),
             },
+            Ok(Message::ReportReply {
+                dev,
+                request,
+                status,
+                report_type,
+                report,
+            }) if routing.devices.contains_key(&dev) => {
+                let reply = Message::ReportReply {
+                    dev,
+                    request,
+                    status,
+                    report_type,
+                    report,
+                };
+                routing.forward(options, dev, reply);
+            }
             Ok(Message::ReportReply {
                 dev,
                 request,
@@ -1541,8 +1845,17 @@ fn run_session(
             }
             Ok(Message::DevDropped { address, status }) => {
                 options.shared.dev_dropped(node, &address, status);
+                let routed = routing
+                    .devices
+                    .iter()
+                    .find(|(_, away)| away.announced.address == address)
+                    .map(|(dev, _)| *dev);
+                if let Some(dev) = routed {
+                    routing.forward(options, dev, Message::DevDropped { address, status });
+                }
             }
             Ok(Message::LinkQuality { dev, rssi }) => {
+                routing.forward(options, dev, Message::LinkQuality { dev, rssi });
                 options.shared.model().link_quality(
                     node,
                     dev,
@@ -1555,6 +1868,14 @@ fn run_session(
                 | Message::UpdateAck { .. }
                 | Message::UpdateDone { .. },
             ) => {} // handled above, while an update runs
+            // Either way (§4.3): a main computer checks its link's round
+            // trip with it (protocol/tunnel.md §19).
+            Ok(Message::Ping { cookie }) => {
+                let _ = outputs.send(Message::Pong {
+                    cookie,
+                    ping_time: frame.timestamp,
+                });
+            }
             Ok(other) => debug!("node {node}: ignoring {other:?}"),
             Err(e) => {
                 options.shared.model().node_dropped(node);
@@ -1564,6 +1885,7 @@ fn run_session(
     };
 
     presenting.release_all(server, options, node);
+    routing.release_all(options);
     result
 }
 
@@ -1643,7 +1965,18 @@ fn release_node(active: &ActiveNodes, serial: &str, stop: &Arc<AtomicBool>) {
 fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active: &ActiveNodes) {
     let serial = incoming.serial().to_owned();
     let peer = incoming.peer();
-    let Some(stop) = claim(active, &serial, Link::Wifi) else {
+    // A main computer using this one connects as a node with its id.
+    let computer = computers::is_computer_id(&serial);
+    if computer && !options.shared.computers().is_used_by(&serial) {
+        warn!("computer {serial} at {peer}: not one using this PC; refused");
+        return;
+    }
+    if !computer && !options.shared.config().settings.network.wifi_nodes {
+        warn!("node {serial}: Wi-Fi nodes are off; refusing its connection from {peer}");
+        return;
+    }
+    let link = if computer { Link::Computer } else { Link::Wifi };
+    let Some(stop) = claim(active, &serial, link) else {
         warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
         return;
     };
@@ -1652,7 +1985,7 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         .accept()
         .map_err(Box::<dyn Error>::from)
         .and_then(|tunnel| {
-            options.shared.model().node_found(&serial, Link::Wifi);
+            options.shared.model().node_found(&serial, link);
             let result = run_node(&serial, tunnel, server, options, &stop);
             options.shared.model().node_stopped(&serial);
             result
@@ -1673,28 +2006,35 @@ fn update_wifi_listener(
     active: &ActiveNodes,
 ) {
     let network = options.shared.config().settings.network.clone();
-    let beacons = network.discovery == "mdns";
-    let wanted = (network.wifi_nodes, network.port, beacons);
+    // Computers need the listener too: to join this one, and for the mains
+    // using it (protocol/tunnel.md §19).
+    let for_computers = options.shared.computers().wants_listener();
+    let listen = network.wifi_nodes || for_computers;
+    let beacons = network.wifi_nodes && network.discovery == "mdns";
+    let wanted = (listen, network.port, beacons, network.wifi_nodes);
     if listening.wanted == Some(wanted) {
         return;
     }
-    let was_on = listening.wanted.is_some_and(|(on, _, _)| on);
+    let nodes_were_on = listening.wanted.is_some_and(|(_, _, _, nodes)| nodes);
     listening.wanted = Some(wanted);
     listening.listener = None; // stops the old one
     listening.stop_beacon();
-    if !network.wifi_nodes {
-        if was_on {
-            info!("Wi-Fi nodes off: not listening on the network");
-            if let Ok(running) = active.lock() {
-                for node in running.values().filter(|n| n.link == Link::Wifi) {
-                    node.stop.store(true, Ordering::Relaxed);
-                }
+    if nodes_were_on && !network.wifi_nodes {
+        info!("Wi-Fi nodes off: nodes on Wi-Fi are disconnected");
+        if let Ok(running) = active.lock() {
+            for node in running.values().filter(|n| n.link == Link::Wifi) {
+                node.stop.store(true, Ordering::Relaxed);
             }
+        }
+    }
+    if !listen {
+        if nodes_were_on {
+            info!("not listening on the network");
         }
         return;
     }
     let Some(keys) = options.keys.clone() else {
-        warn!("Wi-Fi nodes on, but there's no place for their keys; not listening");
+        warn!("no place for node and computer keys; not listening on the network");
         return;
     };
     let (server, handler_options, active) = (server.clone(), options.clone(), active.clone());
@@ -1703,10 +2043,17 @@ fn update_wifi_listener(
     });
     let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
     let keys_for_beacon = keys.clone();
-    match Listener::start(address, keys, handler) {
+    let hub = options.shared.computers().clone();
+    let join: net::JoinHandler = Arc::new(move |stream, peer| hub.serve_join(stream, peer));
+    match Listener::start_with_join(address, keys, handler, Some(join)) {
         Ok(listener) => {
             info!(
-                "Wi-Fi nodes on: listening on {} (keys in {})",
+                "{}: listening on {} (keys in {})",
+                if network.wifi_nodes {
+                    "Wi-Fi nodes on"
+                } else {
+                    "for other Roamba computers only"
+                },
                 listener.local_addr(),
                 options
                     .keys
@@ -1731,7 +2078,7 @@ fn update_wifi_listener(
             }
         }
         Err(e) => error!(
-            "Wi-Fi nodes on, but can't listen on port {}: {e}; change network.port",
+            "can't listen on port {} for nodes and computers: {e}; change network.port",
             network.port
         ),
     }
@@ -1835,6 +2182,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let options = parse_options(shared.clone())?;
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
     shared.load_identity(options.keys.as_ref().map(|k| k.dir().join(IDENTITY_FILE)));
+    shared.start_computers(options.keys.clone());
     host_us(); // starts the clock
     start_window(&shared);
 
@@ -2470,5 +2818,350 @@ mod tests {
         shared.reconnect_bluetooth(&address).unwrap();
         presenting.disconnected(&server, &options, NODE, 1, 0x16);
         assert!(lock_grace(&options.grace).is_empty());
+    }
+
+    // =========================================================================
+    // Two Roamba computers in one process (docs/multi-computer.md)
+    // =========================================================================
+
+    use roamba::computers::JoinCode;
+    use roamba::tunnel::message::Hello;
+    use roamba::tunnel::net::NodeKey;
+
+    const NODE_SERIAL: &str = "E6614C311B7A8B2C";
+
+    /// One computer: its options, server, running nodes and listener on a
+    /// free loopback port (with the join hook), as `update_wifi_listener`
+    /// starts it.
+    struct Computer {
+        options: Options,
+        listener: Listener,
+        keys: Arc<KeyStore>,
+    }
+
+    impl Computer {
+        fn new(name: &str, wifi_nodes: bool) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("roamba-two-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let keys = Arc::new(KeyStore::new(dir));
+            let mut options = options();
+            options.keys = Some(keys.clone());
+            options
+                .shared
+                .config()
+                .patch_settings(&json!({"network": {"wifi_nodes": wifi_nodes}}))
+                .unwrap();
+            options.shared.start_computers(Some(keys.clone()));
+            let (server, active) = (Server::new(), ActiveNodes::default());
+            let handler = {
+                let options = options.clone();
+                Arc::new(move |incoming: Incoming| {
+                    run_wifi_node(incoming, &server, &options, &active);
+                })
+            };
+            let hub = options.shared.computers().clone();
+            let join: net::JoinHandler = Arc::new(move |stream, peer| hub.serve_join(stream, peer));
+            let listener = Listener::start_with_join(
+                "127.0.0.1:0".parse().unwrap(),
+                keys.clone(),
+                handler,
+                Some(join),
+            )
+            .unwrap();
+            Self {
+                options,
+                listener,
+                keys,
+            }
+        }
+
+        fn shared(&self) -> &Shared {
+            &self.options.shared
+        }
+
+        /// The device at `address` in this computer's window.
+        fn device(&self, address: &[u8; 6]) -> Option<roamba::web::model::DeviceState> {
+            let text = roamba::web::model::address_text(address);
+            self.shared()
+                .model()
+                .devices
+                .iter()
+                .find(|d| d.address == text)
+                .cloned()
+        }
+
+        fn settings(&self, patch: &serde_json::Value) {
+            let mut config = self.shared().config();
+            config.patch_settings(patch).unwrap();
+            self.shared().player_rules_changed(&config);
+            drop(config);
+            self.shared().presentation_changed();
+        }
+
+        /// Removes every computer (stopping main's link threads) and the
+        /// key folder.
+        fn close(self) {
+            let json = self
+                .shared()
+                .computers()
+                .json(&|_| false, 0, Instant::now());
+            for list in ["joined", "used_by"] {
+                for entry in json[list].as_array().unwrap() {
+                    let _ = self.shared().remove_computer(entry["id"].as_str().unwrap());
+                }
+            }
+            drop(self.listener);
+            let _ = std::fs::remove_dir_all(self.keys.dir());
+        }
+    }
+
+    /// Waits up to 10 s for `done`.
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting: {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A node on Wi-Fi: answers the fence and the PINGs, sends what it's
+    /// given, and hands on everything else it receives.
+    struct FakeNode {
+        send: Sender<Message>,
+        got: mpsc::Receiver<Message>,
+    }
+
+    impl FakeNode {
+        fn connect(address: SocketAddr, key: &NodeKey) -> Self {
+            let (mut reader, mut writer, stream) =
+                net::connect_as_node(address, NODE_SERIAL, key).unwrap();
+            let (send, queue) = mpsc::channel::<Message>();
+            let (handed, got) = mpsc::channel();
+            thread::spawn(move || {
+                let _stream = stream;
+                loop {
+                    loop {
+                        match queue.try_recv() {
+                            Ok(message) => {
+                                if writer.send(&message).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => return,
+                        }
+                    }
+                    let frame = match reader.next(Instant::now() + Duration::from_millis(10)) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(_) => return,
+                    };
+                    let answer = match Message::decode(frame.kind, &frame.payload) {
+                        Ok(Message::Ping { cookie }) => Some(Message::Pong {
+                            cookie,
+                            ping_time: frame.timestamp,
+                        }),
+                        Ok(Message::Sync) => Some(Message::Hello(Hello {
+                            protocol_version: 1,
+                            firmware: [0, 11, 11],
+                            max_devices: 4,
+                            max_payload: 2048,
+                        })),
+                        Ok(other) => {
+                            let _ = handed.send(other);
+                            None
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(answer) = answer {
+                        if writer.send(&answer).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            Self { send, got }
+        }
+
+        /// Whether an output report for `dev` arrived (since last asked).
+        fn output_for(&self, dev: u8) -> bool {
+            self.got
+                .try_iter()
+                .any(|m| matches!(m, Message::OutputReport { dev: d, .. } if d == dev))
+        }
+    }
+
+    #[test]
+    fn two_computers_join_route_play_and_move_a_device() {
+        let main = Computer::new("main", true);
+        let desk = Computer::new("desk", false);
+
+        // Join: the desk shows a code, main types it.
+        let (code, _) = desk.shared().computers().open_code().unwrap();
+        let (desk_id, desk_name) = main
+            .shared()
+            .computers()
+            .add(desk.listener.local_addr(), &code)
+            .unwrap();
+        assert_eq!(desk_name, desk.shared().computers().this().1);
+        let (main_id, _) = main.shared().computers().this();
+        assert!(desk.shared().computers().is_used_by(&main_id));
+        assert!(main.keys.computer_key(&desk_id).unwrap().is_some());
+        assert!(
+            main.keys.key(&desk_id).unwrap().is_none(),
+            "not a node key on main"
+        );
+        assert!(
+            desk.keys.key(&main_id).unwrap().is_some(),
+            "main is a node to the desk"
+        );
+        wait_until("main's link to the desk", || {
+            desk.shared()
+                .model()
+                .node_link(&main_id)
+                .is_some_and(|(link, firmware)| link == Link::Computer && firmware.is_some())
+        });
+
+        // The desk can't use its key to be a node to main.
+        let link_key = main.keys.computer_key(&desk_id).unwrap().unwrap();
+        assert!(net::connect_as_node(main.listener.local_addr(), &desk_id, &link_key).is_err());
+
+        // The DS4 plays on the desk; a node brings it to main.
+        let dev = ds4();
+        patch_device(&main.options, &dev, &json!({"computer": desk_id}));
+        let node_key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(main.listener.local_addr(), &node_key);
+        wait_until("the node's tunnel on main", || {
+            main.shared()
+                .model()
+                .node_link(NODE_SERIAL)
+                .is_some_and(|(_, f)| f.is_some())
+        });
+        node.send.send(Message::DevConnected(dev.clone())).unwrap();
+        wait_until("the DS4 presented on the desk", || {
+            desk.device(&dev.address).is_some_and(|d| {
+                d.connected && d.busid.is_some() && d.node.as_deref() == Some(main_id.as_str())
+            })
+        });
+        let on_main = main.device(&dev.address).unwrap();
+        assert!(on_main.connected);
+        assert_eq!(on_main.plays_on.as_deref(), Some(desk_id.as_str()));
+        assert_eq!(on_main.busid, None, "not presented on main");
+        assert_eq!(
+            main.shared()
+                .player_slot(&roamba::web::model::address_text(&dev.address)),
+            None,
+            "not a player here"
+        );
+
+        // The desk's outputs (its player light) reach the real node, as dev 0.
+        wait_until("the desk's output at the node", || node.output_for(0));
+
+        // Input reports reach the desk.
+        for _ in 0..30 {
+            let mut report = vec![0x01; 64];
+            report[0] = 0x01;
+            node.send
+                .send(Message::InputReport { dev: 0, report })
+                .unwrap();
+            thread::sleep(Duration::from_millis(50));
+        }
+        wait_until("reports counted on the desk", || {
+            desk.device(&dev.address)
+                .is_some_and(|d| d.reports.per_s(Instant::now()) > 0.0)
+        });
+
+        // Plays here now: unplugged on the desk, presented on main.
+        patch_device(&main.options, &dev, &json!({"computer": "this"}));
+        wait_until("the DS4 back on main", || {
+            main.device(&dev.address)
+                .is_some_and(|d| d.busid.is_some() && d.plays_on.is_none())
+        });
+        wait_until("the DS4 gone from the desk", || {
+            desk.device(&dev.address).is_some_and(|d| !d.connected)
+        });
+
+        // And back, through the default.
+        patch_device(&main.options, &dev, &json!({"computer": "default"}));
+        main.settings(&json!({"computers": {"default": desk_id}}));
+        wait_until("the DS4 on the desk again", || {
+            desk.device(&dev.address)
+                .is_some_and(|d| d.connected && d.busid.is_some())
+        });
+
+        // The desk goes away (it removes main): main falls back to playing it.
+        main.settings(&json!({"roaming": {"grace_s": 0}}));
+        assert!(desk.shared().remove_computer(&main_id).is_ok());
+        assert!(
+            desk.keys.key(&main_id).unwrap().is_none(),
+            "the key is deleted"
+        );
+        wait_until("main refused by the desk", || {
+            main.shared()
+                .computers()
+                .json(&|_| false, 0, Instant::now())["joined"][0]["state"]
+                == "refused"
+        });
+        wait_until("the DS4 falls back to main", || {
+            main.device(&dev.address)
+                .is_some_and(|d| d.busid.is_some() && d.plays_on.is_none())
+        });
+
+        // Wait instead: connected, played nowhere.
+        main.settings(&json!({"computers": {"when_away": "wait"}}));
+        wait_until("the DS4 waits", || {
+            main.device(&dev.address)
+                .is_some_and(|d| d.connected && d.waiting && d.busid.is_none())
+        });
+
+        // Main removes the desk: the DS4 follows the default, which is
+        // this PC again.
+        assert!(main.shared().remove_computer(&desk_id).is_ok());
+        assert_eq!(main.shared().config().settings.computers.default, "this");
+        assert!(main.keys.computer_key(&desk_id).unwrap().is_none());
+        wait_until("the DS4 plays on main after the removal", || {
+            main.device(&dev.address)
+                .is_some_and(|d| d.busid.is_some() && !d.waiting)
+        });
+
+        drop(node);
+        main.close();
+        desk.close();
+    }
+
+    #[test]
+    fn joining_takes_the_right_code_once_and_locks_after_three_wrong() {
+        let main = Computer::new("lock-main", false);
+        let desk = Computer::new("lock-desk", false);
+        let address = desk.listener.local_addr();
+        let hub = main.shared().computers().clone();
+
+        let error = hub
+            .add(address, &JoinCode::generate().unwrap())
+            .unwrap_err();
+        assert!(error.contains("no join code"), "{error}");
+        let (code, _) = desk.shared().computers().open_code().unwrap();
+        for _ in 0..3 {
+            let error = hub
+                .add(address, &JoinCode::generate().unwrap())
+                .unwrap_err();
+            assert!(error.contains("wrong"), "{error}");
+        }
+        let error = hub.add(address, &code).unwrap_err();
+        assert!(error.contains("locked"), "{error}");
+        assert!(
+            desk.shared().computers().open_code().is_err(),
+            "no new code while locked"
+        );
+        assert!(!desk.shared().computers().is_joined("x"));
+        let json = desk
+            .shared()
+            .computers()
+            .json(&|_| false, 0, Instant::now());
+        assert!(json["join"]["locked_s"].as_u64().unwrap() > 500);
+        assert!(json["used_by"].as_array().unwrap().is_empty());
+        main.close();
+        desk.close();
     }
 }
