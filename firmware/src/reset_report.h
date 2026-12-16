@@ -21,8 +21,8 @@
 
 // RP2350 WATCHDOG REASON bits (hardware/regs/watchdog.h).
 enum {
-    RESET_WATCHDOG_TIMER = 0x1, // the watchdog counted down to zero
-    RESET_WATCHDOG_FORCE = 0x2, // software triggered it (watchdog_reboot, rom_reboot)
+    RESET_WATCHDOG_TIMER = 0x1, // the watchdog counted down to zero (also rom_reboot with a delay)
+    RESET_WATCHDOG_FORCE = 0x2, // software triggered it (watchdog_reboot with no delay)
 };
 
 // RP2350 POWMAN CHIP_RESET bits (hardware/regs/powman.h). They describe the

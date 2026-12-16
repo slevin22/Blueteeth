@@ -53,8 +53,32 @@ static void reset_put_uptime(reset_text_t *text, const reset_entry_t *entry)
 // Public API
 // =============================================================================
 
+// A restart this firmware asked for, whichever way the watchdog then fired:
+// watchdog_reboot() with no delay triggers it (FORCE), but the bootrom's
+// rom_reboot() with a delay, which an update uses, arms its timer (TIMER).
+static const char *reset_planned_text(const reset_entry_t *entry)
+{
+    if ((entry->watchdog_reason & (RESET_WATCHDOG_TIMER | RESET_WATCHDOG_FORCE)) == 0) {
+        return NULL;
+    }
+    switch (entry->planned) {
+    case RESET_PLANNED_UPDATE:
+        return "restart into new firmware";
+    case RESET_PLANNED_CONSOLE:
+        return "restart from the console";
+    case RESET_PLANNED_WINDOW:
+        return "restart from the Nodes page";
+    default:
+        return NULL;
+    }
+}
+
 const char *reset_cause_text(const reset_entry_t *entry)
 {
+    const char *planned = reset_planned_text(entry);
+    if (planned != NULL) {
+        return planned;
+    }
     if ((entry->watchdog_reason & RESET_WATCHDOG_TIMER) != 0) {
         uint8_t state = entry->previous_state;
         if ((state & RESET_STATE_TRIAL) != 0 && (state & RESET_STATE_CONFIRMED) == 0) {
@@ -66,16 +90,7 @@ const char *reset_cause_text(const reset_entry_t *entry)
         return "watchdog ran out (not armed by this firmware)";
     }
     if ((entry->watchdog_reason & RESET_WATCHDOG_FORCE) != 0) {
-        switch (entry->planned) {
-        case RESET_PLANNED_UPDATE:
-            return "restart into new firmware";
-        case RESET_PLANNED_CONSOLE:
-            return "restart from the console";
-        case RESET_PLANNED_WINDOW:
-            return "restart from the Nodes page";
-        default:
-            return "forced restart (bootrom, picotool or a USB reset request)";
-        }
+        return "forced restart (bootrom, picotool or a USB reset request)";
     }
     uint32_t chip = entry->chip_reset;
     if ((chip & RESET_CHIP_BOR) != 0) {
@@ -108,11 +123,11 @@ const char *reset_cause_text(const reset_entry_t *entry)
 
 bool reset_expected(const reset_entry_t *entry)
 {
-    if ((entry->watchdog_reason & RESET_WATCHDOG_TIMER) != 0) {
-        return false;
+    if (reset_planned_text(entry) != NULL) {
+        return true;
     }
-    if ((entry->watchdog_reason & RESET_WATCHDOG_FORCE) != 0) {
-        return entry->planned != RESET_PLANNED_NONE;
+    if ((entry->watchdog_reason & (RESET_WATCHDOG_TIMER | RESET_WATCHDOG_FORCE)) != 0) {
+        return false;
     }
     return strcmp(reset_cause_text(entry), "power on") == 0;
 }

@@ -78,6 +78,20 @@ static void test_chip_resets(void)
     CHECK_STR(reset_cause_text(&core), "a core asked for a reset (SYSRESETREQ)");
     reset_entry_t none = entry(0, 0, 0, 0, 0);
     CHECK_STR(reset_cause_text(&none), "unknown");
+    // An update restarts through rom_reboot() with a delay, which arms the
+    // watchdog timer: node B's record after updating to 0.11.18 (reason 1,
+    // planned 1, reached trial + confirmed + watchdog + service).
+    reset_entry_t delayed = entry(RESET_WATCHDOG_TIMER, 0x00010000, RESET_PLANNED_UPDATE,
+                                  RESET_STATE_TRIAL | RESET_STATE_CONFIRMED | RESET_STATE_WATCHDOG |
+                                      RESET_STATE_SERVICE,
+                                  0);
+    CHECK_STR(reset_cause_text(&delayed), "restart into new firmware");
+    CHECK(reset_expected(&delayed));
+    // With nothing planned, the same timer reset is still a hang.
+    reset_entry_t hang = entry(RESET_WATCHDOG_TIMER, 0x00010000, RESET_PLANNED_NONE,
+                               RESET_STATE_WATCHDOG, 0);
+    CHECK_STR(reset_cause_text(&hang), "watchdog: the node stopped for 8 s");
+    CHECK(!reset_expected(&hang));
     // A watchdog reason takes precedence over a stale CHIP_RESET.
     reset_entry_t stale = entry(RESET_WATCHDOG_FORCE, RESET_CHIP_BOR, RESET_PLANNED_UPDATE, 0, 0);
     CHECK_STR(reset_cause_text(&stale), "restart into new firmware");

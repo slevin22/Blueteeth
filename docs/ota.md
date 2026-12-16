@@ -264,6 +264,16 @@ What it shows for each explanation, after an update to 0.11.15 or later:
 | the supply dipping on plug-in / re-enumeration | "brown-out: the supply dipped", or "power on" with no history |
 | only USB re-enumerating (no chip reset at all) | no new line: the boot number and uptime (`resets`, the window's uptime) carry on |
 
+**Fixed in 0.11.19: update restarts called a hang.** An update restarts through the bootrom's
+`rom_reboot()` with a 10 ms delay, and the bootrom does that by arming the watchdog *timer*, so
+the next boot sees watchdog reason TIMER, not FORCE. Up to 0.11.18 the report looked at the
+planned restart only for FORCE, so every update restart read "watchdog: the node stopped for 8 s"
+(or "watchdog ran out (not armed by this firmware)" when the old boot hadn't armed its own
+watchdog) and counted as unexpected. Node B's record after its 0.11.18 update showed it: reason 1
+(timer), planned 1 (update), back within 2 s. A planned restart now wins whichever way the
+watchdog fired. The fix is in the new firmware's reading of the old boot's record, so the first
+update *to* 0.11.19 already reads correctly.
+
 ## 9. Signed updates and anti-rollback (firmware 0.11.13)
 
 A security review found that a node took any image whose SHA-256 matched the one the sender
