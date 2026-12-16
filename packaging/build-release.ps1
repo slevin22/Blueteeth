@@ -80,6 +80,53 @@ function Find-Iscc {
     return $null
 }
 
+# The [usbip-win2] values of packaging\windows\usbip-win2.lock.
+function Read-UsbipLock {
+    $lock = @{}
+    foreach ($line in Get-Content (Join-Path $Repo 'packaging\windows\usbip-win2.lock')) {
+        if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') { $lock[$Matches[1]] = $Matches[2] }
+    }
+    foreach ($key in 'version', 'tag', 'url', 'sha256', 'signer_thumbprint', 'signer', 'source', 'licence') {
+        if (-not $lock[$key]) { throw "usbip-win2.lock has no $key" }
+    }
+    $lock
+}
+
+# Why $Path isn't the pinned usbip-win2 setup, or $null when it is: the
+# SHA-256 and a valid Authenticode signature by the pinned certificate.
+function Test-UsbipSetup([string]$Path, $Lock) {
+    $hash = (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower()
+    if ($hash -ne $Lock.sha256.ToLower()) { return "SHA-256 is $hash, not $($Lock.sha256)" }
+    $signature = Get-AuthenticodeSignature $Path
+    if ($signature.Status -ne 'Valid') { return "signature is $($signature.Status): $($signature.StatusMessage)" }
+    if ($signature.SignerCertificate.Thumbprint -ne $Lock.signer_thumbprint) {
+        return "signed by $($signature.SignerCertificate.Subject) ($($signature.SignerCertificate.Thumbprint)), not the pinned certificate $($Lock.signer_thumbprint)"
+    }
+    return $null
+}
+
+# The pinned usbip-win2 setup, downloaded once into its own folder outside
+# the synced one and checked every time. Throws if it doesn't match.
+function Get-UsbipSetup($Lock) {
+    $dir = Join-Path $env:USERPROFILE ".cache\roamba\downloads\usbip-win2-$($Lock.version)"
+    $file = Join-Path $dir ([System.IO.Path]::GetFileName(([uri]$Lock.url).AbsolutePath))
+    if (-not (Test-Path $file)) {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $partial = "$file.partial"
+        Write-Host "downloading usbip-win2 $($Lock.version)..."
+        Invoke-WebRequest -UseBasicParsing $Lock.url -OutFile $partial
+        $why = Test-UsbipSetup $partial $Lock
+        if ($why) {
+            Remove-Item -Force $partial
+            throw "the downloaded usbip-win2 setup isn't the pinned one: $why"
+        }
+        Move-Item $partial $file
+    }
+    $why = Test-UsbipSetup $file $Lock
+    if ($why) { throw "$file isn't the pinned usbip-win2 setup: $why (delete it to download it again)" }
+    $file
+}
+
 # --- Versions -------------------------------------------------------------------
 $Version = Get-CrateVersion (Join-Path $Repo 'service\Cargo.toml')
 $TrayVersion = Get-CrateVersion (Join-Path $Repo 'tray\Cargo.toml')
@@ -161,10 +208,47 @@ if ($SkipInstaller) {
     if (-not $iscc) {
         $Results['installer'] = 'FAILED: Inno Setup 6 not found (winget install JRSoftware.InnoSetup --scope user)'
     } else {
+        # usbip-win2, pinned and checked (refuses to build otherwise).
+        $lock = Read-UsbipLock
+        $usbip = Get-UsbipSetup $lock
+        $Results['usbip-win2'] = "ok: $($lock.version), SHA-256 and signature ($($lock.signer)) match"
+        $notice = @(
+            "usbip-win2 $($lock.version) is bundled with Roamba's Windows installer, unchanged:",
+            "the signed installer $($lock.url)",
+            "(SHA-256 $($lock.sha256)).",
+            '',
+            "Source code of this exact version: $($lock.source)",
+            "Licence: $($lock.licence), reproduced below. Roamba itself is MIT licensed.",
+            '',
+            (Get-Content -Raw (Join-Path $Repo 'packaging\windows\usbip-win2-LICENSE.txt'))
+        ) -join "`r`n"
+        New-Item -ItemType Directory -Force (Join-Path $Stage 'usbip-win2') | Out-Null
+        Set-Content -Encoding utf8 (Join-Path $Stage 'usbip-win2\NOTICE.txt') $notice
+        $shown = (Get-Content -Raw (Join-Path $Stage 'LICENSE.txt')) + "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + $notice
+        Set-Content -Encoding utf8 (Join-Path $Stage 'LICENSE-installer.txt') $shown
+
+        # The installer's usbip-win2 logic, unit-tested (installs nothing).
+        Write-Host 'testing the installer logic...'
+        $testDir = Join-Path $OutDir 'installer-test'
+        $testLog = Join-Path $Logs 'installer-test.log'
+        $ok = Invoke-Logged $testLog $Repo $iscc @('/Q', "/O$testDir", (Join-Path $Repo 'packaging\windows\tests\usbip-win2-test.iss'))
+        $testResults = Join-Path $Logs 'installer-test-results.txt'
+        if ($ok) {
+            if (Test-Path $testResults) { Remove-Item $testResults }
+            Start-Process (Join-Path $testDir 'usbip-win2-logic-test.exe') -Wait -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/OUT=$testResults")
+        }
+        $summary = if (Test-Path $testResults) { (Get-Content $testResults | Select-Object -Last 1) } else { 'no results' }
+        $Results['installer tests'] = if ($summary -match 'failed: 0$') { "ok ($summary)" } else { "FAILED: $summary (logs\installer-test-results.txt)" }
+        if (Test-Path $testDir) { Remove-Item -Recurse -Force $testDir }
+
         Write-Host 'building the installer...'
-        $ok = Invoke-Logged (Join-Path $Logs 'installer.log') $Repo $iscc @(
-            '/Q', "/DAppVersion=$Version", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
-            (Join-Path $Repo 'packaging\windows\roamba.iss'))
+        $ok = $Results['installer tests'] -like 'ok*'
+        if ($ok) {
+            $ok = Invoke-Logged (Join-Path $Logs 'installer.log') $Repo $iscc @(
+                '/Q', "/DAppVersion=$Version", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
+                "/DUsbipSetup=$usbip", "/DUsbipVersion=$($lock.version)", "/DUsbipSha256=$($lock.sha256)",
+                (Join-Path $Repo 'packaging\windows\roamba.iss'))
+        }
         $Setup = Join-Path $OutDir "Roamba-$Version-setup.exe"
         $Results['installer'] = if ($ok -and (Test-Path $Setup)) { "ok: $Setup" } else { 'FAILED (logs\installer.log)' }
         if (-not ($ok -and (Test-Path $Setup))) { $Setup = $null }

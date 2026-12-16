@@ -23,7 +23,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
 
 - **Inno Setup 6, not MSI/WiX.** WiX v4+ needs the .NET SDK (an admin install here) and per-user
   MSIs are awkward; Inno Setup installs per user without admin (`winget --scope user`), builds one
-  small `.exe`, has a scripting step to detect usbip-win2, and its licence allows any use.
+  `.exe`, has a scripting step to detect and install usbip-win2, and its licence allows any use.
 - **Per user, no admin** (`PrivilegesRequired=lowest`, into
   `%LOCALAPPDATA%\Programs\Roamba`): the service runs as the signed-in user, as it does today
   (data in `%ProgramData%\Roamba` locked to that user, token in `%LOCALAPPDATA%\Roamba`). A
@@ -33,10 +33,51 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   service**: when it doesn't answer at tray start, the tray runs `roamba-service.exe` from its own
   folder with no console window (development builds have no service beside the tray, so nothing
   changes there).
-- **usbip-win2 is a prerequisite, not bundled.** It is a signed kernel driver whose installer
-  needs admin, and it is GPL-3.0; Roamba's installer only detects it
-  (`C:\Program Files\USBip\usbip.exe`) and, if missing, says so with a link to its releases page.
-  Roamba installs and runs without it (devices are then exported but not attached).
+- **usbip-win2 is bundled, pinned, and installed only if missing** (owner decision, 2026-12-16).
+  - *Pinned*: `packaging/windows/usbip-win2.lock` names one release (now 0.9.8.1, x64): its URL,
+    SHA-256 and the thumbprint of the certificate that signs it. `build-release.ps1` downloads it
+    once to `%USERPROFILE%\.cache\roamba\downloads\usbip-win2-<version>\` and refuses to build
+    unless the hash matches and the Authenticode signature is valid and from that certificate.
+    The binary is never committed. To move to a newer release, change every line of the lock
+    together and refresh `usbip-win2-LICENSE.txt` from that tag.
+  - *Detected* from usbip-win2's own uninstall entry (its Inno AppId; `InstallLocation` and
+    `DisplayVersion`), else `C:\Program Files\USBip\usbip.exe` and its file version.
+  - *Missing*: a task (on by default) runs its setup elevated (`ShellExec` with `runas`, waiting
+    for it), after checking the extracted file's SHA-256 again. *Older*: an "update" task, off
+    by default. *Same or newer, or a version that can't be read*: nothing. Not offered on ARM64
+    (the pinned setup is the x64 one).
+  - *Switches* (read from its `userspace/innosetup/setup.iss` at the tag; it is Inno Setup 7.1):
+    `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /SP- /COMPONENTS="main,client"
+    /TASKS="vcredist" /LOG=…`: no wizard or message boxes, only its fixed components (no GUI, SDK
+    or symbols), with the Visual C++ runtime its programs need, logged to
+    `{app}\usbip-win2-setup.log`. The administrator (UAC) prompt always appears; it shows
+    usbip-win2's verified signer. Its setup restarts all USB 3 hubs (devices drop out briefly),
+    and when it finds an older usbip-win2 it uninstalls that first.
+  - *Driver prompt*: its drivers (`usbip2_filter`, `usbip2_ude`) are signed by "Microsoft Windows
+    Hardware Compatibility Publisher" (checked on this PC's 0.9.8.1 install), so Windows' "Would
+    you like to install this device software?" prompt shouldn't appear. Its script at the tag still
+    has a check for Windows test-signing mode that would refuse to install; the published 0.9.8.1
+    setup evidently doesn't enforce it (it installed here with test signing off). If a future
+    release does, the run fails and the fallback below applies.
+  - *Restart*: its setup always asks for one (`AlwaysRestart=yes`); after a successful run
+    Roamba's setup asks for the restart at the end (`NeedRestart`), and honours `/NORESTART`.
+  - *Declined or failed* (UAC refused, a non-zero exit other than 3010, or no usbip.exe of at
+    least the pinned version afterwards): Roamba stays installed, and a page after installing says
+    why, with the releases link (also offered at the end).
+  - *Uninstall* leaves usbip-win2 installed and says so: remove it from Installed apps if nothing
+    else uses it.
+  - *Licence*: usbip-win2 is **BSD 2-Clause** (its `LICENSE.txt` at the tag; earlier notes here
+    said GPL-3.0, which was wrong). That allows redistributing the binary if its copyright notice,
+    conditions and disclaimer go with it. The installer's licence page shows Roamba's MIT licence,
+    then a notice naming the bundled version, its download URL and hash, its source at
+    <https://github.com/vadimgrn/usbip-win2/tree/v.0.9.8.1>, and its licence text. The same notice
+    is installed as `{app}\usbip-win2\NOTICE.txt`. Roamba stays MIT.
+  - *Tests*: `packaging/windows/tests/usbip-win2-test.iss` unit-tests the shared logic in
+    `usbip-win2.isi` (version comparison, what is offered, the switches, how a run is judged, the
+    hash check, that `ShellExec` returns the exit code). It's a setup whose `InitializeSetup` runs
+    the tests and returns False, so it installs nothing. `build-release.ps1` runs it before building
+    the installer. Neither installer is run.
+  - Size: the setup is about 30 MB, of which usbip-win2's is 25 MB (stored as is).
 - **Firmware**: every board's UF2 files the release built go to `firmware\<board>\` beside the
   service; the Firmware page offers `firmware\pimoroni\roamba_m4.uf2` when no development build
   exists.

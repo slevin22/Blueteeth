@@ -1,0 +1,16 @@
+; usbip-win2, bundled in the Windows installer (docs/packaging.md).
+; build-release.ps1 downloads `url`, and refuses to build unless its SHA-256
+; is `sha256` and it is validly Authenticode-signed by the certificate with
+; `signer_thumbprint`. To move to another release, change every line
+; together: the hash from the release page (or Get-FileHash), the thumbprint
+; from Get-AuthenticodeSignature on the downloaded file, and
+; usbip-win2-LICENSE.txt from that tag.
+[usbip-win2]
+version=0.9.8.1
+tag=v.0.9.8.1
+url=https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe
+sha256=38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
+signer_thumbprint=9AC56B6C76141395D74FFF6652818376E80B9C95
+signer=Cloudyne Systems (Scheibling Consulting AB)
+source=https://github.com/vadimgrn/usbip-win2/tree/v.0.9.8.1
+licence=BSD-2-Clause

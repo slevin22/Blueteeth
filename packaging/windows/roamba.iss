@@ -2,6 +2,10 @@
 ; no admin. Built by packaging\build-release.ps1, which passes:
 ;   /DAppVersion=<service version>  /DStageDir=<folder with the programs,
 ;   licences and firmware\<board>\*.uf2>  /DOutputDir=<where the setup goes>
+; and, to bundle usbip-win2 (packaging\windows\usbip-win2.lock):
+;   /DUsbipSetup=<its checked installer>  /DUsbipVersion=<x.y.z.w>
+;   /DUsbipSha256=<its hash>
+; Without UsbipSetup the setup only links to usbip-win2's releases page.
 #ifndef AppVersion
   #error Build this with packaging\build-release.ps1 (AppVersion isn't defined)
 #endif
@@ -10,6 +14,17 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "."
+#endif
+#ifdef UsbipSetup
+  #ifndef UsbipVersion
+    #error UsbipVersion isn't defined
+  #endif
+  #ifndef UsbipSha256
+    #error UsbipSha256 isn't defined
+  #endif
+  #define UsbipPinned UsbipVersion
+#else
+  #define UsbipPinned "0"
 #endif
 
 #define UsbipReleases "https://github.com/vadimgrn/usbip-win2/releases"
@@ -24,7 +39,8 @@ AppVersion={#AppVersion}
 AppVerName=Roamba {#AppVersion}
 AppPublisher=Roamba
 VersionInfoVersion={#AppVersion}
-; Per user, no admin: %LOCALAPPDATA%\Programs\Roamba.
+; Per user, no admin: %LOCALAPPDATA%\Programs\Roamba. Only usbip-win2's own
+; setup, if the user picks it, asks for administrator approval.
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Roamba
 DisableProgramGroupPage=yes
@@ -37,7 +53,12 @@ OutputBaseFilename=Roamba-{#AppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+#ifdef UsbipSetup
+; Roamba's licence, then usbip-win2's notice (BSD 2-Clause) and source.
+LicenseFile={#StageDir}\LICENSE-installer.txt
+#else
 LicenseFile={#StageDir}\LICENSE.txt
+#endif
 UninstallDisplayName=Roamba
 UninstallDisplayIcon={app}\roamba-tray.exe
 CloseApplications=yes
@@ -46,6 +67,10 @@ CloseApplications=yes
 
 [Tasks]
 Name: "autostart"; Description: "Start Roamba when I sign in to Windows"; GroupDescription: "Start-up:"
+#ifdef UsbipSetup
+Name: "usbip"; Description: "Install usbip-win2 {#UsbipVersion}, which shows Roamba's devices in Windows. Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Check: UsbipOffer(0)
+Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an older version is installed). Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Flags: unchecked; Check: UsbipOffer(1)
+#endif
 
 [Files]
 Source: "{#StageDir}\roamba-service.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -53,6 +78,11 @@ Source: "{#StageDir}\roamba-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\firmware\*"; DestDir: "{app}\firmware"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+#ifdef UsbipSetup
+; usbip-win2's signed setup, unchanged; only extracted when it is run.
+Source: "{#UsbipSetup}"; DestDir: "{tmp}"; DestName: "usbip-win2-setup.exe"; Flags: dontcopy nocompression
+Source: "{#StageDir}\usbip-win2\NOTICE.txt"; DestDir: "{app}\usbip-win2"; Flags: ignoreversion
+#endif
 
 [InstallDelete]
 ; Firmware from an earlier version, so a board dropped from a release
@@ -69,18 +99,39 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; Va
 [Run]
 ; The tray starts the service when it doesn't answer (docs/packaging.md).
 Filename: "{app}\roamba-tray.exe"; Description: "Start Roamba now"; Flags: postinstall nowait skipifsilent
-Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (needed to attach devices)"; Flags: postinstall shellexec skipifsilent; Check: not UsbipInstalled
+Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (needed to attach devices)"; Flags: postinstall shellexec skipifsilent; Check: not UsbipPresent
 
 [UninstallDelete]
+Type: files; Name: "{app}\usbip-win2-setup.log"
+Type: dirifempty; Name: "{app}\usbip-win2"
 Type: dirifempty; Name: "{app}"
 
 [Code]
-const
-  UsbipExe = '{commonpf64}\USBip\usbip.exe';
+#include "usbip-win2.isi"
 
-function UsbipInstalled: Boolean;
+var
+  UsbipStateAtStart: Integer;
+  UsbipResult: Integer;
+  UsbipResultCode: Integer;
+  UsbipNeedsRestart: Boolean;
+  UsbipMissingPage: TOutputMsgWizardPage;
+
+function UsbipPresent: Boolean;
+var
+  Version: String;
 begin
-  Result := FileExists(ExpandConstant(UsbipExe));
+  Result := UsbipFind(Version);
+end;
+
+{ Whether to offer the install (State 0, missing) or the update (1,
+  older) task: usbip-win2's bundled setup is the x64 one. }
+function UsbipOffer(State: Integer): Boolean;
+begin
+#ifdef UsbipSetup
+  Result := IsX64OS and (UsbipStateAtStart = State);
+#else
+  Result := False;
+#endif
 end;
 
 { Stops this user's Roamba tray and service, so their files can be replaced
@@ -93,17 +144,50 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roamba-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+function InitializeSetup: Boolean;
+var
+  Version: String;
+begin
+  UsbipStateAtStart := UsbipState(UsbipFind(Version), Version, '{#UsbipPinned}');
+  UsbipResult := UsbipNotRun;
+  UsbipResultCode := 0;
+  UsbipNeedsRestart := False;
+  Result := True;
+end;
+
 procedure InitializeWizard;
 begin
-  if not UsbipInstalled then
-    CreateOutputMsgPage(wpSelectTasks,
-      'usbip-win2 isn''t installed',
-      'Roamba shows devices in Windows through usbip-win2.',
-      'usbip-win2 wasn''t found on this PC (' + ExpandConstant(UsbipExe) + ').' + #13#10#13#10 +
-      'Roamba installs and runs without it, but devices only appear in Windows once it is ' +
-      'installed. Its installer needs administrator rights; get it from:' + #13#10#13#10 +
+  { Shown after installing, only when usbip-win2 still isn't there. }
+  UsbipMissingPage := CreateOutputMsgPage(wpInstalling,
+    'usbip-win2 isn''t installed',
+    'Roamba shows devices in Windows through usbip-win2.',
+    '');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Why: String;
+begin
+  if CurPageID = UsbipMissingPage.ID then
+  begin
+    case UsbipResult of
+      UsbipDeclined: Why := 'The administrator approval for its setup was declined.';
+      UsbipFailed: Why := 'Its setup didn''t finish (code ' + IntToStr(UsbipResultCode) + '); its log is ' +
+        ExpandConstant('{app}\usbip-win2-setup.log') + '.';
+    else
+      Why := 'usbip-win2 wasn''t found on this PC.';
+    end;
+    UsbipMissingPage.MsgLabel.Caption := Why + #13#10#13#10 +
+      'Roamba is installed and runs without it, but devices only appear in Windows once ' +
+      'usbip-win2 is installed. Its installer needs administrator rights; get it from:' + #13#10#13#10 +
       '{#UsbipReleases}' + #13#10#13#10 +
-      'You can open that page at the end of this setup.');
+      'You can open that page at the end of this setup, or run this setup again.';
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = UsbipMissingPage.ID) and UsbipPresent;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -112,7 +196,54 @@ begin
   Result := '';
 end;
 
+#ifdef UsbipSetup
+{ Runs usbip-win2's bundled setup elevated, quietly, and judges it by what
+  is installed afterwards. Declining or a failure leaves Roamba installed
+  and shows the "isn't installed" page. }
+procedure RunUsbipSetup;
+var
+  Setup, Version: String;
+  Launched: Boolean;
+begin
+  WizardForm.StatusLabel.Caption := 'Installing usbip-win2 {#UsbipVersion} (approve the administrator prompt)...';
+  WizardForm.FilenameLabel.Caption := '';
+  ExtractTemporaryFile('usbip-win2-setup.exe');
+  Setup := ExpandConstant('{tmp}\usbip-win2-setup.exe');
+  if not UsbipHashMatches(Setup, '{#UsbipSha256}') then
+  begin
+    Log('usbip-win2: the extracted setup doesn''t have the expected SHA-256; not running it');
+    UsbipResult := UsbipFailed;
+    UsbipResultCode := -1;
+    Exit;
+  end;
+  UsbipResultCode := 0;
+  Launched := ShellExec('runas', Setup, UsbipSetupParams(ExpandConstant('{app}\usbip-win2-setup.log')),
+    '', SW_SHOWNORMAL, ewWaitUntilTerminated, UsbipResultCode);
+  UsbipResult := UsbipOutcome(Launched, UsbipResultCode, UsbipFind(Version), Version, '{#UsbipVersion}');
+  Log(Format('usbip-win2: launched=%d code=%d found version "%s" result=%d', [
+    Ord(Launched), UsbipResultCode, Version, UsbipResult]));
+  { Its setup always asks for a restart (AlwaysRestart=yes); pass it on. }
+  if UsbipResult = UsbipDone then
+    UsbipNeedsRestart := True;
+end;
+#endif
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+#ifdef UsbipSetup
+  if (CurStep = ssPostInstall) and (WizardIsTaskSelected('usbip') or WizardIsTaskSelected('usbipupdate')) then
+    RunUsbipSetup;
+#endif
+end;
+
+function NeedRestart: Boolean;
+begin
+  Result := UsbipNeedsRestart;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Text: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -121,7 +252,14 @@ begin
     RegDeleteValue(HKEY_CURRENT_USER, '{#RunKey}', '{#RunValue}');
   end;
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
-    MsgBox('Roamba is removed. Your settings, pairings and keys are kept in ' +
+  begin
+    Text := 'Roamba is removed. Your settings, pairings and keys are kept in ' +
       ExpandConstant('{commonappdata}') + '\Roamba and ' + ExpandConstant('{localappdata}') +
-      '\Roamba; delete those folders to remove them too.', mbInformation, MB_OK);
+      '\Roamba; delete those folders to remove them too.';
+    { usbip-win2 is left installed: other programs may use it. }
+    if UsbipPresent then
+      Text := Text + #13#10#13#10 + 'usbip-win2 is still installed; remove it from ' +
+        'Settings > Apps > Installed apps if nothing else uses it.';
+    MsgBox(Text, mbInformation, MB_OK);
+  end;
 end;

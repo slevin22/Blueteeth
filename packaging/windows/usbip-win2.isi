@@ -1,0 +1,125 @@
+// usbip-win2 detection and the logic around its bundled installer, shared
+// by roamba.iss and tests\usbip-win2-test.iss (which unit-tests it).
+// Pure functions take everything as parameters so the test can drive them.
+
+const
+  // usbip-win2's own Inno Setup AppId (its userspace\innosetup\setup.iss).
+  UsbipAppKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1';
+  UsbipMissing = 0;
+  UsbipOlder = 1;
+  UsbipCurrent = 2;
+  UsbipDone = 0;      { installed; its setup always wants a restart (AlwaysRestart=yes) }
+  UsbipDeclined = 1;  { the administrator prompt was refused }
+  UsbipFailed = 2;
+  UsbipNotRun = 3;
+  ErrorCancelled = 1223;    { ERROR_CANCELLED: UAC prompt declined }
+  RestartExitCode = 3010;   { what we ask its setup to return when a restart is due }
+
+{ The next number of a dotted version, removing it from S. }
+function NextVersionPart(var S: String): Integer;
+var
+  P: Integer;
+begin
+  P := Pos('.', S);
+  if P = 0 then
+  begin
+    Result := StrToIntDef(Trim(S), 0);
+    S := '';
+  end
+  else
+  begin
+    Result := StrToIntDef(Trim(Copy(S, 1, P - 1)), 0);
+    Delete(S, 1, P);
+  end;
+end;
+
+{ -1, 0 or 1 as dotted version A is older than, the same as or newer than
+  B. Missing parts count as 0 (0.9.8 = 0.9.8.0), and so does anything that
+  isn't a number. }
+function CompareVersions(A, B: String): Integer;
+var
+  X, Y: Integer;
+begin
+  Result := 0;
+  while (Result = 0) and ((A <> '') or (B <> '')) do
+  begin
+    X := NextVersionPart(A);
+    Y := NextVersionPart(B);
+    if X < Y then
+      Result := -1
+    else if X > Y then
+      Result := 1;
+  end;
+end;
+
+{ What to do about the usbip-win2 found (or not): an unknown version of a
+  present usbip.exe counts as current, so it is never pushed. }
+function UsbipState(Present: Boolean; Installed, Pinned: String): Integer;
+begin
+  if not Present then
+    Result := UsbipMissing
+  else if (Trim(Installed) <> '') and (CompareVersions(Installed, Pinned) < 0) then
+    Result := UsbipOlder
+  else
+    Result := UsbipCurrent;
+end;
+
+{ The quietest safe switches for usbip-win2's setup (Inno Setup 7.1): no
+  wizard, no message boxes, no restart of its own (Roamba's setup passes the
+  restart on), only its fixed components (no GUI, SDK or symbols), with the
+  Visual C++ runtime its programs need, and a log. }
+function UsbipSetupParams(LogPath: String): String;
+begin
+  Result := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=' + IntToStr(RestartExitCode) +
+    ' /SP- /COMPONENTS="main,client" /TASKS="vcredist" /LOG="' + LogPath + '"';
+end;
+
+{ How running its setup went: Launched and Code as ShellExec returned them
+  (Code is the exit code when it ran, or why it didn't run), then what is
+  found afterwards. }
+function UsbipOutcome(Launched: Boolean; Code: Integer; PresentAfter: Boolean;
+  VersionAfter, Pinned: String): Integer;
+begin
+  if not Launched then
+  begin
+    if Code = ErrorCancelled then
+      Result := UsbipDeclined
+    else
+      Result := UsbipFailed;
+  end
+  else if (Code <> 0) and (Code <> RestartExitCode) then
+    Result := UsbipFailed
+  else if UsbipState(PresentAfter, VersionAfter, Pinned) <> UsbipCurrent then
+    Result := UsbipFailed
+  else
+    Result := UsbipDone;
+end;
+
+{ Whether usbip.exe is installed (where usbip-win2's uninstall entry says,
+  else the default folder), and its version (from that entry, else from
+  usbip.exe). }
+function UsbipFind(var Version: String): Boolean;
+var
+  Dir: String;
+begin
+  Version := '';
+  if not RegQueryStringValue(HKEY_LOCAL_MACHINE_64, UsbipAppKey, 'InstallLocation', Dir) or
+     (Trim(Dir) = '') then
+    Dir := ExpandConstant('{commonpf64}\USBip');
+  Dir := AddBackslash(Trim(Dir));
+  Result := FileExists(Dir + 'usbip.exe');
+  if Result then
+    if not RegQueryStringValue(HKEY_LOCAL_MACHINE_64, UsbipAppKey, 'DisplayVersion', Version) then
+      if not GetVersionNumbersString(Dir + 'usbip.exe', Version) then
+        Version := '';
+end;
+
+{ Whether the file at Path has the SHA-256 Expected (lowercase hex). }
+function UsbipHashMatches(Path, Expected: String): Boolean;
+begin
+  try
+    Result := Lowercase(GetSHA256OfFile(Path)) = Lowercase(Expected);
+  except
+    Result := False;
+  end;
+end;

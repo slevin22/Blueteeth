@@ -52,10 +52,14 @@ Details are in [docs/boards.md](docs/boards.md).
 ## Install
 
 **Windows 10/11**
-1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases). This needs
-   administrator rights once.
-2. Run `Roamba-<version>-setup.exe`. It installs for your user only, with no administrator
+1. Run `Roamba-<version>-setup.exe`. Roamba installs for your user only, with no administrator
    rights, and can start with Windows.
+2. If [usbip-win2](https://github.com/vadimgrn/usbip-win2) isn't installed, the setup installs
+   the copy it bundles: Windows asks for administrator approval once, USB devices drop out for a
+   moment, and Windows needs a restart afterwards. If an older usbip-win2 is installed, the setup
+   offers to update it. If you decline, Roamba still installs, and you can get usbip-win2 from its
+   [releases page](https://github.com/vadimgrn/usbip-win2/releases) later. Uninstalling Roamba
+   leaves usbip-win2 installed.
 3. Open the window from the tray icon. To set up your first node, go to **Firmware → Flash
    Roamba** with the board plugged in and BOOTSEL held.
 
@@ -144,4 +148,5 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 ## Licence
 
 MIT. See [packaging/LICENSE.txt](packaging/LICENSE.txt). Third-party licences are listed with
-each release.
+each release. The Windows installer bundles usbip-win2, which is BSD 2-Clause licensed; its
+notice and source link are in the installer and in [docs/packaging.md](docs/packaging.md).
