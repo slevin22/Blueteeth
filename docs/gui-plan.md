@@ -386,3 +386,21 @@ The Network page and node "Connection" setting above are its UI.
 - Phases: (1) read-only Home, Devices, Nodes, Firmware from today's data; (2) settings that exist now
   (presentation, passthrough, Joy-Con mode, players); (3) pairing and forget (needs firmware
   messages); (4) Signal (needs `LINK_QUALITY`); (5) Network with the Wi-Fi work.
+
+## 9. To-do (owner requests, not started)
+
+- **Per-node "disable" toggle (2026-12-16).** A switch on each node card on the Nodes page
+  that turns off Bluetooth connections through that node. Remembered by the service and
+  re-applied whenever the node connects.
+- **Several Roamba computers (2026-12-16).** Another Roamba instance (a second PC running the
+  service) can join, and each device can be routed to a chosen computer: e.g. one controller
+  to the living-room PC and another to the desk PC, through the same nodes. To design:
+  - How a second instance finds and joins: pairing between services, and trust (each node's
+    key is per service today, `protocol/tunnel.md` §8).
+  - Who owns a node's link: one service talks to the node and forwards devices to the
+    others, or the node talks to several services.
+  - Routing per device, chosen in the window, remembered, with a default computer.
+  - What happens when the chosen computer is off or asleep (fall back, or wait).
+- **Start + Select shows as the Xbox button on the test page (2026-12-16),** but Windows
+  doesn't see a Guide press. Capture the controller's raw input to tell a controller quirk
+  from a conversion bug.
