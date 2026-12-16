@@ -204,6 +204,15 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .sigs{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;gap:4px}
 .sig{display:grid;grid-template-columns:78px 1fr 40px;gap:6px;align-items:center}
 .fakebtn{grid-column:3;grid-row:1/3;height:30px;display:grid;place-items:center;border-radius:15px 6px 6px 6px;background:var(--brand);color:var(--page);font-weight:600;opacity:.5}
+.pairbtn{grid-column:3;grid-row:1/3;height:32px;padding:0;justify-content:center}
+.pairbtn:disabled{opacity:.5}
+.sig.best>.sm{color:var(--text);font-weight:600}
+.pill.quiet{color:var(--muted)}
+.promptbox{display:flex;flex-direction:column;gap:10px;margin-top:16px;padding:16px 18px;border-radius:12px;background:var(--raised)}
+.promptbox p,.promptbox label{margin:0;font-weight:500}
+.passkey{font-size:44px;line-height:1.1;font-weight:700;letter-spacing:.08em;color:var(--live)}
+.passkeyin{width:150px;height:44px;font-size:24px;letter-spacing:.1em}
+.nsrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
 /* Nodes, Firmware */
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
@@ -364,3 +373,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .pd-cell.on{background:var(--live);color:var(--page)}
 .pd-cell.on .muted{color:var(--page)}
 .pd-main .actions{margin-top:auto}
+@media (max-width:640px){
+  .pairbtn{grid-column:2;grid-row:1/3}
+  .passkey{font-size:36px}
+}

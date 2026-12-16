@@ -4,7 +4,7 @@ const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D 
 function dev(address, name, o) {
   return Object.assign({
     address, name, label: name, family: name, connected: true, node: A, transport: 'classic', vendor_id: 0, product_id: 0,
-    busid: null, pair_with: null, reports_per_s: 66, latency_ms: 0.6, rssi: null, battery: null,
+    busid: null, pair_with: null, reports_per_s: 66, latency_ms: 0.6, rssi: null, battery: null, paired: { on: 1, of: 1 },
     settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' },
   }, o);
 }
@@ -13,13 +13,14 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true },
+    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true },
     boot_boards: [],
-    firmware_available: '0.9.5',
+    firmware_available: '0.10.0',
+    pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.9.5', bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
-      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
-      { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.0', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
+      { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair' } }),
@@ -127,8 +128,147 @@ export function createBackend() {
 
   function tick() {
     readSignal();
+    scanTick();
     for (const n of state.nodes) if (n.plugged_in) n.frames_per_s = Math.round((n.frames_per_s + (Math.random() - 0.5) * 8) * 10) / 10;
     subs.state.forEach((f) => f(clone(state)));
+  }
+
+  // ---------- pairing (tunnel §12) ----------
+  // Devices "in pairing mode" nearby: each is heard `at` seconds into a scan, with a signal wandering around `base`
+  // (weaker on nodes further away). The keyboard asks for a passkey to be typed on it, the remote for a number to
+  // be confirmed, and the speaker refuses.
+  const FAKE = [
+    { address: '98:B6:E9:3C:51:7C', name: 'Pro Controller', transport: 'classic', kind: 'gamepad', cod: 0x002508, app: 0, base: -52, at: 1, nameAt: 3 },
+    { address: 'A0:AB:51:62:0E:13', name: 'DualSense Wireless Controller', transport: 'classic', kind: 'gamepad', cod: 0x002508, app: 0, base: -66, at: 2 },
+    { address: 'F4:0E:22:7A:90:C1', name: 'Keychron K3', transport: 'le', kind: 'keyboard', cod: 0, app: 0x03C1, base: -58, at: 3, prompt: 'display' },
+    { address: 'C8:3F:26:11:4D:E2', name: 'MX Anywhere 3', transport: 'le', kind: 'mouse', cod: 0, app: 0x03C2, base: -71, at: 4 },
+    { address: '2C:54:91:6B:E7:30', name: 'TV remote', transport: 'le', kind: 'other', cod: 0, app: 0x0180, base: -62, at: 5, prompt: 'confirm' },
+    { address: '5C:FB:7C:88:21:0A', name: 'JBL Flip 5', transport: 'classic', kind: 'audio', cod: 0x240414, app: 0, base: -80, at: 6, fail: 'refused', noRssi: true },
+    { address: '7A:31:C2:9E:04:5B', name: '', transport: 'le', kind: 'other', cod: 0, app: 0, base: -88, at: 7 },
+  ];
+  let scanAt = 0;
+  const nodeOf = (s) => state.nodes.find((x) => x.serial === s);
+  const err = (status, msg) => Object.assign(new Error(msg), { status });
+  const syncing = () => state.nodes.filter((n) => n.pairing);
+  function joinBondSync() {
+    const of = syncing().length;
+    for (const d of state.devices) if (d.paired) d.paired = { on: Math.min(of, d.paired.on + 1), of };
+    if (state.pairing.pair) state.pairing.pair.nodes_total = of;
+  }
+  function scanTick() {
+    const sc = state.pairing.scan;
+    if (!sc) return;
+    const el = (Date.now() - scanAt) / 1000;
+    sc.elapsed_s = Math.floor(el);
+    if (sc.running) {
+      for (const f of FAKE) {
+        if (el < f.at) continue;
+        let r = sc.results.find((x) => x.address === f.address);
+        if (!r) {
+          r = { address: f.address, name: f.nameAt ? '' : f.name, transport: f.transport, kind: f.nameAt ? 'gamepad' : f.kind, controller: f.kind === 'gamepad', class_of_device: f.cod, appearance: f.app, pairing_mode: true, known: false, best: null, signals: [] };
+          sc.results.push(r);
+        }
+        if (f.nameAt && el >= f.nameAt) r.name = f.name;
+        r.known = state.devices.some((d) => d.address === f.address);
+        r.signals = sc.nodes.filter((n) => n.state === 'scanning').map((n, i) => {
+          const old = (r.signals.find((x) => x.node === n.node) || {}).rssi;
+          const target = f.base - i * 11 + (nodeOf(n.node)?.signal_offset_db || 0) * 0;
+          const v = Math.max(-98, Math.min(-35, Math.round((old ?? target) + (target - (old ?? target)) * 0.3 + (Math.random() - 0.5) * 6)));
+          return { node: n.node, rssi: f.noRssi ? null : v, age_s: 0, paired_here: r.known };
+        }).concat(r.signals.filter((x) => !sc.nodes.some((n) => n.node === x.node && n.state === 'scanning')));
+        let best = null, bv = -999;
+        for (const g of r.signals) { const v = g.rssi == null ? -998 : g.rssi + (nodeOf(g.node)?.signal_offset_db || 0); if (v > bv) { bv = v; best = g.node; } }
+        r.best = best;
+      }
+      const strongest = (r) => Math.max(-999, ...r.signals.map((g) => g.rssi == null ? -999 : g.rssi + (nodeOf(g.node)?.signal_offset_db || 0)));
+      sc.results.sort((a, b) => strongest(b) - strongest(a));
+      if (el >= sc.seconds) { sc.running = false; for (const n of sc.nodes) if (n.state === 'scanning') n.state = 'done'; }
+    }
+  }
+  function startScan(body) {
+    const able = state.nodes.filter((n) => n.plugged_in && n.pairing);
+    const wanted = body && body.nodes ? body.nodes : state.nodes.filter((n) => n.plugged_in).map((n) => n.serial);
+    const sent = wanted.filter((s) => able.some((n) => n.serial === s));
+    const skipped = wanted.filter((s) => !sent.includes(s)).map((s) => ({ node: s, why: nodeOf(s)?.plugged_in ? 'Needs node firmware 0.10 — update it from the Firmware box' : "The node isn't connected" }));
+    if (!sent.length) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware box');
+    const seconds = Math.min(60, settings.pairing.scan_seconds);
+    scanAt = Date.now();
+    state.pairing.scan = { running: true, seconds, elapsed_s: 0, nodes: sent.map((s) => ({ node: s, state: 'scanning' })), results: [] };
+    return { scanning: true, seconds, nodes: sent, skipped };
+  }
+  let pairTimers = [];
+  const later = (ms, fn) => pairTimers.push(setTimeout(fn, ms));
+  function finishPair(job, result) {
+    pairTimers.forEach(clearTimeout); pairTimers = [];
+    job.prompt = null;
+    job.result = result;
+    if (result !== 'paired') return;
+    job.step = 4;
+    const f = FAKE.find((x) => x.address === job.address) || {};
+    const total = syncing().length;
+    const d = dev(job.address, job.name, { node: job.node, family: { gamepad: 'Switch Pro Controller', keyboard: 'Keyboard', mouse: 'Mouse' }[job.kind] || 'Generic HID', transport: f.transport || 'classic', busid: '1-' + (state.devices.length + 1), rssi: f.base || -60, reports_per_s: job.kind === 'gamepad' ? 120 : 10, paired: { on: 1, of: total } });
+    state.devices = state.devices.filter((x) => x.address !== job.address);
+    state.devices.push(d);
+    base[d.address] = f.base || -60;
+    recompute();
+    job.stored = true;
+    job.copying = total > 1;
+    if (total > 1) later(1500, () => { job.copying = false; job.copied_to = total - 1; d.paired = { on: total, of: total }; });
+  }
+  function continuePair(job) {
+    later(900, () => { job.step = 3; });
+    later(1900, () => finishPair(job, 'paired'));
+  }
+  function startPair(body) {
+    const sc = state.pairing.scan;
+    const job0 = state.pairing.pair;
+    if (job0 && !job0.result) throw err(409, 'Already pairing ' + job0.name + '; wait for it to finish');
+    const r = sc && sc.results.find((x) => x.address === String(body.address || '').toUpperCase());
+    if (!r) throw err(409, 'No node has heard this device. Start looking again');
+    const node = body.node || r.best;
+    if (!node || !nodeOf(node)?.pairing) throw err(409, "That node can't pair now. Pick another, or All nodes");
+    const f = FAKE.find((x) => x.address === r.address) || {};
+    if (sc.running) { sc.running = false; for (const n of sc.nodes) if (n.state === 'scanning') n.state = 'stopped'; }
+    const job = { address: r.address, device: r.address, no_bond: false, name: r.name || r.address, kind: r.kind, node, step: 1, prompt: null, result: null, elapsed_s: 0, stored: false, copied_to: 0, copying: false, full_on: [], nodes_total: syncing().length };
+    state.pairing.pair = job;
+    const t0 = Date.now();
+    pairTimers.push(setInterval(() => { job.elapsed_s = Math.floor((Date.now() - t0) / 1000); }, 1000));
+    later(1200, () => { job.step = 2; });
+    if (f.fail) later(3000, () => finishPair(job, f.fail));
+    else if (f.prompt === 'display') {
+      later(2000, () => { job.prompt = { kind: 'display', passkey: 100000 + Math.floor(Math.random() * 900000) }; });
+      later(8000, () => { job.prompt = null; continuePair(job); }); // as if it was typed on the keyboard
+    } else if (f.prompt === 'confirm') later(2000, () => { job.prompt = { kind: 'confirm', passkey: 100000 + Math.floor(Math.random() * 900000) }; });
+    else continuePair(job);
+    return { pairing: true, node };
+  }
+  function pairAnswer(body) {
+    const job = state.pairing.pair;
+    if (!job || job.result) throw err(409, 'No pairing is waiting for an answer');
+    if (body.answer === 'reject') { finishPair(job, job.prompt ? 'refused' : 'cancelled'); return { sent: true }; }
+    if (!job.prompt) throw err(409, "The device isn't asking for anything now");
+    if (body.answer === 'accept' && job.prompt.kind !== 'enter') { pairTimers.forEach(clearTimeout); pairTimers = []; job.prompt = null; continuePair(job); return { sent: true }; }
+    throw err(400, 'Answer accept, reject, or passkey with the number');
+  }
+  function nodeSettings(nd, body) {
+    const keys = Object.keys(body);
+    if (!keys.length) throw err(400, 'nothing to change');
+    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm'];
+    if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
+    if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
+    if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
+    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3 };
+    const toNode = keys.filter((k) => k in own);
+    if (toNode.length) {
+      if (!nd.plugged_in) throw err(409, "The node isn't connected");
+      if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware box');
+      if (toNode.some((k) => !nd.settings.keys.includes(own[k]))) throw err(409, "This node doesn't have that setting");
+    }
+    if ('name' in body) nd.name = body.name && body.name.trim() ? body.name.trim() : 'Node ' + nd.serial.slice(-4);
+    if ('signal_offset_db' in body) nd.signal_offset_db = body.signal_offset_db;
+    for (const k of toNode) nd.settings[k] = body[k];
+    if ('max_devices' in body) nd.max_devices = body.max_devices;
+    return { applies: 'tx_power_dbm' in body ? 'restart' : 'now' };
   }
 
   const route = (path) => {
@@ -202,6 +342,8 @@ export function createBackend() {
             // From 0.9.2 the node says whether its Bluetooth is on; it was on before the update.
             if (nd.bluetooth && !nd.bluetooth.supported) nd.bluetooth = { enabled: true, wanted: nd.bluetooth.wanted, supported: true };
             if (nd.bluetooth && nd.bluetooth.enabled !== nd.bluetooth.wanted) setTimeout(() => { nd.bluetooth.enabled = nd.bluetooth.wanted; }, 800);
+            // From 0.10 it pairs, syncs bonds (every device is copied to it) and has its own settings.
+            if (!nd.pairing) { nd.pairing = true; nd.settings = { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }; joinBondSync(); }
           }, 5000);
           setTimeout(() => { nd.update.state = 'done'; }, 12000);
         }, 500);
@@ -218,7 +360,8 @@ export function createBackend() {
         setTimeout(() => { b.state = 'flashing_firmware'; }, 2500);
         setTimeout(() => { b.state = 'waiting_for_node'; }, 6000);
         setTimeout(() => {
-          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
+          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
+          joinBondSync();
           Object.assign(b, { state: 'done', serial: D });
         }, 9500);
         return { flashing: true, drive, version };
@@ -276,6 +419,46 @@ export function createBackend() {
           setTimeout(() => { nd.wifi = bad ? { configured: true, state: 'wrong_password', ssid: body.ssid, ip: null, rssi: null, net: 'idle' } : { configured: true, state: 'connected', ssid: body.ssid, ip: '192.168.1.41', rssi: -58, net: 'connected' }; }, 2500);
           return { sent: true };
         }
+      }
+      if (path === '/scan' && method === 'POST') return startScan(body);
+      if (path === '/scan' && method === 'DELETE') {
+        const sc = state.pairing.scan;
+        if (sc && sc.running) { sc.running = false; for (const n of sc.nodes) if (n.state === 'scanning') n.state = 'stopped'; }
+        return { stopping: sc ? sc.nodes.length : 0 };
+      }
+      if (path === '/pair' && method === 'POST') return startPair(body || {});
+      if (path === '/pair/input' && method === 'POST') return pairAnswer(body || {});
+      if (path === '/pair' && method === 'DELETE') {
+        const job = state.pairing.pair;
+        if (job && !job.result) { finishPair(job, job.prompt ? 'refused' : 'cancelled'); return { rejected: true }; }
+        state.pairing.pair = null;
+        return { cleared: true };
+      }
+      const fg = path.match(/^\/devices\/([^/]+)\/forget$/);
+      if (fg && method === 'POST') {
+        const addr = decodeURIComponent(fg[1]).toUpperCase();
+        const d = state.devices.find((x) => x.address === addr);
+        const now = syncing().filter((n) => n.plugged_in).length;
+        state.devices = state.devices.filter((x) => x.address !== addr);
+        if (d && d.pair_with) { const mate = state.devices.find((x) => x.address === d.pair_with); if (mate) { mate.pair_with = null; mate.label = mate.settings.name || mate.name; } }
+        recompute();
+        return { forgotten: true, nodes_now: now, nodes_later: syncing().length - now };
+      }
+      const nsm = path.match(/^\/nodes\/([^/]+)\/(settings|identify|restart)$/);
+      if (nsm && method === 'POST') {
+        const nd = nodeOf(decodeURIComponent(nsm[1]));
+        if (!nd) throw err(404, 'No such node');
+        if (nsm[2] === 'settings') return nodeSettings(nd, body || {});
+        if (!nd.plugged_in) throw err(409, "The node isn't connected");
+        if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware box');
+        if (nsm[2] === 'restart') {
+          const on = state.devices.filter((x) => x.connected && x.node === nd.serial);
+          nd.plugged_in = false;
+          for (const x of on) Object.assign(x, { connected: false, reports_per_s: 0 });
+          recompute();
+          setTimeout(() => { nd.plugged_in = true; for (const x of on) Object.assign(x, { connected: true, reports_per_s: 66 }); recompute(); }, 4000);
+        }
+        return { sent: true };
       }
       throw Object.assign(new Error('Not available in demo'), { status: 501 });
     },

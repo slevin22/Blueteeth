@@ -1,5 +1,5 @@
-import { store, emit } from '../api.js';
-import { h, s, group, notice, devLabel } from '../dom.js';
+import { store, emit, startScan, stopScan, pairDevice, pairInput, dismissPair } from '../api.js';
+import { h, group, notice, nodeName, weakPct } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -9,51 +9,200 @@ const HINTS = [
   ['Wii U Pro', 'Press the red sync button by the charging port'],
   ['Keyboard, mouse', 'See its manual; often a long press on a Bluetooth key'],
 ];
-const STEPS = ['Get ready', 'Find', 'Pair', 'Set up'];
-const EXAMPLES = [
-  ['Joy-Con (R)', 'Nintendo · Classic · 98:B6:E9:xx:xx:7C', [['Living room', -48], ['Bedroom', -81]]],
-  ['Keychron K3', 'Keyboard · LE · needs a passkey', [['Living room', -55]]],
-];
+const STEPS = ['Get ready', 'Find', 'Pair', 'Done'];
+const PAIR_STEPS = ['Connecting', 'Pairing', 'Reading the device', 'Connected'];
+const KIND = { gamepad: 'Controller', keyboard: 'Keyboard', mouse: 'Mouse', audio: 'Audio', other: 'Other device' };
+const NODE_STATE = {
+  scanning: 'looking…', done: 'done', stopped: 'stopped', bluetooth_off: 'Bluetooth is off', busy: 'busy pairing',
+  gone: 'disconnected', old_firmware: 'needs firmware 0.10', failed: "couldn't look",
+};
+const RESULT = {
+  not_found: "Couldn't find it. Put it in pairing mode again, then look again.",
+  timed_out: "It didn't answer in time. Put it in pairing mode again and try once more.",
+  refused: 'The device said no, or the passkey was wrong. Try again.',
+  busy: 'That node is busy pairing something else. Wait a moment and try again.',
+  bluetooth_off: 'That node has Bluetooth off. Turn it on from the Nodes page.',
+  cancelled: 'Pairing was cancelled.',
+  table_full: 'That node has no room for another device. Forget one you no longer use from Devices, then try again.',
+  node_gone: 'The node went away while pairing. Check it is connected and try again.',
+  failed: 'Pairing failed. Try again.',
+};
+const NEEDS = 'Needs node firmware 0.10 — update it from the Firmware page.';
 
-export default function add({ chip }) {
+function passkeyText(n) {
+  const t = String(n ?? 0).padStart(6, '0');
+  return t.slice(0, 3) + ' ' + t.slice(3);
+}
+
+function signalRow(st, r, s) {
+  return h('span', { class: 'sig' + (s.node === r.best && r.signals.length > 1 ? ' best' : '') },
+    h('span', { class: 'sm muted ell' }, nodeName(st, s.node)),
+    h('span', { class: 'bar thin' }, s.rssi == null ? null : h('span', { class: 'fill', style: { width: weakPct(s.rssi) + '%' } })),
+    h('span', { class: 'mono sm', title: s.rssi == null ? 'Heard, but no signal reading' : null }, s.rssi == null ? '—' : '−' + Math.abs(s.rssi)));
+}
+
+function resultRow(st, r, which, busy) {
+  const name = r.name || r.address;
+  const sub = [KIND[r.kind] || 'Device', r.transport === 'le' ? 'LE' : 'Classic', r.name ? r.address : null,
+    r.known ? 'paired already' : r.signals.some((s) => s.paired_here) ? 'paired on a node' : r.pairing_mode ? 'in pairing mode' : null].filter(Boolean).join(' · ');
+  return h('div', { class: 'res', role: 'listitem', 'data-key': r.address },
+    h('span', { class: 'strong ell' }, name),
+    h('span', { class: 'sm muted' }, sub),
+    h('span', { class: 'sigs', 'aria-label': 'Signal by node' }, r.signals.map((s) => signalRow(st, r, s))),
+    h('button', { type: 'button', class: 'pri pairbtn', disabled: busy, 'aria-label': 'Pair ' + name,
+      onclick: () => { pairDevice(r.address, which === 'all' ? null : which); } }, 'Pair'));
+}
+
+function findPanel(st, scan, able, which) {
+  const ui = store.ui;
+  const running = !!(scan && scan.running);
+  const left = scan ? Math.max(0, scan.seconds - scan.elapsed_s) : 0;
+  const all = scan ? scan.results : [];
+  const shown = ui.pairOthers ? all : all.filter((r) => r.controller);
+  const hidden = all.length - shown.length;
+  const look = () => { startScan(which === 'all' ? null : [which]); };
+
+  let status;
+  if (running) status = 'Looking… ' + left + ' s left. Results appear as they are heard.';
+  else if (scan) status = 'Done looking. ' + (all.length ? 'Pick one and press Pair.' : '');
+  else status = 'Put the device in pairing mode, then press Start looking.';
+
+  const nodes = scan && scan.nodes.length ? h('div', { class: 'wrap gap8 sm' }, scan.nodes.map((n) =>
+    h('span', { class: 'pill' + (n.state === 'scanning' ? '' : ' quiet') }, nodeName(st, n.node) + ': ' + (NODE_STATE[n.state] || n.state)))) : null;
+  const skipped = ui.scanSkipped ? ui.scanSkipped.map((s) => notice(nodeName(st, s.node) + ' does not look: ' + s.why + '.', 'info')) : null;
+
+  let list;
+  if (shown.length) list = h('div', { class: 'stack6', role: 'list', 'aria-label': 'Devices found, strongest first' }, shown.map((r) => resultRow(st, r, which, !able.length)));
+  else if (running) list = h('p', { class: 'sm muted' }, hidden ? 'Only other kinds of devices so far.' : 'Nothing yet…');
+  else if (scan) list = h('p', { class: 'sm muted' }, hidden ? 'No controllers found.' : 'Nothing found. Is it in pairing mode? Many devices stop after a minute: start it again, then look again.');
+
+  return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'found-h' },
+    h('div', { class: 'phead' },
+      h('div', { class: 'grow' }, h('h2', { id: 'found-h', class: 'h2' }, 'Looking for devices'),
+        h('span', { class: 'sm muted', role: 'status' }, status)),
+      running
+        ? h('button', { type: 'button', class: 'act', onclick: () => { stopScan(); } }, 'Stop')
+        : h('button', { type: 'button', class: 'pri', disabled: !able.length, onclick: look }, scan ? 'Look again' : 'Start looking')),
+    ui.scanError ? notice(ui.scanError) : null,
+    ui.pairError ? notice(ui.pairError) : null,
+    nodes, skipped, list,
+    hidden ? h('p', { class: 'sm muted' }, hidden + ' other ' + (hidden === 1 ? 'device' : 'devices') + ' hidden. Tick "Show keyboards, mice and other devices" to see ' + (hidden === 1 ? 'it' : 'them') + '.') : null,
+    h('p', { class: 'note topgap' }, "Pairing with Roamba replaces the device's pairing with this PC's own Bluetooth: most devices remember one host."));
+}
+
+function promptBox(job) {
+  const p = job.prompt;
+  if (!p) return null;
+  const ui = store.ui;
+  if (p.kind === 'display') {
+    return h('div', { class: 'promptbox', role: 'alert' },
+      h('p', null, 'Type this on ' + job.name + ', then press Enter:'),
+      h('p', { class: 'passkey mono', 'aria-label': 'Passkey ' + String(p.passkey).padStart(6, '0') }, passkeyText(p.passkey)),
+      h('div', { class: 'wrap gap8' }, h('span', { class: 'sm muted' }, 'Waiting for the device…'),
+        h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
+  }
+  if (p.kind === 'confirm') {
+    return h('div', { class: 'promptbox', role: 'alert' },
+      h('p', null, 'Does ' + job.name + ' show this number?'),
+      h('p', { class: 'passkey mono', 'aria-label': 'Number ' + String(p.passkey).padStart(6, '0') }, passkeyText(p.passkey)),
+      h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'pri', onclick: () => { pairInput('accept'); } }, 'Yes, it matches'),
+        h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'No')));
+  }
+  const send = (e) => {
+    e.preventDefault();
+    const el = document.getElementById('pk');
+    const v = el ? el.value.replace(/\s/g, '') : '';
+    if (!/^\d{1,6}$/.test(v)) { ui.pairError = 'Type the 6-digit number the device shows.'; emit(); return; }
+    pairInput('passkey', Number(v));
+  };
+  return h('form', { class: 'promptbox', onsubmit: send, autocomplete: 'off' },
+    h('label', { for: 'pk' }, 'Type the passkey ' + job.name + ' shows:'),
+    h('input', { id: 'pk', class: 'fld mono passkeyin', type: 'text', inputmode: 'numeric', pattern: '[0-9 ]*', maxlength: 7, autocomplete: 'off', 'data-keep': '1' }),
+    h('div', { class: 'wrap gap8' },
+      h('button', { type: 'submit', class: 'pri' }, 'Send'),
+      h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
+}
+
+function pairPanel(st, job) {
+  const ui = store.ui;
+  const via = nodeName(st, job.node);
+  if (job.result === 'paired') {
+    let copies;
+    if (job.no_bond) copies = 'Switch 2 controllers work on every node already: nothing to copy.';
+    else if (job.copying) copies = 'Copying it to the other nodes…';
+    else if (job.copied_to > 0) copies = 'Copied to ' + job.copied_to + ' other ' + (job.copied_to === 1 ? 'node' : 'nodes') + ', so it works in every room.';
+    else if (job.nodes_total > 1) copies = 'The other nodes get it when they next connect.';
+    else copies = 'Nodes you add later get it when they join.';
+    return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'done-h' },
+      h('h2', { id: 'done-h', class: 'h2' }, 'Paired: ' + job.name),
+      h('div', { class: 'kv' },
+        h('span', { class: 'muted' }, 'Kind'), h('span', null, KIND[job.kind] || 'Device'),
+        h('span', { class: 'muted' }, 'Address'), h('span', { class: 'mono' }, job.device || job.address),
+        h('span', { class: 'muted' }, 'Paired through'), h('span', null, via),
+        h('span', { class: 'muted' }, 'Other nodes'), h('span', { role: 'status' }, copies)),
+      job.full_on && job.full_on.length ? notice('No room on ' + job.full_on.map((n) => nodeName(st, n)).join(', ') + ': forget a device you no longer use there.') : null,
+      h('div', { class: 'wrap gap8 topgap' },
+        h('button', { type: 'button', class: 'pri', onclick: () => { dismissPair(); } }, 'Pair another'),
+        h('a', { class: 'act', href: '#/devices/' + (job.device || job.address) }, 'Set it up')));
+  }
+  if (job.result) {
+    return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'fail-h' },
+      h('h2', { id: 'fail-h', class: 'h2' }, "Couldn't pair " + job.name),
+      h('p', { role: 'alert' }, RESULT[job.result] || RESULT.failed),
+      ui.pairError ? notice(ui.pairError) : null,
+      h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'pri', onclick: async () => { if (await dismissPair()) pairDevice(job.address, null); } }, 'Try again'),
+        h('button', { type: 'button', class: 'act', onclick: () => { dismissPair(); } }, 'Back to the list')));
+  }
+  return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'pairing-h' },
+    h('h2', { id: 'pairing-h', class: 'h2' }, 'Pairing ' + job.name),
+    h('p', { class: 'sm muted' }, 'Through ' + via + '. Keep it close and in pairing mode.'),
+    h('ol', { class: 'flsteps', 'aria-label': 'Pairing steps' }, PAIR_STEPS.map((t, i) => {
+      const n = i + 1;
+      const cls = n < job.step ? ' did' : n === job.step || (job.step === 0 && n === 1) ? ' cur' : '';
+      return h('li', { class: 'flstep' + cls, 'aria-current': cls === ' cur' ? 'step' : null },
+        h('span', { class: 'sn' + (n < job.step ? ' done' : '') }, n < job.step ? '✓' : String(n)), h('span', null, t));
+    })),
+    promptBox(job),
+    ui.pairError ? notice(ui.pairError) : null,
+    job.elapsed_s > 25 && !job.prompt ? h('p', { class: 'sm muted', role: 'status' }, 'Taking a while… The node gives up after 30 seconds.') : null,
+    job.prompt ? null : h('div', { class: 'wrap gap8 topgap' }, h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
+}
+
+export default function pair({ chip }) {
   const st = store.state;
   const f = st.features || {};
-  const nodes = st.nodes.filter((n) => n.plugged_in);
-  const which = store.ui.addNode || 'all';
+  const ui = store.ui;
+  const p = st.pairing || { scan: null, pair: null };
+  const scan = p.scan;
+  const job = p.pair;
+  const live = st.nodes.filter((n) => n.plugged_in);
+  const able = f.pairing ? live.filter((n) => n.pairing === true) : [];
+  const which = ui.pairNode !== 'all' && able.some((n) => n.serial === ui.pairNode) ? ui.pairNode : 'all';
+  const cur = job ? (job.result === 'paired' ? 3 : 2) : scan ? 1 : 0;
 
-  const steps = h('ol', { class: 'steps' }, STEPS.map((l, i) => {
-    const cur = i === 1;
-    return h('li', { class: 'step' + (cur ? ' cur' : ''), 'aria-current': cur ? 'step' : null }, h('span', { class: 'sn' + (i === 0 ? ' done' : '') }, i === 0 ? '✓' : String(i + 1)), l);
-  }));
+  const steps = h('ol', { class: 'steps' }, STEPS.map((l, i) => h('li', { class: 'step' + (i === cur ? ' cur' : ''), 'aria-current': i === cur ? 'step' : null },
+    h('span', { class: 'sn' + (i < cur ? ' done' : '') }, i < cur ? '✓' : String(i + 1)), l)));
 
-  const msg = f.pairing
-    ? 'The service can pair devices, but this window does not drive it yet. For now use `scan` and `pair` on the node console.'
-    : 'Pairing from this window needs node firmware 0.8. For now use `scan` and `pair` on the node console.';
+  let why = null;
+  if (!f.pairing) why = notice('This Roamba service cannot pair from the window yet. Use `scan` and `pair` on the node console.');
+  else if (!live.length) why = notice('No node is connected. Plug one in by USB, or connect it over Wi-Fi.', 'info');
+  else if (!able.length) why = notice(NEEDS, 'info');
+  const old = live.filter((n) => n.pairing === false);
 
   const ready = h('section', { class: 'panel col3', 'aria-labelledby': 'ready-h' },
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('p', { class: 'lbl' }, 'Which nodes look'),
-      group({ label: 'Which nodes look', value: which, onPick: (v) => { store.ui.addNode = v; emit(); },
-        options: [['all', 'All nodes']].concat(nodes.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
-      h('p', { class: 'note' }, 'With all nodes, the one that hears it best pairs it. It works in every room afterwards.')),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: store.ui.addAll !== false, onchange: (e) => { store.ui.addAll = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'));
-
-  const found = h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'found-h' },
-    h('div', { class: 'phead' },
-      h('div', { class: 'grow' }, h('h2', { id: 'found-h', class: 'h2' }, 'Looking for devices'),
-        h('span', { class: 'sm muted' }, 'Results appear here with the signal each node hears.')),
-      h('button', { type: 'button', class: 'pri', disabled: !f.pairing }, 'Start looking')),
-    notice(msg),
-    store.demo ? [h('p', { class: 'lbl topgap' }, 'Example of what results will look like'),
-      h('div', { class: 'stack6', role: 'list' }, EXAMPLES.map(([name, sub, sig]) => h('div', { class: 'res', role: 'listitem' },
-        h('span', { class: 'strong' }, name), h('span', { class: 'sm muted' }, sub),
-        h('span', { class: 'sigs' }, sig.map(([n, v]) => h('span', { class: 'sig' }, h('span', { class: 'sm muted' }, n),
-          h('span', { class: 'bar thin' }, h('span', { class: 'fill', style: { width: ((v + 100) / 70 * 100) + '%' } })), h('span', { class: 'mono sm' }, '−' + Math.abs(v))))),
-        h('span', { class: 'fakebtn', 'aria-hidden': 'true' }, 'Pair'))))] : null,
-    h('p', { class: 'note topgap' }, "Pairing with Roamba replaces the device's pairing with this PC's own Bluetooth: most devices remember one host."));
+      group({ label: 'Which nodes look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; emit(); },
+        options: [['all', 'All nodes']].concat(able.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
+      h('p', { class: 'note' }, 'With all nodes, the one that hears it best pairs it. It works in every room afterwards.'),
+      old.length && able.length ? h('p', { class: 'note' }, old.map((n) => n.name || n.serial).join(', ') + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 to look.') : null),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
+    why);
 
   return h('main', { class: 'main' },
-    h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Add a device'), chip(), steps),
-    h('div', { class: 'row grow' }, ready, found));
+    h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Pair a device'), chip(), steps),
+    h('div', { class: 'row grow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which)));
 }

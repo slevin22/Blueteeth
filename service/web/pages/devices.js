@@ -1,4 +1,4 @@
-import { store, patchDevice, post, emit } from '../api.js';
+import { store, patchDevice, forgetDevice, emit } from '../api.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
 function listRow(st, d, cur, weakDbm) {
@@ -66,11 +66,14 @@ function detail(st, d, features, weakDbm) {
     ['Battery', d.battery == null ? '—' : pct(d.battery)], ['Signal', dbm(d.rssi)],
     ['Address', d.address], ['Transport', d.transport || '—'],
     ['USB/IP bus id', d.busid || '—'],
+    ['Paired on', d.paired ? d.paired.on + ' of ' + d.paired.of + (d.paired.of === 1 ? ' node' : ' nodes') : '—'],
     ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
   ];
   const sp = spark(st, d, weakDbm);
   const canForget = features.forget;
   const askForget = store.ui.confirmForget === d.address;
+  const nNodes = d.paired ? d.paired.of : st.nodes.length;
+  const where = nNodes === 1 ? 'the node' : nNodes > 1 ? 'all ' + nNodes + ' nodes' : 'every node';
 
   return h('section', { class: 'panel c-tr detail', 'aria-labelledby': 'det-h' },
     h('div', { class: 'between wrap gap12' },
@@ -121,11 +124,11 @@ function detail(st, d, features, weakDbm) {
       ['Reconnect', 'Identify (rumble)', 'Diagnose'].map((t) => h('button', { type: 'button', class: 'act', disabled: true, title: 'Needs node firmware 0.8' }, t)),
       h('span', { class: 'sm muted self' }, 'Reconnect, Identify and Diagnose need node firmware 0.8.'),
       askForget
-        ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) },
-          h('span', null, 'It will need pairing mode to connect again. Removed from all nodes.'),
-          h('button', { type: 'button', class: 'act danger', onclick: async () => { await post('/devices/' + d.address + '/forget', {}, key); store.ui.confirmForget = null; location.hash = '#/devices'; } }, 'Forget ' + devLabel(d)),
+        ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
+          h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '.'),
+          h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget ' + devLabel(d)),
           h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Keep'))
-        : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs node firmware 0.8',
+        : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs a newer Roamba service',
           onclick: () => { store.ui.confirmForget = d.address; emit(); } },
           icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…')));
 }
@@ -141,14 +144,14 @@ export default function devices({ route, chip }) {
 
   const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
     h('div', { class: 'between pad8' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),
-      h('a', { class: 'plus', href: '#/add', 'aria-label': 'Add device' }, icon('M12 5v14M5 12h14', 16))),
+      h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
     h('div', { class: 'pad8' }, group({ label: 'Show', value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
       options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
     shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'));
 
   let right;
   if (cur) right = detail(st, cur, st.features || {}, weakDbm);
-  else right = h('section', { class: 'panel c-tr detail' }, route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Add to pair one.', 'info'));
+  else right = h('section', { class: 'panel c-tr detail' }, route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Pair to pair one.', 'info'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, list, right));
 }

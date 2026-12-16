@@ -84,7 +84,7 @@ Signal, Network next; Settings and Log last. Home is the default page.
    - **Add your first device** → Add.
 3. The checklist folds away once done, and can be reopened from Settings.
 
-### 4.2 Add a device
+### 4.2 Pair a device (built 2026-12-16, §6.4; was "Add")
 1. **Add** → choose **which node scans** (default: all nodes at once; the one hearing it best
    pairs it). Toggle "Show non-controller devices".
 2. "Put the device in pairing mode" with drawn hints for known families (hold Share + PS,
@@ -104,6 +104,7 @@ Signal, Network next; Settings and Log last. Home is the default page.
 Devices → device → **Forget device…** → confirm dialog naming the device and the consequence
 ("It will need pairing mode to connect again. Removed from all 2 nodes."), buttons "Forget
 Pro Controller" / "Keep". Undo for 30 s restores the bond if the device hasn't paired elsewhere.
+Built 2026-12-16 without the undo (§6.4).
 
 ### 4.4 Assign players
 - Players page: eight slots. Click a slot, then a device (or drag). Each device can be
@@ -234,6 +235,11 @@ The Signal page draws each threshold on the chart it changes, so the effect is v
 
 ### 5.5 Nodes (per node)
 
+Built 2026-12-16 (§6.4): Room name, Signal correction (−20 to 20 dB, service-side), Most devices
+at once (1–8; the node lists its own value and cap: 0.10 nodes default to 4 and hold 6), Status
+light On/Off (no Dim), Identify and Restart. Bluetooth transmit power shows only if the node
+lists it; Pico nodes never do (the CYW43439 can't). The rest of this table isn't built.
+
 | Setting | Values | Default | Applies |
 |---|---|---|---|
 | Name / room | text | "Node" + serial end | now |
@@ -342,6 +348,52 @@ window needs node firmware 0.8").
   history shows it leaving the Living room, then the Bedroom node (0.9.2) needs an update — updating
   it from the Firmware page starts its readings.
 
+### 6.4 Pairing, bonds, forget and node settings (built 2026-12-16)
+
+Tunnel `protocol/tunnel.md` §12–13, node firmware 0.10. Older nodes answer `ERROR`; the window
+says "Needs node firmware 0.10 — update it from the Firmware box".
+
+- **Pair page** (`#/pair`, nav "Pair"; `#/add` redirects). Start looking sends `SCAN_START` to
+  the chosen nodes (all by default). Results merge by address with each node's signal (127 = no
+  reading, shown as —), sorted by the strongest after each node's signal correction; the list
+  shows controllers unless "Show keyboards, mice and other devices" is ticked (class of device /
+  appearance). Pair sends `PAIR` to the chosen node, or the one hearing it best. Steps, passkey
+  prompts (shown large; confirm yes/no; or a field for the device's passkey), Cancel at any time
+  (`PAIR_INPUT` reject → status 6), and the result in plain words. Done: what was paired, the
+  address its bond is under (an LE device's identity address), "copied to N other nodes" (not
+  for Switch 2 controllers, which don't bond), Pair another / Set it up.
+- **Bond sync.** The master copy is `bonds.bin` in the secrets folder next to the identity keys
+  (same folder and permissions as `keys.rs`; never in `config.toml`, logs, the window or the API;
+  not encrypted at rest yet: DPAPI needs `unsafe` or a new crate). After each SYNC the service
+  asks `BONDS_GET`, keeps records it lacks, and pushes the ones the node lacks; a new pairing is
+  pushed to every other connected node. A node that already had a record for an address keeps
+  its own (re-paired there) and the master copy follows it. Devices shows "Paired on N of M
+  nodes".
+- **Forget.** `BOND_DELETE` to every connected node; the record leaves the master copy, and the
+  address goes on a pending list so offline nodes get the delete when they reconnect (and their
+  `BONDS_GET` doesn't bring it back). The device's own settings are dropped too.
+- **Node settings** (Nodes page, selected node): from the node's `NODE_SETTINGS`; only listed keys
+  show. Room name and Signal correction are service-side (config.toml `[nodes.<serial>]`).
+  Signal correction is used when choosing the node that pairs; nothing else picks nodes by signal
+  yet, so roaming doesn't use it.
+- **API** (same host/origin/token checks as the other POSTs):
+  - `POST /api/v1/scan` `{"nodes": [serial…] | null, "seconds": n?}` →
+    `{"scanning", "seconds", "nodes", "skipped": [{"node", "why"}]}`; `DELETE /api/v1/scan`.
+  - `POST /api/v1/pair` `{"address", "node"?}`; `POST /api/v1/pair/input`
+    `{"answer": "accept"|"reject"|"passkey", "passkey"?}`; `DELETE /api/v1/pair` clears a finished
+    pairing or cancels one under way.
+  - `POST /api/v1/devices/<addr>/forget` → `{"forgotten", "nodes_now", "nodes_later"}`.
+  - `POST /api/v1/nodes/<serial>/settings` with any of `name`, `signal_offset_db`, `max_devices`,
+    `status_light`, `tx_power_dbm` → `{"applies": "now"|"restart"}`;
+    `POST /api/v1/nodes/<serial>/identify` `{"seconds"?}`, `/restart`.
+  - State: `pairing: {scan, pair}`; `nodes[].pairing`, `.settings {supported, keys, …}`,
+    `.signal_offset_db`; `devices[].paired {on, of}`. `features.pairing`, `.forget`,
+    `.node_settings` are true.
+- **Demo** (`?demo`): seven fake devices appear during a scan with wandering signals (a speaker
+  with no reading that refuses), a keyboard showing a passkey, a remote asking to confirm one;
+  forget; Living room on 0.10 with settings, Bedroom needing the update (updating it adds pairing
+  and settings).
+
 ## 7. Network implementation (next)
 
 Plan §4.1's later option, now next. Needs, in order:
@@ -404,8 +456,8 @@ The Network page and node "Connection" setting above are its UI.
   modules served from the binary, no build step.
 - Font: Inter, served locally; license to check (the Antsible handoff notes it isn't checked).
 - Phases: (1) read-only Home, Devices, Nodes, Firmware from today's data; (2) settings that exist now
-  (presentation, passthrough, Joy-Con mode, players); (3) pairing and forget (needs firmware
-  messages); (4) Signal (built 2026-12-16, §6.3); (5) Network with the Wi-Fi work.
+  (presentation, passthrough, Joy-Con mode, players); (3) pairing and forget (built 2026-12-16,
+  §6.4); (4) Signal (built 2026-12-16, §6.3); (5) Network with the Wi-Fi work.
 
 ## 9. To-do (owner requests, not started)
 

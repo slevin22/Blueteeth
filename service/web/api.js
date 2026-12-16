@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -322,6 +322,117 @@ export async function flashBoard(drive) {
     if (e.status === 401) store.unauthorized = true;
     store.ui.flash = { state: 'error', drive, msg: e.message };
     emit();
+    return false;
+  }
+}
+
+// ---------- pairing (service: tunnel §12) ----------
+// Scan results, the pairing's steps and passkey prompts arrive in `pairing` in the state, once a second.
+function failed(e) {
+  if (e.status === 401) store.unauthorized = true;
+  return e.message || String(e);
+}
+
+// nodes: null for every node that can look.
+export async function startScan(nodes) {
+  store.ui.scanError = null;
+  store.ui.scanSkipped = null;
+  store.ui.pairError = null;
+  emit();
+  try {
+    const r = await backend.send('POST', '/scan', { nodes, seconds: null });
+    store.ui.scanSkipped = r.skipped && r.skipped.length ? r.skipped : null;
+    await refreshState();
+    return true;
+  } catch (e) {
+    store.ui.scanError = failed(e);
+    emit();
+    return false;
+  }
+}
+
+export async function stopScan() {
+  try { await backend.send('DELETE', '/scan'); await refreshState(); } catch (e) { store.ui.scanError = failed(e); emit(); }
+}
+
+// node: null for the node that hears it best.
+export async function pairDevice(address, node) {
+  store.ui.pairError = null;
+  store.ui.pairPasskey = '';
+  emit();
+  try {
+    await backend.send('POST', '/pair', { address, node });
+    await refreshState();
+    return true;
+  } catch (e) {
+    store.ui.pairError = failed(e);
+    emit();
+    return false;
+  }
+}
+
+// answer: 'accept' | 'reject' | 'passkey' (with the number).
+export async function pairInput(answer, passkey) {
+  store.ui.pairError = null;
+  try {
+    await backend.send('POST', '/pair/input', passkey == null ? { answer } : { answer, passkey });
+    await refreshState();
+    return true;
+  } catch (e) {
+    store.ui.pairError = failed(e);
+    emit();
+    return false;
+  }
+}
+
+// Clears a finished pairing (Pair another), or rejects one waiting on a prompt.
+export async function dismissPair() {
+  store.ui.pairError = null;
+  try { await backend.send('DELETE', '/pair'); await refreshState(); return true; } catch (e) { store.ui.pairError = failed(e); emit(); return false; }
+}
+
+export async function forgetDevice(address) {
+  const key = 'device:' + address;
+  setSaved(key, { state: 'saving' });
+  try {
+    const r = await backend.send('POST', '/devices/' + address + '/forget', {});
+    store.saved[key] = undefined;
+    await refreshState();
+    return r;
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return null;
+  }
+}
+
+// ---------- node settings (service: tunnel §13) ----------
+// partial: { name, signal_offset_db } kept by the service; { max_devices, status_light, tx_power_dbm } sent to the node,
+// which answers with its full list (in the node's `settings` in the state).
+export async function setNodeSettings(serial, partial) {
+  const key = 'node:' + serial;
+  setSaved(key, { state: 'saving' });
+  try {
+    const r = await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/settings', partial);
+    setSaved(key, { state: 'saved', applies: r.applies || 'now' });
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+
+// action: 'identify' | 'restart'.
+export async function nodeAction(serial, action) {
+  const key = 'node-action:' + serial;
+  setSaved(key, { state: 'saving' });
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/' + action, action === 'identify' ? { seconds: 10 } : {});
+    setSaved(key, { state: 'saved', applies: 'now', what: action });
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
     return false;
   }
 }

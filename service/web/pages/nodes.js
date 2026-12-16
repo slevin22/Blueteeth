@@ -1,5 +1,5 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth } from '../api.js';
-import { h, mark, notice, num, group, field, slider, dbm } from '../dom.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction } from '../api.js';
+import { h, mark, notice, num, group, field, slider, dbm, savedBadge } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -243,12 +243,65 @@ function wifiSection(st, n) {
     actions, form, msg);
 }
 
+// The first node firmware with NODE_SETTINGS (most devices, status light, transmit power, identify, restart).
+const SETTINGS_FIRMWARE = '0.10';
+
+// Room name and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
+function settingsSection(st, n, f) {
+  const ns = n.settings || { supported: null, keys: [] };
+  const has = (k) => (ns.keys || []).includes(k);
+  const on = ns.supported === true && n.plugged_in;
+  const ui = store.ui;
+  const act = store.saved['node-action:' + n.serial];
+  const save = (partial) => setNodeSettings(n.serial, partial);
+  let nodeNote = null;
+  if (ns.supported === false) nodeNote = notice('Needs node firmware ' + SETTINGS_FIRMWARE + ' — update it from the Firmware box.', 'info');
+  else if (!n.plugged_in) nodeNote = notice('Connect the node to change its own settings.', 'info');
+  else if (ns.supported !== true) nodeNote = h('p', { class: 'sm muted', role: 'status' }, 'Waiting for the node to send its settings…');
+  const askRestart = ui.restartAsk === n.serial;
+  let actMsg = null;
+  if (act && act.state === 'error') actMsg = h('p', { class: 'sm bad', role: 'alert' }, act.msg);
+  else if (act && act.state === 'saved' && Date.now() - act.at < 8000) actMsg = h('p', { class: 'sm muted', role: 'status' }, act.what === 'restart' ? 'Restarting… Its devices drop for a few seconds.' : 'Blinking for 10 seconds.');
+  const drops = n.devices > 0 ? ' Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds.' : '';
+  return h('div', { class: 'cols' },
+    h('div', { class: 'colc stackg' },
+      h('div', null, h('label', { for: 'room', class: 'lbl block' }, 'Room name'),
+        field({ id: 'room', value: n.name || '', label: 'Room name', width: 260, placeholder: 'Node ' + n.serial.slice(-4),
+          onCommit: (v) => { const t = v.trim(); if (t !== (n.name || '')) save({ name: t || null }); } })),
+      f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
+        h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),
+      h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'),
+        slider({ id: 'corr-' + n.serial, label: 'Signal correction in dB', min: -20, max: 20, value: n.signal_offset_db || 0,
+          fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
+        h('p', { class: 'note' }, 'Added to what this node hears when Roamba picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
+      on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
+        group({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
+        h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null),
+    h('div', { class: 'colc stackg' },
+      nodeNote,
+      on && has(2) ? h('div', null, h('p', { class: 'lbl' }, 'Status light'),
+        group({ label: 'Status light', value: ns.status_light ? 'on' : 'off', onPick: (v) => save({ status_light: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] })) : null,
+      on && has(3) ? h('div', null, h('p', { class: 'lbl' }, 'Bluetooth transmit power · applies after a restart'),
+        slider({ id: 'txp-' + n.serial, label: 'Transmit power in dBm', min: -20, max: 20, value: ns.tx_power_dbm ?? 0,
+          fmt: (v) => (v < 0 ? '−' : '') + Math.abs(v) + ' dBm', onCommit: (v) => save({ tx_power_dbm: v }) }),
+        h('p', { class: 'note' }, 'The node uses the nearest step its radio supports. Lower reaches less far and keeps a node from pulling devices out of the next room.')) : null,
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { nodeAction(n.serial, 'identify'); } }, 'Identify (blink)'),
+        askRestart
+          ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Restart ' + (n.name || 'this node') + '?' },
+            h('span', null, 'Restart ' + (n.name || 'this node') + '?' + drops),
+            h('button', { type: 'button', class: 'act danger', onclick: () => { ui.restartAsk = null; nodeAction(n.serial, 'restart'); } }, 'Restart'),
+            h('button', { type: 'button', class: 'act', onclick: () => { ui.restartAsk = null; emit(); } }, 'Keep running'))
+          : h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart'),
+        f.ota ? null : h('a', { class: 'act', href: '#/firmware' }, 'Firmware…')),
+      actMsg));
+}
+
 export default function nodes({ chip }) {
   const st = store.state;
   const f = st.features || {};
   const newest = newestFirmware(st);
   const sel = st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];
-  const why = "Node settings aren't available yet.";
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
     h('span', { class: 'muted' }, 'The Picos that listen in each room. All share one Bluetooth identity, so a device can\'t tell them apart.'));
@@ -260,22 +313,10 @@ export default function nodes({ chip }) {
       h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')));
 
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
-    h('div', { class: 'cols' },
-      h('div', { class: 'colc stackg' },
-        h('h2', { id: 'ns-h', class: 'h2' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
-        f.node_settings ? null : notice(why),
-        h('div', null, h('label', { for: 'room', class: 'lbl block' }, 'Room name'), field({ id: 'room', value: sel.name || '', label: 'Room name', width: 260, disabled: true })),
-        f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
-          h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),
-        h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
-          group({ label: 'Most devices at once', disabled: true, value: sel.max_devices, onPick: () => {}, options: [1, 2, 3, 4, 5].map((n) => [n, String(n)]) }))),
-      h('div', { class: 'colc stackg' },
-        h('div', null, h('p', { class: 'lbl' }, 'Status light'), group({ label: 'Status light', disabled: true, value: 'on', onPick: () => {}, options: [['on', 'On'], ['dim', 'Dim'], ['off', 'Off']] })),
-        h('div', null, h('p', { class: 'lbl' }, 'Bluetooth transmit power · applies after a restart'), group({ label: 'Transmit power', disabled: true, value: 'normal', onPick: () => {}, options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']] })),
-        h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'), slider({ id: 'corr', label: 'Signal correction in dB', min: -20, max: 20, value: 0, fmt: (v) => v + ' dB', onCommit: () => {}, disabled: true })),
-        h('div', { class: 'actions' },
-          ['Identify (blink)', 'Restart'].map((t) => h('button', { type: 'button', class: 'act', disabled: true }, t)),
-          f.ota ? null : h('a', { class: 'act', href: '#/firmware' }, isOlder(sel.firmware, newest) ? 'Update firmware…' : 'Firmware is current')))),
+    h('div', { class: 'between wrap gap12' },
+      h('h2', { id: 'ns-h', class: 'h2' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
+      f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
+    f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
     f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
