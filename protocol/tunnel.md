@@ -404,3 +404,68 @@ when a node's `BLUETOOTH_STATE` disagrees with it.
 `LINK_QUALITY` (0x24), node → service: dev u8, rssi i8 (dBm, as the controller reports it
 for that connection; 127 = not available). Once a second for each connected device, from
 BTstack's `gap_read_rssi`. Feeds the window's Signal page. Older services ignore it.
+
+## 12. Pairing from the window (firmware 0.10)
+
+Replaces the console's `scan` / `pair` for the window's Pair page, and keeps every node's
+pairings the same (plan §3, §6). `addr` is 6 bytes, most significant first, as everywhere
+else. `transport` is `TUNNEL_TRANSPORT_CLASSIC` or `_LE`; `addr_type` is the LE address type
+(0 for Classic). Older nodes answer these with `ERROR` (unknown type); the service then
+says the node needs firmware 0.10.
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x30` | `SCAN_START` | service → node | seconds u8 (1–60; 0 = default 20) |
+| `0x31` | `SCAN_STOP` | service → node | — |
+| `0x32` | `SCAN_RESULT` | node → service | transport u8, addr_type u8, addr[6], rssi i8, cod u24 (Classic class of device; 0 for LE), appearance u16 (LE; 0 if none), flags u8, name_len u8, name |
+| `0x33` | `SCAN_DONE` | node → service | status u8: 0 time up, 1 stopped, 2 Bluetooth off, 3 busy pairing |
+| `0x34` | `PAIR` | service → node | transport u8, addr_type u8, addr[6] |
+| `0x35` | `PAIR_PROGRESS` | node → service | addr[6], step u8: 1 connecting, 2 pairing, 3 reading the device, 4 connected |
+| `0x36` | `PAIR_PROMPT` | node → service | addr[6], kind u8: 1 type this passkey on the device, 2 confirm this number, 3 enter the device's passkey; passkey u32 (0 for kind 3) |
+| `0x37` | `PAIR_INPUT` | service → node | addr[6], kind u8: 1 accept, 2 reject, 3 passkey; passkey u32 |
+| `0x38` | `PAIR_RESULT` | node → service | addr[6], status u8: 0 paired, 1 not found (scan again), 2 timed out, 3 refused or wrong passkey, 4 busy, 5 Bluetooth off, 6 cancelled, 7 table full |
+| `0x39` | `BOND_DELETE` | service → node | addr[6]; disconnects the device and forgets it (Classic link key, LE bond, Switch 2 claim) |
+| `0x3A` | `BOND_DELETED` | node → service | addr[6], status u8: 0 forgotten, 1 wasn't paired |
+| `0x3B` | `BONDS_GET` | service → node | — |
+| `0x3C` | `BOND_RECORD` | node → service | one bond, the `bond_record_t` layout (bond_text.h) in binary: see below |
+| `0x3D` | `BONDS_END` | node → service | count u8 (records sent) |
+| `0x3E` | `BOND_PUSH` | service → node | one `BOND_RECORD` payload; the node stores it (replacing one for the same address) |
+| `0x3F` | `BOND_PUSHED` | node → service | addr[6], status u8: 0 stored, 1 table full, 2 malformed |
+
+- **Scan results:** one per device when first heard, again when its name is learned, and
+  then at most once a second while its rssi changes by 3 dB or more. Flags bit 0: already
+  paired on this node; bit 1: the advertisement says pairing mode (LE limited/general
+  discoverable, or any Classic inquiry result).
+- **Pairing:** only one `PAIR` at a time per node; a scan running on that node stops first.
+  `PAIR_RESULT` always ends it (timeout 30 s, 60 s while a prompt waits). After 0 the
+  device is connected and announced with `DEV_CONNECTED` as usual, and the node sends its
+  new `BOND_RECORD` unasked.
+- **Bonds:** the node sends every bond after `BONDS_GET`, and a new one after each pairing.
+  The service keeps the master copy (secrets folder, never in logs or the window) and
+  pushes records a node lacks after each SYNC, so a device paired in one room works in all
+  of them. A record carries link keys: neither side logs its payload.
+- `BOND_RECORD` binary layout: transport u8, addr_type u8, addr[6], then the key fields of
+  `bond_record_t` in its declared order, little-endian, fixed sizes (the firmware's
+  `tunnel_msg.c` encode/decode and the service's `message.rs` are the reference, with a
+  shared test vector).
+
+## 13. Node settings and actions (firmware 0.10)
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x7F` | `NODE_SETTINGS` | either | a list of (key u8, len u8, value) |
+
+- Node → service: every setting the node supports, with its value, after SYNC (after
+  `BLUETOOTH_STATE`) and after each change. Keys it doesn't list, the window hides.
+- Service → node: the settings to change (any subset). The node stores them in flash,
+  applies them, and answers with its full list. Unknown keys are skipped.
+- Keys `0x80` and up are actions, not stored: the node does them and doesn't list them.
+
+| Key | Setting | Value |
+|---|---|---|
+| `0x01` | Most devices at once | u8, 1–7 (default 4). Over the limit, new connections are refused. |
+| `0x02` | Status light | u8: 0 off, 1 on (default) |
+| `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported. |
+| `0x80` | Identify | u8 seconds (1–30): blink the light fast |
+| `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
+
