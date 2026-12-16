@@ -157,7 +157,7 @@ function serialArea(st) {
 function esp32Guide(st, flashing) {
   return h('section', { class: 'panel c-tl', 'aria-labelledby': 'esp-h' },
     h('h2', { id: 'esp-h', class: 'h2 indent' }, 'Set up an ESP32 node'),
-    h('p', { class: 'sm muted indent' }, 'ESP32 boards work like the Picos, a little slower: an update takes about 3 minutes over USB. See the guide for which models work.'),
+    h('p', { class: 'sm muted indent' }, 'ESP32 boards work like the Picos, a little slower: an update takes about 3 minutes over USB. The Nodes part of the guide says which models work and their limits.'),
     h('ol', { class: 'guide' }, ESP_STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
       h('span', { class: 'gnum' }, i + 1),
       h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
