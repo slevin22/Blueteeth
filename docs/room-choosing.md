@@ -56,3 +56,30 @@ hears, and a device should connect to the node that hears it best. Design: `docs
   page and the device's detail show "Connected through Living room (−58 dBm; Bedroom −71)".
 - Settings (Settings page, "Choosing a room"): window length, margin, Classic weak-link
   threshold and refuse time (sent to nodes as §13 keys 4 and 5).
+
+## Weak-link handoff (experimental, owner request 2026-12-16)
+
+Off by default. While a device is connected, other nodes can't hear it, so "another node is
+better" can't be measured mid-session. Instead the connected node lets go of a device whose
+link stays weak, and the reconnect goes through the normal choice above, where every node
+hears it advertise.
+
+- **Node:** the existing once-a-second signal reading (§11). If the average stays below the
+  threshold for the duration, the node disconnects the device (reason "handoff"), sends
+  `HANDOFF` and doesn't take it back itself for the cooldown, unless the service sends
+  `CONNECT` for it (the service may decide this node is still best).
+- **Settings (§13 keys):** `0x06` handoff below i8 dBm (0 = off, the default; suggested
+  −80), `0x07` for u8 seconds (default 3), `0x08` cooldown u8 seconds (default 30, also
+  the minimum time between two handoffs of one device).
+- **Message:** `0x45` `HANDOFF`, node → service: transport u8, addr[6], rssi i8 (average),
+  seconds u8 (cooldown).
+- **Service:** on `HANDOFF`, keep the device's virtual USB device attached for a grace
+  period (default 5 s; also used for any unexpected drop) so Windows and games see a pause,
+  not an unplug; if the device reconnects on any node within it, carry on with the same
+  virtual device. Pick the node as above; the handing-off node is a candidate like any
+  other (a device whose old node is still best goes back). Log each handoff with readings.
+- **Classic devices** reconnect by paging, first answer wins, so after a handoff the old
+  node refuses the device for the cooldown (like `LINK_WEAK`); LE devices go through the
+  service's choice.
+- **Window:** Settings → "Choosing a room" → "Move devices mid-session (experimental)":
+  off/on, threshold, duration, cooldown. The device's detail shows recent handoffs.
