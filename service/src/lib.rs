@@ -54,6 +54,7 @@ pub mod report_requests;
 pub mod server;
 pub mod signing;
 pub mod tunnel;
+pub mod updates;
 pub mod usbip;
 pub mod web;
 pub mod xbox360;

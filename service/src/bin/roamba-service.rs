@@ -2462,7 +2462,33 @@ fn ensure_signing_key(shared: &Shared) {
     }
 }
 
+/// `--sign-release-manifest FILE`: signs a release manifest with this PC's
+/// signing key, writing the signature into the file (docs/releases.md).
+fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let dir = signing::default_dir().ok_or("no folder for the signing key")?;
+    let key = signing::load(&dir)?;
+    let text = std::fs::read_to_string(file)?;
+    let manifest = roamba::updates::sign_manifest(&text, &key)?;
+    let mut out = serde_json::to_string_pretty(&manifest)?;
+    out.push('\n');
+    std::fs::write(file, out)?;
+    println!(
+        "Signed {} (Roamba {}) with key {}",
+        file.display(),
+        manifest.version,
+        signing::fingerprint(&key.public())
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().map(String::as_str) == Some("--sign-release-manifest") {
+        return match all.as_slice() {
+            [_, file] => sign_release_manifest(std::path::Path::new(file)),
+            _ => Err("usage: roamba-service --sign-release-manifest FILE".into()),
+        };
+    }
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--make-signing-key") {
         let copy = args.next().map(PathBuf::from);

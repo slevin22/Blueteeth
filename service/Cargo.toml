@@ -84,6 +84,11 @@ qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 # each IPv4 network's broadcast address (protocol/tunnel.md §18). Approved
 # by the owner 2026-12-16.
 if-addrs = "0.16.0"
+# Fetching the signed release manifest over HTTPS once a day
+# (docs/releases.md): this crate's rustls (`aws-lc-rs`) and the system's
+# trusted certificates; nothing is downloaded or run. Approved by the owner
+# 2026-12-16.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
 
 [profile.release]
 opt-level = 3

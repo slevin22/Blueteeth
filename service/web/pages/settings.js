@@ -44,6 +44,7 @@ function sectionBody(sec, set) {
       row({ label: 'Window opens in', control: group({ label: 'Window opens in', value: g.window, onPick: (v) => p({ window: v }), options: [['app', 'Its own app window'], ['browser', 'My browser']] }), hint: 'From the tray icon. Its own app window needs Microsoft Edge; without it, your browser.' }),
       row({ label: 'Look', control: group({ label: 'Look', value: g.theme, onPick: (v) => p({ theme: v }), options: [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']] }), hint: 'Follow Windows: light or dark as Windows (or this device) is set. Changes at once.' }),
       row({ label: 'Notifications', control: group({ label: 'Notifications', value: g.notifications, onPick: (v) => p({ notifications: v }), options: [['connections', 'Connections'], ['battery', 'Low battery'], ['problems', 'Problems only'], ['off', 'Off']] }), hint: 'Shown by the tray icon. Each includes the ones after it. Problems: a node goes offline, an update fails, the service stops.' }),
+      row({ label: 'Check for new versions of Roamba', control: group({ label: 'Check for new versions of Roamba', value: g.check_updates, onPick: (v) => p({ check_updates: v }), options: onOff }), hint: 'Once a day, from the Update address (Advanced). Only a version signed by Roamba’s release key is shown, on Home and the Firmware page; nothing is downloaded or installed.' }),
     ];
   }
   if (sec === 'controllers') {
@@ -81,6 +82,8 @@ function sectionBody(sec, set) {
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),
     row({ label: 'Log detail', control: group({ label: 'Log detail', value: a.log_detail, onPick: (v) => p({ log_detail: v }), options: [['normal', 'Normal'], ['detailed', 'Detailed']] }), hint: 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.' }),
     row({ label: 'Keep logs for', control: group({ label: 'Keep logs for', value: a.keep_logs_days, onPick: (v) => p({ keep_logs_days: v }), options: [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']] }), hint: 'A file a day in %ProgramData%\\Roamba\\logs; older ones are deleted. The Log page always shows the last 500 lines.' }),
+    row({ label: 'Update address', forId: 'a-upd', hint: 'Where Roamba looks for new versions: an https:// address. Empty: don’t check.',
+      control: field({ id: 'a-upd', mono: true, value: a.update_url || '', label: 'Update address', width: 260, onCommit: (v) => { const x = v.trim(); if (x === '' || /^https:\/\/\S+$/.test(x)) p({ update_url: x }); else emit(); } }) }),
     diagnosticsRow(),
     resetRow(),
   ];

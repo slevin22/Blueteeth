@@ -1,6 +1,6 @@
 import { store } from '../api.js';
 import { offlineText } from '../wifi.js';
-import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName, realNodes } from '../dom.js';
+import { h, s, checkIcon, triIcon, notice, updateNotice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName, realNodes } from '../dom.js';
 
 function disc(n, kind) {
   return h('span', { class: 'disc ' + kind, 'aria-hidden': 'true' }, n || '');
@@ -132,6 +132,6 @@ export default function home({ chip }) {
     lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
-  return h('main', { class: 'main' }, header,
+  return h('main', { class: 'main' }, header, updateNotice(st),
     h('div', { class: 'row grow' }, rooms, h('aside', { class: 'col side homeside' }, players, recent)));
 }

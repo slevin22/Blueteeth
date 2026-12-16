@@ -1,5 +1,5 @@
 import { store, flashBoard, LAN, ONLY_HERE } from '../api.js';
-import { h, s, mark, notice, checkIcon, triIcon, nodeName, realNodes } from '../dom.js';
+import { h, s, mark, notice, updateNotice, checkIcon, triIcon, nodeName, realNodes } from '../dom.js';
 import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, WIFI_UPDATE_RISK } from './nodes.js';
 import { offlineText } from '../wifi.js';
 
@@ -138,5 +138,5 @@ export default function firmware({ chip }) {
       : notice('This Roamba service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Roamba on this PC.', 'info'),
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect in another room meanwhile.'));
 
-  return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, guide, list));
+  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, guide, list));
 }

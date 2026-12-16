@@ -58,6 +58,7 @@ use super::Shared;
 use crate::firmware::version_text;
 use crate::tunnel::keys::KeyStore;
 use crate::tunnel::message::{setting, Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
+use crate::updates::{self, Checker};
 
 // =============================================================================
 // Constants
@@ -225,6 +226,8 @@ pub struct Window {
     streams: Arc<AtomicUsize>,
     /// Other devices on the network: sign-ins and sessions.
     lan: Arc<Lan>,
+    /// The once-a-day look for new versions of Roamba.
+    updates: Arc<Checker>,
 }
 
 /// Who is asking.
@@ -257,6 +260,15 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     let window = Arc::new(Window::with_lan(shared, token, port, lan));
     if let Err(e) = super::lan_tls::supervise(window.clone()) {
         warn!("window: can't watch \"Open this window from phones and tablets\": {e}");
+    }
+    let settings = window.shared.clone();
+    let looked = window.updates.spawn(move || {
+        let config = settings.config();
+        let s = &config.settings;
+        (s.general.check_updates, s.advanced.update_url.clone())
+    });
+    if let Err(e) = looked {
+        warn!("window: can't look for new versions of Roamba: {e}");
     }
     serve_local(window, listener, front::LIMITS)
 }
@@ -344,6 +356,7 @@ impl Window {
             port,
             streams: Arc::new(AtomicUsize::new(0)),
             lan,
+            updates: Arc::new(Checker::new(updates::release_keys())),
         }
     }
 
@@ -617,6 +630,9 @@ impl Window {
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state["security"] = json!({ "folder_protected": crate::private_files::folder_protected() });
+        let looking = config.settings.general.check_updates
+            && !config.settings.advanced.update_url.is_empty();
+        state["update"] = self.updates.json(looking);
         let on = config.settings.network.lan_window;
         drop(config);
         let session = match asker {

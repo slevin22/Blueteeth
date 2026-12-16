@@ -18,6 +18,9 @@
 //! - A device that signs in to the window from the network (the state's
 //!   `lan.sessions`, docs/lan-window.md) is shown at every level but off,
 //!   so the owner notices one that wasn't theirs.
+//! - A newer Roamba found by the service's once-a-day check (the state's
+//!   `update.available`, docs/releases.md) is shown once per version, at
+//!   every level but off.
 
 // =============================================================================
 // Imports
@@ -120,6 +123,22 @@ pub struct LanDetail {
     pub sessions: Vec<LanSession>,
 }
 
+/// A newer Roamba the service found (`update.available` in the state).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Available {
+    /// Its version, as `1.2.3`.
+    pub version: String,
+}
+
+/// The service's look for new versions of Roamba.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct UpdateDetail {
+    /// A newer version, verified; none when there isn't one or the check
+    /// is off.
+    #[serde(default)]
+    pub available: Option<Available>,
+}
+
 /// The parts of `GET /api/v1/state` notifications use.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Detail {
@@ -130,6 +149,9 @@ pub struct Detail {
     /// Devices signed in from the network (a service without it: none).
     #[serde(default)]
     pub lan: LanDetail,
+    /// A newer Roamba (a service without the check: none).
+    #[serde(default)]
+    pub update: UpdateDetail,
 }
 
 /// What one poll found.
@@ -284,6 +306,21 @@ fn sign_in_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     }
 }
 
+/// A newer Roamba than at the last poll.
+fn update_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
+    let Some(available) = &next.update.available else {
+        return;
+    };
+    if prev.update.available.as_ref() == Some(available) {
+        return;
+    }
+    out.push(notice(
+        "update",
+        format!("Roamba {} is available", available.version),
+        "Home in the Roamba window says what's new.".to_owned(),
+    ));
+}
+
 /// Drops repeated texts, then sources shown within the last minute, then
 /// folds what is left into one summary if there is too much.
 fn tidy(notices: Vec<Notice>, shown: &mut BTreeMap<String, Instant>, now: Instant) -> Vec<Notice> {
@@ -395,6 +432,7 @@ impl Notifier {
                 }
                 problem_notices(prev, next, &mut out);
                 sign_in_notices(prev, next, &mut out);
+                update_notices(prev, next, &mut out);
             }
             None => {
                 // The starting point: what is already low isn't news.
@@ -454,6 +492,7 @@ mod tests {
             nodes,
             devices,
             lan: LanDetail::default(),
+            update: UpdateDetail::default(),
         }
     }
 
@@ -785,5 +824,36 @@ mod tests {
         // A state without `lan` (an older service) still reads.
         let old: Detail = serde_json::from_str(r#"{"nodes": [], "devices": []}"#).unwrap();
         assert!(old.lan.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_newer_roamba_is_shown_once_unless_off() {
+        let before = base();
+        let mut after = base();
+        after.update.available = Some(Available {
+            version: "1.2.0".into(),
+        });
+        let problems = Rules {
+            level: Level::Problems,
+            battery_warning: 0,
+        };
+        assert_eq!(
+            titles(&diff(&before, &after, problems)),
+            ["Roamba 1.2.0 is available"]
+        );
+        // The same version again: nothing new.
+        assert!(diff(&after, &after, problems).is_empty());
+        let off = Rules {
+            level: Level::Off,
+            battery_warning: 0,
+        };
+        assert!(diff(&before, &after, off).is_empty());
+        // The service's shape: extra fields are ignored.
+        let read: Detail = serde_json::from_str(
+            r#"{"nodes": [], "devices": [], "update": {"on": true, "current": "0.1.0",
+                "available": {"version": "1.2.0", "notes_url": "https://x"}, "checked": null}}"#,
+        )
+        .unwrap();
+        assert_eq!(read.update.available.unwrap().version, "1.2.0");
     }
 }

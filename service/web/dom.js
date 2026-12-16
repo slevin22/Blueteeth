@@ -116,6 +116,17 @@ export function folderNotice(st) {
   return notice('Roamba couldn’t make its data folder (`%ProgramData%\\Roamba`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
 }
 
+// Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Roamba
+// in a manifest signed by the release key (state.update.available; docs/releases.md). Nothing is downloaded.
+export function updateNotice(st) {
+  const a = st?.update?.available;
+  if (!a || typeof a.version !== 'string') return null;
+  const link = typeof a.notes_url === 'string' && /^https:\/\//.test(a.notes_url)
+    ? h('a', { class: 'link', href: a.notes_url, target: '_blank', rel: 'noopener noreferrer' }, 'What’s new') : null;
+  return h('div', { class: 'notice info', role: 'note' },
+    h('span', null, 'Roamba ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link));
+}
+
 // view: the choice only changes what the page shows (a filter, a tab), so it stays usable while offline.
 export function group({ label, options, value, onPick, disabled, view }) {
   return h('div', { class: 'grp', role: 'group', 'aria-label': label, 'data-view': view ? '' : null },

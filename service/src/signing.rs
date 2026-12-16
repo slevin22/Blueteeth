@@ -156,6 +156,16 @@ impl SigningKey {
         out
     }
 
+    /// Signs any `message` (a release manifest's, `crate::updates`):
+    /// ECDSA P-256 over its SHA-256, `r‖s`.
+    #[must_use]
+    pub fn sign_bytes(&self, message: &[u8]) -> [u8; 64] {
+        let signature: Signature = self.0.sign(message);
+        let mut out = [0u8; 64];
+        out.copy_from_slice(&signature.to_bytes());
+        out
+    }
+
     fn to_bytes(&self) -> [u8; 32] {
         let mut out = [0u8; 32];
         out.copy_from_slice(&self.0.to_bytes());

@@ -36,7 +36,8 @@ pub struct General {
     pub theme: String,
     /// `connections`, `battery`, `problems` or `off`.
     pub notifications: String,
-    /// Look for updates.
+    /// Look for new versions of Roamba once a day at
+    /// `advanced.update_url` (`crate::updates`); nothing is downloaded.
     pub check_updates: bool,
 }
 
@@ -181,6 +182,9 @@ pub struct Advanced {
     /// The node firmware (`.uf2`) offered as an update; empty for the one
     /// the service ships with (for now the development build).
     pub firmware_file: String,
+    /// Where Roamba looks for new versions: an `https://` address of a
+    /// signed release manifest (`crate::updates`); empty: don't check.
+    pub update_url: String,
 }
 
 /// Every global setting, as `GET /api/v1/settings` returns them.
@@ -415,6 +419,7 @@ impl Default for Advanced {
             log_detail: "normal".into(),
             keep_logs_days: 7,
             firmware_file: String::new(),
+            update_url: String::new(),
         }
     }
 }
@@ -891,6 +896,12 @@ impl Settings {
         )?;
         within("advanced.keep_logs_days", a.keep_logs_days, 0, 365)?;
         self.mqtt.check()?;
+        if !crate::updates::url_ok(&a.update_url) {
+            return Err(SettingsError::Value {
+                field: "advanced.update_url".into(),
+                problem: "must be empty or an https:// address".into(),
+            });
+        }
         if a.firmware_file.len() > 1024 || a.firmware_file.contains('\0') {
             return Err(SettingsError::Value {
                 field: "advanced.firmware_file".into(),
@@ -967,7 +978,8 @@ fn settings_applies(patch: &Value) -> Applies {
         for (section, fields) in sections {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
-                    ("general", "theme")
+                    ("general", "theme" | "check_updates")
+                    | ("advanced", "update_url")
                     | ("network", "wifi_nodes" | "port" | "discovery" | "lan_window")
                     | (
                         "roaming",
@@ -1166,6 +1178,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(applies, Applies::Now);
+    }
+
+    #[test]
+    fn the_update_check_applies_at_once_and_needs_https() {
+        let mut config = Config::default();
+        let applies = config
+            .patch_settings(&json!({"general": {"check_updates": false},
+                "advanced": {"update_url": "https://example.com/roamba/latest.json"}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Now);
+        assert!(config
+            .patch_settings(&json!({"advanced": {"update_url": "http://example.com/x"}}))
+            .is_err());
+        assert!(config
+            .patch_settings(&json!({"advanced": {"update_url": ""}}))
+            .is_ok());
     }
 
     #[test]
