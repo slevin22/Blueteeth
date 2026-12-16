@@ -158,7 +158,10 @@ impl Reader {
     /// anything unprintable as `\xNN`; empties the record.
     pub fn take_recent_junk(&mut self) -> String {
         let junk = std::mem::take(&mut self.recent_junk);
-        junk.iter().flat_map(|&b| std::ascii::escape_default(b)).map(char::from).collect()
+        junk.iter()
+            .flat_map(|&b| std::ascii::escape_default(b))
+            .map(char::from)
+            .collect()
     }
 
     /// The next complete frame, or `None` until more bytes arrive.
