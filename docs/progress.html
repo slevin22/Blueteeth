@@ -33,7 +33,7 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Wi-Fi setup is ready to try from the window</h1>
+<h1>A controller works through a node over Wi-Fi</h1>
 <p class="lede">Both your Joy-Con pairs work through Roamba. The original pair: buttons, sticks, gyro, rumble and rejoin. The Joy-Con 2 pair: all working after node firmware 0.7.2, and they no longer buzz on connecting. Next: building the window's service side (the page and tray double click are done). Updated <b id="upd">2026-12-16, after the Joy-Con 2 test</b>.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
@@ -78,14 +78,20 @@ const tasks=[
 ['done','Wi-Fi set up from the window (node 0.8.2 flashed to node A)'],
 ['done','Controller test screen (helper; not tried on a real pad yet)'],
 ['done','Tray: menu on right click only, double click opens the window'],
-['now','Your turn: set up Wi-Fi on node A from the window'],
-['wait','Measure Bluetooth with Wi-Fi on, then run a node over Wi-Fi'],
+['done','Wi-Fi scan; WPA3 networks join (node 0.8.5)'],
+['done','Paired Joy-Con 2s are remembered across restarts (node 0.8.6)'],
+['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
+['now','Wi-Fi latency: 15 ms average vs about 1 ms on USB; measure and tune'],
 ['wait','Later: scan for Wi-Fi networks in the setup form']];
 const tests=[
 ['Wi-Fi coexistence (M3c)','Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy'],
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['d6f3d91','Node 0.8.7: Wi-Fi link stays up under controller traffic'],
+['215f72f','Node 0.8.6: remember paired Switch 2 controllers'],
+['acf6849','Node 0.8.5: join WPA3 networks'],
+['8bcda44','Scan for Wi-Fi networks from the window'],
 ['f814517','Plugged-in nodes get their Wi-Fi key when Wi-Fi nodes are turned on'],
 ['30e998c','Tray: double click no longer opens the menu'],
 ['c1e8d20','Controller test screen'],
