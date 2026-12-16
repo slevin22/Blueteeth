@@ -20,7 +20,7 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/roambt-target}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-version_of() { sed -n 's/^version = "\(.*\)"$/\1/p' "$1" | head -1; }
+version_of() { tr -d '\r' < "$1" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1; }
 version=$(version_of "$repo/service/Cargo.toml")
 tray_version=$(version_of "$repo/tray/Cargo.toml")
 if [[ $version != "$tray_version" ]]; then
