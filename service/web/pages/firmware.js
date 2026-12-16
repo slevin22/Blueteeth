@@ -127,6 +127,7 @@ export default function firmware({ chip }) {
           ? h('button', { type: 'button', class: 'act solid', disabled: !flashing, title: flashing ? null : 'Not ready yet', onclick: () => post('/nodes/' + n.serial + '/update', {}, 'node:' + n.serial) }, 'Update')
           : h('span', { class: 'sm muted' }, n.plugged_in ? 'Up to date' : 'Unreachable'));
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
+    ota && st.nodes.some((x) => x.link === 'wifi') ? notice('Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.', 'warn') : null,
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
       : !flashing ? notice('Updating a node from this window isn’t ready yet. Until then, flash the new .uf2 by hand (see the guide).') : null,
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.'));
