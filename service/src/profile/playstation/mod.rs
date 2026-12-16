@@ -1,0 +1,147 @@
+//! PlayStation controllers, presented as their wired USB selves (plan §6
+//! step 4; research: `docs/research/controllers-playstation.md`).
+//!
+//! Games, Steam, SDL and DS4Windows all know the wired controllers, so the
+//! service presents each pad as its USB version (HID interface only: the
+//! audio interfaces would need isochronous transfers) and converts reports
+//! both ways. The Bluetooth reports carry a CRC32 the USB ones don't.
+//!
+//! - [`ds4`]: DualShock 4 v1 and v2.
+//! - [`dualsense`]: DualSense and DualSense Edge.
+//!
+//! Feature writes that would re-pair the real controller with another host
+//! are never forwarded.
+
+pub mod ds4;
+pub mod dualsense;
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// Sony's USB vendor ID.
+pub const SONY_VENDOR_ID: u16 = 0x054C;
+
+/// CRC32 seeds: the HIDP transaction header the CRC starts with (research §2).
+#[rustfmt::skip]
+pub mod seed {
+    /// DATA | Input: input reports from the controller.
+    pub const INPUT   : u8 = 0xA1;
+    /// DATA | Output: output reports to the controller.
+    pub const OUTPUT  : u8 = 0xA2;
+    /// DATA | Feature: GET_REPORT feature answers.
+    pub const FEATURE : u8 = 0xA3;
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// The CRC32 of a Bluetooth report: zlib's CRC-32 over `seed` and then
+/// `bytes` (the report from its ID, without the CRC itself).
+pub fn crc32(seed: u8, bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in std::iter::once(&seed).chain(bytes) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                crc >> 1 ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Whether a Bluetooth report's last 4 bytes are the CRC32 of the rest.
+pub fn crc_ok(seed: u8, report: &[u8]) -> bool {
+    let Some(split) = report.len().checked_sub(4) else {
+        return false;
+    };
+    let (data, stored) = report.split_at(split);
+    stored == crc32(seed, data).to_le_bytes()
+}
+
+/// Writes the CRC32 of `report[..len - 4]` into its last 4 bytes.
+pub fn put_crc(seed: u8, report: &mut [u8]) {
+    let split = report.len().saturating_sub(4);
+    let crc = crc32(seed, &report[..split]);
+    report[split..].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// A Bluetooth address as the tunnel gives it (most significant byte
+/// first) in the little-endian order the controllers' reports use.
+pub fn address_le(address: &[u8; 6]) -> [u8; 6] {
+    let mut reversed = *address;
+    reversed.reverse();
+    reversed
+}
+
+/// Ideal motion calibration, for the time before (or instead of) the pad's
+/// own: no bias, 1/16 °/s and 1/8192 g per step (research §3.6). In the
+/// USB order both pads use: biases, then pitch, yaw, roll plus/minus, gyro
+/// speed plus/minus, accel X, Y, Z plus/minus. `len` bytes, ID first.
+pub fn ideal_calibration(id: u8, len: usize) -> Vec<u8> {
+    #[rustfmt::skip]
+    let words: [i16; 17] = [
+        0, 0, 0,
+        8640, -8640, 8640, -8640, 8640, -8640,
+        540, 540,
+        8192, -8192, 8192, -8192, 8192, -8192,
+    ];
+    let mut report = vec![0u8; len];
+    report[0] = id;
+    for (i, word) in words.iter().enumerate() {
+        if let Some(bytes) = report.get_mut(1 + 2 * i..3 + 2 * i) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    report
+}
+
+/// Locks shared profile state, even if a thread panicked holding it: the
+/// data is plain bytes and stays usable.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32_is_zlibs() {
+        // zlib's check value is over "123456789"; the seed is its first byte.
+        assert_eq!(crc32(b'1', b"23456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn crc_written_is_crc_checked() {
+        let mut report = [0x11, 0xC0, 0, 7, 0, 0, 0, 0];
+        put_crc(seed::OUTPUT, &mut report);
+        assert!(crc_ok(seed::OUTPUT, &report));
+        assert!(!crc_ok(seed::INPUT, &report));
+        report[1] ^= 1;
+        assert!(!crc_ok(seed::OUTPUT, &report));
+        assert!(!crc_ok(seed::OUTPUT, &[1, 2, 3]));
+    }
+
+    #[test]
+    fn addresses_turn_round() {
+        assert_eq!(
+            address_le(&[0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1]),
+            [0xA1, 0x00, 0x00, 0xC1, 0xCD, 0x28]
+        );
+    }
+}

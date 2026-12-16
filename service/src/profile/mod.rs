@@ -9,6 +9,8 @@
 //!
 //! - [`xbox`]: Xbox Wireless controllers, presented as a wired Xbox 360
 //!   controller (XInput).
+//! - [`playstation`]: DualShock 4, DualSense and DualSense Edge, presented
+//!   as their wired selves.
 //! - [`generic`]: other standard gamepads, also presented as an Xbox 360
 //!   controller.
 //!
@@ -17,6 +19,7 @@
 
 pub mod generic;
 mod pad;
+pub mod playstation;
 pub mod xbox;
 
 // =============================================================================
@@ -43,6 +46,10 @@ pub enum Converter {
     Xbox(Box<xbox::Converter>),
     /// A generic gamepad's reports become Xbox 360 reports.
     Generic(Box<generic::Converter>),
+    /// A DualShock 4's Bluetooth reports become the wired DS4's.
+    Ds4(Box<playstation::ds4::Converter>),
+    /// A DualSense's Bluetooth reports become the wired DualSense's.
+    DualSense(Box<playstation::dualsense::Converter>),
 }
 
 /// The owner's choices about how devices are presented.
@@ -74,6 +81,8 @@ impl Converter {
             Self::Passthrough => Some((passthrough::IN_ENDPOINT, report)),
             Self::Xbox(converter) => converter.input(&report),
             Self::Generic(converter) => converter.input(&report),
+            Self::Ds4(converter) => converter.input(&report),
+            Self::DualSense(converter) => converter.input(&report),
         }
     }
 
@@ -82,6 +91,8 @@ impl Converter {
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
         match self {
             Self::Passthrough | Self::Xbox(_) | Self::Generic(_) => Vec::new(),
+            Self::Ds4(converter) => converter.wanted_reports(),
+            Self::DualSense(converter) => converter.wanted_reports(),
         }
     }
 
@@ -98,6 +109,16 @@ impl Converter {
             Self::Passthrough | Self::Xbox(_) | Self::Generic(_) => {
                 let _ = (report_type, report_id, status, report);
             }
+            Self::Ds4(converter) => {
+                if report_type == 3 {
+                    converter.report_reply(report_id, status, report);
+                }
+            }
+            Self::DualSense(converter) => {
+                if report_type == 3 {
+                    converter.report_reply(report_id, status, report);
+                }
+            }
         }
     }
 
@@ -107,6 +128,8 @@ impl Converter {
             Self::Passthrough => "HID passthrough",
             Self::Xbox(_) => "Xbox 360 controller",
             Self::Generic(_) => "Xbox 360 controller, from a generic gamepad",
+            Self::Ds4(_) => "DualShock 4",
+            Self::DualSense(_) => "DualSense",
         }
     }
 }
@@ -132,6 +155,20 @@ pub fn build(
             return Ok(Presented {
                 device: xbox::device(dev, outputs)?,
                 converter: Converter::Xbox(Box::new(converter)),
+            });
+        }
+        if playstation::ds4::matches(dev) {
+            let (device, converter) = playstation::ds4::build(dev, outputs)?;
+            return Ok(Presented {
+                device,
+                converter: Converter::Ds4(Box::new(converter)),
+            });
+        }
+        if playstation::dualsense::matches(dev) {
+            let (device, converter) = playstation::dualsense::build(dev, outputs)?;
+            return Ok(Presented {
+                device,
+                converter: Converter::DualSense(Box::new(converter)),
             });
         }
         if let Some(converter) = generic::Converter::for_device(dev) {

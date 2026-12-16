@@ -1,0 +1,683 @@
+//! DualSense (054C:0CE6) and DualSense Edge (054C:0DF2), presented as the
+//! wired controller's HID interface (research
+//! `docs/research/controllers-playstation.md` §4). No audio: the speaker,
+//! headset jack and audio haptics need USB isochronous transfers. Rumble
+//! and the adaptive triggers work, since they're HID output.
+//!
+//! - **Input:** Bluetooth report 0x31 (78 bytes) becomes USB report 0x01
+//!   (64 bytes): the payload moves 1 byte earlier. A pad still in reduced
+//!   mode (report 0x01, 10 bytes, DS4 order) is reordered into the full
+//!   layout and asked again to switch.
+//! - **Output:** USB report 0x02 becomes Bluetooth report 0x31: a sequence
+//!   number, the 0x10 tag, the same payload and a CRC32. At connect the pad
+//!   is told to fade out its connect animation (as Linux does), and the
+//!   host's last output is sent again once that has had time to finish, so
+//!   the lightbar and player LEDs end up as the host set them.
+//! - **Rumble:** SDL picks the rumble flag from the firmware version in
+//!   feature 0x20. Firmware before 2.36 (0x0224) ignores the newer flag, so
+//!   the service also sets the older one unless it knows the firmware is new
+//!   enough.
+//! - **Features:** 0x05 (calibration) and 0x20 (firmware) come from the pad,
+//!   read at connect (ideal or recent values until then), with the
+//!   Bluetooth CRC bytes cleared; 0x09 (address) is answered locally. Writes
+//!   are never forwarded: 0x0A would re-pair the pad, 0xF4/0xF5 are firmware
+//!   updates, and 0x08 would turn the Bluetooth link off.
+//!
+//! The report descriptor is Roamba's own, with the real one's report IDs
+//! and sizes.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use log::{debug, info};
+
+use super::{address_le, ideal_calibration, lock, put_crc, seed, SONY_VENDOR_ID};
+use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
+use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
+use crate::passthrough;
+use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
+use crate::usbip::InterfaceClass;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+const DUALSENSE: u16 = 0x0CE6;
+const EDGE: u16 = 0x0DF2;
+
+/// Endpoints of the real controller's HID interface.
+pub const IN_ENDPOINT: u8 = 4;
+const OUT_ENDPOINT: u8 = 3;
+const MAX_PACKET: u16 = 64;
+/// The DualSense polls every 6 ms over USB; the Edge every 1 ms.
+const INTERVAL_MS: u8 = 6;
+const EDGE_INTERVAL_MS: u8 = 1;
+const BCD_DEVICE: u16 = 0x0100;
+
+const HID_INTERFACE: InterfaceClass = InterfaceClass {
+    class: 0x03,
+    subclass: 0x00,
+    protocol: 0x00,
+};
+
+/// Report IDs and sizes, report ID included.
+#[rustfmt::skip]
+mod report {
+    pub const USB_INPUT        : u8 = 0x01;
+    pub const USB_INPUT_LEN    : usize = 64;
+    pub const BT_REDUCED       : u8 = 0x01;
+    pub const BT_REDUCED_LEN   : usize = 10;
+    pub const BT_FULL          : u8 = 0x31;
+    /// Through the last byte USB carries.
+    pub const BT_FULL_MIN_LEN  : usize = 65;
+    pub const BT_OUTPUT_LEN    : usize = 78;
+    pub const USB_OUTPUT       : u8 = 0x02;
+    pub const USB_OUTPUT_LEN   : usize = 48;
+    pub const CALIBRATION      : u8 = 0x05;
+    pub const CALIBRATION_LEN  : usize = 41;
+    pub const PAIRING          : u8 = 0x09;
+    pub const PAIRING_LEN      : usize = 20;
+    pub const FIRMWARE         : u8 = 0x20;
+    pub const FIRMWARE_LEN     : usize = 64;
+}
+
+/// Offsets in the USB output report (research §4.3).
+#[rustfmt::skip]
+mod output {
+    pub const VALID_FLAG0       : usize = 1;
+    pub const VALID_FLAG2       : usize = 39;
+    pub const LIGHTBAR_SETUP    : usize = 42;
+    /// valid_flag0: compatible vibration (the older rumble flag).
+    pub const RUMBLE_V1         : u8 = 0x01;
+    /// valid_flag2: lightbar setup; and compatible vibration v2.
+    pub const SETUP_LIGHTBAR    : u8 = 0x02;
+    pub const RUMBLE_V2         : u8 = 0x04;
+    /// lightbar_setup: fade the connect animation out.
+    pub const FADE_OUT          : u8 = 0x02;
+}
+
+/// Bluetooth output header: the tag byte after the sequence number.
+const OUTPUT_TAG: u8 = 0x10;
+/// Feature 0x20 bytes 44-45: the firmware update version. 0x0224 is the
+/// first that honours the newer rumble flag (SDL's threshold).
+const UPDATE_VERSION_AT: usize = 44;
+const RUMBLE_V2_FIRMWARE: u16 = 0x0224;
+/// When to send the host's output again after connecting: SDL waits about
+/// 3.4 s for the connect animation.
+const ANIMATION: Duration = Duration::from_millis(3500);
+/// Ask a pad stuck in reduced mode to switch at most this often.
+const SWITCH_RETRY: Duration = Duration::from_secs(1);
+/// Bluetooth CRC at the end of feature answers: cleared for USB.
+const CRC_LEN: usize = 4;
+
+/// Feature writes dropped with a log line: pairing, firmware update.
+const NEVER_FORWARDED: [u8; 3] = [0x0A, 0xF4, 0xF5];
+
+/// Roamba's DualSense report descriptor: report 0x01 laid out as the USB
+/// DualSense's (sticks and triggers, counter, hat, 15 buttons, then the
+/// rest as vendor data), output 0x02, and the feature reports PC software
+/// reads or writes.
+#[rustfmt::skip]
+const REPORT_DESCRIPTOR: &[u8] = &[
+    0x05, 0x01,             // Usage Page (Generic Desktop)
+    0x09, 0x05,             // Usage (Game Pad)
+    0xA1, 0x01,             // Collection (Application)
+    0x85, 0x01,             //   Report ID 0x01: input, 63 bytes
+    0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, 0x09, 0x33, 0x09, 0x34,
+    0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x06, // X Y Z Rz Rx Ry
+    0x81, 0x02,             //   Input (Data, Variable, Absolute)
+    0x06, 0x00, 0xFF, 0x09, 0x20, 0x95, 0x01, // Vendor: report counter
+    0x81, 0x02,
+    0x05, 0x01, 0x09, 0x39, //   Usage (Hat Switch): 0-7, 8 released
+    0x25, 0x07, 0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14, 0x75, 0x04, 0x95, 0x01,
+    0x81, 0x42,             //   Input (Data, Variable, Absolute, Null)
+    0x65, 0x00, 0x45, 0x00, //   Unit none, Physical Max 0
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x0F, // Buttons 1-15
+    0x25, 0x01, 0x75, 0x01, 0x95, 0x0F,
+    0x81, 0x02,
+    0x06, 0x00, 0xFF, 0x09, 0x21, 0x95, 0x0D, // Vendor: 13 bits (Edge buttons)
+    0x81, 0x02,
+    0x09, 0x22, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x34, // Vendor: 52 bytes
+    0x81, 0x02,
+    0x85, 0x02, 0x09, 0x23, 0x95, 0x2F, 0x91, 0x02, // Output 0x02, 47 bytes
+    0x85, 0x05, 0x09, 0x24, 0x95, 0x28, 0xB1, 0x02, // Feature 0x05, 40: calibration
+    0x85, 0x08, 0x09, 0x25, 0x95, 0x2F, 0xB1, 0x02, // Feature 0x08, 47
+    0x85, 0x09, 0x09, 0x26, 0x95, 0x13, 0xB1, 0x02, // Feature 0x09, 19: pairing info
+    0x85, 0x0A, 0x09, 0x27, 0x95, 0x1A, 0xB1, 0x02, // Feature 0x0A, 26: set pairing
+    0x85, 0x20, 0x09, 0x28, 0x95, 0x3F, 0xB1, 0x02, // Feature 0x20, 63: firmware
+    0x85, 0xF0, 0x09, 0x29, 0x95, 0x3F, 0xB1, 0x02, // Feature 0xF0-0xF2: PS5
+    0x85, 0xF1, 0x09, 0x2A, 0x95, 0x3F, 0xB1, 0x02, //   authentication
+    0x85, 0xF2, 0x09, 0x2B, 0x95, 0x0F, 0xB1, 0x02,
+    0x85, 0xF4, 0x09, 0x2C, 0x95, 0x3F, 0xB1, 0x02, // Feature 0xF4, 0xF5:
+    0x85, 0xF5, 0x09, 0x2D, 0x95, 0x03, 0xB1, 0x02, //   firmware update
+    0xC0,                   // End Collection
+];
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// State shared by the converter and the virtual device's handler.
+#[derive(Debug)]
+struct Shared {
+    dev: u8,
+    outputs: Sender<Message>,
+    /// USB feature 0x05, from the pad.
+    calibration: Option<Vec<u8>>,
+    /// USB feature 0x20, from the pad.
+    firmware: Option<Vec<u8>>,
+    /// The host's last USB output report, as the host sent it.
+    last_output: Option<Vec<u8>>,
+    /// Bluetooth output sequence number, 0-15.
+    seq: u8,
+}
+
+/// Converts a DualSense's Bluetooth reports to the wired DualSense's.
+#[derive(Debug)]
+pub struct Converter {
+    shared: Arc<Mutex<Shared>>,
+    connected: Instant,
+    resent_after_animation: bool,
+    last_switch: Option<Instant>,
+}
+
+/// The virtual DualSense's control requests and output.
+struct Handler {
+    address: [u8; 6],
+    shared: Arc<Mutex<Shared>>,
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// Whether `dev` is a DualSense or DualSense Edge.
+pub fn matches(dev: &DevConnected) -> bool {
+    dev.id_source == IdSource::UsbIf
+        && dev.vendor_id == SONY_VENDOR_ID
+        && matches!(dev.product_id, DUALSENSE | EDGE)
+}
+
+/// The virtual wired DualSense and its converter. Also sends the output
+/// that switches the pad to full reports and fades its connect animation.
+///
+/// # Errors
+/// [`DescriptorError`] only if the built-in descriptors are inconsistent.
+pub fn build(
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+) -> Result<(VirtualDevice, Converter), DescriptorError> {
+    let interval = if dev.product_id == EDGE {
+        EDGE_INTERVAL_MS
+    } else {
+        INTERVAL_MS
+    };
+    let configuration = ConfigurationBuilder::new(1, 500)
+        .interface(0, 2, HID_INTERFACE, 0)
+        .hid(REPORT_DESCRIPTOR.len() as u16)?
+        .interrupt_endpoint(0x80 | IN_ENDPOINT, MAX_PACKET, interval)
+        .interrupt_endpoint(OUT_ENDPOINT, MAX_PACKET, interval)
+        .build()?;
+    let descriptors = DeviceDescriptors {
+        device: DeviceDescriptor {
+            usb_version: 0x0200,
+            class: 0,
+            subclass: 0,
+            protocol: 0,
+            max_packet_size0: 64,
+            vendor_id: SONY_VENDOR_ID,
+            product_id: dev.product_id,
+            bcd_device: BCD_DEVICE,
+            manufacturer_index: 1,
+            product_index: 2,
+            serial_index: 3,
+        },
+        configuration,
+        strings: vec![
+            "Roamba".into(),
+            passthrough::product_name(dev),
+            passthrough::serial(dev),
+        ],
+        report_descriptors: vec![(0, REPORT_DESCRIPTOR.to_vec())],
+    };
+    let shared = Arc::new(Mutex::new(Shared {
+        dev: dev.dev,
+        outputs,
+        calibration: None,
+        firmware: None,
+        last_output: None,
+        seq: 0,
+    }));
+    let handler = Handler {
+        address: dev.address,
+        shared: shared.clone(),
+    };
+    let mut converter = Converter {
+        shared,
+        connected: Instant::now(),
+        resent_after_animation: false,
+        last_switch: None,
+    };
+    converter.switch_to_full_reports(Instant::now());
+    Ok((
+        VirtualDevice::new(descriptors, Box::new(handler)),
+        converter,
+    ))
+}
+
+impl Converter {
+    /// The USB endpoint and report for a Bluetooth input report, if any.
+    pub fn input(&mut self, bt: &[u8]) -> Option<(u8, Vec<u8>)> {
+        let now = Instant::now();
+        let usb = match (bt.first()?, bt.len()) {
+            (&report::BT_FULL, len) if len >= report::BT_FULL_MIN_LEN => {
+                self.after_animation(now);
+                full_to_usb(bt)
+            }
+            (&report::BT_REDUCED, len) if len >= report::BT_REDUCED_LEN => {
+                self.switch_to_full_reports(now);
+                reduced_to_usb(bt)
+            }
+            _ => return None,
+        };
+        Some((IN_ENDPOINT, usb))
+    }
+
+    /// Reports to read from the pad at connect: firmware, then calibration.
+    pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
+        vec![(3, report::FIRMWARE), (3, report::CALIBRATION)]
+    }
+
+    /// Keeps what the pad answered to [`Self::wanted_reports`], with the
+    /// Bluetooth CRC cleared as a USB pad has none.
+    pub fn report_reply(&mut self, report_id: u8, status: ReplyStatus, bytes: &[u8]) {
+        let mut shared = lock(&self.shared);
+        if status != ReplyStatus::Ok {
+            info!(
+                "dev {}: DualSense feature 0x{report_id:02x} not read ({status:?})",
+                shared.dev
+            );
+            return;
+        }
+        let usb = |len: usize| {
+            let mut usb = bytes.get(..len)?.to_vec();
+            usb[len - CRC_LEN..].fill(0);
+            Some(usb)
+        };
+        match report_id {
+            report::CALIBRATION => shared.calibration = usb(report::CALIBRATION_LEN),
+            report::FIRMWARE => shared.firmware = usb(report::FIRMWARE_LEN),
+            _ => {}
+        }
+    }
+
+    /// Once the connect animation is over, sends the host's last output
+    /// again so its lightbar and player LEDs stick.
+    fn after_animation(&mut self, now: Instant) {
+        if self.resent_after_animation || now.duration_since(self.connected) < ANIMATION {
+            return;
+        }
+        self.resent_after_animation = true;
+        let mut shared = lock(&self.shared);
+        if let Some(usb) = shared.last_output.clone() {
+            shared.send(&usb);
+        }
+    }
+
+    /// Sends an output that makes the pad send full reports and fades out
+    /// its connect animation, unless one went out in the last second.
+    fn switch_to_full_reports(&mut self, now: Instant) {
+        if self
+            .last_switch
+            .is_some_and(|sent| now.duration_since(sent) < SWITCH_RETRY)
+        {
+            return;
+        }
+        self.last_switch = Some(now);
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[output::VALID_FLAG2] = output::SETUP_LIGHTBAR;
+        usb[output::LIGHTBAR_SETUP] = output::FADE_OUT;
+        lock(&self.shared).send(&usb);
+    }
+}
+
+// =============================================================================
+// Helpers: conversion
+// =============================================================================
+
+/// Bluetooth 0x31 to USB 0x01.
+fn full_to_usb(bt: &[u8]) -> Vec<u8> {
+    let mut usb = vec![0u8; report::USB_INPUT_LEN];
+    usb[0] = report::USB_INPUT;
+    usb[1..].copy_from_slice(&bt[2..report::BT_FULL_MIN_LEN]);
+    usb
+}
+
+/// Reduced Bluetooth 0x01 (DS4 order: sticks, 3 button bytes, triggers)
+/// to the full USB layout, with no motion or touch.
+fn reduced_to_usb(bt: &[u8]) -> Vec<u8> {
+    let mut usb = vec![0u8; report::USB_INPUT_LEN];
+    usb[0] = report::USB_INPUT;
+    usb[1..5].copy_from_slice(&bt[1..5]); // sticks
+    usb[5] = bt[8]; // L2
+    usb[6] = bt[9]; // R2
+    usb[8] = bt[5]; // hat, face buttons
+    usb[9] = bt[6]; // shoulders, Create, Options, stick clicks
+    usb[10] = bt[7] & 0x03; // PS, touchpad (the rest is a counter)
+    usb
+}
+
+impl Shared {
+    /// Sends a USB output report to the pad as Bluetooth report 0x31.
+    fn send(&mut self, usb: &[u8]) {
+        let mut usb = usb.to_vec();
+        if usb
+            .get(output::VALID_FLAG2)
+            .is_some_and(|f| f & output::RUMBLE_V2 != 0)
+            && !self.firmware_has_rumble_v2()
+        {
+            usb[output::VALID_FLAG0] |= output::RUMBLE_V1;
+        }
+        let mut bt = vec![0u8; report::BT_OUTPUT_LEN];
+        bt[0] = report::BT_FULL;
+        bt[1] = self.seq << 4;
+        bt[2] = OUTPUT_TAG;
+        let payload = &usb[1..usb.len().min(report::BT_OUTPUT_LEN - CRC_LEN - 2)];
+        bt[3..3 + payload.len()].copy_from_slice(payload);
+        put_crc(seed::OUTPUT, &mut bt);
+        self.seq = (self.seq + 1) & 0x0F;
+        let _ = self.outputs.send(Message::OutputReport {
+            dev: self.dev,
+            report_type: 2,
+            report: bt,
+        });
+    }
+
+    /// Whether the pad's firmware is known to honour the newer rumble flag.
+    fn firmware_has_rumble_v2(&self) -> bool {
+        self.firmware
+            .as_ref()
+            .and_then(|f| f.get(UPDATE_VERSION_AT..UPDATE_VERSION_AT + 2))
+            .is_some_and(|v| u16::from_le_bytes([v[0], v[1]]) >= RUMBLE_V2_FIRMWARE)
+    }
+}
+
+/// Firmware info for SDL until the pad's own arrives: only the update
+/// version, new enough for the newer rumble flag (the service adds the
+/// older flag while the real version is unknown).
+fn recent_firmware() -> Vec<u8> {
+    let mut usb = vec![0u8; report::FIRMWARE_LEN];
+    usb[0] = report::FIRMWARE;
+    usb[UPDATE_VERSION_AT..UPDATE_VERSION_AT + 2]
+        .copy_from_slice(&RUMBLE_V2_FIRMWARE.to_le_bytes());
+    usb
+}
+
+// =============================================================================
+// Helpers: the virtual device
+// =============================================================================
+
+impl DeviceHandler for Handler {
+    fn get_report(&mut self, _interface: u8, report_type: ReportType, id: u8) -> Option<Vec<u8>> {
+        if report_type != ReportType::Feature {
+            return None;
+        }
+        let shared = lock(&self.shared);
+        match id {
+            report::CALIBRATION => Some(shared.calibration.clone().unwrap_or_else(|| {
+                ideal_calibration(report::CALIBRATION, report::CALIBRATION_LEN)
+            })),
+            report::PAIRING => {
+                let mut answer = vec![0u8; report::PAIRING_LEN];
+                answer[0] = report::PAIRING;
+                answer[1..7].copy_from_slice(&address_le(&self.address));
+                Some(answer)
+            }
+            report::FIRMWARE => Some(shared.firmware.clone().unwrap_or_else(recent_firmware)),
+            _ => None,
+        }
+    }
+
+    fn set_report(&mut self, _interface: u8, report_type: ReportType, id: u8, data: &[u8]) {
+        let mut shared = lock(&self.shared);
+        match report_type {
+            ReportType::Output => shared.host_output(data),
+            _ if NEVER_FORWARDED.contains(&id) => {
+                info!(
+                    "dev {}: DualSense feature 0x{id:02x} write dropped",
+                    shared.dev
+                );
+            }
+            _ => debug!(
+                "dev {}: DualSense feature 0x{id:02x} write dropped",
+                shared.dev
+            ),
+        }
+    }
+
+    fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
+        lock(&self.shared).host_output(data);
+    }
+}
+
+impl Shared {
+    /// An output report from the host: sent on if it changed.
+    fn host_output(&mut self, usb: &[u8]) {
+        if usb.first() != Some(&report::USB_OUTPUT) || self.last_output.as_deref() == Some(usb) {
+            return;
+        }
+        self.last_output = Some(usb.to_vec());
+        self.send(usb);
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::hid_report::InputMap;
+    use crate::profile::playstation::crc_ok;
+    use crate::tunnel::message::Transport;
+
+    fn dualsense(product_id: u16) -> DevConnected {
+        DevConnected {
+            dev: 5,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            id_source: IdSource::UsbIf,
+            vendor_id: SONY_VENDOR_ID,
+            product_id,
+            version: 0x0100,
+            name: "DualSense Wireless Controller".to_owned(),
+            descriptor: vec![0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0],
+        }
+    }
+
+    fn built() -> (VirtualDevice, Converter, Handler, mpsc::Receiver<Message>) {
+        let (tx, rx) = mpsc::channel();
+        let (device, converter) = build(&dualsense(DUALSENSE), tx).unwrap();
+        let handler = Handler {
+            address: dualsense(DUALSENSE).address,
+            shared: converter.shared.clone(),
+        };
+        (device, converter, handler, rx)
+    }
+
+    fn sent(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
+        rx.try_iter()
+            .map(|m| match m {
+                Message::OutputReport {
+                    dev: 5,
+                    report_type: 2,
+                    report,
+                } => report,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    /// A USB output report with rumble `weak`/`strong` and the newer rumble
+    /// flag, lightbar green.
+    fn rumble(weak: u8, strong: u8) -> Vec<u8> {
+        let mut usb = vec![0u8; 48];
+        usb[0] = 0x02;
+        usb[1] = 0x02; // haptics select
+        usb[2] = 0x04; // lightbar colour
+        usb[3] = weak;
+        usb[4] = strong;
+        usb[39] = output::RUMBLE_V2;
+        usb[46] = 0xFF;
+        usb
+    }
+
+    #[test]
+    fn recognises_dualsense_and_edge() {
+        assert!(matches(&dualsense(DUALSENSE)));
+        assert!(matches(&dualsense(EDGE)));
+        assert!(!matches(&dualsense(0x09CC)));
+    }
+
+    #[test]
+    fn descriptor_is_a_64_byte_gamepad() {
+        let map = InputMap::parse(REPORT_DESCRIPTOR).unwrap();
+        assert_eq!(map.applications, vec![(1, 5)]);
+        let bits = map
+            .fields
+            .iter()
+            .map(|f| f.bit_offset + f.bit_size)
+            .max()
+            .unwrap();
+        assert_eq!(bits, 63 * 8);
+        for id in [0x05, 0x09, 0x20] {
+            assert!(map.feature_ids.contains(&id));
+        }
+    }
+
+    #[test]
+    fn connecting_switches_modes_and_fades_the_animation() {
+        let (_device, _converter, _handler, rx) = built();
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        let bt = &reports[0];
+        assert_eq!(bt.len(), 78);
+        assert_eq!(&bt[..3], &[0x31, 0x00, 0x10]);
+        assert_eq!((bt[41], bt[44]), (output::SETUP_LIGHTBAR, output::FADE_OUT));
+        assert!(crc_ok(seed::OUTPUT, bt));
+    }
+
+    #[test]
+    fn full_report_moves_one_byte_earlier() {
+        let (_device, mut converter, _handler, _rx) = built();
+        let mut bt = vec![0u8; 78];
+        bt[0] = 0x31;
+        for (i, b) in bt.iter_mut().enumerate().skip(1) {
+            *b = i as u8;
+        }
+        let (endpoint, usb) = converter.input(&bt).unwrap();
+        assert_eq!(endpoint, IN_ENDPOINT);
+        assert_eq!(usb.len(), 64);
+        assert_eq!(usb[0], 0x01);
+        assert_eq!(&usb[1..], &bt[2..65]);
+        assert!(converter.input(&bt[..64]).is_none());
+    }
+
+    #[test]
+    fn reduced_report_is_reordered() {
+        let (_device, mut converter, _handler, _rx) = built();
+        let bt = [0x01, 0x11, 0x22, 0x33, 0x44, 0x28, 0x81, 0x05, 0xAA, 0xBB];
+        let (_, usb) = converter.input(&bt).unwrap();
+        assert_eq!(
+            &usb[..11],
+            &[0x01, 0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0, 0x28, 0x81, 0x01]
+        );
+    }
+
+    #[test]
+    fn host_output_goes_once_with_sequence_and_older_rumble_flag() {
+        let (_device, _converter, mut handler, rx) = built();
+        sent(&rx);
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(0x40, 0x80));
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(0x40, 0x80));
+        handler.set_report(0, ReportType::Output, 2, &rumble(0, 0));
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 2);
+        let bt = &reports[0];
+        // Sequence 1 (the connect output was 0), tag, payload from USB[1].
+        assert_eq!(&bt[..7], &[0x31, 0x10, 0x10, 0x03, 0x04, 0x40, 0x80]);
+        assert_eq!(bt[3] & output::RUMBLE_V1, output::RUMBLE_V1); // firmware unknown
+        assert_eq!((bt[41], bt[48]), (output::RUMBLE_V2, 0xFF));
+        assert!(crc_ok(seed::OUTPUT, bt));
+        assert_eq!(reports[1][1], 0x20);
+    }
+
+    #[test]
+    fn new_firmware_keeps_the_hosts_rumble_flags() {
+        let (_device, mut converter, mut handler, rx) = built();
+        let mut firmware = vec![0u8; 64];
+        firmware[0] = 0x20;
+        firmware[44..46].copy_from_slice(&0x0230u16.to_le_bytes());
+        firmware[60..].fill(0xEE); // the Bluetooth CRC
+        converter.report_reply(0x20, ReplyStatus::Ok, &firmware);
+        let answer = handler.get_report(0, ReportType::Feature, 0x20).unwrap();
+        assert_eq!(&answer[60..], &[0; 4]);
+        assert_eq!(&answer[..60], &firmware[..60]);
+        sent(&rx);
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(1, 2));
+        assert_eq!(sent(&rx)[0][3], 0x02);
+    }
+
+    #[test]
+    fn features_are_answered_and_risky_writes_dropped() {
+        let (_device, mut converter, mut handler, rx) = built();
+        let calibration = handler.get_report(0, ReportType::Feature, 0x05).unwrap();
+        assert_eq!(calibration.len(), 41);
+        assert_eq!(&calibration[7..9], &8640i16.to_le_bytes());
+        let firmware = handler.get_report(0, ReportType::Feature, 0x20).unwrap();
+        assert_eq!(&firmware[44..46], &[0x24, 0x02]);
+        let pairing = handler.get_report(0, ReportType::Feature, 0x09).unwrap();
+        assert_eq!(pairing.len(), 20);
+        assert_eq!(&pairing[..7], &[0x09, 0xA1, 0x00, 0x00, 0xC1, 0xCD, 0x28]);
+        assert!(handler.get_report(0, ReportType::Feature, 0xF0).is_none());
+
+        let mut real = vec![0x05; 41];
+        real[37..].fill(0xEE);
+        converter.report_reply(0x05, ReplyStatus::Ok, &real);
+        let calibration = handler.get_report(0, ReportType::Feature, 0x05).unwrap();
+        assert_eq!(&calibration[..37], &real[..37]);
+        assert_eq!(&calibration[37..], &[0; 4]);
+
+        sent(&rx);
+        for id in [0x08, 0x0A, 0xF4, 0xF5] {
+            handler.set_report(0, ReportType::Feature, id, &[id; 8]);
+        }
+        assert!(sent(&rx).is_empty());
+    }
+
+    #[test]
+    fn host_output_is_sent_again_after_the_animation() {
+        let (_device, mut converter, mut handler, rx) = built();
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(0, 0));
+        sent(&rx);
+        let mut bt = vec![0u8; 78];
+        bt[0] = 0x31;
+        converter.input(&bt).unwrap();
+        assert!(sent(&rx).is_empty()); // too soon
+        converter.connected = Instant::now().checked_sub(ANIMATION).unwrap();
+        converter.input(&bt).unwrap();
+        converter.input(&bt).unwrap();
+        assert_eq!(sent(&rx).len(), 1); // once
+    }
+}
