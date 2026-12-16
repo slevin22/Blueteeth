@@ -33,8 +33,8 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>A controller works through a node over Wi-Fi</h1>
-<p class="lede">Both your Joy-Con pairs work through Roamba. The original pair: buttons, sticks, gyro, rumble and rejoin. The Joy-Con 2 pair: all working after node firmware 0.7.2, and they no longer buzz on connecting. Next: building the window's service side (the page and tray double click are done). Updated <b id="upd">2026-12-16, after the Joy-Con 2 test</b>.</p>
+<h1>Overnight: the grayed-out settings are built, several computers, and a security pass</h1>
+<p class="lede">16 Dec, overnight. Built: player numbers and lights, Joy-Con partners across nodes, tray start-up and notifications, BOOTSEL pairing and “Ask me”, controller tuning, Identify and Diagnose, log files, latency warning, node discovery, and several Roamba computers. Three independent reviews found and fixed: secrets readable by every Windows user, a local denial of service on the window, the token cookie, roaming bugs on joined computers, an “Ask me” race, and network-link hardening. Firmware 0.11.12 is built but not installed; the service is still running the earlier build until you say so. Left for you: signed firmware updates, forward secrecy, the LAN window.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -107,10 +107,32 @@ const tasks=[
 ['wait','Later: several Roamba computers; route each device to a chosen one'],
 ['wait','Later: small setup and status page served by each node']];
 const tests=[
+['First: install 0.11.12 by USB','Then check your paired controllers still reconnect on both nodes (unknown devices are now refused)'],
+['Restart on the new build','Locks C:\\ProgramData\\Roamba to you, SYSTEM and Administrators; the tray must be the new one too'],
+['Player numbers and lights','2-3 pads: lights per slot, XInput order, close the gap'],
+['Joy-Con partners','A pair across two nodes; Pair with; single/pair switch'],
+['BOOTSEL and Ask me','Short press pairs, long press cancels; banner Allow/Refuse'],
+['Tuning, Identify, Diagnose, idle','Dead zone, rumble 50 %, face buttons, idle drop'],
+['Tray','Notifications, open in browser, open on start'],
+['Discovery','Change the PC address; the node finds it again'],
+['Two PCs','Join code, Plays on, remove'],
 ['Wi-Fi coexistence (M3c)','Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy'],
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['2bea3b3','Ask me banner shows the address'],
+['514b25b','Window token only in a header; HTTP limits'],
+['0ec202e','Private data folder, unplantable writes, escaped log lines'],
+['9f9ae38','Roaming fixes on joined computers; network hardening'],
+['fae5d05','Node 0.11.12: review fixes'],
+['ee5bff7','Several Roamba computers'],
+['316b93b','Discovery beacons wired in'],
+['65a1b83','Node 0.11.11: discovery'],
+['e4a98bb','Tuning, Identify, Diagnose, log files, latency'],
+['f157368','Node 0.11.10: BOOTSEL pairing, Ask me'],
+['2a5adb6','Tray: open on start, browser, notifications'],
+['21a0a85','Player numbers'],
+['cfa0ebe','Joy-Con pairs across nodes'],
 ['803d793','Node 0.11.5: watchdog'],
 ['556ce46','Node 0.11.4: big TCP deliveries no longer drop the Wi-Fi link'],
 ['8f63901','Reconnect and Reconnect Bluetooth'],
