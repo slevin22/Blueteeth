@@ -401,6 +401,11 @@ The Network page and node "Connection" setting above are its UI.
     others, or the node talks to several services.
   - Routing per device, chosen in the window, remembered, with a default computer.
   - What happens when the chosen computer is off or asleep (fall back, or wait).
+- **Flash a new board from the Firmware page (2026-12-16).** The owner's flow for adding a node:
+  plug it in by USB, then install Roamba from the Firmware page. The page's "Flash Roamba"
+  button isn't built: the service has to notice a board in boot mode (RP2350 BOOTSEL, USB
+  2e8a:000f), install the partition table (`roamba_pt.uf2`, docs/ota.md §6), then the firmware,
+  and confirm the new node within its trial window. Also covers moving an older node to OTA.
 - **Start + Select shows as the Xbox button on the test page (2026-12-16),** but Windows
   doesn't see a Guide press. Capture the controller's raw input to tell a controller quirk
   from a conversion bug.

@@ -220,9 +220,8 @@ export default function nodes({ chip }) {
   const cards = h('div', { class: 'cards' },
     st.nodes.map((n) => card(st, n, sel && sel.serial, newest)),
     h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
-      h('span', { class: 'sm muted' }, 'A new board is flashed first, then plugged in by USB.'),
-      h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page'),
-      h('span', { class: 'sm muted' }, 'Setting up the shared identity from this window needs node firmware 0.8.')));
+      h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Roamba on it from the Firmware page.'),
+      h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')));
 
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
     h('div', { class: 'cols' },

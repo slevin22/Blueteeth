@@ -37,7 +37,7 @@ export default function firmware({ chip }) {
       h('span', { class: 'gnum' }, i + 1),
       h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
         i === 1 ? h('span', { class: 'inl topgap12' }, board(), h('span', { class: 'sm muted' }, 'Hold it, plug in, then let go.', h('br'), 'The board’s light stays off: that’s normal.')) : null,
-        i === 2 && !flashing ? h('span', { class: 'block topgap12' }, notice('Flashing from this window needs node firmware 0.8. For now copy the `.uf2` file onto the board’s drive by hand, as described below.')) : null,
+        i === 2 && !flashing ? h('span', { class: 'block topgap12' }, notice('Flashing a new board from this window isn’t ready yet. For now copy the `.uf2` file onto the board’s drive by hand, as described below.')) : null,
         i === 2 && flashing ? h('button', { type: 'button', class: 'pri topgap12', disabled: true, title: 'Waiting for a board in boot mode' }, 'Flash Roamba') : null,
         i === 4 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))),
     h('details', { class: 'by-hand' },
@@ -70,11 +70,11 @@ export default function firmware({ chip }) {
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
           h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · not plugged in'))),
         old && n.plugged_in
-          ? h('button', { type: 'button', class: 'act solid', disabled: !flashing, title: flashing ? null : 'Needs node firmware 0.8', onclick: () => post('/nodes/' + n.serial + '/update', {}, 'node:' + n.serial) }, 'Update')
+          ? h('button', { type: 'button', class: 'act solid', disabled: !flashing, title: flashing ? null : 'Not ready yet', onclick: () => post('/nodes/' + n.serial + '/update', {}, 'node:' + n.serial) }, 'Update')
           : h('span', { class: 'sm muted' }, n.plugged_in ? 'Up to date' : 'Unreachable'));
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
-      : !flashing ? notice('Updating a node from this window needs node firmware 0.8. Until then, flash the new .uf2 by hand (see the guide).') : null,
+      : !flashing ? notice('Updating a node from this window isn’t ready yet. Until then, flash the new .uf2 by hand (see the guide).') : null,
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.'));
 
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, guide, list));
