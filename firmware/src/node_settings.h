@@ -1,6 +1,7 @@
 /*
  * The node's own settings and actions from the Nodes page (protocol/tunnel.md
- * §13): how many devices it holds at once, and its status light. Kept in
+ * §13): how many devices it holds at once, its status light, and the
+ * signal limits for choosing a room (§14). Kept in
  * BTstack's TLV flash store and read on first use, like radio.c: the
  * service's SYNC can be answered before any start-up code has run.
  *
@@ -18,13 +19,30 @@
 // =============================================================================
 
 enum {
-    NODE_SETTINGS_DEFAULT_DEVICES = 4,
-    // The spec allows 1–7; BTstack here is built for 6 links
-    // (MAX_NR_HCI_CONNECTIONS), so a higher value is stored as 6.
-    NODE_SETTINGS_SPEC_MAX_DEVICES = 7,
-    NODE_SETTINGS_MAX_DEVICES      = 6,
-    NODE_SETTINGS_MAX_IDENTIFY_S   = 30,
+    // 1–8 (§13). BTstack is built for one link more (btstack_config.h), so
+    // pairing from the window still works with 8 devices connected.
+    NODE_SETTINGS_DEFAULT_DEVICES = 8,
+    NODE_SETTINGS_MAX_DEVICES     = 8,
+    NODE_SETTINGS_MAX_IDENTIFY_S  = 30,
+
+    // Choosing a room (§14, keys 0x04–0x08).
+    NODE_SETTINGS_DEFAULT_WEAK_BELOW   = -85, // dBm; 0 = never drop
+    NODE_SETTINGS_DEFAULT_REFUSE_S     = 10,
+    NODE_SETTINGS_DEFAULT_HANDOFF_BELOW = 0,  // dBm; 0 = off
+    NODE_SETTINGS_DEFAULT_HANDOFF_S    = 3,
+    NODE_SETTINGS_DEFAULT_COOLDOWN_S   = 30,
+    NODE_SETTINGS_MIN_DBM              = -127,
+    NODE_SETTINGS_MAX_HANDOFF_S        = 60, // readings kept per device (one a second)
 };
+
+// Signal limits for choosing a room. A threshold of 0 turns its check off.
+typedef struct {
+    int8_t  weak_below;    // Classic: drop a new link averaging below this (dBm)
+    uint8_t refuse_s;      // ... and refuse the device for this long
+    int8_t  handoff_below; // let go of a device averaging below this (dBm)
+    uint8_t handoff_s;     // ... over this many seconds
+    uint8_t cooldown_s;    // ... and leave it alone for this long
+} node_settings_room_t;
 
 // =============================================================================
 // Public API
@@ -33,8 +51,8 @@ enum {
 // Most devices at once (1–NODE_SETTINGS_MAX_DEVICES).
 uint8_t node_settings_max_devices(void);
 
-// Stores a new limit. False (nothing changed) for 0 or over 7; 7 is stored
-// as NODE_SETTINGS_MAX_DEVICES. Existing connections are kept.
+// Stores a new limit. False (nothing changed) for 0 or over 8. Existing
+// connections are kept.
 bool node_settings_set_max_devices(uint8_t count);
 
 // Whether the status light is on (the default).
@@ -44,6 +62,14 @@ void node_settings_set_light(bool on);
 // Blinks the light fast for `seconds` (1–30), even if it's off.
 void node_settings_identify(uint8_t seconds);
 bool node_settings_identifying(void);
+
+// The room-choosing limits (read on first use).
+const node_settings_room_t *node_settings_room(void);
+
+// Stores one of keys 0x04–0x08 (TUNNEL_SETTING_*). False (nothing changed)
+// for another key or a value out of range: dBm -127–0, refuse and cooldown
+// 1–255 s, handoff duration 1–60 s.
+bool node_settings_set_room(uint8_t key, uint8_t value);
 
 // Whether one more device may connect: connected devices and connections
 // being set up are under the limit.

@@ -59,6 +59,14 @@ enum {
     TUNNEL_TYPE_BOND_PUSH     = 0x3E, // service → node: a bond record (KEYS: never log)
     TUNNEL_TYPE_BOND_PUSHED   = 0x3F, // node → service: addr[6], status u8
 
+    // Choosing a room (protocol/tunnel.md §14).
+    TUNNEL_TYPE_ARBITRATION    = 0x40, // service → node: mode u8 (TUNNEL_ARBITRATION_*)
+    TUNNEL_TYPE_ADV_SEEN       = 0x41, // node → service: tunnel_adv_seen_t
+    TUNNEL_TYPE_CONNECT        = 0x42, // service → node: tunnel_connect_t
+    TUNNEL_TYPE_CONNECT_FAILED = 0x43, // node → service: addr_type, addr[6], status u8
+    TUNNEL_TYPE_LINK_WEAK      = 0x44, // node → service: tunnel_link_signal_t
+    TUNNEL_TYPE_HANDOFF        = 0x45, // node → service: tunnel_link_signal_t
+
     // The shared identity (protocol/tunnel.md §15).
     TUNNEL_TYPE_IDENTITY        = 0x46, // node → service: tunnel_identity_t (no keys)
     TUNNEL_TYPE_IDENTITY_GET    = 0x47, // service → node: no payload
@@ -179,6 +187,30 @@ enum {
     TUNNEL_SCAN_RESULT_FIXED  = 16, // everything but the name
 };
 
+// §14 modes, kinds and statuses.
+enum {
+    TUNNEL_ARBITRATION_NODE    = 0, // first come (also without the service)
+    TUNNEL_ARBITRATION_SERVICE = 1, // LE: report ADV_SEEN, connect on CONNECT
+
+    TUNNEL_ADV_UNDIRECTED = 0,
+    TUNNEL_ADV_DIRECTED   = 1, // directed to this node's (shared) address
+    TUNNEL_ADV_SWITCH2    = 2, // a Switch 2 controller's wake-up
+
+    TUNNEL_ADV_FLAG_BONDED = 0x01, // bonded (or a claimed Switch 2) on this node
+
+    TUNNEL_CONNECT_TIMED_OUT  = 1, // stopped advertising
+    TUNNEL_CONNECT_FULL       = 2, // table full / over the device limit
+    TUNNEL_CONNECT_RADIO_OFF  = 3,
+    TUNNEL_CONNECT_NOT_BONDED = 4,
+    TUNNEL_CONNECT_PAIRING    = 5, // busy pairing
+
+    TUNNEL_ARBITRATION_LEN    = 1,
+    TUNNEL_ADV_SEEN_LEN       = 10,
+    TUNNEL_CONNECT_LEN        = 7,
+    TUNNEL_CONNECT_FAILED_LEN = 8,
+    TUNNEL_LINK_SIGNAL_LEN    = 9,
+};
+
 // §15 flags, statuses and sizes.
 enum {
     TUNNEL_IDENTITY_FLAG_IMPORTED   = 0x01, // a shared identity is stored (not the factory one)
@@ -195,9 +227,15 @@ enum {
 
 // §13 setting keys.
 enum {
-    TUNNEL_SETTING_MAX_DEVICES = 0x01, // u8, 1–7
+    TUNNEL_SETTING_MAX_DEVICES = 0x01, // u8, 1–8
     TUNNEL_SETTING_STATUS_LIGHT = 0x02, // u8, 0 off, 1 on
     TUNNEL_SETTING_TX_POWER    = 0x03, // i8 dBm (not supported on the CYW43439: never listed)
+    // Choosing a room (§14).
+    TUNNEL_SETTING_WEAK_BELOW    = 0x04, // i8 dBm, 0 = never drop (default -85)
+    TUNNEL_SETTING_REFUSE_FOR    = 0x05, // u8 seconds (default 10)
+    TUNNEL_SETTING_HANDOFF_BELOW = 0x06, // i8 dBm, 0 = off (the default)
+    TUNNEL_SETTING_HANDOFF_FOR   = 0x07, // u8 seconds (default 3)
+    TUNNEL_SETTING_HANDOFF_COOL  = 0x08, // u8 seconds (default 30)
     TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30
     TUNNEL_ACTION_RESTART      = 0x81, // no value
@@ -311,6 +349,29 @@ typedef struct {
     uint32_t passkey;
 } tunnel_pair_prompt_t;
 
+// ADV_SEEN (§14).
+typedef struct {
+    uint8_t address_type;
+    uint8_t address[TUNNEL_ADDRESS_LEN]; // the identity address of an LE bond
+    int8_t  rssi;
+    uint8_t kind;  // TUNNEL_ADV_*
+    uint8_t flags; // TUNNEL_ADV_FLAG_*
+} tunnel_adv_seen_t;
+
+// CONNECT (§14), and the address part of CONNECT_FAILED.
+typedef struct {
+    uint8_t address_type;
+    uint8_t address[TUNNEL_ADDRESS_LEN];
+} tunnel_connect_t;
+
+// LINK_WEAK and HANDOFF share a layout (§14).
+typedef struct {
+    uint8_t transport;
+    uint8_t address[TUNNEL_ADDRESS_LEN];
+    int8_t  rssi;    // average, dBm
+    uint8_t seconds; // refused for / cooldown
+} tunnel_link_signal_t;
+
 // IDENTITY (§15).
 typedef struct {
     uint8_t active[TUNNEL_ADDRESS_LEN];  // the address Bluetooth uses when on
@@ -350,9 +411,21 @@ size_t tunnel_pair_prompt_encode(const tunnel_pair_prompt_t *prompt, uint8_t *ou
 size_t tunnel_address_status_encode(const uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t status,
                                     uint8_t *out, size_t out_size);
 
+// Choosing a room (§14).
+size_t tunnel_adv_seen_encode(const tunnel_adv_seen_t *seen, uint8_t *out, size_t out_size);
+size_t tunnel_connect_failed_encode(const tunnel_connect_t *device, uint8_t status, uint8_t *out,
+                                    size_t out_size);
+// LINK_WEAK and HANDOFF.
+size_t tunnel_link_signal_encode(const tunnel_link_signal_t *signal, uint8_t *out,
+                                 size_t out_size);
+
 // =============================================================================
 // Public API: service to node
 // =============================================================================
+
+// ARBITRATION: false if short or the mode isn't one of TUNNEL_ARBITRATION_*.
+bool tunnel_arbitration_decode(const uint8_t *payload, size_t length, uint8_t *mode);
+bool tunnel_connect_decode(const uint8_t *payload, size_t length, tunnel_connect_t *device);
 
 bool tunnel_output_report_decode(const uint8_t *payload, size_t length,
                                  tunnel_output_report_t *report);

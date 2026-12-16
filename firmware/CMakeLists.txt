@@ -144,6 +144,7 @@ set(M4_SOURCES
     src/tunnel_msg.c
     src/tunnel_node.c
     src/pairing.c
+    src/room.c
     src/usb_descriptors.c
     src/usb_link.c
     src/wifi.c
@@ -162,8 +163,8 @@ target_include_directories(roamba_m4 PRIVATE config/usb src config)
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
-set(ROAMBA_VERSION_MINOR 10)
-set(ROAMBA_VERSION_PATCH 1)
+set(ROAMBA_VERSION_MINOR 11)
+set(ROAMBA_VERSION_PATCH 0)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 

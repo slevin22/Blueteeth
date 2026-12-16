@@ -10,6 +10,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "btstack.h"
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -20,6 +22,10 @@ void hid_classic_init(void);
 // Connects to (and pairs with, if needed) a device in pairing mode. Returns
 // the Bluetooth status of starting it (0: connecting).
 uint8_t hid_classic_pair(const uint8_t address[6]);
+
+// The new link `handle` passed room.c's weak-link check: announce the
+// device once everything else about it is in.
+void hid_classic_signal_ok(hci_con_handle_t handle);
 
 // Number of open HID connections.
 int hid_classic_connected_count(void);

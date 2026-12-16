@@ -112,6 +112,10 @@ void tunnel_node_wifi_scan_done(bool ok);
 static inline void tunnel_node_wifi_changed(void) {}
 #endif
 
+// Whether the service is talking to the node, over USB (it pings several
+// times a second) or the network link.
+bool tunnel_node_service_present(void);
+
 // Prints the device table and frame counts (console `usb`).
 void tunnel_node_print_status(void);
 

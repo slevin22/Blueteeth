@@ -19,7 +19,7 @@
 // =============================================================================
 
 enum {
-    SWITCH2_MAX_LINKS = 6, // matches MAX_NR_HCI_CONNECTIONS
+    SWITCH2_MAX_LINKS = 9, // matches MAX_NR_HCI_CONNECTIONS
     SWITCH2_MAX_SEEN  = 8,
 
     // Advert manufacturer data (AD type 0xFF), offsets from the company ID.
@@ -451,6 +451,12 @@ bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, con
         return true;
     }
     return false;
+}
+
+bool switch2_is_ours(const bd_addr_t address)
+{
+    const switch2_seen_t *seen = switch2_seen_find(address);
+    return (seen != NULL && seen->claimed) || switch2_is_known(address);
 }
 
 bool switch2_claim(const bd_addr_t address)

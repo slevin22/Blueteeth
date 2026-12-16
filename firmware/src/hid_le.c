@@ -19,6 +19,7 @@
 #include "node_settings.h"
 #include "pairing.h"
 #include "report_log.h"
+#include "room.h"
 #include "switch2.h"
 #include "tunnel_node.h"
 
@@ -27,8 +28,8 @@
 // =============================================================================
 
 enum {
-    HID_LE_DESCRIPTOR_STORAGE = 4096, // report descriptors of all devices (5 × ~800 bytes)
-    HID_LE_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
+    HID_LE_DESCRIPTOR_STORAGE = 6144, // report descriptors of all devices (8 × ~750 bytes)
+    HID_LE_MAX_LINKS          = 9,    // matches MAX_NR_HCI_CONNECTIONS
     // Name bytes kept: the tunnel's 64, plus room for tunnel_node to see
     // where a cut-off UTF-8 character starts.
     HID_LE_NAME_MAX = 68,
@@ -76,6 +77,10 @@ enum {
     HID_LE_ADDRESS_SUBTYPE_MASK = 0xC0,
     HID_LE_RESOLVABLE_PRIVATE   = 0x40,
 };
+
+// Legacy advertising event type for ADV_DIRECT_IND (Core 5.3, Vol 4, Part E,
+// 7.7.65.2): the controller reports only those directed at us.
+enum { HID_LE_ADV_DIRECT_IND = 1 };
 
 // =============================================================================
 // Types and state
@@ -226,6 +231,20 @@ static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
     hid_le_connecting = false;
     hid_le_start_scan();
     pairing_failed(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT); // didn't answer
+    room_le_connect_result(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT);
+    room_le_idle();
+}
+
+// Connects to a device this node may take by itself (first come): not over
+// the device limit, and not one it's leaving alone after a handoff.
+static void hid_le_connect_own(uint8_t address_type, const uint8_t address[6],
+                               const uint8_t identity[6], bool switch2, const char *why)
+{
+    if (hid_le_connecting || !node_settings_device_allowed() ||
+        room_refusing(TUNNEL_TRANSPORT_LE, identity)) {
+        return;
+    }
+    hid_le_connect(address_type, address, switch2, why);
 }
 
 static void hid_le_on_advertisement(const uint8_t *packet)
@@ -233,35 +252,42 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     bd_addr_t address;
     gap_event_advertising_report_get_address(packet, address);
     uint8_t address_type = gap_event_advertising_report_get_address_type(packet);
+    uint8_t event_type   = gap_event_advertising_report_get_advertising_event_type(packet);
+    int8_t  rssi         = (int8_t)gap_event_advertising_report_get_rssi(packet);
 
     if (discovery_active()) {
-        discovery_on_le_report(gap_event_advertising_report_get_advertising_event_type(packet),
-                               address_type, address,
-                               (int8_t)gap_event_advertising_report_get_rssi(packet),
+        discovery_on_le_report(event_type, address_type, address, rssi,
                                gap_event_advertising_report_get_data(packet),
                                gap_event_advertising_report_get_data_length(packet));
     }
-    if (hid_le_connecting || hid_le_is_connected(address)) {
+    if (hid_le_is_connected(address)) {
         return;
     }
-    // Over the Nodes page's "most devices at once", nothing more connects.
-    bool room = node_settings_device_allowed();
+    // Mode 1 (room.h): bonded devices are reported, and connected only when
+    // the service says so. Otherwise first come, as before.
+    bool    decides = room_service_decides();
+    uint8_t kind    = event_type == HID_LE_ADV_DIRECT_IND ? TUNNEL_ADV_DIRECTED : TUNNEL_ADV_UNDIRECTED;
 
     bool connect_switch2 = false;
     if (switch2_on_advertisement(
             address_type, address, gap_event_advertising_report_get_data(packet),
             gap_event_advertising_report_get_data_length(packet), &connect_switch2)) {
-        if (connect_switch2 && room) {
-            hid_le_connect(address_type, address, true,
-                           "Switch 2 controller advertising; connecting to");
+        if (connect_switch2 && decides) {
+            room_le_heard(address_type, address, address_type, address, rssi, TUNNEL_ADV_SWITCH2,
+                          true);
+        } else if (connect_switch2) {
+            hid_le_connect_own(address_type, address, address, true,
+                               "Switch 2 controller advertising; connecting to");
         }
         return;
     }
-    if (!room) {
-        return;
-    }
     if (bonds_le_is_bonded(address_type, address)) {
-        hid_le_connect(address_type, address, false, "bonded device advertising; connecting to");
+        if (decides) {
+            room_le_heard(address_type, address, address_type, address, rssi, kind, false);
+        } else {
+            hid_le_connect_own(address_type, address, address, false,
+                               "bonded device advertising; connecting to");
+        }
         return;
     }
     // A private address can't be matched directly; ask the Security Manager
@@ -269,9 +295,14 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     // SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED.
     bool resolvable = address_type == BD_ADDR_TYPE_LE_RANDOM &&
                       (address[0] & HID_LE_ADDRESS_SUBTYPE_MASK) == HID_LE_RESOLVABLE_PRIVATE;
-    if (resolvable && bonds_le_count() > 0) {
-        sm_address_resolution_lookup(address_type, address);
+    if (!resolvable || bonds_le_count() == 0) {
+        return;
     }
+    if (decides ? room_le_heard_private(address_type, address, rssi, kind)
+                : (hid_le_connecting || !node_settings_device_allowed())) {
+        return; // reported already (known private address), or can't connect anyway
+    }
+    sm_address_resolution_lookup(address_type, address);
 }
 
 static void hid_le_on_connection_complete(const uint8_t *packet)
@@ -284,6 +315,8 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
         printf("[le] connection failed (status 0x%02x)\n", status);
         hid_le_start_scan();
         pairing_failed(hid_le_connecting_address, status);
+        room_le_connect_result(hid_le_connecting_address, status);
+        room_le_idle();
         return;
     }
     if (gap_subevent_le_connection_complete_get_role(packet) != HCI_ROLE_MASTER) {
@@ -295,6 +328,7 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
     hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
     hid_le_link_t   *link   = hid_le_link_add(
         handle, gap_subevent_le_connection_complete_get_peer_address_type(packet), address);
+    room_le_connect_result(hid_le_connecting_address, ERROR_CODE_SUCCESS);
     // Interval in 1.25 ms units (Core 5.3, Vol 4, Part E, 7.7.65.1): how
     // often the device may send, so it bounds the report rate.
     uint16_t interval = gap_subevent_le_connection_complete_get_conn_interval(packet);
@@ -315,6 +349,7 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
         sm_request_pairing(handle);
     }
     hid_le_start_scan();
+    room_le_idle();
 }
 
 static void hid_le_on_connection_update(const uint8_t *packet)
@@ -603,13 +638,28 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
     uint8_t        status;
     bd_addr_t      address;
     switch (hci_event_packet_get_type(packet)) {
-    case SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED:
+    case SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED: {
         sm_event_identity_resolving_succeeded_get_address(packet, address);
-        if (!hid_le_connecting && !hid_le_is_connected(address) &&
-            node_settings_device_allowed()) {
-            hid_le_connect(sm_event_identity_resolving_succeeded_get_addr_type(packet), address,
-                           false, "bonded device (private address) advertising; connecting to");
+        bd_addr_t identity;
+        sm_event_identity_resolving_succeeded_get_identity_address(packet, identity);
+        uint8_t address_type = sm_event_identity_resolving_succeeded_get_addr_type(packet);
+        if (hid_le_is_connected(address)) {
+            break;
         }
+        if (room_service_decides()) {
+            room_le_resolved(address_type, address,
+                             sm_event_identity_resolving_succeeded_get_identity_addr_type(packet),
+                             identity);
+        } else {
+            hid_le_connect_own(address_type, address, identity, false,
+                               "bonded device (private address) advertising; connecting to");
+        }
+        break;
+    }
+
+    case SM_EVENT_IDENTITY_RESOLVING_FAILED:
+        sm_event_identity_resolving_failed_get_address(packet, address);
+        room_le_not_ours(sm_event_identity_resolving_failed_get_addr_type(packet), address);
         break;
 
     case SM_EVENT_PAIRING_STARTED:
@@ -785,6 +835,27 @@ uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6])
     // has usually forgotten us, so old keys would only be refused.
     bonds_le_forget(address_type, address);
     return hid_le_connect(address_type, address, false, "pairing with");
+}
+
+uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bool switch2)
+{
+    if (!hid_le_radio_working) {
+        return ERROR_CODE_CONTROLLER_BUSY; // not "busy": the caller gives up
+    }
+    return hid_le_connect(address_type, address, switch2,
+                          switch2 ? "the service chose us; connecting (Switch 2) to"
+                                  : "the service chose us; connecting to");
+}
+
+bool hid_le_busy(void)
+{
+    return hid_le_connecting;
+}
+
+bool hid_le_has_link(const uint8_t address[6])
+{
+    return hid_le_is_connected(address) ||
+           (hid_le_connecting && memcmp(hid_le_connecting_address, address, BD_ADDR_LEN) == 0);
 }
 
 void hid_le_cancel_connect(const uint8_t address[6])

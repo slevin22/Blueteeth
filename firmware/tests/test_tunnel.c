@@ -642,6 +642,60 @@ static void identity_messages_match_the_vectors(void)
     CHECK(f->payload_length == 1 && f->payload[0] == TUNNEL_IDENTITY_STORED);
 }
 
+static void room_messages_match_the_vectors(void)
+{
+    uint8_t       out[TUNNEL_MAX_PAYLOAD];
+    const uint8_t xbox[6] = {0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2};
+    const uint8_t pad[6]  = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1};
+
+    uint8_t mode = 0;
+    const vector_frame_t *f = vector("arbitration");
+    CHECK(tunnel_arbitration_decode(f->payload, f->payload_length, &mode));
+    CHECK(mode == TUNNEL_ARBITRATION_SERVICE);
+    CHECK(!tunnel_arbitration_decode(f->payload, 0, &mode));
+    const uint8_t mode_two = 2;
+    CHECK(!tunnel_arbitration_decode(&mode_two, 1, &mode));
+
+    tunnel_adv_seen_t seen = {.address_type = 0, .rssi = -58, .kind = TUNNEL_ADV_DIRECTED,
+                              .flags = TUNNEL_ADV_FLAG_BONDED};
+    memcpy(seen.address, xbox, 6);
+    size_t n = tunnel_adv_seen_encode(&seen, out, sizeof out);
+    CHECK(n == TUNNEL_ADV_SEEN_LEN && payload_is(out, n, "adv_seen"));
+    CHECK(tunnel_adv_seen_encode(&seen, out, TUNNEL_ADV_SEEN_LEN - 1) == 0);
+
+    tunnel_connect_t device;
+    f = vector("connect");
+    CHECK(tunnel_connect_decode(f->payload, f->payload_length, &device));
+    CHECK(device.address_type == 0 && memcmp(device.address, xbox, 6) == 0);
+    CHECK(!tunnel_connect_decode(f->payload, TUNNEL_CONNECT_LEN - 1, &device));
+
+    n = tunnel_connect_failed_encode(&device, TUNNEL_CONNECT_TIMED_OUT, out, sizeof out);
+    CHECK(n == TUNNEL_CONNECT_FAILED_LEN && payload_is(out, n, "connect_failed"));
+
+    tunnel_link_signal_t weak = {.transport = TUNNEL_TRANSPORT_CLASSIC, .rssi = -88, .seconds = 10};
+    memcpy(weak.address, pad, 6);
+    n = tunnel_link_signal_encode(&weak, out, sizeof out);
+    CHECK(n == TUNNEL_LINK_SIGNAL_LEN && payload_is(out, n, "link_weak"));
+
+    tunnel_link_signal_t handoff = {.transport = TUNNEL_TRANSPORT_LE, .rssi = -82, .seconds = 30};
+    memcpy(handoff.address, xbox, 6);
+    n = tunnel_link_signal_encode(&handoff, out, sizeof out);
+    CHECK(n == TUNNEL_LINK_SIGNAL_LEN && payload_is(out, n, "handoff"));
+
+    // NODE_SETTINGS with the §14 keys, as the node lists them.
+    const uint8_t values[][2] = {
+        {TUNNEL_SETTING_MAX_DEVICES, 8},          {TUNNEL_SETTING_STATUS_LIGHT, 1},
+        {TUNNEL_SETTING_WEAK_BELOW, (uint8_t)-85}, {TUNNEL_SETTING_REFUSE_FOR, 10},
+        {TUNNEL_SETTING_HANDOFF_BELOW, (uint8_t)-80}, {TUNNEL_SETTING_HANDOFF_FOR, 3},
+        {TUNNEL_SETTING_HANDOFF_COOL, 30},
+    };
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        CHECK(tunnel_settings_put(out, sizeof out, &used, values[i][0], &values[i][1], 1));
+    }
+    CHECK(payload_is(out, used, "node_settings_room"));
+}
+
 // =============================================================================
 // Entry point
 // =============================================================================
@@ -668,5 +722,6 @@ int main(void)
     RUN_TEST(pairing_messages_match_the_vectors);
     RUN_TEST(settings_lists_read_and_write);
     RUN_TEST(identity_messages_match_the_vectors);
+    RUN_TEST(room_messages_match_the_vectors);
     return test_harness_summary();
 }

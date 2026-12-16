@@ -114,7 +114,9 @@ than its layout is an error.
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
-| `0x40`–`0x4F` | coordination, arbitration | | reserved (M7) |
+| `0x40`–`0x45` | choosing a room | | §14 (firmware 0.11) |
+| `0x46`–`0x4A` | the shared identity | | §15 (firmware 0.10.1) |
+| `0x4B`–`0x4F` | coordination | | reserved |
 | `0x50`–`0x5F` | fallback mode | | reserved (M5) |
 | `0x62`–`0x6F` | feature reports | | reserved |
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
@@ -497,12 +499,102 @@ says the node needs firmware 0.10.
 
 | Key | Setting | Value |
 |---|---|---|
-| `0x01` | Most devices at once | u8, 1–7 (default 4). Over the limit, new connections are refused. A Pico node holds at most 6, so it stores and lists 7 as 6. |
+| `0x01` | Most devices at once | u8, 1–8 (default 8; firmware 0.10 allowed 1–7, default 4, and a node keeps a value it already stored). Over the limit, new connections are refused. Classic Bluetooth allows at most 7 active links per node; an 8th Classic device is refused by the controller (it can still be the 8th device if one of them is LE). |
+| `0x04`–`0x08` | Choosing a room | see §14 (firmware 0.11) |
 | `0x02` | Status light | u8: 0 off, 1 on (default) |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
 
+
+## 14. Choosing a room (firmware 0.11)
+
+Which node a device connects to when several hear it. The design, and what the service does
+with these messages, is in `docs/room-choosing.md`; this section is the wire format and the
+node's exact behaviour. `addr` is 6 bytes, most significant first; `addr_type` is the LE
+address type (0 public, 1 random); `transport` is `TUNNEL_TRANSPORT_CLASSIC` (1) or `_LE`
+(2); dBm values are signed bytes. Older nodes answer these with `ERROR` (unknown type) and
+never send them: the service treats such a node as mode 0 and sends no `CONNECT`.
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x40` | `ARBITRATION` | service → node | mode u8: 0 node decides (first come), 1 service decides (LE) |
+| `0x41` | `ADV_SEEN` | node → service | addr_type u8, addr[6], rssi i8, kind u8 (0 undirected, 1 directed to us, 2 Switch 2 wake-up), flags u8 (bit 0: bonded on this node) — 10 bytes |
+| `0x42` | `CONNECT` | service → node | addr_type u8, addr[6] — 7 bytes |
+| `0x43` | `CONNECT_FAILED` | node → service | addr_type u8, addr[6], status u8: 1 timed out (stopped advertising), 2 table full / over the device limit, 3 Bluetooth off, 4 not bonded here, 5 busy pairing — 8 bytes |
+| `0x44` | `LINK_WEAK` | node → service | transport u8, addr[6], rssi i8 (average), seconds u8 (refused for) — 9 bytes |
+| `0x45` | `HANDOFF` | node → service | transport u8, addr[6], rssi i8 (average), seconds u8 (cooldown) — 9 bytes |
+
+**Node settings** (§13 keys, stored in flash, listed in every `NODE_SETTINGS`; a value out of
+range is skipped like an unknown key):
+
+| Key | Setting | Value |
+|---|---|---|
+| `0x04` | Weak link below | i8 dBm, −127–0 (default −85; 0 = never drop) |
+| `0x05` | Refuse for | u8 seconds, 1–255 (default 10) |
+| `0x06` | Hand off below | i8 dBm, −127–0 (default 0 = off; suggested −80) |
+| `0x07` | Hand off after | u8 seconds, 1–60 (default 3) |
+| `0x08` | Handoff cooldown | u8 seconds, 1–255 (default 30) |
+
+- **`ARBITRATION`.** A payload of any other value, or none, is answered `ERROR` 2 and changes
+  nothing. Every SYNC puts the node back in mode 0, so the service sends `ARBITRATION` after
+  each SYNC. The node also falls back to 0 by itself when its link to the service drops (no
+  frame from the service over USB for 3 s and no network link up), checked every 250 ms and
+  before each decision; it stays at 0 until the next `ARBITRATION` 1. Mode 1 only changes
+  how LE devices connect: bonded LE devices and Switch 2 wake-ups are reported with
+  `ADV_SEEN` and connected only on `CONNECT`. Classic devices, pairing (`PAIR`) and scans
+  are unaffected.
+- **`ADV_SEEN`** (mode 1 only). Sent for advertisements from LE devices bonded on this node
+  and from Switch 2 controllers the node connects (claimed by `PAIR`, or paired with this
+  node's address); nothing else is reported, so flags bit 0 is always set. `addr`/`addr_type`
+  is the bond's identity address, as in `BOND_RECORD`: a device advertising with a private
+  address is reported once the node has resolved it (the first report comes a few
+  milliseconds later). Kind 1 is an advertisement directed at the shared address, kind 2 a
+  Switch 2 controller's wake-up. Rate: a device not heard for 2 s is reported at once, then
+  at most once per 100 ms per advertising address while it keeps advertising. A device
+  connected to this node isn't reported. It is reported even while the node is at its device
+  limit, or leaving the device alone after a handoff: the service skips such nodes or gets
+  `CONNECT_FAILED`.
+- **`CONNECT`** (any mode). `addr` is the identity address from `ADV_SEEN`. The node connects
+  to the address it last heard the device advertise with (a private one, if so), or to `addr`
+  if it hasn't heard it. Ignored if the device is already connected or being connected here.
+  Answered at once with `CONNECT_FAILED`: 3 if Bluetooth is off or not running, 5 while a
+  `PAIR` runs, 4 if `addr_type`/`addr` isn't an LE bond here (and isn't a Switch 2 controller
+  this node connects), 2 at the device limit (§13 key 1) or with 4 `CONNECT`s already
+  waiting. The node makes one LE connection at a time, so a `CONNECT` may wait behind
+  another; if it isn't connected within 5 s of arriving, the attempt is cancelled and
+  `CONNECT_FAILED` 1 sent. An attempt that fails sooner is also answered 1. On success the
+  device is announced with `DEV_CONNECTED` as usual (after encryption and reading it). A
+  connection that completes in the same instant as the 5 s cancel can still produce a
+  `DEV_CONNECTED` after `CONNECT_FAILED`; the service takes the device as connected.
+  `CONNECT` also ends a handoff cooldown for that device on this node (see below).
+- **`LINK_WEAK`** (Classic, any mode, also without the service). Only for a device that
+  connects to the node (a reconnecting Classic device pages the shared address); not for
+  connections the node makes itself (`PAIR`), and never later in a session. From the moment
+  the link is up the node reads its signal every 250 ms for 1.5 s (HCI Read RSSI) and
+  averages the readings (rounded down). Below key `0x04`: it sends `LINK_WEAK` (average,
+  seconds = key `0x05`), disconnects the device and refuses its connection requests for
+  that long; the device was never announced. Otherwise, or with no reading at all, the device
+  is kept and announced: `DEV_CONNECTED` waits for the check, so a Classic device appears at
+  most about 1.5 s after its link comes up (the name and Device ID reads overlap it). Key
+  `0x04` = 0 turns the check off. After the refuse time the node accepts the device again,
+  so a device that only one node can hear is never locked out.
+- **`HANDOFF`** (experimental; off while key `0x06` is 0). Uses the `LINK_QUALITY` readings
+  (§11, once a second; 127 skipped). When the average of the last key-`0x07` readings is
+  below key `0x06`, the node sends `HANDOFF` (transport, the device's address — an LE bond's
+  identity address —, the average, seconds = key `0x08`), then disconnects it
+  (`DEV_DISCONNECTED` follows). For the cooldown the node then refuses the device's Classic
+  connection requests, and doesn't connect an LE device by itself (in mode 0); a `CONNECT`
+  for it ends that early. It never hands the same device off twice within the cooldown (a
+  device that came back keeps its link even if still weak), and needs key-`0x07` readings
+  after each connection before the first handoff.
+- **Disconnect reason.** BTstack disconnects with HCI reason 0x13 (remote user terminated);
+  it has no way to choose another. `LINK_WEAK` and `HANDOFF` are sent before the disconnect,
+  so the service knows why before `DEV_DISCONNECTED` arrives.
+- **Refused Classic connections** are rejected with HCI reason 0x0E (rejected for security reasons;
+  BTstack's for any refused request), the same as over the device limit.
+- `vectors.txt`: `arbitration`, `adv_seen`, `connect`, `connect_failed`, `link_weak`,
+  `handoff`, and `node_settings_room` (a full settings list with keys 0x04–0x08).
 
 ## 15. The shared identity (firmware 0.10.1)
 

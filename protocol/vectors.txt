@@ -60,6 +60,22 @@ frame identity_push 73 29 99 28cdc10000a1000102030405060708090a0b0c0d0e0f1011121
 # IDENTITY_PUSHED: 1 (stored, applies when Bluetooth is switched on)
 frame identity_pushed 74 30 100 01 524d4a001e00010064000000011c78
 
+# §14 (firmware 0.11): choosing a room
+# ARBITRATION: mode 1 (the service decides)
+frame arbitration 64 31 101 01 524d40001f0001006500000001533b
+# ADV_SEEN: public 3C:FA:06:00:00:C2, -58 dBm, directed to us, bonded here
+frame adv_seen 65 32 102 003cfa060000c2c60101 524d410020000a0066000000003cfa060000c2c60101e20e
+# CONNECT: public 3C:FA:06:00:00:C2
+frame connect 66 33 103 003cfa060000c2 524d42002100070067000000003cfa060000c20300
+# CONNECT_FAILED: public 3C:FA:06:00:00:C2, status 1 (timed out)
+frame connect_failed 67 34 104 003cfa060000c201 524d43002200080068000000003cfa060000c201d383
+# LINK_WEAK: Classic 28:CD:C1:00:00:A1, average -88 dBm, refused for 10 s
+frame link_weak 68 35 105 0128cdc10000a1a80a 524d440023000900690000000128cdc10000a1a80a5c98
+# HANDOFF: LE 3C:FA:06:00:00:C2, average -82 dBm, cooldown 30 s
+frame handoff 69 36 106 023cfa060000c2ae1e 524d4500240009006a000000023cfa060000c2ae1e45e8
+# NODE_SETTINGS with the §14 keys: 8 devices, light on, weak link below -85 dBm, refuse 10 s, handoff below -80 dBm for 3 s, cooldown 30 s
+frame node_settings_room 127 37 107 0101080201010401ab05010a0601b007010308011e 524d7f00250015006b0000000101080201010401ab05010a0601b007010308011e093b
+
 # Frames back to back
 stream back_to_back 524d01000100080040420f0001000004000500086ef4524d120001020900efcdab89000180807f7f000000a630524d02000000000000000000dcd9 hello,input,sync
 # Junk first, including a lone 0x52 and a magic with no valid header after it

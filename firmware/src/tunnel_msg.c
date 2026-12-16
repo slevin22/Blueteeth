@@ -482,6 +482,7 @@ bool tunnel_settings_put(uint8_t *out, size_t out_size, size_t *used, uint8_t ke
 
 // =============================================================================
 // Public API: the shared identity (§15)
+// ======================================================================
 // =============================================================================
 
 size_t tunnel_identity_encode(const tunnel_identity_t *identity, uint8_t *out, size_t out_size)
@@ -514,5 +515,60 @@ bool tunnel_identity_record_decode(const uint8_t *payload, size_t length,
     memcpy(identity->address, payload, TUNNEL_ADDRESS_LEN);
     memcpy(identity->ir, payload + TUNNEL_ADDRESS_LEN, BOND_TEXT_KEY_LEN);
     memcpy(identity->er, payload + TUNNEL_ADDRESS_LEN + BOND_TEXT_KEY_LEN, BOND_TEXT_KEY_LEN);
+    return true;
+}
+
+// =============================================================================
+// Public API: choosing a room (§14)
+// =============================================================================
+
+size_t tunnel_adv_seen_encode(const tunnel_adv_seen_t *seen, uint8_t *out, size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, seen->address_type);
+    put_bytes(&writer, seen->address, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, (uint8_t)seen->rssi);
+    put_u8(&writer, seen->kind);
+    put_u8(&writer, seen->flags);
+    return writer_finish(&writer);
+}
+
+size_t tunnel_connect_failed_encode(const tunnel_connect_t *device, uint8_t status, uint8_t *out,
+                                    size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, device->address_type);
+    put_bytes(&writer, device->address, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, status);
+    return writer_finish(&writer);
+}
+
+size_t tunnel_link_signal_encode(const tunnel_link_signal_t *signal, uint8_t *out,
+                                 size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, signal->transport);
+    put_bytes(&writer, signal->address, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, (uint8_t)signal->rssi);
+    put_u8(&writer, signal->seconds);
+    return writer_finish(&writer);
+}
+
+bool tunnel_arbitration_decode(const uint8_t *payload, size_t length, uint8_t *mode)
+{
+    if (length < TUNNEL_ARBITRATION_LEN || payload[0] > TUNNEL_ARBITRATION_SERVICE) {
+        return false;
+    }
+    *mode = payload[0];
+    return true;
+}
+
+bool tunnel_connect_decode(const uint8_t *payload, size_t length, tunnel_connect_t *device)
+{
+    if (length < TUNNEL_CONNECT_LEN) {
+        return false;
+    }
+    device->address_type = payload[0];
+    memcpy(device->address, payload + 1, TUNNEL_ADDRESS_LEN);
     return true;
 }

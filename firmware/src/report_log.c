@@ -22,7 +22,7 @@
 // =============================================================================
 
 enum {
-    REPORT_LOG_MAX_SOURCES = 8,   // up to 5 devices, with room for reconnects
+    REPORT_LOG_MAX_SOURCES = 12,  // up to 8 devices, with room for reconnects
     REPORT_LOG_INTERVAL_MS = 500, // at most two lines a second per device
     REPORT_LOG_MAX_BYTES   = 24,  // bytes shown per sampled report
 };

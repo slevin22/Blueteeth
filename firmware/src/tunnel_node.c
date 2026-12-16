@@ -22,6 +22,7 @@
 #include "pairing.h"
 #include "pico/time.h"
 #include "radio.h"
+#include "room.h"
 #include "switch2.h"
 #include "usb_link.h"
 #if ROAMBA_WIFI
@@ -37,7 +38,7 @@
 // =============================================================================
 
 enum {
-    TUNNEL_NODE_MAX_DEVICES = 6,   // matches MAX_NR_HCI_CONNECTIONS
+    TUNNEL_NODE_MAX_DEVICES = 8,   // NODE_SETTINGS_MAX_DEVICES
     TUNNEL_NODE_MAX_OUTPUT  = 255, // BTstack's report length is a uint8_t
     TUNNEL_NODE_NO_ID       = -1,
     // A GET_REPORT the device hasn't answered by then is answered "timed out"
@@ -382,9 +383,13 @@ static void tunnel_node_on_rssi(uint8_t packet_type, uint16_t channel, uint8_t *
     hci_con_handle_t handle = gap_event_rssi_measurement_get_con_handle(packet);
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         if (tunnel_node_devices[i].used && tunnel_node_devices[i].rssi_handle == handle) {
+            tunnel_node_device_t *device = &tunnel_node_devices[i];
+            int8_t rssi            = (int8_t)gap_event_rssi_measurement_get_rssi(packet);
             tunnel_node_payload[0] = (uint8_t)i;
-            tunnel_node_payload[1] = gap_event_rssi_measurement_get_rssi(packet);
+            tunnel_node_payload[1] = (uint8_t)rssi;
             tunnel_node_send(TUNNEL_TYPE_LINK_QUALITY, 2, time_us_32());
+            // The same reading drives the handoff check (§14).
+            room_link_rssi((uint8_t)i, device->transport, device->address, handle, rssi);
         }
     }
 }
@@ -419,13 +424,21 @@ static btstack_timer_source_t tunnel_node_restart_timer;
 // CYW43439 has no documented way to set it (see protocol/tunnel.md §13).
 static void tunnel_node_send_settings(void)
 {
-    size_t  used    = 0;
-    uint8_t devices = node_settings_max_devices();
-    uint8_t light   = node_settings_light() ? 1 : 0;
-    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
-                        TUNNEL_SETTING_MAX_DEVICES, &devices, 1);
-    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
-                        TUNNEL_SETTING_STATUS_LIGHT, &light, 1);
+    const node_settings_room_t *room = node_settings_room();
+    const uint8_t values[][2] = {
+        {TUNNEL_SETTING_MAX_DEVICES, node_settings_max_devices()},
+        {TUNNEL_SETTING_STATUS_LIGHT, node_settings_light() ? 1 : 0},
+        {TUNNEL_SETTING_WEAK_BELOW, (uint8_t)room->weak_below},
+        {TUNNEL_SETTING_REFUSE_FOR, room->refuse_s},
+        {TUNNEL_SETTING_HANDOFF_BELOW, (uint8_t)room->handoff_below},
+        {TUNNEL_SETTING_HANDOFF_FOR, room->handoff_s},
+        {TUNNEL_SETTING_HANDOFF_COOL, room->cooldown_s},
+    };
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used, values[i][0],
+                            &values[i][1], 1);
+    }
     tunnel_node_send(TUNNEL_TYPE_NODE_SETTINGS, used, time_us_32());
 }
 
@@ -459,6 +472,15 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
         case TUNNEL_SETTING_STATUS_LIGHT:
             if (length == 1 && value[0] <= 1) {
                 node_settings_set_light(value[0] == 1);
+            }
+            break;
+        case TUNNEL_SETTING_WEAK_BELOW:
+        case TUNNEL_SETTING_REFUSE_FOR:
+        case TUNNEL_SETTING_HANDOFF_BELOW:
+        case TUNNEL_SETTING_HANDOFF_FOR:
+        case TUNNEL_SETTING_HANDOFF_COOL:
+            if (length == 1) {
+                node_settings_set_room(key, value[0]); // out of range: skipped
             }
             break;
         case TUNNEL_ACTION_IDENTIFY:
@@ -625,6 +647,7 @@ static void tunnel_node_send_storage_report(void)
 
 static void tunnel_node_on_sync(void)
 {
+    room_on_sync(); // first come until the service sends ARBITRATION
     tunnel_node_send_hello();
     tunnel_node_send_radio();
     tunnel_node_send_settings();
@@ -797,6 +820,7 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     memcpy(device->address, address, TUNNEL_ADDRESS_LEN);
     device->rssi_handle = HCI_CON_HANDLE_INVALID;
     tunnel_node_rssi_start();
+    room_link_up((uint8_t)dev);
     device->uses_report_ids = btstack_hid_report_id_declared(descriptor, descriptor_length);
     if (ids != NULL) {
         device->ids = *ids;
@@ -968,6 +992,14 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_NODE_SETTINGS:
         tunnel_node_on_settings(frame);
         break;
+    case TUNNEL_TYPE_ARBITRATION:
+    case TUNNEL_TYPE_CONNECT: {
+        uint8_t error = room_on_frame(frame);
+        if (error != 0) {
+            tunnel_node_send_error(error, frame);
+        }
+        break;
+    }
     case TUNNEL_TYPE_IDENTITY_GET:
         tunnel_node_on_identity_get();
         break;
@@ -981,6 +1013,15 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         tunnel_node_send_error(TUNNEL_ERROR_UNKNOWN_TYPE, frame);
         break;
     }
+}
+
+bool tunnel_node_service_present(void)
+{
+#if ROAMBA_WIFI
+    return usb_link_service_present() || net_link_ready();
+#else
+    return usb_link_service_present();
+#endif
 }
 
 void tunnel_node_radio_changed(void)
@@ -1001,4 +1042,5 @@ void tunnel_node_print_status(void)
                    bd_addr_to_str(device->address), (unsigned)device->id);
         }
     }
+    room_print_status();
 }

@@ -4,7 +4,8 @@
  * BTstack reads this header by name. ENABLE_BLE and ENABLE_CLASSIC come from
  * the pico_btstack_ble / pico_btstack_classic CMake libraries. Values follow
  * the Pico SDK examples' CYW43 settings except where noted; the limits are
- * sized for plan §1's five simultaneous devices.
+ * sized for 8 simultaneous devices (the Nodes page's "most devices at once",
+ * protocol/tunnel.md §13).
  */
 
 #ifndef BTSTACK_CONFIG_H
@@ -57,16 +58,21 @@
 #define HCI_ACL_PAYLOAD_SIZE (255 + 4)
 #endif
 
-// Five devices (plan §1) plus one spare for a pairing attempt.
-#define MAX_NR_HCI_CONNECTIONS      6
-#define MAX_NR_GATT_CLIENTS         5
+// Eight devices plus one spare link: the device limit counts links still
+// being set up, but a device that drops and reconnects at once can find its
+// old link not yet freed, and the spare keeps that (and a Classic remote name
+// request during a scan) from being refused at 8. Classic itself allows at
+// most 7 active links per piconet; over that the controller refuses the
+// connection, which ends like any failed connection.
+#define MAX_NR_HCI_CONNECTIONS      9
+#define MAX_NR_GATT_CLIENTS         9
 #define MAX_NR_L2CAP_SERVICES       4
-#define MAX_NR_L2CAP_CHANNELS       12 // HID Classic: control + interrupt per device
-#define MAX_NR_SM_LOOKUP_ENTRIES    3
+#define MAX_NR_L2CAP_CHANNELS       20 // HID Classic: control + interrupt per device, + SDP
+#define MAX_NR_SM_LOOKUP_ENTRIES    8  // private addresses being resolved (room choosing)
 #define MAX_NR_WHITELIST_ENTRIES    16
 #define MAX_NR_LE_DEVICE_DB_ENTRIES 16
-#define MAX_NR_HID_HOST_CONNECTIONS 5
-#define MAX_NR_HIDS_CLIENTS         5
+#define MAX_NR_HID_HOST_CONNECTIONS 9
+#define MAX_NR_HIDS_CLIENTS         9
 
 // Fewer controller buffers than the CYW43 offers, so the shared SPI bus
 // between the RP2 and the radio can't be overrun.

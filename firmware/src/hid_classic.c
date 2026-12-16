@@ -17,6 +17,7 @@
 #include "node_settings.h"
 #include "pairing.h"
 #include "report_log.h"
+#include "room.h"
 #include "tunnel_node.h"
 
 // =============================================================================
@@ -24,8 +25,8 @@
 // =============================================================================
 
 enum {
-    HID_CLASSIC_DESCRIPTOR_STORAGE = 4096, // report descriptors of all devices (5 × ~800 bytes)
-    HID_CLASSIC_MAX_LINKS          = 6,    // matches MAX_NR_HCI_CONNECTIONS
+    HID_CLASSIC_DESCRIPTOR_STORAGE = 6144, // report descriptors of all devices (8 × ~750 bytes)
+    HID_CLASSIC_MAX_LINKS          = 9,    // matches MAX_NR_HCI_CONNECTIONS
     // Name bytes kept: the tunnel's 64, plus room for tunnel_node to see
     // where a cut-off UTF-8 character starts.
     HID_CLASSIC_NAME_MAX = 68,
@@ -88,6 +89,7 @@ typedef struct {
     bool                                    name_done;
     bool                                    pin_pending; // PIN asked for before the name came
     bool                                    announced;
+    bool                                    signal_ok; // passed (or skipped) the weak-link check
     tunnel_node_ids_t                       ids;
     char                                    name[HID_CLASSIC_NAME_MAX + 1];
     btstack_context_callback_registration_t sdp_request;
@@ -97,6 +99,10 @@ typedef struct {
 static uint8_t            hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
 static hid_classic_link_t hid_classic_links[HID_CLASSIC_MAX_LINKS];
 static int                hid_classic_open;
+// The last device whose connection request we accepted: its link is the
+// incoming one whose signal is checked (room.h).
+static bd_addr_t hid_classic_incoming;
+static bool      hid_classic_incoming_pending;
 
 // The one outgoing connection being retried with the boot fallback.
 static bd_addr_t              hid_classic_fallback_address;
@@ -144,7 +150,7 @@ static hid_classic_link_t *hid_classic_link_by_address(const bd_addr_t address)
     return NULL;
 }
 
-static void hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t address)
+static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t address)
 {
     for (int i = 0; i < HID_CLASSIC_MAX_LINKS; i++) {
         hid_classic_link_t *link = &hid_classic_links[i];
@@ -160,11 +166,13 @@ static void hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t addres
             link->name_done        = false;
             link->pin_pending      = false;
             link->announced        = false;
+            link->signal_ok        = true;
             memset(&link->ids, 0, sizeof link->ids);
             link->name[0] = '\0';
-            return;
+            return link;
         }
     }
+    return NULL;
 }
 
 // =============================================================================
@@ -176,7 +184,7 @@ static void hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t addres
 static void hid_classic_maybe_announce(hid_classic_link_t *link)
 {
     if (!link->used || link->announced || !link->descriptor_ready || !link->ids_done ||
-        !link->name_done) {
+        !link->name_done || !link->signal_ok) {
         return;
     }
     link->announced = true;
@@ -383,11 +391,22 @@ static bool hid_classic_is_comparison(const bd_addr_t address)
 
 static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link_type)
 {
-    if (link_type != HCI_LINK_TYPE_ACL || node_settings_device_allowed()) {
+    if (link_type != HCI_LINK_TYPE_ACL) {
         return 1;
     }
-    printf("[classic] %s: refused, the node holds its most devices\n", bd_addr_to_str(address));
-    return 0;
+    if (!node_settings_device_allowed()) {
+        printf("[classic] %s: refused, the node holds its most devices\n",
+               bd_addr_to_str(address));
+        return 0;
+    }
+    // Dropped for a weak link, or handed off, a moment ago: let it reach
+    // another node (room.h). Only for a while: then it's accepted again.
+    if (room_refusing(TUNNEL_TRANSPORT_CLASSIC, address)) {
+        return 0;
+    }
+    memcpy(hid_classic_incoming, address, BD_ADDR_LEN);
+    hid_classic_incoming_pending = true;
+    return 1;
 }
 
 static void hid_classic_on_encryption(const uint8_t *packet)
@@ -437,11 +456,25 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     case HCI_EVENT_CONNECTION_COMPLETE:
         hci_event_connection_complete_get_bd_addr(packet, address);
         if (hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
-            hci_con_handle_t handle = hci_event_connection_complete_get_connection_handle(packet);
-            hid_classic_link_add(handle, address);
+            hci_con_handle_t    handle = hci_event_connection_complete_get_connection_handle(packet);
+            hid_classic_link_t *link   = hid_classic_link_add(handle, address);
+            // A device reconnecting to us: check its signal before announcing
+            // it (room.h). Not our own connections (pairing).
+            bool incoming = hid_classic_incoming_pending &&
+                            memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0;
+            if (incoming) {
+                hid_classic_incoming_pending = false;
+            }
+            if (link != NULL && incoming && room_classic_check_start(handle, address)) {
+                link->signal_ok = false;
+            }
             pairing_connected(address, handle);
             hid_classic_request_names();
         } else {
+            if (hid_classic_incoming_pending &&
+                memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0) {
+                hid_classic_incoming_pending = false;
+            }
             pairing_failed(address, hci_event_connection_complete_get_status(packet));
         }
         break;
@@ -520,6 +553,7 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     case HCI_EVENT_DISCONNECTION_COMPLETE: {
         hid_classic_link_t *link = hid_classic_link_by_handle(
             hci_event_disconnection_complete_get_connection_handle(packet));
+        room_classic_link_gone(hci_event_disconnection_complete_get_connection_handle(packet));
         if (link != NULL) {
             link->used = false;
             btstack_run_loop_remove_timer(&link->name_timer);
@@ -732,6 +766,15 @@ uint8_t hid_classic_pair(const uint8_t address[6])
     }
     printf("[classic] connecting to %s (id %u)...\n", bd_addr_to_str(target), (unsigned)cid);
     return ERROR_CODE_SUCCESS;
+}
+
+void hid_classic_signal_ok(hci_con_handle_t handle)
+{
+    hid_classic_link_t *link = hid_classic_link_by_handle(handle);
+    if (link != NULL && !link->signal_ok) {
+        link->signal_ok = true;
+        hid_classic_maybe_announce(link);
+    }
 }
 
 int hid_classic_connected_count(void)

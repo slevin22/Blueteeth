@@ -4,8 +4,9 @@
  * request, and logs whether each link was encrypted with stored keys or a
  * new pairing, the evidence M1 needs (plan §7, M1).
  *
- * First-come for now: the node connects as soon as it hears a bonded device.
- * Signal-based arbitration (plan §3.4) replaces that in M7b.
+ * First come without the service: the node connects as soon as it hears a
+ * bonded device. While the service decides (room.h, mode 1) it reports them
+ * and connects when told to.
  */
 
 #ifndef HID_LE_H
@@ -26,6 +27,17 @@ void hid_le_init(void);
 // bond with it first. Returns the Bluetooth status of starting the
 // connection (0: connecting).
 uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6]);
+
+// Connects to a bonded device (or a Switch 2 controller) the service chose
+// this node for. Returns the Bluetooth status of starting it:
+// ERROR_CODE_COMMAND_DISALLOWED while another connection is being made.
+uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bool switch2);
+
+// Whether a connection is being made (one at a time).
+bool hid_le_busy(void);
+
+// Whether `address` is connected, or being connected.
+bool hid_le_has_link(const uint8_t address[6]);
 
 // Stops connecting to `address`, if that's what's happening.
 void hid_le_cancel_connect(const uint8_t address[6]);

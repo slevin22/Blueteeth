@@ -9,11 +9,13 @@
 #include "node_settings.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "btstack.h"
 #include "btstack_tlv.h"
 #include "hid_classic.h"
 #include "hid_le.h"
+#include "tunnel_msg.h"
 
 // =============================================================================
 // Constants
@@ -24,6 +26,10 @@
     (((uint32_t)'R' << 24) | ((uint32_t)'M' << 16) | ((uint32_t)'D' << 8) | 'V')
 #define NODE_SETTINGS_LIGHT_TAG                                                                    \
     (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'L' << 8) | 'T')
+// "Roamba Room Choosing": the five §14 limits, in key order.
+#define NODE_SETTINGS_ROOM_TAG                                                                     \
+    (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'C' << 8) | 'H')
+enum { NODE_SETTINGS_ROOM_LEN = 5 };
 
 // =============================================================================
 // State
@@ -34,6 +40,13 @@ static uint8_t  node_settings_devices = NODE_SETTINGS_DEFAULT_DEVICES;
 static bool     node_settings_light_on = true;
 static uint32_t node_settings_identify_until_ms;
 static bool     node_settings_identify_on;
+static node_settings_room_t node_settings_room_limits = {
+    .weak_below    = NODE_SETTINGS_DEFAULT_WEAK_BELOW,
+    .refuse_s      = NODE_SETTINGS_DEFAULT_REFUSE_S,
+    .handoff_below = NODE_SETTINGS_DEFAULT_HANDOFF_BELOW,
+    .handoff_s     = NODE_SETTINGS_DEFAULT_HANDOFF_S,
+    .cooldown_s    = NODE_SETTINGS_DEFAULT_COOLDOWN_S,
+};
 
 // =============================================================================
 // Helpers
@@ -44,6 +57,42 @@ static const btstack_tlv_t *node_settings_tlv(void **context)
     const btstack_tlv_t *tlv = NULL;
     btstack_tlv_get_instance(&tlv, context);
     return tlv;
+}
+
+// Applies one value; false if out of range. Doesn't store.
+static bool node_settings_apply_room(uint8_t key, uint8_t value)
+{
+    node_settings_room_t *room = &node_settings_room_limits;
+    int8_t                dbm  = (int8_t)value;
+    switch (key) {
+    case TUNNEL_SETTING_WEAK_BELOW:
+    case TUNNEL_SETTING_HANDOFF_BELOW:
+        if (dbm > 0 || dbm < NODE_SETTINGS_MIN_DBM) {
+            return false;
+        }
+        *(key == TUNNEL_SETTING_WEAK_BELOW ? &room->weak_below : &room->handoff_below) = dbm;
+        return true;
+    case TUNNEL_SETTING_REFUSE_FOR:
+        if (value < 1) {
+            return false;
+        }
+        room->refuse_s = value;
+        return true;
+    case TUNNEL_SETTING_HANDOFF_FOR:
+        if (value < 1 || value > NODE_SETTINGS_MAX_HANDOFF_S) {
+            return false;
+        }
+        room->handoff_s = value;
+        return true;
+    case TUNNEL_SETTING_HANDOFF_COOL:
+        if (value < 1) {
+            return false;
+        }
+        room->cooldown_s = value;
+        return true;
+    default:
+        return false;
+    }
 }
 
 // Read on first use (see node_settings.h). Until storage is set up the
@@ -66,6 +115,13 @@ static void node_settings_load(void)
     }
     if (tlv->get_tag(context, NODE_SETTINGS_LIGHT_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_light_on = value == 1;
+    }
+    uint8_t room[NODE_SETTINGS_ROOM_LEN];
+    if (tlv->get_tag(context, NODE_SETTINGS_ROOM_TAG, room, sizeof room) == (int)sizeof room) {
+        // Each checked as if it came from the service; a bad one keeps its default.
+        for (uint8_t i = 0; i < NODE_SETTINGS_ROOM_LEN; i++) {
+            node_settings_apply_room((uint8_t)(TUNNEL_SETTING_WEAK_BELOW + i), room[i]);
+        }
     }
 }
 
@@ -90,11 +146,8 @@ uint8_t node_settings_max_devices(void)
 
 bool node_settings_set_max_devices(uint8_t count)
 {
-    if (count == 0 || count > NODE_SETTINGS_SPEC_MAX_DEVICES) {
+    if (count == 0 || count > NODE_SETTINGS_MAX_DEVICES) {
         return false;
-    }
-    if (count > NODE_SETTINGS_MAX_DEVICES) {
-        count = NODE_SETTINGS_MAX_DEVICES;
     }
     node_settings_load();
     if (count != node_settings_devices) {
@@ -146,4 +199,38 @@ bool node_settings_device_allowed(void)
 {
     int in_use = hid_classic_link_count() + hid_le_link_count();
     return in_use < (int)node_settings_max_devices();
+}
+
+const node_settings_room_t *node_settings_room(void)
+{
+    node_settings_load();
+    return &node_settings_room_limits;
+}
+
+bool node_settings_set_room(uint8_t key, uint8_t value)
+{
+    node_settings_load();
+    node_settings_room_t before = node_settings_room_limits;
+    if (!node_settings_apply_room(key, value)) {
+        return false;
+    }
+    if (memcmp(&before, &node_settings_room_limits, sizeof before) != 0) {
+        uint8_t room[NODE_SETTINGS_ROOM_LEN] = {
+            (uint8_t)node_settings_room_limits.weak_below,  node_settings_room_limits.refuse_s,
+            (uint8_t)node_settings_room_limits.handoff_below, node_settings_room_limits.handoff_s,
+            node_settings_room_limits.cooldown_s,
+        };
+        void                *context = NULL;
+        const btstack_tlv_t *tlv     = node_settings_tlv(&context);
+        if (tlv != NULL) {
+            tlv->store_tag(context, NODE_SETTINGS_ROOM_TAG, room, sizeof room);
+        }
+        printf("[settings] room choosing: weak link below %d dBm (refuse %u s), handoff below %d "
+               "dBm for %u s (cooldown %u s)\n",
+               node_settings_room_limits.weak_below, (unsigned)node_settings_room_limits.refuse_s,
+               node_settings_room_limits.handoff_below,
+               (unsigned)node_settings_room_limits.handoff_s,
+               (unsigned)node_settings_room_limits.cooldown_s);
+    }
+    return true;
 }

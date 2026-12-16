@@ -58,6 +58,11 @@ bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, con
 // this to connect it as one; it's then connected whenever it advertises.
 bool switch2_claim(const bd_addr_t address);
 
+// Whether `address` is a Switch 2 controller this node connects (claimed by
+// `pair`, remembered, or paired with this node's address): the Switch 2
+// version of "bonded".
+bool switch2_is_ours(const bd_addr_t address);
+
 // hid_le connected to a Switch 2 controller, or the link went away.
 void switch2_connected(hci_con_handle_t handle, uint8_t address_type, const bd_addr_t address);
 void switch2_disconnected(hci_con_handle_t handle, uint8_t reason);
