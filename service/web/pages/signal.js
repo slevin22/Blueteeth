@@ -27,53 +27,6 @@ const STYLES = [['var(--live)', ''], ['var(--brand)', '7 4'], ['var(--ok)', '2 4
 const X0 = 40, X1 = 636, WINDOW = 10 * 60 * 1000;
 const y = (v) => 20 + (-40 - v) * 3;
 
-// Gauges: -100 to -30 dBm along a half circle; a reading older than FRESH_MS means the node isn't hearing the device now.
-const G_MIN = -100, G_MAX = -30, FRESH_MS = 5000;
-const quality = (v) => (v >= -60 ? 'strong' : v >= -70 ? 'good' : v >= -80 ? 'fair' : 'weak');
-const dbm = (v) => '−' + Math.abs(v);
-
-function gauge(st, d, nd, idx, hist, now) {
-  const mine = hist.filter((p) => p.node === nd.serial);
-  const last = mine[mine.length - 1];
-  const fresh = !!last && now - last.t <= FRESH_MS;
-  const here = !!d && d.node === nd.serial;
-  const col = fresh ? STYLES[idx % STYLES.length][0] : 'var(--edge)';
-  const arc = 'M20 100A80 80 0 0 1 180 100';
-  const frac = fresh ? Math.max(0, Math.min(1, (last.v - G_MIN) / (G_MAX - G_MIN))) : 0;
-  const label = nodeName(st, nd.serial) + ': ' + (fresh ? dbm(Math.round(last.v)) + ' dBm, ' + quality(last.v) : 'not hearing it') + (here ? ', connected here' : '');
-  return h('div', { class: 'gauge' + (fresh ? '' : ' off'), role: 'img', 'aria-label': label },
-    s('svg', { viewBox: '0 0 200 118', class: 'gsvg', 'aria-hidden': 'true' },
-      s('path', { d: arc, pathLength: 100, fill: 'none', stroke: 'var(--line)', 'stroke-width': 14, 'stroke-linecap': 'round' }),
-      fresh ? s('path', { d: arc, pathLength: 100, fill: 'none', stroke: col, 'stroke-width': 14, 'stroke-linecap': 'round', 'stroke-dasharray': (frac * 100).toFixed(1) + ' 100' }) : null,
-      s('text', { x: 100, y: 88, 'text-anchor': 'middle', class: 'gnum' }, fresh ? dbm(Math.round(last.v)) : '—'),
-      s('text', { x: 100, y: 108, 'text-anchor': 'middle', class: 'gunit' }, 'dBm'),
-      s('text', { x: 20, y: 117, 'text-anchor': 'middle', class: 'gunit' }, '−100'),
-      s('text', { x: 180, y: 117, 'text-anchor': 'middle', class: 'gunit' }, '−30')),
-    h('div', { class: 'gname' }, nodeTitle(st, nd.serial)),
-    h('div', { class: 'gq' + (fresh ? ' q-' + quality(last.v) : '') }, fresh ? quality(last.v)[0].toUpperCase() + quality(last.v).slice(1) : 'not hearing it'),
-    here ? h('div', { class: 'ghere' }, 'connected here') : null);
-}
-
-function gauges(st, d) {
-  if (!d) return null;
-  const now = Date.now();
-  const hist = store.history[d.address] || [];
-  const pts = hist.filter((p) => now - p.t <= WINDOW);
-  // Same colour order as the chart lines: nodes in the order they first appear, then the rest.
-  const order = [];
-  for (const p of pts) if (!order.includes(p.node)) order.push(p.node);
-  const nodes = (st.nodes || []).filter((n) => n.plugged_in || order.includes(n.serial));
-  for (const n of nodes) if (!order.includes(n.serial)) order.push(n.serial);
-  const cards = nodes.map((n) => {
-    if (n.firmware && isOlder(n.firmware, SIGNAL_FIRMWARE)) {
-      return d.node === n.serial ? null : h('div', { class: 'gauge off' }, h('div', { class: 'gname' }, nodeTitle(st, n.serial)),
-        h('p', { class: 'sm muted' }, 'Needs firmware ' + SIGNAL_FIRMWARE + ' for signal readings. ', h('a', { class: 'link', href: '#/firmware' }, 'Open Firmware')));
-    }
-    return gauge(st, d, n, order.indexOf(n.serial), hist, now);
-  });
-  return cards.some(Boolean) ? h('div', { class: 'gauges' }, cards) : null;
-}
-
 function chart(st, d, weak) {
   const hist = d ? (store.history[d.address] || []) : [];
   const now = Date.now();
@@ -131,7 +84,6 @@ export default function signal({ chip }) {
       list.length ? group({ label: 'Device', value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
     !f.signal ? notice('This Roamba service doesn’t record signal readings. Update Roamba on this PC.') : null,
     fwNote, waiting,
-    f.signal ? gauges(st, d) : null,
     chart(st, d, weak));
 
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },
