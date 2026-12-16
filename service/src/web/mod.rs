@@ -14,6 +14,9 @@
 //!   settings.
 //! - [`identity`]: the shared Bluetooth identity, copied to every node.
 //! - [`rooms`]: choosing which node a device connects through, by signal.
+//! - [`tools`]: the file tools' routes and where their files go:
+//!   [`backup`] (export and import pairings), [`diagnostics`] (the
+//!   diagnostics file) and [`reset`] (settings back to defaults).
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -37,17 +40,21 @@ use crate::tunnel::identity::IdentityBook;
 use crate::tunnel::message::{DevConnected, Message};
 
 pub mod assets;
+pub mod backup;
 pub mod boards;
+pub mod diagnostics;
 pub mod http;
 pub mod identity;
 pub mod logs;
 pub mod model;
 pub mod pairing;
+pub mod reset;
 pub mod rooms;
 pub mod settings;
 pub mod signal;
 pub mod time;
 pub mod token;
+pub mod tools;
 
 use boards::Boards;
 use logs::LogRing;

@@ -1,5 +1,6 @@
 import { store, patchSettings, emit } from '../api.js';
 import { h, group, slider, field, row, savedBadge, notice } from '../dom.js';
+import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 
 const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['advanced', 'Advanced']];
 const onOff = [[true, 'On'], [false, 'Off']];
@@ -64,7 +65,7 @@ function sectionBody(sec, set) {
       row({ label: 'Look for devices for', control: group({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }) }),
       row({ label: "Pair from a node's BOOTSEL button", control: group({ label: 'Pair from BOOTSEL', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while running pairs the first device in pairing mode, without this window.' }),
       row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }) }),
-      row({ label: 'Pairings', control: h('div', { class: 'wrap gap8' }, ['Export…', 'Import…'].map((t) => h('button', { type: 'button', class: 'act', disabled: true }, t))), hint: 'Saving pairings to a file is not built yet.' }),
+      pairingsRow(),
     ];
   }
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
@@ -78,8 +79,8 @@ function sectionBody(sec, set) {
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),
     row({ label: 'Log detail', control: group({ label: 'Log detail', value: a.log_detail, onPick: (v) => p({ log_detail: v }), options: [['normal', 'Normal'], ['detailed', 'Detailed']] }), hint: 'Never records pairing keys.' }),
     row({ label: 'Keep logs for', control: group({ label: 'Keep logs for', value: a.keep_logs_days, onPick: (v) => p({ keep_logs_days: v }), options: [[1, '1 day'], [7, '7 days'], [30, '30 days']] }) }),
-    row({ label: 'Diagnostics', control: h('button', { type: 'button', class: 'act', disabled: true }, 'Save a diagnostics file…'), hint: 'Not built yet.' }),
-    row({ label: 'Start over', control: h('button', { type: 'button', class: 'act danger', disabled: true }, 'Reset settings to defaults…'), hint: 'Not built yet. Pairings are kept.' }),
+    diagnosticsRow(),
+    resetRow(),
   ];
 }
 

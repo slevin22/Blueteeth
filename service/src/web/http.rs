@@ -31,6 +31,7 @@ use super::pairing::{self, NodeChange, Refused};
 use super::settings::Config;
 use super::time::rfc3339;
 use super::token;
+use super::tools;
 use super::Shared;
 use crate::firmware::version_text;
 use crate::tunnel::message::{setting, Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
@@ -244,6 +245,9 @@ impl Window {
         }
         if request.body_too_large {
             return Reply::Answer(error(413, "request too large"));
+        }
+        if let Some(answer) = tools::answer(&self.shared, &request.method, path, &request.body) {
+            return Reply::Answer(answer);
         }
         Reply::Answer(match route {
             Route::Asset(asset) => Answer {
@@ -841,7 +845,8 @@ fn serve(window: &Window, mut request: tiny_http::Request) {
             .collect(),
         ..Incoming::default()
     };
-    let limit = u64::try_from(MAX_BODY).unwrap_or(u64::MAX) + 1;
+    let max_body = tools::body_limit(&incoming.url);
+    let limit = u64::try_from(max_body).unwrap_or(u64::MAX) + 1;
     if request
         .as_reader()
         .take(limit)
@@ -850,7 +855,7 @@ fn serve(window: &Window, mut request: tiny_http::Request) {
     {
         incoming.body.clear();
     }
-    if incoming.body.len() > MAX_BODY {
+    if incoming.body.len() > max_body {
         incoming.body_too_large = true;
         incoming.body.clear();
     }

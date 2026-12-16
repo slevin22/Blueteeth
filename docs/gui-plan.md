@@ -30,7 +30,7 @@ DNS rebinding:
 - Strict CSP (`default-src 'self'`), no CDN, fonts served locally. Device names are shown
   through `textContent` only.
 - Bluetooth keys are never sent to the page. Bond export is a file written by the service,
-  encrypted (§6.7).
+  encrypted with a passphrase (§9, "Pairings file, diagnostics and reset").
 
 ## 2. How settings are stored and applied
 
@@ -163,8 +163,9 @@ charger".
 - Every device row and node card has a status line in words ("Connected to Living room, 3
   reports dropped in the last minute") and a **Diagnose** button: runs checks (node reachable,
   driver attached, last error), shows the result inline with a fix.
-- Log page filters to that device. **Save diagnostics** writes a zip (log, config without
-  secrets, node status) for a bug report.
+- Log page filters to that device. **Save diagnostics** writes a plain text file (log, config
+  without secrets, node and device status) for a bug report (built 2026-12-16; a text file, not
+  a zip, so no new crate and the owner can read it before sending; §9).
 
 ## 5. Settings catalog
 
@@ -315,8 +316,8 @@ Advanced (behind "Show advanced", in the same page):
 | Read reports at connect (GET_REPORT) | on · off | on |
 | Passthrough these devices | VID:PID list | — (today's `--passthrough`) |
 | Rumble refresh rates per family | ms | family defaults |
-| Export / import bonds | file, encrypted with a passphrase | — |
-| Reset to defaults | per section | — |
+| Export / import bonds | file, encrypted with a passphrase (built, §9) | — |
+| Reset to defaults | everything at once (built, §9; per section later if wanted) | — |
 
 ## 6. Data the page needs from the service
 
@@ -538,6 +539,50 @@ The Network page and node "Connection" setting above are its UI.
     steps partition table → firmware → waiting for the node → done (with the node's name), or
     the error in plain words. The by-hand guide stays as a fallback (now: table first, then
     firmware). Demo mode shows a board appearing after 4 s and a simulated flash.
+- **Pairings file, diagnostics and reset (2026-12-16, done).** Service `web/tools.rs` (routes,
+  Documents folder, file names), `web/backup.rs`, `web/diagnostics.rs`, `web/reset.rs`; page
+  `web/tools.js`. Every endpoint has the same host, origin and token checks as the rest of the
+  API. Files go to `%USERPROFILE%\Documents` (else the home folder; `~` on Linux), named with
+  the UTC date, never over another file (` (2)`, ` (3)`, … added).
+  - **Export pairings** (Settings → Pairing): the page asks for a passphrase twice (8+
+    characters) and shows the file name; `POST /api/v1/pairings/export {passphrase}` →
+    `{path, count, identity}` (409 when there's nothing to export). The service writes
+    `Roamba pairings YYYY-MM-DD.roamba`: `RoambaPF`, version 1, u32 PBKDF2 iterations (600 000
+    written, at most 10 000 000 read), 16-byte salt, 12-byte nonce, then ChaCha20-Poly1305 of the
+    payload with the 41 header bytes as associated data. Key: PBKDF2-HMAC-SHA256 of the
+    passphrase's UTF-8 bytes. Payload: `RMP1`, u16 count of (u16-length bond record exactly as
+    `bonds.bin` keeps it, u8-length name), then 1 + the 38 shared identity bytes or 0. Which
+    nodes held each bond isn't kept.
+  - **Import pairings**: the page picks a `.roamba` file and sends it with the passphrase,
+    `POST /api/v1/pairings/import {passphrase, file_base64}` (file at most 1 MB) →
+    `{added, replaced, unchanged, identity: "adopted"|"kept"|"none"}`. Wrong passphrase, a
+    damaged, cut or changed file: 400 "Wrong passphrase, or not a Roamba pairings file". Each
+    bond goes into the master copy (a different record for the same address is replaced: a file
+    has no dates, so the file wins and the answer counts it; a forget still being sent is
+    dropped) and is pushed to every connected node; the others get it at their next sync. The
+    identity is taken only if the service has none yet (then pushed as usual to nodes with no
+    bonds of their own); otherwise "Kept this PC's shared identity", so nodes never switch
+    identity silently.
+  - **Diagnostics** (Settings → Advanced and the Log page): `POST /api/v1/diagnostics` →
+    `{path}`, `Roamba diagnostics YYYY-MM-DD HHMM.txt`: version, system, uptime; each node
+    (serial, firmware, link, Wi-Fi state and network name, round trip, Bluetooth on/off and the
+    wish, node settings, identity address); each device (address, name, IDs, family, node,
+    presentation, report rate, latency); `config.toml` (any setting whose name looks secret is
+    replaced by "(removed)"; there are none); the kept log lines (the service keeps 500, the file
+    takes up to 2000); and the whole state as the window sees it. Built only from what the window
+    is shown, so no Bluetooth or node keys, no Wi-Fi password, no window token. Both buttons
+    show "Saved to …".
+  - **Reset settings to defaults** (Settings → Advanced, confirm "Reset all settings to
+    defaults? Pairings, Wi-Fi setups and node keys are kept. Room names, player slots and device
+    settings go back to defaults." Reset settings / Keep): `POST /api/v1/settings/reset` →
+    `{settings, restart: [{setting, label, from, to}]}`. `config.toml` becomes the defaults:
+    global settings, every device's settings, each node's room name, signal correction and the
+    Bluetooth switch wish (back to on; a node switched off stays off until it next connects,
+    when the service asks it to turn on). Untouched: the secrets folder (node keys, `bonds.bin`,
+    `identity.bin`), `device-names.toml`, and the nodes' own stored settings. Changed room
+    settings go to the nodes as any settings change does. The page reloads the settings and
+    lists the ports that need a service restart.
+  - Demo mode fakes all four (an import passphrase containing "wrong" is refused).
 - **Copy the shared identity automatically (2026-12-16, done).** Firmware 0.10.1
   (`protocol/tunnel.md` §15) with the service's `tunnel/identity.rs` and `web/identity.rs`:
   - The service keeps the shared identity (address, IR, ER) in `identity.bin` in the secrets

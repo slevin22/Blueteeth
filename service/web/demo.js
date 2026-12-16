@@ -282,6 +282,18 @@ export function createBackend() {
     return { applies: 'tx_power_dbm' in body ? 'restart' : 'now' };
   }
 
+  // The service's defaults (settings.rs), for Reset settings to defaults.
+  const defaults = () => ({
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: 'problems', check_updates: true },
+    controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
+    pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse' },
+    roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, grace_s: 5 },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
+    advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '' },
+  });
+  const files = { pairings: 0 };
+
   const route = (path) => {
     const [p, q] = path.split('?');
     return { p, q: new URLSearchParams(q || '') };
@@ -484,6 +496,38 @@ export function createBackend() {
           setTimeout(() => { nd.plugged_in = true; for (const x of on) Object.assign(x, { connected: true, reports_per_s: 66 }); recompute(); }, 4000);
         }
         return { sent: true };
+      }
+      // The file tools (gui-plan §9): nothing is written in the demo; paths are what the service would use.
+      if (path === '/pairings/export' && method === 'POST') {
+        if (!body || [...(body.passphrase || '')].length < 8) throw err(400, 'The passphrase needs at least 8 characters');
+        const n = ++files.pairings;
+        return { path: 'C:\\Users\\you\\Documents\\Roamba pairings ' + new Date().toISOString().slice(0, 10) + (n > 1 ? ' (' + n + ')' : '') + '.roamba',
+          count: state.devices.filter((d) => d.paired).length, identity: true };
+      }
+      if (path === '/pairings/import' && method === 'POST') {
+        if (!body || !body.file_base64) throw err(400, "That file couldn't be read; choose it again");
+        // Any passphrase with "wrong" in it acts as a wrong one.
+        if (/wrong/i.test(body.passphrase || '')) throw err(400, 'Wrong passphrase, or not a Roamba pairings file');
+        return { added: 1, replaced: 2, unchanged: 5, identity: 'kept' };
+      }
+      if (path === '/diagnostics' && method === 'POST') {
+        const t = new Date().toISOString();
+        return { path: 'C:\\Users\\you\\Documents\\Roamba diagnostics ' + t.slice(0, 10) + ' ' + t.slice(11, 13) + t.slice(14, 16) + '.txt' };
+      }
+      if (path === '/settings/reset' && method === 'POST') {
+        const fresh = defaults();
+        const restart = [['usbip_port', 'USB/IP port'], ['window_port', 'Window port']]
+          .filter(([k]) => settings.advanced[k] !== fresh.advanced[k])
+          .map(([k, label]) => ({ setting: 'advanced.' + k, label, from: settings.advanced[k], to: fresh.advanced[k] }));
+        for (const k of Object.keys(settings)) settings[k] = fresh[k];
+        for (const d of state.devices) d.settings = { name: null, presentation: 'native', player: 'auto', joycon: 'pair' };
+        for (const nd of state.nodes) {
+          nd.name = 'Node ' + nd.serial.slice(-4);
+          nd.signal_offset_db = 0;
+          if (nd.bluetooth) nd.bluetooth.wanted = true;
+        }
+        recompute();
+        return { settings: clone(settings), restart };
       }
       throw Object.assign(new Error('Not available in demo'), { status: 501 });
     },
