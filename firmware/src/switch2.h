@@ -72,4 +72,7 @@ const uint8_t *switch2_descriptor(uint16_t *length);
 // written at once. Returns false if it can't be.
 bool switch2_send_report(uint16_t id, uint8_t report_id, uint8_t *data, uint16_t length);
 
+// Forgets the Switch 2 controllers remembered from `pair` (`forget all`).
+void switch2_forget_all(void);
+
 #endif // SWITCH2_H

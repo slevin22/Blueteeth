@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "btstack_tlv.h"
 #include "tunnel_node.h"
 
 // =============================================================================
@@ -117,6 +118,62 @@ typedef struct {
 } switch2_link_t;
 
 static switch2_seen_t switch2_seen[SWITCH2_MAX_SEEN];
+
+// Controllers paired here with `pair`, kept in flash: a Switch 2 controller
+// connects without Bluetooth bonding, so nothing else remembers it across a
+// restart ("Roamba Switch 2 Known").
+#define SWITCH2_KNOWN_TAG (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'2' << 8) | 'K')
+static bd_addr_t switch2_known[SWITCH2_MAX_SEEN];
+static int       switch2_known_count = -1; // -1: not loaded yet
+
+static const btstack_tlv_t *switch2_tlv(void **context)
+{
+    const btstack_tlv_t *tlv = NULL;
+    btstack_tlv_get_instance(&tlv, context);
+    return tlv;
+}
+
+static void switch2_known_load(void)
+{
+    if (switch2_known_count >= 0) {
+        return;
+    }
+    void                *context = NULL;
+    const btstack_tlv_t *tlv     = switch2_tlv(&context);
+    int size = tlv == NULL ? 0 : tlv->get_tag(context, SWITCH2_KNOWN_TAG, (uint8_t *)switch2_known,
+                                              sizeof switch2_known);
+    switch2_known_count = size > 0 ? size / BD_ADDR_LEN : 0;
+}
+
+static bool switch2_is_known(const bd_addr_t address)
+{
+    switch2_known_load();
+    for (int i = 0; i < switch2_known_count; i++) {
+        if (memcmp(switch2_known[i], address, BD_ADDR_LEN) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void switch2_remember(const bd_addr_t address)
+{
+    if (switch2_is_known(address)) {
+        return;
+    }
+    if (switch2_known_count == SWITCH2_MAX_SEEN) {
+        // Full: drop the oldest.
+        memmove(switch2_known[0], switch2_known[1], (SWITCH2_MAX_SEEN - 1) * BD_ADDR_LEN);
+        switch2_known_count--;
+    }
+    memcpy(switch2_known[switch2_known_count++], address, BD_ADDR_LEN);
+    void                *context = NULL;
+    const btstack_tlv_t *tlv     = switch2_tlv(&context);
+    if (tlv != NULL) {
+        tlv->store_tag(context, SWITCH2_KNOWN_TAG, (const uint8_t *)switch2_known,
+                       (uint32_t)(switch2_known_count * BD_ADDR_LEN));
+    }
+}
 static int            switch2_seen_next; // oldest entry, replaced when full
 static switch2_link_t switch2_links[SWITCH2_MAX_LINKS];
 static uint8_t        switch2_report[SWITCH2_REPORT_MAX];
@@ -390,7 +447,7 @@ bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, con
         reverse_bd_addr(data + SWITCH2_AD_HOST_AT, host);
         bd_addr_t local;
         gap_local_bd_addr(local);
-        *connect = seen->claimed || memcmp(host, local, BD_ADDR_LEN) == 0;
+        *connect = seen->claimed || switch2_is_known(address) || memcmp(host, local, BD_ADDR_LEN) == 0;
         return true;
     }
     return false;
@@ -403,6 +460,7 @@ bool switch2_claim(const bd_addr_t address)
         return false;
     }
     seen->claimed = true;
+    switch2_remember(address);
     return true;
 }
 
@@ -452,6 +510,16 @@ void switch2_disconnected(hci_con_handle_t handle, uint8_t reason)
         tunnel_node_device_down(TUNNEL_TRANSPORT_LE, (uint16_t)(SWITCH2_ID_FLAG | handle), reason);
     }
     link->used = false;
+}
+
+void switch2_forget_all(void)
+{
+    void                *context = NULL;
+    const btstack_tlv_t *tlv     = switch2_tlv(&context);
+    if (tlv != NULL) {
+        tlv->delete_tag(context, SWITCH2_KNOWN_TAG);
+    }
+    switch2_known_count = 0;
 }
 
 bool switch2_is_id(uint16_t id)

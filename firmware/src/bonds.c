@@ -7,6 +7,7 @@
 // =============================================================================
 
 #include "bonds.h"
+#include "switch2.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -200,6 +201,7 @@ bool bonds_import(const bond_record_t *record)
 void bonds_forget_all(void)
 {
     gap_delete_all_link_keys();
+    switch2_forget_all();
     for (int index = 0; index < le_device_db_max_count(); index++) {
         le_device_db_remove(index);
     }
