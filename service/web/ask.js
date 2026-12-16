@@ -19,20 +19,38 @@ async function answer(ask, allow) {
   emit();
 }
 
-// The banner for the oldest device waiting, or null.
+// A name as a person reads it: no invisible characters, spaces collapsed, any case.
+function plain(name) {
+  return String(name || '').normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+// Whether a paired or remembered device (another address) already goes by `name`: a device can call itself
+// anything, so one may pose as a controller the owner knows.
+function nameTaken(st, ask) {
+  const want = plain(ask.name);
+  if (!want) return false;
+  return (st.devices || []).some((d) => d.address !== ask.address
+    && [d.name, d.label, d.settings && d.settings.name].some((n) => plain(n) === want));
+}
+
+// The banner for the oldest device waiting, or null. The address always shows; the name only as what the
+// device says it is.
 export function askBanner() {
   const st = store.state;
   const asks = (st && st.pairing && st.pairing.asks) || [];
   if (!asks.length) return null;
   const a = asks[0];
   const what = KIND[a.kind] || 'device';
-  const name = a.name ? a.name + ' (' + what + ')' : 'A ' + what + ', ' + a.address;
+  const name = 'a ' + what + ' at ' + a.address + (a.name ? ' that calls itself “' + a.name + '”' : '');
   const near = a.nodes.map((n) => nodeName(st, n)).join(', ');
   const busy = store.ui.askBusy === a.id;
-  return h('div', { class: 'notice info', role: 'alert', 'data-key': 'ask-' + a.id },
+  const taken = nameTaken(st, a);
+  return h('div', { class: 'notice ' + (taken ? 'warn' : 'info'), role: 'alert', 'data-key': 'ask-' + a.id },
     h('span', null,
-      h('b', null, 'A device wants to connect: '), name, ', near ', near, '. It isn’t paired.',
+      h('b', null, 'A device wants to connect: '), 'a ' + what + ' at ', h('span', { class: 'mono' }, a.address),
+      a.name ? [' that calls itself “', a.name, '”'] : null, ', near ', near, '. It isn’t paired.',
       h('span', { class: 'muted' }, ' ' + a.seconds_left + ' s left' + (asks.length > 1 ? ' · ' + (asks.length - 1) + ' more waiting' : '')),
+      taken ? h('b', { class: 'block' }, 'A device you’ve paired already uses this name — make sure it’s yours.') : null,
       store.ui.askError ? h('span', { class: 'sm' }, ' ' + store.ui.askError) : null),
     h('span', { class: 'act wrap gap8' },
       h('button', { type: 'button', class: 'pri', disabled: busy, 'aria-label': 'Allow ' + name + ' to pair', onclick: () => answer(a, true) }, 'Allow'),
