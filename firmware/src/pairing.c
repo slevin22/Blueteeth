@@ -288,12 +288,10 @@ static void pairing_on_input(const tunnel_pair_prompt_t *input)
     pairing_set_timer(PAIRING_TIMEOUT_MS);
 }
 
-// BOND_DELETE: drops any link to the device, then forgets it.
-static void pairing_on_bond_delete(const uint8_t address[6])
+// Drops every link to the device; returns how many there were.
+static int pairing_drop_links(const uint8_t address[6])
 {
-    if (pairing_is(address)) {
-        pairing_finish(TUNNEL_PAIR_CANCELLED);
-    }
+    int dropped = 0;
     // LE bonds are kept under the device's identity address; a link to it
     // may use a private one, so links are matched by bond too.
     btstack_linked_list_iterator_t iterator;
@@ -312,8 +310,31 @@ static void pairing_on_bond_delete(const uint8_t address[6])
         }
         if (same) {
             gap_disconnect(link->con_handle);
+            dropped++;
         }
     }
+    return dropped;
+}
+
+// DEV_DROP: "Reconnect Bluetooth" from the window. Drops the link and keeps
+// the pairing, with no cooldown, so the device can reconnect at once (to
+// this node or another). DEV_DISCONNECTED follows from the HID layer.
+static void pairing_on_dev_drop(const uint8_t address[6])
+{
+    int dropped = pairing_drop_links(address);
+    printf("[pair] %s: %s\n", bd_addr_to_str(address),
+           dropped > 0 ? "link dropped to reconnect (from the window)" : "not connected here");
+    pairing_send_address_status(TUNNEL_TYPE_DEV_DROPPED, address,
+                                dropped > 0 ? TUNNEL_DEV_DROP_OK : TUNNEL_DEV_DROP_NOT_CONNECTED);
+}
+
+// BOND_DELETE: drops any link to the device, then forgets it.
+static void pairing_on_bond_delete(const uint8_t address[6])
+{
+    if (pairing_is(address)) {
+        pairing_finish(TUNNEL_PAIR_CANCELLED);
+    }
+    (void)pairing_drop_links(address);
     bool forgotten = bonds_forget(address);
     printf("[pair] %s: %s\n", bd_addr_to_str(address),
            forgotten ? "forgotten (from the window)" : "wasn't paired");
@@ -385,6 +406,15 @@ uint8_t pairing_on_frame(const tunnel_frame_t *frame)
             return TUNNEL_ERROR_TOO_SHORT;
         }
         pairing_on_bond_delete(address);
+        return 0;
+    }
+
+    case TUNNEL_TYPE_DEV_DROP: {
+        uint8_t address[TUNNEL_ADDRESS_LEN];
+        if (!tunnel_address_decode(frame->payload, frame->length, address)) {
+            return TUNNEL_ERROR_TOO_SHORT;
+        }
+        pairing_on_dev_drop(address);
         return 0;
     }
 

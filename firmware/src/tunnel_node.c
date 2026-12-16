@@ -981,6 +981,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_PAIR:
     case TUNNEL_TYPE_PAIR_INPUT:
     case TUNNEL_TYPE_BOND_DELETE:
+    case TUNNEL_TYPE_DEV_DROP:
     case TUNNEL_TYPE_BONDS_GET:
     case TUNNEL_TYPE_BOND_PUSH: {
         uint8_t error = pairing_on_frame(frame);

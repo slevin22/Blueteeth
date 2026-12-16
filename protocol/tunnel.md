@@ -116,7 +116,8 @@ than its layout is an error.
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
 | `0x40`–`0x45` | choosing a room | | §14 (firmware 0.11) |
 | `0x46`–`0x4A` | the shared identity | | §15 (firmware 0.10.1) |
-| `0x4B`–`0x4F` | coordination | | reserved |
+| `0x4B`–`0x4C` | reconnect a device (§16) | | |
+| `0x4D`–`0x4F` | coordination | | reserved |
 | `0x50`–`0x5F` | fallback mode | | reserved (M5) |
 | `0x62`–`0x6F` | feature reports | | reserved |
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
@@ -652,3 +653,23 @@ answer these with `ERROR` (unknown type). Addresses are 6 bytes, most significan
   `IDENTITY_RECORD`.
 - `vectors.txt`: `identity`, `identity_get`, `identity_record`, `identity_push`,
   `identity_pushed` (made-up keys).
+
+## 16. Reconnect a device over Bluetooth (firmware 0.11.1)
+
+The window's "Reconnect Bluetooth" button: the node drops its link to a device but keeps the
+pairing, so the device reconnects as it would after walking out of range, to this node or
+another (§14 decides which).
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x4B` | `DEV_DROP` | service → node | addr[6]: the device's address (an LE bond's identity address also matches its private one) |
+| `0x4C` | `DEV_DROPPED` | node → service | addr[6], status u8: 0 dropped, 1 not connected on this node |
+
+- `DEV_DISCONNECTED` follows a dropped link (usually reason 0x16, this side ended it). The
+  service, which asked for it, holds the virtual controller for the grace period (§14) whatever
+  the reason, so a game keeps it.
+- No cooldown: unlike `HANDOFF`, the node takes the device back if it reconnects there.
+- BTstack can only end a link with reason 0x13; a controller that powers off on that,
+  instead of reconnecting, needs a press of its home button. The window says so.
+- Nodes before 0.11.1 ignore `DEV_DROP` (an `ERROR` for an unknown type); the service offers
+  the button only for devices on 0.11.1 or later.

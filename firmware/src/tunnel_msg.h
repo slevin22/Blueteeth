@@ -73,6 +73,10 @@ enum {
     TUNNEL_TYPE_IDENTITY_RECORD = 0x48, // node → service: address, IR, ER (KEYS: never log)
     TUNNEL_TYPE_IDENTITY_PUSH   = 0x49, // service → node: address, IR, ER (KEYS: never log)
     TUNNEL_TYPE_IDENTITY_PUSHED = 0x4A, // node → service: status u8 (TUNNEL_IDENTITY_*)
+
+    // Reconnect a device over Bluetooth (protocol/tunnel.md §16).
+    TUNNEL_TYPE_DEV_DROP    = 0x4B, // service → node: addr[6]
+    TUNNEL_TYPE_DEV_DROPPED = 0x4C, // node → service: addr[6], status u8 (TUNNEL_DEV_DROP_*)
     // Network link setup, over USB only (gui-plan §7.1).
     TUNNEL_TYPE_NET_SETUP        = 0x70, // service → node: key[32], IPv4[4], port u16
     TUNNEL_TYPE_NET_SETUP_DONE   = 0x71, // node → service: status u8 (0 = stored)
@@ -497,5 +501,9 @@ size_t tunnel_error_encode(const tunnel_error_t *error, uint8_t *out, size_t out
 bool   tunnel_ping_decode(const uint8_t *payload, size_t length, tunnel_ping_t *ping);
 bool   tunnel_pong_decode(const uint8_t *payload, size_t length, tunnel_ping_t *pong);
 bool   tunnel_error_decode(const uint8_t *payload, size_t length, tunnel_error_t *error);
+
+// DEV_DROPPED status.
+#define TUNNEL_DEV_DROP_OK            0 // the link is dropped; the pairing is kept
+#define TUNNEL_DEV_DROP_NOT_CONNECTED 1 // no link to that device on this node
 
 #endif
