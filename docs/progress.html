@@ -33,8 +33,8 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Overnight: the grayed-out settings are built, several computers, and a security pass</h1>
-<p class="lede">16 Dec, overnight. Built: player numbers and lights, Joy-Con partners across nodes, tray start-up and notifications, BOOTSEL pairing and “Ask me”, controller tuning, Identify and Diagnose, log files, latency warning, node discovery, and several Roamba computers. Three independent reviews found and fixed: secrets readable by every Windows user, a local denial of service on the window, the token cookie, roaming bugs on joined computers, an “Ask me” race, and network-link hardening. Firmware 0.11.12 is built but not installed; the service is still running the earlier build until you say so. Left for you: signed firmware updates, forward secrecy, the LAN window.</p>
+<h1>Signed updates, HTTPS for phones, and forward secrecy are in</h1>
+<p class="lede">16 Dec, morning. Your three decisions are built: nodes take only firmware signed by this PC (key 4032:d88d:b9c0:a814) and never an older version; the window can be opened from a phone over HTTPS with a sign-in code; and Wi-Fi links and joins use fresh keys each time, so a leaked key can’t decrypt old traffic. Both nodes run 0.11.14, and a signed update to node A worked end to end. The service and tray run the new build, and the Roamba data folder is locked to you. Next: the UX/UI audit.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -107,8 +107,9 @@ const tasks=[
 ['wait','Later: several Roamba computers; route each device to a chosen one'],
 ['wait','Later: small setup and status page served by each node']];
 const tests=[
-['First: install 0.11.12 by USB','Then check your paired controllers still reconnect on both nodes (unknown devices are now refused)'],
-['Restart on the new build','Locks C:\\ProgramData\\Roamba to you, SYSTEM and Administrators; the tray must be the new one too'],
+['Paired controllers on 0.11.14','Check each still reconnects on both nodes (unknown devices are now refused)'],
+['Window from a phone','Turn it on in Network, add the firewall rule, check the fingerprint, sign in with the code'],
+['Wi-Fi link','Unplug a node: it should connect over Wi-Fi with the new link version'],
 ['Player numbers and lights','2-3 pads: lights per slot, XInput order, close the gap'],
 ['Joy-Con partners','A pair across two nodes; Pair with; single/pair switch'],
 ['BOOTSEL and Ask me','Short press pairs, long press cancels; banner Allow/Refuse'],
@@ -120,6 +121,13 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['ad5c596','Node 0.11.14: forward secrecy (link version 2)'],
+['8f41604','Forward secrecy on Wi-Fi links and joins'],
+['fff4911','Firmware build reads the signing key correctly'],
+['529bd74','This PC’s firmware signing public key'],
+['422c322','Service signs firmware updates'],
+['ab513ab','Node 0.11.13: only signed updates, none older'],
+['1831d6f','Window from other devices over HTTPS, with sign-in'],
 ['2bea3b3','Ask me banner shows the address'],
 ['514b25b','Window token only in a header; HTTP limits'],
 ['0ec202e','Private data folder, unplantable writes, escaped log lines'],
