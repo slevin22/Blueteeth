@@ -103,8 +103,10 @@ static inline void tunnel_node_device_got_report(uint8_t transport, uint16_t id,
 void tunnel_node_on_frame(const tunnel_frame_t *frame);
 
 // Wi-Fi or the network link changed: sends WIFI_STATUS (Wi-Fi builds).
+// A Wi-Fi scan ended (`ok`) or couldn't start: sends WIFI_SCAN_RESULT.
 #if ROAMBA_WIFI
 void tunnel_node_wifi_changed(void);
+void tunnel_node_wifi_scan_done(bool ok);
 #else
 static inline void tunnel_node_wifi_changed(void) {}
 #endif

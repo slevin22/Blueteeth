@@ -54,6 +54,9 @@ static char                   wifi_ssid[WIFI_MAX_SSID + 1];
 static int                    wifi_last_status = CYW43_LINK_DOWN;
 static uint32_t               wifi_retry_at_ms;
 static btstack_timer_source_t wifi_timer;
+static bool                   wifi_scanning;
+static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
+static int                    wifi_seen_count;
 
 // =============================================================================
 // Helpers
@@ -122,13 +125,64 @@ static void wifi_join(void)
     }
 }
 
+// Sorts the scan results, strongest first (few entries: insertion sort).
+static void wifi_sort_seen(void)
+{
+    for (int i = 1; i < wifi_seen_count; i++) {
+        wifi_network_seen_t item = wifi_seen[i];
+        int                 j    = i - 1;
+        while (j >= 0 && wifi_seen[j].rssi < item.rssi) {
+            wifi_seen[j + 1] = wifi_seen[j];
+            j--;
+        }
+        wifi_seen[j + 1] = item;
+    }
+}
+
 // =============================================================================
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
 
+// One access point found; keeps the strongest per name. Hidden networks
+// (empty names) are skipped.
+static int wifi_on_scan_result(void *env, const cyw43_ev_scan_result_t *result)
+{
+    (void)env;
+    if (result == NULL || result->ssid_len == 0 || result->ssid_len > 32) {
+        return 0;
+    }
+    int8_t rssi = (int8_t)(result->rssi < -128 ? -128 : result->rssi > 0 ? 0 : result->rssi);
+    for (int i = 0; i < wifi_seen_count; i++) {
+        if (strlen(wifi_seen[i].ssid) == result->ssid_len &&
+            memcmp(wifi_seen[i].ssid, result->ssid, result->ssid_len) == 0) {
+            if (rssi > wifi_seen[i].rssi) {
+                wifi_seen[i].rssi    = rssi;
+                wifi_seen[i].channel = (uint8_t)result->channel;
+            }
+            return 0;
+        }
+    }
+    if (wifi_seen_count < WIFI_SCAN_MAX) {
+        wifi_network_seen_t *seen = &wifi_seen[wifi_seen_count++];
+        memcpy(seen->ssid, result->ssid, result->ssid_len);
+        seen->ssid[result->ssid_len] = '\0';
+        seen->rssi                   = rssi;
+        seen->channel                = (uint8_t)result->channel;
+        seen->secured                = result->auth_mode != 0;
+    }
+    return 0;
+}
+
 static void wifi_on_timer(btstack_timer_source_t *timer)
 {
-    if (wifi_configured) {
+    if (wifi_scanning && !cyw43_wifi_scan_active(&cyw43_state)) {
+        wifi_scanning = false;
+        wifi_sort_seen();
+        printf("[wifi] scan found %d network(s)\n", wifi_seen_count);
+        tunnel_node_wifi_scan_done(true);
+        wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // resume joining
+    }
+    if (wifi_configured && !wifi_scanning) {
         int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
         if (status != wifi_last_status) {
             wifi_last_status = status;
@@ -213,6 +267,33 @@ void wifi_forget(void)
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_ssid[0]     = '\0';
     tunnel_node_wifi_changed();
+}
+
+bool wifi_scan_start(void)
+{
+    if (wifi_scanning) {
+        return true; // already running; its results will come
+    }
+    // A join that keeps failing would hold the radio; scanning needs it.
+    if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
+        cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    }
+    cyw43_wifi_scan_options_t options;
+    memset(&options, 0, sizeof options);
+    wifi_seen_count = 0;
+    int result      = cyw43_wifi_scan(&cyw43_state, &options, NULL, wifi_on_scan_result);
+    if (result != 0) {
+        printf("[wifi] can't start a scan (error %d)\n", result);
+        return false;
+    }
+    wifi_scanning = true;
+    return true;
+}
+
+int wifi_scan_results(const wifi_network_seen_t **networks)
+{
+    *networks = wifi_seen;
+    return wifi_seen_count;
 }
 
 void wifi_get_state(wifi_state_t *state)

@@ -35,6 +35,24 @@ typedef struct {
 } wifi_state_t;
 void wifi_get_state(wifi_state_t *state);
 
+// One network a scan found (the strongest access point for each name).
+typedef struct {
+    char    ssid[33];
+    int8_t  rssi;    // dBm
+    uint8_t channel;
+    bool    secured;
+} wifi_network_seen_t;
+
+enum { WIFI_SCAN_MAX = 24 };
+
+// Starts a scan for networks (2.4 GHz only: the CYW43439 has no 5 GHz).
+// Joining pauses while it runs. tunnel_node_wifi_scan_done() is called when
+// it ends. Returns false if it can't start.
+bool wifi_scan_start(void);
+
+// The last scan's networks, strongest first. Returns how many.
+int wifi_scan_results(const wifi_network_seen_t **networks);
+
 // Prints the state, network name, address and signal (no password).
 void wifi_print_status(void);
 

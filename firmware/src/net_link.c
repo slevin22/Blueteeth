@@ -233,7 +233,8 @@ static int net_open_record(void)
         offset += tunnel_reader_add(&net_reader, &net_plain[offset], plain_length - offset);
         tunnel_frame_t frame;
         while (tunnel_reader_next(&net_reader, &frame)) {
-            if (frame.type == TUNNEL_TYPE_NET_SETUP || frame.type == TUNNEL_TYPE_WIFI_SETUP) {
+            if (frame.type == TUNNEL_TYPE_NET_SETUP || frame.type == TUNNEL_TYPE_WIFI_SETUP ||
+                frame.type == TUNNEL_TYPE_WIFI_SCAN) {
                 continue; // keys are only ever set over USB
             }
             tunnel_node_on_frame(&frame);

@@ -271,6 +271,32 @@ void tunnel_node_wifi_changed(void)
 {
     tunnel_node_send_wifi_status();
 }
+
+// status u8 (0 ok, 1 couldn't scan), count u8, then per network: rssi i8,
+// secured u8, channel u8, ssid_len u8, ssid.
+void tunnel_node_wifi_scan_done(bool ok)
+{
+    const wifi_network_seen_t *seen  = NULL;
+    int                        count = ok ? wifi_scan_results(&seen) : 0;
+    uint8_t                   *p     = tunnel_node_payload;
+    size_t                     n     = 2;
+    p[0]                             = ok ? 0 : 1;
+    p[1]                             = 0;
+    for (int i = 0; i < count; i++) {
+        size_t ssid_length = strlen(seen[i].ssid);
+        if (n + 4 + ssid_length > sizeof tunnel_node_payload) {
+            break;
+        }
+        p[n++] = (uint8_t)seen[i].rssi;
+        p[n++] = seen[i].secured ? 1 : 0;
+        p[n++] = seen[i].channel;
+        p[n++] = (uint8_t)ssid_length;
+        memcpy(&p[n], seen[i].ssid, ssid_length);
+        n += ssid_length;
+        p[1]++;
+    }
+    tunnel_node_send(TUNNEL_TYPE_WIFI_SCAN_RESULT, n, time_us_32());
+}
 #endif
 
 static void tunnel_node_on_sync(void)
@@ -546,6 +572,11 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         // The network link drops these, so this one came over USB.
         tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
         tunnel_node_send(TUNNEL_TYPE_NET_SETUP_DONE, 1, time_us_32());
+        break;
+    case TUNNEL_TYPE_WIFI_SCAN:
+        if (!wifi_scan_start()) {
+            tunnel_node_wifi_scan_done(false);
+        }
         break;
     case TUNNEL_TYPE_WIFI_SETUP: {
         // Like NET_SETUP, the network link drops these: USB only.

@@ -61,6 +61,7 @@ static const char CONSOLE_HELP[] =
     "  wifi                 Wi-Fi status\n"
     "  wifi join <name>     store a network and join it (asks for the password)\n"
     "  wifi forget          forget the stored network\n"
+    "  wifi scan            list the 2.4 GHz networks the node can see\n"
     "  net                  tunnel-over-Wi-Fi status\n"
 #endif
     "  reboot               restart the node\n";
@@ -190,6 +191,10 @@ static void console_execute(const char *line)
 #if ROAMBA_WIFI
     } else if (strcmp(line, "wifi") == 0) {
         wifi_print_status();
+    } else if (strcmp(line, "wifi scan") == 0) {
+        if (wifi_scan_start()) {
+            printf("scanning; results in a few seconds\n");
+        }
     } else if (strcmp(line, "net") == 0) {
         net_link_print_status();
     } else if (strcmp(line, "wifi forget") == 0) {
