@@ -10,8 +10,8 @@
  * `import` (secure sync between nodes comes in M6).
  *
  * LED: slow blink = idle, fast blink = scanning, solid = a device connected;
- * off if the Nodes page turned the status light off, or Quiet: off with an
- * 80 ms blink every 4 s. A fast blink while it asks the node to identify
+ * off if the Nodes page turned the status light off, or Quiet: solid while a
+ * device is connected, otherwise off with an 80 ms blink every 4 s. A fast blink while it asks the node to identify
  * itself, or while pairing from the BOOTSEL button looks for a device and
  * pairs it, is shown whatever the setting; Quiet also shows the fast blink
  * of pairing from the window.
@@ -131,11 +131,11 @@ static void m1_on_led(btstack_timer_source_t *timer)
     } else if (light == TUNNEL_LIGHT_OFF) {
         m1_led_on = false;
         next_ms   = M1_LED_CHECK_MS;
+    } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
+        m1_led_on = true; // solid, in Quiet too
+        next_ms   = M1_LED_CHECK_MS;
     } else if (light == TUNNEL_LIGHT_QUIET) {
         next_ms = m1_quiet();
-    } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
-        m1_led_on = true;
-        next_ms   = M1_LED_CHECK_MS;
     } else {
         m1_led_on = !m1_led_on;
         next_ms   = discovery_active() ? M1_LED_FAST_MS : M1_LED_SLOW_MS;

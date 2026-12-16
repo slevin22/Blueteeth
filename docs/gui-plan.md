@@ -424,8 +424,9 @@ light On · Quiet · Off, Identify and Restart. Bluetooth transmit power shows o
 lists it; Pico nodes never do (the CYW43439 can't). The rest of this table isn't built.
 
 **Status light** On · Quiet · Off (Quiet built 2026-12-16, node firmware 0.11.18, §13 key
-`0x02` = 2, applies now), hint "Quiet: off, with a short blink every few seconds. It still blinks
-fast while pairing and for Identify." (Nodes have no error blink, so the hint doesn't promise one.) The light is the CYW43's GPIO, which can't dim,
+`0x02` = 2, applies now), hint "Quiet: solid while a device is connected, otherwise off with a
+short blink every few seconds. It still blinks fast while pairing and for Identify." (Solid while
+connected from node firmware 0.11.25; before, Quiet stayed off with its blink.) (Nodes have no error blink, so the hint doesn't promise one.) The light is the CYW43's GPIO, which can't dim,
 so Quiet replaces the Dim the plan had. Older nodes skip 2: Quiet is greyed out with "Needs node
 firmware 0.11.18" (also as its tooltip) and the service refuses it with 409.
 
