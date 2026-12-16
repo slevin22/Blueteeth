@@ -465,6 +465,15 @@ The Network page and node "Connection" setting above are its UI.
     steps partition table → firmware → waiting for the node → done (with the node's name), or
     the error in plain words. The by-hand guide stays as a fallback (now: table first, then
     firmware). Demo mode shows a board appearing after 4 s and a simulated flash.
+- **Copy the shared identity automatically (2026-12-16).** Today a new node keeps its factory
+  address until someone runs `export`/`import` on the consoles (nodes A and B were set up that
+  way). Instead: the service keeps the shared identity (address, IR, ER) in its secrets folder,
+  taken from the first node; a node that connects with a different identity and no pairings of
+  its own gets it pushed automatically (new tunnel messages; the node restarts Bluetooth),
+  then every pairing. A node that already has pairings of its own asks first on the Nodes page
+  ("Use the shared identity: its own pairings will need pairing again"). Then fix step 5 of the
+  Firmware page's "Adding a node" guide, which owner found confusing: it implies a manual Set up
+  on the Nodes page that doesn't exist.
 - **Small setup and status page on each node (2026-12-16).** Not the full window (its data
   lives in the service), but a page the node serves itself, about 10–20 KB:
   - First-time Wi-Fi setup without a PC: the node offers its own access point and a phone
