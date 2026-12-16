@@ -340,6 +340,25 @@ Plan §4.1's later option, now next. Needs, in order:
 
 The Network page and node "Connection" setting above are its UI.
 
+### 7.1 Design as built (2026-12-16)
+
+- **Wi-Fi join (done, firmware 0.8.0):** the node stores one network in flash (TLV tag `RWIF`)
+  and joins it at start with power saving off; console `wifi`, `wifi join <name>`, `wifi forget`.
+  The password is never echoed, printed or sent off the node.
+- **Finding the service:** nodes connect out to the service on TCP port 47130. The service's
+  LAN address is given to the node while it is still on USB, and the service also sends an
+  authenticated UDP broadcast every few seconds so a node follows an address change. No mDNS
+  needed on either side.
+- **Trust:** at setup over USB the service makes a random 256-bit key for that node; both keep
+  it (node: flash; service: `%ProgramData%\Roamba\secrets\`, never in `config.toml` or logs).
+  Each TCP connection starts with a nonce exchange; session keys come from HMAC-SHA256 over both
+  nonces; every frame is then sealed with ChaCha20-Poly1305 and a counter nonce. A frame that
+  fails to open closes the connection. Node side uses the Pico SDK's mbedTLS.
+- **Service crates needed (awaiting the owner's OK):** `chacha20poly1305`, `hmac`, `sha2`
+  (RustCrypto) and `getrandom` for keys and nonces.
+- **Measurement (M3c):** Bluetooth report latency with Wi-Fi off, joined and idle, and joined
+  and busy, before the tunnel moves to Wi-Fi for real.
+
 ## 8. Building it (later, after review)
 
 - Service side: an HTTP server and the tray icon need crates. Candidates to **discuss first**
