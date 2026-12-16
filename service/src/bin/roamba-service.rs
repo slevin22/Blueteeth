@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, warn};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
-use roamba::profile::{self, Converter};
+use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use roamba::tunnel::link::{self, LinkWriter};
@@ -80,6 +80,8 @@ struct Options {
     /// Read every input and feature report a device declares when it
     /// connects, and log them: for learning a new controller.
     read_reports: bool,
+    /// How the owner wants devices presented.
+    choices: Choices,
 }
 
 /// Nodes with a running thread, by USB serial number.
@@ -232,8 +234,9 @@ fn add_device(
     node: &str,
     dev: &DevConnected,
     outputs: Sender<Message>,
+    choices: &Choices,
 ) -> Result<(DeviceHandle, Converter), Box<dyn Error>> {
-    let presented = profile::build(dev, outputs)?;
+    let presented = profile::build(dev, outputs, choices)?;
     let handle = server.add_device(presented.device)?;
     info!(
         "node {node} dev {}: {} \"{}\" ({:04x}:{:04x}, {} byte descriptor) exported as {} ({})",
@@ -395,7 +398,7 @@ fn run_node(
                     remove_device(server, attach, node, dev.dev, &old); // announced again
                 }
                 requests.forget(dev.dev);
-                match add_device(server, attach, node, &dev, outputs.clone()) {
+                match add_device(server, attach, node, &dev, outputs.clone(), &options.choices) {
                     Ok(added) => {
                         let wanted = reports_to_read(&dev, &added.1, options);
                         if can_get_reports {
@@ -518,20 +521,33 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
     }
 }
 
+/// A `VID:PID` pair in hex, such as `2dc8:6006`.
+fn parse_ids(text: &str) -> Option<(u16, u16)> {
+    let (vendor, product) = text.split_once(':')?;
+    Some((
+        u16::from_str_radix(vendor, 16).ok()?,
+        u16::from_str_radix(product, 16).ok()?,
+    ))
+}
+
 fn parse_options() -> Result<Options, String> {
+    const USAGE: &str = "usage: roamba-service [--no-attach] [--stats] [--read-reports] \
+        [--passthrough VID:PID]...";
     let mut attach = true;
     let mut stats = false;
     let mut read_reports = false;
-    for arg in std::env::args().skip(1) {
+    let mut choices = Choices::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-attach" => attach = false,
             "--stats" => stats = true,
             "--read-reports" => read_reports = true,
-            _ => {
-                return Err(
-                    "usage: roamba-service [--no-attach] [--stats] [--read-reports]".to_owned(),
-                )
+            "--passthrough" => {
+                let ids = args.next().as_deref().and_then(parse_ids);
+                choices.passthrough.push(ids.ok_or(USAGE)?);
             }
+            _ => return Err(USAGE.to_owned()),
         }
     }
     let usbip = attach.then(|| {
@@ -544,6 +560,7 @@ fn parse_options() -> Result<Options, String> {
         },
         stats,
         read_reports,
+        choices,
     })
 }
 

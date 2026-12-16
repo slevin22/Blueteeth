@@ -9,7 +9,14 @@
 //!
 //! - [`xbox`]: Xbox Wireless controllers, presented as a wired Xbox 360
 //!   controller (XInput).
+//! - [`generic`]: other standard gamepads, also presented as an Xbox 360
+//!   controller.
+//!
+//! The owner can keep any device as it is with [`Choices::passthrough`];
+//! a device is never presented both ways at once.
 
+pub mod generic;
+mod pad;
 pub mod xbox;
 
 // =============================================================================
@@ -21,7 +28,7 @@ use std::sync::mpsc::Sender;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
-use crate::tunnel::message::{DevConnected, Message, ReplyStatus};
+use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 
 // =============================================================================
 // Types
@@ -34,6 +41,16 @@ pub enum Converter {
     Passthrough,
     /// Xbox Wireless reports become Xbox 360 reports.
     Xbox(Box<xbox::Converter>),
+    /// A generic gamepad's reports become Xbox 360 reports.
+    Generic(Box<generic::Converter>),
+}
+
+/// The owner's choices about how devices are presented.
+#[derive(Debug, Clone, Default)]
+pub struct Choices {
+    /// Devices (USB vendor ID, product ID) to pass through as they are,
+    /// even if a profile would convert them.
+    pub passthrough: Vec<(u16, u16)>,
 }
 
 /// A device ready to export, and how to convert its reports.
@@ -56,6 +73,7 @@ impl Converter {
         match self {
             Self::Passthrough => Some((passthrough::IN_ENDPOINT, report)),
             Self::Xbox(converter) => converter.input(&report),
+            Self::Generic(converter) => converter.input(&report),
         }
     }
 
@@ -63,7 +81,7 @@ impl Converter {
     /// report type and ID. Their answers go to [`Self::report_reply`].
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
         match self {
-            Self::Passthrough | Self::Xbox(_) => Vec::new(),
+            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) => Vec::new(),
         }
     }
 
@@ -77,7 +95,7 @@ impl Converter {
         report: &[u8],
     ) {
         match self {
-            Self::Passthrough | Self::Xbox(_) => {
+            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) => {
                 let _ = (report_type, report_id, status, report);
             }
         }
@@ -88,22 +106,40 @@ impl Converter {
         match self {
             Self::Passthrough => "HID passthrough",
             Self::Xbox(_) => "Xbox 360 controller",
+            Self::Generic(_) => "Xbox 360 controller, from a generic gamepad",
         }
     }
 }
 
 /// Builds the virtual device for a connected Bluetooth device: its family
-/// profile if one matches, otherwise passthrough. The host's output (LEDs,
-/// rumble) goes to `outputs` as `OUTPUT_REPORT` messages.
+/// profile if one matches and the owner hasn't chosen passthrough for it,
+/// otherwise passthrough. The host's output (LEDs, rumble) goes to
+/// `outputs` as `OUTPUT_REPORT` messages.
 ///
 /// # Errors
 /// [`DescriptorError`] if the device's descriptors can't be built.
-pub fn build(dev: &DevConnected, outputs: Sender<Message>) -> Result<Presented, DescriptorError> {
-    if let Some(converter) = xbox::Converter::for_device(dev) {
-        return Ok(Presented {
-            device: xbox::device(dev, outputs)?,
-            converter: Converter::Xbox(Box::new(converter)),
-        });
+pub fn build(
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+    choices: &Choices,
+) -> Result<Presented, DescriptorError> {
+    let chosen_passthrough = dev.id_source != IdSource::Unknown
+        && choices
+            .passthrough
+            .contains(&(dev.vendor_id, dev.product_id));
+    if !chosen_passthrough {
+        if let Some(converter) = xbox::Converter::for_device(dev) {
+            return Ok(Presented {
+                device: xbox::device(dev, outputs)?,
+                converter: Converter::Xbox(Box::new(converter)),
+            });
+        }
+        if let Some(converter) = generic::Converter::for_device(dev) {
+            return Ok(Presented {
+                device: generic::device(dev)?,
+                converter: Converter::Generic(Box::new(converter)),
+            });
+        }
     }
     Ok(Presented {
         device: passthrough::build(dev, outputs)?,

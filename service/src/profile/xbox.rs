@@ -41,6 +41,8 @@ use crate::passthrough;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 
+use super::pad::{self, axis};
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -110,19 +112,6 @@ const BUTTONS_10: [(u16, u16); 10] = [
     (10, button::RIGHT_STICK),
 ];
 
-/// Hat switch directions from north clockwise, as Xbox 360 D-pad bits.
-#[rustfmt::skip]
-const HAT: [u16; 8] = [
-    button::DPAD_UP,
-    button::DPAD_UP | button::DPAD_RIGHT,
-    button::DPAD_RIGHT,
-    button::DPAD_DOWN | button::DPAD_RIGHT,
-    button::DPAD_DOWN,
-    button::DPAD_DOWN | button::DPAD_LEFT,
-    button::DPAD_LEFT,
-    button::DPAD_UP | button::DPAD_LEFT,
-];
-
 /// The controller's rumble output report (`xpadneo`): ID 3, then enable
 /// bits, magnitudes (0..=100) for the left trigger, right trigger, strong
 /// and weak motors, then sustain (10 ms units), release, loop count.
@@ -184,24 +173,6 @@ struct RumbleHandler {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-/// `field`'s value in `report` as a fraction of its logical range, scaled to
-/// 0..=`top`. Out-of-range values are clamped.
-fn scaled(field: &Field, report: &[u8], uses_ids: bool, top: i64) -> i64 {
-    let value = field.read(report, uses_ids).unwrap_or(0);
-    let min = i64::from(field.logical_min);
-    let range = (i64::from(field.logical_max) - min).max(1);
-    ((value - min).clamp(0, range) * top + range / 2) / range
-}
-
-/// A stick axis as an Xbox 360 one: -32768..=32767, centre 0. HID Y grows
-/// downwards and XInput's upwards, so `invert` flips it around the centre
-/// (full down is then -32767).
-fn axis(field: &Field, report: &[u8], uses_ids: bool, invert: bool) -> i16 {
-    let value = scaled(field, report, uses_ids, 65535) - 32768;
-    let value = if invert { (-value).min(32767) } else { value };
-    i16::try_from(value).unwrap_or(0)
-}
 
 /// Motor speed 0..=255 as a rumble magnitude 0..=100.
 fn magnitude(speed: u8) -> u8 {
@@ -389,17 +360,11 @@ impl Converter {
                 buttons |= bit;
             }
         }
-        // Hat: logical minimum is north, then clockwise; anything outside
-        // the range (the null state) is centred.
-        let hat = self.hat.read(report, ids)? - i64::from(self.hat.logical_min);
-        if let Some(bits) = usize::try_from(hat).ok().and_then(|i| HAT.get(i)) {
-            buttons |= bits;
-        }
-        let trigger = |field| u8::try_from(scaled(field, report, ids, 255)).unwrap_or(0);
+        buttons |= pad::hat(&self.hat, report, ids)?;
         Some(State {
             buttons,
-            left_trigger: trigger(&self.left_trigger),
-            right_trigger: trigger(&self.right_trigger),
+            left_trigger: pad::trigger(&self.left_trigger, report, ids),
+            right_trigger: pad::trigger(&self.right_trigger, report, ids),
             left_x: axis(&self.left_x, report, ids, false),
             left_y: axis(&self.left_y, report, ids, true),
             right_x: axis(&self.right_x, report, ids, false),

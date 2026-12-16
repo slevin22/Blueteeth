@@ -59,6 +59,8 @@ const LONG_ITEM: u8 = 0xFE;
 const MAX_REPORT_SIZE: u32 = 32;
 const MAX_REPORT_COUNT: u32 = 1024;
 const MAX_PUSH_DEPTH: usize = 8;
+/// Collection item data for an application (top-level) collection.
+const APPLICATION_COLLECTION: u32 = 0x01;
 
 // =============================================================================
 // Types
@@ -81,7 +83,13 @@ pub struct Field {
     pub logical_min: i32,
     /// Largest value the control reports.
     pub logical_max: i32,
+    /// Index of its top-level (application) collection in
+    /// [`InputMap::applications`]; [`NO_APPLICATION`] if outside any.
+    pub application: u8,
 }
+
+/// [`Field::application`] of a control outside any application collection.
+pub const NO_APPLICATION: u8 = u8::MAX;
 
 /// The input controls a descriptor declares.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,6 +98,9 @@ pub struct InputMap {
     pub fields: Vec<Field>,
     /// Whether reports start with a report ID byte.
     pub uses_report_ids: bool,
+    /// Usage page and usage of each top-level (application) collection, in
+    /// descriptor order: (1, 5) is a Game Pad, (1, 6) a Keyboard.
+    pub applications: Vec<(u16, u16)>,
     /// IDs of the input reports declared, in descriptor order, each once
     /// (0 if the device doesn't use IDs).
     pub input_ids: Vec<u8>,
@@ -196,6 +207,8 @@ impl InputMap {
         let mut locals = Locals::default();
         // Bits of input so far in each report, by report ID.
         let mut offsets: Vec<(u8, u32)> = Vec::new();
+        let mut depth = 0u32;
+        let mut application = NO_APPLICATION;
 
         let mut at = 0;
         while at < descriptor.len() {
@@ -240,6 +253,7 @@ impl InputMap {
                                 bit_size: globals.report_size,
                                 logical_min: globals.logical_min,
                                 logical_max: globals.logical_max,
+                                application,
                             });
                         }
                     }
@@ -252,7 +266,25 @@ impl InputMap {
                     }
                     locals = Locals::default();
                 }
-                tag::OUTPUT | tag::COLLECTION | tag::END_COLLECTION => {
+                tag::COLLECTION => {
+                    if depth == 0 && unsigned(data) == APPLICATION_COLLECTION {
+                        let (page, usage) = locals.usage(0).unwrap_or((0, 0));
+                        let page = if page == 0 { globals.usage_page } else { page };
+                        map.applications.push((page, usage));
+                        application =
+                            u8::try_from(map.applications.len() - 1).unwrap_or(NO_APPLICATION);
+                    }
+                    depth += 1;
+                    locals = Locals::default();
+                }
+                tag::END_COLLECTION => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        application = NO_APPLICATION;
+                    }
+                    locals = Locals::default();
+                }
+                tag::OUTPUT => {
                     locals = Locals::default();
                 }
                 tag::USAGE_PAGE => globals.usage_page = unsigned(data) as u16,
@@ -359,6 +391,8 @@ mod tests {
             0x03, 0xC0,
         ];
         let map = InputMap::parse(&descriptor).unwrap();
+        assert_eq!(map.applications, vec![(0xFF00, 1)]);
+        assert_eq!(map.fields[0].application, 0);
         assert_eq!(map.input_ids, vec![1]);
         assert_eq!(map.feature_ids, vec![2]);
         assert_eq!(InputMap::parse(&MOUSE).unwrap().input_ids, vec![0]);
