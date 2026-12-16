@@ -1,0 +1,171 @@
+// The file tools (gui-plan §9, "Pairings file, diagnostics and reset"): export and import pairings,
+// save a diagnostics file, reset settings. The service writes and reads the files; the page only ever
+// sends a passphrase (and, to import, the encrypted file) and shows a path and counts. No key reaches it.
+import { store, emit, post, refreshSettings } from './api.js';
+import { h, row, notice } from './dom.js';
+
+const MIN_PASS = 8;
+const MAX_FILE = 1024 * 1024;
+
+// Passphrases live here only while a form is open, and are cleared when it closes or is sent.
+const ui = {
+  pair: null,      // null | 'export' | 'import'
+  pass1: '', pass2: '',
+  file: null,      // { name, size, data: base64 } for import
+  busy: false,
+  pairMsg: null,   // { kind: 'ok' | 'bad', text }
+  diag: null,      // { kind, text } shared by the Settings and Log pages
+  diagBusy: false,
+  resetAsk: false,
+  resetMsg: null,
+};
+
+function closePairForm(msg) {
+  ui.pair = null; ui.pass1 = ''; ui.pass2 = ''; ui.file = null; ui.busy = false;
+  if (msg !== undefined) ui.pairMsg = msg;
+  emit();
+}
+
+function failure(key) {
+  const st = store.saved[key];
+  return (st && st.msg) || 'Something went wrong';
+}
+
+const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+
+// ---------- pairings ----------
+async function doExport() {
+  ui.busy = true; ui.pairMsg = null; emit();
+  const r = await post('/pairings/export', { passphrase: ui.pass1 }, 'tools:export');
+  if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:export') }; emit(); return; }
+  const what = plural(r.count, 'pairing', 'pairings') + (r.identity ? ' and the shared Bluetooth identity' : '');
+  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Roamba can\'t recover it.' });
+}
+
+async function doImport() {
+  ui.busy = true; ui.pairMsg = null; emit();
+  const r = await post('/pairings/import', { passphrase: ui.pass1, file_base64: ui.file.data }, 'tools:import');
+  if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:import') }; emit(); return; }
+  const parts = [];
+  if (r.added) parts.push(plural(r.added, 'pairing', 'pairings') + ' added');
+  if (r.replaced) parts.push(plural(r.replaced, 'pairing', 'pairings') + ' replaced by the file\'s');
+  if (r.unchanged) parts.push(plural(r.unchanged, 'was', 'were') + ' already here');
+  const id = { adopted: 'Took the shared Bluetooth identity from the file.', kept: 'Kept this PC\'s shared identity.', none: '' }[r.identity] || '';
+  const text = (parts.length ? parts.join(', ') + '.' : 'The file had no pairings.') + (id ? ' ' + id : '') +
+    (r.added || r.replaced ? ' Connected nodes get them now, the others when they next connect.' : '');
+  closePairForm({ kind: 'ok', text: 'Imported: ' + text });
+}
+
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function pickFile(e) {
+  const f = e.target.files && e.target.files[0];
+  ui.pairMsg = null;
+  if (!f) { ui.file = null; emit(); return; }
+  if (f.size > MAX_FILE) { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file is too big to be a Roamba pairings file.' }; emit(); return; }
+  f.arrayBuffer().then((buf) => { ui.file = { name: f.name, size: f.size, data: toBase64(buf) }; emit(); })
+    .catch(() => { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file couldn\'t be read.' }; emit(); });
+}
+
+const passField = (id, label, key, auto) => h('div', { class: 'toolfld' },
+  h('label', { for: id, class: 'lbl block' }, label),
+  h('input', { id, class: 'fld', type: 'password', autocomplete: auto, value: ui[key], maxlength: 1024,
+    oninput: (e) => { ui[key] = e.target.value; emit(); } }));
+
+function exportForm() {
+  const short = ui.pass1.length > 0 && [...ui.pass1].length < MIN_PASS;
+  const differ = ui.pass2.length > 0 && !ui.pass1.startsWith(ui.pass2); // not while still typing it
+  const ok = [...ui.pass1].length >= MIN_PASS && ui.pass1 === ui.pass2;
+  const name = 'Roamba pairings ' + new Date().toISOString().slice(0, 10) + '.roamba';
+  return h('form', { class: 'toolbox', 'aria-label': 'Export pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doExport(); } },
+    h('p', { class: 'sm nomar' }, 'Saves every pairing and the shared Bluetooth identity to ', h('b', null, name),
+      ' in your Documents folder, encrypted with a passphrase. Import it on another PC running Roamba, or here after a reinstall.'),
+    h('div', { class: 'wrap gap12' },
+      passField('tp-1', 'Passphrase', 'pass1', 'new-password'),
+      passField('tp-2', 'Passphrase again', 'pass2', 'new-password')),
+    short ? h('p', { class: 'sm bad nomar', role: 'status' }, 'At least 8 characters.') : null,
+    differ ? h('p', { class: 'sm bad nomar', role: 'status' }, 'The two passphrases are different.') : null,
+    h('p', { class: 'sm muted nomar' }, 'Roamba can\'t recover a forgotten passphrase. The file holds the keys that let your devices connect: keep it private.'),
+    h('div', { class: 'wrap gap8' },
+      h('button', { type: 'submit', class: 'act solid', disabled: !ok || ui.busy }, ui.busy ? 'Saving…' : 'Save the file'),
+      h('button', { type: 'button', class: 'act', disabled: ui.busy, onclick: () => closePairForm() }, 'Cancel')));
+}
+
+function importForm() {
+  const ok = ui.file && ui.pass1.length > 0;
+  return h('form', { class: 'toolbox', 'aria-label': 'Import pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doImport(); } },
+    h('p', { class: 'sm nomar' }, 'Adds the pairings in a Roamba pairings file (.roamba) to this PC. A device already paired here takes the file\'s pairing.'),
+    h('div', { class: 'toolfld' },
+      h('label', { for: 'tp-f', class: 'lbl block' }, 'Pairings file'),
+      h('input', { id: 'tp-f', class: 'fld filefld', type: 'file', accept: '.roamba', 'data-keep': '', onchange: pickFile })),
+    passField('tp-1', 'Passphrase', 'pass1', 'off'),
+    h('div', { class: 'wrap gap8' },
+      h('button', { type: 'submit', class: 'act solid', disabled: !ok || ui.busy }, ui.busy ? 'Importing…' : 'Import'),
+      h('button', { type: 'button', class: 'act', disabled: ui.busy, onclick: () => closePairForm() }, 'Cancel')));
+}
+
+function message(m) {
+  if (!m) return null;
+  return m.kind === 'ok' ? h('p', { class: 'sm okline nomar wrapany', role: 'status' }, m.text) : notice(m.text);
+}
+
+export function pairingsRow() {
+  const open = (which) => () => { ui.pair = which; ui.pass1 = ''; ui.pass2 = ''; ui.file = null; ui.pairMsg = null; emit(); };
+  const control = h('div', { class: 'toolcol' },
+    ui.pair ? (ui.pair === 'export' ? exportForm() : importForm())
+      : h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'act', onclick: open('export') }, 'Export…'),
+        h('button', { type: 'button', class: 'act', onclick: open('import') }, 'Import…')),
+    message(ui.pairMsg));
+  return row({ label: 'Pairings', control, hint: ui.pair ? null : 'A file encrypted with a passphrase, to move your pairings to another PC or keep a backup.' });
+}
+
+// ---------- diagnostics ----------
+async function saveDiagnostics() {
+  ui.diagBusy = true; ui.diag = null; emit();
+  const r = await post('/diagnostics', {}, 'tools:diag');
+  ui.diagBusy = false;
+  ui.diag = r ? { kind: 'ok', text: 'Saved to ' + r.path } : { kind: 'bad', text: 'Couldn\'t save diagnostics: ' + failure('tools:diag') };
+  emit();
+}
+
+export function diagnosticsButton(label) {
+  return h('button', { type: 'button', class: 'act', disabled: ui.diagBusy, onclick: saveDiagnostics }, ui.diagBusy ? 'Saving…' : label);
+}
+
+// The "Saved to …" line (null until a file is saved).
+export function diagnosticsLine() { return message(ui.diag); }
+
+export function diagnosticsRow() {
+  return row({ label: 'Diagnostics', control: h('div', { class: 'toolcol' }, h('div', null, diagnosticsButton('Save a diagnostics file…')), diagnosticsLine()),
+    hint: 'A text file in your Documents folder for a bug report: nodes, devices, settings and the log. No keys or passwords.' });
+}
+
+// ---------- reset ----------
+async function doReset() {
+  ui.resetAsk = false; ui.resetMsg = null; emit();
+  const r = await post('/settings/reset', {}, 'tools:reset');
+  if (!r) { ui.resetMsg = { kind: 'bad', text: 'Couldn\'t reset: ' + failure('tools:reset') }; emit(); return; }
+  await refreshSettings();
+  const restart = (r.restart || []).map((x) => x.label + ' (' + x.from + ' → ' + x.to + ')');
+  ui.resetMsg = { kind: 'ok', text: 'Settings are back to their defaults.' + (restart.length ? ' Restart the Roamba service for these to apply: ' + restart.join(', ') + '.' : '') };
+  emit();
+}
+
+export function resetRow() {
+  const control = h('div', { class: 'toolcol' },
+    ui.resetAsk
+      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Reset all settings to defaults?', 'aria-describedby': 'rs-why' },
+        h('span', { id: 'rs-why' }, h('b', null, 'Reset all settings to defaults? '),
+          'Pairings, Wi-Fi setups and node keys are kept. Room names, player slots and device settings go back to defaults.'),
+        h('button', { type: 'button', class: 'act danger', onclick: doReset }, 'Reset settings'),
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.resetAsk = false; emit(); } }, 'Keep'))
+      : h('div', null, h('button', { type: 'button', class: 'act danger', onclick: () => { ui.resetAsk = true; ui.resetMsg = null; emit(); } }, 'Reset settings to defaults…')),
+    message(ui.resetMsg));
+  return row({ label: 'Start over', control, hint: ui.resetAsk ? null : 'Pairings, Wi-Fi setups and node keys are kept.' });
+}

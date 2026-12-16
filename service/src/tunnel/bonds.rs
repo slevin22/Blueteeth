@@ -90,6 +90,17 @@ pub struct Outcome {
     pub changed: bool,
 }
 
+/// What [`BondBook::import`] did with a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Imported {
+    /// The master copy had no bond for its address.
+    Added,
+    /// It replaced a different record for its address.
+    Replaced,
+    /// The master copy had this exact record.
+    Same,
+}
+
 /// The master copy and the sync state of each connected node.
 #[derive(Debug, Default)]
 pub struct BondBook {
@@ -454,6 +465,56 @@ impl BondBook {
         )
     }
 
+    /// A bond from a pairings file (docs/gui-plan.md §9, "Export and
+    /// import pairings"): kept in the master copy, replacing the record
+    /// for its address if it differs (a file has no dates, so the file
+    /// wins), and pushed to every connected node; the others get it at
+    /// their next sync. A forget still being sent is dropped. Returns
+    /// that and what it did.
+    pub fn import(&mut self, record: BondRecord, name: &str) -> (Outcome, Imported) {
+        let address = record.address();
+        let mut outcome = Outcome {
+            changed: self.deleting.remove(&address).is_some(),
+            ..Outcome::default()
+        };
+        let name = cut(name.trim(), MAX_NAME).to_owned();
+        let what = match self.entries.get_mut(&address) {
+            Some(entry) if entry.record == record => {
+                if entry.name.is_empty() && !name.is_empty() {
+                    entry.name = name;
+                    outcome.changed = true;
+                }
+                return (outcome, Imported::Same);
+            }
+            Some(entry) => {
+                entry.record = record;
+                entry.on.clear();
+                if !name.is_empty() {
+                    entry.name = name;
+                }
+                Imported::Replaced
+            }
+            None => {
+                self.entries.insert(
+                    address,
+                    BondEntry {
+                        record,
+                        name,
+                        on: BTreeSet::new(),
+                    },
+                );
+                Imported::Added
+            }
+        };
+        outcome.changed = true;
+        if let Some(entry) = self.entries.get(&address) {
+            for node in &self.online {
+                outcome.sends.push(push(node, &entry.record));
+            }
+        }
+        (outcome, what)
+    }
+
     /// Notes a device's name (from a scan or when it connects). Returns
     /// whether it changed.
     pub fn set_name(&mut self, address: Address, name: &str) -> bool {
@@ -677,6 +738,42 @@ mod tests {
         let again = book.record("A", record(KEYBOARD, 3));
         assert!(!book.forgetting(&KEYBOARD));
         assert_eq!(pushes(&again), vec![("B".into(), KEYBOARD)]);
+    }
+
+    #[test]
+    fn an_imported_bond_is_kept_and_pushed_to_connected_nodes() {
+        let mut book = BondBook::default();
+        sync(&mut book, "A", &[record(PAD, 1)]);
+        sync(&mut book, "B", &[]);
+        book.pushed("B", PAD, PUSHED_OK);
+        book.node_gone("B");
+        book.forget(KEYBOARD);
+
+        let (same, what) = book.import(record(PAD, 1), "Pad");
+        assert_eq!(what, Imported::Same);
+        assert!(pushes(&same).is_empty());
+        assert_eq!(
+            book.entry(&PAD).unwrap().name,
+            "Pad",
+            "a missing name is filled"
+        );
+
+        let (replaced, what) = book.import(record(PAD, 7), "");
+        assert_eq!(what, Imported::Replaced);
+        assert!(replaced.changed);
+        assert_eq!(pushes(&replaced), vec![("A".into(), PAD)], "B is offline");
+        assert!(book.entry(&PAD).unwrap().on.is_empty());
+        assert_eq!(book.entry(&PAD).unwrap().name, "Pad");
+
+        let (added, what) = book.import(record(KEYBOARD, 2), "Keys");
+        assert_eq!(what, Imported::Added);
+        assert!(!book.forgetting(&KEYBOARD), "the pending forget is dropped");
+        assert_eq!(pushes(&added), vec![("A".into(), KEYBOARD)]);
+
+        // B gets both when it's back: its old pad record is behind.
+        let back = sync(&mut book, "B", &[record(PAD, 1)]);
+        assert_eq!(pushes(&back[1]), vec![("B".into(), PAD)]);
+        assert_eq!(pushes(&back[2]), vec![("B".into(), KEYBOARD)]);
     }
 
     #[test]

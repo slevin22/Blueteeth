@@ -339,6 +339,32 @@ impl IdentityBook {
         })
     }
 
+    /// An identity from a pairings file (docs/gui-plan.md §9, "Export and
+    /// import pairings"): taken only while the service has none, so nodes
+    /// are never switched silently. Returns what taking it asks (pushes to
+    /// nodes with no bonds of their own), or `None` if the service kept its
+    /// own.
+    pub fn adopt(&mut self, identity: SharedIdentity, now: Instant) -> Option<Outcome> {
+        if self.shared.is_some() {
+            return None;
+        }
+        info!(
+            "identity: the shared Bluetooth identity is {} (from a pairings file); kept in the secrets folder",
+            text(&identity.address())
+        );
+        self.shared = Some(identity);
+        self.asked = None;
+        let mut outcome = self.evaluate(now);
+        outcome.changed = true;
+        Some(outcome)
+    }
+
+    /// The whole shared identity, keys included: only for a pairings file.
+    #[must_use]
+    pub fn shared(&self) -> Option<&SharedIdentity> {
+        self.shared.as_ref()
+    }
+
     /// A node's session ended.
     pub fn gone(&mut self, node: &str) {
         self.nodes.remove(node);

@@ -378,3 +378,14 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .pairbtn{grid-column:2;grid-row:1/3}
   .passkey{font-size:36px}
 }
+
+/* File tools: pairings file, diagnostics, reset (Settings, Log) */
+.toolcol{display:flex;flex-direction:column;gap:8px;align-items:flex-start;min-width:0}
+.toolcol .confirm{margin-left:0}
+.toolcol .notice{margin:0}
+.toolbox{display:flex;flex-direction:column;gap:10px;width:100%;max-width:560px;padding:12px 14px;border-radius:10px;background:var(--raised)}
+.toolfld{display:flex;flex-direction:column;min-width:0}
+.toolfld .fld{width:220px}
+.toolfld .filefld{width:100%;max-width:400px;padding:4px 8px;height:auto;min-height:32px}
+.okline{color:var(--ok)}
+.phead>.okline,.phead>.notice{flex-basis:100%;margin:0}

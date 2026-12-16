@@ -1,5 +1,6 @@
 import { store, emit } from '../api.js';
 import { h, s, group, hhmmss } from '../dom.js';
+import { diagnosticsButton, diagnosticsLine } from '../tools.js';
 
 const ICON = {
   info: ['M7 3v1M7 6v5', 'none', 'var(--muted)', 'information'],
@@ -21,7 +22,7 @@ export default function log({ chip }) {
         group({ label: 'Filter', value: f, onPick: (v) => { store.ui.logFilter = v; emit(); }, options: [['all', 'Everything'], ['conn', 'Connections'], ['problems', 'Problems']] }),
         h('input', { class: 'fld grow2', type: 'search', 'aria-label': 'Search the log', placeholder: 'Search, or a device or room', value: store.ui.logQuery,
           oninput: (e) => { store.ui.logQuery = e.target.value; emit(); } }),
-        h('button', { type: 'button', class: 'act', disabled: true, title: 'Not built yet' }, 'Save diagnostics…')),
+        diagnosticsButton('Save diagnostics…'), diagnosticsLine()),
       h('div', { role: 'log', 'aria-label': 'Log lines', class: 'loglist' },
         lines.length ? lines.map((l) => {
           const [d, fill, stroke, kind] = ICON[l.level] || ICON.info;
