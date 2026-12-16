@@ -76,6 +76,11 @@ pub mod kind {
     pub const BONDS_END: u8 = 0x3D;
     pub const BOND_PUSH: u8 = 0x3E;
     pub const BOND_PUSHED: u8 = 0x3F;
+    pub const IDENTITY: u8 = 0x46;
+    pub const IDENTITY_GET: u8 = 0x47;
+    pub const IDENTITY_RECORD: u8 = 0x48;
+    pub const IDENTITY_PUSH: u8 = 0x49;
+    pub const IDENTITY_PUSHED: u8 = 0x4A;
     pub const NODE_SETTINGS: u8 = 0x7F;
 }
 
@@ -105,6 +110,8 @@ pub const BOND_PREFIX: usize = 8;
 pub const MAX_BOND_RECORD: usize = 256;
 /// Largest value in one `NODE_SETTINGS` entry (its length is a u8).
 pub const MAX_SETTING_VALUE: usize = 255;
+/// A shared identity's length: address, IR and ER (§15).
+pub const IDENTITY_LEN: usize = 38;
 
 // =============================================================================
 // Types
@@ -284,6 +291,28 @@ pub struct ScanResult {
 /// overwritten with zeros when it's dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BondRecord(Vec<u8>);
+
+/// A node's Bluetooth identity as it reports it (`IDENTITY`, §15). No keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeIdentity {
+    /// The address its Bluetooth uses: the imported shared one, or its own.
+    pub active: [u8; 6],
+    /// The board's own (factory) address.
+    pub factory: [u8; 6],
+    /// Bit 0: a shared identity is imported. Bit 1: IR and ER are stored.
+    pub flags: u8,
+    /// Bonds stored on the node (Classic plus LE), at most 255.
+    pub bonds: u8,
+}
+
+/// The shared identity (`IDENTITY_RECORD`, `IDENTITY_PUSH`, §15): the
+/// address every node uses and the LE root keys IR and ER, in the byte
+/// order BTstack stores them.
+///
+/// `Debug` shows only the address, and the bytes are overwritten with
+/// zeros when it's dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SharedIdentity([u8; IDENTITY_LEN]);
 
 /// One entry of a `NODE_SETTINGS` (§13): a key and its value bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +598,22 @@ pub enum Message {
     /// has with its value; service → node, the settings to change and
     /// actions to do.
     NodeSettings(Vec<NodeSetting>),
+    /// Node → service: its identity, bond count and whether its keys are
+    /// ready (firmware 0.10.1, §15).
+    Identity(NodeIdentity),
+    /// Service → node: send the identity you'd hand on.
+    IdentityGet,
+    /// Node → service: the answer to `IDENTITY_GET`; `None` while its keys
+    /// aren't ready. KEYS: never log.
+    IdentityRecord(Option<SharedIdentity>),
+    /// Service → node: use this identity. KEYS: never log.
+    IdentityPush(SharedIdentity),
+    /// Node → service: the answer to `IDENTITY_PUSH`.
+    IdentityPushed {
+        /// 0 stored and applied, 1 stored (applies when Bluetooth is
+        /// switched on), 2 malformed, 3 busy pairing.
+        status: u8,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -814,6 +859,59 @@ impl Drop for BondRecord {
     }
 }
 
+impl SharedIdentity {
+    /// An identity from its 38 bytes (address, IR, ER).
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; IDENTITY_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// An identity from the start of `bytes`: `None` if there are fewer
+    /// than 38, or the address is all zeros.
+    #[must_use]
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        let mut array = [0; IDENTITY_LEN];
+        array.copy_from_slice(bytes.get(..IDENTITY_LEN)?);
+        let identity = Self(array);
+        array.fill(0);
+        std::hint::black_box(&mut array);
+        (identity.address() != [0; 6]).then_some(identity)
+    }
+
+    /// The shared address, most significant byte first.
+    #[must_use]
+    pub fn address(&self) -> [u8; 6] {
+        let mut address = [0; 6];
+        address.copy_from_slice(&self.0[..6]);
+        address
+    }
+
+    /// The whole identity, keys included: only for sending it to a node or
+    /// storing it in the secrets folder.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; IDENTITY_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SharedIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let a = self.address();
+        write!(
+            f,
+            "SharedIdentity({:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}, ..)",
+            a[0], a[1], a[2], a[3], a[4], a[5]
+        )
+    }
+}
+
+impl Drop for SharedIdentity {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
 impl Transport {
     /// The transport byte (`TUNNEL_TRANSPORT_*`).
     #[must_use]
@@ -887,6 +985,11 @@ impl Message {
             Self::BondPush(_) => kind::BOND_PUSH,
             Self::BondPushed { .. } => kind::BOND_PUSHED,
             Self::NodeSettings(_) => kind::NODE_SETTINGS,
+            Self::Identity(_) => kind::IDENTITY,
+            Self::IdentityGet => kind::IDENTITY_GET,
+            Self::IdentityRecord(_) => kind::IDENTITY_RECORD,
+            Self::IdentityPush(_) => kind::IDENTITY_PUSH,
+            Self::IdentityPushed { .. } => kind::IDENTITY_PUSHED,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -1158,6 +1261,35 @@ impl Message {
                 }
                 Self::NodeSettings(settings)
             }
+            kind::IDENTITY => Self::Identity(NodeIdentity {
+                active: c.array()?,
+                factory: c.array()?,
+                flags: c.u8()?,
+                bonds: c.u8()?,
+            }),
+            kind::IDENTITY_GET => Self::IdentityGet,
+            kind::IDENTITY_RECORD | kind::IDENTITY_PUSH => {
+                // Empty is a record while the keys aren't ready; anything
+                // else must hold a whole identity (longer is kept as 38).
+                let identity = if payload.is_empty() && kind == kind::IDENTITY_RECORD {
+                    None
+                } else {
+                    if payload.len() < IDENTITY_LEN {
+                        return Err(c.too_short());
+                    }
+                    Some(
+                        SharedIdentity::from_slice(payload).ok_or(MessageError::Malformed {
+                            kind,
+                            reason: "all-zero identity address",
+                        })?,
+                    )
+                };
+                match identity {
+                    Some(identity) if kind == kind::IDENTITY_PUSH => Self::IdentityPush(identity),
+                    identity => Self::IdentityRecord(identity),
+                }
+            }
+            kind::IDENTITY_PUSHED => Self::IdentityPushed { status: c.u8()? },
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -1357,7 +1489,7 @@ impl Message {
                 out.extend_from_slice(&rssi.to_le_bytes());
             }
             Self::ScanStart { seconds } => out.push(*seconds),
-            Self::ScanStop | Self::BondsGet => {}
+            Self::ScanStop | Self::BondsGet | Self::IdentityGet => {}
             Self::ScanResult(result) => {
                 let name_length = u8::try_from(result.name.len())
                     .map_err(|_| invalid(kind, "name over 255 bytes"))?;
@@ -1429,6 +1561,18 @@ impl Message {
                     out.extend_from_slice(&setting.value);
                 }
             }
+            Self::Identity(identity) => {
+                out.extend_from_slice(&identity.active);
+                out.extend_from_slice(&identity.factory);
+                out.extend_from_slice(&[identity.flags, identity.bonds]);
+            }
+            Self::IdentityRecord(identity) => {
+                if let Some(identity) = identity {
+                    out.extend_from_slice(identity.as_bytes());
+                }
+            }
+            Self::IdentityPush(identity) => out.extend_from_slice(identity.as_bytes()),
+            Self::IdentityPushed { status } => out.push(*status),
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
@@ -1837,6 +1981,71 @@ mod tests {
         ));
         assert!(Message::decode(kind::BOND_RECORD, &[0; 256]).is_ok());
         assert!(BondRecord::new(vec![1; 8]).is_none());
+    }
+
+    #[test]
+    fn identity_messages_match_the_layout_and_hide_keys() {
+        let report = Message::Identity(NodeIdentity {
+            active: ADDRESS,
+            factory: [1, 2, 3, 4, 5, 6],
+            flags: 3,
+            bonds: 7,
+        });
+        let payload = report.encode().unwrap();
+        assert_eq!(payload.len(), 14);
+        assert_eq!(Message::decode(kind::IDENTITY, &payload).unwrap(), report);
+        assert!(Message::decode(kind::IDENTITY, &payload[..13]).is_err());
+        assert_eq!(Message::IdentityGet.kind(), 0x47);
+        assert!(Message::IdentityGet.encode().unwrap().is_empty());
+
+        let mut bytes = ADDRESS.to_vec();
+        bytes.extend_from_slice(&[0x5A; 32]);
+        let Message::IdentityRecord(Some(identity)) =
+            Message::decode(kind::IDENTITY_RECORD, &bytes).unwrap()
+        else {
+            panic!("not an identity record");
+        };
+        assert_eq!(identity.address(), ADDRESS);
+        assert_eq!(identity.as_bytes().as_slice(), bytes.as_slice());
+        for shown in [
+            format!("{identity:?}"),
+            format!("{:?}", Message::IdentityPush(identity.clone())),
+            format!("{:?}", Message::IdentityRecord(Some(identity.clone()))),
+        ] {
+            assert!(shown.contains("98:B6:E9:01:02:7C"), "{shown}");
+            assert!(
+                !shown.contains("5A") && !shown.contains("90"),
+                "no key: {shown}"
+            );
+        }
+        let push = Message::IdentityPush(identity);
+        assert_eq!(push.kind(), 0x49);
+        assert_eq!(push.encode().unwrap(), bytes);
+        assert_eq!(Message::decode(kind::IDENTITY_PUSH, &bytes).unwrap(), push);
+
+        // Empty: keys not ready (a record only). Short or all-zero: refused.
+        assert_eq!(
+            Message::decode(kind::IDENTITY_RECORD, &[]).unwrap(),
+            Message::IdentityRecord(None)
+        );
+        assert!(Message::IdentityRecord(None).encode().unwrap().is_empty());
+        assert!(Message::decode(kind::IDENTITY_PUSH, &[]).is_err());
+        assert!(Message::decode(kind::IDENTITY_RECORD, &bytes[..37]).is_err());
+        assert!(matches!(
+            Message::decode(kind::IDENTITY_RECORD, &[0; 38]),
+            Err(MessageError::Malformed { .. })
+        ));
+        // Longer (a later firmware's): the first 38 bytes.
+        let mut longer = bytes.clone();
+        longer.push(9);
+        assert!(matches!(
+            Message::decode(kind::IDENTITY_RECORD, &longer).unwrap(),
+            Message::IdentityRecord(Some(i)) if i.as_bytes().as_slice() == bytes.as_slice()
+        ));
+        assert_eq!(
+            Message::decode(kind::IDENTITY_PUSHED, &[3]).unwrap(),
+            Message::IdentityPushed { status: 3 }
+        );
     }
 
     #[test]

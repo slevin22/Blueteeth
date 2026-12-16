@@ -829,6 +829,7 @@ impl Model {
                 "wifi_scan": true,
                 "ota": true,
                 "node_bluetooth": true,
+                "identity": true,
             },
             "nodes": nodes,
             "devices": devices,

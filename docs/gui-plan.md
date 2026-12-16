@@ -517,15 +517,27 @@ The Network page and node "Connection" setting above are its UI.
     steps partition table → firmware → waiting for the node → done (with the node's name), or
     the error in plain words. The by-hand guide stays as a fallback (now: table first, then
     firmware). Demo mode shows a board appearing after 4 s and a simulated flash.
-- **Copy the shared identity automatically (2026-12-16).** Today a new node keeps its factory
-  address until someone runs `export`/`import` on the consoles (nodes A and B were set up that
-  way). Instead: the service keeps the shared identity (address, IR, ER) in its secrets folder,
-  taken from the first node; a node that connects with a different identity and no pairings of
-  its own gets it pushed automatically (new tunnel messages; the node restarts Bluetooth),
-  then every pairing. A node that already has pairings of its own asks first on the Nodes page
-  ("Use the shared identity: its own pairings will need pairing again"). Then fix step 5 of the
-  Firmware page's "Adding a node" guide, which owner found confusing: it implies a manual Set up
-  on the Nodes page that doesn't exist.
+- **Copy the shared identity automatically (2026-12-16, done).** Firmware 0.10.1
+  (`protocol/tunnel.md` §15) with the service's `tunnel/identity.rs` and `web/identity.rs`:
+  - The service keeps the shared identity (address, IR, ER) in `identity.bin` in the secrets
+    folder, beside `bonds.bin`, written the same way; keys are never logged, shown or sent
+    anywhere but to a node. With none stored, it asks (`IDENTITY_GET`) the node whose active
+    address the most connected nodes share, then one that imported an identity or has bonds;
+    a fresh board on its own is taken only after 10 s, in case a better node connects. Nodes
+    A and B today both report 28:CD:C1:00:00:A1, so that is the one kept.
+  - A node reporting another active address with no bonds gets `IDENTITY_PUSH` by itself
+    (once per session; the node restarts its Bluetooth), then bond sync copies every pairing.
+    A node with bonds of its own is left alone: its Nodes page shows "Uses its own Bluetooth
+    address, so devices paired on other nodes can't connect to it." and **Use the shared
+    identity** (confirm: "Devices paired only on this node will need pairing again."),
+    `POST /api/v1/nodes/<serial>/identity` (409 if not connected, never reported, already
+    shared, or the service has none). `IDENTITY_PUSHED` 3 (busy pairing) is pushed again after
+    that node's `PAIR_RESULT`; 1 shows "takes it when its Bluetooth is switched on".
+  - State: `shared_identity` (address or null), each node's `identity: {address, factory,
+    shared (null while the service has none), imported, keys_ready, own_bonds, pushing, push:
+    {status: applied|stored|refused|busy, text}}`, null for nodes before 0.10.1;
+    `features.identity`. The Nodes page shows the address on the card and a "Bluetooth
+    identity" box; the Firmware page's step 5 is now "It joins automatically".
 - **Small setup and status page on each node (2026-12-16).** Not the full window (its data
   lives in the service), but a page the node serves itself, about 10–20 KB:
   - First-time Wi-Fi setup without a PC: the node offers its own access point and a phone

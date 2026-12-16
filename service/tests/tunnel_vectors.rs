@@ -6,8 +6,8 @@
 
 use roamba::tunnel::frame::{Frame, Reader};
 use roamba::tunnel::message::{
-    setting, DevConnected, Hello, IdSource, Message, NodeSetting, ReplyStatus, ScanResult,
-    Transport,
+    setting, DevConnected, Hello, IdSource, Message, NodeIdentity, NodeSetting, ReplyStatus,
+    ScanResult, Transport,
 };
 
 const VECTORS: &str = include_str!("../../protocol/vectors.txt");
@@ -375,5 +375,42 @@ fn pairing_vectors_decode_to_the_documented_fields() {
             NodeSetting::byte(setting::MAX_DEVICES, 4),
             NodeSetting::byte(setting::STATUS_LIGHT, 1),
         ])
+    );
+}
+
+/// The shared-identity vectors (§15), from the firmware's codec.
+#[test]
+fn identity_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    assert_eq!(
+        decode("identity"),
+        Message::Identity(NodeIdentity {
+            active: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            factory: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA9],
+            flags: 3,
+            bonds: 4,
+        })
+    );
+    assert_eq!(decode("identity_get"), Message::IdentityGet);
+    let Message::IdentityRecord(Some(record)) = decode("identity_record") else {
+        panic!("identity_record isn't a record with keys");
+    };
+    assert_eq!(record.address(), [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1]);
+    let keys: Vec<u8> = (0..32).collect();
+    assert_eq!(&record.as_bytes()[6..], keys.as_slice());
+    assert!(!format!("{record:?}").contains("0102"));
+    let push = decode("identity_push");
+    assert_eq!(push, Message::IdentityPush(record));
+    assert_eq!(
+        push.encode().unwrap(),
+        named(&frames, "identity_push").frame.payload
+    );
+    assert_eq!(
+        decode("identity_pushed"),
+        Message::IdentityPushed { status: 1 }
     );
 }

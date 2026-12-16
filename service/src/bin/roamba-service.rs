@@ -27,7 +27,9 @@
 //!
 //! Nodes on firmware 0.10 or later also pair from the window, keep their
 //! bonds in step with the master copy in the secrets folder, and take
-//! settings (protocol/tunnel.md §12-13, `roamba::web::pairing`).
+//! settings (protocol/tunnel.md §12-13, `roamba::web::pairing`). From
+//! 0.10.1 they also get the shared Bluetooth identity, kept beside the
+//! bonds (§15, `roamba::web::identity`).
 
 #![forbid(unsafe_code)]
 
@@ -55,6 +57,7 @@ use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use roamba::tunnel::bonds::BOND_FILE;
+use roamba::tunnel::identity::IDENTITY_FILE;
 use roamba::tunnel::keys::KeyStore;
 use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
@@ -617,6 +620,7 @@ fn run_session(
             apply_update(node, &mut update, actions, &outputs, &options.shared);
         }
         if now >= next_ping {
+            options.shared.identity_tick(now);
             cookie = cookie.wrapping_add(1);
             let _ = outputs.send(Message::Ping { cookie });
             next_ping = now + PING_INTERVAL;
@@ -875,6 +879,7 @@ fn run_session(
                 }
                 if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type)
                     || frame_type == kind::NODE_SETTINGS
+                    || Shared::is_identity_frame(frame_type)
                 {
                     options.shared.radio_refused(node, frame_type);
                 }
@@ -1152,6 +1157,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
     let options = parse_options(shared.clone())?;
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
+    shared.load_identity(options.keys.as_ref().map(|k| k.dir().join(IDENTITY_FILE)));
     host_us(); // starts the clock
     start_window(&shared);
 

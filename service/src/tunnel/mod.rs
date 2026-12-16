@@ -9,12 +9,15 @@
 //! - [`keys`]: the nodes' keys for it, kept on this computer.
 //! - [`bonds`]: the master copy of the Bluetooth bonds, and keeping every
 //!   node's the same (§12).
+//! - [`identity`]: the shared Bluetooth identity, and copying it to every
+//!   node (§15).
 //!
 //! `frame` and `message` do no I/O, and are tested against the shared vectors
 //! in `protocol/vectors.txt`, as is the firmware's C codec.
 
 pub mod bonds;
 pub mod frame;
+pub mod identity;
 pub mod keys;
 pub mod link;
 pub mod message;

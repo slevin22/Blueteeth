@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm, savedBadge } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
@@ -66,6 +66,8 @@ function card(st, n, sel, newest) {
     [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
     ['Protocol', n.protocol != null ? String(n.protocol) : '—'],
   ];
+  const id = st.features?.identity ? n.identity : null;
+  if (id) kv.push(['Bluetooth', id.address, id.shared === false ? 'changed' : '']);
   return h('button', { type: 'button', class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), 'aria-pressed': on, onclick: () => { store.ui.node = n.serial; emit(); } },
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
       bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
@@ -74,7 +76,50 @@ function card(st, n, sel, newest) {
     h('span', { class: 'sm muted' }, text),
     st.features?.wifi_setup ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
     h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])),
-    st.features?.ota ? cardUpdate(st, n) : null);
+    st.features?.ota ? cardUpdate(st, n) : null,
+    id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own Bluetooth address') : null);
+}
+
+// The node's Bluetooth address, and whether it's the shared one every node uses. Shown only for nodes that report
+// it (firmware 0.10.1 and later).
+function identitySection(st, n) {
+  const id = n.identity;
+  if (!id) return null;
+  const ui = store.ui;
+  const act = store.saved['identity:' + n.serial];
+  const ask = ui.identityAsk === n.serial;
+  let status = null;
+  if (act && act.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, act.msg);
+  else if (id.pushing || (act && act.state === 'saving')) status = h('p', { class: 'sm muted', role: 'status' }, 'Giving it the shared identity… Its Bluetooth restarts, so its devices drop for a moment.');
+  else if (id.push && id.push.status === 'busy') status = h('p', { class: 'sm muted', role: 'status' }, 'It is pairing a device. It gets the shared identity when that ends.');
+  else if (id.push && id.push.status === 'stored' && !id.shared) status = h('p', { class: 'sm muted', role: 'status' }, 'Stored. It takes the shared identity when its Bluetooth is switched on.');
+  else if (id.push && id.push.status === 'refused') status = h('p', { class: 'sm bad', role: 'alert' }, "The node couldn't store the shared identity. Try again, or restart it.");
+  let body;
+  if (id.shared === true) {
+    body = h('p', { class: 'sm strong' }, 'Shared identity. Devices paired on any node connect here too.');
+  } else if (id.shared === null) {
+    body = h('p', { class: 'sm muted' }, "Roamba doesn't have the shared identity yet. It takes it from the first node that has one.");
+  } else if (id.own_bonds === 0) {
+    body = h('p', { class: 'sm muted' }, 'Uses its own Bluetooth address for now. Roamba gives it the shared one by itself.');
+  } else {
+    const name = n.name || 'this node';
+    body = [
+      notice('Uses its own Bluetooth address, so devices paired on other nodes can\'t connect to it.', 'info'),
+      ask
+        ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use the shared identity on ' + name + '?' },
+          h('span', null, 'Use the shared identity on ' + name + '? Devices paired only on this node will need pairing again.'),
+          h('button', { type: 'button', class: 'act danger', onclick: () => { ui.identityAsk = null; useSharedIdentity(n.serial); } }, 'Use the shared identity'),
+          h('button', { type: 'button', class: 'act', onclick: () => { ui.identityAsk = null; emit(); } }, 'Keep its own'))
+        : h('div', { class: 'wrap gap8' },
+          h('button', { type: 'button', class: 'act solid', disabled: !n.plugged_in || id.pushing, onclick: () => { ui.identityAsk = n.serial; emit(); } }, 'Use the shared identity'),
+          h('span', { class: 'sm muted' }, 'Devices paired only on this node will need pairing again.')),
+    ];
+  }
+  return h('div', { class: 'wifibox', 'data-key': 'id-' + n.serial, 'aria-labelledby': 'id-h' },
+    h('h3', { id: 'id-h', class: 'h3' }, 'Bluetooth identity'),
+    h('div', { class: 'wifist' }, h('span', { class: 'mono' }, id.address),
+      id.address !== id.factory ? h('span', { class: 'sm muted' }, 'its own: ' + id.factory) : null),
+    body, status);
 }
 
 // The card's short update line: a bar while sending, then how it went.
@@ -318,6 +363,7 @@ export default function nodes({ chip }) {
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
+    f.identity ? identitySection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
     f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 

@@ -894,6 +894,7 @@ impl Shared {
     pub fn radio_gone(&self, serial: &str) {
         self.radio().gone(serial);
         self.bonds().node_gone(serial);
+        self.identity_gone(serial);
     }
 
     /// A node refused one of our frames as unknown.
@@ -901,6 +902,10 @@ impl Shared {
         if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type) {
             warn!("node {serial}: its firmware can't pair from the window");
             self.bonds().node_gone(serial);
+        }
+        if Self::is_identity_frame(frame_type) {
+            warn!("node {serial}: its firmware can't take the shared identity");
+            self.identity_gone(serial);
         }
         self.radio().refused(serial, frame_type);
     }
@@ -917,8 +922,8 @@ impl Shared {
         }
     }
 
-    /// Handles a pairing, bond or settings message from a node; gives back
-    /// any other message.
+    /// Handles a pairing, bond, settings or identity message from a node;
+    /// gives back any other message.
     pub fn radio_message(&self, serial: &str, message: Message) -> Option<Message> {
         let now = Instant::now();
         match message {
@@ -960,6 +965,7 @@ impl Shared {
                 if let Some(name) = self.radio().pair_result(serial, &address, status) {
                     self.bond_name(address, &name);
                 }
+                self.identity_pair_ended(serial);
             }
             Message::BondRecord(record) => {
                 let address = record.address();
@@ -1050,7 +1056,7 @@ impl Shared {
                 debug!("node {serial}: {} setting(s)", settings.len());
                 self.radio().node_settings(serial, settings);
             }
-            other => return Some(other),
+            other => return self.identity_message(serial, other),
         }
         None
     }
@@ -1330,6 +1336,7 @@ impl Shared {
     /// device's `paired` (on N of M nodes), devices known only from their
     /// bond, and hides forgotten devices that aren't connected.
     pub fn decorate_state(&self, state: &mut Value, config: &Config, now: Instant) {
+        self.decorate_identity(state);
         let offsets: BTreeMap<String, i8> = config
             .nodes
             .iter()

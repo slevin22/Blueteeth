@@ -12,6 +12,7 @@
 //! - [`signal`]: each device's signal over the last ten minutes.
 //! - [`pairing`]: pairing from the window, forgetting, bond sync and node
 //!   settings.
+//! - [`identity`]: the shared Bluetooth identity, copied to every node.
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -31,11 +32,13 @@ use crate::firmware::{self, FirmwareImage};
 use crate::ota::OTA_FIRMWARE;
 use crate::profile::Choices;
 use crate::tunnel::bonds::BondBook;
+use crate::tunnel::identity::IdentityBook;
 use crate::tunnel::message::{DevConnected, Message};
 
 pub mod assets;
 pub mod boards;
 pub mod http;
+pub mod identity;
 pub mod logs;
 pub mod model;
 pub mod pairing;
@@ -130,6 +133,10 @@ pub struct Shared {
     bonds: Mutex<BondBook>,
     /// Where the bonds are kept (`None`: in memory only).
     bond_file: Mutex<Option<PathBuf>>,
+    /// The shared Bluetooth identity and each node's.
+    identity: Mutex<IdentityBook>,
+    /// Where the identity is kept (`None`: in memory only).
+    identity_file: Mutex<Option<PathBuf>>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -162,6 +169,8 @@ impl Shared {
             radio: Mutex::new(Radio::default()),
             bonds: Mutex::new(BondBook::default()),
             bond_file: Mutex::new(None),
+            identity: Mutex::new(IdentityBook::default()),
+            identity_file: Mutex::new(None),
             config: Mutex::new(config),
             config_path,
             logs,

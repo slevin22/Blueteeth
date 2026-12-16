@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -429,6 +429,23 @@ export async function nodeAction(serial, action) {
   try {
     await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/' + action, action === 'identify' ? { seconds: 10 } : {});
     setSaved(key, { state: 'saved', applies: 'now', what: action });
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+
+// ---------- the shared identity (service: tunnel §15) ----------
+// Gives a node with pairings of its own the shared Bluetooth identity; the node restarts its Bluetooth, and its
+// `identity` in the state follows.
+export async function useSharedIdentity(serial) {
+  const key = 'identity:' + serial;
+  setSaved(key, { state: 'saving' });
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/identity', {});
+    setSaved(key, { state: 'saved', applies: 'now' });
     await refreshState();
     return true;
   } catch (e) {

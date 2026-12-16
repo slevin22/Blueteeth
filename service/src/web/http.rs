@@ -167,6 +167,8 @@ pub enum Route {
     IdentifyNode(String),
     /// `POST /api/v1/nodes/<serial>/restart`.
     RestartNode(String),
+    /// `POST /api/v1/nodes/<serial>/identity`: give it the shared identity.
+    NodeIdentity(String),
     /// A known path with the wrong method.
     WrongMethod,
     /// Nothing here.
@@ -333,6 +335,7 @@ impl Window {
                 self.shared.node_action(&serial, setting::RESTART, None),
                 202,
             ),
+            Route::NodeIdentity(serial) => refusable(self.shared.use_shared_identity(&serial), 202),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
         })
@@ -648,6 +651,9 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["nodes", serial, "restart"] if valid_serial(serial) => {
                 only("POST", Route::RestartNode((*serial).to_owned()))
+            }
+            ["nodes", serial, "identity"] if valid_serial(serial) => {
+                only("POST", Route::NodeIdentity((*serial).to_owned()))
             }
             ["boards", drive, "flash"] if boards::valid_drive(drive) => {
                 only("POST", Route::FlashBoard(drive.to_ascii_uppercase()))
@@ -1077,6 +1083,15 @@ mod tests {
             Route::RestartNode("N1".into())
         );
         assert_eq!(route("POST", "/api/v1/nodes/a.b/restart"), Route::NotFound);
+        assert_eq!(
+            route("POST", "/api/v1/nodes/N1/identity"),
+            Route::NodeIdentity("N1".into())
+        );
+        assert_eq!(
+            route("GET", "/api/v1/nodes/N1/identity"),
+            Route::WrongMethod
+        );
+        assert_eq!(route("POST", "/api/v1/nodes/a.b/identity"), Route::NotFound);
         assert_eq!(
             route("POST", "/api/v1/nodes/2307/update"),
             Route::UpdateNode("2307".into())
@@ -1713,6 +1728,133 @@ mod tests {
         assert_eq!(call("POST", "/api/v1/nodes/A/identify", "").0, 409);
         let unauthorised = answer(w.handle(&request("POST", "/api/v1/scan", &[], "")));
         assert_eq!(unauthorised.status, 401);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shared_identity_is_copied_and_never_shown() {
+        use crate::tunnel::message::{NodeIdentity, SharedIdentity};
+        use crate::web::model::Link;
+        use std::sync::mpsc::{channel, Receiver};
+
+        let dir = std::env::temp_dir().join(format!("roamba-identity-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        shared.load_identity(Some(dir.join("identity.bin")));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let call = |method: &str, url: &str| {
+            let a = answer(w.handle(&request(method, url, &[AUTH], "")));
+            (
+                a.status,
+                serde_json::from_slice::<Value>(&a.body).unwrap_or(Value::Null),
+            )
+        };
+        let drain = |rx: &Receiver<Message>| -> Vec<Message> { rx.try_iter().collect() };
+        let connect = |serial: &str| {
+            let (tx, rx) = channel();
+            shared.node_attached(serial, tx);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, [0, 10, 1], 1, 8);
+            rx
+        };
+        let node = |serial: &str| {
+            w.state_json()["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["serial"] == serial)
+                .cloned()
+                .unwrap()
+        };
+        const A1: [u8; 6] = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1];
+        const A9: [u8; 6] = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA9];
+        const C1: [u8; 6] = [0x28, 0xCD, 0xC1, 0x1A, 0x00, 0xC1];
+        let mut bytes = [0xA7; 38];
+        bytes[..6].copy_from_slice(&A1);
+        let identity = SharedIdentity::from_bytes(bytes);
+        let report = |active, factory, flags, bonds| {
+            Message::Identity(NodeIdentity {
+                active,
+                factory,
+                flags,
+                bonds,
+            })
+        };
+
+        // A (factory address, bonds) and B (A's imported): A1 is taken.
+        let a = connect("A");
+        let b = connect("B");
+        assert_eq!(node("A")["identity"], Value::Null, "nothing reported yet");
+        assert!(shared.radio_message("A", report(A1, A1, 2, 4)).is_none());
+        assert_eq!(drain(&a), vec![Message::IdentityGet]);
+        shared.radio_message("B", report(A1, A9, 3, 4));
+        assert!(drain(&b).is_empty());
+        shared.radio_message("A", Message::IdentityRecord(Some(identity.clone())));
+        let state = w.state_json();
+        assert_eq!(state["shared_identity"], "28:CD:C1:00:00:A1");
+        assert_eq!(state["features"]["identity"], true);
+        assert_eq!(node("B")["identity"]["shared"], true);
+        assert!(dir.join("identity.bin").exists());
+
+        // A new node with no pairings gets it by itself.
+        let n = connect("N");
+        shared.radio_message("N", report(C1, C1, 2, 0));
+        assert_eq!(drain(&n), vec![Message::IdentityPush(identity.clone())]);
+        shared.radio_message("N", Message::IdentityPushed { status: 0 });
+        shared.radio_message("N", report(A1, C1, 3, 0));
+        assert_eq!(node("N")["identity"]["shared"], true);
+
+        // One with pairings of its own waits for the owner.
+        let p = connect("P");
+        shared.radio_message("P", report(C1, C1, 2, 3));
+        assert!(drain(&p).is_empty());
+        let shown = node("P")["identity"].clone();
+        assert_eq!(shown["shared"], false);
+        assert_eq!(shown["own_bonds"], 3);
+        assert_eq!(shown["address"], "28:CD:C1:1A:00:C1");
+        let unauthorised = answer(w.handle(&request("POST", "/api/v1/nodes/P/identity", &[], "")));
+        assert_eq!(unauthorised.status, 401);
+        assert_eq!(
+            call("POST", "/api/v1/nodes/X/identity").0,
+            409,
+            "not connected"
+        );
+        assert_eq!(
+            call("POST", "/api/v1/nodes/B/identity").0,
+            409,
+            "already shared"
+        );
+        assert_eq!(call("POST", "/api/v1/nodes/P/identity").0, 202);
+        assert_eq!(drain(&p), vec![Message::IdentityPush(identity.clone())]);
+        shared.radio_message("P", Message::IdentityPushed { status: 3 });
+        assert_eq!(node("P")["identity"]["push"]["status"], "busy");
+        shared.radio_message(
+            "P",
+            Message::PairResult {
+                address: [1, 2, 3, 4, 5, 6],
+                status: 0,
+            },
+        );
+        assert_eq!(drain(&p), vec![Message::IdentityPush(identity)]);
+
+        // A restart reads it back; no key byte in the state or the log.
+        let again = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        again.load_identity(Some(dir.join("identity.bin")));
+        assert_eq!(again.identity().shared_address(), Some(A1));
+        let text = w.state_json().to_string();
+        assert!(
+            !text.contains("a7a7") && !text.contains("A7A7") && !text.contains("167"),
+            "{text}"
+        );
+        assert!(shared
+            .logs
+            .after(0)
+            .iter()
+            .all(|l| !l.text.to_ascii_lowercase().contains("a7a7") && !l.text.contains("167")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

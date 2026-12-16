@@ -7,7 +7,7 @@ const STEPS = [
   ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
   ['Flash it', 'Roamba notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
   ['Wait for it to restart', 'About 20 seconds. It comes back as a Roamba node with its own, temporary Bluetooth address.'],
-  ['Give it the shared identity', 'On the Nodes page, Set up copies the shared address and every pairing to it. Then put it in its room.'],
+  ['It joins automatically', 'When the new node connects, Roamba copies the shared Bluetooth address and every pairing to it. Then name its room on the Nodes page.'],
 ];
 
 function board() {

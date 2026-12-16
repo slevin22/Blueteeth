@@ -1,5 +1,8 @@
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
-const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27';
+const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18';
+const SHARED = '28:CD:C1:00:00:A1';
+// A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
+const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
 function dev(address, name, o) {
   return Object.assign({
@@ -13,14 +16,16 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true },
+    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true },
+    shared_identity: SHARED,
     boot_boards: [],
-    firmware_available: '0.10.0',
+    firmware_available: '0.10.1',
     pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.0', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
       { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
+      { serial: E, name: 'Garage', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1 },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair' } }),
@@ -360,7 +365,10 @@ export function createBackend() {
         setTimeout(() => { b.state = 'flashing_firmware'; }, 2500);
         setTimeout(() => { b.state = 'waiting_for_node'; }, 6000);
         setTimeout(() => {
-          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
+          const own = '2C:CF:67:11:6A:05';
+          const fresh = ident(own, own, 0, { pushing: true });
+          setTimeout(() => { Object.assign(fresh, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared identity' } }); }, 2500);
+          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, identity: fresh, bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
           joinBondSync();
           Object.assign(b, { state: 'done', serial: D });
         }, 9500);
@@ -443,6 +451,17 @@ export function createBackend() {
         if (d && d.pair_with) { const mate = state.devices.find((x) => x.address === d.pair_with); if (mate) { mate.pair_with = null; mate.label = mate.settings.name || mate.name; } }
         recompute();
         return { forgotten: true, nodes_now: now, nodes_later: syncing().length - now };
+      }
+      const idm = path.match(/^\/nodes\/([^/]+)\/identity$/);
+      if (idm && method === 'POST') {
+        const nd = nodeOf(decodeURIComponent(idm[1]));
+        if (!nd) throw err(404, 'No such node');
+        if (!nd.plugged_in) throw err(409, "The node isn't connected");
+        if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it from the Firmware box');
+        if (nd.identity.shared) throw err(409, 'This node already uses the shared identity');
+        nd.identity.pushing = true;
+        setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared identity' } }); }, 2500);
+        return { sent: true };
       }
       const nsm = path.match(/^\/nodes\/([^/]+)\/(settings|identify|restart)$/);
       if (nsm && method === 'POST') {
