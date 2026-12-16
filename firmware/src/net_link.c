@@ -123,12 +123,17 @@ static uint8_t                net_rx_buffer[NET_RX_SIZE];
 // the next SYNC, over USB or Wi-Fi): a node that drops off Wi-Fi can't say
 // why at the time.
 static char     net_first_why[56];
-static char     net_last_why[56];
+static char     net_last_why[150]; // room for a record failure's details
 static uint32_t net_first_why_ms;
 static uint32_t net_last_why_ms;
 static uint32_t net_unreported;
 static size_t                 net_rx_used;
 static uint8_t                net_plain[TUNNEL_MAX_FRAME];
+// Why the last record failed to open, with what was going on (sent in the
+// next connection's report; docs/ota.md, "frame failed to open").
+static char                   net_open_why[150];
+static uint8_t                net_last_frame_type;
+static uint32_t               net_last_frame_ms; // how long it took to handle
 static uint8_t                net_record[2 + NET_RECORD_MAX];
 // An encrypted record lwIP had no memory for. Its counter is spent, so it
 // must go before any other: it's sent again when memory frees up (a segment
@@ -374,8 +379,14 @@ static void net_send_hello(void)
     net_set_state(NET_HANDSHAKE);
 }
 
-// Opens one record from the receive buffer. Returns its total size, 0 if it
-// isn't all here yet, or -1 if it's bad.
+static void net_consume(size_t count)
+{
+    net_rx_used = rx_buffer_consume(net_rx_buffer, net_rx_used, count);
+}
+
+// Opens one record from the receive buffer, takes it out and handles its
+// frames. Returns 1 if it did, 0 if the record isn't all here yet (or a frame
+// closed the link), or -1 if it's bad.
 static int net_open_record(void)
 {
     if (net_rx_used < 2) {
@@ -383,6 +394,11 @@ static int net_open_record(void)
     }
     size_t length = (size_t)net_rx_buffer[0] | ((size_t)net_rx_buffer[1] << 8);
     if (length < NET_TAG_SIZE || length > NET_RECORD_MAX) {
+        snprintf(net_open_why, sizeof net_open_why,
+                 "record %llu: bad length %u (%u buffered; last frame 0x%02x, %lu ms)",
+                 (unsigned long long)net_rx_counter, (unsigned)length, (unsigned)net_rx_used,
+                 net_last_frame_type, (unsigned long)net_last_frame_ms);
+        printf("[net] %s\n", net_open_why);
         return -1;
     }
     if (net_rx_used < 2 + length) {
@@ -394,9 +410,34 @@ static int net_open_record(void)
     if (mbedtls_chachapoly_auth_decrypt(&net_rx, plain_length, nonce, NULL, 0,
                                         &net_rx_buffer[2 + plain_length], &net_rx_buffer[2],
                                         net_plain) != 0) {
+        // Skipped or repeated, or damaged? Try the neighbouring counters.
+        const char *probe = "neither neighbour opens it";
+        for (int delta = -1; delta <= 1; delta += 2) {
+            if (delta < 0 && net_rx_counter == 0) {
+                continue;
+            }
+            net_nonce(net_rx_counter + (uint64_t)(int64_t)delta, nonce);
+            if (mbedtls_chachapoly_auth_decrypt(&net_rx, plain_length, nonce, NULL, 0,
+                                                &net_rx_buffer[2 + plain_length],
+                                                &net_rx_buffer[2], net_plain) == 0) {
+                probe = delta > 0 ? "opens with the next counter" : "opens with the last counter";
+            }
+        }
+        snprintf(net_open_why, sizeof net_open_why,
+                 "record %llu: %u bytes failed its check, %s (%u buffered; last frame 0x%02x, %lu ms)",
+                 (unsigned long long)net_rx_counter, (unsigned)length, probe,
+                 (unsigned)net_rx_used, net_last_frame_type, (unsigned long)net_last_frame_ms);
+        printf("[net] %s\n", net_open_why);
         return -1;
     }
     net_rx_counter++;
+    // Take the record out before handling its frames. A handler that asks
+    // the radio something (SYNC reads the signal strength) waits in the CYW43
+    // driver's ioctl, which hands lwIP any packets that arrive meanwhile, so
+    // net_on_receive() runs again from inside the handler. Left in the buffer,
+    // the record was opened a second time with the next counter and failed
+    // ("a frame failed to open", docs/ota.md). Its plaintext is in net_plain.
+    net_consume(2 + length);
 
     size_t offset = 0;
     while (offset < plain_length) {
@@ -407,22 +448,24 @@ static int net_open_record(void)
                 frame.type == TUNNEL_TYPE_WIFI_SCAN) {
                 continue; // keys are only ever set over USB
             }
+            uint32_t started = net_now_ms();
             tunnel_node_on_frame(&frame);
+            uint32_t took       = net_now_ms() - started;
+            net_last_frame_type = frame.type;
+            net_last_frame_ms   = took;
+            if (took > 50) {
+                printf("[net] frame type 0x%02x took %lu ms\n", frame.type, (unsigned long)took);
+            }
             if (net_state != NET_READY) {
                 return 0; // the frame closed the link: the buffer is gone
             }
         }
     }
     net_record_ms = net_now_ms();
-    return (int)(2 + length);
+    return 1;
 }
 
-static void net_consume(size_t count)
-{
-    net_rx_used = rx_buffer_consume(net_rx_buffer, net_rx_used, count);
-}
-
-static void net_process(void)
+static void net_process_now(void)
 {
     if (net_state == NET_HANDSHAKE) {
         if (net_rx_used < NET_ANSWER_SIZE) {
@@ -440,16 +483,29 @@ static void net_process(void)
         printf("[net] connected to the service\n");
     }
     while (net_state == NET_READY) {
-        int size = net_open_record();
-        if (size < 0) {
-            net_close("a frame failed to open (wrong key?)");
+        int opened = net_open_record();
+        if (opened < 0) {
+            net_close(net_open_why);
             return;
         }
-        if (size == 0 || net_state != NET_READY) {
+        if (opened == 0) {
             return;
         }
-        net_consume((size_t)size);
     }
+}
+
+// Opens what has arrived. Not again from inside itself: a frame handler can
+// lead to net_on_receive() (see net_open_record()), which then only adds to
+// the buffer, and this call's loop opens what came.
+static void net_process(void)
+{
+    static bool processing;
+    if (processing) {
+        return;
+    }
+    processing = true;
+    net_process_now();
+    processing = false;
 }
 
 // =============================================================================

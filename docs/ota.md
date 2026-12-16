@@ -187,6 +187,37 @@ USB it works every time. What was found on node B, and what's fixed but not yet 
 
 Nodes now: A 0.11.5 (USB), B 0.11.6 (USB). 0.11.7 is built and committed.
 
+**Retested 2026-12-16 evening (both nodes on 0.11.19, B on Wi-Fi only).** Sending B 0.11.19
+again (the same version is accepted; only older is refused) failed at 40%, 26 s in: the service
+heard nothing for 5 s and closed the link ("The link to the node dropped during the update;
+nothing changed"). B did not reset (no reset report) and was back on Wi-Fi 15 s later,
+reporting its last link "closed 93 s after start: Wi-Fi down": the node itself lost the Wi-Fi
+connection mid-transfer, not the TCP session. Suspect: the flash writes. Each 4 KB erase and
+each 256-byte program runs in `flash_safe_execute` with both cores and interrupts held off
+(`ota_write_page`), about 160 erases and 2,570 programs for a 657 KB image, while the CYW43
+driver needs servicing. Over USB the same writes are harmless. Next: log the CYW43 link status
+and the longest flash hold in the LOG sent after a dropped link, and try erasing ahead in small
+steps between network polls.
+
+**"A frame failed to open" after an update restart: found and fixed (0.11.24).** The first
+Wi-Fi session after an update restart often closed 20–35 s in with "a frame failed to open
+(wrong key?)", on both nodes. 0.11.21–0.11.23 put the details in the close reason: record 2
+failed its check, but opened with the previous counter, and its bytes were the same as
+record 1's (the SYNC), while the last finished frame was the opening PING. So SYNC's record
+was opened twice. The cause: SYNC's handler reads the Wi-Fi signal strength, a CYW43 ioctl,
+and while the driver waits for the answer it hands lwIP any packets that arrive. lwIP then
+calls `net_on_receive()` again from inside the handler, and that call opened the record still
+at the front of the buffer with the next counter. After an update the first SYNC also confirms
+the image and stores the minimum version (flash writes), which leaves time for more packets to
+arrive, so it showed up mostly then. 0.11.24 takes each record out of the buffer before its
+frames are handled and doesn't open records from inside a frame handler (the outer call opens
+what arrived). Also since 0.11.21: a record that fails says whether a neighbouring counter
+opens it. Service: over Wi-Fi a node now has 190 s to come back after an update restart (its
+trial is 180 s), instead of 30 s. Tested: four updates of node B to 0.11.24 over Wi-Fi, all
+confirmed, none with the error. Still open: in two of the four, the first session went silent
+both ways for 5 s (28 s and 58 s after start) and reconnected within seconds; the node reported
+"nothing from the service for 5 s", with Wi-Fi still up.
+
 ### Later the same night: extra resets after an update restart
 
 Updating over USB, a node sometimes resets once or twice more within ~10 s of restarting

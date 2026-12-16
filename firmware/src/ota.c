@@ -13,6 +13,7 @@
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
 #include "hardware/structs/watchdog.h"
+#include "pico/time.h"
 #include "hardware/watchdog.h"
 #include "mbedtls/sha256.h"
 #include "pico/bootrom.h"
@@ -263,14 +264,20 @@ void ota_service_reached(void)
     // rom_explicit_buy() already holds flash access off itself
     // (flash_safe_execute); wrapping it again leaves interrupts disabled
     // (pico-sdk issue #3298).
+    uint32_t    started = to_ms_since_boot(get_absolute_time());
     int         result = rom_explicit_buy(ota_workarea, sizeof ota_workarea);
+    printf("[ota] explicit buy took %lu ms\n",
+           (unsigned long)(to_ms_since_boot(get_absolute_time()) - started));
     boot_info_t info;
     bool pending = rom_get_boot_info(&info) &&
                    (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     printf("[ota] new image %s (%d)\n", pending ? "NOT confirmed" : "confirmed", result);
     if (!pending) {
         resets_note(RESET_STATE_CONFIRMED);
+        started = to_ms_since_boot(get_absolute_time());
         ota_store_minimum();
+        printf("[ota] storing the minimum took %lu ms\n",
+               (unsigned long)(to_ms_since_boot(get_absolute_time()) - started));
         ota_watchdog_start(); // the trial's watchdog is done with
     }
 #endif
