@@ -482,3 +482,22 @@ fn room_vectors_decode_to_the_documented_fields() {
         ])
     );
 }
+
+/// The reconnect-over-Bluetooth vectors (§16).
+#[test]
+fn dev_drop_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let pad = [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2];
+    let drop = named(&frames, "dev_drop");
+    let message = Message::decode(drop.frame.kind, &drop.frame.payload).unwrap();
+    assert_eq!(message, Message::DevDrop { address: pad });
+    assert_eq!(message.encode().unwrap(), drop.frame.payload);
+    let dropped = named(&frames, "dev_dropped");
+    assert_eq!(
+        Message::decode(dropped.frame.kind, &dropped.frame.payload).unwrap(),
+        Message::DevDropped {
+            address: pad,
+            status: 1,
+        }
+    );
+}

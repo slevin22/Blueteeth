@@ -76,6 +76,12 @@ frame handoff 69 36 106 023cfa060000c2ae1e 524d4500240009006a000000023cfa060000c
 # NODE_SETTINGS with the §14 keys: 8 devices, light on, weak link below -85 dBm, refuse 10 s, handoff below -80 dBm for 3 s, cooldown 30 s
 frame node_settings_room 127 37 107 0101080201010401ab05010a0601b007010308011e 524d7f00250015006b0000000101080201010401ab05010a0601b007010308011e093b
 
+# §16 (firmware 0.11.1): reconnect a device over Bluetooth
+# DEV_DROP: 3C:FA:06:00:00:C2
+frame dev_drop 75 38 108 3cfa060000c2 524d4b00260006006c0000003cfa060000c2e9d7
+# DEV_DROPPED: 3C:FA:06:00:00:C2, status 1 (not connected on this node)
+frame dev_dropped 76 39 109 3cfa060000c201 524d4c00270007006d0000003cfa060000c201c303
+
 # Frames back to back
 stream back_to_back 524d01000100080040420f0001000004000500086ef4524d120001020900efcdab89000180807f7f000000a630524d02000000000000000000dcd9 hello,input,sync
 # Junk first, including a lone 0x52 and a magic with no valid header after it

@@ -87,6 +87,8 @@ pub mod kind {
     pub const IDENTITY_RECORD: u8 = 0x48;
     pub const IDENTITY_PUSH: u8 = 0x49;
     pub const IDENTITY_PUSHED: u8 = 0x4A;
+    pub const DEV_DROP: u8 = 0x4B;
+    pub const DEV_DROPPED: u8 = 0x4C;
     pub const NODE_SETTINGS: u8 = 0x7F;
 }
 
@@ -690,6 +692,20 @@ pub enum Message {
         /// The node's cooldown for it.
         seconds: u8,
     },
+    /// Service → node: drop the link to this device but keep its pairing,
+    /// so it connects again (firmware 0.11.1, §16).
+    DevDrop {
+        /// The device's address (an LE bond's identity address).
+        address: [u8; 6],
+    },
+    /// Node → service: the answer to `DEV_DROP`.
+    DevDropped {
+        /// The device's address.
+        address: [u8; 6],
+        /// 0 dropped (`DEV_DISCONNECTED` follows), 1 not connected on this
+        /// node.
+        status: u8,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -1072,6 +1088,8 @@ impl Message {
             Self::IdentityRecord(_) => kind::IDENTITY_RECORD,
             Self::IdentityPush(_) => kind::IDENTITY_PUSH,
             Self::IdentityPushed { .. } => kind::IDENTITY_PUSHED,
+            Self::DevDrop { .. } => kind::DEV_DROP,
+            Self::DevDropped { .. } => kind::DEV_DROPPED,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -1410,6 +1428,13 @@ impl Message {
                 }
             }
             kind::IDENTITY_PUSHED => Self::IdentityPushed { status: c.u8()? },
+            kind::DEV_DROP => Self::DevDrop {
+                address: c.array()?,
+            },
+            kind::DEV_DROPPED => Self::DevDropped {
+                address: c.array()?,
+                status: c.u8()?,
+            },
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -1649,6 +1674,10 @@ impl Message {
             | Self::BondPushed {
                 address,
                 status: value,
+            }
+            | Self::DevDropped {
+                address,
+                status: value,
             } => {
                 out.extend_from_slice(address);
                 out.push(*value);
@@ -1667,7 +1696,9 @@ impl Message {
                 out.push(*prompt);
                 out.extend_from_slice(&passkey.to_le_bytes());
             }
-            Self::BondDelete { address } => out.extend_from_slice(address),
+            Self::BondDelete { address } | Self::DevDrop { address } => {
+                out.extend_from_slice(address);
+            }
             Self::BondRecord(record) | Self::BondPush(record) => {
                 out.extend_from_slice(record.as_bytes());
             }
@@ -2268,6 +2299,27 @@ mod tests {
             Message::decode(kind::IDENTITY_PUSHED, &[3]).unwrap(),
             Message::IdentityPushed { status: 3 }
         );
+    }
+
+    #[test]
+    fn dev_drop_messages_match_the_layout() {
+        let drop = Message::DevDrop { address: ADDRESS };
+        assert_eq!(drop.kind(), 0x4B);
+        assert_eq!(drop.encode().unwrap(), ADDRESS);
+        assert_eq!(Message::decode(kind::DEV_DROP, &ADDRESS).unwrap(), drop);
+        assert!(Message::decode(kind::DEV_DROP, &ADDRESS[..5]).is_err());
+        let dropped = Message::DevDropped {
+            address: ADDRESS,
+            status: 1,
+        };
+        let payload = [&ADDRESS[..], &[1]].concat();
+        assert_eq!(dropped.kind(), 0x4C);
+        assert_eq!(dropped.encode().unwrap(), payload);
+        assert_eq!(
+            Message::decode(kind::DEV_DROPPED, &payload).unwrap(),
+            dropped
+        );
+        assert!(Message::decode(kind::DEV_DROPPED, &ADDRESS).is_err());
     }
 
     #[test]

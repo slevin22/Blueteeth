@@ -673,3 +673,4 @@ another (§14 decides which).
   instead of reconnecting, needs a press of its home button. The window says so.
 - Nodes before 0.11.1 ignore `DEV_DROP` (an `ERROR` for an unknown type); the service offers
   the button only for devices on 0.11.1 or later.
+- `vectors.txt`: `dev_drop`, `dev_dropped`.
