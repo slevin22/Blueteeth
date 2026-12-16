@@ -18,6 +18,10 @@ enum {
     LINK_FRAME  = LINK_HEADER + LINK_MAX_PAYLOAD + LINK_CRC,
     LOG_INFO    = 3,
     LOG_DEBUG   = 4,
+    // A frame arrives in one burst; a part-frame stalled this long is
+    // abandoned (the sender stopped mid-frame), so it can't swallow what
+    // comes next, such as typed commands.
+    LINK_STALL_US = 200000,
 };
 
 static link_frame_fn     link_handler;
@@ -26,6 +30,7 @@ static uint16_t          link_seq;
 static volatile bool     link_active;
 static uint8_t           link_rx[LINK_FRAME];
 static size_t            link_rx_length;
+static uint32_t          link_rx_last; // when the last byte of a part-frame came
 static uint8_t           link_tx[LINK_FRAME];
 
 // CRC-16/CCITT-FALSE (protocol/tunnel.md §2.3).
@@ -107,6 +112,12 @@ static void link_resync(void)
 
 bool link_on_byte(uint8_t byte)
 {
+    uint32_t now = link_now_us();
+    if (link_rx_length > 0 && now - link_rx_last > LINK_STALL_US) {
+        memset(link_rx, 0, link_rx_length);
+        link_rx_length = 0;
+    }
+    link_rx_last = now;
     if (link_rx_length == 0 && byte != 'R') {
         return false;
     }
