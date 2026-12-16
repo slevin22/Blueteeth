@@ -46,6 +46,14 @@ enum {
     TUNNEL_TYPE_WIFI_SCAN        = 0x75, // service → node: no payload
     TUNNEL_TYPE_WIFI_SCAN_RESULT = 0x76, // node → service: see protocol/tunnel.md §8
 
+    // Firmware updates (docs/ota.md, protocol/tunnel.md §9).
+    TUNNEL_TYPE_UPDATE_BEGIN = 0x77, // service → node: size u32, sha256[32], version u8×3
+    TUNNEL_TYPE_UPDATE_READY = 0x78, // node → service: status u8, chunk u16
+    TUNNEL_TYPE_UPDATE_DATA  = 0x79, // service → node: offset u32, data
+    TUNNEL_TYPE_UPDATE_ACK   = 0x7A, // node → service: next offset u32, status u8
+    TUNNEL_TYPE_UPDATE_END   = 0x7B, // service → node: no payload
+    TUNNEL_TYPE_UPDATE_DONE  = 0x7C, // node → service: status u8
+
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
 

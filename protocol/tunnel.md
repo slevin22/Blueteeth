@@ -377,3 +377,9 @@ connected, by USB or Wi-Fi.
   couldn't scan), count u8, then per network (strongest first, one entry per name, hidden
   networks left out, at most 24): rssi i8 (dBm), secured u8 (0 = open), channel u8, ssid_len u8,
   ssid.
+
+## 9. Firmware updates (firmware 0.9)
+
+Messages 0x77–0x7C update a node's firmware over either link. The layout, flow and statuses
+are in `docs/ota.md` §3. All integers are little-endian. A node built without update support
+answers them with `ERROR` (unknown type).

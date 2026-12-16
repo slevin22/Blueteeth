@@ -36,6 +36,9 @@
 #include "pico/unique_id.h"
 #if ROAMBA_USB_LINK
 #include "usb_link.h"
+#if ROAMBA_OTA
+#include "ota.h"
+#endif
 #endif
 
 // =============================================================================
@@ -156,6 +159,9 @@ int main(void)
     btstack_run_loop_add_timer(&m1_led_timer);
 
     console_init();
+#if ROAMBA_OTA
+    ota_init();
+#endif
     identity_power_on();
 #if ROAMBA_WIFI
     wifi_init();

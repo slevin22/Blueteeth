@@ -24,6 +24,9 @@
 #include "report_log.h"
 #if ROAMBA_USB_LINK
 #include "usb_link.h"
+#if ROAMBA_OTA
+#include "ota.h"
+#endif
 #endif
 #if ROAMBA_WIFI
 #include "net_link.h"
@@ -212,6 +215,9 @@ static void console_execute(const char *line)
 #if ROAMBA_USB_LINK
     } else if (strcmp(line, "usb") == 0) {
         usb_link_print_status();
+#if ROAMBA_OTA
+        ota_print_status();
+#endif
 #endif
     } else if (strcmp(line, "reboot") == 0) {
         console_reboot();

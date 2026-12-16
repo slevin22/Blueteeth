@@ -29,8 +29,7 @@ stays built into the image (no separate CYW43 partition): one file per update.
 
 - Built with `PICO_CRT0_IMAGE_TYPE_TBYB=1`: a newly installed image boots on trial.
 - On a boot after an update (`rom_get_last_boot_type() == BOOT_TYPE_FLASH_UPDATE`) the node
-  calls `rom_explicit_buy` once it's working: Bluetooth stack up and either the USB tunnel open
-  or Wi-Fi joined. If that doesn't happen within the bootrom's trial window (16.7 s), the
+  calls `rom_explicit_buy` when the service first talks to it (a SYNC over USB or Wi-Fi). If that doesn't happen within the bootrom's trial window (16.7 s), the
   watchdog restarts it into the previous image. A bad update therefore can't leave a node
   stuck, and BOOTSEL (in ROM) always remains as a last resort.
 - Not signed. Secure boot needs OTP fuses to be burned, which can't be undone; not worth it
@@ -43,23 +42,25 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 
 | ID | Name | Direction | Payload |
 |---|---|---|---|
-| 0x77 | `UPDATE_BEGIN` | service → node | size u32, sha256 [32], version major/minor/patch u8×3 |
-| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table), chunk u16 (largest data chunk it accepts) |
+| 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3 (39 bytes) |
+| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request), chunk u16 LE (largest data chunk it accepts) |
 | 0x79 | `UPDATE_DATA` | service → node | offset u32, data (≤ chunk bytes) |
-| 0x7A | `UPDATE_ACK` | node → service | offset u32 of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error) |
+| 0x7A | `UPDATE_ACK` | node → service | offset u32 LE of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error, 3 not started) |
 | 0x7B | `UPDATE_END` | service → node | none |
-| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error) |
+| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started) |
 
 - The image sent is the binary for partition A/B, taken from the build's UF2 (family
   `rp2350-arm-s`, blocks in address order, gaps filled with 0xFF). The service checks the UF2's
   family and that it's a Roamba image before sending.
 - `UPDATE_BEGIN`: the node finds the other partition with `rom_get_uf2_target_partition`,
-  checks the size fits, and answers `UPDATE_READY`. Controllers on the node are disconnected
-  first: erasing and writing flash stops code running from flash on both cores, which would
-  break Bluetooth timing. They reconnect on their own after the restart (about 20 s in all).
-- `UPDATE_DATA` is acknowledged one at a time (`UPDATE_ACK`), with the chunk set to 1024 bytes.
-  The node erases each 4 KB sector as it reaches it and writes in 256-byte pages
-  (`rom_flash_op`, absolute addresses).
+  checks the size fits, and answers `UPDATE_READY`. Controllers stay connected while it
+  writes: each erase or write holds both cores off flash for at most a few tens of ms
+  (`flash_safe_execute`, as BTstack's own storage does), which the Bluetooth chip rides out.
+  They drop only for the restart at the end.
+- `UPDATE_DATA` is acknowledged one at a time (`UPDATE_ACK`); the chunk is 1024 bytes. Every
+  chunk but the last must be the full chunk size, at the offset the node asked for. The node
+  erases each 4 KB sector as it reaches it and writes 256-byte pages (absolute flash offsets);
+  the last page is padded with 0xFF. On status 1 the service resends from the offset given.
 - `UPDATE_END`: the node hashes the whole written image (SHA-256 by the RP2350's hardware,
   `pico_sha256`) and compares with `UPDATE_BEGIN`'s. On a match it answers `UPDATE_DONE` 0,
   waits ~200 ms for that to leave, and restarts into the new partition with

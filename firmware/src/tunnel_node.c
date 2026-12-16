@@ -22,6 +22,9 @@
 #include "net_link.h"
 #include "wifi.h"
 #endif
+#if ROAMBA_OTA
+#include "ota.h"
+#endif
 
 // =============================================================================
 // Constants
@@ -299,8 +302,21 @@ void tunnel_node_wifi_scan_done(bool ok)
 }
 #endif
 
+#if ROAMBA_OTA
+static btstack_timer_source_t tunnel_node_ota_timer;
+
+static void tunnel_node_ota_restart(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    ota_restart();
+}
+#endif
+
 static void tunnel_node_on_sync(void)
 {
+#if ROAMBA_OTA
+    ota_service_reached(); // a new image on trial is working: keep it
+#endif
     tunnel_node_send_hello();
 #if ROAMBA_WIFI
     tunnel_node_send_wifi_status();
@@ -585,6 +601,28 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         tunnel_node_send(TUNNEL_TYPE_WIFI_SETUP_DONE, 1, time_us_32());
         break;
     }
+#endif
+#if ROAMBA_OTA
+    case TUNNEL_TYPE_UPDATE_BEGIN:
+        tunnel_node_send(TUNNEL_TYPE_UPDATE_READY,
+                         ota_on_begin(frame->payload, frame->length, tunnel_node_payload),
+                         time_us_32());
+        break;
+    case TUNNEL_TYPE_UPDATE_DATA:
+        tunnel_node_send(TUNNEL_TYPE_UPDATE_ACK,
+                         ota_on_data(frame->payload, frame->length, tunnel_node_payload),
+                         time_us_32());
+        break;
+    case TUNNEL_TYPE_UPDATE_END:
+        tunnel_node_payload[0] = ota_on_end();
+        tunnel_node_send(TUNNEL_TYPE_UPDATE_DONE, 1, time_us_32());
+        if (tunnel_node_payload[0] == OTA_DONE_OK) {
+            // Give UPDATE_DONE time to leave, then restart into the new image.
+            btstack_run_loop_set_timer_handler(&tunnel_node_ota_timer, tunnel_node_ota_restart);
+            btstack_run_loop_set_timer(&tunnel_node_ota_timer, 300);
+            btstack_run_loop_add_timer(&tunnel_node_ota_timer);
+        }
+        break;
 #endif
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:
