@@ -36,12 +36,29 @@ and rumble reaches the controller.
   separately.
 - Each rumble motor runs on its own and stops.
 
+## Every firmware (plan step 1, 2026-12-15)
+
+The profile now reads all three Xbox report layouts, chosen from the descriptor
+(research: `docs/research/controllers-steam-xbox-generic.md` §3–4):
+
+| Layout | Controllers | Right stick | Triggers | View | Xbox button |
+|---|---|---|---|---|---|
+| W | One S 0x02E0 original firmware, 8BitDo X-input | Rx/Ry | Z/Rz | button 7 (10 in order) | report 2, System Main Menu |
+| A | One S 0x02FD, Elite 2 0x0B05 (Classic firmware 4) | Z/Rz | Brake/Accelerator | Consumer AC Back | report 2 AC Home, or button 13 |
+| B | BLE firmware 5: 0x0B20, 0x0B13, 0x0B22 | Z/Rz | Brake/Accelerator | button 11 | button 13 |
+
+Layout W is only used when the IDs say Microsoft, since many generic pads look like it.
+Unit tests cover W and A with descriptors built from the research tables; only B is
+checked on hardware (the owner has a Series controller). Re-checked after the change (2026-12-15):
+all 17 buttons, both triggers to full and both sticks to every edge still pass.
+
 ## Known limits
 
 - Share has no Xbox 360 equivalent and is dropped. The trigger rumble motors aren't
   used (Xbox 360 has none).
-- Older controller firmware (other button layouts) stays on passthrough until mapped.
-- Classic-only Xbox controllers have no IDs yet; the layout check alone decides.
+- Layouts W and A are untested on hardware.
+- Elite paddles and the Elite profile byte are ignored: with a profile active the
+  controller sends paddles as the buttons they're set to.
 
 ## Results
 

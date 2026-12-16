@@ -33,7 +33,7 @@ pub enum Converter {
     /// Reports go out unchanged.
     Passthrough,
     /// Xbox Wireless reports become Xbox 360 reports.
-    Xbox(xbox::Converter),
+    Xbox(Box<xbox::Converter>),
 }
 
 /// A device ready to export, and how to convert its reports.
@@ -78,7 +78,7 @@ pub fn build(dev: &DevConnected, outputs: Sender<Message>) -> Result<Presented, 
     if let Some(converter) = xbox::Converter::for_device(dev) {
         return Ok(Presented {
             device: xbox::device(dev, outputs)?,
-            converter: Converter::Xbox(converter),
+            converter: Converter::Xbox(Box::new(converter)),
         });
     }
     Ok(Presented {

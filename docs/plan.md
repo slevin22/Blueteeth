@@ -275,6 +275,22 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
    - **Out of scope (owner, 2026-12-15): DualShock 3.** Pairing needs a USB host to write the host address, it uses no Bluetooth security, and stock Windows barely supports it even wired.
    - Research notes for each family: `docs/research/controllers-*.md`.
 
+**Controller profile order (from the research, 2026-12-15).** Hardware the owner can test: Xbox Series (BLE), Switch Joy-Con pair, Joy-Con 2 pair. Everything else is written from other projects' documented formats and marked untested until tried on a real controller.
+
+| # | Work | Needs | Testable here |
+|---|---|---|---|
+| 1 | **Xbox, all firmware:** pick the layout from the descriptor (W: 0x02E0/8BitDo X-input, 10 buttons, Z/Rz triggers; A: 0x02FD/Elite 0x0B05, Brake/Accel, View on Consumer AC Back; B: BLE 5.x, done). Never pass Xbox pads through: `xinputhid` gives XInput only to Microsoft's own Bluetooth/GIP devices. Elite paddles and Share have no Xbox 360 slot (later: a small companion HID device). Elite 2 BLE wants acknowledged writes. | service only | Series (B) |
+| 2 | **`GET_REPORT` in the tunnel** (service asks, node reads with `hid_host_send_get_report` / HOGP read, replies). | protocol, firmware, service | yes |
+| 3 | **Generic gamepads → Xbox 360 by default:** a Game Pad/Joystick collection with two sticks, a hat and ≥10 buttons, no wheel/flight usages. Wheels, flight and arcade sticks pass through. Per-device override; never present both. | service | with any generic pad |
+| 4 | **PlayStation:** DS4 (easiest), DualSense, DualSense Edge as their wired USB versions, HID interface only (no audio). Needs #2 for gyro calibration and DualSense firmware info. Never forward pairing or firmware-update writes. | service (+#2) | no |
+| 5 | **Switch Pro Controller and Joy-Con pair → a virtual wired Pro Controller (057E:2009)** (owner wants the Switch Pro explicitly); the service runs the init sequence, answers the USB `0x80` handshake and Steam's device-info/SPI reads from a cache. NSO pads use the same code. | service | Joy-Con pair |
+| 6 | **Steam Controllers (2015 BLE 0x1106, 2026 BLE 0x1303) → Xbox 360**, lizard mode off by feature writes (2026: resend every 3 s or disable the watchdog). Presenting the wired Steam Controller to Steam needs #2 and is risky (firmware pushes); later. | service | no |
+| 7 | **Joy-Con 2 / Switch 2 Pro:** new node firmware (plain GATT client to Nintendo's service, ATT MTU ≥ 67, no SMP; Nintendo's own pairing for reconnect), presented as a Switch Pro Controller. Gyro scale and rumble encoding to measure. | firmware + service | Joy-Con 2 pair |
+
+| 8 | **Wii U Pro Controller** (owner wants it, 2026-12-15) → Xbox 360: it has no wired form to present. Needs Wii-style binary-PIN pairing in the node firmware (PIN = host address bytes) and the Wiimote extension protocol. | firmware + service | no |
+
+Not planned: Wii Remote, DualShock 3.
+
 **Required for v1 (owner, 2026-12-15): all common controllers must work as intended** — Xbox and PlayStation for certain, ideally the Steam Controller, plus generic gamepads. Nintendo Switch controllers are wanted but **low priority**. "As intended" means every control (triggers included), the input path games and Steam expect (XInput for Xbox; native DualSense/DS4 and Switch Pro support in Steam), and extras such as rumble. Each family is checked control by control in Windows before it counts as supported.
 3. **"Act as Xbox 360" (opt-in, any controller).** Map any gamepad to an emulated Xbox 360 controller for maximum game compatibility. This loses gyro and other extras.
 

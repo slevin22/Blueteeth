@@ -1,5 +1,5 @@
-//! Xbox Wireless controllers (Xbox One S, Series X|S, Elite 2 on current
-//! firmware), presented as a wired Xbox 360 controller.
+//! Xbox Wireless controllers (Xbox One S, Series X|S, Elite 2, on every
+//! firmware generation), presented as a wired Xbox 360 controller.
 //!
 //! Over Bluetooth LE these controllers are HID devices whose triggers use
 //! the Simulation Controls usages Brake and Accelerator. Windows' generic
@@ -8,10 +8,23 @@
 //! with every control, the way the controller is meant to work.
 //!
 //! The Bluetooth report is read through its own report descriptor
-//! ([`InputMap`]), so the profile doesn't depend on fixed offsets. Button
-//! numbers are those of the firmware 5 layout (15 buttons, plus Share as
-//! Consumer Record), as SDL maps them. Rumble follows the controller's
-//! rumble report as the Linux `xpadneo` driver sends it.
+//! ([`InputMap`]), so the profile doesn't depend on fixed offsets, and the
+//! layout is chosen from the descriptor, not the product ID (SDL does the
+//! same). There are three (`docs/research/controllers-steam-xbox-generic.md`
+//! §3–4):
+//!
+//! - **W** ("Windows mode": One S 0x02E0 original firmware, 8BitDo X-input):
+//!   right stick on Rx/Ry, triggers on Z/Rz, 10 buttons in order, Xbox
+//!   button as System Main Menu in report 2.
+//! - **A** (One S 0x02FD, Elite 2 0x0B05, Classic firmware 4): triggers on
+//!   Brake/Accelerator, 15 buttons, View as Consumer AC Back, Xbox button as
+//!   Consumer AC Home in report 2 (or button 13).
+//! - **B** (BLE firmware 5: 0x0B20, 0x0B13, 0x0B22): as A, but View is
+//!   button 11 and Xbox button 13. Verified on hardware (Series, 0x0B13).
+//!
+//! Share and the Elite paddles have no Xbox 360 button and are dropped; an
+//! Elite with a profile active sends its paddles as the buttons they're set
+//! to. Rumble is report 3 on every firmware, as `xpadneo` and SDL send it.
 
 // =============================================================================
 // Imports
@@ -40,32 +53,62 @@ mod usage {
     pub const X           : u16 = 0x30;
     pub const Y           : u16 = 0x31;
     pub const Z           : u16 = 0x32;
+    pub const RX          : u16 = 0x33;
+    pub const RY          : u16 = 0x34;
     pub const RZ          : u16 = 0x35;
     pub const HAT_SWITCH  : u16 = 0x39;
     pub const ACCELERATOR : u16 = 0xC4;
     pub const BRAKE       : u16 = 0xC5;
 }
 
-/// Firmware 5 button numbers (Button page, 1-based) and the Xbox 360
-/// button each becomes. Share (Consumer Record) has no Xbox 360 button.
+/// Usages on the Consumer page.
 #[rustfmt::skip]
-const BUTTONS: [(u16, u16); 11] = [
+mod consumer {
+    pub const AC_HOME : u16 = 0x223;
+    pub const AC_BACK : u16 = 0x224;
+}
+
+/// Generic Desktop System Main Menu: layout W's Xbox button.
+const SYSTEM_MAIN_MENU: u16 = 0x85;
+
+/// Layouts A and B: buttons (Button page, 1-based) and the Xbox 360 button
+/// each becomes, in Linux's gamepad order as SDL maps them. Buttons 3, 6, 9
+/// and 10 are unused.
+#[rustfmt::skip]
+const BUTTONS_15: [(u16, u16); 8] = [
     (1,  button::A),
     (2,  button::B),
     (4,  button::X),
     (5,  button::Y),
     (7,  button::LB),
     (8,  button::RB),
-    (11, button::BACK),
     (12, button::START),
-    (13, button::GUIDE),
     (14, button::LEFT_STICK),
-    (15, button::RIGHT_STICK),
 ];
 
-/// The firmware 5 report has 15 buttons; older layouts have other counts
-/// and other numbering, so they stay on passthrough until mapped.
-const BUTTON_COUNT: u16 = 15;
+/// Layouts A and B have exactly 15 buttons.
+const BUTTON_COUNT_15: u16 = 15;
+
+/// Layouts A and B: right stick click.
+const BUTTON_15_RIGHT_STICK: (u16, u16) = (15, button::RIGHT_STICK);
+/// Layout B: View and Xbox are buttons. Layout A may send Xbox as 13 too.
+const BUTTON_15_VIEW: (u16, u16) = (11, button::BACK);
+const BUTTON_15_GUIDE: (u16, u16) = (13, button::GUIDE);
+
+/// Layout W: 10 buttons in order.
+#[rustfmt::skip]
+const BUTTONS_10: [(u16, u16); 10] = [
+    (1,  button::A),
+    (2,  button::B),
+    (3,  button::X),
+    (4,  button::Y),
+    (5,  button::LB),
+    (6,  button::RB),
+    (7,  button::BACK),
+    (8,  button::START),
+    (9,  button::LEFT_STICK),
+    (10, button::RIGHT_STICK),
+];
 
 /// Hat switch directions from north clockwise, as Xbox 360 D-pad bits.
 #[rustfmt::skip]
@@ -98,9 +141,22 @@ mod rumble {
 // Types
 // =============================================================================
 
-/// Where the controls are in the controller's input report.
+/// Which of the three Xbox report layouts a controller uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// One S original firmware, 8BitDo X-input: Z/Rz triggers, 10 buttons.
+    W,
+    /// Classic firmware 4: Brake/Accelerator, View as Consumer AC Back.
+    A,
+    /// BLE firmware 5: Brake/Accelerator, View and Xbox as buttons.
+    B,
+}
+
+/// Where the controls are in the controller's reports, and the state built
+/// from them (the Xbox button can arrive in a report of its own).
 #[derive(Debug, Clone)]
 pub struct Converter {
+    layout: Layout,
     uses_report_ids: bool,
     report_id: u8,
     left_x: Field,
@@ -110,7 +166,12 @@ pub struct Converter {
     left_trigger: Field,
     right_trigger: Field,
     hat: Field,
+    /// Fields in the main report that press Xbox 360 buttons.
     buttons: Vec<(Field, u16)>,
+    /// The Xbox button when it has a report of its own (layouts W, A).
+    guide: Option<Field>,
+    guide_held: bool,
+    state: State,
 }
 
 /// Sends the host's rumble to the controller.
@@ -190,13 +251,13 @@ impl DeviceHandler for RumbleHandler {
 // =============================================================================
 
 impl Converter {
-    /// The converter for `dev` if it's an Xbox Wireless controller with the
-    /// firmware 5 report layout, else `None`.
+    /// The converter for `dev` if it's an Xbox controller with a known
+    /// layout, else `None`.
     pub fn for_device(dev: &DevConnected) -> Option<Self> {
         let is_microsoft = dev.id_source == IdSource::UsbIf && dev.vendor_id == MICROSOFT_VENDOR_ID;
-        // Without IDs (Classic devices so far), the layout alone decides:
-        // no other device family reports Brake and Accelerator plus 15
-        // buttons.
+        // Without IDs the layout alone decides, and only the Brake and
+        // Accelerator layouts are distinctive enough: plenty of generic pads
+        // look like layout W.
         if !is_microsoft && dev.id_source != IdSource::Unknown {
             return None;
         }
@@ -212,50 +273,115 @@ impl Converter {
                 return None;
             }
         };
-        let converter = Self::from_map(&map);
-        if converter.is_none() && is_microsoft {
-            warn!(
-                "dev {}: Microsoft device {:04x}:{:04x} without the known Xbox layout; passed through",
+        let converter = Self::from_map(&map).filter(|c| is_microsoft || c.layout != Layout::W);
+        match &converter {
+            Some(c) => debug!("dev {}: Xbox layout {:?}", dev.dev, c.layout),
+            None if is_microsoft => warn!(
+                "dev {}: Microsoft device {:04x}:{:04x} without a known Xbox layout; passed through",
                 dev.dev, dev.vendor_id, dev.product_id
-            );
+            ),
+            None => {}
         }
         converter
     }
 
+    /// The controls of whichever layout `map` has.
     fn from_map(map: &InputMap) -> Option<Self> {
         let desktop = |usage| map.find(page::GENERIC_DESKTOP, usage);
         let left_x = desktop(usage::X)?;
         let report_id = left_x.report_id;
-        let in_report = |field: Field| (field.report_id == report_id).then_some(field);
-        let buttons: Vec<(Field, u16)> = BUTTONS
-            .iter()
-            .map(|&(number, bit)| Some((in_report(map.find(page::BUTTON, number)?)?, bit)))
-            .collect::<Option<_>>()?;
-        if map.find(page::BUTTON, BUTTON_COUNT).is_none()
-            || map.find(page::BUTTON, BUTTON_COUNT + 1).is_some()
-        {
-            return None;
-        }
+        let in_report = |field: Option<Field>| field.filter(|f| f.report_id == report_id);
+        let button = |number| in_report(map.find(page::BUTTON, number));
+        let map_buttons = |table: &[(u16, u16)]| {
+            table
+                .iter()
+                .map(|&(number, bit)| Some((button(number)?, bit)))
+                .collect::<Option<Vec<_>>>()
+        };
+        let simulation = |usage| in_report(map.find(page::SIMULATION, usage));
+
+        let (layout, right_x, right_y, left_trigger, right_trigger, mut buttons) =
+            if let (Some(brake), Some(accelerator)) =
+                (simulation(usage::BRAKE), simulation(usage::ACCELERATOR))
+            {
+                if button(BUTTON_COUNT_15).is_none() || button(BUTTON_COUNT_15 + 1).is_some() {
+                    return None;
+                }
+                let mut buttons = map_buttons(&BUTTONS_15)?;
+                buttons.push((button(BUTTON_15_RIGHT_STICK.0)?, BUTTON_15_RIGHT_STICK.1));
+                let ac_back = in_report(map.find(page::CONSUMER, consumer::AC_BACK));
+                let layout = match ac_back {
+                    Some(back) => {
+                        buttons.push((back, button::BACK));
+                        Layout::A
+                    }
+                    None => {
+                        buttons.push((button(BUTTON_15_VIEW.0)?, BUTTON_15_VIEW.1));
+                        Layout::B
+                    }
+                };
+                // Xbox as button 13: always on B, sometimes on A.
+                if let Some(guide) = button(BUTTON_15_GUIDE.0) {
+                    buttons.push((guide, BUTTON_15_GUIDE.1));
+                }
+                let right_x = in_report(desktop(usage::Z))?;
+                let right_y = in_report(desktop(usage::RZ))?;
+                (layout, right_x, right_y, brake, accelerator, buttons)
+            } else {
+                if button(10).is_none() || button(11).is_some() {
+                    return None;
+                }
+                let right_x = in_report(desktop(usage::RX))?;
+                let right_y = in_report(desktop(usage::RY))?;
+                let left_trigger = in_report(desktop(usage::Z))?;
+                let right_trigger = in_report(desktop(usage::RZ))?;
+                (
+                    Layout::W,
+                    right_x,
+                    right_y,
+                    left_trigger,
+                    right_trigger,
+                    map_buttons(&BUTTONS_10)?,
+                )
+            };
+
+        // The Xbox button in a report of its own (W: System Main Menu; A:
+        // AC Home). If it's in the main report instead, it's just a button.
+        let guide_field = map
+            .find(page::GENERIC_DESKTOP, SYSTEM_MAIN_MENU)
+            .or_else(|| map.find(page::CONSUMER, consumer::AC_HOME));
+        let guide = match guide_field {
+            Some(field) if field.report_id == report_id => {
+                buttons.push((field, button::GUIDE));
+                None
+            }
+            other => other,
+        };
         Some(Self {
+            layout,
             uses_report_ids: map.uses_report_ids,
             report_id,
             left_x,
-            left_y: in_report(desktop(usage::Y)?)?,
-            right_x: in_report(desktop(usage::Z)?)?,
-            right_y: in_report(desktop(usage::RZ)?)?,
-            left_trigger: in_report(map.find(page::SIMULATION, usage::BRAKE)?)?,
-            right_trigger: in_report(map.find(page::SIMULATION, usage::ACCELERATOR)?)?,
-            hat: in_report(desktop(usage::HAT_SWITCH)?)?,
+            left_y: in_report(desktop(usage::Y))?,
+            right_x,
+            right_y,
+            left_trigger,
+            right_trigger,
+            hat: in_report(desktop(usage::HAT_SWITCH))?,
             buttons,
+            guide,
+            guide_held: false,
+            state: State::default(),
         })
     }
 
-    /// The controller's state in a Bluetooth input report, or `None` for
-    /// other reports.
-    pub fn state(&self, report: &[u8]) -> Option<State> {
-        if self.uses_report_ids && report.first() != Some(&self.report_id) {
-            return None;
-        }
+    /// Which layout the controller uses.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Reads the main report's controls.
+    fn read_main(&self, report: &[u8]) -> Option<State> {
         let ids = self.uses_report_ids;
         let mut buttons = 0;
         for (field, bit) in &self.buttons {
@@ -281,9 +407,30 @@ impl Converter {
         })
     }
 
+    /// The controller's state after a Bluetooth input report, or `None` if
+    /// the report isn't one the profile reads.
+    pub fn update(&mut self, report: &[u8]) -> Option<State> {
+        let id = if self.uses_report_ids {
+            *report.first()?
+        } else {
+            self.report_id
+        };
+        if id == self.report_id {
+            self.state = self.read_main(report)?;
+        } else {
+            let guide = self.guide.filter(|g| g.report_id == id)?;
+            self.guide_held = guide.read(report, self.uses_report_ids)? != 0;
+        }
+        let mut state = self.state;
+        if self.guide_held {
+            state.buttons |= button::GUIDE;
+        }
+        Some(state)
+    }
+
     /// The Xbox 360 endpoint and report for a Bluetooth input report.
-    pub fn input(&self, report: &[u8]) -> Option<(u8, Vec<u8>)> {
-        let state = self.state(report)?;
+    pub fn input(&mut self, report: &[u8]) -> Option<(u8, Vec<u8>)> {
+        let state = self.update(report)?;
         Some((xbox360::IN_ENDPOINT, state.report().to_vec()))
     }
 }
@@ -331,11 +478,35 @@ mod tests {
         0495019102150025007504950191030970150025647508950491020950660110550e150026ff007508950191\
         0209a7150026ff0075089501910265005500097c150026ff00750895019102c0c0";
 
-    fn descriptor() -> Vec<u8> {
-        (0..SERIES_DESCRIPTOR.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&SERIES_DESCRIPTOR[i..i + 2], 16).unwrap())
+    /// Layout W as the research describes it (One S 0x02E0): X, Y, Rx, Ry;
+    /// Z, Rz triggers (10 bits); hat; 10 buttons; report 2 System Main Menu.
+    const LAYOUT_W_DESCRIPTOR: &str = "05010905a1018501\
+        09300931093309341500 27ffff0000 7510 9504 8102\
+        0932 1500 26ff03 750a 9501 8102 7506 9501 8103 0935 750a 9501 8102 7506 9501 8103\
+        0939 1501 2508 7504 9501 8142 7504 9501 8103\
+        0509 1901 290a 1500 2501 7501 950a 8102 7506 9501 8103\
+        8502 0501 0985 1500 2501 7501 9501 8102 7507 9501 8103 c0";
+
+    /// Layout A as the research describes it (One S 0x02FD): X, Y, Z, Rz;
+    /// Brake, Accelerator; hat; 15 buttons; Consumer AC Back; report 2 AC Home.
+    const LAYOUT_A_DESCRIPTOR: &str = "05010905a1018501\
+        09300931093209351500 27ffff0000 7510 9504 8102\
+        0502 09c5 1500 26ff03 750a 9501 8102 7506 9501 8103 09c4 750a 9501 8102 7506 9501 8103\
+        0501 0939 1501 2508 7504 9501 8142 7504 9501 8103\
+        0509 1901 290f 1500 2501 7501 950f 8102 7501 9501 8103\
+        050c 0a2402 7501 9501 8102 7507 9501 8103\
+        8502 050c 0a2302 7501 9501 8102 7507 9501 8103 c0";
+
+    fn hex(text: &str) -> Vec<u8> {
+        let digits: Vec<char> = text.chars().filter(char::is_ascii_hexdigit).collect();
+        digits
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(&pair.iter().collect::<String>(), 16).unwrap())
             .collect()
+    }
+
+    fn descriptor() -> Vec<u8> {
+        hex(SERIES_DESCRIPTOR)
     }
 
     fn controller(id_source: IdSource, vendor_id: u16) -> DevConnected {
@@ -389,23 +560,89 @@ mod tests {
     }
 
     #[test]
-    fn centred_and_idle() {
+    fn series_is_layout_b() {
         let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        assert_eq!(converter.layout(), Layout::B);
+    }
+
+    #[test]
+    fn layout_w_needs_microsoft_ids_and_maps_in_order() {
+        let w = |id_source, vendor_id| DevConnected {
+            descriptor: hex(LAYOUT_W_DESCRIPTOR),
+            ..controller(id_source, vendor_id)
+        };
+        assert!(Converter::for_device(&w(IdSource::Unknown, 0)).is_none());
+        let mut converter = Converter::for_device(&w(IdSource::UsbIf, 0x045E)).unwrap();
+        assert_eq!(converter.layout(), Layout::W);
+
+        // ID 1: LX, LY, RX (Rx), RY (Ry), LT (Z), RT (Rz), hat, buttons.
+        // View (7) and right stick (10) pressed, right stick full right,
+        // left trigger full, hat east.
+        let main = |buttons: u16| {
+            let mut r = vec![0x01];
+            for v in [32768u16, 32768, 65535, 32768, 1023, 0] {
+                r.extend_from_slice(&v.to_le_bytes());
+            }
+            r.push(3);
+            r.extend_from_slice(&buttons.to_le_bytes());
+            r
+        };
+        let state = converter.update(&main(1 << 6 | 1 << 9)).unwrap();
+        assert_eq!(state.right_x, 32767);
+        assert_eq!((state.left_trigger, state.right_trigger), (255, 0));
+        assert_eq!(
+            state.buttons,
+            button::BACK | button::RIGHT_STICK | button::DPAD_RIGHT
+        );
+
+        // The Xbox button comes in report 2 and stays held across reports.
+        let state = converter.update(&[0x02, 0x01]).unwrap();
+        assert_eq!(state.buttons & button::GUIDE, button::GUIDE);
+        let state = converter.update(&main(1)).unwrap();
+        assert_eq!(
+            state.buttons,
+            button::A | button::GUIDE | button::DPAD_RIGHT
+        );
+        let state = converter.update(&[0x02, 0x00]).unwrap();
+        assert_eq!(state.buttons, button::A | button::DPAD_RIGHT);
+    }
+
+    #[test]
+    fn layout_a_reads_view_and_guide_from_consumer_usages() {
+        let a = DevConnected {
+            descriptor: hex(LAYOUT_A_DESCRIPTOR),
+            ..controller(IdSource::UsbIf, 0x045E)
+        };
+        let mut converter = Converter::for_device(&a).unwrap();
+        assert_eq!(converter.layout(), Layout::A);
+        // Menu (12) and LB (7) pressed, View via AC Back.
+        let mut main = report(32768, 0, 32768, 32768, 0, 1023, 0, 1 << 11 | 1 << 6);
+        *main.last_mut().unwrap() = 0x01; // AC Back
+        let state = converter.update(&main).unwrap();
+        assert_eq!(state.buttons, button::START | button::LB | button::BACK);
+        assert_eq!((state.left_y, state.right_trigger), (32767, 255));
+        let state = converter.update(&[0x02, 0x01]).unwrap();
+        assert_eq!(state.buttons & button::GUIDE, button::GUIDE);
+    }
+
+    #[test]
+    fn centred_and_idle() {
+        let mut converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
         let state = converter
-            .state(&report(32768, 32768, 32768, 32768, 0, 0, 0, 0))
+            .update(&report(32768, 32768, 32768, 32768, 0, 0, 0, 0))
             .unwrap();
         assert_eq!(state, State::default());
     }
 
     #[test]
     fn sticks_triggers_hat_and_buttons() {
-        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        let mut converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
         // Left stick full left and up; right stick full right and down;
         // left trigger full, right trigger half; hat south-west; A, LB,
         // Menu, Xbox and right stick click (buttons 1, 7, 12, 13, 15).
         let pressed = 1 << 0 | 1 << 6 | 1 << 11 | 1 << 12 | 1 << 14;
         let state = converter
-            .state(&report(0, 0, 65535, 65535, 1023, 512, 6, pressed))
+            .update(&report(0, 0, 65535, 65535, 1023, 512, 6, pressed))
             .unwrap();
         assert_eq!((state.left_x, state.left_y), (-32768, 32767));
         assert_eq!((state.right_x, state.right_y), (32767, -32767));
@@ -424,7 +661,7 @@ mod tests {
 
     #[test]
     fn other_reports_and_short_ones_are_dropped() {
-        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        let mut converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
         let mut other = report(32768, 32768, 32768, 32768, 0, 0, 0, 0);
         other[0] = 0x02;
         assert!(converter.input(&other).is_none());
