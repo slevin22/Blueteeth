@@ -1,0 +1,3 @@
+# Roamba firmware signing public key: ECDSA P-256, SEC1 uncompressed, hex.
+# Made by `roamba-service --make-signing-key`; the firmware build embeds it (docs/ota.md §9).
+0448783cdfbcf0a1ad824ef7e8a6924a9c8f06420f1fff6bd4975c32fa8dfad61cd0b128df217e379d6d600ba0f0b4bc49d42aac69b82a0306724b0c4ed1e3f0d2
