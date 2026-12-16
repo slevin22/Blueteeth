@@ -95,8 +95,12 @@ static uint32_t net_now_ms(void)
 
 static void net_set_state(net_state_t state)
 {
+    bool changed       = net_state != state;
     net_state          = state;
     net_state_since_ms = net_now_ms();
+    if (changed) {
+        tunnel_node_wifi_changed();
+    }
 }
 
 static bool net_load(void)
@@ -229,7 +233,7 @@ static int net_open_record(void)
         offset += tunnel_reader_add(&net_reader, &net_plain[offset], plain_length - offset);
         tunnel_frame_t frame;
         while (tunnel_reader_next(&net_reader, &frame)) {
-            if (frame.type == TUNNEL_TYPE_NET_SETUP) {
+            if (frame.type == TUNNEL_TYPE_NET_SETUP || frame.type == TUNNEL_TYPE_WIFI_SETUP) {
                 continue; // keys are only ever set over USB
             }
             tunnel_node_on_frame(&frame);
@@ -394,6 +398,11 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     net_close(NULL); // a new key: any old connection is stale
     net_next_try_ms = net_now_ms();
     return true;
+}
+
+uint8_t net_link_state(void)
+{
+    return (uint8_t)net_state;
 }
 
 bool net_link_ready(void)

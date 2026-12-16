@@ -40,6 +40,9 @@ enum {
     // Network link setup, over USB only (gui-plan §7.1).
     TUNNEL_TYPE_NET_SETUP        = 0x70, // service → node: key[32], IPv4[4], port u16
     TUNNEL_TYPE_NET_SETUP_DONE   = 0x71, // node → service: status u8 (0 = stored)
+    TUNNEL_TYPE_WIFI_SETUP       = 0x72, // service → node: ssid_len, ssid, pass_len, password
+    TUNNEL_TYPE_WIFI_SETUP_DONE  = 0x73, // node → service: status u8 (0 = stored, joining)
+    TUNNEL_TYPE_WIFI_STATUS      = 0x74, // node → service: see protocol/tunnel.md §8
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,

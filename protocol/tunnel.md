@@ -329,3 +329,15 @@ bytes (whole frames, read as in §3). The nonce is the record count in that dire
 from 0) followed by four zero bytes; no associated data. A record that fails to open, a length
 over the largest frame plus 16, or no nonce within 5 s closes the connection. Both sides
 reconnect from scratch, with fresh nonces, every time.
+
+**Wi-Fi setup (firmware 0.8.2).** Over USB only, like `NET_SETUP`:
+
+- `WIFI_SETUP` (0x72), service → node: ssid_len u8, ssid, pass_len u8, password. An ssid_len of
+  0 forgets the stored network. A non-empty password is 8-63 bytes. The node answers
+  `WIFI_SETUP_DONE` (0x73) with a status byte (0 = stored and joining, 1 = refused). The
+  password is never echoed, logged or sent back.
+- `WIFI_STATUS` (0x74), node → service, sent after every SYNC and whenever the Wi-Fi or
+  network-link state changes: configured u8 (0/1), link_status i8 (0 down, 1 joining, 2 joined
+  without an address, 3 up, -1 failed, -2 network not found, -3 wrong password), rssi i8 (dBm,
+  0 if unknown), IPv4 [4], net u8 (0 idle, 1 connecting, 2 handshake, 3 connected), ssid_len
+  u8, ssid.

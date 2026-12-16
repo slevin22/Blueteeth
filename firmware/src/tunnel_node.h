@@ -102,6 +102,13 @@ static inline void tunnel_node_device_got_report(uint8_t transport, uint16_t id,
 // A frame arrived from the service.
 void tunnel_node_on_frame(const tunnel_frame_t *frame);
 
+// Wi-Fi or the network link changed: sends WIFI_STATUS (Wi-Fi builds).
+#if ROAMBA_WIFI
+void tunnel_node_wifi_changed(void);
+#else
+static inline void tunnel_node_wifi_changed(void) {}
+#endif
+
 // Prints the device table and frame counts (console `usb`).
 void tunnel_node_print_status(void);
 

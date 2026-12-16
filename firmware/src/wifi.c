@@ -17,6 +17,7 @@
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
 #include "pico/cyw43_arch.h"
+#include "tunnel_node.h"
 
 // =============================================================================
 // Constants
@@ -137,6 +138,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             } else {
                 printf("[wifi] %s\n", wifi_status_text(status));
             }
+            tunnel_node_wifi_changed();
             if (status < 0 || status == CYW43_LINK_DOWN) {
                 wifi_retry_at_ms = btstack_run_loop_get_time_ms() + WIFI_RETRY_MS;
             }
@@ -194,6 +196,7 @@ bool wifi_set(const char *ssid, const char *password)
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_join();
+    tunnel_node_wifi_changed();
     return true;
 }
 
@@ -209,6 +212,27 @@ void wifi_forget(void)
     wifi_configured  = false;
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_ssid[0]     = '\0';
+    tunnel_node_wifi_changed();
+}
+
+void wifi_get_state(wifi_state_t *state)
+{
+    memset(state, 0, sizeof *state);
+    state->configured = wifi_configured;
+    if (!wifi_configured) {
+        state->link_status = CYW43_LINK_DOWN;
+        return;
+    }
+    int status         = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+    state->link_status = (int8_t)status;
+    memcpy(state->ssid, wifi_ssid, sizeof state->ssid);
+    if (status == CYW43_LINK_UP) {
+        int32_t rssi = 0;
+        cyw43_wifi_get_rssi(&cyw43_state, &rssi);
+        state->rssi = (int8_t)(rssi < -128 ? -128 : rssi > 0 ? 0 : rssi);
+        const ip4_addr_t *ip = netif_ip4_addr(&cyw43_state.netif[CYW43_ITF_STA]);
+        memcpy(state->ip, &ip->addr, 4); // network order: a.b.c.d
+    }
 }
 
 void wifi_print_status(void)

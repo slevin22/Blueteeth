@@ -20,6 +20,7 @@
 #include "usb_link.h"
 #if ROAMBA_WIFI
 #include "net_link.h"
+#include "wifi.h"
 #endif
 
 // =============================================================================
@@ -226,9 +227,58 @@ static int tunnel_node_free_slot(void)
 // Helpers: frames from the service
 // =============================================================================
 
+#if ROAMBA_WIFI
+static void tunnel_node_send_wifi_status(void)
+{
+    wifi_state_t state;
+    wifi_get_state(&state);
+    size_t ssid_length       = strlen(state.ssid);
+    uint8_t *p               = tunnel_node_payload;
+    p[0]                     = state.configured ? 1 : 0;
+    p[1]                     = (uint8_t)state.link_status;
+    p[2]                     = (uint8_t)state.rssi;
+    memcpy(&p[3], state.ip, 4);
+    p[7]                     = net_link_state();
+    p[8]                     = (uint8_t)ssid_length;
+    memcpy(&p[9], state.ssid, ssid_length);
+    tunnel_node_send(TUNNEL_TYPE_WIFI_STATUS, 9 + ssid_length, time_us_32());
+}
+
+// WIFI_SETUP: ssid_len, ssid, pass_len, password; ssid_len 0 forgets.
+static bool tunnel_node_on_wifi_setup(const tunnel_frame_t *frame)
+{
+    const uint8_t *p = frame->payload;
+    size_t         n = frame->length;
+    if (n < 2 || p[0] > 32 || n != (size_t)2 + p[0] + p[1 + p[0]] || p[1 + p[0]] > 63) {
+        return false;
+    }
+    if (p[0] == 0) {
+        wifi_forget();
+        return true;
+    }
+    char ssid[33];
+    char password[64];
+    memcpy(ssid, &p[1], p[0]);
+    ssid[p[0]] = '\0';
+    memcpy(password, &p[2 + p[0]], p[1 + p[0]]);
+    password[p[1 + p[0]]] = '\0';
+    bool ok = memchr(ssid, '\0', p[0]) == NULL && wifi_set(ssid, password);
+    memset(password, 0, sizeof password);
+    return ok;
+}
+
+void tunnel_node_wifi_changed(void)
+{
+    tunnel_node_send_wifi_status();
+}
+#endif
+
 static void tunnel_node_on_sync(void)
 {
     tunnel_node_send_hello();
+#if ROAMBA_WIFI
+    tunnel_node_send_wifi_status();
+#endif
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         if (tunnel_node_devices[i].used) {
             tunnel_node_send_connected((uint8_t)i);
@@ -497,6 +547,13 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
         tunnel_node_send(TUNNEL_TYPE_NET_SETUP_DONE, 1, time_us_32());
         break;
+    case TUNNEL_TYPE_WIFI_SETUP: {
+        // Like NET_SETUP, the network link drops these: USB only.
+        bool ok                = tunnel_node_on_wifi_setup(frame);
+        tunnel_node_payload[0] = ok ? 0 : 1;
+        tunnel_node_send(TUNNEL_TYPE_WIFI_SETUP_DONE, 1, time_us_32());
+        break;
+    }
 #endif
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:

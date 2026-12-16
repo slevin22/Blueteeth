@@ -33,6 +33,9 @@ bool net_link_ready(void);
 // Seals and sends one tunnel frame. False if not ready or no room.
 bool net_link_send(const uint8_t *frame, size_t length);
 
+// 0 idle, 1 connecting, 2 handshake, 3 connected (WIFI_STATUS's `net`).
+uint8_t net_link_state(void);
+
 // Prints the link state (console `net`; never the key).
 void net_link_print_status(void);
 
