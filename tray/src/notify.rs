@@ -15,6 +15,9 @@
 //!   a row without an answer, so one slow reply doesn't raise an alarm.
 //! - A low battery warns once, and again only after the device's battery
 //!   has risen [`BATTERY_REARM`] points above the level.
+//! - A device that signs in to the window from the network (the state's
+//!   `lan.sessions`, docs/lan-window.md) is shown at every level but off,
+//!   so the owner notices one that wasn't theirs.
 
 // =============================================================================
 // Imports
@@ -98,6 +101,25 @@ pub struct StateDevice {
     pub battery: Option<u8>,
 }
 
+/// A device signed in to the window from the network.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LanSession {
+    /// Its public id (not its secret).
+    pub id: String,
+    /// The browser, such as "Safari on iPhone".
+    pub agent: String,
+    /// The address it was last seen from.
+    pub ip: String,
+}
+
+/// The window opened to the network: who is signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct LanDetail {
+    /// Signed-in devices.
+    #[serde(default)]
+    pub sessions: Vec<LanSession>,
+}
+
 /// The parts of `GET /api/v1/state` notifications use.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Detail {
@@ -105,6 +127,9 @@ pub struct Detail {
     pub nodes: Vec<StateNode>,
     /// Every device.
     pub devices: Vec<StateDevice>,
+    /// Devices signed in from the network (a service without it: none).
+    #[serde(default)]
+    pub lan: LanDetail,
 }
 
 /// What one poll found.
@@ -242,6 +267,23 @@ fn problem_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     }
 }
 
+/// Devices that signed in from the network between `prev` and `next`.
+fn sign_in_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
+    for session in &next.lan.sessions {
+        if prev.lan.sessions.iter().any(|s| s.id == session.id) {
+            continue;
+        }
+        out.push(notice(
+            &format!("lan:{}", session.id),
+            "A device signed in to Roamba".to_owned(),
+            format!(
+                "{} at {}. If that wasn't you, remove it on the Network page.",
+                session.agent, session.ip
+            ),
+        ));
+    }
+}
+
 /// Drops repeated texts, then sources shown within the last minute, then
 /// folds what is left into one summary if there is too much.
 fn tidy(notices: Vec<Notice>, shown: &mut BTreeMap<String, Instant>, now: Instant) -> Vec<Notice> {
@@ -352,6 +394,7 @@ impl Notifier {
                     }
                 }
                 problem_notices(prev, next, &mut out);
+                sign_in_notices(prev, next, &mut out);
             }
             None => {
                 // The starting point: what is already low isn't news.
@@ -407,7 +450,11 @@ mod tests {
     }
 
     fn detail(nodes: Vec<StateNode>, devices: Vec<StateDevice>) -> Detail {
-        Detail { nodes, devices }
+        Detail {
+            nodes,
+            devices,
+            lan: LanDetail::default(),
+        }
     }
 
     fn base() -> Detail {
@@ -710,5 +757,33 @@ mod tests {
             shown[0].body,
             "Pad D0 disconnected\nPad D1 disconnected\nand 3 more"
         );
+    }
+
+    #[test]
+    fn a_device_signing_in_from_the_network_is_shown_unless_off() {
+        let before = base();
+        let mut after = base();
+        after.lan.sessions.push(LanSession {
+            id: "0123456789abcdef".into(),
+            agent: "Safari on iPhone".into(),
+            ip: "192.168.1.30".into(),
+        });
+        let problems = Rules {
+            level: Level::Problems,
+            battery_warning: 0,
+        };
+        let shown = diff(&before, &after, problems);
+        assert_eq!(titles(&shown), ["A device signed in to Roamba"]);
+        assert!(shown[0].body.contains("Safari on iPhone at 192.168.1.30"));
+        // Already signed in: nothing new.
+        assert!(diff(&after, &after, problems).is_empty());
+        let off = Rules {
+            level: Level::Off,
+            battery_warning: 0,
+        };
+        assert!(diff(&before, &after, off).is_empty());
+        // A state without `lan` (an older service) still reads.
+        let old: Detail = serde_json::from_str(r#"{"nodes": [], "devices": []}"#).unwrap();
+        assert!(old.lan.sessions.is_empty());
     }
 }
