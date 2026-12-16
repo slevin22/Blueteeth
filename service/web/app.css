@@ -425,3 +425,10 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 /* An inline confirm across a firmware row (an update that drops devices, or goes over Wi-Fi) */
 .frow>.confirm{grid-column:1/-1;max-width:none;text-align:left;margin-left:0}
 .frow .warnt svg{vertical-align:-1px}
+
+/* The Ask banner: text, then its buttons (below the text on a narrow window) */
+.notice.ask{flex-wrap:wrap}
+.askbody{flex:1 1 320px;min-width:0}
+.askbtns{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto;flex:none}
+.clash{margin-top:6px;color:var(--changed)}
+.clash svg{vertical-align:-2px}

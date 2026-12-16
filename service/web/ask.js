@@ -4,7 +4,7 @@
 // and opens the Pair page, which shows the pairing (and any passkey);
 // Refuse, or no answer within the node's 20 s, turns it away.
 import { store, emit, pairDevice, pairInput } from './api.js';
-import { h, nodeName } from './dom.js';
+import { h, nodeName, triIcon } from './dom.js';
 
 const KIND = { gamepad: 'controller', keyboard: 'keyboard', mouse: 'mouse', audio: 'audio device', other: 'device' };
 
@@ -45,14 +45,17 @@ export function askBanner() {
   const near = a.nodes.map((n) => nodeName(st, n)).join(', ');
   const busy = store.ui.askBusy === a.id;
   const taken = nameTaken(st, a);
-  return h('div', { class: 'notice ' + (taken ? 'warn' : 'info'), role: 'alert', 'data-key': 'ask-' + a.id },
-    h('span', null,
-      h('b', null, 'A device wants to connect: '), 'a ' + what + ' at ', h('span', { class: 'mono' }, a.address),
-      a.name ? [' that calls itself “', a.name, '”'] : null, ', near ', near, '. It isn’t paired.',
+  // Only the static part is an alert: the countdown changes every second and must not be read out each time.
+  // A name clash makes Refuse the main button.
+  const allow = h('button', { type: 'button', class: taken ? 'act' : 'pri', disabled: busy, 'aria-label': 'Allow ' + name + ' to pair', onclick: () => answer(a, true) }, 'Allow');
+  const refuse = h('button', { type: 'button', class: taken ? 'pri' : 'act', disabled: busy, 'aria-label': 'Refuse ' + name, onclick: () => answer(a, false) }, 'Refuse');
+  return h('div', { class: 'notice ask ' + (taken ? 'warn' : 'info'), 'data-key': 'ask-' + a.id },
+    h('span', { class: 'askbody' },
+      h('span', { role: 'alert' },
+        h('b', null, 'A device wants to connect: '), 'a ' + what + ' at ', h('span', { class: 'mono' }, a.address),
+        a.name ? [' that calls itself “', a.name, '”'] : null, ', near ', near, '. It isn’t paired.',
+        taken ? h('b', { class: 'block clash' }, triIcon(14), ' A device you’ve paired already uses this name — make sure it’s yours.') : null),
       h('span', { class: 'muted' }, ' ' + a.seconds_left + ' s left' + (asks.length > 1 ? ' · ' + (asks.length - 1) + ' more waiting' : '')),
-      taken ? h('b', { class: 'block' }, 'A device you’ve paired already uses this name — make sure it’s yours.') : null,
-      store.ui.askError ? h('span', { class: 'sm' }, ' ' + store.ui.askError) : null),
-    h('span', { class: 'act wrap gap8' },
-      h('button', { type: 'button', class: 'pri', disabled: busy, 'aria-label': 'Allow ' + name + ' to pair', onclick: () => answer(a, true) }, 'Allow'),
-      h('button', { type: 'button', class: 'act', disabled: busy, 'aria-label': 'Refuse ' + name, onclick: () => answer(a, false) }, 'Refuse')));
+      store.ui.askError ? h('span', { class: 'sm block bad', role: 'alert' }, store.ui.askError) : null),
+    h('span', { class: 'askbtns' }, taken ? [refuse, allow] : [allow, refuse]));
 }
