@@ -111,7 +111,7 @@ function playerNote(st, d, set, kind) {
     : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s asleep. ' : '';
   const slots = st.players?.slots || 4;
   const rule = pin && Number(set.player) > slots ? 'Pinned past the ' + slots + ' slots, so it plays as Auto. '
-    : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects. ';
+    : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects, or the number Windows, Steam or a game gives it. ';
   const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
   let lights;
   if (set.presentation === 'passthrough') lights = 'Passed through, Roam BT sets no lights.';

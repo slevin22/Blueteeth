@@ -148,7 +148,7 @@ function body(id) {
     ];
     case 'players': return [
       ul(
-        [b('Auto'), ': a controller takes the lowest free number when it connects, and keeps it.'],
+        [b('Auto'), ': a controller takes the lowest free number when it connects, and keeps it. If Windows, Steam or a game sets its lights to a player number, it takes that number instead.'],
         [b('Pinned'), ': it always gets the same number. On the ', go('#/players', 'Players'), ' page choose a number, then the device.'],
         ['While a pinned device is asleep, its number is held for it, or lent to another player (', b('Players → Rules'), '). You can have 4 or 8 numbers.'],
         [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers Windows gives the numbers; Roam BT keeps the order when it can.'],

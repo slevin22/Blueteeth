@@ -156,6 +156,15 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
     slot, in connect order, when one frees up.
   - A device away for its grace period (`roaming.grace_s`) keeps its slot, so a
     handoff between nodes doesn't renumber anyone.
+  - **The computer's number** (added 2026-12-16, `service/src/host_player.rs`): when Windows,
+    Steam or a game sets an Auto player's lights to a player number, the player takes that
+    number. Read from the virtual controller's output: the Xbox 360 ring (XInput, Steam), a
+    DualSense's player LEDs, a Pro Controller's or Joy-Con's player lights. A DualShock 4 has only
+    a light-bar colour, so it gives none. Pins win, as does a slot held for an asleep pinned device;
+    an Auto player that had the number moves to the lowest free slot; if two get the same number,
+    the first connected has it. `close` never moves a player off a number it was given. The
+    Players page shows "auto, set by the computer". The number is forgotten when the device
+    leaves, or when its virtual device is made afresh.
 - **What a number does**, by presentation (sent once when a device connects or its number
   changes; a game that sets the lights afterwards wins):
   - Switch Pro Controller, Joy-Con (each half of a pair, and singles), Switch 2 controllers:

@@ -35,7 +35,7 @@ export default function players({ chip }) {
       aria = 'held for ' + nameOf(p) + ' (asleep)';
       body = [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, nameOf(p)), h('span', { class: 'sm muted' }, 'held (asleep)')];
     } else if (p) {
-      const how = (p.pinned ? 'pinned' : p.lent_by ? 'auto, borrowing' : 'auto') + ' · ' + (p.connected ? 'playing' : 'asleep a moment');
+      const how = (p.pinned ? 'pinned' : p.lent_by ? 'auto, borrowing' : p.given ? 'auto, set by the computer' : 'auto') + ' · ' + (p.connected ? 'playing' : 'asleep a moment');
       aria = nameOf(p) + ', ' + how + (p.lent_by ? ', lent by ' + pinnedName(n) : '');
       body = [h('span', { class: 'bigdisc' + (p.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
         h('span', { class: 'strong center' }, nameOf(p)),

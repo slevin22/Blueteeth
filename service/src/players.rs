@@ -19,6 +19,12 @@
 //!   device comes back the Auto player moves to the lowest free slot.
 //! - More players than slots: the extra ones get no number, and take one
 //!   (in connect order) when one frees up.
+//! - **The computer's number** (`host_player`): when Windows, Steam or a
+//!   game sets an Auto player's lights to a player number, the player takes
+//!   that slot, if it's one there is and no pinned (or held) device has it.
+//!   An Auto player without one there moves to the lowest free slot. If two
+//!   are given the same number, the one that connected first has it. Closing
+//!   gaps never moves a player off the number it was given.
 //!
 //! [`AttachQueue`] holds virtual devices for a moment before they're
 //! attached, so devices presented around the same time (service start, a
@@ -104,6 +110,9 @@ pub struct SlotTable {
     /// The players there are, in connect order.
     players: Vec<Player>,
     next_order: u64,
+    /// The number the computer gave each device, by address, while it's
+    /// connected.
+    host: BTreeMap<String, u8>,
 }
 
 /// Virtual devices waiting to be attached, by bus ID.
@@ -257,8 +266,33 @@ impl SlotTable {
         }
         players.sort_by_key(|p| p.order);
         self.players = players;
+        let live: BTreeSet<&String> = self.players.iter().flat_map(|p| &p.members).collect();
+        self.host.retain(|address, _| live.contains(address));
         self.settle();
         self.assignment() != before
+    }
+
+    /// The computer gave `address` player number `n` (or, with `None`, it
+    /// was presented afresh and hasn't yet). Returns whether any device's
+    /// slot changed.
+    pub fn set_host_player(&mut self, address: &str, n: Option<u8>) -> bool {
+        let known = self.host.get(address).copied();
+        if known == n {
+            return false;
+        }
+        match n {
+            Some(n) => self.host.insert(address.to_owned(), n),
+            None => self.host.remove(address),
+        };
+        let before = self.assignment();
+        self.settle();
+        self.assignment() != before
+    }
+
+    /// The number the computer gave `address`, if any.
+    #[must_use]
+    pub fn host_player(&self, address: &str) -> Option<u8> {
+        self.host.get(address).copied()
     }
 
     /// The slot of the player `address` is part of, if it has one.
@@ -388,10 +422,28 @@ impl SlotTable {
                 }
             }
         }
-        let open = taken; // slots Auto players may have
-                          // 3. Auto players keep the slot they had while it's still theirs.
+        // 3. Auto players take the number the computer gave them, if it's
+        // free (if two were given one, the first).
+        let mut hosted = vec![false; self.players.len()];
         for (index, player) in self.players.iter_mut().enumerate() {
             if pinned[index] {
+                continue;
+            }
+            let given = player
+                .members
+                .iter()
+                .find_map(|a| self.host.get(a))
+                .copied();
+            if let Some(n) = given.filter(|&n| usize::from(n) <= slots && !taken[usize::from(n)]) {
+                taken[usize::from(n)] = true;
+                player.slot = Some(n);
+                hosted[index] = true;
+            }
+        }
+        let open = taken; // slots the other Auto players may have
+                          // 4. Auto players keep the slot they had while it's still theirs.
+        for (index, player) in self.players.iter_mut().enumerate() {
+            if pinned[index] || hosted[index] {
                 continue;
             }
             match player.slot.map(usize::from) {
@@ -399,9 +451,9 @@ impl SlotTable {
                 _ => player.slot = None,
             }
         }
-        // 4. The rest take the lowest free slot, in connect order.
+        // 5. The rest take the lowest free slot, in connect order.
         for (index, player) in self.players.iter_mut().enumerate() {
-            if pinned[index] || player.slot.is_some() {
+            if pinned[index] || hosted[index] || player.slot.is_some() {
                 continue;
             }
             if let Some(n) = (1..=slots).find(|&n| !taken[n]) {
@@ -409,14 +461,14 @@ impl SlotTable {
                 player.slot = u8::try_from(n).ok();
             }
         }
-        // 5. Closing gaps: Auto players, in slot order, move down to the
-        // lowest slots that aren't pinned or held.
+        // 6. Closing gaps: Auto players, in slot order, move down to the
+        // lowest slots that aren't pinned, held or given by the computer.
         if rules.on_leave == OnLeave::Close {
             let mut autos: Vec<(u8, usize)> = self
                 .players
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| !pinned[*index])
+                .filter(|(index, _)| !pinned[*index] && !hosted[*index])
                 .filter_map(|(index, p)| p.slot.map(|n| (n, index)))
                 .collect();
             autos.sort_unstable();
@@ -601,6 +653,61 @@ mod tests {
             slots(&t, &["A", "C", "E", "P"]),
             [Some(1), Some(3), Some(2), Some(4)]
         );
+    }
+
+    #[test]
+    fn an_auto_player_takes_the_number_the_computer_gives_it() {
+        let mut t = table(rules(4, "keep", "hold", &[]));
+        t.update(&live(&[&["A"], &["B"]]));
+        assert_eq!(slots(&t, &["A", "B"]), vec![Some(1), Some(2)]);
+        // XInput numbered B first: B takes 1, A moves to the lowest free.
+        assert!(t.set_host_player("B", Some(1)));
+        assert_eq!(slots(&t, &["A", "B"]), vec![Some(2), Some(1)]);
+        assert!(!t.set_host_player("B", Some(1)), "the same number again");
+        // A number there isn't (5 of 4 slots) is ignored.
+        assert!(!t.set_host_player("A", Some(5)));
+        assert_eq!(slots(&t, &["A", "B"]), vec![Some(2), Some(1)]);
+        // Given one when it leaves: forgotten, and it starts over when back.
+        t.update(&live(&[&["A"]]));
+        assert_eq!(t.host_player("B"), None);
+        t.update(&live(&[&["A"], &["B"]]));
+        assert_eq!(
+            slots(&t, &["A", "B"]),
+            vec![Some(2), Some(1)],
+            "keep: A stays 2"
+        );
+    }
+
+    #[test]
+    fn a_pin_beats_the_computers_number_and_the_first_given_wins() {
+        let mut t = table(rules(4, "keep", "hold", &[("P", "2")]));
+        t.update(&live(&[&["A"], &["P"], &["C"]]));
+        assert_eq!(slots(&t, &["A", "P", "C"]), vec![Some(1), Some(2), Some(3)]);
+        // Given the pinned slot: not taken, so it keeps its own.
+        t.set_host_player("A", Some(2));
+        assert_eq!(slots(&t, &["A", "P", "C"]), vec![Some(1), Some(2), Some(3)]);
+        // Two given 4: the first connected (A) has it; C takes the lowest
+        // free slot, the 1 that A left.
+        t.set_host_player("C", Some(4));
+        assert_eq!(slots(&t, &["A", "P", "C"]), vec![Some(1), Some(2), Some(4)]);
+        t.set_host_player("A", Some(4));
+        assert_eq!(slots(&t, &["A", "P", "C"]), vec![Some(4), Some(2), Some(1)]);
+        // A pinned device ignores the computer.
+        t.set_host_player("P", Some(3));
+        assert_eq!(t.slot_of("P"), Some(2));
+    }
+
+    #[test]
+    fn closing_gaps_leaves_a_number_the_computer_gave() {
+        let mut t = table(rules(4, "close", "hold", &[]));
+        t.update(&live(&[&["A"], &["B"], &["C"]]));
+        t.set_host_player("C", Some(3));
+        t.update(&live(&[&["B"], &["C"]]));
+        assert_eq!(slots(&t, &["B", "C"]), vec![Some(1), Some(3)]);
+        // A Joy-Con pair is one player: a number given either half counts.
+        t.update(&live(&[&["B"], &["C"], &["L", "R"]]));
+        t.set_host_player("R", Some(2));
+        assert_eq!(slots(&t, &["L", "R"]), vec![Some(2), Some(2)]);
     }
 
     #[test]

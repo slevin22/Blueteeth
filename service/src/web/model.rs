@@ -874,6 +874,15 @@ impl Model {
         }
     }
 
+    /// The computer gave the device at `address` player number `n`, by its
+    /// lights (`host_player`); `None`: its virtual device is new and hasn't
+    /// been given one yet. In Auto the device takes that number.
+    pub fn device_host_player(&mut self, address: &str, n: Option<u8>) {
+        if self.players.set_host_player(address, n) {
+            self.players_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// The player slot of the device at `address` (a Joy-Con pair's halves
     /// share one), if it has one.
     #[must_use]
@@ -1520,12 +1529,14 @@ impl Model {
     }
 
     /// Who has `slot` now: `{address, addresses, name, connected, pinned,
-    /// held, lent_by}`. `address` is the player's (a Joy-Con pair's first
+    /// held, lent_by, given}`. `address` is the player's (a Joy-Con pair's first
     /// half), `addresses` all its devices; `connected` is false while it's
     /// away for its grace period. A slot held for a pinned device that's
     /// away (`away_pin`, with `pinned_away = hold`) has that device, not
     /// connected, with `held` true. `lent_by` is the pinned device whose
-    /// slot an Auto player has while it's away (`lend`). Null when free.
+    /// slot an Auto player has while it's away (`lend`). `given`: an Auto
+    /// player has the slot because the computer gave it that number
+    /// (`host_player`). Null when free.
     fn live_slot_json(&self, config: &Config, slot: u8, away_pin: Option<&String>) -> Value {
         let rules = self.players.rules();
         let lend = rules.pinned_away == PinnedAway::Lend;
@@ -1539,6 +1550,8 @@ impl Model {
                 "pinned": pinned,
                 "held": false,
                 "lent_by": away_pin.filter(|_| lend && !pinned),
+                "given": !pinned
+                    && player.members.iter().any(|a| self.players.host_player(a) == Some(slot)),
             });
         }
         match away_pin.filter(|_| !lend) {
@@ -1550,6 +1563,7 @@ impl Model {
                 "pinned": true,
                 "held": true,
                 "lent_by": null,
+                "given": false,
             }),
             None => Value::Null,
         }
@@ -1925,7 +1939,7 @@ mod tests {
             live["1"],
             json!({"address": "AA:BB:CC:DD:EE:01", "addresses": ["AA:BB:CC:DD:EE:01"],
                    "name": "Pro Controller", "connected": true, "pinned": false,
-                   "held": false, "lent_by": null})
+                   "held": false, "lent_by": null, "given": false})
         );
         assert_eq!(
             live["2"]["addresses"],
@@ -1936,7 +1950,8 @@ mod tests {
         assert_eq!(
             live["4"],
             json!({"address": pinned, "addresses": [pinned], "name": "Gran's pad",
-                   "connected": false, "pinned": true, "held": true, "lent_by": null})
+                   "connected": false, "pinned": true, "held": true, "lent_by": null,
+                   "given": false})
         );
         assert_eq!(players["unnumbered"], json!([]));
 

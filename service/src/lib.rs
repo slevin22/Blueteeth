@@ -46,6 +46,7 @@ pub mod firmware;
 pub mod grace;
 pub mod hid_kind;
 pub mod hid_report;
+pub mod host_player;
 pub mod latency;
 pub mod linux_attach;
 pub mod migrate;

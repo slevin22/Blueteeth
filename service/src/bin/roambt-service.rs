@@ -954,25 +954,74 @@ impl Presenting {
     }
 }
 
-/// Shows each presented device's player slot on its own lights when the
-/// slot is new to it (it has just connected, or its slot changed):
-/// `shown` is what each device was last given. Sent once, so a game that
-/// sets the lights afterwards wins (`Converter::show_player`).
+/// What [`show_players`] last saw of each presented device, by tunnel
+/// device number.
+#[derive(Debug, Default)]
+struct ShownPlayers {
+    /// The slot it was last shown on its lights.
+    lights: HashMap<u8, u8>,
+    /// Its virtual device's bus ID and the player number the computer had
+    /// given it, as last passed to the player table.
+    given: HashMap<u8, (String, Option<u8>)>,
+}
+
+impl ShownPlayers {
+    /// Whether the computer has given a presented device a number since
+    /// [`show_players`] last looked, or it's a device it hasn't seen.
+    fn given_changed(&self, presenting: &Presenting) -> bool {
+        presenting.devices.iter().any(|(dev, (handle, _))| {
+            self.given
+                .get(dev)
+                .is_none_or(|(busid, n)| busid != handle.busid() || *n != handle.host_player())
+        })
+    }
+}
+
+/// Hands the player table the number the computer gives each presented
+/// device (in Auto the device takes it), then shows each device's player
+/// slot on its own lights when the slot is new to it (it has just
+/// connected, or its slot changed). Sent once, so a game that sets the
+/// lights afterwards wins (`Converter::show_player`).
 fn show_players(
     node: &str,
     presenting: &mut Presenting,
-    shown: &mut HashMap<u8, u8>,
+    shown: &mut ShownPlayers,
     shared: &Shared,
 ) {
+    for (dev, (handle, _)) in &presenting.devices {
+        let Some((announced, _)) = presenting.announced.get(dev) else {
+            continue;
+        };
+        let given = (handle.busid().to_owned(), handle.host_player());
+        if shown.given.get(dev) == Some(&given) {
+            continue;
+        }
+        // A fresh virtual device hasn't been given one yet: forget the old.
+        let fresh = shown
+            .given
+            .get(dev)
+            .is_none_or(|(busid, _)| *busid != given.0);
+        if given.1.is_some() || fresh {
+            let address = address(&announced.address);
+            if let Some(n) = given.1 {
+                info!("node {node} dev {dev}: the computer made it player {n}");
+            }
+            shared.model().device_host_player(&address, given.1);
+        }
+        shown.given.insert(*dev, given);
+    }
+    shown
+        .given
+        .retain(|dev, _| presenting.devices.contains_key(dev));
     for (dev, (_, converter)) in &mut presenting.devices {
         let Some((announced, _)) = presenting.announced.get(dev) else {
             continue;
         };
         let Some(slot) = shared.player_slot(&address(&announced.address)) else {
-            shown.remove(dev);
+            shown.lights.remove(dev);
             continue;
         };
-        if shown.insert(*dev, slot) == Some(slot) {
+        if shown.lights.insert(*dev, slot) == Some(slot) {
             continue;
         }
         if converter.show_player(slot) {
@@ -1466,7 +1515,7 @@ fn run_session(
     let mut update: Option<Updater> = None;
     // The player slot each device's lights were given, and the slot table
     // they're from (`None`: look again).
-    let mut shown_players: HashMap<u8, u8> = HashMap::new();
+    let mut shown_players = ShownPlayers::default();
     let mut players_epoch: Option<u64> = None;
     // Idle timers, and devices rumbling for Identify until when.
     let mut idle = Idle::default();
@@ -1547,7 +1596,7 @@ fn run_session(
                     presenting.announced.remove(&dev);
                     requests.forget(dev);
                     latency.remove(&dev);
-                    shown_players.remove(&dev);
+                    shown_players.lights.remove(&dev);
                     idle.forget(dev);
                     identifying.remove(&dev);
                     announced
@@ -1589,7 +1638,7 @@ fn run_session(
             for dev in &rebuild {
                 requests.forget(*dev);
                 latency.remove(dev);
-                shown_players.remove(dev); // a fresh device: show it again
+                shown_players.lights.remove(dev); // a fresh device: show it again
             }
             players_epoch = None;
             for dev in presenting.rebuild(server, options, node, &rebuild, &outputs) {
@@ -1626,11 +1675,11 @@ fn run_session(
             if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
                 converter.identify(false, dev, &outputs);
             }
-            shown_players.remove(&dev);
+            shown_players.lights.remove(&dev);
             players_epoch = None;
         }
         let epoch = options.shared.players_epoch();
-        if players_epoch != Some(epoch) {
+        if players_epoch != Some(epoch) || shown_players.given_changed(&presenting) {
             players_epoch = Some(epoch);
             show_players(node, &mut presenting, &mut shown_players, &options.shared);
         }
@@ -1800,7 +1849,7 @@ fn run_session(
             }
             Ok(Message::DevConnected(dev)) => {
                 // Its lights are shown its player number once it's in.
-                shown_players.remove(&dev.dev);
+                shown_players.lights.remove(&dev.dev);
                 idle.forget(dev.dev);
                 identifying.remove(&dev.dev);
                 players_epoch = None;
@@ -1885,7 +1934,7 @@ fn run_session(
                 }
                 presenting.disconnected(server, options, node, dev, reason);
                 options.shared.model().device_disconnected(node, dev);
-                shown_players.remove(&dev);
+                shown_players.lights.remove(&dev);
                 latency.remove(&dev);
                 requests.forget(dev);
                 idle.forget(dev);
@@ -2733,11 +2782,11 @@ mod tests {
         let (server, options) = (Server::new(), options());
         let (outputs, sent) = mpsc::channel();
         let mut presenting = Presenting::default();
-        let mut shown = HashMap::new();
+        let mut shown = ShownPlayers::default();
         // Output goes through each device's relay thread: let it arrive.
         let lights = |sent: &mpsc::Receiver<Message>| -> Vec<(u8, Vec<u8>)> {
-            thread::sleep(Duration::from_millis(100));
-            sent.try_iter()
+            take_quiet(sent)
+                .into_iter()
                 .filter_map(|m| match m {
                     Message::OutputReport { dev, report, .. } => Some((dev, report)),
                     _ => None,
@@ -2758,7 +2807,7 @@ mod tests {
             .collect();
         assert_eq!(ds4_out.len(), 1);
         assert_eq!(&ds4_out[0][8..11], &[0x00, 0x00, 0xC0], "player 1: blue");
-        assert_eq!(shown, HashMap::from([(0, 1), (1, 2), (2, 2)]));
+        assert_eq!(shown.lights, HashMap::from([(0, 1), (1, 2), (2, 2)]));
         // Nothing changed: nothing sent.
         show_players(NODE, &mut presenting, &mut shown, &options.shared);
         assert!(lights(&sent).is_empty());

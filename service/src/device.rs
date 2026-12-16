@@ -19,6 +19,7 @@ use log::{debug, info, warn};
 use crate::descriptors::{
     descriptor_type, language_ids_descriptor, string_descriptor, Configuration, DeviceDescriptor,
 };
+use crate::host_player::HostPlayer;
 use crate::usbip::{code, Direction, ExportedDevice, SubmitCommand, SubmitReply, SETUP_LEN};
 
 // =============================================================================
@@ -251,6 +252,8 @@ pub struct VirtualDevice {
     hid_state: HashMap<u8, HidInterfaceState>,
     /// IN URBs completed by the handler's own input, not yet sent.
     completed: Vec<SubmitReply>,
+    /// The player number the computer last gave it ([`HostPlayer`]).
+    host_player: HostPlayer,
 }
 
 impl std::fmt::Debug for VirtualDevice {
@@ -312,6 +315,31 @@ impl VirtualDevice {
             out_endpoints,
             hid_state,
             completed: Vec::new(),
+            host_player: HostPlayer::default(),
+        }
+    }
+
+    /// The player number the computer gives it, as its output names one.
+    #[must_use]
+    pub fn host_player(&self) -> HostPlayer {
+        self.host_player.clone()
+    }
+
+    /// Notes the computer's output (an OUT transfer, or a SET_REPORT whose
+    /// data may leave out its report ID) for a player number.
+    fn note_output(&self, report_id: Option<u8>, data: &[u8]) {
+        let device = &self.descriptors.device;
+        match report_id {
+            Some(id) if id != 0 && data.first() != Some(&id) => {
+                let mut with_id = Vec::with_capacity(data.len() + 1);
+                with_id.push(id);
+                with_id.extend_from_slice(data);
+                self.host_player
+                    .note(device.vendor_id, device.product_id, &with_id);
+            }
+            _ => self
+                .host_player
+                .note(device.vendor_id, device.product_id, data),
         }
     }
 
@@ -443,6 +471,7 @@ impl VirtualDevice {
         if !self.out_endpoints.contains(&endpoint) {
             return SubmitReply::stall(command.seqnum);
         }
+        self.note_output(None, &command.out_data);
         self.handler.interrupt_out(endpoint, &command.out_data);
         SubmitReply::out_done(command.seqnum, command.transfer_buffer_length)
     }
@@ -571,6 +600,9 @@ impl VirtualDevice {
                 let Some(report_type) = ReportType::from_wire(setup.value_high()) else {
                     return ControlResponse::Stall;
                 };
+                if report_type == ReportType::Output {
+                    self.note_output(Some(setup.value_low()), out_data);
+                }
                 self.handler
                     .set_report(interface, report_type, setup.value_low(), out_data);
                 ControlResponse::Ack
@@ -637,6 +669,10 @@ mod tests {
     const REPORT_DESCRIPTOR: [u8; 4] = [0x05, 0x01, 0x09, 0x02];
 
     fn device() -> (VirtualDevice, Arc<Mutex<Recorded>>) {
+        device_with_ids(0x1209, 0x0001)
+    }
+
+    fn device_with_ids(vendor_id: u16, product_id: u16) -> (VirtualDevice, Arc<Mutex<Recorded>>) {
         let configuration = ConfigurationBuilder::new(1, 100)
             .interface(
                 0,
@@ -661,8 +697,8 @@ mod tests {
                 subclass: 0,
                 protocol: 0,
                 max_packet_size0: 64,
-                vendor_id: 0x1209,
-                product_id: 0x0001,
+                vendor_id,
+                product_id,
                 bcd_device: 0x0100,
                 manufacturer_index: 1,
                 product_index: 0,
@@ -715,6 +751,30 @@ mod tests {
             setup: [0; 8],
             out_data: data,
         }
+    }
+
+    #[test]
+    fn the_computers_player_number_is_noted_from_out_transfers_and_set_report() {
+        // An Xbox 360 controller's ring, on the OUT endpoint.
+        let (mut x360, recorded) = device_with_ids(0x045E, 0x028E);
+        let given = x360.host_player();
+        x360.submit(interrupt(1, 2, Direction::Out, 3, vec![0x01, 0x03, 0x08]));
+        assert_eq!(given.get(), Some(3));
+        assert_eq!(recorded.lock().unwrap().out.len(), 1, "still handed on");
+
+        // A DualSense's player LEDs by SET_REPORT, its data without the ID.
+        let (mut ds, _) = device_with_ids(0x054C, 0x0CE6);
+        let mut data = vec![0u8; 47];
+        data[1] = 0x10; // valid_flag1: player LEDs
+        data[43] = 0x0A; // player 2
+        let setup = [0x21, 0x09, 0x02, 0x02, 0x00, 0x00, 47, 0x00];
+        ds.submit(control(2, setup, data.clone()));
+        assert_eq!(ds.host_player().get(), Some(2));
+
+        // Other devices' output names no number.
+        let (mut other, _) = device();
+        other.submit(interrupt(1, 2, Direction::Out, 3, vec![0x01, 0x03, 0x08]));
+        assert_eq!(other.host_player().get(), None);
     }
 
     #[test]

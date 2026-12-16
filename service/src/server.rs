@@ -27,6 +27,7 @@ use log::{debug, info, warn};
 use thiserror::Error;
 
 use crate::device::VirtualDevice;
+use crate::host_player::HostPlayer;
 use crate::usbip::{self, code, Command, OpRequest, UsbipError};
 
 // =============================================================================
@@ -75,6 +76,8 @@ struct ExportedSlot {
     busid: String,
     devnum: u32,
     slot: Mutex<DeviceSlot>,
+    /// The device's [`HostPlayer`], readable without the slot's lock.
+    host_player: HostPlayer,
 }
 
 impl ExportedSlot {
@@ -122,6 +125,13 @@ impl DeviceHandle {
     /// Bus ID the client attaches with, such as `1-1`.
     pub fn busid(&self) -> &str {
         &self.exported.busid
+    }
+
+    /// The player number the computer has given the device (1-8), as its
+    /// output names one ([`HostPlayer`]).
+    #[must_use]
+    pub fn host_player(&self) -> Option<u8> {
+        self.exported.host_player.get()
     }
 
     /// Whether a client currently has this device attached.
@@ -172,9 +182,11 @@ impl Server {
     /// [`ServerError::LockPoisoned`].
     pub fn add_device(&self, device: VirtualDevice) -> Result<DeviceHandle, ServerError> {
         let devnum = self.registry.last_devnum.fetch_add(1, Ordering::Relaxed) + 1;
+        let host_player = device.host_player();
         let exported = Arc::new(ExportedSlot {
             busid: format!("{VIRTUAL_BUS}-{devnum}"),
             devnum,
+            host_player,
             slot: Mutex::new(DeviceSlot {
                 device,
                 client: None,
