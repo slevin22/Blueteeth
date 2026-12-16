@@ -33,8 +33,8 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Settings window: planned and designed</h1>
-<p class="lede">The window that opens on a double click of the tray icon has a plan (<code>docs/gui-plan.md</code>) and a clickable mockup of all 10 screens (the canvas <b>Roamba window mockup</b>), including the Firmware page for flashing new nodes and the Network settings for the next work. Nothing is built yet. All 8 controller steps are done; <b>hardware tests are parked for you</b>. Updated <b id="upd">2026-12-15, after the window design</b>.</p>
+<h1>Joy-Cons work in Steam; window being built</h1>
+<p class="lede">Your Joy-Con pair now works: both merge into one Pro Controller and Steam sees buttons and sticks. Rumble reaches both Joy-Cons (checked from a browser), though Steam's own rumble button sends nothing. Three bugs were fixed on the way (node firmware 0.7.1 and two service fixes). Helpers built the window page and the tray double click; the service side that serves the page is next. Updated <b id="upd">2026-12-16, after the Joy-Con test</b>.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -59,7 +59,7 @@ const steps=[
 [2,'Reading reports through the tunnel (GET_REPORT)','done','Firmware 0.5. Bluetooth LE checked; Classic check waits for you.'],
 [3,'Generic gamepads as Xbox 360','done','Unit-tested only (no generic pad to hand).'],
 [4,'PlayStation: DS4, DualSense, Edge','done','Presented as the wired pads. Unit-tested only.'],
-[5,'Switch Pro and Joy-Con pair','done','Presented as a wired Pro Controller; a Joy-Con pair merges into one. Firmware 0.5.1 fixes the Joy-Con connection failure; your test is parked.'],
+[5,'Switch Pro and Joy-Con pair','done','Presented as a wired Pro Controller; a Joy-Con pair merges into one. Firmware 0.7.1 fixes pairing again; tested by you: buttons, sticks and rumble work. Gyro and rejoin still to check.'],
 [6,'Steam controllers','done','2015 (BLE firmware) and 2026 controllers presented as Xbox 360; lizard mode turned off. Unit-tested only.'],
 [7,'Joy-Con 2, Switch 2 Pro, GameCube','done','Node firmware 0.6 connects them without pairing; presented as a wired Pro Controller, a Joy-Con 2 pair merged. Unit-tested only; your test is parked.'],
 [8,'Wii U Pro as Xbox 360','done','Firmware 0.7 answers the Wii binary PIN; Wii Remote protocol run in the service. Unit-tested only (no controller to hand).']];
@@ -68,14 +68,21 @@ const tasks=[
 ['done','Mockup: Home, Devices (Joy-Con single or pair), Players, Add'],
 ['done','Mockup: Nodes, Firmware (flash a new node), Signal'],
 ['done','Mockup: Network (next work), Settings, Log'],
-['wait','Your review, then build it (needs crates agreed first)'],
+['done','Panel bottoms line up with the nav (mockup republished)'],
+['done','Window page: all 10 screens (helper; sample data so far)'],
+['done','Tray: double click opens the window (helper; not yet reviewed)'],
+['now','Service: serve the page, live data, settings file'],
 ['wait','Next: nodes over Wi-Fi']];
 const tests=[
-['Joy-Con pair (parked)','docs/tests/switch.md, on firmware 0.5.1 or later (step 5)'],
+['Joy-Con pair: gyro, HOME light, right off and rejoin','docs/tests/switch.md: buttons, sticks and rumble passed 2026-12-16'],
 ['Joy-Con 2 pair (parked)','docs/tests/switch2.md: flash 0.6, pair L then R, check sticks, gyro, rumble in Steam (step 7)'],
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['e5f9131','Mockup panel bottoms line up with the nav'],
+['a039825','Joy-Con pair test results'],
+['8fe23bd','Service keeps reading a node, and opens one with a full queue'],
+['f14ff6f','Node firmware 0.7.1: pairing drops an old link key first'],
 ['bda6f72','Settings window plan and mockup'],
 ['632b277','Wii U Pro Controller works as an Xbox 360 controller'],
 ['a4213f2','Switch 2 controllers work as a wired Pro Controller'],
