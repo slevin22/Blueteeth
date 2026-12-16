@@ -1,5 +1,6 @@
 import { store, init, subscribe } from './api.js';
 import { h, s, morph, icon } from './dom.js';
+import { askBanner } from './ask.js';
 
 const NAV = [
   ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z'],
@@ -63,6 +64,9 @@ function build() {
       try { main = mod.default({ route, chip }); main.setAttribute('data-key', route.page); }
       catch (e) { console.error(e); main = message('This page hit a problem', String(e.message || e)); }
     }
+    // An unknown device waiting for Allow or Refuse shows on every page.
+    const ask = askBanner();
+    if (ask) main.insertBefore(ask, main.firstChild);
   }
   return h('div', { id: 'app', class: 'app' }, nav(), main);
 }

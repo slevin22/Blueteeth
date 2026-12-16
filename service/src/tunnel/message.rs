@@ -89,6 +89,8 @@ pub mod kind {
     pub const IDENTITY_PUSHED: u8 = 0x4A;
     pub const DEV_DROP: u8 = 0x4B;
     pub const DEV_DROPPED: u8 = 0x4C;
+    pub const UNKNOWN_DEVICE: u8 = 0x4D;
+    pub const UNKNOWN_ANSWER: u8 = 0x4E;
     pub const NODE_SETTINGS: u8 = 0x7F;
 }
 
@@ -109,6 +111,11 @@ pub mod setting {
     pub const HANDOFF_AFTER: u8 = 0x07;
     /// u8 seconds, 1 to 255.
     pub const HANDOFF_COOLDOWN: u8 = 0x08;
+    /// A short press of the node's BOOTSEL button pairs: u8 0 off, 1 on
+    /// (§17, firmware 0.11.10).
+    pub const BOOTSEL_PAIRING: u8 = 0x09;
+    /// Unknown devices that try to connect: u8 0 refuse, 1 ask (§17).
+    pub const UNKNOWN_DEVICES: u8 = 0x0A;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }
@@ -298,6 +305,26 @@ pub struct ScanResult {
     /// Bit 0: already paired on this node; bit 1: in pairing mode.
     pub flags: u8,
     /// The device's name, if heard yet (may be empty).
+    pub name: String,
+}
+
+/// A device that isn't paired on a node and tries to connect to it
+/// (`UNKNOWN_DEVICE`, §17): the node waits `seconds` for `UNKNOWN_ANSWER`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownDevice {
+    /// Classic or LE.
+    pub transport: Transport,
+    /// LE address type (0 for Classic).
+    pub address_type: u8,
+    /// Bluetooth address, most significant byte first.
+    pub address: [u8; 6],
+    /// Classic class of device (24 bits); 0 if not known, and for LE.
+    pub class_of_device: u32,
+    /// LE appearance; 0 if none.
+    pub appearance: u16,
+    /// How long the node waits for the answer.
+    pub seconds: u8,
+    /// The device's name, if the node has it (may be empty).
     pub name: String,
 }
 
@@ -706,6 +733,16 @@ pub enum Message {
         /// node.
         status: u8,
     },
+    /// Node → service: a device that isn't paired there tries to connect;
+    /// the owner is asked (firmware 0.11.10, §17).
+    UnknownDevice(UnknownDevice),
+    /// Service → node: the owner's answer to `UNKNOWN_DEVICE`.
+    UnknownAnswer {
+        /// The device's address.
+        address: [u8; 6],
+        /// Pair it (true), or refuse it.
+        allow: bool,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -1090,6 +1127,8 @@ impl Message {
             Self::IdentityPushed { .. } => kind::IDENTITY_PUSHED,
             Self::DevDrop { .. } => kind::DEV_DROP,
             Self::DevDropped { .. } => kind::DEV_DROPPED,
+            Self::UnknownDevice(_) => kind::UNKNOWN_DEVICE,
+            Self::UnknownAnswer { .. } => kind::UNKNOWN_ANSWER,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -1435,6 +1474,40 @@ impl Message {
                 address: c.array()?,
                 status: c.u8()?,
             },
+            kind::UNKNOWN_DEVICE => {
+                let transport = Transport::from_byte(c.u8()?);
+                let address_type = c.u8()?;
+                let address = c.array()?;
+                let [a, b, d] = c.array::<3>()?;
+                let class_of_device = u32::from_le_bytes([a, b, d, 0]);
+                let appearance = c.u16()?;
+                let seconds = c.u8()?;
+                let name_length = usize::from(c.u8()?);
+                let name = String::from_utf8_lossy(c.take(name_length)?).into_owned();
+                Self::UnknownDevice(UnknownDevice {
+                    transport,
+                    address_type,
+                    address,
+                    class_of_device,
+                    appearance,
+                    seconds,
+                    name,
+                })
+            }
+            kind::UNKNOWN_ANSWER => {
+                let address = c.array()?;
+                let allow = match c.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        return Err(MessageError::Malformed {
+                            kind,
+                            reason: "answer isn't 0 or 1",
+                        })
+                    }
+                };
+                Self::UnknownAnswer { address, allow }
+            }
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -1770,6 +1843,24 @@ impl Message {
             }
             Self::IdentityPush(identity) => out.extend_from_slice(identity.as_bytes()),
             Self::IdentityPushed { status } => out.push(*status),
+            Self::UnknownDevice(device) => {
+                let name_length = u8::try_from(device.name.len())
+                    .map_err(|_| invalid(kind, "name over 255 bytes"))?;
+                if device.class_of_device > 0x00FF_FFFF {
+                    return Err(invalid(kind, "class of device over 24 bits"));
+                }
+                out.extend_from_slice(&[device.transport.to_byte(), device.address_type]);
+                out.extend_from_slice(&device.address);
+                out.extend_from_slice(&device.class_of_device.to_le_bytes()[..3]);
+                out.extend_from_slice(&device.appearance.to_le_bytes());
+                out.push(device.seconds);
+                out.push(name_length);
+                out.extend_from_slice(device.name.as_bytes());
+            }
+            Self::UnknownAnswer { address, allow } => {
+                out.extend_from_slice(address);
+                out.push(u8::from(*allow));
+            }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
@@ -2320,6 +2411,61 @@ mod tests {
             dropped
         );
         assert!(Message::decode(kind::DEV_DROPPED, &ADDRESS).is_err());
+    }
+
+    #[test]
+    fn unknown_device_messages_match_the_layout() {
+        let device = Message::UnknownDevice(UnknownDevice {
+            transport: Transport::Classic,
+            address_type: 0,
+            address: ADDRESS,
+            class_of_device: 0x0000_2508,
+            appearance: 0,
+            seconds: 20,
+            name: "Pad".into(),
+        });
+        let payload = [
+            &[1, 0][..],
+            &ADDRESS[..],
+            &[0x08, 0x25, 0x00, 0, 0, 20, 3],
+            b"Pad",
+        ]
+        .concat();
+        assert_eq!(device.kind(), 0x4D);
+        assert_eq!(device.encode().unwrap(), payload);
+        assert_eq!(
+            Message::decode(kind::UNKNOWN_DEVICE, &payload).unwrap(),
+            device
+        );
+        // The name cut short, or no room for its length.
+        assert!(Message::decode(kind::UNKNOWN_DEVICE, &payload[..payload.len() - 1]).is_err());
+        assert!(Message::decode(kind::UNKNOWN_DEVICE, &payload[..14]).is_err());
+        let answer = Message::UnknownAnswer {
+            address: ADDRESS,
+            allow: true,
+        };
+        let payload = [&ADDRESS[..], &[1]].concat();
+        assert_eq!(answer.kind(), 0x4E);
+        assert_eq!(answer.encode().unwrap(), payload);
+        assert_eq!(
+            Message::decode(kind::UNKNOWN_ANSWER, &payload).unwrap(),
+            answer
+        );
+        assert_eq!(
+            Message::UnknownAnswer {
+                address: ADDRESS,
+                allow: false
+            }
+            .encode()
+            .unwrap()[6],
+            0
+        );
+        assert!(Message::decode(kind::UNKNOWN_ANSWER, &ADDRESS).is_err());
+        let bad = [&ADDRESS[..], &[2]].concat();
+        assert!(matches!(
+            Message::decode(kind::UNKNOWN_ANSWER, &bad),
+            Err(MessageError::Malformed { .. })
+        ));
     }
 
     #[test]

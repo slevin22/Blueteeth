@@ -63,8 +63,8 @@ function sectionBody(sec, set) {
     const c = set.pairing, p = P('pairing');
     return [
       row({ label: 'Look for devices for', control: group({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }) }),
-      row({ label: "Pair from a node's BOOTSEL button", control: group({ disabled: true, label: 'Pair from BOOTSEL', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'Not built yet. A short press while running pairs the first device in pairing mode, without this window.' }),
-      row({ label: 'Unknown devices that try to connect', control: group({ disabled: true, label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'Not built yet. Devices that aren’t paired are refused.' }),
+      row({ label: "Pair from a node's BOOTSEL button", control: group({ label: 'Pair from BOOTSEL', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
+      row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'A device that isn’t paired is refused. With Ask me, every page shows it for 20 s with Allow and Refuse. Nodes on firmware 0.11.10.' }),
       pairingsRow(),
     ];
   }

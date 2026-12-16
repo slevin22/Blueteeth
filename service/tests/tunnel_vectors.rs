@@ -7,7 +7,7 @@
 use roamba::tunnel::frame::{Frame, Reader};
 use roamba::tunnel::message::{
     setting, DevConnected, Hello, IdSource, Message, NodeIdentity, NodeSetting, ReplyStatus,
-    ScanResult, Transport,
+    ScanResult, Transport, UnknownDevice,
 };
 
 const VECTORS: &str = include_str!("../../protocol/vectors.txt");
@@ -499,5 +499,54 @@ fn dev_drop_vectors_decode_to_the_documented_fields() {
             address: pad,
             status: 1,
         }
+    );
+}
+
+/// The unknown-device and BOOTSEL vectors (§17).
+#[test]
+fn unknown_device_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    let pad = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1];
+    assert_eq!(
+        decode("unknown_device"),
+        Message::UnknownDevice(UnknownDevice {
+            transport: Transport::Classic,
+            address_type: 0,
+            address: pad,
+            class_of_device: 0x0000_2508,
+            appearance: 0,
+            seconds: 20,
+            name: "Pro Controller".into(),
+        })
+    );
+    assert_eq!(
+        decode("unknown_device_le"),
+        Message::UnknownDevice(UnknownDevice {
+            transport: Transport::Le,
+            address_type: 1,
+            address: [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55],
+            class_of_device: 0,
+            appearance: 0,
+            seconds: 20,
+            name: String::new(),
+        })
+    );
+    assert_eq!(
+        decode("unknown_answer"),
+        Message::UnknownAnswer {
+            address: pad,
+            allow: true,
+        }
+    );
+    assert_eq!(
+        decode("node_settings_pairing"),
+        Message::NodeSettings(vec![
+            NodeSetting::byte(setting::BOOTSEL_PAIRING, 1),
+            NodeSetting::byte(setting::UNKNOWN_DEVICES, 1),
+        ])
     );
 }

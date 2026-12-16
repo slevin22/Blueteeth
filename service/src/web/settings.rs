@@ -77,9 +77,11 @@ pub struct Players {
 pub struct Pairing {
     /// How long a scan runs.
     pub scan_seconds: u8,
-    /// Holding a node's BOOTSEL button starts pairing.
+    /// A short press of a node's BOOTSEL button starts pairing (node
+    /// setting 0x09, firmware 0.11.10).
     pub bootsel_pairing: bool,
-    /// Unknown devices that try to connect: `refuse` or `ask`.
+    /// Unknown devices that try to connect: `refuse` or `ask` (node setting
+    /// 0x0A; `ask` shows them in the window).
     pub unknown: String,
 }
 
@@ -787,8 +789,9 @@ impl DeviceSettings {
 /// USB gets the new port at its next plug-in); the default presentation,
 /// Joy-Con mode and pass-through list apply at once (connected devices they
 /// change are unplugged and plugged in again, in Windows); the player
-/// settings move players between slots at once; report reading is used
-/// when a device next connects; the rest isn't used yet.
+/// settings move players between slots at once; the BOOTSEL and unknown
+/// device settings reach the nodes at once; report reading is used when a
+/// device next connects; the rest isn't used yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
     let mut used_at_connect = false;
@@ -806,7 +809,8 @@ fn settings_applies(patch: &Value) -> Applies {
                     )
                     | ("advanced", "firmware_file" | "passthrough")
                     | ("controllers", "presentation" | "joycon")
-                    | ("players", "slots" | "on_leave" | "pinned_away") => {}
+                    | ("players", "slots" | "on_leave" | "pinned_away")
+                    | ("pairing", "bootsel_pairing" | "unknown") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
                     _ => used_now = false,
                 }
@@ -962,6 +966,10 @@ mod tests {
             .patch_settings(&json!({"network": {"wifi_nodes": false, "discovery": "manual"}}))
             .unwrap();
         assert_eq!(applies, Applies::Stored, "discovery isn't used yet");
+        let applies = config
+            .patch_settings(&json!({"pairing": {"bootsel_pairing": false, "unknown": "ask"}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Now, "sent to the nodes at once");
     }
 
     #[test]

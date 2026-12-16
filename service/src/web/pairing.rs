@@ -11,7 +11,13 @@
 //!   node, now or when it connects. Records never leave the service except
 //!   to a node.
 //! - **Node settings:** each node's last `NODE_SETTINGS`, and changes and
-//!   actions (identify, restart) sent to it.
+//!   actions (identify, restart) sent to it; the `pairing` settings
+//!   (BOOTSEL button, unknown devices) go to the nodes that list their keys.
+//! - **Unknown devices** (§17): a node's `UNKNOWN_DEVICE` is shown to the
+//!   owner until the node stops waiting; Allow goes through `POST /pair` (the
+//!   node gets `UNKNOWN_ANSWER` allow and pairs as for `PAIR`), Refuse
+//!   through `POST /pair/input` with answer `refuse` and the ask's `id` in
+//!   `passkey`. Nothing is allowed without the owner.
 //!
 //! Everything here is in [`Radio`] (no I/O, tested directly) plus methods on
 //! [`Shared`] that send the frames and keep the bond file.
@@ -29,10 +35,12 @@ use log::{debug, info, warn};
 use serde_json::{json, Value};
 
 use super::model::address_text;
-use super::settings::Config;
+use super::settings::{Config, Pairing};
 use super::Shared;
 use crate::tunnel::bonds::{Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK};
-use crate::tunnel::message::{kind, setting, Message, NodeSetting, ScanResult, Transport};
+use crate::tunnel::message::{
+    kind, setting, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
+};
 
 // =============================================================================
 // Constants
@@ -59,6 +67,13 @@ const MAX_FOUND: usize = 64;
 
 /// Longest a node may blink for Identify, s.
 const MAX_IDENTIFY_S: u8 = 30;
+
+/// Longest an unknown device is shown, s, whatever its node says (§17; nodes
+/// wait 20 s).
+const MAX_ASK_S: u8 = 60;
+
+/// Most unknown devices shown at once.
+const MAX_ASKS: usize = 8;
 
 // =============================================================================
 // Types
@@ -113,6 +128,26 @@ struct PairJob {
     bond: Option<Address>,
 }
 
+/// An unknown device that nodes ask the owner about (§17), merged per
+/// address: every node it tried waits for the answer.
+#[derive(Debug, Clone)]
+struct Ask {
+    /// For the window's Refuse.
+    id: u32,
+    address: Address,
+    transport: Transport,
+    address_type: u8,
+    name: String,
+    kind: &'static str,
+    /// The nodes waiting, and until when.
+    nodes: BTreeMap<String, Instant>,
+    /// When it was first asked.
+    since: Instant,
+}
+
+/// Messages to send, each with its node.
+type Sends = Vec<(String, Message)>;
+
 /// What each node can do and its last settings.
 #[derive(Debug, Clone, Default)]
 struct NodeRadio {
@@ -122,6 +157,9 @@ struct NodeRadio {
     settings: Option<Vec<NodeSetting>>,
     /// It answered `NODE_SETTINGS` with `ERROR`.
     settings_refused: bool,
+    /// The pairing settings last sent to it, so a value it refuses isn't
+    /// sent in a loop.
+    pairing_pushed: Option<Vec<NodeSetting>>,
 }
 
 /// The scan, the pairing and each node's pairing support and settings.
@@ -130,6 +168,8 @@ pub struct Radio {
     scan: Option<Scan>,
     pair: Option<PairJob>,
     nodes: BTreeMap<String, NodeRadio>,
+    asks: Vec<Ask>,
+    next_ask: u32,
 }
 
 /// A change to a node's settings, from the window.
@@ -181,6 +221,15 @@ fn refused(status: u16, text: impl Into<String>) -> Refused {
         status,
         text: text.into(),
     }
+}
+
+/// The node settings (§17 keys) the `pairing` settings ask for.
+#[must_use]
+pub fn wanted_pairing_settings(pairing: &Pairing) -> Vec<NodeSetting> {
+    vec![
+        NodeSetting::byte(setting::BOOTSEL_PAIRING, u8::from(pairing.bootsel_pairing)),
+        NodeSetting::byte(setting::UNKNOWN_DEVICES, u8::from(pairing.unknown == "ask")),
+    ]
 }
 
 /// What kind of device a scan result is, from its class of device (Classic),
@@ -408,6 +457,13 @@ impl Radio {
                 job.result = Some("node_gone");
                 job.prompt = None;
             }
+        }
+        for ask in &mut self.asks {
+            ask.nodes.remove(serial);
+        }
+        self.asks.retain(|a| !a.nodes.is_empty());
+        if let Some(node) = self.nodes.get_mut(serial) {
+            node.pairing_pushed = None;
         }
     }
 
@@ -673,6 +729,198 @@ impl Radio {
             .filter(|n| !n.is_empty() && *n != address_text(address))
     }
 
+    /// The pairing settings to send a node: the §17 keys it lists whose
+    /// value differs from `wanted`, unless the same were just sent.
+    pub fn pairing_settings_for(
+        &mut self,
+        serial: &str,
+        wanted: &[NodeSetting],
+    ) -> Option<Message> {
+        let node = self.nodes.get_mut(serial)?;
+        let listed = node.settings.as_ref()?;
+        let send: Vec<NodeSetting> = wanted
+            .iter()
+            .filter(|w| {
+                listed
+                    .iter()
+                    .find(|l| l.key == w.key)
+                    .is_some_and(|l| l.value != w.value)
+            })
+            .cloned()
+            .collect();
+        if send.is_empty() {
+            node.pairing_pushed = None;
+            return None;
+        }
+        if node.pairing_pushed.as_ref() == Some(&send) {
+            return None;
+        }
+        node.pairing_pushed = Some(send.clone());
+        Some(Message::NodeSettings(send))
+    }
+
+    fn expire_asks(&mut self, now: Instant) {
+        for ask in &mut self.asks {
+            ask.nodes.retain(|_, until| *until > now);
+        }
+        self.asks.retain(|a| !a.nodes.is_empty());
+    }
+
+    /// `UNKNOWN_DEVICE`: shows the device until the node stops waiting.
+    /// Returns false if too many are shown already (the node then waits in
+    /// vain, and refuses it).
+    pub fn unknown_device(&mut self, serial: &str, device: &UnknownDevice, now: Instant) -> bool {
+        self.expire_asks(now);
+        let seconds = device.seconds.clamp(1, MAX_ASK_S);
+        let until = now + Duration::from_secs(u64::from(seconds));
+        if let Some(ask) = self.asks.iter_mut().find(|a| a.address == device.address) {
+            ask.nodes.insert(serial.to_owned(), until);
+            if !device.name.is_empty() {
+                ask.name.clone_from(&device.name);
+            }
+            return true;
+        }
+        if self.asks.len() >= MAX_ASKS {
+            return false;
+        }
+        self.next_ask = self.next_ask.wrapping_add(1);
+        self.asks.push(Ask {
+            id: self.next_ask,
+            address: device.address,
+            transport: device.transport,
+            address_type: device.address_type,
+            name: device.name.clone(),
+            kind: device_kind(device.class_of_device, device.appearance, &device.name),
+            nodes: BTreeMap::from([(serial.to_owned(), until)]),
+            since: now,
+        });
+        true
+    }
+
+    /// Allow for an unknown device asked about (the window's `POST /pair`):
+    /// the `UNKNOWN_ANSWER`s to send, allow to `node` (or the node that
+    /// asked last) and refuse to any other, and the pairing noted as
+    /// started. `None` if nobody asks about `address`.
+    ///
+    /// # Errors
+    /// [`Refused`] while another pairing runs, or for a node that isn't
+    /// asking.
+    pub fn allow_unknown(
+        &mut self,
+        address: Address,
+        node: Option<&str>,
+        now: Instant,
+    ) -> Result<Option<(String, Sends)>, Refused> {
+        self.expire_asks(now);
+        let Some(index) = self.asks.iter().position(|a| a.address == address) else {
+            return Ok(None);
+        };
+        if self.pairing(now) {
+            let name = self.pair.as_ref().map_or("a device", |j| j.name.as_str());
+            return Err(refused(
+                409,
+                format!("Already pairing {name}; wait for it to finish"),
+            ));
+        }
+        let ask = &self.asks[index];
+        let chosen = match node {
+            Some(n) if ask.nodes.contains_key(n) => n.to_owned(),
+            Some(_) => return Err(refused(409, "That node isn't asking about this device")),
+            None => ask
+                .nodes
+                .iter()
+                .max_by_key(|(_, until)| **until)
+                .map(|(n, _)| n.clone())
+                .ok_or_else(|| {
+                    refused(409, "The device stopped waiting. Try connecting it again")
+                })?,
+        };
+        let ask = self.asks.remove(index);
+        let sends = ask
+            .nodes
+            .keys()
+            .map(|n| {
+                (
+                    n.clone(),
+                    Message::UnknownAnswer {
+                        address,
+                        allow: *n == chosen,
+                    },
+                )
+            })
+            .collect();
+        self.pair = Some(PairJob {
+            address,
+            node: chosen.clone(),
+            name: if ask.name.is_empty() {
+                address_text(&address)
+            } else {
+                ask.name
+            },
+            kind: ask.kind,
+            started: now,
+            step: 0,
+            prompt: None,
+            result: None,
+            bond: None,
+        });
+        Ok(Some((chosen, sends)))
+    }
+
+    /// Refuse for the unknown device asked about as `id`: the
+    /// `UNKNOWN_ANSWER`s to send.
+    ///
+    /// # Errors
+    /// [`Refused`] if it's no longer asked about.
+    pub fn refuse_unknown(&mut self, id: u32, now: Instant) -> Result<Sends, Refused> {
+        self.expire_asks(now);
+        let Some(index) = self.asks.iter().position(|a| a.id == id) else {
+            return Err(refused(409, "That device has stopped waiting"));
+        };
+        let ask = self.asks.remove(index);
+        Ok(ask
+            .nodes
+            .into_keys()
+            .map(|n| {
+                (
+                    n,
+                    Message::UnknownAnswer {
+                        address: ask.address,
+                        allow: false,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    /// The unknown devices asked about, oldest first, for the window.
+    fn asks_json(&self, now: Instant) -> Value {
+        let asks: Vec<Value> = self
+            .asks
+            .iter()
+            .filter_map(|a| {
+                let live: Vec<(&String, &Instant)> =
+                    a.nodes.iter().filter(|(_, until)| **until > now).collect();
+                let left = live
+                    .iter()
+                    .map(|(_, until)| until.saturating_duration_since(now).as_secs())
+                    .max()?;
+                Some(json!({
+                    "id": a.id,
+                    "address": address_text(&a.address),
+                    "name": a.name,
+                    "kind": a.kind,
+                    "transport": transport_text(a.transport),
+                    "address_type": a.address_type,
+                    "nodes": live.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+                    "seconds_left": left,
+                    "age_s": age_s(a.since, now),
+                }))
+            })
+            .collect();
+        Value::Array(asks)
+    }
+
     /// A node sent its settings.
     pub fn node_settings(&mut self, serial: &str, settings: Vec<NodeSetting>) {
         let node = self.node(serial);
@@ -801,7 +1049,7 @@ impl Radio {
                 "nodes_total": book.nodes().len(),
             })
         });
-        json!({ "scan": scan, "pair": pair })
+        json!({ "scan": scan, "pair": pair, "asks": self.asks_json(now) })
     }
 }
 
@@ -1077,7 +1325,10 @@ impl Shared {
                 debug!("node {serial}: {} setting(s)", settings.len());
                 self.radio().node_settings(serial, settings);
                 self.room_settings_listed(serial);
+                let wanted = wanted_pairing_settings(&self.config().settings.pairing);
+                self.pairing_settings_listed(serial, &wanted);
             }
+            Message::UnknownDevice(device) => self.unknown_device(serial, &device, now),
             other => {
                 let other = self.room_message(serial, other)?;
                 return self.identity_message(serial, other);
@@ -1100,6 +1351,40 @@ impl Shared {
         self.outputs()
             .get(serial)
             .is_some_and(|o| o.send(message).is_ok())
+    }
+
+    /// A node listed its settings (or the state is being built): the
+    /// pairing settings it lists are brought in line with `wanted`.
+    fn pairing_settings_listed(&self, serial: &str, wanted: &[NodeSetting]) {
+        let send = self.radio().pairing_settings_for(serial, wanted);
+        if let Some(message) = send {
+            debug!("node {serial}: sending the pairing settings");
+            self.send_to_node(serial, message);
+        }
+    }
+
+    /// `UNKNOWN_DEVICE`: shown to the owner, or refused at once if the
+    /// setting is `refuse` (the node hasn't had the change yet).
+    fn unknown_device(&self, serial: &str, device: &UnknownDevice, now: Instant) {
+        let text = address_text(&device.address);
+        let who = if device.name.is_empty() {
+            text.clone()
+        } else {
+            format!("{} ({text})", device.name)
+        };
+        let ask = self.config().settings.pairing.unknown == "ask";
+        if ask && self.radio().unknown_device(serial, device, now) {
+            info!("node {serial}: {who} isn't paired and wants to connect; asking the owner");
+            return;
+        }
+        info!("node {serial}: {who} isn't paired and wants to connect; refused");
+        self.send_to_node(
+            serial,
+            Message::UnknownAnswer {
+                address: device.address,
+                allow: false,
+            },
+        );
     }
 
     /// `POST /api/v1/scan`: starts looking on `nodes` (all that can, by
@@ -1162,6 +1447,23 @@ impl Shared {
     /// # Errors
     /// [`Refused`] with the window's words.
     pub fn start_pair(&self, address: Address, node: Option<&str>) -> Result<Value, Refused> {
+        let allowed = self.radio().allow_unknown(address, node, Instant::now())?;
+        if let Some((node, sends)) = allowed {
+            let mut reached = false;
+            for (to, message) in sends {
+                let sent = self.send_to_node(&to, message);
+                reached |= sent && to == node;
+            }
+            if !reached {
+                self.radio().gone(&node);
+                return Err(refused(409, "The node has just gone; try again"));
+            }
+            info!(
+                "window: the owner allowed {}; pairing it through node {node}",
+                address_text(&address)
+            );
+            return Ok(json!({ "pairing": true, "node": node, "allowed": true }));
+        }
         let able = self.pairing_nodes();
         let offsets = self.signal_offsets();
         let offset = |n: &str| offsets.get(n).copied().unwrap_or(0);
@@ -1192,6 +1494,21 @@ impl Shared {
     /// # Errors
     /// [`Refused`] with the window's words.
     pub fn pair_input(&self, answer: &str, passkey: Option<u32>) -> Result<Value, Refused> {
+        if answer == "refuse" {
+            // An unknown device (§17); `passkey` carries the ask's id.
+            let id = passkey.ok_or_else(|| refused(400, "refuse needs the device's id"))?;
+            let sends = self.radio().refuse_unknown(id, Instant::now())?;
+            for (to, message) in sends {
+                if let Message::UnknownAnswer { address, .. } = &message {
+                    info!(
+                        "window: the owner refused {} (node {to})",
+                        address_text(address)
+                    );
+                }
+                self.send_to_node(&to, message);
+            }
+            return Ok(json!({ "refused": true }));
+        }
         let (node, message) = self.radio().pair_input(answer, passkey)?;
         if !self.send_to_node(&node, message) {
             return Err(refused(409, "The node has just gone"));
@@ -1364,6 +1681,13 @@ impl Shared {
     /// device's `paired` (on N of M nodes), devices known only from their
     /// bond, and hides forgotten devices that aren't connected.
     pub fn decorate_state(&self, state: &mut Value, config: &Config, now: Instant) {
+        // A changed `pairing` setting reaches the nodes here (the window is
+        // open while it changes) or when each next lists its settings.
+        let wanted = wanted_pairing_settings(&config.settings.pairing);
+        let connected: Vec<String> = self.outputs().keys().cloned().collect();
+        for serial in &connected {
+            self.pairing_settings_listed(serial, &wanted);
+        }
         self.decorate_identity(state);
         self.decorate_rooms(state, config);
         let offsets: BTreeMap<String, i8> = config
@@ -1693,6 +2017,179 @@ mod tests {
         );
         radio.refused("A", kind::SCAN_START);
         assert_eq!(radio.pairing_supported("A"), Some(false));
+    }
+
+    fn unknown(name: &str) -> UnknownDevice {
+        UnknownDevice {
+            transport: Transport::Classic,
+            address_type: 0,
+            address: PAD,
+            class_of_device: 0x0000_2508,
+            appearance: 0,
+            seconds: 20,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn unknown_devices_are_shown_until_the_nodes_stop_waiting() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        assert!(radio.unknown_device("A", &unknown(""), now));
+        // The same device at another node, with its name: one entry.
+        assert!(radio.unknown_device(
+            "B",
+            &unknown("Pro Controller"),
+            now + Duration::from_secs(5)
+        ));
+        let asks = radio.asks_json(now + Duration::from_secs(6));
+        assert_eq!(asks.as_array().unwrap().len(), 1);
+        assert_eq!(asks[0]["name"], "Pro Controller");
+        assert_eq!(asks[0]["kind"], "gamepad");
+        assert_eq!(asks[0]["nodes"], json!(["A", "B"]));
+        assert_eq!(asks[0]["seconds_left"], 19);
+        // A's wait is over; B's isn't.
+        let asks = radio.asks_json(now + Duration::from_secs(21));
+        assert_eq!(asks[0]["nodes"], json!(["B"]));
+        assert_eq!(radio.asks_json(now + Duration::from_secs(26)), json!([]));
+        // A node going away takes its waits with it.
+        radio.gone("B");
+        assert_eq!(radio.asks_json(now)[0]["nodes"], json!(["A"]));
+        radio.gone("A");
+        assert_eq!(radio.asks_json(now), json!([]));
+        // Nodes can't keep one on screen for long.
+        let mut long = unknown("");
+        long.seconds = 255;
+        assert!(radio.unknown_device("A", &long, now));
+        assert_eq!(radio.asks_json(now)[0]["seconds_left"], 60);
+    }
+
+    #[test]
+    fn allowing_an_unknown_device_pairs_it_through_one_node() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        // Nobody asks about it: an ordinary pairing.
+        assert_eq!(radio.allow_unknown(PAD, None, now).unwrap(), None);
+        radio.unknown_device("A", &unknown("Pad"), now);
+        radio.unknown_device("B", &unknown("Pad"), now + Duration::from_secs(1));
+        assert_eq!(
+            radio
+                .allow_unknown(PAD, Some("C"), now + Duration::from_secs(2))
+                .unwrap_err()
+                .status,
+            409
+        );
+        // The node that asked last pairs it; the other is told no.
+        let (node, sends) = radio
+            .allow_unknown(PAD, None, now + Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(node, "B");
+        assert_eq!(
+            sends,
+            vec![
+                (
+                    "A".to_owned(),
+                    Message::UnknownAnswer {
+                        address: PAD,
+                        allow: false
+                    }
+                ),
+                (
+                    "B".to_owned(),
+                    Message::UnknownAnswer {
+                        address: PAD,
+                        allow: true
+                    }
+                ),
+            ]
+        );
+        assert_eq!(radio.asks_json(now), json!([]));
+        // It shows as a pairing, which the node's PAIR_RESULT ends.
+        assert!(radio.pairing(now + Duration::from_secs(2)));
+        assert_eq!(radio.pair_result("B", &PAD, 0), Some("Pad".to_owned()));
+        // A second device while one pairs waits its turn.
+        radio.unknown_device("A", &unknown("Pad"), now);
+        radio.pair = None;
+        radio.unknown_device("A", &unknown("Pad"), now);
+        assert!(radio.allow_unknown(PAD, Some("A"), now).unwrap().is_some());
+        let mut other = unknown("Other");
+        other.address = [1, 2, 3, 4, 5, 6];
+        radio.unknown_device("A", &other, now);
+        assert_eq!(
+            radio
+                .allow_unknown(other.address, None, now)
+                .unwrap_err()
+                .status,
+            409
+        );
+    }
+
+    #[test]
+    fn refusing_an_unknown_device_tells_every_node_waiting() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        radio.unknown_device("A", &unknown(""), now);
+        radio.unknown_device("B", &unknown(""), now);
+        let id = radio.asks_json(now)[0]["id"].as_u64().unwrap();
+        let id = u32::try_from(id).unwrap();
+        assert_eq!(radio.refuse_unknown(id + 1, now).unwrap_err().status, 409);
+        let sends = radio.refuse_unknown(id, now).unwrap();
+        assert_eq!(sends.len(), 2);
+        assert!(sends
+            .iter()
+            .all(|(_, m)| matches!(m, Message::UnknownAnswer { allow: false, .. })));
+        assert_eq!(radio.asks_json(now), json!([]));
+        assert!(!radio.pairing(now));
+        // Gone, or timed out: nothing to refuse.
+        assert_eq!(radio.refuse_unknown(id, now).unwrap_err().status, 409);
+    }
+
+    #[test]
+    fn pairing_settings_go_only_to_nodes_that_list_them() {
+        let mut radio = Radio::default();
+        let mut pairing = Pairing::default();
+        let wanted = wanted_pairing_settings(&pairing);
+        assert_eq!(
+            wanted,
+            vec![
+                NodeSetting::byte(setting::BOOTSEL_PAIRING, 1),
+                NodeSetting::byte(setting::UNKNOWN_DEVICES, 0),
+            ]
+        );
+        // A node before 0.11.10 doesn't list them: nothing sent.
+        radio.node_settings("A", vec![NodeSetting::byte(setting::MAX_DEVICES, 8)]);
+        assert_eq!(radio.pairing_settings_for("A", &wanted), None);
+        assert_eq!(radio.pairing_settings_for("Z", &wanted), None);
+        // One that does gets what differs, once.
+        radio.node_settings(
+            "B",
+            vec![
+                NodeSetting::byte(setting::BOOTSEL_PAIRING, 1),
+                NodeSetting::byte(setting::UNKNOWN_DEVICES, 0),
+            ],
+        );
+        assert_eq!(radio.pairing_settings_for("B", &wanted), None);
+        pairing.unknown = "ask".into();
+        pairing.bootsel_pairing = false;
+        let wanted = wanted_pairing_settings(&pairing);
+        assert_eq!(
+            radio.pairing_settings_for("B", &wanted),
+            Some(Message::NodeSettings(wanted.clone()))
+        );
+        assert_eq!(
+            radio.pairing_settings_for("B", &wanted),
+            None,
+            "sent already"
+        );
+        radio.node_settings("B", wanted.clone());
+        assert_eq!(radio.pairing_settings_for("B", &wanted), None, "in line");
+        // Changed back: sent again.
+        let back = wanted_pairing_settings(&Pairing::default());
+        assert_eq!(
+            radio.pairing_settings_for("B", &back),
+            Some(Message::NodeSettings(back.clone()))
+        );
     }
 
     #[test]
