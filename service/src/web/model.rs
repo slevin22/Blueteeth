@@ -269,7 +269,8 @@ impl Model {
         mut networks: Vec<WifiNetwork>,
         wall: SystemTime,
     ) -> usize {
-        networks.sort_by_key(|n| std::cmp::Reverse(n.rssi));
+        // Strongest first; 0 means no reading and goes last.
+        networks.sort_by_key(|n| (n.rssi == 0, std::cmp::Reverse(n.rssi)));
         let found = networks.len();
         self.node_mut(serial).wifi_scan = Some(WifiScan {
             running: None,
@@ -601,7 +602,7 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
     let networks = |list: &[WifiNetwork]| -> Vec<Value> {
         list.iter()
             .map(|n| {
-                json!({"ssid": n.ssid, "rssi": n.rssi, "secured": n.secured, "channel": n.channel})
+                json!({"ssid": n.ssid, "rssi": (n.rssi != 0).then_some(n.rssi), "secured": n.secured, "channel": n.channel})
             })
             .collect()
     };

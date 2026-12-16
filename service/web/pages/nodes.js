@@ -35,7 +35,7 @@ function card(st, n, sel, newest) {
 
 // 1 to 4 bars for a signal in dBm.
 function bars(rssi) {
-  const on = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  const on = rssi == null ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
   return h('span', { class: 'sigbars', role: 'img', 'aria-label': 'Signal ' + on + ' of 4' }, [1, 2, 3, 4].map((i) => h('span', { class: i <= on ? 'u' : '' })));
 }
 

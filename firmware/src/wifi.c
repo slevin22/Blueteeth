@@ -131,7 +131,8 @@ static void wifi_sort_seen(void)
     for (int i = 1; i < wifi_seen_count; i++) {
         wifi_network_seen_t item = wifi_seen[i];
         int                 j    = i - 1;
-        while (j >= 0 && wifi_seen[j].rssi < item.rssi) {
+        // Unknown signal (0) sorts last.
+        while (j >= 0 && item.rssi != 0 && (wifi_seen[j].rssi == 0 || wifi_seen[j].rssi < item.rssi)) {
             wifi_seen[j + 1] = wifi_seen[j];
             j--;
         }
@@ -151,11 +152,14 @@ static int wifi_on_scan_result(void *env, const cyw43_ev_scan_result_t *result)
     if (result == NULL || result->ssid_len == 0 || result->ssid_len > 32) {
         return 0;
     }
-    int8_t rssi = (int8_t)(result->rssi < -128 ? -128 : result->rssi > 0 ? 0 : result->rssi);
+    // Some results carry no reading (0 or above): kept as 0, "unknown",
+    // and replaced by any real (negative) reading for the same name.
+    int8_t rssi = (int8_t)(result->rssi < -128 ? -128 : result->rssi >= 0 ? 0 : result->rssi);
     for (int i = 0; i < wifi_seen_count; i++) {
         if (strlen(wifi_seen[i].ssid) == result->ssid_len &&
             memcmp(wifi_seen[i].ssid, result->ssid, result->ssid_len) == 0) {
-            if (rssi > wifi_seen[i].rssi) {
+            bool known = wifi_seen[i].rssi != 0;
+            if (rssi != 0 && (!known || rssi > wifi_seen[i].rssi)) {
                 wifi_seen[i].rssi    = rssi;
                 wifi_seen[i].channel = (uint8_t)result->channel;
             }
