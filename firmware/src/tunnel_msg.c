@@ -262,3 +262,220 @@ bool tunnel_error_decode(const uint8_t *payload, size_t length, tunnel_error_t *
     error->frame_seq  = get_u16(payload + 2);
     return true;
 }
+
+// =============================================================================
+// Public API: pairing (§12)
+// =============================================================================
+
+size_t tunnel_scan_result_encode(const tunnel_scan_result_t *result, uint8_t *out,
+                                 size_t out_size)
+{
+    if (result->name_length > TUNNEL_MAX_NAME) {
+        return 0;
+    }
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, result->transport);
+    put_u8(&writer, result->address_type);
+    put_bytes(&writer, result->address, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, (uint8_t)result->rssi);
+    put_u16(&writer, (uint16_t)result->class_of_device);
+    put_u8(&writer, (uint8_t)(result->class_of_device >> 16));
+    put_u16(&writer, result->appearance);
+    put_u8(&writer, result->flags);
+    put_u8(&writer, result->name_length);
+    put_bytes(&writer, result->name, result->name_length);
+    return writer_finish(&writer);
+}
+
+size_t tunnel_pair_prompt_encode(const tunnel_pair_prompt_t *prompt, uint8_t *out,
+                                 size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_bytes(&writer, prompt->address, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, prompt->kind);
+    put_u32(&writer, prompt->passkey);
+    return writer_finish(&writer);
+}
+
+size_t tunnel_address_status_encode(const uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t status,
+                                    uint8_t *out, size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_bytes(&writer, address, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, status);
+    return writer_finish(&writer);
+}
+
+bool tunnel_pair_decode(const uint8_t *payload, size_t length, tunnel_pair_t *pair)
+{
+    if (length < TUNNEL_PAIR_LEN) {
+        return false;
+    }
+    pair->transport    = payload[0];
+    pair->address_type = payload[1];
+    memcpy(pair->address, payload + 2, TUNNEL_ADDRESS_LEN);
+    return pair->transport == TUNNEL_TRANSPORT_CLASSIC || pair->transport == TUNNEL_TRANSPORT_LE;
+}
+
+bool tunnel_pair_input_decode(const uint8_t *payload, size_t length, tunnel_pair_prompt_t *input)
+{
+    if (length < TUNNEL_PAIR_PROMPT_LEN) {
+        return false;
+    }
+    memcpy(input->address, payload, TUNNEL_ADDRESS_LEN);
+    input->kind    = payload[6];
+    input->passkey = get_u32(payload + 7);
+    return true;
+}
+
+bool tunnel_address_decode(const uint8_t *payload, size_t length,
+                           uint8_t address[TUNNEL_ADDRESS_LEN])
+{
+    if (length < TUNNEL_ADDRESS_LEN) {
+        return false;
+    }
+    memcpy(address, payload, TUNNEL_ADDRESS_LEN);
+    return true;
+}
+
+// =============================================================================
+// Public API: bond records (§12)
+// =============================================================================
+
+size_t tunnel_bond_record_encode(const bond_record_t *record, uint8_t *out, size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    if (record->kind == BOND_RECORD_CLASSIC) {
+        const bond_classic_t *classic = &record->as.classic;
+        put_u8(&writer, TUNNEL_TRANSPORT_CLASSIC);
+        put_u8(&writer, 0);
+        put_bytes(&writer, classic->address, TUNNEL_ADDRESS_LEN);
+        put_u8(&writer, classic->key_type);
+        put_bytes(&writer, classic->link_key, BOND_TEXT_KEY_LEN);
+    } else if (record->kind == BOND_RECORD_LE) {
+        const bond_le_t *le = &record->as.le;
+        put_u8(&writer, TUNNEL_TRANSPORT_LE);
+        put_u8(&writer, le->address_type);
+        put_bytes(&writer, le->address, TUNNEL_ADDRESS_LEN);
+        put_bytes(&writer, le->irk, BOND_TEXT_KEY_LEN);
+        put_u16(&writer, le->ediv);
+        put_bytes(&writer, le->rand, BOND_TEXT_RAND_LEN);
+        put_bytes(&writer, le->ltk, BOND_TEXT_KEY_LEN);
+        put_u8(&writer, le->key_size);
+        put_u8(&writer, le->authenticated ? 1 : 0);
+        put_u8(&writer, le->authorized ? 1 : 0);
+        put_u8(&writer, le->secure_connection ? 1 : 0);
+    } else {
+        return 0;
+    }
+    return writer_finish(&writer);
+}
+
+static bool tunnel_is_bool(uint8_t value)
+{
+    return value <= 1;
+}
+
+bool tunnel_bond_record_decode(const uint8_t *payload, size_t length, bond_record_t *record)
+{
+    if (length < TUNNEL_BOND_CLASSIC_LEN) {
+        return false;
+    }
+    uint8_t transport    = payload[0];
+    uint8_t address_type = payload[1];
+    const uint8_t *at    = payload + 2 + TUNNEL_ADDRESS_LEN;
+
+    if (transport == TUNNEL_TRANSPORT_CLASSIC) {
+        if (address_type != 0 || at[0] > BOND_TEXT_MAX_LINK_KEY_TYPE) {
+            return false;
+        }
+        record->kind               = BOND_RECORD_CLASSIC;
+        bond_classic_t *classic    = &record->as.classic;
+        memcpy(classic->address, payload + 2, TUNNEL_ADDRESS_LEN);
+        classic->key_type = at[0];
+        memcpy(classic->link_key, at + 1, BOND_TEXT_KEY_LEN);
+        return true;
+    }
+    if (transport != TUNNEL_TRANSPORT_LE || length < TUNNEL_BOND_LE_LEN ||
+        address_type > BOND_TEXT_MAX_LE_ADDRESS_TYPE) {
+        return false;
+    }
+    const uint8_t *flags = at + BOND_TEXT_KEY_LEN + 2 + BOND_TEXT_RAND_LEN + BOND_TEXT_KEY_LEN;
+    uint8_t        key_size = flags[0];
+    if (key_size < BOND_TEXT_MIN_KEY_SIZE || key_size > BOND_TEXT_MAX_KEY_SIZE ||
+        !tunnel_is_bool(flags[1]) || !tunnel_is_bool(flags[2]) || !tunnel_is_bool(flags[3])) {
+        return false;
+    }
+    record->kind  = BOND_RECORD_LE;
+    bond_le_t *le = &record->as.le;
+    le->address_type = address_type;
+    memcpy(le->address, payload + 2, TUNNEL_ADDRESS_LEN);
+    memcpy(le->irk, at, BOND_TEXT_KEY_LEN);
+    at += BOND_TEXT_KEY_LEN;
+    le->ediv = get_u16(at);
+    at += 2;
+    memcpy(le->rand, at, BOND_TEXT_RAND_LEN);
+    at += BOND_TEXT_RAND_LEN;
+    memcpy(le->ltk, at, BOND_TEXT_KEY_LEN);
+    le->key_size          = key_size;
+    le->authenticated     = flags[1] == 1;
+    le->authorized        = flags[2] == 1;
+    le->secure_connection = flags[3] == 1;
+    return true;
+}
+
+// =============================================================================
+// Public API: NODE_SETTINGS lists (§13)
+// =============================================================================
+
+void tunnel_settings_start(tunnel_settings_reader_t *reader, const uint8_t *payload, size_t length)
+{
+    reader->payload = payload;
+    reader->length  = length;
+    reader->at      = 0;
+}
+
+bool tunnel_settings_next(tunnel_settings_reader_t *reader, uint8_t *key, uint8_t *value_length,
+                          const uint8_t **value)
+{
+    size_t left = reader->length - reader->at;
+    if (left < 2) {
+        return false;
+    }
+    const uint8_t *entry = reader->payload + reader->at;
+    if (left - 2 < entry[1]) {
+        return false; // cut off
+    }
+    *key          = entry[0];
+    *value_length = entry[1];
+    *value        = entry + 2;
+    reader->at += (size_t)2 + entry[1];
+    return true;
+}
+
+bool tunnel_settings_valid(const uint8_t *payload, size_t length)
+{
+    tunnel_settings_reader_t reader;
+    tunnel_settings_start(&reader, payload, length);
+    uint8_t        key;
+    uint8_t        value_length;
+    const uint8_t *value;
+    while (tunnel_settings_next(&reader, &key, &value_length, &value)) {
+    }
+    return reader.at == length;
+}
+
+bool tunnel_settings_put(uint8_t *out, size_t out_size, size_t *used, uint8_t key,
+                         const uint8_t *value, uint8_t value_length)
+{
+    if (*used > out_size || out_size - *used < (size_t)2 + value_length) {
+        return false;
+    }
+    out[*used]     = key;
+    out[*used + 1] = value_length;
+    if (value_length > 0) {
+        memcpy(out + *used + 2, value, value_length);
+    }
+    *used += (size_t)2 + value_length;
+    return true;
+}

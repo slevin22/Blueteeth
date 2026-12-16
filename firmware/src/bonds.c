@@ -216,3 +216,164 @@ int bonds_le_count(void)
 {
     return le_device_db_count();
 }
+
+// =============================================================================
+// Public API: bond sync
+// =============================================================================
+
+static int bonds_classic_count(void)
+{
+    int                         count = 0;
+    btstack_link_key_iterator_t iterator;
+    if (gap_link_key_iterator_init(&iterator)) {
+        bd_addr_t       address;
+        link_key_t      key;
+        link_key_type_t type;
+        while (gap_link_key_iterator_get_next(&iterator, address, key, &type)) {
+            count++;
+        }
+        memset(key, 0, sizeof key);
+        gap_link_key_iterator_done(&iterator);
+    }
+    return count;
+}
+
+bool bonds_classic_record(const uint8_t address[BOND_TEXT_ADDRESS_LEN], bond_record_t *out)
+{
+    bd_addr_t       target;
+    link_key_type_t type;
+    memcpy(target, address, sizeof target);
+    out->kind = BOND_RECORD_CLASSIC;
+    if (!gap_get_link_key_for_bd_addr(target, out->as.classic.link_key, &type)) {
+        memset(out, 0, sizeof *out);
+        return false;
+    }
+    memcpy(out->as.classic.address, address, BOND_TEXT_ADDRESS_LEN);
+    out->as.classic.key_type = (uint8_t)type;
+    return true;
+}
+
+bool bonds_le_record(int index, bond_record_t *out)
+{
+    out->kind = BOND_RECORD_LE;
+    if (index < 0 || index >= le_device_db_max_count() || !bonds_le_entry(index, &out->as.le)) {
+        memset(out, 0, sizeof *out);
+        return false;
+    }
+    return true;
+}
+
+int bonds_for_each(void (*visit)(const bond_record_t *record, void *context), void *context)
+{
+    int           count = 0;
+    bond_record_t record;
+
+    btstack_link_key_iterator_t iterator;
+    if (gap_link_key_iterator_init(&iterator)) {
+        link_key_type_t type;
+        record.kind = BOND_RECORD_CLASSIC;
+        while (gap_link_key_iterator_get_next(&iterator, record.as.classic.address,
+                                              record.as.classic.link_key, &type)) {
+            record.as.classic.key_type = (uint8_t)type;
+            visit(&record, context);
+            count++;
+        }
+        gap_link_key_iterator_done(&iterator);
+    }
+
+    for (int index = 0; index < le_device_db_max_count(); index++) {
+        if (bonds_le_record(index, &record)) {
+            visit(&record, context);
+            count++;
+        }
+    }
+    memset(&record, 0, sizeof record);
+    return count;
+}
+
+bool bonds_room_for(bool is_le, uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    if (is_le) {
+        return bonds_le_find(address_type, address) >= 0 ||
+               le_device_db_count() < le_device_db_max_count();
+    }
+    bond_record_t existing;
+    bool          known = bonds_classic_record(address, &existing);
+    memset(&existing, 0, sizeof existing);
+    return known || bonds_classic_count() < NVM_NUM_LINK_KEYS;
+}
+
+// Field by field: the structs have padding.
+static bool bonds_le_same(const bond_le_t *a, const bond_le_t *b)
+{
+    return a->address_type == b->address_type &&
+           memcmp(a->address, b->address, sizeof a->address) == 0 &&
+           memcmp(a->irk, b->irk, sizeof a->irk) == 0 && a->ediv == b->ediv &&
+           memcmp(a->rand, b->rand, sizeof a->rand) == 0 &&
+           memcmp(a->ltk, b->ltk, sizeof a->ltk) == 0 && a->key_size == b->key_size &&
+           a->authenticated == b->authenticated && a->authorized == b->authorized &&
+           a->secure_connection == b->secure_connection;
+}
+
+static bool bonds_classic_same(const bond_classic_t *a, const bond_classic_t *b)
+{
+    return memcmp(a->address, b->address, sizeof a->address) == 0 && a->key_type == b->key_type &&
+           memcmp(a->link_key, b->link_key, sizeof a->link_key) == 0;
+}
+
+int bonds_store(const bond_record_t *record)
+{
+    bond_record_t stored;
+    int           result = BONDS_STORED;
+    if (record->kind == BOND_RECORD_CLASSIC) {
+        const bond_classic_t *classic = &record->as.classic;
+        if (bonds_classic_record(classic->address, &stored)) {
+            if (!bonds_classic_same(&stored.as.classic, classic)) {
+                bonds_import_classic(classic);
+            }
+        } else if (bonds_room_for(false, 0, classic->address)) {
+            bonds_import_classic(classic);
+        } else {
+            result = BONDS_TABLE_FULL;
+        }
+    } else {
+        const bond_le_t *le    = &record->as.le;
+        int              index = bonds_le_find(le->address_type, le->address);
+        bool same = index >= 0 && bonds_le_record(index, &stored) &&
+                    bonds_le_same(&stored.as.le, le);
+        if (same) {
+            // already stored as it is
+        } else if (!bonds_room_for(true, le->address_type, le->address) ||
+                   !bonds_import_le(le)) {
+            result = BONDS_TABLE_FULL;
+        }
+    }
+    memset(&stored, 0, sizeof stored);
+    return result;
+}
+
+bool bonds_le_forget(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    int index = bonds_le_find(address_type, address);
+    if (index < 0) {
+        return false;
+    }
+    le_device_db_remove(index);
+    return true;
+}
+
+bool bonds_forget(const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    bond_record_t classic;
+    bool          found = bonds_classic_record(address, &classic);
+    memset(&classic, 0, sizeof classic);
+    if (found) {
+        bd_addr_t target;
+        memcpy(target, address, sizeof target);
+        gap_drop_link_key_for_bd_addr(target);
+    }
+    found = bonds_le_forget(BD_ADDR_TYPE_LE_PUBLIC, address) || found;
+    found = bonds_le_forget(BD_ADDR_TYPE_LE_RANDOM, address) || found;
+    found = switch2_forget(address) || found;
+    return found;
+}

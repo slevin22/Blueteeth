@@ -35,4 +35,40 @@ bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_AD
 // Number of LE bonds.
 int bonds_le_count(void);
 
+// =============================================================================
+// Public API: bond sync (protocol/tunnel.md §12)
+// =============================================================================
+//
+// Records filled in here hold keys: callers wipe them after use and never
+// print them.
+
+enum {
+    BONDS_STORED     = 0,
+    BONDS_TABLE_FULL = 1,
+};
+
+// Calls `visit` with every Classic and LE bond (not the identity). Returns
+// how many there were.
+int bonds_for_each(void (*visit)(const bond_record_t *record, void *context), void *context);
+
+// The Classic bond for `address`, or the LE bond in device DB slot `index`.
+bool bonds_classic_record(const uint8_t address[BOND_TEXT_ADDRESS_LEN], bond_record_t *out);
+bool bonds_le_record(int index, bond_record_t *out);
+
+// Stores a Classic or LE record, replacing one for the same address.
+// BONDS_TABLE_FULL instead of pushing out another device's bond. A record
+// identical to the stored one isn't written again.
+int bonds_store(const bond_record_t *record);
+
+// Whether a new bond with this device would fit without pushing out another.
+bool bonds_room_for(bool is_le, uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
+// Forgets the LE bond with this exact address and type. Returns whether there was one.
+bool bonds_le_forget(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
+// Forgets everything about `address`: its Classic link key, LE bonds of
+// either address type and a Switch 2 controller's claim. Returns whether
+// there was anything.
+bool bonds_forget(const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
 #endif // BONDS_H

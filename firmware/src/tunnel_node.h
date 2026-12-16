@@ -15,6 +15,7 @@
 #ifndef TUNNEL_NODE_H
 #define TUNNEL_NODE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "tunnel_frame.h"
@@ -116,5 +117,9 @@ void tunnel_node_print_status(void);
 
 // Bluetooth was switched on or off from the console: tells the service.
 void tunnel_node_radio_changed(void);
+
+// Sends one message to the service (pairing.c's §12 messages). A
+// BOND_RECORD's bytes are wiped from the node's buffers once it's sent.
+void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length);
 
 #endif // TUNNEL_NODE_H

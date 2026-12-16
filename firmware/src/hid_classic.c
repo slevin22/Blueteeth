@@ -14,6 +14,8 @@
 #include <string.h>
 
 #include "btstack.h"
+#include "node_settings.h"
+#include "pairing.h"
 #include "report_log.h"
 #include "tunnel_node.h"
 
@@ -363,9 +365,30 @@ static void hid_classic_mark_pairing(const bd_addr_t address)
     }
 }
 
+// Whether a confirmation request is a number for the user to compare, not
+// Just Works: the device can show it and answer yes or no, and one side asked
+// for protection against a man in the middle (Core 5.3, Vol 3, Part C, 5.2.2.6).
+static bool hid_classic_is_comparison(const bd_addr_t address)
+{
+    bd_addr_t         target;
+    memcpy(target, address, BD_ADDR_LEN);
+    hci_connection_t *link = hci_connection_for_bd_addr_and_type(target, BD_ADDR_TYPE_ACL);
+    return link != NULL && link->io_cap_response_io == SSP_IO_CAPABILITY_DISPLAY_YES_NO &&
+           (link->io_cap_response_auth_req & 1) != 0;
+}
+
 // =============================================================================
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
+
+static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link_type)
+{
+    if (link_type != HCI_LINK_TYPE_ACL || node_settings_device_allowed()) {
+        return 1;
+    }
+    printf("[classic] %s: refused, the node holds its most devices\n", bd_addr_to_str(address));
+    return 0;
+}
 
 static void hid_classic_on_encryption(const uint8_t *packet)
 {
@@ -412,11 +435,14 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     bd_addr_t address;
     switch (hci_event_packet_get_type(packet)) {
     case HCI_EVENT_CONNECTION_COMPLETE:
+        hci_event_connection_complete_get_bd_addr(packet, address);
         if (hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
-            hci_event_connection_complete_get_bd_addr(packet, address);
-            hid_classic_link_add(hci_event_connection_complete_get_connection_handle(packet),
-                                 address);
+            hci_con_handle_t handle = hci_event_connection_complete_get_connection_handle(packet);
+            hid_classic_link_add(handle, address);
+            pairing_connected(address, handle);
             hid_classic_request_names();
+        } else {
+            pairing_failed(address, hci_event_connection_complete_get_status(packet));
         }
         break;
 
@@ -439,9 +465,26 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     }
 
     case HCI_EVENT_USER_CONFIRMATION_REQUEST:
-        // Accepted automatically (gap_ssp_set_auto_accept); just note it.
+        // A real number to compare goes to the window when it's pairing this
+        // device; Just Works, and everything else, is accepted here.
         hci_event_user_confirmation_request_get_bd_addr(packet, address);
         hid_classic_mark_pairing(address);
+        if (!hid_classic_is_comparison(address) ||
+            !pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_CONFIRM,
+                            hci_event_user_confirmation_request_get_numeric_value(packet))) {
+            gap_ssp_confirmation_response(address);
+        }
+        break;
+
+    case HCI_EVENT_USER_PASSKEY_REQUEST:
+        // Only the window can type the device's passkey in.
+        hci_event_user_passkey_request_get_bd_addr(packet, address);
+        hid_classic_mark_pairing(address);
+        if (!pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_ENTER_PASSKEY, 0)) {
+            printf("[classic] %s wants a passkey typed in; pair it from the window\n",
+                   bd_addr_to_str(address));
+            gap_ssp_passkey_negative(address);
+        }
         break;
 
     case HCI_EVENT_USER_PASSKEY_NOTIFICATION:
@@ -449,6 +492,8 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         hid_classic_mark_pairing(address);
         printf("[classic] type %06" PRIu32 " on the keyboard, then press Enter\n",
                hci_event_user_passkey_notification_get_numeric_value(packet));
+        pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_SHOW_PASSKEY,
+                       hci_event_user_passkey_notification_get_numeric_value(packet));
         break;
 
     case HCI_EVENT_SIMPLE_PAIRING_COMPLETE:
@@ -459,6 +504,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
                    ? "complete"
                    : "failed",
                hci_event_simple_pairing_complete_get_status(packet));
+        if (hci_event_simple_pairing_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+            pairing_failed(address, hci_event_simple_pairing_complete_get_status(packet));
+        }
         break;
 
     case HCI_EVENT_ENCRYPTION_CHANGE:
@@ -495,15 +543,18 @@ static void hid_classic_on_fallback_timer(btstack_timer_source_t *timer)
     printf("[classic] %s: trying again with boot mode allowed (%s)\n",
            bd_addr_to_str(hid_classic_fallback_address),
            status == ERROR_CODE_SUCCESS ? "connecting" : "can't start");
+    if (status != ERROR_CODE_SUCCESS) {
+        pairing_failed(hid_classic_fallback_address, status);
+    }
 }
 
 // An outgoing report-mode connection failed because the device has no HID
-// SDP record: try once more with the boot fallback.
-static void hid_classic_maybe_fall_back(const bd_addr_t address, uint8_t status, bool incoming)
+// SDP record: try once more with the boot fallback. Returns whether it will.
+static bool hid_classic_maybe_fall_back(const bd_addr_t address, uint8_t status, bool incoming)
 {
     if (incoming || status != ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE ||
         hid_classic_fallback_tried || hid_classic_fallback_pending) {
-        return;
+        return false;
     }
     hid_classic_fallback_tried   = true;
     hid_classic_fallback_pending = true;
@@ -511,6 +562,8 @@ static void hid_classic_maybe_fall_back(const bd_addr_t address, uint8_t status,
     btstack_run_loop_set_timer_handler(&hid_classic_fallback_timer, &hid_classic_on_fallback_timer);
     btstack_run_loop_set_timer(&hid_classic_fallback_timer, HID_CLASSIC_FALLBACK_DELAY_MS);
     btstack_run_loop_add_timer(&hid_classic_fallback_timer);
+    pairing_retrying(address);
+    return true;
 }
 
 static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
@@ -541,8 +594,10 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
         if (status != ERROR_CODE_SUCCESS) {
             printf("[classic] %s: HID connection failed (status 0x%02x)\n", bd_addr_to_str(address),
                    status);
-            hid_classic_maybe_fall_back(address, status,
-                                        hid_subevent_connection_opened_get_incoming(packet));
+            if (!hid_classic_maybe_fall_back(address, status,
+                                             hid_subevent_connection_opened_get_incoming(packet))) {
+                pairing_failed(address, status);
+            }
             break;
         }
         hid_classic_open++;
@@ -555,6 +610,7 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
                hid_subevent_connection_opened_get_incoming(packet) ? "device reconnected"
                                                                    : "we connected",
                (unsigned)cid);
+        pairing_secured(address);
         break;
 
     case HID_SUBEVENT_DESCRIPTOR_AVAILABLE:
@@ -634,10 +690,16 @@ void hid_classic_init(void)
 
     // Keyboards show a passkey for the user to type; mice and controllers
     // fall back to Just Works. Bond so the link key is stored.
-    gap_ssp_set_io_capability(SSP_IO_CAPABILITY_DISPLAY_ONLY);
+    // Display and yes/no: a device that shows a number to compare asks the
+    // window (pairing_prompt); everything else pairs as before, answered in
+    // hid_classic_on_hci_event.
+    gap_ssp_set_io_capability(SSP_IO_CAPABILITY_DISPLAY_YES_NO);
     gap_ssp_set_authentication_requirement(
         SSP_IO_AUTHREQ_MITM_PROTECTION_NOT_REQUIRED_GENERAL_BONDING);
-    gap_ssp_set_auto_accept(1);
+    gap_ssp_set_auto_accept(0);
+
+    // Over the Nodes page's "most devices at once", new links are refused.
+    gap_register_classic_connection_filter(&hid_classic_accept_connection);
 
     // As in BTstack's hid_host_demo: be central, allow sniff for battery life.
     hci_set_master_slave_policy(HCI_ROLE_MASTER);
@@ -651,7 +713,7 @@ void hid_classic_init(void)
     hci_add_event_handler(&hid_classic_hci_registration);
 }
 
-void hid_classic_pair(const uint8_t address[6])
+uint8_t hid_classic_pair(const uint8_t address[6])
 {
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
@@ -666,14 +728,24 @@ void hid_classic_pair(const uint8_t address[6])
     if (status != ERROR_CODE_SUCCESS) {
         printf("[classic] can't start connecting to %s (status 0x%02x)\n", bd_addr_to_str(target),
                status);
-        return;
+        return status;
     }
     printf("[classic] connecting to %s (id %u)...\n", bd_addr_to_str(target), (unsigned)cid);
+    return ERROR_CODE_SUCCESS;
 }
 
 int hid_classic_connected_count(void)
 {
     return hid_classic_open;
+}
+
+int hid_classic_link_count(void)
+{
+    int count = 0;
+    for (int i = 0; i < HID_CLASSIC_MAX_LINKS; i++) {
+        count += hid_classic_links[i].used ? 1 : 0;
+    }
+    return count;
 }
 
 bool hid_classic_send_report(uint16_t cid, uint8_t report_type, int report_id,

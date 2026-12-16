@@ -18,6 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bond_text.h"
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -38,6 +40,24 @@ enum {
     TUNNEL_TYPE_LINK_QUALITY = 0x24, // node → service: dev u8, rssi i8 dBm (§11)
     TUNNEL_TYPE_GET_REPORT       = 0x60,
     TUNNEL_TYPE_REPORT_REPLY     = 0x61,
+
+    // Pairing from the window and bond sync (protocol/tunnel.md §12).
+    TUNNEL_TYPE_SCAN_START    = 0x30, // service → node: seconds u8 (0 = default)
+    TUNNEL_TYPE_SCAN_STOP     = 0x31, // service → node: no payload
+    TUNNEL_TYPE_SCAN_RESULT   = 0x32, // node → service: tunnel_scan_result_t
+    TUNNEL_TYPE_SCAN_DONE     = 0x33, // node → service: status u8 (TUNNEL_SCAN_DONE_*)
+    TUNNEL_TYPE_PAIR          = 0x34, // service → node: tunnel_pair_t
+    TUNNEL_TYPE_PAIR_PROGRESS = 0x35, // node → service: addr[6], step u8
+    TUNNEL_TYPE_PAIR_PROMPT   = 0x36, // node → service: tunnel_pair_prompt_t
+    TUNNEL_TYPE_PAIR_INPUT    = 0x37, // service → node: tunnel_pair_prompt_t
+    TUNNEL_TYPE_PAIR_RESULT   = 0x38, // node → service: addr[6], status u8
+    TUNNEL_TYPE_BOND_DELETE   = 0x39, // service → node: addr[6]
+    TUNNEL_TYPE_BOND_DELETED  = 0x3A, // node → service: addr[6], status u8
+    TUNNEL_TYPE_BONDS_GET     = 0x3B, // service → node: no payload
+    TUNNEL_TYPE_BOND_RECORD   = 0x3C, // node → service: a bond record (KEYS: never log)
+    TUNNEL_TYPE_BONDS_END     = 0x3D, // node → service: count u8
+    TUNNEL_TYPE_BOND_PUSH     = 0x3E, // service → node: a bond record (KEYS: never log)
+    TUNNEL_TYPE_BOND_PUSHED   = 0x3F, // node → service: addr[6], status u8
     // Network link setup, over USB only (gui-plan §7.1).
     TUNNEL_TYPE_NET_SETUP        = 0x70, // service → node: key[32], IPv4[4], port u16
     TUNNEL_TYPE_NET_SETUP_DONE   = 0x71, // node → service: status u8 (0 = stored)
@@ -58,6 +78,9 @@ enum {
     // Bluetooth on or off for this node (the Nodes page's switch, §10).
     TUNNEL_TYPE_BLUETOOTH_SET   = 0x7D, // service → node: enabled u8 (0 or 1)
     TUNNEL_TYPE_BLUETOOTH_STATE = 0x7E, // node → service: enabled u8, after SYNC and on change
+
+    // Node settings and actions (§13): a list of (key u8, len u8, value).
+    TUNNEL_TYPE_NODE_SETTINGS = 0x7F,
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
@@ -93,6 +116,70 @@ enum {
     TUNNEL_REPLY_NO_SUCH     = 3,
     TUNNEL_REPLY_TIMED_OUT   = 4,
     TUNNEL_REPLY_SEND_FAILED = 5,
+};
+
+// §12 statuses and kinds.
+enum {
+    TUNNEL_SCAN_DONE_TIME_UP = 0,
+    TUNNEL_SCAN_DONE_STOPPED = 1,
+    TUNNEL_SCAN_DONE_RADIO_OFF = 2,
+    TUNNEL_SCAN_DONE_PAIRING = 3,
+
+    TUNNEL_SCAN_DEFAULT_SECONDS = 20,
+    TUNNEL_SCAN_MAX_SECONDS     = 60,
+
+    TUNNEL_SCAN_FLAG_PAIRED       = 0x01, // already paired on this node
+    TUNNEL_SCAN_FLAG_PAIRING_MODE = 0x02, // advertising as discoverable
+
+    TUNNEL_RSSI_UNKNOWN = 127,
+
+    TUNNEL_PAIR_STEP_CONNECTING = 1,
+    TUNNEL_PAIR_STEP_PAIRING    = 2,
+    TUNNEL_PAIR_STEP_READING    = 3,
+    TUNNEL_PAIR_STEP_CONNECTED  = 4,
+
+    TUNNEL_PROMPT_SHOW_PASSKEY  = 1, // PAIR_PROMPT: type this passkey on the device
+    TUNNEL_PROMPT_CONFIRM       = 2, // PAIR_PROMPT: confirm this number
+    TUNNEL_PROMPT_ENTER_PASSKEY = 3, // PAIR_PROMPT: enter the device's passkey
+
+    TUNNEL_INPUT_ACCEPT  = 1, // PAIR_INPUT
+    TUNNEL_INPUT_REJECT  = 2,
+    TUNNEL_INPUT_PASSKEY = 3,
+
+    TUNNEL_PAIR_OK         = 0,
+    TUNNEL_PAIR_NOT_FOUND  = 1,
+    TUNNEL_PAIR_TIMED_OUT  = 2,
+    TUNNEL_PAIR_REFUSED    = 3,
+    TUNNEL_PAIR_BUSY       = 4,
+    TUNNEL_PAIR_RADIO_OFF  = 5,
+    TUNNEL_PAIR_CANCELLED  = 6,
+    TUNNEL_PAIR_TABLE_FULL = 7,
+
+    TUNNEL_BOND_DELETED_OK  = 0,
+    TUNNEL_BOND_NOT_PAIRED  = 1,
+
+    TUNNEL_BOND_PUSH_STORED    = 0,
+    TUNNEL_BOND_PUSH_FULL      = 1,
+    TUNNEL_BOND_PUSH_MALFORMED = 2,
+
+    // BOND_RECORD payload sizes (§12): the common 8-byte head, then the keys.
+    TUNNEL_BOND_CLASSIC_LEN = 25,
+    TUNNEL_BOND_LE_LEN      = 54,
+
+    TUNNEL_PAIR_LEN         = 8,
+    TUNNEL_PAIR_PROMPT_LEN  = 11,
+    TUNNEL_ADDRESS_STATUS_LEN = 7,
+    TUNNEL_SCAN_RESULT_FIXED  = 16, // everything but the name
+};
+
+// §13 setting keys.
+enum {
+    TUNNEL_SETTING_MAX_DEVICES = 0x01, // u8, 1–7
+    TUNNEL_SETTING_STATUS_LIGHT = 0x02, // u8, 0 off, 1 on
+    TUNNEL_SETTING_TX_POWER    = 0x03, // i8 dBm (not supported on the CYW43439: never listed)
+    TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
+    TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30
+    TUNNEL_ACTION_RESTART      = 0x81, // no value
 };
 
 // =============================================================================
@@ -176,6 +263,40 @@ typedef struct {
     uint16_t frame_seq;
 } tunnel_error_t;
 
+// SCAN_RESULT (§12).
+typedef struct {
+    uint8_t     transport;
+    uint8_t     address_type;
+    uint8_t     address[TUNNEL_ADDRESS_LEN];
+    int8_t      rssi;            // TUNNEL_RSSI_UNKNOWN if not known
+    uint32_t    class_of_device; // u24 on the wire; 0 for LE
+    uint16_t    appearance;      // 0 if none (and for Classic)
+    uint8_t     flags;           // TUNNEL_SCAN_FLAG_*
+    uint8_t     name_length;     // at most TUNNEL_MAX_NAME
+    const char *name;            // UTF-8, not NUL-terminated
+} tunnel_scan_result_t;
+
+// PAIR (§12).
+typedef struct {
+    uint8_t transport;
+    uint8_t address_type;
+    uint8_t address[TUNNEL_ADDRESS_LEN];
+} tunnel_pair_t;
+
+// PAIR_PROMPT and PAIR_INPUT share a layout (§12).
+typedef struct {
+    uint8_t  address[TUNNEL_ADDRESS_LEN];
+    uint8_t  kind;
+    uint32_t passkey;
+} tunnel_pair_prompt_t;
+
+// Reads a NODE_SETTINGS list (§13) one entry at a time.
+typedef struct {
+    const uint8_t *payload;
+    size_t         length;
+    size_t         at;
+} tunnel_settings_reader_t;
+
 // =============================================================================
 // Public API: node to service
 // =============================================================================
@@ -191,6 +312,14 @@ size_t tunnel_input_report_encode(const tunnel_input_report_t *report, uint8_t *
 size_t tunnel_log_encode(const tunnel_log_t *log, uint8_t *out, size_t out_size);
 size_t tunnel_report_reply_encode(const tunnel_report_reply_t *reply, uint8_t *out,
                                   size_t out_size);
+// Names over TUNNEL_MAX_NAME are refused (0); the caller cuts them first.
+size_t tunnel_scan_result_encode(const tunnel_scan_result_t *result, uint8_t *out,
+                                 size_t out_size);
+size_t tunnel_pair_prompt_encode(const tunnel_pair_prompt_t *prompt, uint8_t *out,
+                                 size_t out_size);
+// PAIR_PROGRESS, PAIR_RESULT, BOND_DELETED and BOND_PUSHED: addr[6], u8.
+size_t tunnel_address_status_encode(const uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t status,
+                                    uint8_t *out, size_t out_size);
 
 // =============================================================================
 // Public API: service to node
@@ -199,6 +328,47 @@ size_t tunnel_report_reply_encode(const tunnel_report_reply_t *reply, uint8_t *o
 bool tunnel_output_report_decode(const uint8_t *payload, size_t length,
                                  tunnel_output_report_t *report);
 bool tunnel_get_report_decode(const uint8_t *payload, size_t length, tunnel_get_report_t *request);
+// PAIR: false if short or the transport isn't Classic or LE.
+bool tunnel_pair_decode(const uint8_t *payload, size_t length, tunnel_pair_t *pair);
+bool tunnel_pair_input_decode(const uint8_t *payload, size_t length, tunnel_pair_prompt_t *input);
+// BOND_DELETE: the address.
+bool tunnel_address_decode(const uint8_t *payload, size_t length,
+                           uint8_t address[TUNNEL_ADDRESS_LEN]);
+
+// =============================================================================
+// Public API: bond records (BOND_RECORD and BOND_PUSH, §12)
+// =============================================================================
+
+/*
+ * Classic and LE records only (an identity record gives 0). The output holds
+ * keys: the caller wipes it after use, and nobody logs it.
+ */
+size_t tunnel_bond_record_encode(const bond_record_t *record, uint8_t *out, size_t out_size);
+
+/*
+ * False for a payload that is short, has an unknown transport, or has a field
+ * out of range (the same ranges bond_text_parse checks). The payload comes
+ * from the network: every field is checked.
+ */
+bool tunnel_bond_record_decode(const uint8_t *payload, size_t length, bond_record_t *record);
+
+// =============================================================================
+// Public API: NODE_SETTINGS lists (§13)
+// =============================================================================
+
+// Whether every (key, len, value) entry is complete.
+bool tunnel_settings_valid(const uint8_t *payload, size_t length);
+
+void tunnel_settings_start(tunnel_settings_reader_t *reader, const uint8_t *payload,
+                           size_t length);
+
+// The next entry; false at the end (or at a cut-off entry).
+bool tunnel_settings_next(tunnel_settings_reader_t *reader, uint8_t *key, uint8_t *value_length,
+                          const uint8_t **value);
+
+// Appends one entry at `*used`. False (nothing written) if it doesn't fit.
+bool tunnel_settings_put(uint8_t *out, size_t out_size, size_t *used, uint8_t key,
+                         const uint8_t *value, uint8_t value_length);
 
 // =============================================================================
 // Public API: either way

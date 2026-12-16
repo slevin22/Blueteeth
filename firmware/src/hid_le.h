@@ -22,11 +22,19 @@
 // radio starts.
 void hid_le_init(void);
 
-// Connects to and pairs with a device found by `scan`.
-void hid_le_pair(uint8_t address_type, const uint8_t address[6]);
+// Connects to and pairs with a device found by `scan`, forgetting any old
+// bond with it first. Returns the Bluetooth status of starting the
+// connection (0: connecting).
+uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6]);
+
+// Stops connecting to `address`, if that's what's happening.
+void hid_le_cancel_connect(const uint8_t address[6]);
 
 // Number of connected LE devices.
 int hid_le_connected_count(void);
+
+// Connected LE devices plus a connection being made.
+int hid_le_link_count(void);
 
 // Sends an output (2) or feature (3) report to the device with HID client id
 // `hids_cid`. `report_id` is -1 for devices without report IDs. `report` must

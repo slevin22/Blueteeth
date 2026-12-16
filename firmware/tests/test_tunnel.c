@@ -8,6 +8,7 @@
 // Includes
 // =============================================================================
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -398,6 +399,213 @@ static void encoders_enforce_message_limits(void)
 }
 
 // =============================================================================
+// Tests: pairing, bonds and settings (§12, §13)
+// =============================================================================
+
+static void make_le_bond(bond_record_t *record)
+{
+    memset(record, 0, sizeof *record);
+    record->kind     = BOND_RECORD_LE;
+    bond_le_t *le    = &record->as.le;
+    le->address_type = 1;
+    const uint8_t address[6] = {0xC0, 0x11, 0x22, 0x33, 0x44, 0x55};
+    memcpy(le->address, address, sizeof address);
+    for (int i = 0; i < 16; i++) {
+        le->irk[i] = (uint8_t)i;
+        le->ltk[i] = (uint8_t)(0x20 + i);
+    }
+    for (int i = 0; i < 8; i++) {
+        le->rand[i] = (uint8_t)(0x10 + i);
+    }
+    le->ediv              = 0x1234;
+    le->key_size          = 16;
+    le->authenticated     = true;
+    le->authorized        = false;
+    le->secure_connection = true;
+}
+
+static void make_classic_bond(bond_record_t *record)
+{
+    memset(record, 0, sizeof *record);
+    record->kind             = BOND_RECORD_CLASSIC;
+    const uint8_t address[6] = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1};
+    memcpy(record->as.classic.address, address, sizeof address);
+    record->as.classic.key_type = 7;
+    for (int i = 0; i < 16; i++) {
+        record->as.classic.link_key[i] = (uint8_t)(0xA0 + i);
+    }
+}
+
+static void bond_records_encode_to_the_vectors(void)
+{
+    uint8_t       out[TUNNEL_MAX_PAYLOAD];
+    bond_record_t record;
+
+    make_le_bond(&record);
+    size_t n = tunnel_bond_record_encode(&record, out, sizeof out);
+    CHECK(n == TUNNEL_BOND_LE_LEN && payload_is(out, n, "bond_record_le"));
+
+    make_classic_bond(&record);
+    n = tunnel_bond_record_encode(&record, out, sizeof out);
+    CHECK(n == TUNNEL_BOND_CLASSIC_LEN && payload_is(out, n, "bond_record_classic"));
+
+    record.kind = BOND_RECORD_IDENTITY; // never sent
+    CHECK(tunnel_bond_record_encode(&record, out, sizeof out) == 0);
+    make_le_bond(&record);
+    CHECK(tunnel_bond_record_encode(&record, out, TUNNEL_BOND_LE_LEN - 1) == 0);
+}
+
+static void bond_records_decode_from_the_vectors(void)
+{
+    bond_record_t expected;
+    bond_record_t record;
+
+    const vector_frame_t *f = vector("bond_record_le");
+    make_le_bond(&expected);
+    memset(&record, 0xEE, sizeof record);
+    CHECK(tunnel_bond_record_decode(f->payload, f->payload_length, &record));
+    CHECK(record.kind == BOND_RECORD_LE);
+    const bond_le_t *a = &record.as.le;
+    const bond_le_t *b = &expected.as.le;
+    CHECK(a->address_type == b->address_type && memcmp(a->address, b->address, 6) == 0);
+    CHECK(memcmp(a->irk, b->irk, 16) == 0 && a->ediv == b->ediv &&
+          memcmp(a->rand, b->rand, 8) == 0 && memcmp(a->ltk, b->ltk, 16) == 0);
+    CHECK(a->key_size == 16 && a->authenticated && !a->authorized && a->secure_connection);
+
+    f = vector("bond_record_classic");
+    make_classic_bond(&expected);
+    CHECK(tunnel_bond_record_decode(f->payload, f->payload_length, &record));
+    CHECK(record.kind == BOND_RECORD_CLASSIC &&
+          memcmp(&record.as.classic, &expected.as.classic, sizeof expected.as.classic) == 0);
+}
+
+static void bad_bond_records_are_refused(void)
+{
+    uint8_t       bytes[TUNNEL_BOND_LE_LEN + 4];
+    bond_record_t record;
+    const vector_frame_t *le      = vector("bond_record_le");
+    const vector_frame_t *classic = vector("bond_record_classic");
+
+    CHECK(!tunnel_bond_record_decode(le->payload, TUNNEL_BOND_LE_LEN - 1, &record));
+    CHECK(!tunnel_bond_record_decode(classic->payload, TUNNEL_BOND_CLASSIC_LEN - 1, &record));
+
+    // Longer is fine (later fields).
+    memcpy(bytes, le->payload, TUNNEL_BOND_LE_LEN);
+    memset(bytes + TUNNEL_BOND_LE_LEN, 0, 4);
+    CHECK(tunnel_bond_record_decode(bytes, sizeof bytes, &record));
+
+    struct {
+        size_t  at;
+        uint8_t value;
+    } const le_bad[] = {
+        {0, 0}, {0, 3}, {1, 2}, {50, 6}, {50, 17}, {51, 2}, {52, 2}, {53, 2},
+    };
+    for (size_t i = 0; i < sizeof le_bad / sizeof le_bad[0]; i++) {
+        memcpy(bytes, le->payload, TUNNEL_BOND_LE_LEN);
+        bytes[le_bad[i].at] = le_bad[i].value;
+        CHECK(!tunnel_bond_record_decode(bytes, TUNNEL_BOND_LE_LEN, &record));
+    }
+    memcpy(bytes, classic->payload, TUNNEL_BOND_CLASSIC_LEN);
+    bytes[1] = 1; // Classic has no address type
+    CHECK(!tunnel_bond_record_decode(bytes, TUNNEL_BOND_CLASSIC_LEN, &record));
+    memcpy(bytes, classic->payload, TUNNEL_BOND_CLASSIC_LEN);
+    bytes[8] = 9; // link key type
+    CHECK(!tunnel_bond_record_decode(bytes, TUNNEL_BOND_CLASSIC_LEN, &record));
+}
+
+static void pairing_messages_match_the_vectors(void)
+{
+    uint8_t out[TUNNEL_MAX_PAYLOAD];
+
+    tunnel_scan_result_t le = {.transport       = TUNNEL_TRANSPORT_LE,
+                               .address_type    = 0,
+                               .address         = {0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2},
+                               .rssi            = -60,
+                               .class_of_device = 0,
+                               .appearance      = 0x03C4,
+                               .flags           = TUNNEL_SCAN_FLAG_PAIRING_MODE,
+                               .name_length     = 4,
+                               .name            = "Xbox"};
+    size_t n = tunnel_scan_result_encode(&le, out, sizeof out);
+    CHECK(payload_is(out, n, "scan_result"));
+
+    tunnel_scan_result_t classic = {.transport       = TUNNEL_TRANSPORT_CLASSIC,
+                                    .address         = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1},
+                                    .rssi            = TUNNEL_RSSI_UNKNOWN,
+                                    .class_of_device = 0x002508,
+                                    .flags           = TUNNEL_SCAN_FLAG_PAIRED |
+                                             TUNNEL_SCAN_FLAG_PAIRING_MODE,
+                                    .name_length = 0,
+                                    .name        = ""};
+    n = tunnel_scan_result_encode(&classic, out, sizeof out);
+    CHECK(n == TUNNEL_SCAN_RESULT_FIXED && payload_is(out, n, "scan_result_classic"));
+    classic.name_length = TUNNEL_MAX_NAME + 1;
+    CHECK(tunnel_scan_result_encode(&classic, out, sizeof out) == 0);
+
+    tunnel_pair_prompt_t prompt = {.address = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1},
+                                   .kind    = TUNNEL_PROMPT_CONFIRM,
+                                   .passkey = 123456};
+    n = tunnel_pair_prompt_encode(&prompt, out, sizeof out);
+    CHECK(payload_is(out, n, "pair_prompt"));
+
+    // PAIR_INPUT has PAIR_PROMPT's layout.
+    tunnel_pair_prompt_t input;
+    const vector_frame_t *f = vector("pair_prompt");
+    CHECK(tunnel_pair_input_decode(f->payload, f->payload_length, &input));
+    CHECK(input.kind == 2 && input.passkey == 123456 && input.address[0] == 0x28);
+    CHECK(!tunnel_pair_input_decode(f->payload, TUNNEL_PAIR_PROMPT_LEN - 1, &input));
+
+    const uint8_t address[6] = {1, 2, 3, 4, 5, 6};
+    CHECK(tunnel_address_status_encode(address, 7, out, sizeof out) == TUNNEL_ADDRESS_STATUS_LEN);
+    CHECK(memcmp(out, address, 6) == 0 && out[6] == 7);
+
+    const uint8_t pair_bytes[] = {TUNNEL_TRANSPORT_LE, 1, 0xC0, 0x11, 0x22, 0x33, 0x44, 0x55};
+    tunnel_pair_t pair;
+    CHECK(tunnel_pair_decode(pair_bytes, sizeof pair_bytes, &pair));
+    CHECK(pair.transport == TUNNEL_TRANSPORT_LE && pair.address_type == 1 &&
+          pair.address[5] == 0x55);
+    CHECK(!tunnel_pair_decode(pair_bytes, sizeof pair_bytes - 1, &pair));
+    const uint8_t bad_transport[] = {3, 0, 1, 2, 3, 4, 5, 6};
+    CHECK(!tunnel_pair_decode(bad_transport, sizeof bad_transport, &pair));
+}
+
+static void settings_lists_read_and_write(void)
+{
+    const vector_frame_t *f = vector("node_settings");
+    CHECK(tunnel_settings_valid(f->payload, f->payload_length));
+    CHECK(tunnel_settings_valid(f->payload, 0)); // an empty list
+    CHECK(!tunnel_settings_valid(f->payload, f->payload_length - 1)); // last value cut off
+    CHECK(!tunnel_settings_valid(f->payload, 1));                     // a key without a length
+
+    tunnel_settings_reader_t reader;
+    uint8_t                  key;
+    uint8_t                  length;
+    const uint8_t           *value;
+    tunnel_settings_start(&reader, f->payload, f->payload_length);
+    CHECK(tunnel_settings_next(&reader, &key, &length, &value));
+    CHECK(key == TUNNEL_SETTING_MAX_DEVICES && length == 1 && value[0] == 4);
+    CHECK(tunnel_settings_next(&reader, &key, &length, &value));
+    CHECK(key == TUNNEL_SETTING_STATUS_LIGHT && length == 1 && value[0] == 1);
+    CHECK(!tunnel_settings_next(&reader, &key, &length, &value));
+
+    // An action with no value.
+    const uint8_t restart[] = {TUNNEL_ACTION_RESTART, 0};
+    tunnel_settings_start(&reader, restart, sizeof restart);
+    CHECK(tunnel_settings_next(&reader, &key, &length, &value));
+    CHECK(key == TUNNEL_ACTION_RESTART && length == 0);
+
+    uint8_t out[6];
+    size_t  used = 0;
+    uint8_t four = 4;
+    uint8_t one  = 1;
+    CHECK(tunnel_settings_put(out, sizeof out, &used, TUNNEL_SETTING_MAX_DEVICES, &four, 1));
+    CHECK(tunnel_settings_put(out, sizeof out, &used, TUNNEL_SETTING_STATUS_LIGHT, &one, 1));
+    CHECK(payload_is(out, used, "node_settings"));
+    CHECK(!tunnel_settings_put(out, sizeof out, &used, 3, &one, 1)); // full
+    CHECK(used == 6);
+}
+
+// =============================================================================
 // Entry point
 // =============================================================================
 
@@ -417,5 +625,10 @@ int main(void)
     RUN_TEST(received_messages_decode_from_the_vectors);
     RUN_TEST(short_payloads_are_refused);
     RUN_TEST(encoders_enforce_message_limits);
+    RUN_TEST(bond_records_encode_to_the_vectors);
+    RUN_TEST(bond_records_decode_from_the_vectors);
+    RUN_TEST(bad_bond_records_are_refused);
+    RUN_TEST(pairing_messages_match_the_vectors);
+    RUN_TEST(settings_lists_read_and_write);
     return test_harness_summary();
 }

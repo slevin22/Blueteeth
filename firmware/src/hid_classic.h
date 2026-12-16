@@ -17,11 +17,15 @@
 // Sets up the HID host, SSP and page scan. Call once before the radio starts.
 void hid_classic_init(void);
 
-// Connects to (and pairs with, if needed) a device in pairing mode.
-void hid_classic_pair(const uint8_t address[6]);
+// Connects to (and pairs with, if needed) a device in pairing mode. Returns
+// the Bluetooth status of starting it (0: connecting).
+uint8_t hid_classic_pair(const uint8_t address[6]);
 
 // Number of open HID connections.
 int hid_classic_connected_count(void);
+
+// Number of Classic links, including ones still being set up.
+int hid_classic_link_count(void);
 
 // Sends an output (2) or feature (3) report to device `cid`. `report_id` is
 // -1 for devices without report IDs. `report` must stay valid until BTstack

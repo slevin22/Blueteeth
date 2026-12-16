@@ -9,7 +9,9 @@
  * Identity and bonds are copied from A to B by hand with `export` and
  * `import` (secure sync between nodes comes in M6).
  *
- * LED: slow blink = idle, fast blink = scanning, solid = a device connected.
+ * LED: slow blink = idle, fast blink = scanning, solid = a device connected;
+ * off if the Nodes page turned the status light off, and a fast blink while
+ * it asks the node to identify itself.
  */
 
 // =============================================================================
@@ -27,6 +29,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "identity.h"
+#include "node_settings.h"
 #include "radio.h"
 #include "pico/cyw43_arch.h"
 #if ROAMBA_WIFI
@@ -70,7 +73,13 @@ static bool                                   m1_led_on;
 static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
-    if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
+    if (node_settings_identifying()) {
+        m1_led_on = !m1_led_on;
+        next_ms   = M1_LED_FAST_MS;
+    } else if (!node_settings_light()) {
+        m1_led_on = false;
+        next_ms   = M1_LED_CHECK_MS;
+    } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
         m1_led_on = true;
         next_ms   = M1_LED_CHECK_MS;
     } else {
@@ -138,9 +147,11 @@ int main(void)
 
     l2cap_init();
     sm_init();
-    // A display but no keyboard: keyboards show a passkey to type in, other
-    // devices use Just Works. Secure Connections preferred; always bond.
-    sm_set_io_capabilities(IO_CAPABILITY_DISPLAY_ONLY);
+    // A display and a keyboard, through the window (PAIR_PROMPT): keyboards
+    // show a passkey to type in, devices with a display ask the window to
+    // confirm a number or take their passkey, and devices without (controllers,
+    // mice) use Just Works as before. Secure Connections preferred; always bond.
+    sm_set_io_capabilities(IO_CAPABILITY_KEYBOARD_DISPLAY);
     sm_set_authentication_requirements(SM_AUTHREQ_SECURE_CONNECTION | SM_AUTHREQ_BONDING);
     gatt_client_init();
 

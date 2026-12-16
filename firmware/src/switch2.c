@@ -522,6 +522,38 @@ void switch2_forget_all(void)
     switch2_known_count = 0;
 }
 
+bool switch2_forget(const bd_addr_t address)
+{
+    bool            found = false;
+    switch2_seen_t *seen  = switch2_seen_find(address);
+    if (seen != NULL && seen->claimed) {
+        seen->claimed = false;
+        found         = true;
+    }
+    switch2_known_load();
+    for (int i = 0; i < switch2_known_count; i++) {
+        if (memcmp(switch2_known[i], address, BD_ADDR_LEN) != 0) {
+            continue;
+        }
+        memmove(switch2_known[i], switch2_known[i + 1],
+                (size_t)(switch2_known_count - i - 1) * BD_ADDR_LEN);
+        switch2_known_count--;
+        void                *context = NULL;
+        const btstack_tlv_t *tlv     = switch2_tlv(&context);
+        if (tlv != NULL) {
+            if (switch2_known_count == 0) {
+                tlv->delete_tag(context, SWITCH2_KNOWN_TAG);
+            } else {
+                tlv->store_tag(context, SWITCH2_KNOWN_TAG, (const uint8_t *)switch2_known,
+                               (uint32_t)(switch2_known_count * BD_ADDR_LEN));
+            }
+        }
+        found = true;
+        break;
+    }
+    return found;
+}
+
 bool switch2_is_id(uint16_t id)
 {
     return (id & SWITCH2_ID_FLAG) != 0;

@@ -75,4 +75,7 @@ bool switch2_send_report(uint16_t id, uint8_t report_id, uint8_t *data, uint16_t
 // Forgets the Switch 2 controllers remembered from `pair` (`forget all`).
 void switch2_forget_all(void);
 
+// Forgets one controller remembered from `pair`. Returns whether it was.
+bool switch2_forget(const bd_addr_t address);
+
 #endif // SWITCH2_H

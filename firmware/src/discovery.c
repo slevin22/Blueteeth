@@ -1,5 +1,5 @@
 /*
- * Device discovery for the console. See discovery.h.
+ * Device discovery. See discovery.h.
  */
 
 // =============================================================================
@@ -12,20 +12,42 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bonds.h"
 #include "btstack.h"
+#include "pairing.h"
+#include "tunnel_msg.h"
 
 // =============================================================================
 // Constants
 // =============================================================================
 
 enum {
-    DISCOVERY_MAX_DEVICES = 32,
-    DISCOVERY_MAX_NAME    = 31, // longest name an advertisement can carry
+    DISCOVERY_MAX_DEVICES = 64,
+    DISCOVERY_MAX_NAME    = TUNNEL_MAX_NAME,
+    DISCOVERY_PRINT_NAME  = 31, // console lines stay short
 
-    // Inquiry length in 1.28 s units (Core 5.3, Vol 4, Part E, 7.1.1): ~10 s.
-    DISCOVERY_INQUIRY_UNITS = 8,
-    // LE results are collected a little longer than the inquiry runs.
-    DISCOVERY_DURATION_MS = 11000,
+    // Console scan: inquiry length in 1.28 s units (Core 5.3, Vol 4, Part E,
+    // 7.1.1), ~10 s, with LE results collected a little longer.
+    DISCOVERY_CONSOLE_UNITS = 8,
+    DISCOVERY_CONSOLE_MS    = 11000,
+
+    // Service scans of 10 s or more leave the last 4 s of the inquiry for
+    // asking nameless Classic devices their names.
+    DISCOVERY_NAME_TIME_S   = 4,
+    DISCOVERY_MAX_UNITS     = 0x30, // the inquiry's longest
+
+    // SCAN_RESULT again for a signal change of 3 dB or more, at most once a second.
+    DISCOVERY_RSSI_STEP      = 3,
+    DISCOVERY_RSSI_EVERY_MS  = 1000,
+
+    // LE advertising report types that can't be connected to (Core 5.3,
+    // Vol 4, Part E, 7.7.65.2): ADV_SCAN_IND and ADV_NONCONN_IND.
+    DISCOVERY_ADV_SCAN_IND    = 2,
+    DISCOVERY_ADV_NONCONN_IND = 3,
+    DISCOVERY_SCAN_RSP        = 4,
+
+    // LE Limited / General Discoverable Mode flags (CSS v11, Part A, 1.3).
+    DISCOVERY_LE_DISCOVERABLE = 0x03,
 };
 
 // =============================================================================
@@ -37,64 +59,165 @@ typedef struct {
     bool      is_le;
     uint8_t   address_type;
     bd_addr_t address;
+    int8_t    rssi;
+    uint32_t  class_of_device;
+    uint16_t  appearance;
+    uint8_t   flags;
+    uint8_t   name_length;
+    char      name[DISCOVERY_MAX_NAME];
+    // Classic: for a remote name request.
+    uint8_t   page_scan_repetition_mode;
+    uint16_t  clock_offset;
+    bool      name_asked;
+    // What the service was last told.
+    bool      sent;
+    int8_t    sent_rssi;
+    uint32_t  sent_ms;
 } discovery_device_t;
 
 static discovery_device_t                     discovery_devices[DISCOVERY_MAX_DEVICES];
 static bool                                   discovery_running;
+static bool                                   discovery_for_service;
+static bool                                   discovery_inquiring;
+static discovery_device_t                    *discovery_name_pending;
 static btstack_timer_source_t                 discovery_timer;
 static btstack_packet_callback_registration_t discovery_hci_registration;
 
 // =============================================================================
-// Helpers
+// Helpers: the device table
 // =============================================================================
 
-// Adds a device. False if it was already listed (so it isn't printed twice)
-// or the table is full.
-static bool discovery_remember(bool is_le, uint8_t address_type, const uint8_t address[6])
+static discovery_device_t *discovery_find(const uint8_t address[6])
 {
     for (int i = 0; i < DISCOVERY_MAX_DEVICES; i++) {
         discovery_device_t *device = &discovery_devices[i];
         if (device->used && memcmp(device->address, address, BD_ADDR_LEN) == 0) {
-            return false;
+            return device;
         }
     }
+    return NULL;
+}
+
+// A new entry, or NULL if the table is full.
+static discovery_device_t *discovery_add(bool is_le, uint8_t address_type, const uint8_t address[6])
+{
     for (int i = 0; i < DISCOVERY_MAX_DEVICES; i++) {
         discovery_device_t *device = &discovery_devices[i];
         if (!device->used) {
+            memset(device, 0, sizeof *device);
             device->used         = true;
             device->is_le        = is_le;
             device->address_type = address_type;
             memcpy(device->address, address, BD_ADDR_LEN);
-            return true;
+            device->rssi = TUNNEL_RSSI_UNKNOWN;
+            bool paired;
+            if (is_le) {
+                paired = bonds_le_is_bonded(address_type, address);
+            } else {
+                bond_record_t record;
+                paired = bonds_classic_record(address, &record);
+                memset(&record, 0, sizeof record); // holds a key
+            }
+            device->flags = paired ? TUNNEL_SCAN_FLAG_PAIRED : 0;
+            return device;
         }
     }
-    return false;
+    return NULL;
 }
 
-// Copies a printable version of an advertised name. Advertising data is
-// untrusted: the length is bounded and non-printable bytes are replaced.
-static void discovery_copy_name(char *out, const uint8_t *data, uint8_t len)
+// Keeps a name, cut to DISCOVERY_MAX_NAME bytes without splitting a UTF-8
+// character. Names come over the air: only the length is trusted, after
+// bounding. Returns whether it's new.
+static bool discovery_set_name(discovery_device_t *device, const uint8_t *data, size_t length)
 {
-    size_t count = len < DISCOVERY_MAX_NAME ? len : DISCOVERY_MAX_NAME;
+    while (length > 0 && data[length - 1] == '\0') {
+        length--; // some devices pad with NULs
+    }
+    if (length > DISCOVERY_MAX_NAME) {
+        length = DISCOVERY_MAX_NAME;
+        while (length > 0 && (data[length] & 0xC0) == 0x80) {
+            length--; // back to the start of the cut character
+        }
+    }
+    if (length == 0 ||
+        (length == device->name_length && memcmp(device->name, data, length) == 0)) {
+        return false;
+    }
+    memcpy(device->name, data, length);
+    device->name_length = (uint8_t)length;
+    return true;
+}
+
+// A printable copy of the name for the console.
+static void discovery_print_name(const discovery_device_t *device, char *out)
+{
+    size_t count = device->name_length < DISCOVERY_PRINT_NAME ? device->name_length
+                                                              : DISCOVERY_PRINT_NAME;
     for (size_t i = 0; i < count; i++) {
-        out[i] = (data[i] >= 0x20 && data[i] < 0x7F) ? (char)data[i] : '?';
+        uint8_t c = (uint8_t)device->name[i];
+        out[i]    = (c >= 0x20 && c < 0x7F) ? (char)c : '?';
     }
     out[count] = '\0';
 }
 
-static void discovery_le_name(const uint8_t *ad_data, uint8_t ad_len, char *name)
+// Tells the service about a device: when first heard, when its name is
+// learned, and then for signal changes (see the constants).
+static void discovery_report(discovery_device_t *device, bool name_new)
 {
-    name[0] = '\0';
-    ad_context_t context;
-    for (ad_iterator_init(&context, ad_len, ad_data); ad_iterator_has_more(&context);
-         ad_iterator_next(&context)) {
-        uint8_t type = ad_iterator_get_data_type(&context);
-        if (type == BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME ||
-            type == BLUETOOTH_DATA_TYPE_SHORTENED_LOCAL_NAME) {
-            discovery_copy_name(name, ad_iterator_get_data(&context),
-                                ad_iterator_get_data_len(&context));
-            return;
+    if (!discovery_for_service) {
+        return;
+    }
+    uint32_t now  = btstack_run_loop_get_time_ms();
+    int      step = device->rssi - device->sent_rssi;
+    if (step < 0) {
+        step = -step;
+    }
+    bool due = !device->sent || name_new ||
+               (step >= DISCOVERY_RSSI_STEP && now - device->sent_ms >= DISCOVERY_RSSI_EVERY_MS);
+    if (!due) {
+        return;
+    }
+    device->sent      = true;
+    device->sent_rssi = device->rssi;
+    device->sent_ms   = now;
+    tunnel_scan_result_t result = {
+        .transport       = device->is_le ? TUNNEL_TRANSPORT_LE : TUNNEL_TRANSPORT_CLASSIC,
+        .address_type    = device->is_le ? device->address_type : 0,
+        .rssi            = device->rssi,
+        .class_of_device = device->class_of_device,
+        .appearance      = device->appearance,
+        .flags           = device->flags,
+        .name_length     = device->name_length,
+        .name            = device->name,
+    };
+    memcpy(result.address, device->address, BD_ADDR_LEN);
+    pairing_scan_result(&result);
+}
+
+// =============================================================================
+// Helpers: Classic
+// =============================================================================
+
+// Asks the next nameless Classic device its name, once the inquiry is over
+// (a name request needs the radio the inquiry is using). One at a time.
+static void discovery_request_name(void)
+{
+    if (!discovery_running || discovery_inquiring || discovery_name_pending != NULL) {
+        return;
+    }
+    for (int i = 0; i < DISCOVERY_MAX_DEVICES; i++) {
+        discovery_device_t *device = &discovery_devices[i];
+        if (!device->used || device->is_le || device->name_asked || device->name_length > 0) {
+            continue;
         }
+        // Busy (hid_classic asking a connected device's name): tried again
+        // when that one completes.
+        if (gap_remote_name_request(device->address, device->page_scan_repetition_mode,
+                                    device->clock_offset | 0x8000) == ERROR_CODE_SUCCESS) {
+            device->name_asked     = true;
+            discovery_name_pending = device;
+        }
+        return;
     }
 }
 
@@ -102,24 +225,97 @@ static void discovery_on_inquiry_result(const uint8_t *packet)
 {
     bd_addr_t address;
     gap_event_inquiry_result_get_bd_addr(packet, address);
-    if (!discovery_remember(false, 0, address)) {
-        return;
+    discovery_device_t *device = discovery_find(address);
+    bool                first  = device == NULL;
+    if (first) {
+        device = discovery_add(false, 0, address);
+        if (device == NULL) {
+            return;
+        }
+        device->flags |= TUNNEL_SCAN_FLAG_PAIRING_MODE; // it answered an inquiry
     }
-
-    char name[DISCOVERY_MAX_NAME + 1] = "";
+    device->class_of_device           = gap_event_inquiry_result_get_class_of_device(packet);
+    device->page_scan_repetition_mode = gap_event_inquiry_result_get_page_scan_repetition_mode(packet);
+    device->clock_offset              = gap_event_inquiry_result_get_clock_offset(packet);
+    if (gap_event_inquiry_result_get_rssi_available(packet)) {
+        device->rssi = (int8_t)gap_event_inquiry_result_get_rssi(packet);
+    }
+    bool name_new = false;
     if (gap_event_inquiry_result_get_name_available(packet)) {
-        discovery_copy_name(name, gap_event_inquiry_result_get_name(packet),
-                            gap_event_inquiry_result_get_name_len(packet));
+        name_new = discovery_set_name(device, gap_event_inquiry_result_get_name(packet),
+                                      gap_event_inquiry_result_get_name_len(packet));
     }
-    printf("[scan] classic %s  class 0x%06" PRIx32 "  %s\n", bd_addr_to_str(address),
-           gap_event_inquiry_result_get_class_of_device(packet), name);
+    if (first) {
+        char name[DISCOVERY_PRINT_NAME + 1];
+        discovery_print_name(device, name);
+        printf("[scan] classic %s  class 0x%06" PRIx32 "  %s\n", bd_addr_to_str(address),
+               device->class_of_device, name);
+    }
+    discovery_report(device, name_new && !first);
 }
 
-static void discovery_finish(btstack_timer_source_t *timer)
+static void discovery_on_name(const uint8_t *packet)
+{
+    bd_addr_t address;
+    hci_event_remote_name_request_complete_get_bd_addr(packet, address);
+    discovery_device_t *device = discovery_name_pending;
+    if (device != NULL && memcmp(device->address, address, BD_ADDR_LEN) == 0) {
+        discovery_name_pending = NULL;
+        if (discovery_running &&
+            hci_event_remote_name_request_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+            const char *name = hci_event_remote_name_request_complete_get_remote_name(packet);
+            if (discovery_set_name(device, (const uint8_t *)name,
+                                   strnlen(name, DISCOVERY_MAX_NAME + 1))) {
+                char printable[DISCOVERY_PRINT_NAME + 1];
+                discovery_print_name(device, printable);
+                printf("[scan] classic %s is \"%s\"\n", bd_addr_to_str(address), printable);
+                discovery_report(device, true);
+            }
+        }
+    }
+    discovery_request_name();
+}
+
+// =============================================================================
+// Helpers: running
+// =============================================================================
+
+static void discovery_finish(uint8_t status)
+{
+    btstack_run_loop_remove_timer(&discovery_timer);
+    if (discovery_inquiring) {
+        gap_inquiry_stop();
+        discovery_inquiring = false;
+    }
+    discovery_running = false;
+    if (discovery_for_service) {
+        discovery_for_service = false;
+        pairing_scan_done(status);
+    } else {
+        printf("[scan] done. Pair with: pair <address>\n");
+    }
+}
+
+static void discovery_on_timer(btstack_timer_source_t *timer)
 {
     (void)timer;
-    discovery_running = false;
-    printf("[scan] done. Pair with: pair <address>\n");
+    discovery_finish(TUNNEL_SCAN_DONE_TIME_UP);
+}
+
+static void discovery_begin(uint8_t inquiry_units, uint32_t duration_ms, bool for_service)
+{
+    memset(discovery_devices, 0, sizeof discovery_devices);
+    discovery_name_pending = NULL;
+    discovery_running      = true;
+    discovery_for_service  = for_service;
+
+    uint8_t status      = gap_inquiry_start(inquiry_units);
+    discovery_inquiring = status == ERROR_CODE_SUCCESS;
+    if (!discovery_inquiring) {
+        printf("[scan] Classic inquiry failed to start (0x%02x); LE only\n", status);
+    }
+    btstack_run_loop_set_timer(&discovery_timer, duration_ms);
+    btstack_run_loop_add_timer(&discovery_timer);
 }
 
 static void discovery_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
@@ -127,11 +323,31 @@ static void discovery_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_
 {
     (void)channel;
     (void)size;
-    if (packet_type != HCI_EVENT_PACKET || !discovery_running) {
+    if (packet_type != HCI_EVENT_PACKET) {
         return;
     }
-    if (hci_event_packet_get_type(packet) == GAP_EVENT_INQUIRY_RESULT) {
-        discovery_on_inquiry_result(packet);
+    switch (hci_event_packet_get_type(packet)) {
+    case GAP_EVENT_INQUIRY_RESULT:
+        if (discovery_running) {
+            discovery_on_inquiry_result(packet);
+        }
+        break;
+    case GAP_EVENT_INQUIRY_COMPLETE:
+        discovery_inquiring = false;
+        discovery_request_name();
+        break;
+    case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
+        discovery_on_name(packet);
+        break;
+    case BTSTACK_EVENT_STATE:
+        if (discovery_running && btstack_event_state_get_state(packet) != HCI_STATE_WORKING) {
+            discovery_inquiring    = false;
+            discovery_name_pending = NULL;
+            discovery_finish(TUNNEL_SCAN_DONE_RADIO_OFF);
+        }
+        break;
+    default:
+        break;
     }
 }
 
@@ -141,9 +357,12 @@ static void discovery_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_
 
 void discovery_init(void)
 {
+    // RSSI and extended inquiry results: signal strength, and the names most
+    // devices put in their inquiry response.
+    hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
     discovery_hci_registration.callback = &discovery_on_hci_event;
     hci_add_event_handler(&discovery_hci_registration);
-    btstack_run_loop_set_timer_handler(&discovery_timer, &discovery_finish);
+    btstack_run_loop_set_timer_handler(&discovery_timer, &discovery_on_timer);
 }
 
 void discovery_start(void)
@@ -152,16 +371,40 @@ void discovery_start(void)
         printf("[scan] already scanning\n");
         return;
     }
-    memset(discovery_devices, 0, sizeof discovery_devices);
-    discovery_running = true;
-
-    uint8_t status = gap_inquiry_start(DISCOVERY_INQUIRY_UNITS);
-    if (status != ERROR_CODE_SUCCESS) {
-        printf("[scan] Classic inquiry failed to start (0x%02x); LE only\n", status);
-    }
-    btstack_run_loop_set_timer(&discovery_timer, DISCOVERY_DURATION_MS);
-    btstack_run_loop_add_timer(&discovery_timer);
+    discovery_begin(DISCOVERY_CONSOLE_UNITS, DISCOVERY_CONSOLE_MS, false);
     printf("[scan] scanning for about 10 s; put the device in pairing mode now\n");
+}
+
+void discovery_start_for_service(uint8_t seconds)
+{
+    if (discovery_running) {
+        discovery_finish(TUNNEL_SCAN_DONE_STOPPED);
+    }
+    if (hci_get_state() != HCI_STATE_WORKING) {
+        pairing_scan_done(TUNNEL_SCAN_DONE_RADIO_OFF);
+        return;
+    }
+    if (seconds == 0) {
+        seconds = TUNNEL_SCAN_DEFAULT_SECONDS;
+    } else if (seconds > TUNNEL_SCAN_MAX_SECONDS) {
+        seconds = TUNNEL_SCAN_MAX_SECONDS;
+    }
+    unsigned inquiry_s = seconds >= 10 ? seconds - DISCOVERY_NAME_TIME_S : seconds;
+    unsigned units     = inquiry_s * 100 / 128;
+    if (units < 1) {
+        units = 1;
+    } else if (units > DISCOVERY_MAX_UNITS) {
+        units = DISCOVERY_MAX_UNITS;
+    }
+    discovery_begin((uint8_t)units, (uint32_t)seconds * 1000u, true);
+    printf("[scan] the window is scanning for %u s\n", (unsigned)seconds);
+}
+
+void discovery_stop(uint8_t status)
+{
+    if (discovery_running) {
+        discovery_finish(status);
+    }
 }
 
 bool discovery_active(void)
@@ -169,27 +412,59 @@ bool discovery_active(void)
     return discovery_running;
 }
 
-void discovery_on_le_report(uint8_t address_type, const uint8_t address[6], int8_t rssi,
-                            const uint8_t *ad_data, uint8_t ad_len)
+void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint8_t address[6],
+                            int8_t rssi, const uint8_t *ad_data, uint8_t ad_len)
 {
-    if (!discovery_remember(true, address_type, address)) {
-        return;
+    discovery_device_t *device = discovery_find(address);
+    bool                first  = device == NULL;
+    if (first) {
+        // Devices that can't be connected to aren't worth listing, and a
+        // scan response alone doesn't make an entry.
+        if (event_type == DISCOVERY_ADV_SCAN_IND || event_type == DISCOVERY_ADV_NONCONN_IND ||
+            event_type == DISCOVERY_SCAN_RSP) {
+            return;
+        }
+        device = discovery_add(true, address_type, address);
+        if (device == NULL) {
+            return;
+        }
+    } else if (!device->is_le) {
+        return; // a dual-mode device already listed from the inquiry
     }
-    char name[DISCOVERY_MAX_NAME + 1];
-    discovery_le_name(ad_data, ad_len, name);
-    printf("[scan] le      %s  %-6s  %4d dBm  %s\n", bd_addr_to_str(address),
-           address_type == BD_ADDR_TYPE_LE_PUBLIC ? "public" : "random", rssi, name);
+    device->rssi  = rssi;
+    bool name_new = false;
+    ad_context_t context;
+    for (ad_iterator_init(&context, ad_len, ad_data); ad_iterator_has_more(&context);
+         ad_iterator_next(&context)) {
+        uint8_t        type   = ad_iterator_get_data_type(&context);
+        const uint8_t *data   = ad_iterator_get_data(&context);
+        uint8_t        length = ad_iterator_get_data_len(&context);
+        if (type == BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME ||
+            type == BLUETOOTH_DATA_TYPE_SHORTENED_LOCAL_NAME) {
+            name_new = discovery_set_name(device, data, length) || name_new;
+        } else if (type == BLUETOOTH_DATA_TYPE_FLAGS && length >= 1 &&
+                   (data[0] & DISCOVERY_LE_DISCOVERABLE) != 0) {
+            device->flags |= TUNNEL_SCAN_FLAG_PAIRING_MODE;
+        } else if (type == BLUETOOTH_DATA_TYPE_APPEARANCE && length >= 2) {
+            device->appearance = little_endian_read_16(data, 0);
+        }
+    }
+    if (first || name_new) {
+        char name[DISCOVERY_PRINT_NAME + 1];
+        discovery_print_name(device, name);
+        printf("[scan] le      %s  %-6s  %4d dBm  %s\n", bd_addr_to_str(address),
+               address_type == BD_ADDR_TYPE_LE_PUBLIC ? "public" : "random", rssi, name);
+    }
+    discovery_report(device, name_new && !first);
 }
 
 bool discovery_lookup(const uint8_t address[6], bool *is_le, uint8_t *address_type)
 {
-    for (int i = 0; i < DISCOVERY_MAX_DEVICES; i++) {
-        const discovery_device_t *device = &discovery_devices[i];
-        if (device->used && memcmp(device->address, address, BD_ADDR_LEN) == 0) {
-            *is_le        = device->is_le;
-            *address_type = device->address_type;
-            return true;
-        }
+    const discovery_device_t *device = discovery_find(address);
+    if (device == NULL) {
+        return false;
     }
-    return false;
+    *is_le        = device->is_le;
+    *address_type = device->address_type;
+    return true;
 }

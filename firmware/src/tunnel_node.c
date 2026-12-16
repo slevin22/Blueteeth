@@ -14,7 +14,10 @@
 
 #include "btstack.h"
 #include "hid_classic.h"
+#include "hardware/watchdog.h"
 #include "hid_le.h"
+#include "node_settings.h"
+#include "pairing.h"
 #include "pico/time.h"
 #include "radio.h"
 #include "switch2.h"
@@ -103,6 +106,22 @@ static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
         tunnel_node_frames_sent++;
     } else {
         tunnel_node_frames_dropped++;
+    }
+}
+
+void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length)
+{
+    if (length > sizeof tunnel_node_payload) {
+        return;
+    }
+    if (payload != tunnel_node_payload && length > 0) {
+        memcpy(tunnel_node_payload, payload, length);
+    }
+    tunnel_node_send(type, length, time_us_32());
+    if (type == TUNNEL_TYPE_BOND_RECORD) {
+        // Link keys: don't leave them lying in RAM (standards §1.2).
+        memset(tunnel_node_payload, 0, length);
+        memset(tunnel_node_frame, 0, sizeof tunnel_node_frame);
     }
 }
 
@@ -380,6 +399,81 @@ static void tunnel_node_send_radio(void)
     tunnel_node_send(TUNNEL_TYPE_BLUETOOTH_STATE, 1, time_us_32());
 }
 
+// =============================================================================
+// Node settings and actions (§13)
+// =============================================================================
+
+enum { TUNNEL_NODE_RESTART_MS = 300 };
+static btstack_timer_source_t tunnel_node_restart_timer;
+
+// Every setting this node supports, with its value. No transmit power: the
+// CYW43439 has no documented way to set it (see protocol/tunnel.md §13).
+static void tunnel_node_send_settings(void)
+{
+    size_t  used    = 0;
+    uint8_t devices = node_settings_max_devices();
+    uint8_t light   = node_settings_light() ? 1 : 0;
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_MAX_DEVICES, &devices, 1);
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_STATUS_LIGHT, &light, 1);
+    tunnel_node_send(TUNNEL_TYPE_NODE_SETTINGS, used, time_us_32());
+}
+
+static void tunnel_node_on_restart(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    watchdog_reboot(0, 0, 0);
+}
+
+// Applies the entries it knows (values out of range are skipped, like
+// unknown keys), then answers with the full list.
+static void tunnel_node_on_settings(const tunnel_frame_t *frame)
+{
+    if (!tunnel_settings_valid(frame->payload, frame->length)) {
+        tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        return;
+    }
+    bool                     restart = false;
+    tunnel_settings_reader_t reader;
+    uint8_t                  key;
+    uint8_t                  length;
+    const uint8_t           *value;
+    tunnel_settings_start(&reader, frame->payload, frame->length);
+    while (tunnel_settings_next(&reader, &key, &length, &value)) {
+        switch (key) {
+        case TUNNEL_SETTING_MAX_DEVICES:
+            if (length == 1) {
+                node_settings_set_max_devices(value[0]);
+            }
+            break;
+        case TUNNEL_SETTING_STATUS_LIGHT:
+            if (length == 1 && value[0] <= 1) {
+                node_settings_set_light(value[0] == 1);
+            }
+            break;
+        case TUNNEL_ACTION_IDENTIFY:
+            if (length == 1 && value[0] >= 1) {
+                node_settings_identify(value[0]);
+            }
+            break;
+        case TUNNEL_ACTION_RESTART:
+            restart = true;
+            break;
+        default:
+            break; // unknown, or transmit power, which this node doesn't support
+        }
+    }
+    tunnel_node_send_settings();
+    if (restart) {
+        // After the answer has had time to leave.
+        printf("[tunnel] restarting (Nodes page)\n");
+        btstack_run_loop_set_timer_handler(&tunnel_node_restart_timer, &tunnel_node_on_restart);
+        btstack_run_loop_set_timer(&tunnel_node_restart_timer, TUNNEL_NODE_RESTART_MS);
+        btstack_run_loop_add_timer(&tunnel_node_restart_timer);
+    }
+}
+
 void flash_bank_report(int *failures, int *last_error);
 
 static void tunnel_node_send_storage_report(void)
@@ -400,6 +494,7 @@ static void tunnel_node_on_sync(void)
 {
     tunnel_node_send_hello();
     tunnel_node_send_radio();
+    tunnel_node_send_settings();
     tunnel_node_send_storage_report();
 #if ROAMBA_OTA
     ota_service_reached(); // a new image on trial is working: keep it
@@ -581,6 +676,7 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
            device->ids.vendor_id, device->ids.product_id, (unsigned)device->ids.source,
            (unsigned)descriptor_length, device->uses_report_ids ? "report IDs" : "no report IDs");
     tunnel_node_send_connected((uint8_t)dev);
+    pairing_device_up(device->address);
 }
 
 void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *report,
@@ -719,6 +815,22 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         } else {
             tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
         }
+        break;
+    case TUNNEL_TYPE_SCAN_START:
+    case TUNNEL_TYPE_SCAN_STOP:
+    case TUNNEL_TYPE_PAIR:
+    case TUNNEL_TYPE_PAIR_INPUT:
+    case TUNNEL_TYPE_BOND_DELETE:
+    case TUNNEL_TYPE_BONDS_GET:
+    case TUNNEL_TYPE_BOND_PUSH: {
+        uint8_t error = pairing_on_frame(frame);
+        if (error != 0) {
+            tunnel_node_send_error(error, frame);
+        }
+        break;
+    }
+    case TUNNEL_TYPE_NODE_SETTINGS:
+        tunnel_node_on_settings(frame);
         break;
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:

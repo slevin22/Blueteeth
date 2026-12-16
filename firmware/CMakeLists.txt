@@ -99,6 +99,7 @@ set(M1_SOURCES
     src/hid_classic.c
     src/hid_le.c
     src/identity.c
+    src/node_settings.c
     src/radio.c
     src/report_log.c
     src/report_stats.c
@@ -142,6 +143,7 @@ set(M4_SOURCES
     src/tunnel_frame.c
     src/tunnel_msg.c
     src/tunnel_node.c
+    src/pairing.c
     src/usb_descriptors.c
     src/usb_link.c
     src/wifi.c
@@ -160,8 +162,8 @@ target_include_directories(roamba_m4 PRIVATE config/usb src config)
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
-set(ROAMBA_VERSION_MINOR 9)
-set(ROAMBA_VERSION_PATCH 8)
+set(ROAMBA_VERSION_MINOR 10)
+set(ROAMBA_VERSION_PATCH 0)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 

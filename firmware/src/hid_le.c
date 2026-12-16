@@ -16,6 +16,8 @@
 #include "bonds.h"
 #include "btstack.h"
 #include "discovery.h"
+#include "node_settings.h"
+#include "pairing.h"
 #include "report_log.h"
 #include "switch2.h"
 #include "tunnel_node.h"
@@ -184,13 +186,14 @@ static void hid_le_start_scan(void)
     gap_start_scan();
 }
 
-static void hid_le_connect(uint8_t address_type, const uint8_t address[6], bool switch2,
-                           const char *why)
+// Returns the Bluetooth status of starting the connection (0: connecting).
+static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bool switch2,
+                              const char *why)
 {
     if (hid_le_connecting) {
         printf("[le] busy connecting to %s; try again shortly\n",
                bd_addr_to_str(hid_le_connecting_address));
-        return;
+        return ERROR_CODE_COMMAND_DISALLOWED;
     }
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
@@ -200,7 +203,7 @@ static void hid_le_connect(uint8_t address_type, const uint8_t address[6], bool 
     if (status != ERROR_CODE_SUCCESS) {
         printf("[le] can't connect to %s (status 0x%02x)\n", bd_addr_to_str(target), status);
         hid_le_start_scan();
-        return;
+        return status;
     }
     hid_le_connecting         = true;
     hid_le_connecting_switch2 = switch2;
@@ -208,6 +211,7 @@ static void hid_le_connect(uint8_t address_type, const uint8_t address[6], bool 
     btstack_run_loop_set_timer(&hid_le_connect_timer, HID_LE_CONNECT_TIMEOUT_MS);
     btstack_run_loop_add_timer(&hid_le_connect_timer);
     printf("[le] %s %s...\n", why, bd_addr_to_str(target));
+    return ERROR_CODE_SUCCESS;
 }
 
 static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
@@ -221,6 +225,7 @@ static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
     gap_connect_cancel();
     hid_le_connecting = false;
     hid_le_start_scan();
+    pairing_failed(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT); // didn't answer
 }
 
 static void hid_le_on_advertisement(const uint8_t *packet)
@@ -230,7 +235,8 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     uint8_t address_type = gap_event_advertising_report_get_address_type(packet);
 
     if (discovery_active()) {
-        discovery_on_le_report(address_type, address,
+        discovery_on_le_report(gap_event_advertising_report_get_advertising_event_type(packet),
+                               address_type, address,
                                (int8_t)gap_event_advertising_report_get_rssi(packet),
                                gap_event_advertising_report_get_data(packet),
                                gap_event_advertising_report_get_data_length(packet));
@@ -238,15 +244,20 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     if (hid_le_connecting || hid_le_is_connected(address)) {
         return;
     }
+    // Over the Nodes page's "most devices at once", nothing more connects.
+    bool room = node_settings_device_allowed();
 
     bool connect_switch2 = false;
     if (switch2_on_advertisement(
             address_type, address, gap_event_advertising_report_get_data(packet),
             gap_event_advertising_report_get_data_length(packet), &connect_switch2)) {
-        if (connect_switch2) {
+        if (connect_switch2 && room) {
             hid_le_connect(address_type, address, true,
                            "Switch 2 controller advertising; connecting to");
         }
+        return;
+    }
+    if (!room) {
         return;
     }
     if (bonds_le_is_bonded(address_type, address)) {
@@ -272,6 +283,7 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
     if (status != ERROR_CODE_SUCCESS) {
         printf("[le] connection failed (status 0x%02x)\n", status);
         hid_le_start_scan();
+        pairing_failed(hid_le_connecting_address, status);
         return;
     }
     if (gap_subevent_le_connection_complete_get_role(packet) != HCI_ROLE_MASTER) {
@@ -290,9 +302,13 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
            (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
            (unsigned)gap_subevent_le_connection_complete_get_conn_latency(packet));
 
+    if (link != NULL) {
+        pairing_connected(address, handle);
+    }
     if (link != NULL && hid_le_connecting_switch2) {
         // No SMP: Switch 2 controllers drop the link if asked to pair.
         link->switch2 = true;
+        pairing_secured(address);
         switch2_connected(handle, link->address_type, address);
     } else if (link != NULL) {
         // Encrypts with stored keys if bonded, otherwise starts pairing.
@@ -367,6 +383,9 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
         link = hid_le_link_by_hids_cid(cid);
         if (link != NULL) {
             hid_le_hid_started(link->handle);
+            if (status != ERROR_CODE_SUCCESS) {
+                pairing_failed(link->address, status);
+            }
         }
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
             // Only the first HID service is passed on; devices with more
@@ -586,7 +605,8 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
     switch (hci_event_packet_get_type(packet)) {
     case SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED:
         sm_event_identity_resolving_succeeded_get_address(packet, address);
-        if (!hid_le_connecting && !hid_le_is_connected(address)) {
+        if (!hid_le_connecting && !hid_le_is_connected(address) &&
+            node_settings_device_allowed()) {
             hid_le_connect(sm_event_identity_resolving_succeeded_get_addr_type(packet), address,
                            false, "bonded device (private address) advertising; connecting to");
         }
@@ -604,14 +624,38 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
         sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
         break;
 
-    case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
-        sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet));
+    case SM_EVENT_NUMERIC_COMPARISON_REQUEST: {
+        // The window confirms the number when it's pairing this device;
+        // otherwise it's accepted, as before.
+        hci_con_handle_t handle = sm_event_numeric_comparison_request_get_handle(packet);
+        sm_event_numeric_comparison_request_get_address(packet, address);
+        if (!pairing_prompt(address, handle, TUNNEL_PROMPT_CONFIRM,
+                            sm_event_numeric_comparison_request_get_passkey(packet))) {
+            sm_numeric_comparison_confirm(handle);
+        }
         break;
+    }
 
     case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
         printf("[le] type %06" PRIu32 " on the keyboard, then press Enter\n",
                sm_event_passkey_display_number_get_passkey(packet));
+        sm_event_passkey_display_number_get_address(packet, address);
+        pairing_prompt(address, sm_event_passkey_display_number_get_handle(packet),
+                       TUNNEL_PROMPT_SHOW_PASSKEY,
+                       sm_event_passkey_display_number_get_passkey(packet));
         break;
+
+    case SM_EVENT_PASSKEY_INPUT_NUMBER: {
+        // Only the window can type the device's passkey in.
+        hci_con_handle_t handle = sm_event_passkey_input_number_get_handle(packet);
+        sm_event_passkey_input_number_get_address(packet, address);
+        if (!pairing_prompt(address, handle, TUNNEL_PROMPT_ENTER_PASSKEY, 0)) {
+            printf("[le] %s wants a passkey typed in; pair it from the window\n",
+                   bd_addr_to_str(address));
+            sm_bonding_decline(handle);
+        }
+        break;
+    }
 
     case SM_EVENT_PAIRING_COMPLETE:
         link   = hid_le_link_by_handle(sm_event_pairing_complete_get_handle(packet));
@@ -623,9 +667,11 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
             printf("[le] %s: pairing failed (status 0x%02x, reason 0x%02x)\n",
                    bd_addr_to_str(link->address), status,
                    sm_event_pairing_complete_get_reason(packet));
+            pairing_failed(link->address, status);
             break;
         }
         printf("[le] %s: paired and bonded\n", bd_addr_to_str(link->address));
+        pairing_secured(link->address);
         hid_le_start_hid(link);
         break;
 
@@ -642,14 +688,17 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
             status == ERROR_CODE_AUTHENTICATION_FAILURE) {
             printf("[le] %s: stored keys REJECTED (status 0x%02x)\n", bd_addr_to_str(link->address),
                    status);
+            pairing_failed(link->address, status);
             break;
         }
         if (status != ERROR_CODE_SUCCESS) {
             printf("[le] %s: link lost before encryption finished (status 0x%02x)\n",
                    bd_addr_to_str(link->address), status);
+            pairing_failed(link->address, status);
             break;
         }
         printf("[le] %s: encrypted with STORED keys (no pairing)\n", bd_addr_to_str(link->address));
+        pairing_secured(link->address);
         hid_le_start_hid(link);
         break;
 
@@ -723,17 +772,35 @@ void hid_le_init(void)
     btstack_run_loop_set_timer_handler(&hid_le_connect_timer, &hid_le_on_connect_timeout);
 }
 
-void hid_le_pair(uint8_t address_type, const uint8_t address[6])
+uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6])
 {
     if (!hid_le_radio_working) {
         printf("[le] radio is off\n");
-        return;
+        return ERROR_CODE_COMMAND_DISALLOWED;
     }
     if (switch2_claim(address)) {
-        hid_le_connect(address_type, address, true, "connecting (Switch 2, no pairing) to");
+        return hid_le_connect(address_type, address, true, "connecting (Switch 2, no pairing) to");
+    }
+    // `pair` means a fresh pairing, as for Classic: a device in pairing mode
+    // has usually forgotten us, so old keys would only be refused.
+    bonds_le_forget(address_type, address);
+    return hid_le_connect(address_type, address, false, "pairing with");
+}
+
+void hid_le_cancel_connect(const uint8_t address[6])
+{
+    if (!hid_le_connecting || memcmp(hid_le_connecting_address, address, BD_ADDR_LEN) != 0) {
         return;
     }
-    hid_le_connect(address_type, address, false, "pairing with");
+    btstack_run_loop_remove_timer(&hid_le_connect_timer);
+    gap_connect_cancel();
+    hid_le_connecting = false;
+    hid_le_start_scan();
+}
+
+int hid_le_link_count(void)
+{
+    return hid_le_connected_count() + (hid_le_connecting ? 1 : 0);
 }
 
 bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
