@@ -655,6 +655,11 @@ void hid_classic_pair(const uint8_t address[6])
 {
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
+    // `pair` means a fresh pairing. A device put into pairing mode has
+    // usually forgotten us (a Joy-Con does when its sync button is held),
+    // so an old link key would only fail authentication, and the device then
+    // refuses the HID channel (L2CAP 0x66).
+    gap_drop_link_key_for_bd_addr(target);
     hid_classic_fallback_tried = false;
     uint16_t cid               = 0;
     uint8_t  status            = hid_host_connect(target, HID_CLASSIC_PROTOCOL_OUTGOING, &cid);
