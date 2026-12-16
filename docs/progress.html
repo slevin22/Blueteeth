@@ -82,9 +82,12 @@ const tasks=[
 ['done','Paired Joy-Con 2s are remembered across restarts (node 0.8.6)'],
 ['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
 ['done','Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now'],
-['now','OTA updates: node side works on node B (0.9.0); window side in progress'],
-['wait','Node B stays "joining" Wi-Fi on 0.9.0: find out why'],
-['wait','Per-node "disable" toggle on the Nodes page'],
+['done','OTA updates work over the tunnel: 3 clean updates on node B (0.9.3–0.9.5)'],
+['done','Flash a new board from the Firmware page (built, not yet tried on a board)'],
+['done','Disable toggle: node side (0.9.2)'],
+['done','Signal strength: node side (0.9.5)'],
+['now','Disable toggle: service and Nodes page (background agent)'],
+['wait','Signal page: service side and chart'],
 ['wait','Start + Select shows as the Xbox button on the test page'],
 ['wait','Later: several Roamba computers; route each device to a chosen one']];
 const tests=[
@@ -92,6 +95,11 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['2a6b905','Node 0.9.5: report each device\'s signal strength'],
+['56ba572','Node 0.9.4: confirm new firmware even when the service is quick'],
+['376d649','Node 0.9.3: confirm reliably; no hang on a second update'],
+['9847062','Flash a new board from the Firmware page'],
+['41cf25b','Service: firmware updates over the tunnel'],
 ['cae6ce8','Node 0.8.8: Wi-Fi power saving kept off after joining'],
 ['d6f3d91','Node 0.8.7: Wi-Fi link stays up under controller traffic'],
 ['215f72f','Node 0.8.6: remember paired Switch 2 controllers'],
