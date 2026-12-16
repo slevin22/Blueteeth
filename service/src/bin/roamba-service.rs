@@ -203,9 +203,22 @@ type ActiveNodes = Arc<Mutex<HashMap<String, ActiveNode>>>;
 /// The Wi-Fi listener as last set up from the settings.
 #[derive(Default)]
 struct WifiListening {
-    /// The settings it was set up for: on, and the port.
-    wanted: Option<(bool, u16)>,
+    /// The settings it was set up for: on, the port, and discovery beacons.
+    wanted: Option<(bool, u16, bool)>,
     listener: Option<Listener>,
+    /// The discovery beacon thread (protocol §18), while it runs.
+    beacon: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+}
+
+impl WifiListening {
+    fn stop_beacon(&mut self) {
+        if let Some((stop, handle)) = self.beacon.take() {
+            stop.store(true, Ordering::Relaxed);
+            if handle.join().is_err() {
+                warn!("discovery: the beacon thread panicked");
+            }
+        }
+    }
 }
 
 /// Latencies of one device: Bluetooth → service, and → USB/IP client.
@@ -1660,13 +1673,15 @@ fn update_wifi_listener(
     active: &ActiveNodes,
 ) {
     let network = options.shared.config().settings.network.clone();
-    let wanted = (network.wifi_nodes, network.port);
+    let beacons = network.discovery == "mdns";
+    let wanted = (network.wifi_nodes, network.port, beacons);
     if listening.wanted == Some(wanted) {
         return;
     }
-    let was_on = listening.wanted.is_some_and(|(on, _)| on);
+    let was_on = listening.wanted.is_some_and(|(on, _, _)| on);
     listening.wanted = Some(wanted);
     listening.listener = None; // stops the old one
+    listening.stop_beacon();
     if !network.wifi_nodes {
         if was_on {
             info!("Wi-Fi nodes off: not listening on the network");
@@ -1687,6 +1702,7 @@ fn update_wifi_listener(
         run_wifi_node(incoming, &server, &handler_options, &active);
     });
     let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
+    let keys_for_beacon = keys.clone();
     match Listener::start(address, keys, handler) {
         Ok(listener) => {
             info!(
@@ -1698,6 +1714,21 @@ fn update_wifi_listener(
                     .map_or_else(String::new, |k| k.dir().display().to_string())
             );
             listening.listener = Some(listener);
+            if beacons {
+                let stop = Arc::new(AtomicBool::new(false));
+                let store = keys_for_beacon;
+                match roamba::discovery::Beaconer::spawn(
+                    stop.clone(),
+                    move || roamba::discovery::store_keys(&store),
+                    network.port,
+                ) {
+                    Ok(handle) => {
+                        info!("discovery: sending signed beacons so nodes can find this PC");
+                        listening.beacon = Some((stop, handle));
+                    }
+                    Err(e) => warn!("discovery: can't start the beacon: {e}"),
+                }
+            }
         }
         Err(e) => error!(
             "Wi-Fi nodes on, but can't listen on port {}: {e}; change network.port",

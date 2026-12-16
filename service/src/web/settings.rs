@@ -844,7 +844,7 @@ fn settings_applies(patch: &Value) -> Applies {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
                     ("general", "theme")
-                    | ("network", "wifi_nodes" | "port")
+                    | ("network", "wifi_nodes" | "port" | "discovery")
                     | (
                         "roaming",
                         "by_signal" | "window_ms" | "margin_db" | "prefer_last" | "weak_dbm"
@@ -1015,7 +1015,11 @@ mod tests {
         let applies = config
             .patch_settings(&json!({"network": {"wifi_nodes": false, "discovery": "manual"}}))
             .unwrap();
-        assert_eq!(applies, Applies::Stored, "discovery isn't used yet");
+        assert_eq!(
+            applies,
+            Applies::Now,
+            "the discovery beacon starts or stops at once"
+        );
         let applies = config
             .patch_settings(&json!({"pairing": {"bootsel_pairing": false, "unknown": "ask"}}))
             .unwrap();
