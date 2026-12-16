@@ -367,6 +367,31 @@ bool wifi_set(const char *ssid, const char *password)
     return true;
 }
 
+// Troubleshooting (console): store a remembered mode, and leave and rejoin.
+bool wifi_debug_set_mode(int index)
+{
+    if (index < 0 || index >= WIFI_AUTH_COUNT) {
+        return false;
+    }
+    wifi_mode_load();
+    wifi_auth_first          = -1; // so the store below always writes
+    const btstack_tlv_t *tlv = NULL;
+    void *context            = NULL;
+    uint8_t mode             = (uint8_t)index;
+    btstack_tlv_get_instance(&tlv, &context);
+    bool ok         = tlv != NULL && tlv->store_tag(context, WIFI_MODE_TAG, &mode, 1) == 0;
+    wifi_auth_first = index;
+    return ok;
+}
+
+void wifi_debug_rejoin(void)
+{
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    wifi_last_status = CYW43_LINK_DOWN;
+    wifi_auth_try    = 0;
+    wifi_join();
+}
+
 void wifi_forget(void)
 {
     const btstack_tlv_t *tlv     = NULL;

@@ -56,4 +56,8 @@ int wifi_scan_results(const wifi_network_seen_t **networks);
 // Prints the state, network name, address and signal (no password).
 void wifi_print_status(void);
 
+// Troubleshooting from the console ("wifi mode <0-2>", "wifi rejoin").
+bool wifi_debug_set_mode(int index);
+void wifi_debug_rejoin(void);
+
 #endif // WIFI_H

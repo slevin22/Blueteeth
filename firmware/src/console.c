@@ -220,6 +220,13 @@ static void console_execute(const char *line)
     } else if (strcmp(line, "link usb") == 0) {
         usb_link_set_ignored(false);
         printf("the service on USB is used again\n");
+    } else if (strcmp(line, "wifi rejoin") == 0) {
+        wifi_debug_rejoin();
+        printf("leaving and joining again\n");
+    } else if (strncmp(line, "wifi mode ", 10) == 0) {
+        int index = line[10] - '0';
+        printf(wifi_debug_set_mode(index) ? "remembered mode %d stored\n" : "can't store mode %d (0 WPA2, 1 WPA2/WPA3, 2 WPA3)\n",
+               index);
     } else if (strcmp(line, "wifi forget") == 0) {
         wifi_forget();
         printf("Wi-Fi network forgotten\n");

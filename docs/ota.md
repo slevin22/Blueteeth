@@ -179,3 +179,16 @@ USB it works every time. What was found on node B, and what's fixed but not yet 
   USB, but the service refuses it while the USB link is open.
 
 Nodes now: A 0.11.5 (USB), B 0.11.6 (USB). 0.11.7 is built and committed.
+
+### Later the same night: extra resets after an update restart
+
+Updating over USB, a node sometimes resets once or twice more within ~10 s of restarting
+into the new image, then settles on it, confirmed (0.11.7 on both nodes: a second HELLO 8–11 s
+after the first; 0.11.9 on A: "no answer to the opening PING", found again, reset, then
+HELLO; 0.11.8 on A: clean). Ruled out: the Wi-Fi mode being stored at join (reproduced with
+console `wifi mode 0` + `wifi rejoin` on 0.11.9: no reset) and flash writes in general (node
+settings toggled: no reset). Not yet ruled out: the bootrom's trial/TBYB handling with the
+0.11.5 watchdog already running in the old image at `rom_reboot`. Next: capture the console
+across the update restart (the console only reopens ~1.5 s in) or read the reset reason
+(`watchdog_hw->reason`, POWMAN chip reset) at boot and send it as a LOG. Also seen: 20 s
+after one restart, A's Wi-Fi was "join failed" before it retried.
