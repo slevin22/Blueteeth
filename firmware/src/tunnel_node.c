@@ -314,10 +314,10 @@ static void tunnel_node_ota_restart(btstack_timer_source_t *timer)
 
 static void tunnel_node_on_sync(void)
 {
+    tunnel_node_send_hello();
 #if ROAMBA_OTA
     ota_service_reached(); // a new image on trial is working: keep it
 #endif
-    tunnel_node_send_hello();
 #if ROAMBA_WIFI
     tunnel_node_send_wifi_status();
 #endif

@@ -89,10 +89,22 @@ static bool ota_write_page(uint32_t at, const uint8_t *page)
 
 void ota_init(void)
 {
-    ota_trial = rom_get_last_boot_type() == BOOT_TYPE_FLASH_UPDATE;
+    // The bootrom says whether this image still has to confirm itself; the
+    // boot type alone isn't reliable (picotool's restart after a load is one
+    // too).
+    boot_info_t info;
+    ota_trial = rom_get_boot_info(&info) &&
+                (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     if (ota_trial) {
         printf("[ota] running a new image on trial; confirming once the service talks to us\n");
     }
+}
+
+// Confirming rewrites the image's flag in flash, so it runs with both cores
+// and interrupts kept off flash, like any other flash write.
+static void ota_buy(void *param)
+{
+    *(int *)param = rom_explicit_buy(ota_workarea, sizeof ota_workarea);
 }
 
 void ota_service_reached(void)
@@ -101,8 +113,9 @@ void ota_service_reached(void)
         return;
     }
     ota_confirmed = true;
-    int result    = rom_explicit_buy(ota_workarea, sizeof ota_workarea);
-    printf("[ota] new image confirmed (%d)\n", result);
+    int result    = -1;
+    int safe      = flash_safe_execute(ota_buy, &result, UINT32_MAX);
+    printf("[ota] new image confirmed (%d, %d)\n", safe, result);
 }
 
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)

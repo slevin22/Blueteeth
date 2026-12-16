@@ -146,6 +146,7 @@ set(M4_SOURCES
     src/wifi.c
     src/net_link.c
     src/ota.c
+    src/flash_bank.c
 )
 
 add_executable(roamba_m4 ${M4_SOURCES})
@@ -153,6 +154,15 @@ set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_W
 
 # config/usb first: its tusb_config.h replaces pico_stdio_usb's.
 target_include_directories(roamba_m4 PRIVATE config/usb src config)
+
+# The node firmware's version: reported in the tunnel's HELLO (0.4 =
+# milestone M4), and kept in the image's binary info (picotool info), where
+# the service reads it before sending the image as an update (docs/ota.md §5).
+set(ROAMBA_VERSION_MAJOR 0)
+set(ROAMBA_VERSION_MINOR 9)
+set(ROAMBA_VERSION_PATCH 0)
+pico_set_program_version(roamba_m4
+    "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 
 target_compile_definitions(roamba_m4 PRIVATE
     ROAMBA_BOARD_NAME="${PICO_BOARD}"
@@ -162,10 +172,9 @@ target_compile_definitions(roamba_m4 PRIVATE
     ROAMBA_OTA=1
     # New images boot on trial and must confirm themselves (docs/ota.md).
     PICO_CRT0_IMAGE_TYPE_TBYB=1
-    # Reported in the tunnel's HELLO; 0.4 = milestone M4.
-    ROAMBA_VERSION_MAJOR=0
-    ROAMBA_VERSION_MINOR=9
-    ROAMBA_VERSION_PATCH=0
+    ROAMBA_VERSION_MAJOR=${ROAMBA_VERSION_MAJOR}
+    ROAMBA_VERSION_MINOR=${ROAMBA_VERSION_MINOR}
+    ROAMBA_VERSION_PATCH=${ROAMBA_VERSION_PATCH}
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
     PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1
@@ -189,6 +198,10 @@ target_link_libraries(roamba_m4
     pico_btstack_classic
     tinyusb_device
 )
+
+# BTstack's storage through Roamba's reader, which works inside a partition
+# (src/flash_bank.c).
+target_link_options(roamba_m4 PRIVATE -Wl,--wrap=pico_flash_bank_instance)
 
 pico_enable_stdio_usb(roamba_m4 1)
 pico_enable_stdio_uart(roamba_m4 1)
