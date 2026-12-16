@@ -398,3 +398,9 @@ through it; Wi-Fi and the tunnel carry on.
 The node keeps the setting in flash, so a disabled node stays disabled across restarts, before
 the service has talked to it. The service also remembers it per node and sends `BLUETOOTH_SET`
 when a node's `BLUETOOTH_STATE` disagrees with it.
+
+## 11. Signal strength (firmware 0.9.5)
+
+`LINK_QUALITY` (0x24), node → service: dev u8, rssi i8 (dBm, as the controller reports it
+for that connection; 127 = not available). Once a second for each connected device, from
+BTstack's `gap_read_rssi`. Feeds the window's Signal page. Older services ignore it.

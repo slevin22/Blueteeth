@@ -55,6 +55,7 @@ typedef struct {
     tunnel_node_ids_t ids;
     uint8_t           name_length;
     char              name[TUNNEL_MAX_NAME];
+    hci_con_handle_t  rssi_handle; // the ACL link signal is read on
     // BTstack sends output reports later, from this buffer, so it must
     // outlive the frame. A second report before the first has gone out
     // replaces its bytes: for LEDs and rumble the newest is what matters.
@@ -313,6 +314,66 @@ static void tunnel_node_ota_restart(btstack_timer_source_t *timer)
 }
 #endif
 
+// =============================================================================
+// Signal strength: LINK_QUALITY once a second per connected device
+// =============================================================================
+
+enum { TUNNEL_NODE_RSSI_MS = 1000 };
+static btstack_timer_source_t                tunnel_node_rssi_timer;
+static btstack_packet_callback_registration_t tunnel_node_rssi_events;
+static bool                                  tunnel_node_rssi_started;
+
+static void tunnel_node_rssi_tick(btstack_timer_source_t *timer)
+{
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        tunnel_node_device_t *device = &tunnel_node_devices[i];
+        if (!device->used) {
+            continue;
+        }
+        bd_addr_type_t type = device->transport == TUNNEL_TRANSPORT_CLASSIC
+                                  ? BD_ADDR_TYPE_ACL
+                                  : (bd_addr_type_t)device->address_type;
+        hci_connection_t *link = hci_connection_for_bd_addr_and_type(device->address, type);
+        if (link == NULL) {
+            continue;
+        }
+        device->rssi_handle = link->con_handle;
+        gap_read_rssi(link->con_handle); // answered by GAP_EVENT_RSSI_MEASUREMENT
+    }
+    btstack_run_loop_set_timer(timer, TUNNEL_NODE_RSSI_MS);
+    btstack_run_loop_add_timer(timer);
+}
+
+static void tunnel_node_on_rssi(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != GAP_EVENT_RSSI_MEASUREMENT) {
+        return;
+    }
+    hci_con_handle_t handle = gap_event_rssi_measurement_get_con_handle(packet);
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        if (tunnel_node_devices[i].used && tunnel_node_devices[i].rssi_handle == handle) {
+            tunnel_node_payload[0] = (uint8_t)i;
+            tunnel_node_payload[1] = gap_event_rssi_measurement_get_rssi(packet);
+            tunnel_node_send(TUNNEL_TYPE_LINK_QUALITY, 2, time_us_32());
+        }
+    }
+}
+
+static void tunnel_node_rssi_start(void)
+{
+    if (tunnel_node_rssi_started) {
+        return;
+    }
+    tunnel_node_rssi_started               = true;
+    tunnel_node_rssi_events.callback = tunnel_node_on_rssi;
+    hci_add_event_handler(&tunnel_node_rssi_events);
+    btstack_run_loop_set_timer_handler(&tunnel_node_rssi_timer, tunnel_node_rssi_tick);
+    btstack_run_loop_set_timer(&tunnel_node_rssi_timer, TUNNEL_NODE_RSSI_MS);
+    btstack_run_loop_add_timer(&tunnel_node_rssi_timer);
+}
+
 static void tunnel_node_send_radio(void)
 {
     tunnel_node_payload[0] = radio_enabled() ? 1 : 0;
@@ -486,6 +547,8 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     device->id                   = id;
     device->address_type         = address_type;
     memcpy(device->address, address, TUNNEL_ADDRESS_LEN);
+    device->rssi_handle = HCI_CON_HANDLE_INVALID;
+    tunnel_node_rssi_start();
     device->uses_report_ids = btstack_hid_report_id_declared(descriptor, descriptor_length);
     if (ids != NULL) {
         device->ids = *ids;

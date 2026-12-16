@@ -35,6 +35,7 @@ enum {
     TUNNEL_TYPE_PONG             = 0x21,
     TUNNEL_TYPE_LOG              = 0x22,
     TUNNEL_TYPE_ERROR            = 0x23,
+    TUNNEL_TYPE_LINK_QUALITY = 0x24, // node → service: dev u8, rssi i8 dBm (§11)
     TUNNEL_TYPE_GET_REPORT       = 0x60,
     TUNNEL_TYPE_REPORT_REPLY     = 0x61,
     // Network link setup, over USB only (gui-plan §7.1).
