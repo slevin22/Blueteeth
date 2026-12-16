@@ -1,0 +1,7 @@
+# Scripts and files that run or are installed on Linux keep LF even in a
+# Windows checkout (core.autocrlf), since the containers copy the working tree.
+linux/** text eol=lf
+containers/** text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.spec text eol=lf

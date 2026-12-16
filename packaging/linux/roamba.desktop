@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Roamba
+GenericName=Bluetooth roaming
+Comment=Open the Roamba window
+Exec=roamba-tray --open
+Icon=roamba
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=Bluetooth;controller;gamepad;

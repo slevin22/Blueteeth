@@ -1,0 +1,169 @@
+#!/bin/bash
+# Several Roamba computers on one network (docs/packaging.md, "Container
+# tests"; docs/multi-computer.md), driven through their HTTP APIs:
+#
+#   1. desk and den join main with join codes;
+#   2. a fake node (roamba-fake-node) connects to main over the network link
+#      with a DualShock 4;
+#   3. the pad is routed to desk: it appears there (and not on den), and
+#      desk's player light comes back to the fake node as an output report;
+#   4. it moves to den;
+#   5. removing den sends it back to main;
+#   6. the pad leaving is seen on main.
+#
+#   ENGINE=podman|docker test.sh DIR
+#
+# DIR holds this folder's files plus roamba.rpm and roamba-fake-node
+# (packaging/test-release.sh puts them there). Exits 1 if a check failed.
+set -uo pipefail
+
+dir=$(cd "$1" && pwd)
+engine=${ENGINE:-podman}
+pad=28:CD:C1:00:00:00
+fails=0
+
+if [[ $engine == podman ]] && command -v podman-compose >/dev/null; then
+    compose=(podman-compose)
+else
+    compose=("$engine" compose)
+fi
+compose+=(-f "$dir/compose.yaml" -p roamba-mc)
+
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
+
+# api COMPUTER METHOD PATH [JSON]: sets $body and $status (HTTP, or 000
+# when there was no answer). Not to be called in a subshell.
+api() {
+    local computer=$1
+    shift
+    local out
+    out=$($engine exec "roamba-mc-$computer" rapi "$@" 2>&1)
+    status=${out##*$'\n'}
+    [[ $status =~ ^[0-9]{3}$ ]] || status=000
+    body=${out%$'\n'*}
+}
+# state_has COMPUTER JQ: whether the state matches the jq test.
+state_has() {
+    $engine exec "roamba-mc-$1" bash -c 'rapi GET /api/v1/state | head -n -1 | jq -e "$0" >/dev/null' "$2" 2>/dev/null
+}
+# wait_for WHAT SECONDS COMMAND...: passes once the command succeeds.
+wait_for() {
+    local what=$1 seconds=$2
+    shift 2
+    local end=$((SECONDS + seconds))
+    while ((SECONDS < end)); do
+        if "$@"; then
+            pass "$what"
+            return 0
+        fi
+        sleep 1
+    done
+    fail "$what (not within ${seconds} s)"
+    return 1
+}
+expect_ok() {
+    local what=$1
+    if [[ $status == 200 ]]; then pass "$what"; else fail "$what (HTTP $status: $2)"; fi
+}
+device_on() { state_has "$1" ".devices[] | select(.address == \"$pad\" and .connected)"; }
+device_not_on() { ! device_on "$1"; }
+fake_log() { $engine exec roamba-mc-main cat /tmp/fake-node.log 2>/dev/null; }
+# jq, from inside a container (the host may have none).
+jqx() { $engine exec -i roamba-mc-main jq "$@"; }
+den_listed() { state_has main ".computers.joined[] | select(.id == \"${ids[den]}\")"; }
+den_not_listed() { ! den_listed; }
+
+cleanup() {
+    if ((fails)); then
+        for computer in main desk den; do
+            echo "---- $computer: service log (last 40 lines)"
+            $engine logs --tail 40 "roamba-mc-$computer" 2>&1 | sed 's/^/      /'
+        done
+        echo "---- fake node"
+        fake_log | tail -n 20 | sed 's/^/      /'
+    fi
+    "${compose[@]}" down -t 2 >/dev/null 2>&1
+}
+
+echo "== building the image and starting main, desk and den"
+$engine build -q -t localhost/roamba-mc:test "$dir" >/dev/null || { echo "FAIL  image build"; exit 1; }
+"${compose[@]}" down -t 2 >/dev/null 2>&1
+"${compose[@]}" up -d >/dev/null 2>&1 || { echo "FAIL  compose up"; "${compose[@]}" up -d; exit 1; }
+trap cleanup EXIT
+
+for computer in main desk den; do
+    wait_for "$computer: service answers" 60 state_has "$computer" '.devices'
+done
+
+# --- 1. Joining ------------------------------------------------------------------
+api main PATCH /api/v1/settings '{"network": {"wifi_nodes": true}}'
+expect_ok "main: Wi-Fi nodes on" "$body"
+declare -A ids=() addresses=()
+for computer in desk den; do
+    api "$computer" POST /api/v1/computers/join-code
+    answer=$body
+    expect_ok "$computer: join code shown" "$answer"
+    code=$(jqx -r '.code' <<<"$answer")
+    address=$(jqx -r '.address // empty' <<<"$answer")
+    [[ -n $address ]] || address=$($engine exec "roamba-mc-$computer" hostname -i | awk '{print $1}')
+    addresses[$computer]=$address
+    api main POST /api/v1/computers "{\"code\": \"$code\", \"address\": \"$address\"}"
+    answer=$body
+    expect_ok "main: $computer joined with its code ($address)" "$answer"
+    ids[$computer]=$(jqx -r '.id // empty' <<<"$answer")
+    wait_for "main: link to $computer connected" 30 \
+        state_has main ".computers.joined[] | select(.id == \"${ids[$computer]}\" and .state == \"connected\")"
+    wait_for "$computer: used by main" 30 state_has "$computer" '.computers.used_by[] | select(.connected)'
+done
+# A code with one character changed is refused.
+api desk POST /api/v1/computers/join-code
+code=$(jqx -r '.code' <<<"$body")
+last=${code: -1}
+[[ $last == A ]] && other=B || other=A
+api main POST /api/v1/computers "{\"code\": \"${code%?}$other\", \"address\": \"${addresses[desk]}\"}"
+if [[ $status != 200 && $status != 000 ]]; then
+    pass "a wrong code is refused (HTTP $status)"
+else
+    fail "a wrong code wasn't refused (HTTP $status: $body)"
+fi
+
+# --- 2. The fake node --------------------------------------------------------------
+$engine exec -d roamba-mc-main bash -c \
+    'roamba-fake-node --seconds 600 --stop-file /tmp/stop-fake-node >/tmp/fake-node.log 2>&1'
+wait_for "main: the fake node's pad connected" 30 device_on main
+
+# --- 3. Routed to desk -----------------------------------------------------------------
+api main PATCH "/api/v1/devices/$pad" "{\"computer\": \"${ids[desk]}\"}"
+expect_ok "main: pad set to play on desk" "$body"
+wait_for "desk: the pad appears" 30 device_on desk
+wait_for "main: the pad plays on desk" 30 \
+    state_has main ".devices[] | select(.address == \"$pad\" and .plays_on == \"${ids[desk]}\")"
+if device_not_on den; then pass "den: the pad isn't there"; else fail "den: the pad is there too"; fi
+# Player 3 on desk: its light bar goes green (bytes 8..10 of the DS4 output, 00 C0 00).
+api desk PATCH "/api/v1/devices/$pad" '{"player": "3"}'
+expect_ok "desk: pad pinned to player 3" "$body"
+green() { fake_log | grep -q '^output dev=0 type=2 report=.\{16\}00c000'; }
+wait_for "outputs come back: desk's player light reaches the node" 20 green
+
+# --- 4. Moved to den -------------------------------------------------------------------
+api main PATCH "/api/v1/devices/$pad" "{\"computer\": \"${ids[den]}\"}"
+expect_ok "main: pad set to play on den" "$body"
+wait_for "den: the pad appears" 30 device_on den
+wait_for "desk: the pad is gone" 30 device_not_on desk
+
+# --- 5. Removing den ---------------------------------------------------------------------
+api main DELETE "/api/v1/computers/${ids[den]}"
+expect_ok "main: den removed" "$body"
+wait_for "main: den no longer listed" 10 \
+    den_not_listed
+wait_for "main: the pad plays here again" 30 \
+    state_has main ".devices[] | select(.address == \"$pad\" and .connected and .plays_on == null)"
+wait_for "den: the pad is gone" 60 device_not_on den
+
+# --- 6. The pad leaves -------------------------------------------------------------------
+$engine exec roamba-mc-main touch /tmp/stop-fake-node
+wait_for "main: the pad disconnected" 60 device_not_on main
+
+echo "== $fails failed"
+((fails == 0))

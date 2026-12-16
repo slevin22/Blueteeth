@@ -1,0 +1,43 @@
+#!/bin/bash
+# Run by roamba-usbip@<port>-<busid>.service (as root): attaches or
+# detaches one Roamba virtual device, always from a USB/IP server on
+# 127.0.0.1 (the Roamba service's own, on its advanced.usbip_port). Not
+# setuid; nothing but systemd runs it.
+#
+#   roamba-usbip attach <port>-<busid>
+#   roamba-usbip detach <port>-<busid>
+set -euo pipefail
+
+usage() { echo "usage: roamba-usbip attach|detach <port>-<busid>" >&2; exit 2; }
+[[ $# -eq 2 ]] || usage
+action=$1
+if [[ ! $2 =~ ^([0-9]{1,5})-([0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6})$ ]]; then
+    echo "roamba-usbip: bad port or bus ID" >&2
+    exit 2
+fi
+port=$((10#${BASH_REMATCH[1]}))
+busid=${BASH_REMATCH[2]}
+((port >= 1 && port <= 65535)) || { echo "roamba-usbip: bad port" >&2; exit 2; }
+
+usbip=$(command -v usbip || true)
+[[ -n $usbip ]] || { echo "roamba-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
+
+case $action in
+attach)
+    modprobe vhci-hcd 2>/dev/null || true
+    exec "$usbip" --tcp-port "$port" attach -r 127.0.0.1 -b "$busid"
+    ;;
+detach)
+    # `usbip port` lists "Port NN: ..." then the remote "usbip://host:port/busid".
+    vport=$("$usbip" port 2>/dev/null | awk -v want="usbip://127.0.0.1:$port/$busid" '
+        /^Port [0-9]+:/ { p = $2; sub(":", "", p) }
+        index($0, want) && p != "" { print p + 0; exit }')
+    if [[ -n $vport ]]; then
+        exec "$usbip" detach -p "$vport"
+    fi
+    exit 0  # not attached (any more): nothing to do
+    ;;
+*)
+    usage
+    ;;
+esac

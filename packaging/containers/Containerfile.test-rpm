@@ -1,0 +1,5 @@
+# A clean Fedora with only the test's own tools; smoke-test.sh installs the
+# .rpm, checks it, and removes it (packaging/test-release.sh).
+FROM registry.fedoraproject.org/fedora:latest
+RUN dnf -y install --setopt=install_weak_deps=False curl desktop-file-utils jq procps-ng findutils systemd-udev \
+    && dnf clean all

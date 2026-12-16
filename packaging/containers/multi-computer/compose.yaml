@@ -1,0 +1,21 @@
+# Three Roamba computers on one network (test.sh): main owns the (fake)
+# node; desk and den join it.
+name: roamba-mc
+services:
+  main:
+    image: localhost/roamba-mc:test
+    container_name: roamba-mc-main
+    hostname: main-pc
+    networks: [lan]
+  desk:
+    image: localhost/roamba-mc:test
+    container_name: roamba-mc-desk
+    hostname: desk-pc
+    networks: [lan]
+  den:
+    image: localhost/roamba-mc:test
+    container_name: roamba-mc-den
+    hostname: den-pc
+    networks: [lan]
+networks:
+  lan: {}

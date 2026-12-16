@@ -1,0 +1,7 @@
+# A clean Debian or Ubuntu with only the test's own tools; smoke-test.sh
+# installs the .deb, checks it, and removes it (packaging/test-release.sh).
+ARG BASE=docker.io/library/debian:stable
+FROM ${BASE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl desktop-file-utils jq procps udev \
+    && rm -rf /var/lib/apt/lists/*

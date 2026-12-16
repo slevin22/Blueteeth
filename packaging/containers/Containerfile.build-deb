@@ -1,0 +1,12 @@
+# Builds Roamba's .deb from source (packaging/test-release.sh). Ubuntu LTS:
+# the oldest glibc of the Debian-family targets, so the one .deb runs on
+# Ubuntu 24.04 and Debian 13 alike.
+FROM docker.io/library/ubuntu:24.04
+ARG RUST_VERSION
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl dpkg-dev python3 \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
+    && rustup toolchain install "$RUST_VERSION" --profile minimal -c rustfmt -c clippy \
+    && rustup default "$RUST_VERSION"

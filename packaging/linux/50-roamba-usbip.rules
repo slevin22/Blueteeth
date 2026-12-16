@@ -1,0 +1,19 @@
+// Roamba (docs/packaging.md): the signed-in user's Roamba service may start
+// and stop roamba-usbip@<port>-<busid>.service, and nothing else, without
+// a password. That unit only ever attaches a device from a USB/IP server on
+// this computer (127.0.0.1, the Roamba service's own) to vhci-hcd. Only for a local, active session
+// (the person at the computer), never over SSH.
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    if (unit &&
+        /^roamba-usbip@[0-9]{1,5}-[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6}\.service$/.test(unit) &&
+        (verb === "start" || verb === "stop") &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

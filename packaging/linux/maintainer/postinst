@@ -1,0 +1,15 @@
+#!/bin/sh
+# Roamba .deb: after install or upgrade (docs/packaging.md). The .rpm's
+# %post does the same.
+set -e
+if [ "$1" = "configure" ]; then
+    # The service runs as each user, from their own systemd manager.
+    systemctl --global enable roamba.service >/dev/null 2>&1 || true
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=usb --attr-match=idVendor=1209 >/dev/null 2>&1 || true
+    modprobe vhci-hcd >/dev/null 2>&1 || true
+fi
+exit 0
