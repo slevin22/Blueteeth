@@ -112,3 +112,22 @@ the window says it needs a USB flash first.
 
 With two nodes plugged in, picotool can't pick one by serial (both share Roamba's USB IDs).
 Updating through the service targets a node by its serial, so this goes away.
+
+## 8. Lessons from the first hardware tests (firmware 0.9.3)
+
+From node B and a survey of other RP2350 projects (pico-examples `ota_update`, the SDK's
+rpi-connect OTA code, Sming, the RP2350 datasheet §5.1.17 and the bootrom source):
+
+- **Don't wrap `rom_explicit_buy()` or `rom_flash_op()` in `flash_safe_execute`.** Since SDK
+  2.1 they do that themselves, and nesting it leaves interrupts disabled (pico-sdk issue
+  #3298). Our 0.9.0–0.9.2 did, so a node froze as soon as it confirmed a new image, and the
+  confirm was unreliable.
+- **Pick the target as the A/B partner of the running partition** (`rom_get_boot_info`,
+  `rom_get_b_partition`, `rom_get_partition_table_info`), not `rom_get_uf2_target_partition`:
+  that returns what a drag-and-drop would target, which is the running partition while it is
+  on trial, and it disturbs the trial's bookkeeping. Updates are refused while on trial.
+- **The trial is 16.7 s** (the bootrom's watchdog). Reaching the service over Wi-Fi can take
+  longer, so a node on trial reloads the watchdog every 4 s for up to a minute while it waits.
+- **Trial or not** comes from `boot_info.tbyb_and_update_info & BUY_PENDING`.
+- **Reads outside the running partition** go through `XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE`:
+  the image hash check and BTstack's storage (`src/flash_bank.c`).

@@ -12,9 +12,11 @@
 #include "boot/uf2.h"
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
+#include "hardware/structs/watchdog.h"
 #include "mbedtls/sha256.h"
 #include "pico/bootrom.h"
 #include "pico/flash.h"
+#include "btstack_run_loop.h"
 
 // Bootrom scratch space for partition lookups and the trial confirmation.
 static uint8_t __attribute__((aligned(4))) ota_workarea[4 * 1024];
@@ -31,6 +33,15 @@ static uint32_t ota_erased;    // bytes erased so far, from ota_start
 static uint8_t  ota_hash[32];
 static uint8_t  ota_version[3];
 static uint8_t  ota_page[FLASH_PAGE_SIZE];
+
+// While on trial the bootrom's watchdog restarts into the old image after
+// 16.7 s. Reaching the service over Wi-Fi can take longer than that, so the
+// trial is stretched (by reloading the watchdog) for up to a minute.
+enum { OTA_TRIAL_MS = 60 * 1000, OTA_TRIAL_TICK_MS = 4000 };
+static btstack_timer_source_t ota_trial_timer;
+static uint32_t               ota_trial_left_ms;
+static void                   ota_trial_tick(btstack_timer_source_t *timer);
+
 
 static uint32_t ota_read_u32(const uint8_t *p)
 {
@@ -97,14 +108,23 @@ void ota_init(void)
                 (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     if (ota_trial) {
         printf("[ota] running a new image on trial; confirming once the service talks to us\n");
+        ota_trial_left_ms = OTA_TRIAL_MS;
+        btstack_run_loop_set_timer_handler(&ota_trial_timer, ota_trial_tick);
+        btstack_run_loop_set_timer(&ota_trial_timer, OTA_TRIAL_TICK_MS);
+        btstack_run_loop_add_timer(&ota_trial_timer);
     }
 }
 
-// Confirming rewrites the image's flag in flash, so it runs with both cores
-// and interrupts kept off flash, like any other flash write.
-static void ota_buy(void *param)
+
+static void ota_trial_tick(btstack_timer_source_t *timer)
 {
-    *(int *)param = rom_explicit_buy(ota_workarea, sizeof ota_workarea);
+    if (!ota_trial || ota_confirmed || ota_trial_left_ms < OTA_TRIAL_TICK_MS) {
+        return; // confirmed, or out of time: let the watchdog decide
+    }
+    ota_trial_left_ms -= OTA_TRIAL_TICK_MS;
+    watchdog_hw->load = 0xffffff; // what the bootrom loads: ~16.7 s again
+    btstack_run_loop_set_timer(timer, OTA_TRIAL_TICK_MS);
+    btstack_run_loop_add_timer(timer);
 }
 
 void ota_service_reached(void)
@@ -113,9 +133,56 @@ void ota_service_reached(void)
         return;
     }
     ota_confirmed = true;
-    int result    = -1;
-    int safe      = flash_safe_execute(ota_buy, &result, UINT32_MAX);
-    printf("[ota] new image confirmed (%d, %d)\n", safe, result);
+    // rom_explicit_buy() already holds flash access off itself
+    // (flash_safe_execute); wrapping it again leaves interrupts disabled
+    // (pico-sdk issue #3298).
+    int         result = rom_explicit_buy(ota_workarea, sizeof ota_workarea);
+    boot_info_t info;
+    bool pending = rom_get_boot_info(&info) &&
+                   (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
+    printf("[ota] new image %s (%d)\n", pending ? "NOT confirmed" : "confirmed", result);
+}
+
+// The partition to write: the A/B partner of the one we run from. (Not
+// rom_get_uf2_target_partition: that picks what a drag-and-drop would, which
+// is the running partition while it's on trial, and it disturbs the trial's
+// bookkeeping.)
+static bool ota_find_target(void)
+{
+    boot_info_t info;
+    if (!rom_get_boot_info(&info) || info.partition < 0) {
+        return false; // no partition table
+    }
+    int running = info.partition;
+    int target  = rom_get_b_partition((uint)running);
+    if (target < 0) {
+        for (int a = 0; a < 16 && target < 0; a++) {
+            if (rom_get_b_partition((uint)a) == running) {
+                target = a;
+            }
+        }
+    }
+    if (target < 0 || target == running) {
+        return false;
+    }
+    uint32_t words[3] = {0};
+    int      count    = rom_get_partition_table_info(
+        words, 3, PT_INFO_PARTITION_LOCATION_AND_FLAGS | PT_INFO_SINGLE_PARTITION | ((uint32_t)target << 24));
+    if (count < 3) {
+        return false;
+    }
+    uint32_t location = words[1];
+    // The _BITS constants are masks in place.
+    uint32_t first = (location & PICOBIN_PARTITION_LOCATION_FIRST_SECTOR_BITS) >>
+                     PICOBIN_PARTITION_LOCATION_FIRST_SECTOR_LSB;
+    uint32_t last = (location & PICOBIN_PARTITION_LOCATION_LAST_SECTOR_BITS) >>
+                    PICOBIN_PARTITION_LOCATION_LAST_SECTOR_LSB;
+    if (last < first) {
+        return false;
+    }
+    ota_start    = first * FLASH_SECTOR_SIZE;
+    ota_capacity = (last + 1 - first) * FLASH_SECTOR_SIZE;
+    return true;
 }
 
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
@@ -123,25 +190,13 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
     uint8_t status = OTA_READY_OK;
     if (length != 4 + 32 + 3) {
         status = OTA_READY_BAD;
-    } else if (ota_written) {
-        status = OTA_READY_BUSY; // restarting into the last one
+    } else if (ota_written || (ota_trial && !ota_confirmed)) {
+        status = OTA_READY_BUSY; // restarting, or this image isn't confirmed yet
     } else {
-        resident_partition_t partition;
-        rom_flash_flush_cache();
-        int found = rom_get_uf2_target_partition(ota_workarea, sizeof ota_workarea,
-                                                 RP2350_ARM_S_FAMILY_ID, &partition);
-        uint32_t location = partition.permissions_and_location;
-        // The _BITS constants are masks in place.
-        uint32_t first = (location & PICOBIN_PARTITION_LOCATION_FIRST_SECTOR_BITS) >>
-                         PICOBIN_PARTITION_LOCATION_FIRST_SECTOR_LSB;
-        uint32_t last = (location & PICOBIN_PARTITION_LOCATION_LAST_SECTOR_BITS) >>
-                        PICOBIN_PARTITION_LOCATION_LAST_SECTOR_LSB;
-        if (found < 0 || last < first) {
+        if (!ota_find_target()) {
             status = OTA_READY_NO_TABLE;
         } else {
-            ota_start    = first * FLASH_SECTOR_SIZE;
-            ota_capacity = (last + 1 - first) * FLASH_SECTOR_SIZE;
-            ota_size     = ota_read_u32(payload);
+            ota_size = ota_read_u32(payload);
             if (ota_size == 0 || ota_size > ota_capacity) {
                 status = OTA_READY_TOO_BIG;
             }
