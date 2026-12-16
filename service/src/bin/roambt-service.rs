@@ -2631,6 +2631,21 @@ mod tests {
         presenting.present(server, options, node, dev, outputs, choices);
     }
 
+    /// How long [`take_quiet`] waits for relayed output to stop.
+    const RELAY_QUIET: Duration = Duration::from_millis(200);
+
+    /// Everything sent so far. Output passes through each device's relay
+    /// thread (`grace::Relay`), so on a busy machine it can arrive well
+    /// after the call that caused it: this waits until nothing more has
+    /// come for [`RELAY_QUIET`].
+    fn take_quiet(sent: &mpsc::Receiver<Message>) -> Vec<Message> {
+        let mut taken = Vec::new();
+        while let Ok(message) = sent.recv_timeout(RELAY_QUIET) {
+            taken.push(message);
+        }
+        taken
+    }
+
     /// One node: what it presents, and what it sends to its node.
     struct TestNode {
         name: &'static str,
@@ -2674,10 +2689,15 @@ mod tests {
                 .rebuild(server, options, self.name, &devs, &outputs);
         }
 
+        /// Everything sent since last asked ([`take_quiet`]).
+        fn take_sent(&self) -> Vec<Message> {
+            take_quiet(&self.sent)
+        }
+
         /// The tunnel device numbers its output went to since last asked.
         fn output_devs(&self) -> BTreeSet<u8> {
-            self.sent
-                .try_iter()
+            self.take_sent()
+                .into_iter()
                 .filter_map(|m| match m {
                     Message::OutputReport { dev, .. } => Some(dev),
                     _ => None,
@@ -2894,14 +2914,18 @@ mod tests {
         // The right half drops, and comes back through the other node.
         a.presenting.disconnected(&server, &options, "A", 2, 0x08);
         assert_eq!(a.busid(1), paired, "the left keeps the pair device");
-        while a.sent.try_recv().is_ok() {}
+        let _ = a.take_sent();
         let mut moved = right.clone();
         moved.dev = 0;
         b.connect(&server, &options, &moved);
         assert_eq!(b.busid(0), paired, "rejoined through node B");
         assert_eq!(partner(&options, &left), Some(right.address));
         assert_eq!(b.output_devs(), BTreeSet::from([0]), "its init through B");
-        assert!(a.output_devs().is_empty(), "nothing for it through A");
+        let through_a = a.output_devs();
+        assert!(
+            through_a.is_empty(),
+            "nothing for it through A: {through_a:?}"
+        );
         {
             let model = options.shared.model();
             let shown = model
@@ -3116,7 +3140,7 @@ mod tests {
             .node_found(NODE, roambt::web::model::Link::Usb);
         shared.model().node_hello(NODE, [0, 11, 1], 1, 4);
         connect(&mut presenting, &server, &options, &dev, &outputs);
-        while sent.try_recv().is_ok() {}
+        let _ = take_quiet(&sent);
 
         let address = roambt::web::model::address_text(&dev.address);
         shared.reconnect_bluetooth(&address).unwrap();
@@ -3314,6 +3338,8 @@ mod tests {
     struct FakeNode {
         send: Sender<Message>,
         got: mpsc::Receiver<Message>,
+        /// Why its thread stopped, once it has.
+        stopped: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeNode {
@@ -3322,50 +3348,71 @@ mod tests {
                 net::connect_as_node(address, NODE_SERIAL, key).unwrap();
             let (send, queue) = mpsc::channel::<Message>();
             let (handed, got) = mpsc::channel();
+            let stopped = Arc::new(Mutex::new(None));
+            let why = stopped.clone();
             thread::spawn(move || {
                 let _stream = stream;
+                let reason = Self::run(&mut reader, &mut writer, &queue, &handed);
+                *why.lock().unwrap() = Some(reason);
+            });
+            Self { send, got, stopped }
+        }
+
+        /// Sends the queue and answers the session until the link ends;
+        /// returns why it did.
+        fn run(
+            reader: &mut LinkReader,
+            writer: &mut LinkWriter,
+            queue: &mpsc::Receiver<Message>,
+            handed: &Sender<Message>,
+        ) -> String {
+            loop {
                 loop {
-                    loop {
-                        match queue.try_recv() {
-                            Ok(message) => {
-                                if writer.send(&message).is_err() {
-                                    return;
-                                }
+                    match queue.try_recv() {
+                        Ok(message) => {
+                            if let Err(e) = writer.send(&message) {
+                                return format!("sending: {e}");
                             }
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => return,
                         }
-                    }
-                    let frame = match reader.next(Instant::now() + Duration::from_millis(10)) {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => continue,
-                        Err(_) => return,
-                    };
-                    let answer = match Message::decode(frame.kind, &frame.payload) {
-                        Ok(Message::Ping { cookie }) => Some(Message::Pong {
-                            cookie,
-                            ping_time: frame.timestamp,
-                        }),
-                        Ok(Message::Sync) => Some(Message::Hello(Hello {
-                            protocol_version: 1,
-                            firmware: [0, 11, 11],
-                            max_devices: 4,
-                            max_payload: 2048,
-                        })),
-                        Ok(other) => {
-                            let _ = handed.send(other);
-                            None
-                        }
-                        Err(_) => None,
-                    };
-                    if let Some(answer) = answer {
-                        if writer.send(&answer).is_err() {
-                            return;
-                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => return "the test ended".into(),
                     }
                 }
-            });
-            Self { send, got }
+                let frame = match reader.next(Instant::now() + Duration::from_millis(10)) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => continue,
+                    Err(e) => return format!("reading: {e}"),
+                };
+                let answer = match Message::decode(frame.kind, &frame.payload) {
+                    Ok(Message::Ping { cookie }) => Some(Message::Pong {
+                        cookie,
+                        ping_time: frame.timestamp,
+                    }),
+                    Ok(Message::Sync) => Some(Message::Hello(Hello {
+                        protocol_version: 1,
+                        firmware: [0, 11, 11],
+                        max_devices: 4,
+                        max_payload: 2048,
+                    })),
+                    Ok(other) => {
+                        let _ = handed.send(other);
+                        None
+                    }
+                    Err(_) => None,
+                };
+                if let Some(answer) = answer {
+                    if let Err(e) = writer.send(&answer) {
+                        return format!("answering: {e}");
+                    }
+                }
+            }
+        }
+
+        /// Hands `message` to the node, which must still be running.
+        fn give(&self, message: Message) {
+            if self.send.send(message).is_err() {
+                panic!("the fake node stopped: {:?}", self.stopped.lock().unwrap());
+            }
         }
 
         /// Whether an output report for `dev` arrived (since last asked).
@@ -3422,7 +3469,7 @@ mod tests {
                 .node_link(NODE_SERIAL)
                 .is_some_and(|(_, f)| f.is_some())
         });
-        node.send.send(Message::DevConnected(dev.clone())).unwrap();
+        node.give(Message::DevConnected(dev.clone()));
         wait_until("the DS4 presented on the desk", || {
             desk.device(&dev.address).is_some_and(|d| {
                 d.connected && d.busid.is_some() && d.node.as_deref() == Some(main_id.as_str())
@@ -3446,9 +3493,7 @@ mod tests {
         for _ in 0..30 {
             let mut report = vec![0x01; 64];
             report[0] = 0x01;
-            node.send
-                .send(Message::InputReport { dev: 0, report })
-                .unwrap();
+            node.give(Message::InputReport { dev: 0, report });
             thread::sleep(Duration::from_millis(50));
         }
         wait_until("reports counted on the desk", || {
