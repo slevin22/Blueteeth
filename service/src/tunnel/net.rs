@@ -2,12 +2,22 @@
 //! session keys, sealed records, and the listener nodes connect to.
 //!
 //! A node that was set up over USB (`NET_SETUP`) connects to the service's
-//! port and sends a 37-byte hello: `RMBA`, link version 1, its serial and a
-//! random nonce. The service answers with its own nonce; both make one key
-//! per direction with HMAC-SHA256 over both nonces. From then on each
-//! direction is a stream of records: a u16 LE length and ChaCha20-Poly1305
-//! ciphertext with its tag, the nonce being the record count. The plaintext
-//! is tunnel bytes, read with the same frame reader as USB.
+//! port and sends a 37-byte hello: `RMBA`, its link version, its serial and
+//! a random nonce. With link version 2 (firmware 0.11.14, and every main
+//! computer, §19) an ephemeral X25519 public key follows the hello and the
+//! service answers its nonce and its own ephemeral public key; both make one
+//! key per direction with HMAC-SHA256, keyed with the node key, over both
+//! nonces, the X25519 shared secret and both public keys. A node key that
+//! leaks later then opens no recorded session: the ephemeral secrets are
+//! wiped once the keys are made. Link version 1 (older firmware) has no
+//! X25519 step: the service answers only its nonce and the keys cover the
+//! nonces alone. Version 1 is refused from a computer, and from a node once
+//! it has spoken version 2 with its key ([`KeyStore::speaks_v2`]).
+//!
+//! From then on each direction is a stream of records: a u16 LE length and
+//! ChaCha20-Poly1305 ciphertext with its tag, the nonce being the record
+//! count. The plaintext is tunnel bytes, read with the same frame reader as
+//! USB.
 //!
 //! [`RecordRead`] and [`RecordWrite`] turn a TCP stream into plain tunnel
 //! bytes, so `link::from_streams` gives the same reader and writer as USB.
@@ -39,6 +49,8 @@ use hmac::{Hmac, Mac};
 use log::{debug, warn};
 use sha2::Sha256;
 use thiserror::Error;
+use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::{Zeroize, Zeroizing};
 
 use super::frame::{MAX_PAYLOAD, OVERHEAD};
 use super::keys::KeyStore;
@@ -52,8 +64,18 @@ use super::link::{self, LinkReader, LinkWriter};
 pub const HELLO_MAGIC: [u8; 4] = *b"RMBA";
 /// The first four bytes of a main computer's `PEER_JOIN` (§19).
 pub const JOIN_MAGIC: [u8; 4] = *b"RMBJ";
-/// The link version this code speaks.
-pub const LINK_VERSION: u8 = 1;
+/// The first link version: keys from the node key and the nonces alone.
+/// Still taken from a node that has never spoken version 2.
+pub const LINK_VERSION_1: u8 = 1;
+/// Link version 2: an ephemeral X25519 exchange after the hello, for
+/// forward secrecy. What this code sends as a node.
+pub const LINK_VERSION_2: u8 = 2;
+/// The link version this code sends.
+pub const LINK_VERSION: u8 = LINK_VERSION_2;
+/// An X25519 public key, sent after a version 2 hello and in the answer.
+pub const PUBLIC_LEN: usize = 32;
+/// The service's answer to a version 2 hello: its nonce and public key.
+pub const ANSWER_V2_LEN: usize = NONCE_LEN + PUBLIC_LEN;
 /// A node's serial in its hello: its USB serial number, ASCII hex.
 pub const SERIAL_LEN: usize = 16;
 /// Each side's nonce.
@@ -77,9 +99,12 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a whole join exchange (§19.1) may take, all steps together.
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The labels the two session keys are made with.
+/// The labels the two session keys are made with: link version 1...
 const LABEL_NODE_TO_SERVICE: &[u8] = b"roamba n2s";
 const LABEL_SERVICE_TO_NODE: &[u8] = b"roamba s2n";
+/// ...and link version 2.
+const LABEL_V2_NODE_TO_SERVICE: &[u8] = b"roamba v2 n2s";
+const LABEL_V2_SERVICE_TO_NODE: &[u8] = b"roamba v2 s2n";
 
 /// Reads return at least this often, as on USB, so callers' deadlines are kept.
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
@@ -111,7 +136,7 @@ pub enum NetError {
     #[error("not a Roamba node (bad hello)")]
     BadMagic,
     /// The hello's link version isn't one this code speaks.
-    #[error("link version {0} isn't supported (this service speaks 1)")]
+    #[error("link version {0} isn't supported (this service speaks 1 and 2)")]
     BadVersion(u8),
     /// The hello's serial isn't ASCII letters and digits.
     #[error("the hello's serial isn't valid")]
@@ -128,6 +153,10 @@ pub enum NetError {
     /// The system's random numbers aren't available.
     #[error("no random numbers: {0}")]
     Random(String),
+    /// The other side's X25519 public key gave an all-zero shared secret
+    /// (a low-order point): refused, it would make the keys guessable.
+    #[error("the other side's key exchange value was refused (all-zero shared secret)")]
+    WeakKey,
 }
 
 /// A node's key: 32 random bytes, made by the service and given to the node
@@ -135,16 +164,30 @@ pub enum NetError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct NodeKey([u8; KEY_LEN]);
 
-/// A node's hello. `Debug` shows only the serial.
+/// A node's hello. `Debug` shows only the serial and version.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NodeHello {
+    /// The link version: [`LINK_VERSION_1`] or [`LINK_VERSION_2`].
+    pub version: u8,
     /// The node's serial (its USB serial number).
     pub serial: String,
     /// The node's random nonce.
     pub nonce: [u8; NONCE_LEN],
+    /// The node's ephemeral X25519 public key, sent after a version 2
+    /// hello (`None` for version 1, or until it has been read).
+    pub public: Option<[u8; PUBLIC_LEN]>,
 }
 
-/// The two keys of one connection. `Debug` doesn't show them.
+/// One side's ephemeral X25519 key for one connection. The secret is wiped
+/// when this is dropped or used ([`agree`](Self::agree)). `Debug` shows
+/// nothing.
+pub struct Ephemeral {
+    secret: StaticSecret,
+    public: [u8; PUBLIC_LEN],
+}
+
+/// The two keys of one connection, wiped when dropped. `Debug` doesn't
+/// show them.
 pub struct SessionKeys {
     node_to_service: [u8; KEY_LEN],
     service_to_node: [u8; KEY_LEN],
@@ -176,6 +219,8 @@ pub struct RecordRead<R> {
     plain_at: usize,
     /// Set once the connection has failed; every later read fails.
     broken: bool,
+    /// Run when the first record opens.
+    proven: Option<OnProven>,
 }
 
 /// Tunnel bytes written as records: what is written is held until `flush`,
@@ -186,6 +231,10 @@ pub struct RecordWrite<W: Write> {
     pending: Vec<u8>,
 }
 
+/// Run once, when the first record from the other side opens: the
+/// connection has then proved it holds the key.
+pub type OnProven = Box<dyn FnOnce() + Send>;
+
 /// A node that has sent a valid hello and has a key here, waiting to be
 /// let in ([`Incoming::accept`]) or turned away (drop it).
 pub struct Incoming {
@@ -193,6 +242,7 @@ pub struct Incoming {
     hello: NodeHello,
     key: NodeKey,
     peer: SocketAddr,
+    proven: Option<OnProven>,
 }
 
 /// What the listener does with a connection that starts with
@@ -217,20 +267,16 @@ fn random<const N: usize>() -> Result<[u8; N], NetError> {
     Ok(bytes)
 }
 
-/// HMAC-SHA256(key, label ‖ node nonce ‖ service nonce).
-fn session_key(
-    key: &NodeKey,
-    label: &[u8],
-    node_nonce: &[u8; NONCE_LEN],
-    service_nonce: &[u8; NONCE_LEN],
-) -> [u8; KEY_LEN] {
+/// HMAC-SHA256(key, label ‖ each of `parts`).
+fn session_key(key: &NodeKey, label: &[u8], parts: &[&[u8]]) -> [u8; KEY_LEN] {
     // HMAC takes a key of any length, so this can't fail.
     let Ok(mut mac) = <Hmac<Sha256> as KeyInit>::new_from_slice(&key.0) else {
         return [0; KEY_LEN];
     };
     mac.update(label);
-    mac.update(node_nonce);
-    mac.update(service_nonce);
+    for part in parts {
+        mac.update(part);
+    }
     mac.finalize().into_bytes().into()
 }
 
@@ -304,8 +350,57 @@ impl fmt::Debug for NodeKey {
 impl fmt::Debug for NodeHello {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NodeHello")
+            .field("version", &self.version)
             .field("serial", &self.serial)
             .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Ephemeral {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ephemeral(..)")
+    }
+}
+
+impl Ephemeral {
+    /// A new random key pair (32 bytes from the system's random numbers,
+    /// clamped by X25519 when used).
+    ///
+    /// # Errors
+    /// [`NetError::Random`] if the system has no random numbers.
+    pub fn generate() -> Result<Self, NetError> {
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        getrandom::fill(bytes.as_mut()).map_err(|e| NetError::Random(e.to_string()))?;
+        Ok(Self::from_secret(*bytes))
+    }
+
+    /// The key pair with this secret (for the test vectors and tools).
+    #[must_use]
+    pub fn from_secret(secret: [u8; 32]) -> Self {
+        let secret = StaticSecret::from(secret);
+        let public = PublicKey::from(&secret).to_bytes();
+        Self { secret, public }
+    }
+
+    /// The public key, to send.
+    #[must_use]
+    pub fn public(&self) -> &[u8; PUBLIC_LEN] {
+        &self.public
+    }
+
+    /// The X25519 shared secret with the other side's public key, using up
+    /// (and wiping) this secret.
+    ///
+    /// # Errors
+    /// [`NetError::WeakKey`] if it is all zeros (their key is a low-order
+    /// point).
+    pub fn agree(self, theirs: &[u8; PUBLIC_LEN]) -> Result<Zeroizing<[u8; 32]>, NetError> {
+        let shared = self.secret.diffie_hellman(&PublicKey::from(*theirs));
+        if shared.was_contributory() {
+            Ok(Zeroizing::new(shared.to_bytes()))
+        } else {
+            Err(NetError::WeakKey)
+        }
     }
 }
 
@@ -326,7 +421,7 @@ pub fn parse_hello(bytes: &[u8; HELLO_LEN]) -> Result<NodeHello, NetError> {
         return Err(NetError::BadMagic);
     }
     let (version, rest) = rest.split_at(1);
-    if version[0] != LINK_VERSION {
+    if version[0] != LINK_VERSION_1 && version[0] != LINK_VERSION_2 {
         return Err(NetError::BadVersion(version[0]));
     }
     let (serial, nonce) = rest.split_at(SERIAL_LEN);
@@ -334,38 +429,76 @@ pub fn parse_hello(bytes: &[u8; HELLO_LEN]) -> Result<NodeHello, NetError> {
         return Err(NetError::BadSerial);
     }
     Ok(NodeHello {
+        version: version[0],
         serial: String::from_utf8_lossy(serial).into_owned(),
         nonce: nonce.try_into().map_err(|_| NetError::BadSerial)?,
+        public: None,
     })
 }
 
-/// A node's hello, as the node sends it (for tests and tools).
+/// A node's hello with link version `version`, as the node sends it (for
+/// tests and tools; a version 2 hello is followed by the public key).
 ///
 /// # Errors
-/// [`NetError::BadSerial`] if the serial isn't 16 ASCII letters and digits.
-pub fn encode_hello(serial: &str, nonce: &[u8; NONCE_LEN]) -> Result<[u8; HELLO_LEN], NetError> {
+/// [`NetError::BadSerial`] if the serial isn't 16 ASCII letters and digits,
+/// [`NetError::BadVersion`] for a version other than 1 or 2.
+pub fn encode_hello(
+    version: u8,
+    serial: &str,
+    nonce: &[u8; NONCE_LEN],
+) -> Result<[u8; HELLO_LEN], NetError> {
     if serial.len() != SERIAL_LEN || !serial.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(NetError::BadSerial);
     }
+    if version != LINK_VERSION_1 && version != LINK_VERSION_2 {
+        return Err(NetError::BadVersion(version));
+    }
     let mut hello = [0; HELLO_LEN];
     hello[..4].copy_from_slice(&HELLO_MAGIC);
-    hello[4] = LINK_VERSION;
+    hello[4] = version;
     hello[5..5 + SERIAL_LEN].copy_from_slice(serial.as_bytes());
     hello[5 + SERIAL_LEN..].copy_from_slice(nonce);
     Ok(hello)
 }
 
 impl SessionKeys {
-    /// Both session keys, from the node's key and the two nonces.
+    /// Both session keys for link version 1, from the node's key and the
+    /// two nonces.
     #[must_use]
     pub fn derive(
         key: &NodeKey,
         node_nonce: &[u8; NONCE_LEN],
         service_nonce: &[u8; NONCE_LEN],
     ) -> Self {
+        let parts: [&[u8]; 2] = [node_nonce, service_nonce];
         Self {
-            node_to_service: session_key(key, LABEL_NODE_TO_SERVICE, node_nonce, service_nonce),
-            service_to_node: session_key(key, LABEL_SERVICE_TO_NODE, node_nonce, service_nonce),
+            node_to_service: session_key(key, LABEL_NODE_TO_SERVICE, &parts),
+            service_to_node: session_key(key, LABEL_SERVICE_TO_NODE, &parts),
+        }
+    }
+
+    /// Both session keys for link version 2: HMAC-SHA256(node key, label ‖
+    /// node nonce ‖ service nonce ‖ X25519 shared secret ‖ node public key
+    /// ‖ service public key), labels `roamba v2 n2s` and `roamba v2 s2n`.
+    #[must_use]
+    pub fn derive_v2(
+        key: &NodeKey,
+        node_nonce: &[u8; NONCE_LEN],
+        service_nonce: &[u8; NONCE_LEN],
+        shared: &[u8; 32],
+        node_public: &[u8; PUBLIC_LEN],
+        service_public: &[u8; PUBLIC_LEN],
+    ) -> Self {
+        let parts: [&[u8]; 5] = [
+            node_nonce,
+            service_nonce,
+            shared,
+            node_public,
+            service_public,
+        ];
+        Self {
+            node_to_service: session_key(key, LABEL_V2_NODE_TO_SERVICE, &parts),
+            service_to_node: session_key(key, LABEL_V2_SERVICE_TO_NODE, &parts),
         }
     }
 
@@ -379,6 +512,13 @@ impl SessionKeys {
     #[must_use]
     pub fn service_to_node(&self) -> &[u8; KEY_LEN] {
         &self.service_to_node
+    }
+}
+
+impl Drop for SessionKeys {
+    fn drop(&mut self) {
+        self.node_to_service.zeroize();
+        self.service_to_node.zeroize();
     }
 }
 
@@ -480,7 +620,15 @@ impl<R: Read> RecordRead<R> {
             plain: Vec::new(),
             plain_at: 0,
             broken: false,
+            proven: None,
         }
+    }
+
+    /// Runs `proven` once, when the first record opens.
+    #[must_use]
+    pub fn on_first_record(mut self, proven: OnProven) -> Self {
+        self.proven = Some(proven);
+        self
     }
 
     /// Opens every whole record in `raw` into `plain`.
@@ -496,6 +644,9 @@ impl<R: Read> RecordRead<R> {
             let plain = self.opener.open(sealed)?;
             self.raw.drain(..2 + length);
             self.plain.extend_from_slice(&plain);
+            if let Some(proven) = self.proven.take() {
+                proven();
+            }
         }
     }
 
@@ -622,33 +773,47 @@ pub fn read_exact_soon(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<
     read_exact_by(stream, buffer, Instant::now() + HANDSHAKE_TIMEOUT)
 }
 
-/// Connects to a service's listener as a node: sends the hello with
-/// `serial` and a fresh nonce, reads the service's nonce, and gives the
-/// tunnel's reader and writer from the node's side (records to the service
-/// sealed with `roamba n2s`), and a handle on the stream to close it with.
-/// A main computer reaches the computers joined to it this way (§19).
+/// Connects to a service's listener as a node, link version 2: sends the
+/// hello with `serial`, a fresh nonce and an ephemeral public key, reads
+/// the service's nonce and public key, and gives the tunnel's reader and
+/// writer from the node's side (records to the service sealed with
+/// `roamba v2 n2s`), and a handle on the stream to close it with. A main
+/// computer reaches the computers joined to it this way (§19).
 ///
 /// # Errors
 /// An I/O error or timeout (the service closes a connection whose serial
-/// has no key there), or no random numbers.
+/// has no key there), no random numbers, or [`NetError::WeakKey`].
 pub fn connect_as_node(
     address: SocketAddr,
     serial: &str,
     key: &NodeKey,
 ) -> Result<(LinkReader, LinkWriter, TcpStream), NetError> {
     let node_nonce: [u8; NONCE_LEN] = random()?;
-    let hello = encode_hello(serial, &node_nonce)?;
+    let ephemeral = Ephemeral::generate()?;
+    let node_public = *ephemeral.public();
+    let mut hello = encode_hello(LINK_VERSION_2, serial, &node_nonce)?.to_vec();
+    hello.extend_from_slice(&node_public);
     let mut stream = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT)?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     stream.write_all(&hello)?;
-    let mut service_nonce = [0; NONCE_LEN];
-    read_exact_by(
-        &mut stream,
-        &mut service_nonce,
-        Instant::now() + HANDSHAKE_TIMEOUT,
-    )?;
-    let keys = SessionKeys::derive(key, &node_nonce, &service_nonce);
+    let mut answer = [0; ANSWER_V2_LEN];
+    read_exact_by(&mut stream, &mut answer, Instant::now() + HANDSHAKE_TIMEOUT)?;
+    let (service_nonce, service_public) = answer.split_at(NONCE_LEN);
+    let service_nonce: [u8; NONCE_LEN] =
+        service_nonce.try_into().map_err(|_| NetError::BadRecord)?;
+    let service_public: [u8; PUBLIC_LEN] =
+        service_public.try_into().map_err(|_| NetError::BadRecord)?;
+    let shared = ephemeral.agree(&service_public)?;
+    let keys = SessionKeys::derive_v2(
+        key,
+        &node_nonce,
+        &service_nonce,
+        &shared,
+        &node_public,
+        &service_public,
+    );
+    drop(shared);
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let reader = RecordRead::new(stream.try_clone()?, keys.service_to_node());
     let writer = RecordWrite::new(stream.try_clone()?, keys.node_to_service());
@@ -665,7 +830,16 @@ impl Incoming {
             hello,
             key,
             peer,
+            proven: None,
         }
+    }
+
+    /// Runs `proven` once the node's first record opens (it has proved it
+    /// holds the key).
+    #[must_use]
+    pub fn when_proven(mut self, proven: OnProven) -> Self {
+        self.proven = Some(proven);
+        self
     }
 
     /// The node's serial, from its hello.
@@ -674,27 +848,60 @@ impl Incoming {
         &self.hello.serial
     }
 
+    /// The link version of its hello.
+    #[must_use]
+    pub fn link_version(&self) -> u8 {
+        self.hello.version
+    }
+
     /// Where it connected from.
     #[must_use]
     pub fn peer(&self) -> SocketAddr {
         self.peer
     }
 
-    /// Lets the node in: sends the service's nonce and gives the tunnel's
-    /// reader and writer, as `link::open` does for USB. Run `link::fence`
-    /// next, as for USB.
+    /// Lets the node in: sends the service's nonce (and, for link version
+    /// 2, its ephemeral public key) and gives the tunnel's reader and
+    /// writer, as `link::open` does for USB. Run `link::fence` next, as for
+    /// USB.
     ///
     /// # Errors
-    /// An I/O error, or no random numbers.
+    /// An I/O error, no random numbers, or [`NetError::WeakKey`] (nothing
+    /// is sent then).
     pub fn accept(self) -> Result<(LinkReader, LinkWriter), NetError> {
         let service_nonce: [u8; NONCE_LEN] = random()?;
-        let keys = SessionKeys::derive(&self.key, &self.hello.nonce, &service_nonce);
+        let mut answer = service_nonce.to_vec();
+        let keys = match (self.hello.version, self.hello.public) {
+            (LINK_VERSION_1, _) => {
+                SessionKeys::derive(&self.key, &self.hello.nonce, &service_nonce)
+            }
+            // A version 2 hello whose public key wasn't read: never keys
+            // without the exchange.
+            (version, None) => return Err(NetError::BadVersion(version)),
+            (_, Some(node_public)) => {
+                let ephemeral = Ephemeral::generate()?;
+                let service_public = *ephemeral.public();
+                let shared = ephemeral.agree(&node_public)?;
+                answer.extend_from_slice(&service_public);
+                SessionKeys::derive_v2(
+                    &self.key,
+                    &self.hello.nonce,
+                    &service_nonce,
+                    &shared,
+                    &node_public,
+                    &service_public,
+                )
+            }
+        };
         let mut stream = self.stream;
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        stream.write_all(&service_nonce)?;
+        stream.write_all(&answer)?;
         stream.set_read_timeout(Some(READ_TIMEOUT))?;
-        let reader = RecordRead::new(stream.try_clone()?, keys.node_to_service());
+        let mut reader = RecordRead::new(stream.try_clone()?, keys.node_to_service());
+        if let Some(proven) = self.proven {
+            reader = reader.on_first_record(proven);
+        }
         let writer = RecordWrite::new(stream, keys.service_to_node());
         Ok(link::from_streams(reader, writer))
     }
@@ -704,6 +911,7 @@ impl fmt::Debug for Incoming {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Incoming")
             .field("serial", &self.hello.serial)
+            .field("version", &self.hello.version)
             .field("peer", &self.peer)
             .finish_non_exhaustive()
     }
@@ -804,9 +1012,16 @@ pub fn warn_refused(from: IpAddr, text: &str) {
     }
 }
 
-/// One connection: reads the hello and finds the key, then hands it on;
-/// or, if it starts with [`JOIN_MAGIC`] and there's a join handler, hands
-/// it to that.
+/// One connection: reads the hello (and, for link version 2, the node's
+/// public key) and finds the key, applies the downgrade rule, then hands it
+/// on; or, if it starts with [`JOIN_MAGIC`] and there's a join handler,
+/// hands it to that.
+///
+/// The downgrade rule: link version 1 is refused from a computer (`RC…`,
+/// §19: both sides are this code, which always speaks 2) and from a node
+/// that has spoken version 2 with its current key. A node is marked as
+/// speaking version 2 once a version 2 connection's first record opens (it
+/// has proved it holds the key), so a hello alone can't mark it.
 fn greet(
     mut stream: TcpStream,
     peer: SocketAddr,
@@ -836,9 +1051,18 @@ fn greet(
         }
         return;
     }
+    let read_public = |stream: &mut TcpStream, mut hello: NodeHello| {
+        if hello.version == LINK_VERSION_2 {
+            let mut public = [0; PUBLIC_LEN];
+            read_exact_by(stream, &mut public, deadline)?;
+            hello.public = Some(public);
+        }
+        Ok::<_, NetError>(hello)
+    };
     let hello = match read_exact_by(&mut stream, &mut bytes[4..], deadline)
         .map_err(NetError::from)
         .and_then(|()| parse_hello(&bytes))
+        .and_then(|hello| read_public(&mut stream, hello))
     {
         Ok(hello) => hello,
         Err(e) => {
@@ -870,8 +1094,47 @@ fn greet(
             return;
         }
     };
-    debug!("Wi-Fi connection from {peer}: node {}", hello.serial);
-    handler(Incoming::new(stream, hello, key, peer));
+    let computer = crate::computers::is_computer_id(&hello.serial);
+    if hello.version == LINK_VERSION_1 && computer {
+        warn_refused(
+            peer.ip(),
+            &format!(
+                "Wi-Fi connection from {peer} as computer {}: link version 1 refused \
+                 (computers speak version 2: update Roamba there)",
+                hello.serial
+            ),
+        );
+        return;
+    }
+    let speaks_v2 = keys.speaks_v2(&hello.serial);
+    if hello.version == LINK_VERSION_1 && speaks_v2 {
+        warn_refused(
+            peer.ip(),
+            &format!(
+                "Wi-Fi connection from {peer} as node {}: link version 1 refused, the node has \
+                 spoken version 2 (if its firmware was put back to before 0.11.14, plug it in \
+                 by USB and set it up again)",
+                hello.serial
+            ),
+        );
+        return;
+    }
+    debug!(
+        "Wi-Fi connection from {peer}: node {}, link version {}",
+        hello.serial, hello.version
+    );
+    let (serial, version) = (hello.serial.clone(), hello.version);
+    let mut incoming = Incoming::new(stream, hello, key, peer);
+    if version == LINK_VERSION_2 && !computer && !speaks_v2 {
+        let keys = keys.clone();
+        incoming = incoming.when_proven(Box::new(move || match keys.mark_speaks_v2(&serial) {
+            Ok(()) => log::info!(
+                "node {serial}: speaks link version 2; version 1 is refused from it from now on"
+            ),
+            Err(e) => warn!("node {serial}: can't note that it speaks link version 2: {e}"),
+        }));
+    }
+    handler(incoming);
 }
 
 impl Listener {
@@ -1015,10 +1278,47 @@ mod tests {
     const RECORD_1: &str =
         "2200e9a4c145fec7552ecddcef54266ff6c5a8c1b58f630955adbb57863ec1d330b35851";
 
+    /// Link version 2 (§8.1): the ephemeral secrets are RFC 7748 §6.1's
+    /// Alice (node) and Bob (service), so the public keys and the shared
+    /// secret are the RFC's.
+    const V2_NODE_SECRET: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+    const V2_NODE_PUBLIC: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
+    const V2_SERVICE_SECRET: &str =
+        "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
+    const V2_SERVICE_PUBLIC: &str =
+        "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
+    const V2_SHARED: &str = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
+    const V2_N2S: &str = "f419924142c487012df1008c8a230f65900426877a87a30acba8964d2f6772fb";
+    const V2_S2N: &str = "196f2b6414c7f12efdebcaf21800a2052cf8c51e6f7e4e9b50ec78b5de755444";
+    const V2_RECORD_N2S: &str =
+        "2200dc4b0c39c2cac37493e6514e082d0aa81536c43f9bd5a8b9ef7f159aedadd886be09";
+    const V2_RECORD_S2N: &str =
+        "2200c12b90c82db925642763b9621c7344b621212eaa38d5dfa6f05962e2bdf97d773221";
+
+    fn bytes32(text: &str) -> [u8; 32] {
+        hex(text).try_into().unwrap()
+    }
+
     #[test]
     fn the_vectors_are_in_the_protocol_text() {
         let text = include_str!("../../../protocol/tunnel.md");
-        for vector in [N2S, S2N, PLAIN, RECORD_0, RECORD_1, &to_hex(&KEY)] {
+        for vector in [
+            N2S,
+            S2N,
+            PLAIN,
+            RECORD_0,
+            RECORD_1,
+            &to_hex(&KEY),
+            V2_NODE_SECRET,
+            V2_NODE_PUBLIC,
+            V2_SERVICE_SECRET,
+            V2_SERVICE_PUBLIC,
+            V2_SHARED,
+            V2_N2S,
+            V2_S2N,
+            V2_RECORD_N2S,
+            V2_RECORD_S2N,
+        ] {
             assert!(
                 text.contains(vector),
                 "{vector} missing from tunnel.md §8.1"
@@ -1048,6 +1348,90 @@ mod tests {
             keys.node_to_service(),
             "order matters"
         );
+    }
+
+    #[test]
+    fn version_2_keys_match_the_vectors_from_both_sides() {
+        let node = Ephemeral::from_secret(bytes32(V2_NODE_SECRET));
+        let service = Ephemeral::from_secret(bytes32(V2_SERVICE_SECRET));
+        assert_eq!(to_hex(node.public()), V2_NODE_PUBLIC);
+        assert_eq!(to_hex(service.public()), V2_SERVICE_PUBLIC);
+        let (node_public, service_public) = (*node.public(), *service.public());
+        let at_node = node.agree(&service_public).unwrap();
+        let at_service = service.agree(&node_public).unwrap();
+        assert_eq!(to_hex(&*at_node), V2_SHARED);
+        assert_eq!(at_node, at_service);
+        let key = NodeKey::from_bytes(KEY);
+        let keys = SessionKeys::derive_v2(
+            &key,
+            &NODE_NONCE,
+            &SERVICE_NONCE,
+            &at_node,
+            &node_public,
+            &service_public,
+        );
+        assert_eq!(to_hex(keys.node_to_service()), V2_N2S);
+        assert_eq!(to_hex(keys.service_to_node()), V2_S2N);
+        let v1 = SessionKeys::derive(&key, &NODE_NONCE, &SERVICE_NONCE);
+        assert_ne!(
+            v1.node_to_service(),
+            keys.node_to_service(),
+            "versions differ"
+        );
+        assert_eq!(
+            to_hex(
+                &Sealer::new(keys.node_to_service())
+                    .seal(&hex(PLAIN))
+                    .unwrap()
+            ),
+            V2_RECORD_N2S
+        );
+        assert_eq!(
+            to_hex(
+                &Sealer::new(keys.service_to_node())
+                    .seal(&hex(PLAIN))
+                    .unwrap()
+            ),
+            V2_RECORD_S2N
+        );
+        // Every input counts.
+        let other_shared = SessionKeys::derive_v2(
+            &key,
+            &NODE_NONCE,
+            &SERVICE_NONCE,
+            &[1; 32],
+            &node_public,
+            &service_public,
+        );
+        assert_ne!(other_shared.node_to_service(), keys.node_to_service());
+        let swapped = SessionKeys::derive_v2(
+            &key,
+            &NODE_NONCE,
+            &SERVICE_NONCE,
+            &at_node,
+            &service_public,
+            &node_public,
+        );
+        assert_ne!(swapped.node_to_service(), keys.node_to_service());
+    }
+
+    #[test]
+    fn low_order_public_keys_are_refused() {
+        // 0, 1 and an order-8 point (https://cr.yp.to/ecdh.html#validate):
+        // each gives an all-zero shared secret.
+        let mut one = [0; 32];
+        one[0] = 1;
+        let order_8 = bytes32("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800");
+        for bad in [[0; 32], one, order_8] {
+            assert!(matches!(
+                Ephemeral::generate().unwrap().agree(&bad),
+                Err(NetError::WeakKey)
+            ));
+        }
+        let a = Ephemeral::generate().unwrap();
+        let b = Ephemeral::generate().unwrap();
+        assert_ne!(a.public(), b.public(), "random");
+        assert_eq!(format!("{a:?}"), "Ephemeral(..)");
     }
 
     #[test]
@@ -1197,23 +1581,29 @@ mod tests {
     #[test]
     fn hellos_are_parsed_and_checked() {
         let nonce = [9; 16];
-        let bytes = encode_hello("E6614C311B7A8B2C", &nonce).unwrap();
+        let bytes = encode_hello(LINK_VERSION_1, "E6614C311B7A8B2C", &nonce).unwrap();
         assert_eq!(&bytes[..5], b"RMBA\x01");
         let hello = parse_hello(&bytes).unwrap();
         assert_eq!(hello.serial, "E6614C311B7A8B2C");
         assert_eq!(hello.nonce, nonce);
+        assert_eq!(hello.version, 1);
+        assert_eq!(hello.public, None);
+        let v2 = encode_hello(LINK_VERSION_2, "E6614C311B7A8B2C", &nonce).unwrap();
+        assert_eq!(&v2[..5], b"RMBA\x02");
+        assert_eq!(parse_hello(&v2).unwrap().version, 2);
+        assert!(encode_hello(3, "E6614C311B7A8B2C", &nonce).is_err());
         assert!(!format!("{hello:?}").contains("09"), "no nonce in Debug");
 
         let mut bad = bytes;
         bad[0] = b'X';
         assert!(matches!(parse_hello(&bad), Err(NetError::BadMagic)));
         let mut bad = bytes;
-        bad[4] = 2;
-        assert!(matches!(parse_hello(&bad), Err(NetError::BadVersion(2))));
+        bad[4] = 3;
+        assert!(matches!(parse_hello(&bad), Err(NetError::BadVersion(3))));
         let mut bad = bytes;
         bad[7] = b'/';
         assert!(matches!(parse_hello(&bad), Err(NetError::BadSerial)));
-        assert!(encode_hello("SHORT", &nonce).is_err());
+        assert!(encode_hello(LINK_VERSION_2, "SHORT", &nonce).is_err());
     }
 
     #[test]

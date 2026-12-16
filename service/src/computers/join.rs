@@ -4,12 +4,15 @@
 //! The computer to be joined shows a **join code**: 20 Crockford base32
 //! characters (100 random bits), valid for 10 minutes and one use
 //! ([`JoinDesk`]). The main computer connects to its node listener and
-//! sends [`JOIN_MAGIC`] instead of a node's hello; both sides prove they
-//! know the code with HMAC-SHA256 over both nonces, main first; then main
-//! sends its id, a fresh 32-byte link key and its name sealed under a key
-//! made from the code and the nonces, and the joined computer answers
-//! with its own id and name, sealed the other way. From then on main
-//! connects as a node does (§8) with that key.
+//! sends [`JOIN_MAGIC`] instead of a node's hello. Each side sends a nonce
+//! and an ephemeral X25519 public key; both prove they know the code with
+//! HMAC-SHA256 over the nonces and public keys, main first; then main sends
+//! its id, a fresh 32-byte link key and its name sealed under a key made
+//! from the code, the nonces, the X25519 shared secret and the public keys,
+//! and the joined computer answers with its own id and name, sealed the
+//! other way. A code that leaks later, with a recording of the join, then
+//! doesn't give the link key away. From then on main connects as a node
+//! does (§8, link version 2) with that key.
 //!
 //! Three wrong codes from one address lock joining for that address for 10
 //! minutes; twenty from all addresses lock it for everyone and void the
@@ -32,17 +35,20 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use thiserror::Error;
 
+use zeroize::Zeroizing;
+
 use crate::tunnel::net::{
-    self, NetError, NodeKey, Opener, Sealer, HANDSHAKE_TIMEOUT, JOIN_MAGIC, JOIN_TIMEOUT, KEY_LEN,
-    NONCE_LEN,
+    self, Ephemeral, NetError, NodeKey, Opener, Sealer, HANDSHAKE_TIMEOUT, JOIN_MAGIC,
+    JOIN_TIMEOUT, KEY_LEN, NONCE_LEN, PUBLIC_LEN,
 };
 
 // =============================================================================
 // Constants
 // =============================================================================
 
-/// The join exchange's version.
-pub const JOIN_VERSION: u8 = 1;
+/// The join exchange's version: 2 adds the X25519 step. Version 1 is
+/// refused (both sides are this code).
+pub const JOIN_VERSION: u8 = 2;
 /// Characters in a join code (100 bits).
 pub const CODE_LEN: usize = 20;
 /// How long a join code can be used.
@@ -75,10 +81,10 @@ pub mod status {
     pub const LOCKED: u8 = 2;
 }
 
-const LABEL_MAIN_PROOF: &[u8] = b"roamba join main";
-const LABEL_JOINED_PROOF: &[u8] = b"roamba join joined";
-const LABEL_SEAL_M2J: &[u8] = b"roamba join m2j";
-const LABEL_SEAL_J2M: &[u8] = b"roamba join j2m";
+const LABEL_MAIN_PROOF: &[u8] = b"roamba join v2 main";
+const LABEL_JOINED_PROOF: &[u8] = b"roamba join v2 joined";
+const LABEL_SEAL_M2J: &[u8] = b"roamba join v2 m2j";
+const LABEL_SEAL_J2M: &[u8] = b"roamba join v2 j2m";
 
 // =============================================================================
 // Types
@@ -117,6 +123,20 @@ pub enum JoinError {
     /// No random numbers, or a record that couldn't be sealed.
     #[error(transparent)]
     Net(#[from] NetError),
+}
+
+/// What the two sides sent in steps 1 and 2: both nonces and both
+/// ephemeral public keys. The proofs cover all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hellos {
+    /// Main's nonce (step 1).
+    pub main_nonce: [u8; NONCE_LEN],
+    /// The joined computer's nonce (step 2).
+    pub joined_nonce: [u8; NONCE_LEN],
+    /// Main's ephemeral public key (step 1).
+    pub main_public: [u8; PUBLIC_LEN],
+    /// The joined computer's ephemeral public key (step 2).
+    pub joined_public: [u8; PUBLIC_LEN],
 }
 
 /// What main sends in step 5: its id, the link key and its name.
@@ -181,45 +201,35 @@ fn random<const N: usize>() -> Result<[u8; N], NetError> {
     Ok(bytes)
 }
 
-fn mac(
-    code: &JoinCode,
-    label: &[u8],
-    main: &[u8; NONCE_LEN],
-    joined: &[u8; NONCE_LEN],
-) -> Hmac<Sha256> {
+/// HMAC-SHA256(code, label ‖ main nonce ‖ joined nonce ‖ the X25519 shared
+/// secret, if given ‖ main public key ‖ joined public key).
+fn mac(code: &JoinCode, label: &[u8], hellos: &Hellos, shared: Option<&[u8; 32]>) -> Hmac<Sha256> {
     // HMAC pads a short key with zeros to the block size, so the code
     // padded to 64 bytes is the same key, and taking it can't fail.
-    let mut key = [0u8; 64];
+    let mut key = Zeroizing::new([0u8; 64]);
     key[..CODE_LEN].copy_from_slice(&code.0);
-    let mut mac = <Hmac<Sha256> as KeyInit>::new(&key.into());
-    key.fill(0);
+    let mut mac = <Hmac<Sha256> as KeyInit>::new(&(*key).into());
     mac.update(label);
-    mac.update(main);
-    mac.update(joined);
+    mac.update(&hellos.main_nonce);
+    mac.update(&hellos.joined_nonce);
+    if let Some(shared) = shared {
+        mac.update(shared);
+    }
+    mac.update(&hellos.main_public);
+    mac.update(&hellos.joined_public);
     mac
 }
 
-fn derive(
-    code: &JoinCode,
-    label: &[u8],
-    main: &[u8; NONCE_LEN],
-    joined: &[u8; NONCE_LEN],
-) -> [u8; 32] {
-    mac(code, label, main, joined)
+fn derive(code: &JoinCode, label: &[u8], hellos: &Hellos, shared: Option<&[u8; 32]>) -> [u8; 32] {
+    mac(code, label, hellos, shared)
         .finalize()
         .into_bytes()
         .into()
 }
 
 /// Whether `proof` is right, compared in constant time.
-fn verify(
-    code: &JoinCode,
-    label: &[u8],
-    main: &[u8; NONCE_LEN],
-    joined: &[u8; NONCE_LEN],
-    proof: &[u8],
-) -> bool {
-    mac(code, label, main, joined).verify_slice(proof).is_ok()
+fn verify(code: &JoinCode, label: &[u8], hellos: &Hellos, proof: &[u8]) -> bool {
+    mac(code, label, hellos, None).verify_slice(proof).is_ok()
 }
 
 /// A name as sent: control characters out, at most [`MAX_NAME`] bytes.
@@ -377,18 +387,24 @@ impl fmt::Debug for Offer {
     }
 }
 
-/// The proofs and sealing keys of one exchange (exposed for the vectors).
+/// The two proofs of one exchange, main's and the joined computer's:
+/// HMAC-SHA256(code, label ‖ Nm ‖ Nj ‖ Em ‖ Ej) (exposed for the vectors).
 #[must_use]
-pub fn proofs(
-    code: &JoinCode,
-    main_nonce: &[u8; NONCE_LEN],
-    joined_nonce: &[u8; NONCE_LEN],
-) -> [[u8; 32]; 4] {
+pub fn proofs(code: &JoinCode, hellos: &Hellos) -> [[u8; 32]; 2] {
     [
-        derive(code, LABEL_MAIN_PROOF, main_nonce, joined_nonce),
-        derive(code, LABEL_JOINED_PROOF, main_nonce, joined_nonce),
-        derive(code, LABEL_SEAL_M2J, main_nonce, joined_nonce),
-        derive(code, LABEL_SEAL_J2M, main_nonce, joined_nonce),
+        derive(code, LABEL_MAIN_PROOF, hellos, None),
+        derive(code, LABEL_JOINED_PROOF, hellos, None),
+    ]
+}
+
+/// The two sealing keys of one exchange, K_m2j and K_j2m:
+/// HMAC-SHA256(code, label ‖ Nm ‖ Nj ‖ X25519 shared secret ‖ Em ‖ Ej)
+/// (exposed for the vectors).
+#[must_use]
+pub fn seal_keys(code: &JoinCode, hellos: &Hellos, shared: &[u8; 32]) -> [Zeroizing<[u8; 32]>; 2] {
+    [
+        Zeroizing::new(derive(code, LABEL_SEAL_M2J, hellos, Some(shared))),
+        Zeroizing::new(derive(code, LABEL_SEAL_J2M, hellos, Some(shared))),
     ]
 }
 
@@ -532,8 +548,7 @@ impl JoinDesk {
     /// [`MAX_WRONG_ALL`]th from all locks it for everyone and voids the code.
     pub fn check(
         &mut self,
-        main_nonce: &[u8; NONCE_LEN],
-        joined_nonce: &[u8; NONCE_LEN],
+        hellos: &Hellos,
         proof: &[u8; 32],
         from: IpAddr,
         now: Instant,
@@ -548,7 +563,7 @@ impl JoinDesk {
         let Some((code, _)) = self.open.as_ref() else {
             return Verdict::NoCode;
         };
-        if verify(code, LABEL_MAIN_PROOF, main_nonce, joined_nonce, proof) {
+        if verify(code, LABEL_MAIN_PROOF, hellos, proof) {
             let code = code.clone();
             self.open = None;
             self.wrong = 0;
@@ -591,15 +606,20 @@ pub fn join(address: SocketAddr, code: &JoinCode, offer: &Offer) -> Result<Accep
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let main_nonce: [u8; NONCE_LEN] = random()?;
+    let ephemeral = Ephemeral::generate()?;
+    let main_public = *ephemeral.public();
     let mut open = JOIN_MAGIC.to_vec();
     open.push(JOIN_VERSION);
     open.extend_from_slice(&main_nonce);
+    open.extend_from_slice(&main_public);
     stream.write_all(&open)?;
 
-    let mut answer = [0; 1 + NONCE_LEN];
-    net::read_exact_soon(&mut stream, &mut answer).map_err(|e| match e.kind() {
-        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => JoinError::NotRoamba,
-        _ => JoinError::Io(e),
+    let mut answer = [0; 1 + NONCE_LEN + PUBLIC_LEN];
+    net::read_exact_soon(&mut stream, &mut answer[..1 + NONCE_LEN]).map_err(|e| {
+        match e.kind() {
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => JoinError::NotRoamba,
+            _ => JoinError::Io(e),
+        }
     })?;
     match answer[0] {
         status::OK => {}
@@ -607,8 +627,23 @@ pub fn join(address: SocketAddr, code: &JoinCode, offer: &Offer) -> Result<Accep
         status::LOCKED => return Err(JoinError::Locked),
         _ => return Err(JoinError::Malformed),
     }
-    let joined_nonce: [u8; NONCE_LEN] = answer[1..].try_into().map_err(|_| JoinError::Malformed)?;
-    let [main_proof, _, seal_m2j, seal_j2m] = proofs(code, &main_nonce, &joined_nonce);
+    net::read_exact_soon(&mut stream, &mut answer[1 + NONCE_LEN..])?;
+    let hellos = Hellos {
+        main_nonce,
+        joined_nonce: answer[1..1 + NONCE_LEN]
+            .try_into()
+            .map_err(|_| JoinError::Malformed)?,
+        main_public,
+        joined_public: answer[1 + NONCE_LEN..]
+            .try_into()
+            .map_err(|_| JoinError::Malformed)?,
+    };
+    let shared = ephemeral
+        .agree(&hellos.joined_public)
+        .map_err(|_| JoinError::Malformed)?;
+    let [seal_m2j, seal_j2m] = seal_keys(code, &hellos, &shared);
+    drop(shared);
+    let [main_proof, _] = proofs(code, &hellos);
     stream.write_all(&main_proof)?;
 
     let mut verdict = [0; 1 + 32];
@@ -620,13 +655,7 @@ pub fn join(address: SocketAddr, code: &JoinCode, offer: &Offer) -> Result<Accep
         _ => return Err(JoinError::Malformed),
     }
     net::read_exact_soon(&mut stream, &mut verdict[1..])?;
-    if !verify(
-        code,
-        LABEL_JOINED_PROOF,
-        &main_nonce,
-        &joined_nonce,
-        &verdict[1..],
-    ) {
+    if !verify(code, LABEL_JOINED_PROOF, &hellos, &verdict[1..]) {
         return Err(JoinError::BadProof);
     }
     // Only now, with the other side proven, does the key go out.
@@ -655,19 +684,37 @@ pub fn serve(
     let from = stream.peer_addr()?.ip();
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let mut open = [0; 1 + NONCE_LEN];
     // One deadline for the whole exchange: someone without the code can't
     // keep the listener busy with a slow step after step.
     let deadline = Instant::now() + JOIN_TIMEOUT;
-    net::read_exact_until(&mut stream, &mut open, deadline)?;
-    if open[0] != JOIN_VERSION {
-        return Err(JoinError::Malformed);
+    let mut version = [0; 1];
+    net::read_exact_until(&mut stream, &mut version, deadline)?;
+    if version[0] != JOIN_VERSION {
+        return Err(JoinError::Malformed); // closed: a main from before version 2
     }
-    let main_nonce: [u8; NONCE_LEN] = open[1..].try_into().map_err(|_| JoinError::Malformed)?;
-    let joined_nonce: [u8; NONCE_LEN] = random()?;
+    let mut open = [0; NONCE_LEN + PUBLIC_LEN];
+    net::read_exact_until(&mut stream, &mut open, deadline)?;
+    let ephemeral = Ephemeral::generate()?;
+    let hellos = Hellos {
+        main_nonce: open[..NONCE_LEN]
+            .try_into()
+            .map_err(|_| JoinError::Malformed)?,
+        joined_nonce: random()?,
+        main_public: open[NONCE_LEN..]
+            .try_into()
+            .map_err(|_| JoinError::Malformed)?,
+        joined_public: *ephemeral.public(),
+    };
+    let shared = ephemeral
+        .agree(&hellos.main_public)
+        .map_err(|_| JoinError::Malformed)?;
     let ready = lock().ready(from, Instant::now());
     let mut answer = vec![ready];
-    answer.extend_from_slice(&joined_nonce);
+    answer.extend_from_slice(&hellos.joined_nonce);
+    // Step 2 is 49 bytes; main reads the public key only after status 0.
+    if ready == status::OK {
+        answer.extend_from_slice(&hellos.joined_public);
+    }
     stream.write_all(&answer)?;
     match ready {
         status::OK => {}
@@ -677,7 +724,7 @@ pub fn serve(
 
     let mut proof = [0; 32];
     net::read_exact_until(&mut stream, &mut proof, deadline)?;
-    let verdict = lock().check(&main_nonce, &joined_nonce, &proof, from, Instant::now());
+    let verdict = lock().check(&hellos, &proof, from, Instant::now());
     let code = match verdict {
         Verdict::Right(code) => code,
         Verdict::Wrong => {
@@ -693,7 +740,9 @@ pub fn serve(
             return Err(JoinError::NoCode);
         }
     };
-    let [_, joined_proof, seal_m2j, seal_j2m] = proofs(&code, &main_nonce, &joined_nonce);
+    let [_, joined_proof] = proofs(&code, &hellos);
+    let [seal_m2j, seal_j2m] = seal_keys(&code, &hellos, &shared);
+    drop(shared);
     let mut verdict = vec![status::OK];
     verdict.extend_from_slice(&joined_proof);
     stream.write_all(&verdict)?;
@@ -732,11 +781,33 @@ mod tests {
     const MAIN_ID: &str = "RC0123456789ABCD";
     const JOINED_ID: &str = "RCFEDCBA98765432";
     const LINK_KEY: [u8; 32] = [0x42; 32];
+    const MAIN_SECRET: [u8; 32] = [0xC1; 32];
+    const JOINED_SECRET: [u8; 32] = [0xD1; 32];
 
+    fn hellos() -> Hellos {
+        Hellos {
+            main_nonce: MAIN_NONCE,
+            joined_nonce: JOINED_NONCE,
+            main_public: *Ephemeral::from_secret(MAIN_SECRET).public(),
+            joined_public: *Ephemeral::from_secret(JOINED_SECRET).public(),
+        }
+    }
+
+    /// The code, then main proof, joined proof, K_m2j and K_j2m.
     fn vectors() -> (JoinCode, [[u8; 32]; 4]) {
         let code = JoinCode::from_canonical(CODE).unwrap();
-        let proofs = proofs(&code, &MAIN_NONCE, &JOINED_NONCE);
-        (code, proofs)
+        let hellos = hellos();
+        let shared = Ephemeral::from_secret(MAIN_SECRET)
+            .agree(&hellos.joined_public)
+            .unwrap();
+        let [main, joined] = proofs(&code, &hellos);
+        let [m2j, j2m] = seal_keys(&code, &hellos, &shared);
+        (code, [main, joined, *m2j, *j2m])
+    }
+
+    /// The main proof for `code` over the vector hellos.
+    fn main_proof(code: &JoinCode) -> [u8; 32] {
+        proofs(code, &hellos())[0]
     }
 
     fn offer() -> Offer {
@@ -760,7 +831,14 @@ mod tests {
         )
         .unwrap();
         let text = include_str!("../../../protocol/tunnel.md");
+        let hellos = hellos();
+        let shared = Ephemeral::from_secret(JOINED_SECRET)
+            .agree(&hellos.main_public)
+            .unwrap();
         for vector in [
+            to_hex(&hellos.main_public),
+            to_hex(&hellos.joined_public),
+            to_hex(&*shared),
             to_hex(&main),
             to_hex(&joined),
             to_hex(&m2j),
@@ -784,35 +862,27 @@ mod tests {
             }
         }
         let other = JoinCode::from_canonical(b"KQ7M2XPA9RTVHC4DW8NC").unwrap();
-        assert_ne!(proofs(&other, &MAIN_NONCE, &JOINED_NONCE)[0], p[0]);
+        assert_ne!(main_proof(&other), p[0]);
+        let mut swapped = hellos();
+        std::mem::swap(&mut swapped.main_nonce, &mut swapped.joined_nonce);
+        assert_ne!(proofs(&code, &swapped)[0], p[0], "order matters");
+        let mut other_key = hellos();
+        other_key.joined_public = *Ephemeral::from_secret([0xD2; 32]).public();
         assert_ne!(
-            proofs(&code, &JOINED_NONCE, &MAIN_NONCE)[0],
+            proofs(&code, &other_key)[0],
             p[0],
-            "order matters"
+            "the public keys are covered"
         );
-        assert!(verify(
-            &code,
-            LABEL_MAIN_PROOF,
-            &MAIN_NONCE,
-            &JOINED_NONCE,
-            &p[0]
-        ));
+        assert_ne!(
+            *seal_keys(&code, &hellos(), &[7; 32])[0],
+            p[2],
+            "the shared secret is in the sealing keys"
+        );
+        assert!(verify(&code, LABEL_MAIN_PROOF, &hellos(), &p[0]));
         let mut bad = p[0];
         bad[31] ^= 1;
-        assert!(!verify(
-            &code,
-            LABEL_MAIN_PROOF,
-            &MAIN_NONCE,
-            &JOINED_NONCE,
-            &bad
-        ));
-        assert!(!verify(
-            &code,
-            LABEL_MAIN_PROOF,
-            &MAIN_NONCE,
-            &JOINED_NONCE,
-            &p[0][..31]
-        ));
+        assert!(!verify(&code, LABEL_MAIN_PROOF, &hellos(), &bad));
+        assert!(!verify(&code, LABEL_MAIN_PROOF, &hellos(), &p[0][..31]));
     }
 
     #[test]
@@ -903,31 +973,25 @@ mod tests {
         assert_eq!(desk.ready(HOST_A, start), status::OK);
         let wrong = [0; 32];
         for _ in 0..2 {
-            assert_eq!(
-                desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, HOST_A, start),
-                Verdict::Wrong
-            );
+            assert_eq!(desk.check(&hellos(), &wrong, HOST_A, start), Verdict::Wrong);
         }
         assert_eq!(
             desk.ready(HOST_A, start),
             status::OK,
             "two wrong: still open"
         );
-        assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, HOST_A, start),
-            Verdict::Wrong
-        );
+        assert_eq!(desk.check(&hellos(), &wrong, HOST_A, start), Verdict::Wrong);
         assert_eq!(desk.ready(HOST_A, start), status::LOCKED);
-        let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
+        let right = main_proof(&code);
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, start),
+            desk.check(&hellos(), &right, HOST_A, start),
             Verdict::Locked,
             "even the right code, from the locked address"
         );
         // Someone else's wrong codes neither lock out nor void the code.
         assert_eq!(desk.ready(HOST_B, start), status::OK);
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_B, start),
+            desk.check(&hellos(), &right, HOST_B, start),
             Verdict::Right(code.clone())
         );
         let later = start + LOCKOUT + Duration::from_secs(1);
@@ -941,21 +1005,21 @@ mod tests {
         assert_eq!(desk.ready(HOST_A, later), status::OK, "until it ends");
 
         // Single use, and expiry.
-        let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
+        let right = main_proof(&code);
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, later),
+            desk.check(&hellos(), &right, HOST_A, later),
             Verdict::Right(code.clone())
         );
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, later),
+            desk.check(&hellos(), &right, HOST_A, later),
             Verdict::NoCode
         );
         let code = desk.open(later).unwrap();
-        let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
+        let right = main_proof(&code);
         let expired = later + CODE_LIFETIME + Duration::from_secs(1);
         assert_eq!(desk.ready(HOST_A, expired), status::NO_CODE_OR_WRONG);
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, expired),
+            desk.check(&hellos(), &right, HOST_A, expired),
             Verdict::NoCode
         );
     }
@@ -969,17 +1033,11 @@ mod tests {
         for i in 0..MAX_WRONG_ALL {
             let from = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, u8::try_from(i).unwrap()));
             assert_eq!(desk.ready(from, now), status::OK, "try {i}");
-            assert_eq!(
-                desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, from, now),
-                Verdict::Wrong
-            );
+            assert_eq!(desk.check(&hellos(), &wrong, from, now), Verdict::Wrong);
         }
         assert_eq!(desk.ready(HOST_B, now), status::LOCKED);
-        let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
-        assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_B, now),
-            Verdict::Locked
-        );
+        let right = main_proof(&code);
+        assert_eq!(desk.check(&hellos(), &right, HOST_B, now), Verdict::Locked);
         assert!(desk.open(now).is_err(), "no new code while locked");
         let later = now + LOCKOUT + Duration::from_secs(1);
         assert_eq!(
@@ -1035,6 +1093,48 @@ mod tests {
             Ok((MAIN_ID.to_owned(), "Living room".to_owned()))
         );
         assert!(results[1].is_err());
+    }
+
+    /// The connection is closed without an answer.
+    fn closed_unanswered(mut stream: TcpStream) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut byte = [0; 1];
+        assert!(
+            !matches!(stream.read(&mut byte), Ok(n) if n > 0),
+            "answered"
+        );
+    }
+
+    #[test]
+    fn a_version_1_join_and_a_weak_public_key_are_refused() {
+        let desk = Arc::new(Mutex::new(JoinDesk::default()));
+        desk.lock().unwrap().open(Instant::now()).unwrap();
+        let (address, handle) = joined_side(desk.clone());
+        // A main from before version 2: RMBJ, 1, its nonce.
+        let mut old = JOIN_MAGIC.to_vec();
+        old.push(1);
+        old.extend_from_slice(&MAIN_NONCE);
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(&old).unwrap();
+        closed_unanswered(stream);
+        // Version 2 with an all-zero public key (a low-order point).
+        let mut weak = JOIN_MAGIC.to_vec();
+        weak.push(JOIN_VERSION);
+        weak.extend_from_slice(&MAIN_NONCE);
+        weak.extend_from_slice(&[0; 32]);
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(&weak).unwrap();
+        closed_unanswered(stream);
+        let results = handle.join().unwrap();
+        assert!(results.iter().all(Result::is_err));
+        let desk = desk.lock().unwrap();
+        assert!(
+            desk.open_for(Instant::now()).is_some(),
+            "the code stays open"
+        );
+        assert_eq!(desk.wrong, 0, "not counted as wrong codes");
     }
 
     #[test]

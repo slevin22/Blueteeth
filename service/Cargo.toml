@@ -54,6 +54,13 @@ rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs"]
 # hash and version, signed with this PC's key. Approved by the owner
 # 2026-12-16.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std"] }
+# Forward secrecy for the links over Wi-Fi (protocol/tunnel.md §8, link
+# version 2, and the join, §19.1): an ephemeral X25519 exchange per
+# connection, secrets wiped on drop. `static_secrets` only for building a
+# secret from random bytes (getrandom) and the fixed test vectors; no
+# secret outlives its connection. Approved by the owner 2026-12-16.
+x25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "static_secrets", "precomputed-tables"] }
+zeroize = "1.9.2"
 
 [profile.release]
 opt-level = 3

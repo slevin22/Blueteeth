@@ -322,16 +322,40 @@ hasn't sent it a frame over USB for 3 s (USB always wins). It sends a 37-byte he
 | Bytes | Field |
 |---|---|
 | 4 | `RMBA` |
-| 1 | link version, 1 |
+| 1 | link version: 2 (firmware 0.11.14 and later, and main computers, §19), 1 before |
 | 16 | the node's serial (its USB serial number, ASCII hex) |
 | 16 | node nonce, random |
 
-The service looks up that node's key and answers with its own 16-byte random nonce. Both then
-make two keys, each HMAC-SHA256(node key, label ‖ node nonce ‖ service nonce), with labels
-`roamba n2s` (node to service) and `roamba s2n` (service to node).
+**Link version 2 (firmware 0.11.14): forward secrecy.** Right after the hello (in the same
+write) the node sends its ephemeral X25519 public key Pn (32 bytes, RFC 7748), made from 32 fresh
+random bytes for this connection. The service looks up that node's key and answers with its own
+16-byte random nonce and its own ephemeral public key Ps (48 bytes). Each side computes the
+X25519 shared secret Z from its ephemeral secret and the other's public key, and refuses (closes
+the connection) if Z is all zeros (the other key is a low-order point). Both then make two keys,
+each HMAC-SHA256(node key, label ‖ node nonce ‖ service nonce ‖ Z ‖ Pn ‖ Ps), with labels
+`roamba v2 n2s` (node to service) and `roamba v2 s2n` (service to node), and wipe the ephemeral
+secrets and Z. The node key still authenticates the link: the keys only match on both sides with
+it, and the first record (the service's `PING`) opens only if they do, so a record that fails to
+open is the key check. A node key that leaks later opens no recorded session: that needs Z, which
+needs an ephemeral secret, gone once the keys are made.
 
-The service closes a connection that doesn't send its first 37 bytes (or a join's first step,
-§19.1) within 1 s of connecting, takes at most 2 connections in this handshake at once from one
+**Link version 1** (firmware before 0.11.14) has no X25519 step: the service answers only its
+16-byte nonce and the keys are HMAC-SHA256(node key, label ‖ node nonce ‖ service nonce), labels
+`roamba n2s` and `roamba s2n`. A leaked node key opens every recorded version 1 session.
+
+**Which version (no downgrade).** The node sends version 2 and never falls back to 1: a service
+that answers otherwise is one it can't use (the keys don't match and the first record fails), so
+a man in the middle that rewrites the version byte only breaks the link. The service takes
+version 1 only from a node that has never shown version 2 with its current key: once a version 2
+connection's first record from the node opens (the node has proved it holds the key), the
+service notes it next to the key (`node-<serial>.v2` in the secrets folder, owner-only) and
+refuses version 1 from that node from then on, logging why (at most once a minute per address). A
+new key for the node (`NET_SETUP`) drops the note. A computer's id (`RC…`, §19) always needs
+version 2. A node put back by hand to firmware before 0.11.14 is refused over Wi-Fi until it is
+set up again over USB.
+
+The service closes a connection that doesn't send its first 37 bytes (69 for version 2, with the
+public key; or a join's first step, §19.1) within 1 s of connecting, takes at most 2 connections in this handshake at once from one
 address and 32 in all (more are closed at once), and logs refused connections at most once a
 minute per address, with a count. A hello is only a claim: the connection is taken as that node
 (and the node shown as connected) only once it has answered the first `PING` over the sealed
@@ -364,6 +388,8 @@ nonces, every time.
 Known answers for the key derivation and the records, computed by the service
 (`service/src/tunnel/net.rs`, RustCrypto) and checked against OpenSSL. All hex.
 
+Link version 1:
+
 ```text
 node key        000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 node nonce      a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
@@ -379,6 +405,27 @@ The plaintext is a `PING` frame (seq 0, timestamp 0, cookie `0x12345678`). Recor
 that same plaintext sealed with the n2s key as the node's first and second records (counter 0
 and 1), length prefix included: the same plaintext gives different ciphertext because the
 counter is the nonce.
+
+Link version 2, with the same node key, nonces and plaintext. The ephemeral secrets are RFC 7748
+§6.1's (Alice's for the node, Bob's for the service), so the public keys and Z are the RFC's.
+Computed by the service (`x25519-dalek`, RustCrypto), checked by the firmware host tests
+(mbedtls, `firmware/tests/test_net_kx.c`) and by `protocol/check_link_v2.py` (X25519 and
+ChaCha20-Poly1305 written from the RFCs in plain Python).
+
+```text
+v2 node secret      77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a
+v2 node public      8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a
+v2 service secret   5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb
+v2 service public   de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f
+v2 shared           4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742
+v2 n2s key          f419924142c487012df1008c8a230f65900426877a87a30acba8964d2f6772fb
+v2 s2n key          196f2b6414c7f12efdebcaf21800a2052cf8c51e6f7e4e9b50ec78b5de755444
+v2 record 0 (n2s)   2200dc4b0c39c2cac37493e6514e082d0aa81536c43f9bd5a8b9ef7f159aedadd886be09
+v2 record 0 (s2n)   2200c12b90c82db925642763b9621c7344b621212eaa38d5dfa6f05962e2bdf97d773221
+```
+
+The two records are the `PING` plaintext sealed as the first record (counter 0) with the n2s and
+the s2n key.
 
 Notes on the service side (clarifications, not format changes): it seals each frame as its own
 record, never more than one largest frame (2062 bytes) of plaintext per record, which is what
@@ -898,18 +945,26 @@ read `O` as `0` and `I`/`L` as `1`. In what follows `code` is the 20 characters 
 without dashes, used as the HMAC key.
 
 Main connects to the joined computer's listener and the two exchange, main's steps within 5 s
-each, and the whole exchange within 10 s on the joined computer's side:
+each, and the whole exchange within 10 s on the joined computer's side. This is join version 2:
+each side adds an ephemeral X25519 public key (Em, Ej; 32 bytes each, from 32 fresh random
+bytes), and the sealing keys depend on their shared secret Z as well as the code, so a code that
+leaks later, with a recording of the join, doesn't give the link key away. Join version 1 (no
+X25519 step) is refused: the joined computer closes the connection.
 
 | Step | Way | Bytes | Content |
 |---|---|---|---|
-| 1 | main → joined | 21 | `RMBJ`, version 1, main nonce Nm (16, random) |
-| 2 | joined → main | 17 | status, joined nonce Nj (16, random) |
-| 3 | main → joined | 32 | main proof = HMAC-SHA256(code, `roamba join main` ‖ Nm ‖ Nj) |
-| 4 | joined → main | 1 or 33 | status; if 0, joined proof = HMAC-SHA256(code, `roamba join joined` ‖ Nm ‖ Nj) |
+| 1 | main → joined | 53 | `RMBJ`, version 2, main nonce Nm (16, random), Em (32) |
+| 2 | joined → main | 17 or 49 | status, joined nonce Nj (16, random); if status 0, Ej (32) |
+| 3 | main → joined | 32 | main proof = HMAC-SHA256(code, `roamba join v2 main` ‖ Nm ‖ Nj ‖ Em ‖ Ej) |
+| 4 | joined → main | 1 or 33 | status; if 0, joined proof = HMAC-SHA256(code, `roamba join v2 joined` ‖ Nm ‖ Nj ‖ Em ‖ Ej) |
 | 5 | main → joined | record | sealed with K_m2j: main id (16) ‖ link key (32) ‖ name length (1) ‖ name |
 | 6 | joined → main | record | sealed with K_j2m: status 0 (1) ‖ joined id (16) ‖ name length (1) ‖ name |
 
 - `RMBJ` is how the listener tells a join from a node's hello (`RMBA`).
+- Z is X25519(main's ephemeral secret, Ej) = X25519(joined's ephemeral secret, Em). Either side
+  closes the connection if Z is all zeros (a low-order public key). Both wipe their ephemeral
+  secret, Z and the sealing keys once used. The proofs cover both public keys, so neither can be
+  swapped without the code.
 - Status in step 2: 0 go on, 1 no join code is open (none, used or expired), 2 joining is
   locked; anything but 0 and the joined computer closes the connection.
 - Status in step 4: 0 the code is right (the code is used up at once), 1 wrong, 2 locked. Both
@@ -923,8 +978,9 @@ each, and the whole exchange within 10 s on the joined computer's side:
   replace that computer's key and address unseen.
 - Steps 5 and 6 are records as in §8 (u16 LE length, ChaCha20-Poly1305 ciphertext and tag,
   nonce = record count 0 as u64 LE and four zero bytes, no associated data), with
-  K_m2j = HMAC-SHA256(code, `roamba join m2j` ‖ Nm ‖ Nj) and
-  K_j2m = HMAC-SHA256(code, `roamba join j2m` ‖ Nm ‖ Nj): one key per direction.
+  K_m2j = HMAC-SHA256(code, `roamba join v2 m2j` ‖ Nm ‖ Nj ‖ Z ‖ Em ‖ Ej) and
+  K_j2m = HMAC-SHA256(code, `roamba join v2 j2m` ‖ Nm ‖ Nj ‖ Z ‖ Em ‖ Ej): one key per
+  direction.
 - A computer's **id** is `RC` and 14 hex digits in capitals (7 random bytes), made once per
   computer and kept. It can't be a node serial (those are hex). Names are UTF-8, at most 64
   bytes, control characters removed.
@@ -936,8 +992,9 @@ each, and the whole exchange within 10 s on the joined computer's side:
 
 ### 19.2 Main as a node
 
-Main connects with the §8 hello, its id as the serial, and the link key; reconnects with
-backoff (1 s doubling to 15 s). Over the link it is a node with firmware **0.11.11**:
+Main connects with the §8 hello, link version 2 (the joined computer refuses version 1 from a
+computer id), its id as the serial, and the link key; reconnects with backoff (1 s doubling to
+15 s). Over the link it is a node with firmware **0.11.11**:
 
 - It answers `PING` with `PONG` and `SYNC` with `HELLO` (protocol 1, firmware 0.11.11, max
   devices 32) and a `DEV_CONNECTED` for every device routed there, then sends
@@ -959,19 +1016,24 @@ backoff (1 s doubling to 15 s). Over the link it is a node with firmware **0.11.
 
 ### 19.3 Test vectors
 
-Computed by the service (`service/src/computers/join.rs`); the HMACs were checked with
-Python's `hmac`. All hex unless quoted.
+Join version 2, computed by the service (`service/src/computers/join.rs`, `x25519-dalek`) and
+checked by `protocol/check_link_v2.py` (plain Python from the RFCs). All hex unless quoted.
 
 ```text
 code            "KQ7M2XPA9RTVHC4DW8NB"
 main nonce      c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0
 joined nonce    d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0
-main proof      d84eae6510c028dbf8e8eb725246a0b7dd0f847f1c596dd87b7f0dd2dc06eafd
-joined proof    51c8980b5c414c81e570cae41f843cab488f58b84724a8f78605ba29db284163
-K_m2j           6592493b151bb0e753278b2f34b951450ca4cdc18187a27172ff693ba5f666ad
-K_j2m           9ca8950f8a5fbad8ca49711fbf7f62a52e7fb6008c3e1dc32e50c553530df9ae
-step 5 record   4c007e509224f82cba96c96552597240f960771e08ad7f0d2b60b314d4184697adf865ed2c2c7c926361073673162acaad98f6da2d855371cf3e28e414983a497017ac0124260031af7432829742
-step 6 record   260041f05de1aff62d775285c3d62d7860e84f7e633e25b21360f3035f96f27d68899635eafd7f30
+main secret     c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+joined secret   d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+main public     42575d5c8a93833255e09f04054a4f6246d36ed163c1c7f80c1fc9a58a0e912d
+joined public   7e698e6c04ff7ce65a05c6e5c1d0338782d223c6390db21ab9c72416c00eef6d
+shared          6a94f808016c2ff7cd58f91a45b9513ba3ea239a066e2eb73e10a8a73db16d08
+main proof      5a179a7bb5e517e998d428819a1a88b34957f0eb5e909365f4d4061de97612ee
+joined proof    c89e37f3726d45a5cfc76bedf840910d44246e4bee974ad23bf6c6628dd9ce09
+K_m2j           47d82a652595cfe0389cfe74d1a765bcdd913b5f5bb9b9ebe6f5b98de1433257
+K_j2m           0a5241b324f77027257d5c972486c29f0a368284163095cceea6d5ad5ae693b0
+step 5 record   4c00a5c4cae0841def1e853d0caa842cdbd4588bb477de00b883fb0d344ce07d1d1d21e325e2984df08335fbac2cf21468aef7b39f1fa4f1733feb5fb99a990c924bf9c23e6896b1db87e33bc596
+step 6 record   2600a5da6c7b3e40adb4a84e9d5f737602ca8a08e7ca1b1ecb23fa71f19d66c2900043b5be33d198
 ```
 
 Step 5's plaintext is main id `"RC0123456789ABCD"`, link key `42` × 32, name `"Living room"`;

@@ -4,7 +4,10 @@
 //! One file per node: `node-<serial>.key`, the 32 key bytes, made at random
 //! the first time the node is set up. Next to it, `node-<serial>.setup`
 //! holds the address and port the node was last given (`a.b.c.d:port`), so
-//! it isn't set up again on every plug-in.
+//! it isn't set up again on every plug-in. And `node-<serial>.v2` marks a
+//! node that has spoken link version 2 (forward secrecy, protocol/tunnel.md
+//! §8) with its current key: version 1 is refused from it from then on
+//! (no downgrade). A new key for the node removes the mark.
 //!
 //! Where: `%ProgramData%\Roamba\secrets\` on Windows. Elsewhere
 //! `/etc/roamba/secrets/` if this process can write there (running as
@@ -179,6 +182,7 @@ impl KeyStore {
         let key = NodeKey::generate()?;
         create_dir(&self.dir)?;
         write_private(&path, key.as_bytes())?;
+        remove_if_there(&self.path(serial, "v2")?)?;
         Ok(key)
     }
 
@@ -190,16 +194,46 @@ impl KeyStore {
     pub fn set_key(&self, serial: &str, key: &NodeKey) -> Result<(), KeyError> {
         let path = self.path(serial, "key")?;
         create_dir(&self.dir)?;
+        // The mark goes first: a failure leaves the old key with no mark
+        // rather than the new key with the old key's.
+        remove_if_there(&self.path(serial, "v2")?)?;
         write_private(&path, key.as_bytes())?;
         Ok(())
     }
 
-    /// Deletes the node's key and its setup note, if it has them.
+    /// Whether the node has spoken link version 2 with its current key
+    /// ([`mark_speaks_v2`](Self::mark_speaks_v2)): then a version 1 hello
+    /// from it is refused. A mark that can't be read (another user's file,
+    /// an I/O error) counts as there: refusing version 1 is the safe side.
+    #[must_use]
+    pub fn speaks_v2(&self, serial: &str) -> bool {
+        let Ok(path) = self.path(serial, "v2") else {
+            return false; // no key file can have this name either
+        };
+        match private_files::read(&path) {
+            Ok(_) => true,
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        }
+    }
+
+    /// Marks the node as speaking link version 2 with its current key.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn mark_speaks_v2(&self, serial: &str) -> Result<(), KeyError> {
+        let path = self.path(serial, "v2")?;
+        create_dir(&self.dir)?;
+        write_private(&path, b"2\n")?;
+        Ok(())
+    }
+
+    /// Deletes the node's key, its setup note and its version 2 mark, if it
+    /// has them.
     ///
     /// # Errors
     /// [`KeyError::BadSerial`] or an I/O error.
     pub fn forget(&self, serial: &str) -> Result<(), KeyError> {
-        for extension in ["key", "setup"] {
+        for extension in ["key", "setup", "v2"] {
             remove_if_there(&self.path(serial, extension)?)?;
         }
         Ok(())
@@ -333,6 +367,27 @@ mod tests {
         let made = store.key_or_new("AB12").unwrap();
         assert_ne!(made, NodeKey::from_bytes([9; 32]), "not adopted");
         assert_eq!(store.key("AB12").unwrap(), Some(made), "replaced");
+        let _ = fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn the_version_2_mark_is_kept_per_key() {
+        let store = temporary_store("v2");
+        assert!(!store.speaks_v2("AB12"));
+        store.key_or_new("AB12").unwrap();
+        store.mark_speaks_v2("AB12").unwrap();
+        assert!(store.speaks_v2("AB12"));
+        assert!(!store.speaks_v2("CD34"), "per node");
+        store.key_or_new("AB12").unwrap();
+        assert!(store.speaks_v2("AB12"), "the same key keeps it");
+        store
+            .set_key("AB12", &NodeKey::from_bytes([3; 32]))
+            .unwrap();
+        assert!(!store.speaks_v2("AB12"), "a new key drops it");
+        store.mark_speaks_v2("AB12").unwrap();
+        store.forget("AB12").unwrap();
+        assert!(!store.speaks_v2("AB12"), "forgotten with the key");
+        assert!(!store.speaks_v2("../x"));
         let _ = fs::remove_dir_all(store.dir());
     }
 

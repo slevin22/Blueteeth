@@ -96,6 +96,12 @@ What differs from the design above, and the decisions made while building it:
   fresh 32-byte link key, its name) and the joined side's answer (its id and name) then go as
   one ChaCha20-Poly1305 record each, under keys HMAC(code, "roamba join m2j"/"j2m" ‖ nonces).
   Test vectors are in §19.3 and in `computers/join.rs`'s tests.
+- **Forward secrecy (join version 2, 2026-12-16):** each side also sends an ephemeral X25519
+  public key with its nonce; the proofs cover both public keys (labels `roamba join v2 …`) and
+  the sealing keys also take the X25519 shared secret, so a join code that leaks later doesn't
+  open a recorded join. Version 1 joins are refused. Main's links to joined computers use link
+  version 2 (§8, ephemeral X25519 per connection) and the joined computer refuses version 1
+  from a computer id.
 - **The code is spent** as soon as main's proof checks out, so it's single use even if the rest
   fails. A wrong proof counts; the third locks joining for 10 minutes and cancels any open code.
   Before proofs, the joined side says only "no code" or "locked" (a status byte).
