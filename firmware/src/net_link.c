@@ -23,6 +23,7 @@
 #include "pico/rand.h"
 #include "pico/unique_id.h"
 #include "node_settings.h"
+#include "rx_buffer.h"
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 #include "tunnel_node.h"
@@ -44,12 +45,23 @@ enum {
     NET_CHECK_MS      = 1000,
     NET_RETRY_MS      = 3000, // wait between connection attempts
     NET_HANDSHAKE_MS  = 5000, // give up on a connection that doesn't finish
+    // A connected link with no record from the service this long is dead
+    // (it PINGs every 200 ms): a half-open TCP connection, the PC asleep or
+    // moved, is closed, so the node reconnects and listens to beacons.
+    NET_SILENCE_MS    = 5000,
     NET_PROTOCOL      = 1,
 
     // The service's beacon (protocol/tunnel.md §18).
     NET_LOOK_AFTER_MS     = 10000, // link down this long: listen to beacons
     NET_FLASH_GAP_MS      = 60000, // a moved address is stored at most this often
-    NET_BEACON_CHECKS     = 16,    // datagrams checked per second, at most
+    // Well-formed datagrams checked per second, at most: all sources, and
+    // each source address (of the few kept track of). Others don't count.
+    NET_BEACON_CHECKS     = 256,
+    NET_BEACON_PER_SOURCE = 16,
+    NET_BEACON_SOURCES    = 8,
+    // A beacon further ahead of the last one accepted since start-up than
+    // this (plus the time since) is refused (§18 rule 3).
+    NET_BEACON_AHEAD_S    = 86400,
     NET_REPLAY_SIZE       = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
 };
 
@@ -125,6 +137,16 @@ static uint32_t         net_checks;        // in the second from net_check_secon
 static uint32_t         net_beacons_accepted;
 static uint32_t         net_beacons_refused;
 static uint32_t         net_moves;
+// The last beacon accepted was accepted since start-up (not loaded from
+// flash), at this time: bounds how far ahead the next may be.
+static bool             net_replay_live;
+static uint32_t         net_replay_ms;
+// Checks per source address in the second from net_check_second_ms.
+static uint32_t         net_source_address[NET_BEACON_SOURCES];
+static uint32_t         net_source_checks[NET_BEACON_SOURCES];
+static int              net_sources;
+// When a record last opened, while connected.
+static uint32_t         net_record_ms;
 
 // =============================================================================
 // Helpers
@@ -320,15 +342,18 @@ static int net_open_record(void)
                 continue; // keys are only ever set over USB
             }
             tunnel_node_on_frame(&frame);
+            if (net_state != NET_READY) {
+                return 0; // the frame closed the link: the buffer is gone
+            }
         }
     }
+    net_record_ms = net_now_ms();
     return (int)(2 + length);
 }
 
 static void net_consume(size_t count)
 {
-    memmove(net_rx_buffer, &net_rx_buffer[count], net_rx_used - count);
-    net_rx_used -= count;
+    net_rx_used = rx_buffer_consume(net_rx_buffer, net_rx_used, count);
 }
 
 static void net_process(void)
@@ -344,6 +369,7 @@ static void net_process(void)
         net_consume(NET_NONCE_SIZE);
         tunnel_reader_init(&net_reader);
         net_set_state(NET_READY);
+        net_record_ms = net_now_ms();
         net_connections++;
         printf("[net] connected to the service\n");
     }
@@ -353,7 +379,7 @@ static void net_process(void)
             net_close("a frame failed to open (wrong key?)");
             return;
         }
-        if (size == 0) {
+        if (size == 0 || net_state != NET_READY) {
             return;
         }
         net_consume((size_t)size);
@@ -568,12 +594,45 @@ static void net_move(const beacon_t *beacon)
     net_next_try_ms = net_now_ms();
 }
 
+// Counts one well-formed datagram from `from` against the budgets (rule 4).
+// False: over a budget, dropped unchecked.
+static bool net_beacon_budget(const ip_addr_t *from)
+{
+    uint32_t now = net_now_ms();
+    if (now - net_check_second_ms >= 1000) {
+        net_check_second_ms = now;
+        net_checks          = 0;
+        net_sources         = 0;
+    }
+    if (net_checks >= NET_BEACON_CHECKS) {
+        return false; // a flood: the rest of this second is dropped unchecked
+    }
+    // Only for rate limiting: the source address isn't authenticated.
+    uint32_t source = from != NULL && IP_IS_V4(from) ? ip4_addr_get_u32(ip_2_ip4(from)) : 0;
+    int      i      = 0;
+    while (i < net_sources && net_source_address[i] != source) {
+        i++;
+    }
+    if (i == net_sources && net_sources < NET_BEACON_SOURCES) {
+        net_source_address[i] = source;
+        net_source_checks[i]  = 0;
+        net_sources++;
+    }
+    if (i < net_sources) {
+        if (net_source_checks[i] >= NET_BEACON_PER_SOURCE) {
+            return false; // one sender's flood doesn't use up the rest
+        }
+        net_source_checks[i]++;
+    }
+    net_checks++;
+    return true;
+}
+
 static void net_on_beacon(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *from,
                           u16_t from_port)
 {
     (void)arg;
     (void)pcb;
-    (void)from; // not authenticated: only the beacon's own fields count
     (void)from_port;
     uint8_t data[BEACON_SIZE];
     size_t  length = p->tot_len;
@@ -584,21 +643,26 @@ static void net_on_beacon(void *arg, struct udp_pcb *pcb, struct pbuf *p, const 
     if (!net_looking()) {
         return;
     }
-    uint32_t now = net_now_ms();
-    if (now - net_check_second_ms >= 1000) {
-        net_check_second_ms = now;
-        net_checks          = 0;
-    }
-    if (++net_checks > NET_BEACON_CHECKS) {
-        return; // a flood: the rest of this second is dropped unchecked
-    }
     beacon_t beacon;
-    if (length != sizeof data || !beacon_parse(data, length, &beacon) ||
-        !net_beacon_verified(data, &beacon) || !beacon_fresh(&net_replay, &beacon)) {
+    if (length != sizeof data || !beacon_parse(data, length, &beacon)) {
+        net_beacons_refused++; // costs nothing to refuse: not counted
+        return;
+    }
+    if (!net_beacon_budget(from)) {
+        return;
+    }
+    uint32_t ahead_s = NET_BEACON_AHEAD_S;
+    if (net_replay_live) {
+        ahead_s += (net_now_ms() - net_replay_ms) / 1000;
+    }
+    if (!net_beacon_verified(data, &beacon) || !beacon_fresh(&net_replay, &beacon) ||
+        (net_replay_live && !beacon_not_too_far_ahead(&net_replay, &beacon, ahead_s))) {
         net_beacons_refused++;
         return;
     }
     beacon_accept(&net_replay, &beacon);
+    net_replay_live = true;
+    net_replay_ms   = net_now_ms();
     net_beacons_accepted++;
     uint16_t port = (uint16_t)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8));
     if (memcmp(&net_setup[NET_KEY_SIZE], beacon.address, 4) != 0 || port != beacon.port) {
@@ -638,7 +702,9 @@ static void net_on_timer(btstack_timer_source_t *timer)
         net_flush_pending();
     }
     if (net_state != NET_IDLE) {
-        if (on_usb) {
+        if (net_state == NET_READY && now - net_record_ms > NET_SILENCE_MS) {
+            net_close("nothing from the service for 5 s");
+        } else if (on_usb) {
             net_close("the service is on USB");
         } else if (!wifi_up) {
             net_close("Wi-Fi down");
@@ -689,6 +755,7 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     // A new setup forgets beacons: the next service's clock may be behind.
     tlv->delete_tag(context, NET_REPLAY_TAG);
     memset(&net_replay, 0, sizeof net_replay);
+    net_replay_live = false;
     net_store_due = false;
     net_close(NULL); // a new key: any old connection is stale
     net_next_try_ms = net_now_ms();

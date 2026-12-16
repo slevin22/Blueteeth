@@ -274,15 +274,15 @@ static uint8_t pairing_refusal(bool is_le, uint8_t address_type, const uint8_t a
 }
 
 // Pairs a device that is in pairing mode, as PAIR does: connects to it and
-// pairs. A refusal is answered with PAIR_RESULT.
-static void pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t address[6],
+// pairs. A refusal is answered with PAIR_RESULT. Returns whether it started.
+static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t address[6],
                           uint8_t origin)
 {
     bool    is_le  = transport == TUNNEL_TRANSPORT_LE;
     uint8_t status = pairing_refusal(is_le, address_type, address);
     if (status != TUNNEL_PAIR_OK) {
         pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, address, status);
-        return;
+        return false;
     }
     discovery_stop(TUNNEL_SCAN_DONE_PAIRING);
 
@@ -298,12 +298,14 @@ static void pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t
                             : hid_classic_pair(pairing.address);
     if (started != ERROR_CODE_SUCCESS) {
         pairing_finish(pairing_result_for(started));
+        return false;
     }
+    return true;
 }
 
 static void pairing_on_pair(const tunnel_pair_t *pair)
 {
-    pairing_begin(pair->transport, pair->address_type, pair->address, PAIRING_FROM_WINDOW);
+    (void)pairing_begin(pair->transport, pair->address_type, pair->address, PAIRING_FROM_WINDOW);
 }
 
 static void pairing_on_input(const tunnel_pair_prompt_t *input)
@@ -427,6 +429,15 @@ static bool pairing_asked_is(const uint8_t address[6])
     return pairing_asked.active && memcmp(pairing_asked.address, address, BD_ADDR_LEN) == 0;
 }
 
+// Not asked about again for a minute: refused, or allowed but it couldn't
+// be paired (so a device that keeps asking isn't asked about again and again).
+static void pairing_refuse_for_a_while(const uint8_t address[6])
+{
+    pairing_asked.refused = true;
+    memcpy(pairing_asked.refused_address, address, BD_ADDR_LEN);
+    pairing_asked.refused_until_ms = btstack_run_loop_get_time_ms() + PAIRING_REFUSED_MS;
+}
+
 // Ends the question. Not allowed: the device is refused, and not asked
 // about again for a minute.
 static void pairing_ask_end(bool allowed)
@@ -437,9 +448,7 @@ static void pairing_ask_end(bool allowed)
     btstack_run_loop_remove_timer(&pairing_asked.timer);
     pairing_asked.active = false;
     if (!allowed) {
-        pairing_asked.refused = true;
-        memcpy(pairing_asked.refused_address, pairing_asked.address, BD_ADDR_LEN);
-        pairing_asked.refused_until_ms = btstack_run_loop_get_time_ms() + PAIRING_REFUSED_MS;
+        pairing_refuse_for_a_while(pairing_asked.address);
         printf("[pair] %s: refused, not paired here\n", bd_addr_to_str(pairing_asked.address));
         if (pairing_asked.transport == TUNNEL_TRANSPORT_CLASSIC) {
             hid_classic_unknown_answer(pairing_asked.address, false);
@@ -466,8 +475,18 @@ static void pairing_on_allowed(void)
     bool is_le = transport == TUNNEL_TRANSPORT_LE;
 
     if (is_le) {
+        // Can't pair it now (the node full, say): refused for a while, as
+        // for a No, so it isn't asked about again at its next advertisement.
+        uint8_t status = pairing_refusal(true, address_type, address);
+        if (status != TUNNEL_PAIR_OK) {
+            pairing_ask_end(false);
+            pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, address, status);
+            return;
+        }
         pairing_ask_end(true);
-        pairing_begin(transport, address_type, address, PAIRING_FROM_ASKED);
+        if (!pairing_begin(transport, address_type, address, PAIRING_FROM_ASKED)) {
+            pairing_refuse_for_a_while(address);
+        }
         return;
     }
     // Its link already counts against the device limit, checked when it was
@@ -656,7 +675,7 @@ bool pairing_button_busy(void)
 void pairing_button_found(uint8_t transport, uint8_t address_type, const uint8_t address[6])
 {
     pairing_button_looking = false;
-    pairing_begin(transport, address_type, address, PAIRING_FROM_BUTTON);
+    (void)pairing_begin(transport, address_type, address, PAIRING_FROM_BUTTON);
 }
 
 void pairing_button_ended(uint8_t status)
@@ -688,6 +707,14 @@ bool pairing_unknown_may_ask(const uint8_t address[6])
 {
     if (node_settings_unknown_devices() != TUNNEL_UNKNOWN_DEVICES_ASK ||
         !tunnel_node_service_present() || pairing.active) {
+        return false;
+    }
+    // No room for another device: not asked about (it couldn't be paired).
+    // A Classic device already let in has its link counted already.
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+    if (!node_settings_device_allowed() &&
+        hci_connection_for_bd_addr_and_type(target, BD_ADDR_TYPE_ACL) == NULL) {
         return false;
     }
     if (pairing_asked.active) {

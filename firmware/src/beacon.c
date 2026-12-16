@@ -80,6 +80,15 @@ bool beacon_fresh(const beacon_replay_t *last, const beacon_t *beacon)
     return memcmp(beacon->nonce, last->nonce, BEACON_NONCE_SIZE) != 0;
 }
 
+bool beacon_not_too_far_ahead(const beacon_replay_t *last, const beacon_t *beacon,
+                              uint32_t ahead_s)
+{
+    if (!last->any || beacon->timestamp <= last->timestamp) {
+        return true;
+    }
+    return beacon->timestamp - last->timestamp <= ahead_s;
+}
+
 void beacon_accept(beacon_replay_t *last, const beacon_t *beacon)
 {
     last->any       = true;

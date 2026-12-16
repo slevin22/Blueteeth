@@ -283,7 +283,10 @@ static bool tunnel_node_on_wifi_setup(const tunnel_frame_t *frame)
 {
     const uint8_t *p = frame->payload;
     size_t         n = frame->length;
-    if (n < 2 || p[0] > 32 || n != (size_t)2 + p[0] + p[1 + p[0]] || p[1 + p[0]] > 63) {
+    // The ssid's length first: the password's length byte is read only once
+    // it's known to be there.
+    if (n < 2 || p[0] > 32 || n < (size_t)2 + p[0] || p[1 + p[0]] > 63 ||
+        n != (size_t)2 + p[0] + p[1 + p[0]]) {
         return false;
     }
     if (p[0] == 0) {

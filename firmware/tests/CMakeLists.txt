@@ -55,3 +55,13 @@ target_compile_definitions(test_beacon PRIVATE
     _CRT_SECURE_NO_WARNINGS # fopen and sscanf are fine in a test
 )
 add_test(NAME beacon COMMAND test_beacon)
+
+add_executable(test_classic_pending test_classic_pending.c ${FIRMWARE_SRC}/classic_pending.c)
+target_include_directories(test_classic_pending PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_classic_pending PRIVATE ${TEST_WARNINGS})
+add_test(NAME classic_pending COMMAND test_classic_pending)
+
+add_executable(test_rx_buffer test_rx_buffer.c ${FIRMWARE_SRC}/rx_buffer.c)
+target_include_directories(test_rx_buffer PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_rx_buffer PRIVATE ${TEST_WARNINGS})
+add_test(NAME rx_buffer COMMAND test_rx_buffer)

@@ -331,8 +331,11 @@ make two keys, each HMAC-SHA256(node key, label ‖ node nonce ‖ service nonce
 bytes of ChaCha20-Poly1305 ciphertext with its 16-byte tag at the end. The plaintext is tunnel
 bytes (whole frames, read as in §3). The nonce is the record count in that direction (u64 LE,
 from 0) followed by four zero bytes; no associated data. A record that fails to open, a length
-over the largest frame plus 16, or no nonce within 5 s closes the connection. Both sides
-reconnect from scratch, with fresh nonces, every time.
+over the largest frame plus 16, or no nonce within 5 s closes the connection. From firmware
+0.11.12 the node also closes a connected link that brings no record for 5 s (the service sends
+`PING` every 200 ms), so a half-open connection (the PC asleep, or moved by DHCP) is noticed and
+the node reconnects, and listens to beacons (§18). Both sides reconnect from scratch, with fresh
+nonces, every time.
 
 **Wi-Fi setup (firmware 0.8.2).** Over USB only, like `NET_SETUP`:
 
@@ -733,6 +736,13 @@ range is skipped like an unknown key):
   - Refuse, or no answer in time: the request is turned down and a Classic device disconnected,
     as without asking; the same device isn't asked about again for 60 s (refused at once). A
     device that leaves while asked about ends the question; its next try asks again.
+  - From firmware 0.11.12: a node at its device limit doesn't ask (an LE device is ignored, as
+    without asking), and an Allow that the node then can't pair (busy, table full, can't
+    connect) counts as a refusal for the 60 s. A Classic device let in that hasn't asked to pair
+    within 20 s is disconnected. Each Classic connection request let in is kept by its address
+    until its connection completes, so two devices connecting at once can't swap places; a
+    Classic link that completes without one (and isn't a bonded device, or one being paired from
+    the window) is disconnected, and refused any pairing it asks for meanwhile.
   - Never allowed without an answer: the node doesn't announce an unknown Classic device that
     the owner didn't allow, even if it got that far.
   - `UNKNOWN_ANSWER` with a payload under 7 bytes or another answer is answered `ERROR` 2. Older
@@ -783,15 +793,24 @@ least **10 s** (since it was last connected, or since start-up), checks each dat
    the same timestamp, its nonce is a different one. The node keeps the last accepted
    timestamp and nonce in RAM, and in flash with every address it stores, so beacons from
    before the last move are refused after a restart too. A `NET_SETUP` forgets them (the next
-   service's clock may be behind).
-4. The node checks at most 16 datagrams a second; the rest of that second are dropped.
+   service's clock may be behind). From firmware 0.11.12, when the last accepted beacon was
+   accepted since the node started, a beacon dated more than a day (86400 s) plus the time
+   since then ahead of it is refused too, so a beacon dated far ahead (made with a stolen key)
+   can't make every genuine one stale. A node that accepted such a beacon anyway (after a
+   restart, or before 0.11.12) is cleared by a `NET_SETUP` over USB.
+4. The node checks at most 256 well-formed datagrams a second (exactly 39 bytes, passing rule
+   1), and at most 16 a second from any one source address; the rest are dropped unchecked.
+   Malformed datagrams cost nothing and don't count (firmware 0.11.11: 16 datagrams a second,
+   all counted, so any host on the LAN could starve the genuine beacons). The source address
+   is used only for this limit.
 
 An accepted beacon whose address or port is what the node already has changes nothing. One
 with another address or port is **the service moved**: the node logs `[net] service moved to
 a.b.c.d:port`, stores the address and port in place of the old ones (the same flash record as
 `NET_SETUP`; the key is never changed by a beacon), and connects there at once. Flash is
 written at most once a minute: a second move within the minute is used at once and stored when
-the minute is up. The UDP source address is not used (it isn't authenticated).
+the minute is up. The UDP source address is not authenticated: it is used only for rule 4's
+limit, never as the service's address.
 
 **Node setting** (§13):
 
@@ -814,7 +833,8 @@ refused.
   can finish the handshake without the key (§8), until the service's next beacon, which is
   newer, moves it back: a delay, never a takeover.
 - The service's clock going backwards (more than the gap since the last accepted beacon)
-  makes its nodes refuse beacons until it catches up; a `NET_SETUP` over USB clears that.
+  makes its nodes refuse beacons until it catches up; a `NET_SETUP` over USB clears that, as it
+  clears a beacon dated far ahead that a node accepted (rule 3).
 
 **Test vectors.** `discovery-vectors.txt`, read by the firmware's host test and the service's
 Rust test. All hex; numbers decimal:

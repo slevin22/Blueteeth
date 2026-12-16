@@ -15,6 +15,7 @@
 
 #include "bonds.h"
 #include "btstack.h"
+#include "classic_pending.h"
 #include "node_settings.h"
 #include "pairing.h"
 #include "report_log.h"
@@ -33,6 +34,9 @@ enum {
     HID_CLASSIC_NAME_MAX = 68,
     // How long a device's announcement waits for its name.
     HID_CLASSIC_NAME_WAIT_MS = 3000,
+    // How long an unknown device let in (§17) has to ask to pair before
+    // its link is dropped.
+    HID_CLASSIC_UNKNOWN_WAIT_MS = 20000,
 };
 
 // Device ID profile 1.3 attributes (PnP Information record).
@@ -104,6 +108,8 @@ typedef struct {
     // §17: an unknown device (no link key here) let in to ask the owner.
     bool                                    unknown;
     bool                                    allowed; // ...and the owner allowed it
+    // Not let in as an incoming device, nor one we connected to: never paired.
+    bool                                    refused;
     uint8_t                                 held;    // HID_CLASSIC_HELD_* waiting for the answer
     uint32_t                                held_value;
     uint32_t                                class_of_device; // from its connection request
@@ -111,19 +117,17 @@ typedef struct {
     char                                    name[HID_CLASSIC_NAME_MAX + 1];
     btstack_context_callback_registration_t sdp_request;
     btstack_timer_source_t                  name_timer;
+    btstack_timer_source_t                  unknown_timer; // asks to pair in time, or is dropped
 } hid_classic_link_t;
 
 static uint8_t            hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
 static hid_classic_link_t hid_classic_links[HID_CLASSIC_MAX_LINKS];
 static int                hid_classic_open;
-// The last device whose connection request we accepted: its link is the
-// incoming one whose signal is checked (room.h).
-static bd_addr_t hid_classic_incoming;
-static bool      hid_classic_incoming_pending;
-// ...and whether it's an unknown device let in to ask the owner (§17), with
-// the class of device from its request.
-static bool      hid_classic_incoming_unknown;
-static uint32_t  hid_classic_incoming_class;
+// Devices whose connection requests we accepted, until their connections
+// complete: their links are the incoming ones whose signal is checked
+// (room.h), and whether each is an unknown device let in to ask the owner
+// (§17), with the class of device from its request.
+static classic_pending_t hid_classic_incoming;
 
 // The one outgoing connection being retried with the boot fallback.
 static bd_addr_t              hid_classic_fallback_address;
@@ -190,6 +194,7 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
             link->signal_ok        = true;
             link->unknown          = false;
             link->allowed          = false;
+            link->refused          = false;
             link->held             = HID_CLASSIC_HELD_NONE;
             link->held_value       = 0;
             link->class_of_device  = 0;
@@ -213,7 +218,7 @@ static void hid_classic_maybe_announce(hid_classic_link_t *link)
         !link->name_done || !link->signal_ok) {
         return;
     }
-    if (link->unknown && !link->allowed) {
+    if ((link->unknown && !link->allowed) || link->refused) {
         return; // never without the owner's yes (it can't get this far unpaired anyway)
     }
     link->announced = true;
@@ -423,15 +428,49 @@ static bool hid_classic_is_bonded(const bd_addr_t address)
     return bonded;
 }
 
+// Says no to what `address` asked (HID_CLASSIC_HELD_*).
+static void hid_classic_refuse(const bd_addr_t address, uint8_t what)
+{
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+    if (what == HID_CLASSIC_HELD_PIN) {
+        gap_pin_code_negative(target);
+    } else if (what == HID_CLASSIC_HELD_CONFIRM) {
+        gap_ssp_confirmation_negative(target);
+    } else if (what == HID_CLASSIC_HELD_PASSKEY) {
+        gap_ssp_passkey_negative(target);
+    }
+}
+
+// An unknown device let in (§17) that hasn't asked to pair in time: dropped.
+static void hid_classic_on_unknown_timeout(btstack_timer_source_t *timer)
+{
+    hid_classic_link_t *link = btstack_run_loop_get_timer_context(timer);
+    if (link->used && link->unknown && !link->allowed && link->held == HID_CLASSIC_HELD_NONE) {
+        printf("[classic] %s didn't ask to pair; dropped\n", bd_addr_to_str(link->address));
+        gap_disconnect(link->handle);
+    }
+}
+
 // An unknown device asks to pair (§17): `what` (HID_CLASSIC_HELD_*) waits
 // while the owner is asked. Returns true if the caller mustn't answer it:
 // held, or refused here and now. False: not an unknown device, or allowed.
 static bool hid_classic_hold(const bd_addr_t address, uint8_t what, uint32_t value)
 {
     hid_classic_link_t *link = hid_classic_link_by_address(address);
+    // A link not tracked here (the table full), or one not let in: it never
+    // pairs, unless it's the device being paired from the window.
+    if ((link == NULL || link->refused) && !pairing_expects(address)) {
+        hid_classic_refuse(address, what);
+        if (link != NULL) {
+            gap_disconnect(link->handle);
+        }
+        return true;
+    }
     if (link == NULL || !link->unknown || link->allowed) {
         return false;
     }
+    btstack_run_loop_remove_timer(&link->unknown_timer); // it asked
     bool asked       = link->held != HID_CLASSIC_HELD_NONE;
     link->held       = what;
     link->held_value = value;
@@ -486,10 +525,11 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
         printf("[classic] %s: refused, not paired here\n", bd_addr_to_str(address));
         return 0;
     }
-    memcpy(hid_classic_incoming, address, BD_ADDR_LEN);
-    hid_classic_incoming_pending = true;
-    hid_classic_incoming_unknown = unknown;
-    hid_classic_incoming_class   = 0;
+    if (!classic_pending_add(&hid_classic_incoming, address, unknown,
+                             btstack_run_loop_get_time_ms())) {
+        printf("[classic] %s: refused, too many connections starting\n", bd_addr_to_str(address));
+        return 0;
+    }
     return 1;
 }
 
@@ -540,43 +580,54 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     case HCI_EVENT_CONNECTION_REQUEST:
         // After the filter above: the class of device, for asking the owner.
         hci_event_connection_request_get_bd_addr(packet, address);
-        if (hid_classic_incoming_pending &&
-            memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0) {
-            hid_classic_incoming_class = hci_event_connection_request_get_class_of_device(packet);
-        }
+        classic_pending_set_class(&hid_classic_incoming, address,
+                                  hci_event_connection_request_get_class_of_device(packet));
         break;
 
-    case HCI_EVENT_CONNECTION_COMPLETE:
+    case HCI_EVENT_CONNECTION_COMPLETE: {
         hci_event_connection_complete_get_bd_addr(packet, address);
-        if (hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
-            hci_con_handle_t    handle = hci_event_connection_complete_get_connection_handle(packet);
-            hid_classic_link_t *link   = hid_classic_link_add(handle, address);
-            // A device reconnecting to us: check its signal before announcing
-            // it (room.h). Not our own connections (pairing).
-            bool incoming = hid_classic_incoming_pending &&
-                            memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0;
-            if (incoming) {
-                hid_classic_incoming_pending = false;
-                if (link != NULL && hid_classic_incoming_unknown) {
-                    link->unknown         = true;
-                    link->class_of_device = hid_classic_incoming_class;
-                    printf("[classic] %s isn't paired here; the owner is asked if it pairs\n",
-                           bd_addr_to_str(address));
-                }
-            }
-            if (link != NULL && incoming && room_classic_check_start(handle, address)) {
-                link->signal_ok = false;
-            }
-            pairing_connected(address, handle);
-            hid_classic_request_names();
-        } else {
-            if (hid_classic_incoming_pending &&
-                memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0) {
-                hid_classic_incoming_pending = false;
-            }
+        // A device reconnecting to us: check its signal before announcing
+        // it (room.h). Not our own connections (pairing).
+        classic_pending_entry_t entry;
+        bool incoming = classic_pending_take(&hid_classic_incoming, address,
+                                             btstack_run_loop_get_time_ms(), &entry);
+        if (hci_event_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
             pairing_failed(address, hci_event_connection_complete_get_status(packet));
+            break;
         }
+        hci_con_handle_t    handle = hci_event_connection_complete_get_connection_handle(packet);
+        hid_classic_link_t *link   = hid_classic_link_add(handle, address);
+        if (link == NULL) {
+            // Can't be tracked, so can't be held for the owner: dropped.
+            printf("[classic] %s: dropped, no room to track its link\n", bd_addr_to_str(address));
+            gap_disconnect(handle);
+            break;
+        }
+        if (incoming && entry.unknown) {
+            link->unknown         = true;
+            link->class_of_device = entry.class_of_device;
+            printf("[classic] %s isn't paired here; the owner is asked if it pairs\n",
+                   bd_addr_to_str(address));
+            btstack_run_loop_set_timer_handler(&link->unknown_timer,
+                                               &hid_classic_on_unknown_timeout);
+            btstack_run_loop_set_timer_context(&link->unknown_timer, link);
+            btstack_run_loop_set_timer(&link->unknown_timer, HID_CLASSIC_UNKNOWN_WAIT_MS);
+            btstack_run_loop_add_timer(&link->unknown_timer);
+        } else if (!incoming && !pairing_expects(address) && !hid_classic_is_bonded(address)) {
+            // Not a request we accepted (or it went stale), nor our own
+            // connection to a device being paired: it may not pair.
+            link->refused = true;
+            printf("[classic] %s: not let in as a device to ask about; dropped\n",
+                   bd_addr_to_str(address));
+            gap_disconnect(handle);
+        }
+        if (incoming && room_classic_check_start(handle, address)) {
+            link->signal_ok = false;
+        }
+        pairing_connected(address, handle);
+        hid_classic_request_names();
         break;
+    }
 
     case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
         hid_classic_on_name(packet);
@@ -673,6 +724,7 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         if (link != NULL) {
             link->used = false;
             btstack_run_loop_remove_timer(&link->name_timer);
+            btstack_run_loop_remove_timer(&link->unknown_timer);
         }
         hid_classic_request_names(); // a request for it may have been refused
         break;
@@ -895,15 +947,10 @@ void hid_classic_unknown_answer(const uint8_t address[6], bool allow)
     uint8_t  held  = link->held;
     uint32_t value = link->held_value;
     link->held     = HID_CLASSIC_HELD_NONE;
+    btstack_run_loop_remove_timer(&link->unknown_timer);
     if (!allow) {
         // Say no to what it asked, and drop it.
-        if (held == HID_CLASSIC_HELD_PIN) {
-            gap_pin_code_negative(target);
-        } else if (held == HID_CLASSIC_HELD_CONFIRM) {
-            gap_ssp_confirmation_negative(target);
-        } else if (held == HID_CLASSIC_HELD_PASSKEY) {
-            gap_ssp_passkey_negative(target);
-        }
+        hid_classic_refuse(target, held);
         gap_disconnect(link->handle);
         return;
     }
