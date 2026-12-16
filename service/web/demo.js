@@ -13,11 +13,11 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true },
+    features: { settings: true, pairing: false, forget: false, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true },
     boot_boards: [],
-    firmware_available: '0.9.4',
+    firmware_available: '0.9.5',
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.8.3', bluetooth: { enabled: null, wanted: true, supported: false }, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.9.5', bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
       { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
     ],
@@ -85,14 +85,48 @@ export function createBackend() {
   // A new board turns up in boot mode a few seconds in, for the Firmware page's Flash Roamba.
   setTimeout(() => { state.boot_boards.push({ drive: 'E', board: 'RP2350', state: 'ready', error: null, serial: null, version: null }); }, 4000);
 
+  // Signal readings (LINK_QUALITY): once a second for each connected device, only from nodes on 0.9.5 or later.
+  // The Xbox controller was in the Living room until 5 minutes ago; it's now on the Bedroom node, which is
+  // still on 0.9.2 and so sends none until it's updated from the Firmware page.
+  const WINDOW = 10 * 60 * 1000;
+  const sig = {}; // address -> [{ t, v, node }]
+  const base = {}; // address -> the dBm its readings wander around
+  const fwNum = (fw) => { const v = (fw || '0.0.0').split('.').map(Number); return v[0] * 1e6 + v[1] * 1e3 + v[2]; };
+  const reports = (serial) => { const n = state.nodes.find((x) => x.serial === serial); return !!(n && n.plugged_in && fwNum(n.firmware) >= 9005); };
+  function seedSignal() {
+    const now = Date.now();
+    for (const d of state.devices) {
+      if (typeof d.rssi === 'number') base[d.address] = d.name === 'Xbox Wireless Controller' ? -64 : d.rssi;
+      const a = (sig[d.address] = []);
+      if (d.name === 'Xbox Wireless Controller') {
+        for (let i = 600; i > 300; i--) a.push({ t: now - i * 1000, v: Math.round(-58 - ((600 - i) / 300) * 26 + Math.sin(i * 1.7) * 2), node: A });
+      } else if (d.connected && reports(d.node) && base[d.address] != null) {
+        for (let i = 600; i > 0; i--) a.push({ t: now - i * 1000, v: Math.round(base[d.address] + Math.sin(i / 40 + base[d.address]) * 4 + Math.sin(i * 1.3) * 1.5), node: d.node });
+      }
+    }
+  }
+  function readSignal() {
+    const now = Date.now();
+    for (const d of state.devices) {
+      const a = (sig[d.address] ||= []);
+      if (d.connected && reports(d.node) && base[d.address] != null) {
+        const last = a.length && a[a.length - 1].node === d.node ? a[a.length - 1].v : base[d.address];
+        const v = Math.max(-95, Math.min(-35, Math.round(last + (base[d.address] - last) * 0.1 + (Math.random() - 0.5) * 4)));
+        a.push({ t: now, v, node: d.node });
+        d.rssi = v;
+      } else d.rssi = null;
+      while (a.length && now - a[0].t > WINDOW) a.shift();
+    }
+  }
+  seedSignal();
+  readSignal();
+
   const clone = (x) => JSON.parse(JSON.stringify(x));
   const subs = { state: [], log: [] };
   let timer = null;
 
   function tick() {
-    for (const d of state.devices) {
-      if (d.connected && typeof d.rssi === 'number') d.rssi = Math.max(-95, Math.min(-35, d.rssi + Math.round((Math.random() - 0.5) * 3)));
-    }
+    readSignal();
     for (const n of state.nodes) if (n.plugged_in) n.frames_per_s = Math.round((n.frames_per_s + (Math.random() - 0.5) * 8) * 10) / 10;
     subs.state.forEach((f) => f(clone(state)));
   }
@@ -105,27 +139,23 @@ export function createBackend() {
   return {
     seedHistory() {
       const out = {};
-      const xb = state.devices.find((d) => d.name === 'Xbox Wireless Controller').address;
-      const now = Date.now();
-      out[xb] = [];
-      for (let i = 0; i < 300; i += 3) {
-        const t = now - (300 - i) * 1000;
-        const living = i < 150;
-        const v = living ? -58 - (i / 150) * 26 : -64 + Math.sin(i) * 3;
-        out[xb].push({ t, v: Math.round(v + Math.sin(i * 1.7) * 2), node: living ? A : B });
-      }
-      for (const d of state.devices) {
-        if (typeof d.rssi === 'number' && !out[d.address]) {
-          out[d.address] = [];
-          for (let i = 0; i < 300; i += 3) out[d.address].push({ t: now - (300 - i) * 1000, v: Math.round(d.rssi + Math.sin(i * 0.9 + d.rssi) * 3), node: d.node });
-        }
-      }
+      for (const [k, a] of Object.entries(sig)) out[k] = a.map((p) => ({ ...p }));
       return out;
     },
     async get(path) {
       const { p, q } = route(path);
       if (p === '/state') return clone(state);
       if (p === '/settings') return clone(settings);
+      if (p === '/signal') {
+        const a = sig[(q.get('device') || '').toUpperCase()] || [];
+        const nodes = [];
+        for (const pt of a) {
+          let n = nodes.find((x) => x.node === pt.node);
+          if (!n) nodes.push((n = { node: pt.node, points: [] }));
+          n.points.push([pt.t, pt.v]);
+        }
+        return { device: q.get('device'), window_s: 600, nodes };
+      }
       if (p === '/log') { const a = Number(q.get('after') || 0); return { lines: log.filter((l) => l.seq > a) }; }
       throw Object.assign(new Error('Not found'), { status: 404 });
     },

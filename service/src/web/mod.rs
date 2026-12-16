@@ -9,6 +9,7 @@
 //! - [`token`]: the window token the tray hands to the page.
 //! - [`assets`]: the page's files, built in.
 //! - [`boards`]: boards in boot mode, and flashing Roamba onto them.
+//! - [`signal`]: each device's signal over the last ten minutes.
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -35,6 +36,7 @@ pub mod http;
 pub mod logs;
 pub mod model;
 pub mod settings;
+pub mod signal;
 pub mod time;
 pub mod token;
 

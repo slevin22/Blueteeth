@@ -1,5 +1,27 @@
-import { store, patchSettings, emit } from '../api.js';
-import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, visibleDevices, isPad } from '../dom.js';
+import { store, patchSettings, emit, fetchSignal } from '../api.js';
+import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad } from '../dom.js';
+import { isOlder } from './nodes.js';
+
+// The first node firmware that reports signal strength (LINK_QUALITY).
+const SIGNAL_FIRMWARE = '0.9.5';
+const POLL_MS = 3000;
+
+// The chosen device's history is fetched now and then while this page is open, not pushed with the state.
+let polled = null, timer = null;
+function follow(address) {
+  if (address !== polled) { polled = address; if (address) fetchSignal(address); }
+  if (timer) return;
+  timer = setInterval(() => {
+    if (!/^#\/signal\b/.test(location.hash)) { clearInterval(timer); timer = null; polled = null; return; }
+    if (polled && !document.hidden) fetchSignal(polled);
+  }, POLL_MS);
+}
+
+// "Node Bedroom", but not "Node Node 4C27".
+function nodeTitle(st, serial) {
+  const n = nodeName(st, serial) || '';
+  return /^node\b/i.test(n) ? n : 'Node ' + n;
+}
 
 const STYLES = [['var(--live)', ''], ['var(--brand)', '7 4'], ['var(--ok)', '2 4']];
 const X0 = 40, X1 = 636, WINDOW = 10 * 60 * 1000;
@@ -44,12 +66,24 @@ export default function signal({ chip }) {
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
   const weak = r?.weak_dbm ?? -80;
   const dis = !set;
+  if (f.signal) follow(d && d.address);
+  const nd = d && d.node ? nodeBySerial(st, d.node) : null;
+  const oldFw = !!(nd && nd.firmware && isOlder(nd.firmware, SIGNAL_FIRMWARE));
+  let fwNote = null;
+  if (f.signal && oldFw) {
+    fwNote = notice(nodeTitle(st, nd.serial) + ' needs firmware ' + SIGNAL_FIRMWARE + ' for signal readings — update it from the Firmware page.', 'info');
+    fwNote.lastChild.append(' ', h('a', { class: 'link', href: '#/firmware' }, 'Open Firmware'));
+  }
+  const hist = d ? (store.history[d.address] || []) : [];
+  const waiting = f.signal && d && !oldFw && !hist.some((p) => Date.now() - p.t <= WINDOW)
+    ? h('p', { class: 'sm muted' }, 'No readings for ' + devLabel(d) + ' yet. They arrive once a second from the node it’s connected to.') : null;
   const P = (o) => patchSettings({ roaming: o }, 'roaming');
 
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
       list.length ? group({ label: 'Device', value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
-    !f.signal ? notice('Signal readings aren’t built yet: the nodes don’t report signal strength so far.') : null,
+    !f.signal ? notice('This Roamba service doesn’t record signal readings. Update Roamba on this PC.') : null,
+    fwNote, waiting,
     chart(st, d, weak));
 
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },

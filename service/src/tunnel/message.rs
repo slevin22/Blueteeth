@@ -42,6 +42,7 @@ pub mod kind {
     pub const PONG: u8 = 0x21;
     pub const LOG: u8 = 0x22;
     pub const ERROR: u8 = 0x23;
+    pub const LINK_QUALITY: u8 = 0x24;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -67,6 +68,8 @@ pub const MAX_SSID: usize = 32;
 pub const MAX_WIFI_PASSWORD: usize = 63;
 /// Most networks in one `WIFI_SCAN_RESULT`.
 pub const MAX_SCAN_NETWORKS: usize = 24;
+/// `LINK_QUALITY` rssi meaning the node has no reading (§11).
+pub const RSSI_NOT_AVAILABLE: i8 = 127;
 
 // =============================================================================
 // Types
@@ -391,6 +394,15 @@ pub enum Message {
         /// On (1) or off (0).
         enabled: bool,
     },
+    /// Node → service: a connected device's signal (firmware 0.9.5,
+    /// `protocol/tunnel.md` §11), once a second for each device.
+    LinkQuality {
+        /// The node's index for the device.
+        dev: u8,
+        /// dBm as the node's controller reports it; [`RSSI_NOT_AVAILABLE`]
+        /// when it has none (see [`Message::link_quality_dbm`]).
+        rssi: i8,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -584,6 +596,7 @@ impl Message {
             Self::UpdateDone { .. } => kind::UPDATE_DONE,
             Self::BluetoothSet { .. } => kind::BLUETOOTH_SET,
             Self::BluetoothState { .. } => kind::BLUETOOTH_STATE,
+            Self::LinkQuality { .. } => kind::LINK_QUALITY,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -764,11 +777,21 @@ impl Message {
             kind::BLUETOOTH_STATE => Self::BluetoothState {
                 enabled: c.u8()? != 0,
             },
+            kind::LINK_QUALITY => Self::LinkQuality {
+                dev: c.u8()?,
+                rssi: i8::from_le_bytes([c.u8()?]),
+            },
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
             },
         })
+    }
+
+    /// A `LINK_QUALITY` rssi as dBm: `None` for [`RSSI_NOT_AVAILABLE`].
+    #[must_use]
+    pub fn link_quality_dbm(rssi: i8) -> Option<i8> {
+        (rssi != RSSI_NOT_AVAILABLE).then_some(rssi)
     }
 
     /// The payload to send for this message.
@@ -952,6 +975,10 @@ impl Message {
             Self::BluetoothSet { enabled } | Self::BluetoothState { enabled } => {
                 out.push(u8::from(*enabled));
             }
+            Self::LinkQuality { dev, rssi } => {
+                out.push(*dev);
+                out.extend_from_slice(&rssi.to_le_bytes());
+            }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
@@ -1092,6 +1119,27 @@ mod tests {
             Message::BluetoothState { enabled: false }
         );
         assert!(Message::decode(kind::BLUETOOTH_STATE, &[]).is_err());
+    }
+
+    #[test]
+    fn link_quality_matches_the_node() {
+        // dev 2, -67 dBm (0xBD).
+        let reading = Message::decode(kind::LINK_QUALITY, &[2, 0xBD]).unwrap();
+        assert_eq!(reading, Message::LinkQuality { dev: 2, rssi: -67 });
+        assert_eq!(reading.kind(), 0x24);
+        assert_eq!(reading.encode().unwrap(), [2, 0xBD]);
+        assert_eq!(Message::link_quality_dbm(-67), Some(-67));
+        // 127: no reading.
+        let none = Message::decode(kind::LINK_QUALITY, &[0, 0x7F]).unwrap();
+        assert_eq!(none, Message::LinkQuality { dev: 0, rssi: 127 });
+        assert_eq!(Message::link_quality_dbm(127), None);
+        assert_eq!(Message::link_quality_dbm(-128), Some(-128));
+        // Longer is fine (later fields), shorter isn't.
+        assert_eq!(
+            Message::decode(kind::LINK_QUALITY, &[1, 0xC4, 9]).unwrap(),
+            Message::LinkQuality { dev: 1, rssi: -60 }
+        );
+        assert!(Message::decode(kind::LINK_QUALITY, &[1]).is_err());
     }
 
     #[test]

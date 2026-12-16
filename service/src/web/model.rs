@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use super::settings::Config;
+use super::signal::SignalHistory;
 use super::time::rfc3339;
 use crate::profile::switch::gen2;
 use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
@@ -224,6 +225,8 @@ pub struct Model {
     pub nodes: Vec<NodeState>,
     /// Devices, in the order they first connected.
     pub devices: Vec<DeviceState>,
+    /// Each device's signal over the last ten minutes, by node.
+    pub signal: SignalHistory,
 }
 
 // =============================================================================
@@ -634,6 +637,22 @@ impl Model {
         }
     }
 
+    /// A node sent `LINK_QUALITY` for one of its devices: `dbm`, or `None`
+    /// when it had no reading. Kept under the device's address, so its
+    /// history carries on across nodes and reconnects.
+    pub fn link_quality(&mut self, serial: &str, dev: u8, dbm: Option<i8>, now: Instant) {
+        let Some(address) = self
+            .nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .and_then(|n| n.devs.get(&dev))
+            .cloned()
+        else {
+            return;
+        };
+        self.signal.record(&address, serial, dbm, now);
+    }
+
     /// An input report from a device: counts it, and keeps its latency
     /// (µs, if the clocks are synced) and battery.
     pub fn input_report(
@@ -715,7 +734,11 @@ impl Model {
             "pair_with": self.pair_with(device).map(|d| d.address.clone()),
             "reports_per_s": device.reports.per_s(now),
             "latency_ms": device.latency_us.map(|us| (us / 100.0).round() / 10.0),
-            "rssi": Value::Null,
+            "rssi": device
+                .node
+                .as_deref()
+                .filter(|_| device.connected)
+                .and_then(|node| self.signal.latest(&device.address, node, now)),
             "battery": device.battery,
             "settings": settings,
         })
@@ -784,7 +807,7 @@ impl Model {
                 "settings": true,
                 "pairing": false,
                 "forget": false,
-                "signal": false,
+                "signal": true,
                 "network": false,
                 "flashing": true,
                 "wifi_setup": true,
@@ -1102,6 +1125,39 @@ mod tests {
         assert_eq!(state["nodes"][0]["devices"], 3);
         assert_eq!(state["nodes"][0]["name"], "Node N1");
         assert_eq!(state["nodes"][0]["max_devices"], 5);
+    }
+
+    #[test]
+    fn link_quality_follows_the_device_across_nodes() {
+        let mut model = Model::default();
+        let t0 = Instant::now();
+        let pad = announced(3, 1, "Pro Controller", 0x2009);
+        connect(&mut model, "N1", &pad, "1-1");
+        model.link_quality("N1", 3, Some(-58), t0);
+        model.link_quality("N1", 9, Some(-40), t0); // unknown dev: ignored
+        let state = model.state_json(&Config::default(), &service(), t0);
+        assert_eq!(state["devices"][0]["rssi"], -58);
+        assert_eq!(state["features"]["signal"], true);
+
+        // Reconnects on another node under another index: same history.
+        model.device_disconnected("N1", 3);
+        let state = model.state_json(&Config::default(), &service(), t0);
+        assert_eq!(state["devices"][0]["rssi"], Value::Null);
+        let pad = announced(0, 1, "Pro Controller", 0x2009);
+        connect(&mut model, "N2", &pad, "2-1");
+        let t1 = t0 + Duration::from_secs(1);
+        model.link_quality("N2", 0, Some(-71), t1);
+        model.link_quality("N2", 0, None, t1 + Duration::from_secs(1));
+        let history = model
+            .signal
+            .json("AA:BB:CC:DD:EE:01", t1, SystemTime::now());
+        assert_eq!(history["nodes"][0]["node"], "N1");
+        assert_eq!(history["nodes"][1]["node"], "N2");
+        assert_eq!(history["nodes"][1]["points"][0][1], -71);
+        assert_eq!(model.signal.device_count(), 1);
+        // 127 (no reading): no signal now.
+        let state = model.state_json(&Config::default(), &service(), t1 + Duration::from_secs(1));
+        assert_eq!(state["devices"][0]["rssi"], Value::Null);
     }
 
     #[test]

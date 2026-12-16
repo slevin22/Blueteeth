@@ -858,6 +858,14 @@ fn run_session(
                     options.shared.model().node_bluetooth_refused(node);
                 }
             }
+            Ok(Message::LinkQuality { dev, rssi }) => {
+                options.shared.model().link_quality(
+                    node,
+                    dev,
+                    Message::link_quality_dbm(rssi),
+                    Instant::now(),
+                );
+            }
             Ok(
                 Message::UpdateReady { .. }
                 | Message::UpdateAck { .. }

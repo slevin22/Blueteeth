@@ -114,7 +114,7 @@ function detail(st, d, features, weakDbm) {
         h('p', { class: 'lbl' }, 'Right now'),
         h('div', { class: 'sparkbox' },
           h('div', { class: 'between sm muted' }, h('span', null, 'Signal, last minutes'), h('span', { class: 'mono text' }, dbm(d.rssi))),
-          sp || h('p', { class: 'sm muted nomar' }, d.connected ? 'No signal readings yet. They need node firmware 0.8.' : 'Asleep.')),
+          sp || h('p', { class: 'sm muted nomar' }, d.connected ? 'No signal readings yet. They need node firmware 0.9.5.' : 'Asleep.')),
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))))),
     h('div', { class: 'actions' },
       h('a', { class: 'act', href: '#/test' }, 'Test'),

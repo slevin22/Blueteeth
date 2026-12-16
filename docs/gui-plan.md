@@ -63,7 +63,7 @@ the slim bar into a bottom row.
 | **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
 | **Nodes** | The Picos: where, how connected, firmware, health | One card per node with its link and load |
 | **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version |
-| **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in |
+| **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in (built, §6.3) |
 | **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
 | **Settings** | Everything global: startup, look, presentation defaults, advanced | One-column form groups |
 | **Log** | What happened | Event log, filterable, linked to devices and nodes |
@@ -315,12 +315,32 @@ Advanced (behind "Show advanced", in the same page):
 | Scan from the page | `SCAN_START` / `SCAN_STOP`, `SCAN_RESULT` (with RSSI) |
 | Pair from the page | `PAIR(addr)`, `PAIR_PROMPT`, `PAIR_INPUT`, `PAIR_RESULT` |
 | Forget | `BOND_DELETE` |
-| Signal of connected devices | `LINK_QUALITY` every second |
+| Signal of connected devices | `LINK_QUALITY` every second (built: firmware 0.9.5, service §6.3) |
 | Node settings | `NODE_CONFIG` (name, power, light, max devices) |
 | Identify | `IDENTIFY` (node LED) |
 
 Until those exist, the page shows the parts it can and says what's missing ("Scanning from the
 window needs node firmware 0.8").
+
+### 6.3 Signal (built 2026-12-16)
+
+- Nodes on firmware 0.9.5+ send `LINK_QUALITY` (0x24, `protocol/tunnel.md` §11) once a second per
+  connected device: dev, rssi i8 dBm, 127 = no reading.
+- The service keeps each device's last 10 minutes per node (`service/src/web/signal.rs`), keyed by
+  Bluetooth address so a controller's history carries on across nodes and reconnects. Bounded: at
+  most 600 readings per device per node, older than 10 min dropped, devices unheard for an hour
+  forgotten, at most 64 devices and 8 nodes per device; 8 bytes per reading.
+- `GET /api/v1/signal?device=AA:BB:CC:DD:EE:FF` (token as other GETs) →
+  `{"device", "window_s": 600, "nodes": [{"node": serial, "points": [[unix ms, dBm], …]}]}`.
+  The Signal page polls it every 3 s while it's open (not while the window is hidden); the 1 Hz
+  history isn't pushed through the state stream.
+- The state's `devices[].rssi` is the latest reading from the device's current node, if it's under
+  5 s old (else `null`); other pages use it (Devices list and spark line, Home).
+- `features.signal` is `true`. For a device whose node is older than 0.9.5 the page says
+  "Node X needs firmware 0.9.5 for signal readings — update it from the Firmware page".
+- Demo (`?demo`): readings for devices on the Living room node (0.9.5); the Xbox controller's
+  history shows it leaving the Living room, then the Bedroom node (0.9.2) needs an update — updating
+  it from the Firmware page starts its readings.
 
 ## 7. Network implementation (next)
 
@@ -385,7 +405,7 @@ The Network page and node "Connection" setting above are its UI.
 - Font: Inter, served locally; license to check (the Antsible handoff notes it isn't checked).
 - Phases: (1) read-only Home, Devices, Nodes, Firmware from today's data; (2) settings that exist now
   (presentation, passthrough, Joy-Con mode, players); (3) pairing and forget (needs firmware
-  messages); (4) Signal (needs `LINK_QUALITY`); (5) Network with the Wi-Fi work.
+  messages); (4) Signal (built 2026-12-16, §6.3); (5) Network with the Wi-Fi work.
 
 ## 9. To-do (owner requests, not started)
 

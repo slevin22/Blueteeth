@@ -19,7 +19,7 @@
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use serde_json::{json, Value};
@@ -130,6 +130,10 @@ pub enum Route {
     Log(u64),
     /// `GET /api/v1/events`.
     Events,
+    /// `GET /api/v1/signal?device=<address>`: a device's signal over the
+    /// last ten minutes, with the address in capitals (`None` if missing or
+    /// not an address).
+    Signal(Option<String>),
     /// `POST /api/v1/nodes/<serial>/wifi`: join a Wi-Fi network.
     SetNodeWifi(String),
     /// `DELETE /api/v1/nodes/<serial>/wifi`: forget it.
@@ -243,6 +247,14 @@ impl Window {
                 ok(&json!({ "lines": lines }))
             }
             Route::Events => return Reply::Events,
+            Route::Signal(Some(address)) => {
+                ok(&self
+                    .shared
+                    .model()
+                    .signal
+                    .json(&address, Instant::now(), SystemTime::now()))
+            }
+            Route::Signal(None) => error(400, "give the device: ?device=AA:BB:CC:DD:EE:FF"),
             Route::SetNodeWifi(serial) => self.set_node_wifi(&serial, &request.body),
             Route::ForgetNodeWifi(serial) => self.send_wifi(
                 &serial,
@@ -473,6 +485,12 @@ pub fn route(method: &str, url: &str) -> Route {
             ["status"] => only("GET", Route::Status),
             ["state"] => only("GET", Route::State),
             ["events"] => only("GET", Route::Events),
+            ["signal"] => {
+                let device = query_param(query, "device")
+                    .map(|d| d.replace("%3A", ":").replace("%3a", ":"))
+                    .and_then(|d| parse_address(&d));
+                only("GET", Route::Signal(device))
+            }
             ["log"] => {
                 let after = query_param(query, "after").and_then(|a| a.parse().ok());
                 only("GET", Route::Log(after.unwrap_or(0)))
@@ -898,6 +916,20 @@ mod tests {
         assert_eq!(route("POST", "/api/v1/boards/../flash"), Route::NotFound);
         assert_eq!(route("GET", "/api/v1/pair"), Route::WrongMethod);
         assert_eq!(route("GET", "/api/v1/events"), Route::Events);
+        assert_eq!(
+            route("GET", "/api/v1/signal?device=aa:bb:cc:dd:ee:ff"),
+            Route::Signal(Some("AA:BB:CC:DD:EE:FF".into()))
+        );
+        assert_eq!(
+            route("GET", "/api/v1/signal?device=AA%3ABB%3acc%3ADD%3AEE%3AFF"),
+            Route::Signal(Some("AA:BB:CC:DD:EE:FF".into()))
+        );
+        assert_eq!(route("GET", "/api/v1/signal"), Route::Signal(None));
+        assert_eq!(
+            route("GET", "/api/v1/signal?device=nope"),
+            Route::Signal(None)
+        );
+        assert_eq!(route("POST", "/api/v1/signal"), Route::WrongMethod);
         assert_eq!(route("GET", "/api/v1/other"), Route::NotFound);
         assert!(matches!(route("GET", "/?token=x"), Route::Asset(a) if a.path == "/index.html"));
         assert!(matches!(route("GET", "/pages/log.js"), Route::Asset(_)));
@@ -1277,6 +1309,27 @@ mod tests {
             answer(w.handle(&request("GET", "/nope", &[], ""))).status,
             404
         );
+    }
+
+    #[test]
+    fn signal_history_needs_the_token_and_a_device() {
+        let w = window();
+        let url = "/api/v1/signal?device=aa:bb:cc:dd:ee:01";
+        assert_eq!(answer(w.handle(&request("GET", url, &[], ""))).status, 401);
+        let missing = answer(w.handle(&request("GET", "/api/v1/signal", &[AUTH], "")));
+        assert_eq!(missing.status, 400);
+        let empty = answer(w.handle(&request("GET", url, &[AUTH], "")));
+        assert_eq!(
+            body(&empty),
+            json!({"device": "AA:BB:CC:DD:EE:01", "window_s": 600, "nodes": []})
+        );
+        w.shared
+            .model()
+            .signal
+            .record("AA:BB:CC:DD:EE:01", "N1", Some(-61), Instant::now());
+        let got = body(&answer(w.handle(&request("GET", url, &[AUTH], ""))));
+        assert_eq!(got["nodes"][0]["node"], "N1");
+        assert_eq!(got["nodes"][0]["points"][0][1], -61);
     }
 
     #[test]

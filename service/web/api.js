@@ -200,6 +200,25 @@ export async function post(path, body, key) {
   }
 }
 
+// ---------- signal history ----------
+// A device's last ten minutes, by node, for the Signal page. Polled while the page is open rather than
+// pushed with every state update, which would make each one much bigger.
+// The service sends { device, window_s, nodes: [{ node, points: [[unix ms, dBm], …] }] }.
+export async function fetchSignal(address) {
+  try {
+    const r = await backend.get('/signal?device=' + address);
+    const pts = [];
+    for (const n of r.nodes || []) for (const [t, v] of n.points || []) pts.push({ t, v, node: n.node });
+    pts.sort((a, b) => a.t - b.t);
+    store.history[address] = pts;
+    emit();
+    return true;
+  } catch (e) {
+    if (e.status === 401) { store.unauthorized = true; emit(); }
+    return false;
+  }
+}
+
 // ---------- node Wi-Fi ----------
 // The password is only ever a function argument: it is sent once and never stored or logged.
 function wifiUi(serial, v) {
