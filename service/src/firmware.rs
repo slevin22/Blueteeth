@@ -57,6 +57,9 @@ pub const RP2350_ARM_S: u32 = 0xE48B_FF59;
 
 /// The UF2 family of RP2040 images (Pico W).
 pub const RP2040: u32 = 0xE48B_FF56;
+/// The ESP32's UF2 family number, used here only to tell its images (ESP-IDF
+/// app `.bin` files, not UF2) from the Picos'.
+pub const ESP32: u32 = 0x1C5F_21B0;
 
 /// The UF2 family `absolute`: written at its own flash address, whatever
 /// the partitions (the partition table's family).
@@ -104,7 +107,7 @@ pub struct FirmwareImage {
     /// The board it was built for (`pico_board` in its binary info, the
     /// SDK's name such as `pico2_w`), if it says.
     pub board: Option<String>,
-    /// Its UF2 family: [`RP2350_ARM_S`] or [`RP2040`].
+    /// Its UF2 family: [`RP2350_ARM_S`], [`RP2040`] or [`ESP32`].
     pub family: u32,
 }
 
@@ -116,9 +119,12 @@ pub struct Board {
     pub sdk: &'static str,
     /// As the window shows it.
     pub name: &'static str,
-    /// The firmware build's folder (the CMake preset), and the installed
-    /// copy's: `firmware/<folder>/roambt_m4.uf2`.
+    /// The firmware build's folder (the CMake preset, or the ESP-IDF build
+    /// folder), and the installed copy's: `firmware/<folder>/<file>`.
     pub folder: &'static str,
+    /// The image in that folder: `roambt_m4.uf2` on a Pico, the app `.bin`
+    /// on an ESP32.
+    pub file: &'static str,
     /// The chip's UF2 family.
     pub family: u32,
     /// Whether it takes updates over the tunnel (A/B partitions and trial
@@ -130,11 +136,12 @@ pub struct Board {
 
 /// The boards Roam BT builds for; the first is the day-to-day one, and what
 /// a node that doesn't say (before firmware 0.11.16) is taken to be.
-pub const BOARDS: [Board; 3] = [
+pub const BOARDS: [Board; 4] = [
     Board {
         sdk: "pimoroni_pico_plus2_w_rp2350",
         name: "Pimoroni Pico Plus 2 W",
         folder: "pimoroni",
+        file: "roambt_m4.uf2",
         family: RP2350_ARM_S,
         updates: true,
         partition_table: true,
@@ -143,6 +150,7 @@ pub const BOARDS: [Board; 3] = [
         sdk: "pico2_w",
         name: "Raspberry Pi Pico 2 W",
         folder: "pico2_w",
+        file: "roambt_m4.uf2",
         family: RP2350_ARM_S,
         updates: true,
         partition_table: true,
@@ -151,8 +159,20 @@ pub const BOARDS: [Board; 3] = [
         sdk: "pico_w",
         name: "Raspberry Pi Pico W",
         folder: "pico_w",
+        file: "roambt_m4.uf2",
         family: RP2040,
         updates: false,
+        partition_table: false,
+    },
+    // ESP32 boards (docs/esp32.md): flashed over their USB-serial port, then
+    // updated over the tunnel into ESP-IDF's second app slot.
+    Board {
+        sdk: "esp32_atom_u",
+        name: "M5Stack ATOM U (ESP32)",
+        folder: "esp32_atom_u",
+        file: "roambt_esp32_atom_u.bin",
+        family: ESP32,
+        updates: true,
         partition_table: false,
     },
 ];
@@ -206,6 +226,9 @@ pub enum FirmwareError {
     /// It isn't a partition-table `.uf2` (a few `absolute` blocks).
     #[error("not a partition table")]
     NotPartitionTable,
+    /// An ESP32 `.bin` that isn't an ESP-IDF app image.
+    #[error("not an ESP32 app image")]
+    NotEspImage,
 }
 
 // =============================================================================
@@ -237,6 +260,61 @@ impl FirmwareImage {
     }
 }
 
+/// An ESP-IDF app image's first byte.
+const ESP_IMAGE_MAGIC: u8 = 0xE9;
+/// Where an ESP-IDF app image's `esp_app_desc_t` is: after the 24-byte image
+/// header and the first segment's 8-byte header.
+const ESP_APP_DESC: usize = 0x20;
+/// `esp_app_desc_t`'s magic word.
+const ESP_APP_DESC_MAGIC: u32 = 0xABCD_5432;
+/// Largest ESP32 app image: its app slot (firmware/esp32/partitions.csv).
+pub const MAX_ESP_IMAGE: usize = 0x1E_0000;
+
+/// An ESP-IDF app image (`roambt_esp32_<board>.bin`), checked to be a Roam
+/// BT node image: its app description gives the version (`PROJECT_VER`) and
+/// the board (`roambt_esp32_<board>`). The node writes the whole file to its
+/// other app slot.
+///
+/// # Errors
+/// [`FirmwareError`] if it isn't one, or is larger than an app slot.
+pub fn image_from_esp_bin(bytes: Vec<u8>) -> Result<FirmwareImage, FirmwareError> {
+    if bytes.len() > MAX_ESP_IMAGE {
+        return Err(FirmwareError::TooBig(bytes.len() as u64));
+    }
+    let text = |at: usize| -> Option<String> {
+        let field = bytes.get(at..at + 32)?;
+        let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+        std::str::from_utf8(&field[..end]).ok().map(str::to_owned)
+    };
+    let magic = bytes
+        .get(ESP_APP_DESC..ESP_APP_DESC + 4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map(u32::from_le_bytes);
+    if bytes.first() != Some(&ESP_IMAGE_MAGIC) || magic != Some(ESP_APP_DESC_MAGIC) {
+        return Err(FirmwareError::NotEspImage);
+    }
+    // version[32] at +16, project_name[32] at +48.
+    let name = text(ESP_APP_DESC + 48).ok_or(FirmwareError::NotEspImage)?;
+    let board = name
+        .strip_prefix("roambt_")
+        .filter(|b| b.starts_with("esp32_"))
+        .ok_or(FirmwareError::NotRoamBt)?
+        .to_owned();
+    let version = text(ESP_APP_DESC + 16)
+        .as_deref()
+        .and_then(parse_version)
+        .ok_or(FirmwareError::NoVersion)?;
+    let sha256 = Sha256::digest(&bytes).into();
+    Ok(FirmwareImage {
+        data: bytes,
+        sha256,
+        version,
+        name,
+        board: Some(board),
+        family: ESP32,
+    })
+}
+
 /// `major.minor.patch` as text.
 #[must_use]
 pub fn version_text(version: [u8; 3]) -> String {
@@ -257,7 +335,11 @@ pub fn load(path: &Path) -> Result<FirmwareImage, FirmwareError> {
         return Err(FirmwareError::TooBig(size));
     }
     let bytes = fs::read(path).map_err(read_error)?;
-    image_from_uf2(&bytes)
+    if bytes.first() == Some(&ESP_IMAGE_MAGIC) {
+        image_from_esp_bin(bytes)
+    } else {
+        image_from_uf2(&bytes)
+    }
 }
 
 /// The image in a `.uf2` file's bytes, checked to be a Roam BT node image.
@@ -637,7 +719,8 @@ pub(crate) mod tests {
     fn boards_are_listed_once_each() {
         for (i, b) in BOARDS.iter().enumerate() {
             assert_eq!(board(b.sdk), Some(&BOARDS[i]));
-            assert_eq!(b.updates, b.family == RP2350_ARM_S);
+            // The Pico W (RP2040) is the one board with no second slot.
+            assert_eq!(b.updates, b.family != RP2040);
             assert_eq!(b.partition_table, b.family == RP2350_ARM_S);
         }
         assert_eq!(default_board().folder, "pimoroni");
@@ -804,5 +887,50 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// An ESP-IDF app image with this app description.
+    fn esp_image(version: &str, project: &str) -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x200];
+        bytes[0] = ESP_IMAGE_MAGIC;
+        bytes[ESP_APP_DESC..ESP_APP_DESC + 4].copy_from_slice(&ESP_APP_DESC_MAGIC.to_le_bytes());
+        bytes[ESP_APP_DESC + 16..ESP_APP_DESC + 16 + version.len()]
+            .copy_from_slice(version.as_bytes());
+        bytes[ESP_APP_DESC + 48..ESP_APP_DESC + 48 + project.len()]
+            .copy_from_slice(project.as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn esp32_app_images() {
+        let image = image_from_esp_bin(esp_image("0.11.26", "roambt_esp32_atom_u")).unwrap();
+        assert_eq!(image.version, [0, 11, 26]);
+        assert_eq!(image.name, "roambt_esp32_atom_u");
+        assert_eq!(image.board.as_deref(), Some("esp32_atom_u"));
+        assert_eq!(image.family, ESP32);
+        assert_eq!(
+            image.built_for().map(|b| b.file),
+            Some("roambt_esp32_atom_u.bin")
+        );
+        assert_eq!(image.sha256, <[u8; 32]>::from(Sha256::digest(&image.data)));
+        // Not Roam BT's, no version, not an app image, too big: refused.
+        assert!(matches!(
+            image_from_esp_bin(esp_image("0.11.26", "hello_world")),
+            Err(FirmwareError::NotRoamBt)
+        ));
+        assert!(matches!(
+            image_from_esp_bin(esp_image("v5.5", "roambt_esp32_atom_u")),
+            Err(FirmwareError::NoVersion)
+        ));
+        let mut plain = esp_image("0.11.26", "roambt_esp32_atom_u");
+        plain[ESP_APP_DESC] = 0;
+        assert!(matches!(
+            image_from_esp_bin(plain),
+            Err(FirmwareError::NotEspImage)
+        ));
+        assert!(matches!(
+            image_from_esp_bin(vec![ESP_IMAGE_MAGIC; MAX_ESP_IMAGE + 1]),
+            Err(FirmwareError::TooBig(_))
+        ));
     }
 }

@@ -277,7 +277,7 @@ fn boards_json(chip: Chip) -> Value {
 
 /// Where `board`'s firmware is when the `advanced.firmware_file` setting
 /// doesn't give it: the development build's,
-/// `~/.cache/roambt/firmware/<folder>/roambt_m4.uf2` (`%USERPROFILE%` on
+/// `~/.cache/roambt/firmware/<folder>/<file>` (`%USERPROFILE%` on
 /// Windows), when there is one; otherwise the installed copy,
 /// `firmware/<folder>/` beside the service (see
 /// [`super::installed_firmware_path`]). For the Pimoroni this is
@@ -295,7 +295,7 @@ pub fn board_firmware_path(board: &Board) -> Option<PathBuf> {
             .join("roambt")
             .join("firmware")
             .join(board.folder)
-            .join(FIRMWARE_FILE)
+            .join(board.file)
     });
     if development.as_ref().is_some_and(|path| path.is_file()) {
         return development;
@@ -307,7 +307,7 @@ pub fn board_firmware_path(board: &Board) -> Option<PathBuf> {
                 .parent()?
                 .parent()?
                 .join(board.folder)
-                .join(FIRMWARE_FILE),
+                .join(board.file),
         )
     });
     installed.filter(|path| path.is_file()).or(development)
@@ -318,7 +318,7 @@ impl Shared {
     fn board_file(&self, board: &Board) -> Option<PathBuf> {
         let root = self.boards().firmware_root.clone();
         match root {
-            Some(root) => Some(root.join(board.folder).join(FIRMWARE_FILE)),
+            Some(root) => Some(root.join(board.folder).join(board.file)),
             None => board_firmware_path(board),
         }
     }

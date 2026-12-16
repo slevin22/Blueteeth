@@ -78,6 +78,11 @@ pub enum LinkError {
     /// The node didn't answer the opening `PING`.
     #[error("no answer to the opening PING (is the node running M4 firmware?)")]
     NoFence,
+    /// The node's frames started again from 0: it restarted while the link
+    /// stayed open (a serial port, which doesn't close when the board
+    /// restarts). The link is opened and fenced again.
+    #[error("the node restarted")]
+    Restarted,
 }
 
 /// The receiving half of a tunnel.
@@ -282,8 +287,7 @@ impl LinkReader {
         let mut buffer = [0; 512];
         loop {
             if let Some(frame) = self.frames.next_frame() {
-                self.track_seq(frame.seq);
-                return Ok(Some(frame));
+                return self.checked(frame);
             }
             // Read before checking the deadline, so a deadline already
             // past still takes in what has arrived instead of starving.
@@ -293,8 +297,7 @@ impl LinkReader {
                 Err(e) => return Err(io_error(self.net, e)),
             }
             if let Some(frame) = self.frames.next_frame() {
-                self.track_seq(frame.seq);
-                return Ok(Some(frame));
+                return self.checked(frame);
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -315,6 +318,19 @@ impl LinkReader {
     /// Bytes thrown away while looking for frames.
     pub fn junk_bytes(&self) -> u64 {
         self.frames.discarded()
+    }
+
+    /// `frame`, after noting its sequence number; an error if it shows the
+    /// node restarted.
+    fn checked(&mut self, frame: Frame) -> Result<Option<Frame>, LinkError> {
+        // A node starts counting at 0; after a fence, a jump back to 0 (not
+        // the wrap from 65535) means it restarted under an open link.
+        if self.fenced && frame.seq == 0 && self.expected_seq.is_some_and(|e| e != 0) {
+            self.expected_seq = None;
+            return Err(LinkError::Restarted);
+        }
+        self.track_seq(frame.seq);
+        Ok(Some(frame))
     }
 
     fn track_seq(&mut self, seq: u16) {
@@ -373,5 +389,64 @@ impl LinkWriter {
         frame.payload.fill(0);
         std::hint::black_box((&mut bytes, &mut frame.payload));
         sent
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    /// A fenced reader over frames with these sequence numbers.
+    fn reader_over(seqs: &[u16]) -> LinkReader {
+        let mut bytes = Vec::new();
+        for &seq in seqs {
+            let frame = Frame {
+                kind: 0x02,
+                flags: 0,
+                seq,
+                timestamp: 0,
+                payload: Vec::new(),
+            };
+            bytes.extend(frame.encode().unwrap());
+        }
+        let (mut reader, _) = pair(
+            Box::new(std::io::Cursor::new(bytes)),
+            Box::new(std::io::sink()),
+            false,
+        );
+        reader.fenced = true;
+        reader
+    }
+
+    fn seqs(reader: &mut LinkReader) -> Vec<Result<u16, String>> {
+        let mut out = Vec::new();
+        loop {
+            match reader.next(Instant::now()) {
+                Ok(Some(frame)) => out.push(Ok(frame.seq)),
+                Ok(None) => return out,
+                Err(e) => out.push(Err(e.to_string())),
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_under_an_open_link_is_noticed() {
+        // Counting from 0 again: the node restarted.
+        let mut reader = reader_over(&[40, 41, 0, 1]);
+        assert_eq!(
+            seqs(&mut reader),
+            [Ok(40), Ok(41), Err("the node restarted".into()), Ok(1)]
+        );
+        // The wrap from 65535 isn't a restart; nor is a first frame of 0.
+        let mut reader = reader_over(&[65534, 65535, 0, 1]);
+        assert_eq!(seqs(&mut reader), [Ok(65534), Ok(65535), Ok(0), Ok(1)]);
+        let mut reader = reader_over(&[0, 1]);
+        assert_eq!(seqs(&mut reader), [Ok(0), Ok(1)]);
+        assert_eq!(reader.lost, 0);
     }
 }
