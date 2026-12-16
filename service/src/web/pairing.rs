@@ -680,6 +680,21 @@ impl Radio {
         node.settings_refused = false;
     }
 
+    /// A node's settings as it last sent them.
+    #[must_use]
+    pub fn settings(&self, serial: &str) -> Option<Vec<NodeSetting>> {
+        self.nodes.get(serial).and_then(|n| n.settings.clone())
+    }
+
+    /// The most devices a node takes, from its settings.
+    #[must_use]
+    pub fn max_devices(&self, serial: &str) -> Option<u8> {
+        self.nodes
+            .get(serial)
+            .and_then(|n| n.settings.as_deref())
+            .and_then(|s| setting_u8(s, setting::MAX_DEVICES))
+    }
+
     /// The keys a node listed (`None` if it never sent its settings).
     #[must_use]
     pub fn setting_keys(&self, serial: &str) -> Option<Vec<u8>> {
@@ -881,6 +896,7 @@ impl Shared {
     /// forgets it missed, then `BONDS_GET`.
     pub fn radio_hello(&self, serial: &str, firmware: [u8; 3]) {
         self.radio().hello(serial, firmware);
+        self.room_hello(serial, firmware);
         if firmware < PAIRING_FIRMWARE {
             return;
         }
@@ -895,6 +911,7 @@ impl Shared {
         self.radio().gone(serial);
         self.bonds().node_gone(serial);
         self.identity_gone(serial);
+        self.room_gone(serial);
     }
 
     /// A node refused one of our frames as unknown.
@@ -906,6 +923,10 @@ impl Shared {
         if Self::is_identity_frame(frame_type) {
             warn!("node {serial}: its firmware can't take the shared identity");
             self.identity_gone(serial);
+        }
+        if (kind::ARBITRATION..=kind::HANDOFF).contains(&frame_type) {
+            warn!("node {serial}: its firmware can't let the service choose rooms");
+            self.room_gone(serial);
         }
         self.radio().refused(serial, frame_type);
     }
@@ -1055,8 +1076,12 @@ impl Shared {
             Message::NodeSettings(settings) => {
                 debug!("node {serial}: {} setting(s)", settings.len());
                 self.radio().node_settings(serial, settings);
+                self.room_settings_listed(serial);
             }
-            other => return self.identity_message(serial, other),
+            other => {
+                let other = self.room_message(serial, other)?;
+                return self.identity_message(serial, other);
+            }
         }
         None
     }
@@ -1071,7 +1096,7 @@ impl Shared {
             .collect()
     }
 
-    fn send_to_node(&self, serial: &str, message: Message) -> bool {
+    pub(super) fn send_to_node(&self, serial: &str, message: Message) -> bool {
         self.outputs()
             .get(serial)
             .is_some_and(|o| o.send(message).is_ok())
@@ -1337,6 +1362,7 @@ impl Shared {
     /// bond, and hides forgotten devices that aren't connected.
     pub fn decorate_state(&self, state: &mut Value, config: &Config, now: Instant) {
         self.decorate_identity(state);
+        self.decorate_rooms(state, config);
         let offsets: BTreeMap<String, i8> = config
             .nodes
             .iter()

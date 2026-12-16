@@ -50,7 +50,8 @@ function ring(taken, total) {
 export default function home({ chip }) {
   const st = store.state;
   const devs = visibleDevices(st);
-  const weakDbm = store.settings?.roaming?.weak_dbm ?? -80;
+  const weakSet = store.settings?.roaming?.weak_dbm;
+  const weakDbm = weakSet < 0 ? weakSet : -80; // 0: never dropped; still shown as weak below −80
   const connected = devs.filter((d) => d.connected);
   const plugged = st.nodes.filter((n) => n.plugged_in).length;
   const asleep = devs.filter((d) => !d.connected);

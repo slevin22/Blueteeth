@@ -22,6 +22,9 @@
 //!   shoulder buttons become ZL and ZR, either menu button is Plus. The stick
 //!   is scaled with the Joy-Con's own calibration and the host is given an
 //!   ideal stick's, since the rotated axes no longer match the stored ones.
+//! - **As an Xbox 360 controller** (the owner's `presentation = "xbox360"`):
+//!   the same controllers, merged the same way, are read as Xbox 360
+//!   controls instead ([`x360`]); the host's rumble becomes HD rumble.
 
 // =============================================================================
 // Imports
@@ -41,6 +44,10 @@ use crate::passthrough;
 use crate::profile::playstation::lock;
 use crate::tunnel::message::DevConnected;
 use crate::usbip::InterfaceClass;
+use crate::xbox360;
+
+mod x360;
+pub use x360::xbox_device;
 
 // =============================================================================
 // Constants
@@ -116,6 +123,8 @@ struct Half {
     role: Role,
     address: [u8; 6],
     link: Backend,
+    /// When the Xbox 360 rumble was last given to it.
+    rumble_at: Option<Instant>,
 }
 
 /// The presented Pro Controller's state, shared by its converters and its
@@ -132,6 +141,10 @@ pub struct Pad {
     timer: u8,
     /// Replies made here, for the host.
     local: VecDeque<Vec<u8>>,
+    /// Presented as an Xbox 360 controller, not a Pro Controller.
+    xbox360: bool,
+    /// The host's Xbox 360 rumble as one actuator's HD rumble frame.
+    xbox_rumble: [u8; 4],
 }
 
 /// The virtual device's host side.
@@ -189,7 +202,22 @@ impl Pad {
             streaming: false,
             timer: 0,
             local: VecDeque::new(),
+            xbox360: false,
+            xbox_rumble: x360::RUMBLE_OFF,
         }
+    }
+
+    /// The same controller, presented as an Xbox 360 controller.
+    pub fn into_xbox360(self) -> Self {
+        Self {
+            xbox360: true,
+            ..self
+        }
+    }
+
+    /// Whether it's presented as an Xbox 360 controller.
+    pub fn is_xbox360(&self) -> bool {
+        self.xbox360
     }
 
     /// An empty presented controller for one Joy-Con held sideways.
@@ -216,6 +244,7 @@ impl Pad {
             role,
             address,
             link,
+            rumble_at: None,
         });
     }
 
@@ -234,10 +263,23 @@ impl Pad {
         self.halves.is_empty()
     }
 
+    /// The report the host gets with no controller in it (sticks centred,
+    /// nothing pressed), if it has started streaming: sent while the
+    /// controller is away for a moment, so nothing stays held.
+    pub fn neutral_report(&mut self) -> Option<Vec<u8>> {
+        if self.xbox360 {
+            return Some(xbox360::State::default().report().to_vec());
+        }
+        self.streaming.then(|| self.full_report())
+    }
+
     /// The USB report for an input report from the `role` controller.
     pub fn input(&mut self, role: Role, bt: &[u8], now: Instant) -> Option<Vec<u8>> {
         let event = self.half_mut(role)?.link.input(bt, now);
         match event {
+            Event::Full if self.xbox360 => Some(self.xbox_state().report().to_vec()),
+            // The Xbox 360 host sends no subcommands, so has none to relay.
+            Event::Relay(_) if self.xbox360 => None,
             Event::Full if self.streaming => Some(self.full_report()),
             Event::Relay(reply) => Some(self.with_state(reply)),
             Event::Full | Event::Nothing => None,
@@ -246,14 +288,21 @@ impl Pad {
 
     /// Sends what is due to the `role` controller.
     pub fn pump(&mut self, role: Role, now: Instant) {
+        let rumble = self.xbox_rumble;
         if let Some(half) = self.half_mut(role) {
+            x360::refresh_rumble(half, rumble, now);
             half.link.pump(now);
         }
     }
 
     /// When [`Self::pump`] next has something to do for `role`.
     pub fn wake_at(&self, role: Role) -> Option<Instant> {
-        self.half(role)?.link.wake_at()
+        let half = self.half(role)?;
+        let refresh = x360::rumble_refresh_at(half, self.xbox_rumble);
+        match (half.link.wake_at(), refresh) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// An output report from the host.
@@ -489,18 +538,21 @@ impl Pad {
     }
 
     /// The Joy-Con's stick calibration: user calibration if set, else factory.
-    fn stick_cal(&self, half: &Half) -> StickCal {
+    /// `right_stick` picks the right stick's calibration (a Pro
+    /// Controller has both; a Joy-Con only its own).
+    fn stick_cal(&self, half: &Half, right_stick: bool) -> StickCal {
         let read = |at: u32, len: u8| half.link.spi(at, len);
-        let (user_magic, user, factory) = match half.role {
-            Role::Right => (0x801B, 0x801D, 0x6046),
-            _ => (0x8010, 0x8012, 0x603D),
+        let (user_magic, user, factory) = if right_stick {
+            (0x801B, 0x801D, 0x6046)
+        } else {
+            (0x8010, 0x8012, 0x603D)
         };
         let bytes = match read(user_magic, 2) {
             Some(m) if m == [0xB2, 0xA1] => read(user, 9),
             _ => read(factory, 9),
         };
         bytes
-            .and_then(|b| StickCal::parse(&b, half.role == Role::Right))
+            .and_then(|b| StickCal::parse(&b, right_stick))
             .unwrap_or_default()
     }
 }
@@ -697,7 +749,12 @@ impl Pad {
         if self.single {
             if let Some(half) = self.halves.first() {
                 if let Some(f) = half.link.full() {
-                    sideways(&mut state, half.role, &f, self.stick_cal(half));
+                    sideways(
+                        &mut state,
+                        half.role,
+                        &f,
+                        self.stick_cal(half, half.role == Role::Right),
+                    );
                 }
             }
             return state;

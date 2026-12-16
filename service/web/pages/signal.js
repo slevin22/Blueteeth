@@ -55,6 +55,29 @@ function chart(st, d, weak) {
   return [chartEl, legend];
 }
 
+// "Connected through Living room (−58 dBm; Bedroom −71)": the device's last room choice.
+export function roomLine(d) {
+  const c = d.room;
+  if (!c) return null;
+  const others = (c.readings || []).filter((x) => x.node !== c.node)
+    .map((x) => x.node_name + ' ' + dbmText(x.dbm) + (x.skipped ? ', ' + x.skipped : ''));
+  const mine = (c.readings || []).find((x) => x.node === c.node);
+  const inside = [mine ? dbmText(mine.dbm) + ' dBm' : null, others.join(', ') || null].filter(Boolean).join('; ');
+  return (d.connected ? 'Connected through ' : 'Last chose ') + c.node_name + (inside ? ' (' + inside + ')' : '') + ': ' + c.why + '.';
+}
+
+// Recent handoffs, weak-link drops and failed connects, newest first.
+export function roomEvents(d) {
+  const ago = (s) => (s < 60 ? s + ' s' : Math.round(s / 60) + ' min') + ' ago';
+  return (d.room_events || []).slice(0, 4).map((e) => {
+    if (e.kind === 'handoff') return 'Handed off by ' + e.node_name + ' at ' + dbmText(e.rssi) + ' dBm, ' + ago(e.ago_s) + '.';
+    if (e.kind === 'link_weak') return e.node_name + ' dropped its weak link (' + dbmText(e.rssi) + ' dBm) and refused it for ' + e.seconds + ' s, ' + ago(e.ago_s) + '.';
+    return e.node_name + ' couldn’t connect it: ' + e.status + ', ' + ago(e.ago_s) + '.';
+  });
+}
+
+const dbmText = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
+
 export default function signal({ chip }) {
   const st = store.state;
   const f = st.features || {};
@@ -64,7 +87,7 @@ export default function signal({ chip }) {
   const all = visibleDevices(st).filter((d) => d.connected);
   const list = devs.length ? devs : all;
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
-  const weak = r?.weak_dbm ?? -80;
+  const weak = r?.weak_dbm < 0 ? r.weak_dbm : -80;
   const dis = !set;
   if (f.signal) follow(d && d.address);
   const nd = d && d.node ? nodeBySerial(st, d.node) : null;
@@ -86,27 +109,31 @@ export default function signal({ chip }) {
     fwNote, waiting,
     chart(st, d, weak));
 
+  const room = d && roomLine(d);
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },
     h('h2', { id: 'dec-h', class: 'h2' }, 'Why it connected where it did'),
-    h('p', { class: 'sm muted' }, 'The reasons for each room choice need node firmware 0.8. Connections so far are in the log.'),
-    store.log.filter((l) => /connected|let go|refus/i.test(l.text)).slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, new Date(l.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('span', null, l.text))),
+    room ? h('p', null, room) : h('p', { class: 'sm muted' }, 'Room choices need node firmware 0.11 on every node, and Low Energy devices. Each one is in the log.'),
+    d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
+    store.log.filter((l) => /^rooms:|connected|let go|refus/i.test(l.text)).slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, new Date(l.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('span', null, l.text))),
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
   const knob = (id, label, min, max, val, fmt, patch, help, step) => h('div', null,
     h('div', { class: 'between' }, h('label', { for: id, class: 'lbl' }, label)),
-    slider({ id, label, min, max, step, value: val ?? min, fmt, onCommit: patch, disabled: dis }),
+    slider({ id, label, min, max, step, value: Math.max(min, Math.min(max, val ?? min)), fmt, onCommit: patch, disabled: dis }),
     h('p', { class: 'note tight' }, help));
+  const weakOn = r?.weak_dbm < 0;
 
   const rules = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'r-h' },
     h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a room'), savedBadge(store, 'roaming')),
     h('div', null, h('p', { class: 'lbl' }, 'When a device wakes near two nodes (BLE)'), group({ label: 'Choosing a room', disabled: dis, value: r?.by_signal, onPick: (v) => P({ by_signal: v }), options: [[true, 'Strongest signal'], [false, 'First to answer']] })),
     knob('k-win', 'Listening window', 50, 500, r?.window_ms, (v) => v + ' ms', (v) => P({ window_ms: v }), 'How long to compare nodes before connecting. Longer is surer and slower.', 10),
     knob('k-mar', 'Better by at least', 0, 20, r?.margin_db, (v) => v + ' dB', (v) => P({ margin_db: v }), 'A new room must beat the last one by this much.'),
-    knob('k-thr', 'Weak-link limit (Classic)', -95, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm', (v) => P({ weak_dbm: v }), 'Below this, a node lets the device go so another can take it.'),
-    knob('k-chk', 'Check for', 500, 5000, r?.check_ms, (v) => (v / 1000).toFixed(1) + ' s', (v) => P({ check_ms: v }), 'How long the link is measured after connecting.', 100),
-    knob('k-deny', 'Then refuse it for', 2, 60, r?.deny_s, (v) => v + ' s', (v) => P({ deny_s: v }), 'So its next attempt reaches another room. Never locks it out.'),
+    weakOn ? knob('k-thr', 'Weak-link limit (Classic)', -100, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm', (v) => P({ weak_dbm: v }), 'Below this, a node lets a newly connected Classic device go so another can take it.')
+      : h('p', { class: 'note tight' }, 'Weak Classic links are never dropped.'),
+    knob('k-deny', 'Then refuse it for', 1, 60, r?.deny_s, (v) => v + ' s', (v) => P({ deny_s: v }), 'So its next attempt reaches another room. Never locks it out.'),
     h('div', null, h('p', { class: 'lbl' }, 'Prefer the room it used last'), group({ label: 'Prefer the room it used last', disabled: dis, value: r?.prefer_last, onPick: (v) => P({ prefer_last: v }), options: [[true, 'Yes'], [false, 'No']] })),
-    h('div', null, h('p', { class: 'lbl' }, 'Move a connected device with a weak link (later)'), group({ label: 'Weak-link handoff', disabled: dis, value: r?.handoff, onPick: (v) => P({ handoff: v }), options: [[false, 'Off'], [true, 'On']] })));
+    h('div', null, h('p', { class: 'lbl' }, 'Move devices mid-session (experimental)'), group({ label: 'Move devices mid-session', disabled: dis, value: r?.handoff, onPick: (v) => P({ handoff: v }), options: [[false, 'Off'], [true, 'On']] })),
+    h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; } }, 'All room settings →'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
 }

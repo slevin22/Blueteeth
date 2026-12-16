@@ -1,0 +1,1325 @@
+//! Choosing a room: which node an LE device connects through, by signal
+//! (docs/room-choosing.md "Service rules", `protocol/tunnel.md` §14).
+//!
+//! Nodes on firmware 0.11 are put in mode 1 (`ARBITRATION`) after each SYNC:
+//! they report bonded LE devices advertising (`ADV_SEEN`) instead of
+//! connecting them. The service collects every node's readings for a short
+//! window from the first report of a burst, averages them per node, adds
+//! each node's signal correction, and sends `CONNECT` to one node:
+//!
+//! - the node the device used last, unless another beats it by the margin;
+//! - otherwise the strongest; ties go to the last node, then USB over Wi-Fi;
+//! - skipping nodes with Bluetooth off, at their device limit, or that
+//!   refused the device (`LINK_WEAK`, `CONNECT_FAILED`) recently;
+//! - on `CONNECT_FAILED`, the next best at once if the device still
+//!   advertises.
+//!
+//! A device connected anywhere is never sent a `CONNECT`. Every reading also
+//! goes into the Signal page's history. Each decision is logged with every
+//! node's reading, and kept for the device's detail with its recent
+//! handoffs and weak-link drops.
+//!
+//! The node settings for weak links and handoffs (keys 0x04-0x08) come from
+//! the service-wide `roaming` settings and are sent to every 0.11 node that
+//! lists them, when it sends its settings and when they change.
+//!
+//! [`Rooms`] has the rules (no I/O, tested directly); the methods on
+//! [`Shared`] gather the nodes' state, send the frames and log.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::mpsc;
+use std::sync::{Arc, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::{debug, info, warn};
+use serde_json::{json, Value};
+
+use super::model::{address_text, Link};
+use super::settings::Roaming;
+use super::Shared;
+use crate::tunnel::bonds::Address;
+use crate::tunnel::message::{setting, Message, NodeSetting, Transport};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// The first firmware that lets the service choose (§14).
+pub const ROOM_FIRMWARE: [u8; 3] = [0, 11, 0];
+
+/// A node that answered `CONNECT_FAILED` is skipped for this long.
+pub const REFUSED_AFTER_FAILURE: Duration = Duration::from_secs(10);
+
+/// A node that heard the device this recently counts as still hearing it,
+/// for trying the next node after a failure (nodes report every 100 ms
+/// while a device advertises).
+pub const STILL_ADVERTISING: Duration = Duration::from_millis(1500);
+
+/// A `CONNECT` with neither `DEV_CONNECTED` nor `CONNECT_FAILED` this long
+/// is given up (the node's own limit is 5 s).
+pub const CONNECT_GIVE_UP: Duration = Duration::from_secs(7);
+
+/// A handoff this recent makes the device's disconnect expected, for the
+/// grace period.
+pub const HANDOFF_RECENT: Duration = Duration::from_secs(5);
+
+/// Most recent events kept per device.
+const MAX_EVENTS: usize = 8;
+
+/// Events older than this aren't shown.
+const EVENTS_FOR: Duration = Duration::from_secs(30 * 60);
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// The rules, from the `roaming` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    /// Choose by signal at all (else nodes stay in mode 0).
+    pub by_signal: bool,
+    /// How long readings are collected.
+    pub window: Duration,
+    /// How much better another node must be than the last one, dB.
+    pub margin_db: i16,
+    /// Prefer the last node.
+    pub prefer_last: bool,
+}
+
+/// What the service knows about a node when choosing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeView {
+    /// The room name.
+    pub name: String,
+    /// Its signal correction, dB.
+    pub offset_db: i8,
+    /// Connected by USB (preferred over Wi-Fi in a tie).
+    pub usb: bool,
+    /// Its Bluetooth is off.
+    pub bluetooth_off: bool,
+    /// It holds as many devices as it may.
+    pub full: bool,
+}
+
+/// One node's readings in a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    /// The node.
+    pub node: String,
+    /// The average of its readings, dBm (rounded down).
+    pub average: i16,
+    /// With its correction added.
+    pub corrected: i16,
+    /// Connected by USB.
+    pub usb: bool,
+    /// Why it can't be chosen, if so.
+    pub skip: Option<&'static str>,
+}
+
+/// Why a node was chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// It was the only node that could take the device.
+    Only,
+    /// It heard the device best (after corrections and ties).
+    Strongest,
+    /// The node the device used last: the best one wasn't better by the
+    /// margin.
+    KeptLast {
+        /// The node that heard it best.
+        best: String,
+    },
+    /// The first choice failed; this was next.
+    Next,
+}
+
+/// The outcome of [`choose`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// The node to connect through, if any can.
+    pub node: Option<String>,
+    /// Why.
+    pub why: Why,
+    /// The usable nodes, chosen first.
+    pub ranked: Vec<String>,
+}
+
+/// A decision as kept for the device's detail.
+#[derive(Debug, Clone)]
+struct Choice {
+    node: String,
+    heard: Vec<Heard>,
+    why: Why,
+    at: Instant,
+}
+
+/// Something that happened to a device's link.
+#[derive(Debug, Clone)]
+struct RoomEvent {
+    /// `handoff`, `link_weak` or `connect_failed`.
+    kind: &'static str,
+    node: String,
+    rssi: Option<i8>,
+    /// Seconds refused, cooldown, or the `CONNECT_FAILED` status.
+    value: u8,
+    at: Instant,
+}
+
+/// Readings being collected.
+#[derive(Debug, Clone)]
+struct Burst {
+    address_type: u8,
+    started: Instant,
+    readings: BTreeMap<String, Vec<i8>>,
+}
+
+/// A `CONNECT` on its way.
+#[derive(Debug, Clone)]
+struct Pending {
+    node: String,
+    address_type: u8,
+    sent: Instant,
+    /// The other usable nodes, best first, to try if it fails.
+    rest: Vec<String>,
+    /// The readings it was chosen from.
+    heard: Vec<Heard>,
+}
+
+/// One device's room state.
+#[derive(Debug, Default)]
+struct DeviceRoom {
+    last_node: Option<String>,
+    burst: Option<Burst>,
+    pending: Option<Pending>,
+    /// Nodes refusing it, until when.
+    refused: BTreeMap<String, Instant>,
+    /// When each node last heard it advertise.
+    heard: BTreeMap<String, Instant>,
+    choice: Option<Choice>,
+    events: VecDeque<RoomEvent>,
+    handoff_at: Option<Instant>,
+}
+
+/// One node's room state.
+#[derive(Debug, Default)]
+struct RoomNode {
+    /// Firmware 0.11 or later.
+    capable: bool,
+    /// The settings last sent to it this session.
+    pushed: Option<Vec<NodeSetting>>,
+}
+
+/// Every device's and node's room state.
+#[derive(Debug, Default)]
+pub struct Rooms {
+    devices: BTreeMap<Address, DeviceRoom>,
+    nodes: BTreeMap<String, RoomNode>,
+}
+
+// =============================================================================
+// Public API: the rules
+// =============================================================================
+
+impl Rules {
+    /// The rules in the `roaming` settings.
+    #[must_use]
+    pub fn from_settings(roaming: &Roaming) -> Self {
+        Self {
+            by_signal: roaming.by_signal,
+            window: Duration::from_millis(u64::from(roaming.window_ms)),
+            margin_db: i16::from(roaming.margin_db),
+            prefer_last: roaming.prefer_last,
+        }
+    }
+}
+
+/// Picks the node (see the module notes) from each node's readings.
+#[must_use]
+pub fn choose(heard: &[Heard], last: Option<&str>, rules: &Rules) -> Decision {
+    let mut usable: Vec<&Heard> = heard.iter().filter(|h| h.skip.is_none()).collect();
+    usable.sort_by(|a, b| {
+        b.corrected
+            .cmp(&a.corrected)
+            .then_with(|| (Some(b.node.as_str()) == last).cmp(&(Some(a.node.as_str()) == last)))
+            .then_with(|| b.usb.cmp(&a.usb))
+            .then_with(|| a.node.cmp(&b.node))
+    });
+    let mut ranked: Vec<String> = usable.iter().map(|h| h.node.clone()).collect();
+    let Some(best) = usable.first() else {
+        return Decision {
+            node: None,
+            why: Why::Strongest,
+            ranked,
+        };
+    };
+    if usable.len() == 1 {
+        return Decision {
+            node: Some(best.node.clone()),
+            why: Why::Only,
+            ranked,
+        };
+    }
+    let kept = last
+        .filter(|_| rules.prefer_last)
+        .and_then(|last| usable.iter().find(|h| h.node == last))
+        .filter(|l| l.node != best.node && best.corrected - l.corrected < rules.margin_db);
+    if let Some(kept) = kept {
+        ranked.retain(|n| *n != kept.node);
+        ranked.insert(0, kept.node.clone());
+        return Decision {
+            node: Some(kept.node.clone()),
+            why: Why::KeptLast {
+                best: best.node.clone(),
+            },
+            ranked,
+        };
+    }
+    Decision {
+        node: Some(best.node.clone()),
+        why: Why::Strongest,
+        ranked,
+    }
+}
+
+/// The node settings (keys 0x04-0x08) the `roaming` settings ask for.
+#[must_use]
+pub fn wanted_settings(roaming: &Roaming) -> Vec<NodeSetting> {
+    let signed = |key, value: i8| NodeSetting::byte(key, value.to_le_bytes()[0]);
+    vec![
+        signed(setting::WEAK_LINK_BELOW, roaming.weak_dbm),
+        NodeSetting::byte(setting::REFUSE_FOR, roaming.deny_s),
+        signed(
+            setting::HANDOFF_BELOW,
+            if roaming.handoff {
+                roaming.handoff_dbm
+            } else {
+                0
+            },
+        ),
+        NodeSetting::byte(setting::HANDOFF_AFTER, roaming.handoff_s),
+        NodeSetting::byte(setting::HANDOFF_COOLDOWN, roaming.handoff_cooldown_s),
+    ]
+}
+
+/// `CONNECT_FAILED` in plain words.
+#[must_use]
+pub fn failed_text(status: u8) -> &'static str {
+    match status {
+        1 => "it stopped advertising (timed out)",
+        2 => "the node is full",
+        3 => "the node's Bluetooth is off",
+        4 => "it isn't paired on that node",
+        5 => "the node is busy pairing",
+        _ => "unknown reason",
+    }
+}
+
+// =============================================================================
+// Public API: the state
+// =============================================================================
+
+impl Rooms {
+    /// A node said `HELLO`. Returns whether it takes `ARBITRATION`.
+    pub fn node_hello(&mut self, node: &str, firmware: [u8; 3]) -> bool {
+        let entry = self.nodes.entry(node.to_owned()).or_default();
+        entry.capable = firmware >= ROOM_FIRMWARE;
+        entry.pushed = None;
+        entry.capable
+    }
+
+    /// A node's session ended (or it refused these messages): its readings
+    /// and any `CONNECT` waiting on it are dropped.
+    pub fn node_gone(&mut self, node: &str) {
+        self.nodes.remove(node);
+        for device in self.devices.values_mut() {
+            if let Some(burst) = &mut device.burst {
+                burst.readings.remove(node);
+            }
+            if device.pending.as_ref().is_some_and(|p| p.node == node) {
+                device.pending = None;
+            }
+            device.heard.remove(node);
+        }
+    }
+
+    /// Whether a node chooses with the service (firmware 0.11+).
+    #[must_use]
+    pub fn capable(&self, node: &str) -> bool {
+        self.nodes.get(node).is_some_and(|n| n.capable)
+    }
+
+    /// A node heard a device advertise. `connected`: the device is
+    /// connected somewhere, so nothing is decided. Returns whether a new
+    /// burst started (the caller wakes the timer).
+    pub fn advert(
+        &mut self,
+        node: &str,
+        address_type: u8,
+        address: Address,
+        rssi: i8,
+        connected: bool,
+        now: Instant,
+    ) -> bool {
+        let device = self.devices.entry(address).or_default();
+        device.heard.insert(node.to_owned(), now);
+        if connected || device.pending.is_some() {
+            return false;
+        }
+        let started = device.burst.is_none();
+        let burst = device.burst.get_or_insert_with(|| Burst {
+            address_type,
+            started: now,
+            readings: BTreeMap::new(),
+        });
+        burst
+            .readings
+            .entry(node.to_owned())
+            .or_default()
+            .push(rssi);
+        started
+    }
+
+    /// When something is next due: a burst's window ending or a `CONNECT`
+    /// to give up on.
+    #[must_use]
+    pub fn next_due(&self, rules: &Rules) -> Option<Instant> {
+        self.devices
+            .values()
+            .flat_map(|d| {
+                let burst = d.burst.as_ref().map(|b| b.started + rules.window);
+                let pending = d.pending.as_ref().map(|p| p.sent + CONNECT_GIVE_UP);
+                burst.into_iter().chain(pending)
+            })
+            .min()
+    }
+
+    /// Decides every burst whose window is over, and gives up on old
+    /// `CONNECT`s. `views` has every connected node. Returns the `CONNECT`s
+    /// to send, and the decisions to log.
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        rules: &Rules,
+        views: &BTreeMap<String, NodeView>,
+    ) -> Vec<Decided> {
+        let mut out = Vec::new();
+        for (address, device) in &mut self.devices {
+            if device
+                .pending
+                .as_ref()
+                .is_some_and(|p| now.saturating_duration_since(p.sent) >= CONNECT_GIVE_UP)
+            {
+                device.pending = None;
+            }
+            let due = device
+                .burst
+                .as_ref()
+                .is_some_and(|b| now.saturating_duration_since(b.started) >= rules.window);
+            if !due {
+                continue;
+            }
+            let Some(burst) = device.burst.take() else {
+                continue;
+            };
+            device.refused.retain(|_, until| *until > now);
+            let heard: Vec<Heard> = burst
+                .readings
+                .iter()
+                .map(|(node, readings)| {
+                    let view = views.get(node);
+                    let sum: i32 = readings.iter().copied().map(i32::from).sum();
+                    let count = i32::try_from(readings.len().max(1)).unwrap_or(i32::MAX);
+                    let average = i16::try_from(sum.div_euclid(count)).unwrap_or(i16::MIN);
+                    let skip = match view {
+                        None => Some("gone"),
+                        Some(v) if v.bluetooth_off => Some("Bluetooth off"),
+                        Some(v) if v.full => Some("full"),
+                        Some(_) if device.refused.contains_key(node) => Some("refused it"),
+                        Some(_) => None,
+                    };
+                    Heard {
+                        node: node.clone(),
+                        average,
+                        corrected: average + i16::from(view.map_or(0, |v| v.offset_db)),
+                        usb: view.is_some_and(|v| v.usb),
+                        skip,
+                    }
+                })
+                .collect();
+            let decision = choose(&heard, device.last_node.as_deref(), rules);
+            if let Some(node) = &decision.node {
+                device.pending = Some(Pending {
+                    node: node.clone(),
+                    address_type: burst.address_type,
+                    sent: now,
+                    rest: decision.ranked.iter().skip(1).cloned().collect(),
+                    heard: heard.clone(),
+                });
+                device.choice = Some(Choice {
+                    node: node.clone(),
+                    heard: heard.clone(),
+                    why: decision.why.clone(),
+                    at: now,
+                });
+            }
+            out.push(Decided {
+                address: *address,
+                address_type: burst.address_type,
+                node: decision.node,
+                why: decision.why,
+                heard,
+            });
+        }
+        out
+    }
+
+    /// A node answered `CONNECT_FAILED`: it's skipped for a while, and the
+    /// next best node is tried at once if it still hears the device.
+    pub fn connect_failed(
+        &mut self,
+        node: &str,
+        address: Address,
+        status: u8,
+        now: Instant,
+        views: &BTreeMap<String, NodeView>,
+    ) -> Option<Decided> {
+        let device = self.devices.entry(address).or_default();
+        device
+            .refused
+            .insert(node.to_owned(), now + REFUSED_AFTER_FAILURE);
+        push_event(device, "connect_failed", node, None, status, now);
+        let pending = device.pending.take_if(|p| p.node == node)?;
+        let next = pending.rest.iter().find(|n| {
+            views.get(*n).is_some_and(|v| !v.bluetooth_off && !v.full)
+                && !device.refused.get(*n).is_some_and(|until| *until > now)
+                && device
+                    .heard
+                    .get(*n)
+                    .is_some_and(|at| now.saturating_duration_since(*at) <= STILL_ADVERTISING)
+        })?;
+        let next = next.clone();
+        let rest = pending
+            .rest
+            .iter()
+            .filter(|n| **n != next)
+            .cloned()
+            .collect();
+        device.choice = Some(Choice {
+            node: next.clone(),
+            heard: pending.heard.clone(),
+            why: Why::Next,
+            at: now,
+        });
+        device.pending = Some(Pending {
+            node: next.clone(),
+            sent: now,
+            rest,
+            ..pending.clone()
+        });
+        Some(Decided {
+            address,
+            address_type: pending.address_type,
+            node: Some(next),
+            why: Why::Next,
+            heard: pending.heard,
+        })
+    }
+
+    /// A node dropped a Classic device's weak new link and refuses it for
+    /// `seconds`.
+    pub fn link_weak(&mut self, node: &str, address: Address, rssi: i8, seconds: u8, now: Instant) {
+        let device = self.devices.entry(address).or_default();
+        device.refused.insert(
+            node.to_owned(),
+            now + Duration::from_secs(u64::from(seconds)),
+        );
+        push_event(device, "link_weak", node, Some(rssi), seconds, now);
+    }
+
+    /// A node let go of a device whose link stayed weak. It stays a
+    /// candidate: the device may come back to it if it's still the best.
+    pub fn handoff(&mut self, node: &str, address: Address, rssi: i8, seconds: u8, now: Instant) {
+        let device = self.devices.entry(address).or_default();
+        device.handoff_at = Some(now);
+        push_event(device, "handoff", node, Some(rssi), seconds, now);
+    }
+
+    /// A device connected through `node` (chosen or not).
+    pub fn connected(&mut self, node: &str, address: Address, now: Instant) {
+        let device = self.devices.entry(address).or_default();
+        device.last_node = Some(node.to_owned());
+        device.pending = None;
+        device.burst = None;
+        if device.choice.as_ref().is_some_and(|c| {
+            c.node != node || now.saturating_duration_since(c.at) > CONNECT_GIVE_UP
+        }) {
+            device.choice = None; // it came another way (Classic, or first come)
+        }
+    }
+
+    /// Whether the device was handed off in the last few seconds.
+    #[must_use]
+    pub fn handed_off_recently(&self, address: &Address, now: Instant) -> bool {
+        self.devices
+            .get(address)
+            .and_then(|d| d.handoff_at)
+            .is_some_and(|at| now.saturating_duration_since(at) <= HANDOFF_RECENT)
+    }
+
+    /// The settings to send a node that listed `listed`: the room keys it
+    /// lists whose value differs from `wanted`, unless the same were sent
+    /// this session already (so a value the node refuses isn't sent in a
+    /// loop).
+    pub fn settings_for(
+        &mut self,
+        node: &str,
+        listed: &[NodeSetting],
+        wanted: &[NodeSetting],
+    ) -> Option<Message> {
+        let entry = self.nodes.get_mut(node).filter(|n| n.capable)?;
+        let send: Vec<NodeSetting> = wanted
+            .iter()
+            .filter(|w| {
+                listed
+                    .iter()
+                    .find(|l| l.key == w.key)
+                    .is_some_and(|l| l.value != w.value)
+            })
+            .cloned()
+            .collect();
+        if send.is_empty() || entry.pushed.as_ref() == Some(&send) {
+            return None;
+        }
+        entry.pushed = Some(send.clone());
+        Some(Message::NodeSettings(send))
+    }
+
+    /// The settings changed: every node may be sent them again.
+    pub fn settings_changed(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.pushed = None;
+        }
+    }
+
+    /// The device's last choice (`room`) and recent events (`room_events`)
+    /// for its detail, with node names from `name`.
+    #[must_use]
+    pub fn json(
+        &self,
+        address: &Address,
+        now: Instant,
+        name: &dyn Fn(&str) -> String,
+    ) -> (Value, Value) {
+        let Some(device) = self.devices.get(address) else {
+            return (Value::Null, json!([]));
+        };
+        let choice = device.choice.as_ref().map(|c| {
+            json!({
+                "node": c.node,
+                "node_name": name(&c.node),
+                "why": why_text(&c.why, name),
+                "readings": c.heard.iter().map(|h| json!({
+                    "node": h.node,
+                    "node_name": name(&h.node),
+                    "dbm": h.average,
+                    "corrected": h.corrected,
+                    "skipped": h.skip,
+                })).collect::<Vec<_>>(),
+                "ago_s": now.saturating_duration_since(c.at).as_secs(),
+            })
+        });
+        let events: Vec<Value> = device
+            .events
+            .iter()
+            .rev()
+            .filter(|e| now.saturating_duration_since(e.at) <= EVENTS_FOR)
+            .map(|e| {
+                json!({
+                    "kind": e.kind,
+                    "node": e.node,
+                    "node_name": name(&e.node),
+                    "rssi": e.rssi,
+                    "seconds": (e.kind != "connect_failed").then_some(e.value),
+                    "status": (e.kind == "connect_failed").then(|| failed_text(e.value)),
+                    "ago_s": now.saturating_duration_since(e.at).as_secs(),
+                })
+            })
+            .collect();
+        (json!(choice), json!(events))
+    }
+}
+
+/// A decision made: the `CONNECT` to send (if a node was chosen) and what to
+/// log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decided {
+    /// The device.
+    pub address: Address,
+    /// Its LE address type.
+    pub address_type: u8,
+    /// The node chosen, if any could take it.
+    pub node: Option<String>,
+    /// Why.
+    pub why: Why,
+    /// Every node's readings.
+    pub heard: Vec<Heard>,
+}
+
+impl Decided {
+    /// The `CONNECT` to send, and to which node.
+    #[must_use]
+    pub fn connect(&self) -> Option<(String, Message)> {
+        self.node.clone().map(|node| {
+            (
+                node,
+                Message::Connect {
+                    address_type: self.address_type,
+                    address: self.address,
+                },
+            )
+        })
+    }
+
+    /// The decision as a log line: each node's reading, the choice and why.
+    #[must_use]
+    pub fn text(&self, device: &str, name: &dyn Fn(&str) -> String) -> String {
+        let readings: Vec<String> = self
+            .heard
+            .iter()
+            .map(|h| {
+                let mut text = format!("{} {} dBm", name(&h.node), h.average);
+                if h.corrected != h.average {
+                    text += &format!(
+                        " ({:+} dB correction: {})",
+                        h.corrected - h.average,
+                        h.corrected
+                    );
+                }
+                if let Some(skip) = h.skip {
+                    text += &format!(", skipped: {skip}");
+                }
+                text
+            })
+            .collect();
+        match &self.node {
+            Some(node) => format!(
+                "{device}: {} -> {} ({})",
+                readings.join("; "),
+                name(node),
+                why_text(&self.why, name)
+            ),
+            None => format!(
+                "{device}: {} -> no node can take it now",
+                readings.join("; ")
+            ),
+        }
+    }
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn push_event(
+    device: &mut DeviceRoom,
+    kind: &'static str,
+    node: &str,
+    rssi: Option<i8>,
+    value: u8,
+    at: Instant,
+) {
+    if device.events.len() >= MAX_EVENTS {
+        device.events.pop_front();
+    }
+    device.events.push_back(RoomEvent {
+        kind,
+        node: node.to_owned(),
+        rssi,
+        value,
+        at,
+    });
+}
+
+fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
+    match why {
+        Why::Only => "the only node that could take it".into(),
+        Why::Strongest => "strongest signal".into(),
+        Why::KeptLast { best } => format!(
+            "the room it used last; {} wasn't better by the margin",
+            name(best)
+        ),
+        Why::Next => "the first choice failed; next best".into(),
+    }
+}
+
+// =============================================================================
+// Public API: on the shared state
+// =============================================================================
+
+impl Shared {
+    /// The room state, locked.
+    pub fn rooms(&self) -> MutexGuard<'_, Rooms> {
+        self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The rules from the settings.
+    #[must_use]
+    pub fn room_rules(&self) -> Rules {
+        Rules::from_settings(&self.config().settings.roaming)
+    }
+
+    /// Starts the thread that decides when each window ends. Runs for the
+    /// life of the service.
+    pub fn start_rooms(shared: &Arc<Self>) {
+        let (wake, woken) = mpsc::channel::<()>();
+        *shared
+            .room_wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(wake);
+        let shared = shared.clone();
+        let spawned = thread::Builder::new()
+            .name("rooms".into())
+            .spawn(move || loop {
+                let now = Instant::now();
+                let next = shared.rooms_tick(now);
+                let wait = next.map_or(Duration::from_secs(1), |at| {
+                    at.saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(1))
+                });
+                match woken.recv_timeout(wait) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("rooms: can't start the room chooser: {e}");
+        }
+    }
+
+    /// Decides what's due; returns when to look again.
+    pub fn rooms_tick(&self, now: Instant) -> Option<Instant> {
+        self.identity_tick(now);
+        let rules = self.room_rules();
+        let views = self.node_views();
+        let (decided, next) = {
+            let mut rooms = self.rooms();
+            let decided = rooms.tick(now, &rules, &views);
+            (decided, rooms.next_due(&rules))
+        };
+        for decision in decided {
+            self.carry_out(&decision, &views);
+        }
+        next
+    }
+
+    /// Logs a decision and sends its `CONNECT`.
+    fn carry_out(&self, decision: &Decided, views: &BTreeMap<String, NodeView>) {
+        let name = |n: &str| {
+            views
+                .get(n)
+                .map_or_else(|| n.to_owned(), |v| v.name.clone())
+        };
+        let device = self.device_label(&decision.address);
+        info!("rooms: {}", decision.text(&device, &name));
+        if let Some((node, message)) = decision.connect() {
+            let sent = self
+                .outputs()
+                .get(&node)
+                .is_some_and(|o| o.send(message).is_ok());
+            if !sent {
+                debug!("rooms: node {node} has just gone");
+            }
+        }
+    }
+
+    /// What's known of every connected node, for choosing.
+    fn node_views(&self) -> BTreeMap<String, NodeView> {
+        let connected: Vec<String> = self.outputs().keys().cloned().collect();
+        let names: BTreeMap<String, (String, i8)> = {
+            let config = self.config();
+            connected
+                .iter()
+                .map(|s| {
+                    let offset = config.nodes.get(s).map_or(0, |n| n.signal_offset_db);
+                    (s.clone(), (super::node_name(&config, s), offset))
+                })
+                .collect()
+        };
+        let limits: BTreeMap<String, Option<u8>> = {
+            let radio = self.radio();
+            connected
+                .iter()
+                .map(|s| (s.clone(), radio.max_devices(s)))
+                .collect()
+        };
+        let model = self.model();
+        connected
+            .iter()
+            .map(|serial| {
+                let state = model.nodes.iter().find(|n| n.serial == *serial);
+                let max = limits
+                    .get(serial)
+                    .copied()
+                    .flatten()
+                    .or(state.map(|n| n.max_devices))
+                    .unwrap_or(u8::MAX);
+                let (name, offset_db) = names.get(serial).cloned().unwrap_or_default();
+                let view = NodeView {
+                    name,
+                    offset_db,
+                    usb: state.is_some_and(|n| n.link == Link::Usb),
+                    bluetooth_off: state.is_some_and(|n| n.bluetooth == Some(false)),
+                    full: state.is_some_and(|n| n.devs.len() >= usize::from(max)),
+                };
+                (serial.clone(), view)
+            })
+            .collect()
+    }
+
+    /// A device's name for the log: its remembered or bond name, else its
+    /// address.
+    fn device_label(&self, address: &Address) -> String {
+        let text = address_text(address);
+        if let Some(name) = self.model().remembered.get(&text) {
+            return name.clone();
+        }
+        self.bonds()
+            .entry(address)
+            .map(|e| e.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(text)
+    }
+
+    /// A node said `HELLO`: one on 0.11+ is put in mode 1 (unless choosing
+    /// by signal is off).
+    pub fn room_hello(&self, serial: &str, firmware: [u8; 3]) {
+        let capable = self.rooms().node_hello(serial, firmware);
+        if capable && self.config().settings.roaming.by_signal {
+            debug!("node {serial}: the service chooses its LE connections");
+            self.send_to_node(serial, Message::Arbitration { mode: 1 });
+        }
+    }
+
+    /// A node's session ended.
+    pub fn room_gone(&self, serial: &str) {
+        self.rooms().node_gone(serial);
+    }
+
+    /// A node sent its settings: the room settings it lists are brought in
+    /// line with the service's.
+    pub fn room_settings_listed(&self, serial: &str) {
+        let wanted = wanted_settings(&self.config().settings.roaming);
+        let Some(listed) = self.radio().settings(serial) else {
+            return;
+        };
+        let send = self.rooms().settings_for(serial, &listed, &wanted);
+        if let Some(message) = send {
+            debug!("node {serial}: sending the room settings");
+            self.send_to_node(serial, message);
+        }
+    }
+
+    /// The `roaming` settings changed: every 0.11 node gets the room
+    /// settings and, if choosing by signal was turned on or off, its mode.
+    pub fn roaming_changed(&self, before: &Roaming) {
+        let after = self.config().settings.roaming.clone();
+        let nodes: Vec<String> = self.outputs().keys().cloned().collect();
+        self.rooms().settings_changed();
+        for node in &nodes {
+            if !self.rooms().capable(node) {
+                continue;
+            }
+            if before.by_signal != after.by_signal {
+                self.send_to_node(
+                    node,
+                    Message::Arbitration {
+                        mode: u8::from(after.by_signal),
+                    },
+                );
+            }
+            self.room_settings_listed(node);
+        }
+    }
+
+    /// Handles a room message from a node; gives back any other message.
+    pub fn room_message(&self, serial: &str, message: Message) -> Option<Message> {
+        let now = Instant::now();
+        match message {
+            Message::AdvSeen {
+                address_type,
+                address,
+                rssi,
+                ..
+            } => {
+                let text = address_text(&address);
+                let connected = {
+                    let mut model = self.model();
+                    model.signal.record_advert(&text, serial, rssi, now);
+                    model
+                        .devices
+                        .iter()
+                        .any(|d| d.address == text && d.connected)
+                };
+                let started =
+                    self.rooms()
+                        .advert(serial, address_type, address, rssi, connected, now);
+                if started {
+                    self.wake_rooms();
+                }
+            }
+            Message::ConnectFailed {
+                address, status, ..
+            } => {
+                let views = self.node_views();
+                let name = |n: &str| {
+                    views
+                        .get(n)
+                        .map_or_else(|| n.to_owned(), |v| v.name.clone())
+                };
+                info!(
+                    "rooms: {} didn't connect through {}: {}",
+                    self.device_label(&address),
+                    name(serial),
+                    failed_text(status)
+                );
+                let next = self
+                    .rooms()
+                    .connect_failed(serial, address, status, now, &views);
+                if let Some(next) = next {
+                    self.carry_out(&next, &views);
+                }
+            }
+            Message::LinkWeak {
+                address,
+                rssi,
+                seconds,
+                ..
+            } => {
+                info!(
+                    "rooms: {}: link through {} too weak ({rssi} dBm); it refuses it for {seconds} s so another node can take it",
+                    self.device_label(&address),
+                    self.node_label(serial)
+                );
+                self.rooms().link_weak(serial, address, rssi, seconds, now);
+            }
+            Message::Handoff {
+                transport,
+                address,
+                rssi,
+                seconds,
+            } => {
+                info!(
+                    "rooms: {}: {} let it go, its link weak ({rssi} dBm); {} reconnects through the best node (cooldown {seconds} s)",
+                    self.device_label(&address),
+                    self.node_label(serial),
+                    if transport == Transport::Classic { "it" } else { "the service picks how it" }
+                );
+                self.rooms().handoff(serial, address, rssi, seconds, now);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn node_label(&self, serial: &str) -> String {
+        super::node_name(&self.config(), serial)
+    }
+
+    fn wake_rooms(&self) {
+        if let Some(wake) = self
+            .room_wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = wake.send(());
+        }
+    }
+
+    /// A device connected through a node.
+    pub fn room_connected(&self, serial: &str, address: Address) {
+        self.rooms().connected(serial, address, Instant::now());
+    }
+
+    /// Whether the device was handed off in the last few seconds (its
+    /// disconnect is then expected: the grace period applies).
+    #[must_use]
+    pub fn handed_off_recently(&self, address: &Address) -> bool {
+        self.rooms().handed_off_recently(address, Instant::now())
+    }
+
+    /// The grace period from the settings.
+    #[must_use]
+    pub fn grace_period(&self) -> Duration {
+        Duration::from_secs(u64::from(self.config().settings.roaming.grace_s))
+    }
+
+    /// Each device's `room` and `room_events` for the state (the caller
+    /// holds the settings).
+    pub fn decorate_rooms(&self, state: &mut Value, config: &super::settings::Config) {
+        let name = |n: &str| super::node_name(config, n);
+        let rooms = self.rooms();
+        let now = Instant::now();
+        if let Some(devices) = state["devices"].as_array_mut() {
+            for device in devices {
+                let Some(address) = super::pairing::parse(device["address"].as_str()) else {
+                    continue;
+                };
+                let (room, events) = rooms.json(&address, now, &name);
+                device["room"] = room;
+                device["room_events"] = events;
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    const PAD: Address = [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2];
+
+    fn rules() -> Rules {
+        Rules {
+            by_signal: true,
+            window: Duration::from_millis(150),
+            margin_db: 6,
+            prefer_last: true,
+        }
+    }
+
+    fn heard(node: &str, corrected: i16, usb: bool) -> Heard {
+        Heard {
+            node: node.into(),
+            average: corrected,
+            corrected,
+            usb,
+            skip: None,
+        }
+    }
+
+    fn views(list: &[(&str, NodeView)]) -> BTreeMap<String, NodeView> {
+        list.iter()
+            .map(|(n, v)| ((*n).to_owned(), v.clone()))
+            .collect()
+    }
+
+    fn view(offset_db: i8) -> NodeView {
+        NodeView {
+            name: String::new(),
+            offset_db,
+            usb: true,
+            ..NodeView::default()
+        }
+    }
+
+    #[test]
+    fn the_last_node_stays_unless_another_beats_it_by_the_margin() {
+        let r = rules();
+        let near = [heard("A", -60, true), heard("B", -64, true)];
+        let d = choose(&near, Some("B"), &r);
+        assert_eq!(d.node.as_deref(), Some("B"));
+        assert_eq!(d.why, Why::KeptLast { best: "A".into() });
+        assert_eq!(d.ranked, vec!["B", "A"]);
+        let far = [heard("A", -58, true), heard("B", -64, true)];
+        assert_eq!(
+            choose(&far, Some("B"), &r).node.as_deref(),
+            Some("A"),
+            "6 dB better"
+        );
+        let off = Rules {
+            prefer_last: false,
+            ..rules()
+        };
+        assert_eq!(choose(&near, Some("B"), &off).node.as_deref(), Some("A"));
+        assert_eq!(choose(&near, None, &r).why, Why::Strongest);
+    }
+
+    #[test]
+    fn ties_go_to_the_last_node_then_usb() {
+        let r = Rules {
+            margin_db: 0,
+            ..rules()
+        };
+        let tie = [
+            heard("A", -60, false),
+            heard("B", -60, true),
+            heard("C", -60, false),
+        ];
+        assert_eq!(choose(&tie, Some("C"), &r).node.as_deref(), Some("C"));
+        assert_eq!(
+            choose(&tie, None, &r).node.as_deref(),
+            Some("B"),
+            "USB over Wi-Fi"
+        );
+        let mut skipped = tie.clone();
+        skipped[1].skip = Some("full");
+        skipped[2].skip = Some("Bluetooth off");
+        let d = choose(&skipped, Some("C"), &r);
+        assert_eq!((d.node.as_deref(), d.why), (Some("A"), Why::Only));
+        for h in &mut skipped {
+            h.skip = Some("refused it");
+        }
+        assert_eq!(choose(&skipped, None, &r).node, None);
+    }
+
+    #[test]
+    fn a_burst_is_averaged_corrected_and_skips_busy_nodes() {
+        let t0 = Instant::now();
+        let r = rules();
+        let mut rooms = Rooms::default();
+        for n in ["A", "B", "C", "D"] {
+            rooms.node_hello(n, [0, 11, 0]);
+        }
+        assert!(rooms.advert("A", 0, PAD, -70, false, t0));
+        assert!(!rooms.advert("A", 0, PAD, -61, false, t0), "same burst");
+        rooms.advert("B", 0, PAD, -60, false, t0);
+        rooms.advert("C", 0, PAD, -40, false, t0);
+        rooms.advert("D", 0, PAD, -45, false, t0);
+        assert_eq!(rooms.next_due(&r), Some(t0 + r.window));
+        let full = NodeView {
+            full: true,
+            ..view(0)
+        };
+        let off = NodeView {
+            bluetooth_off: true,
+            ..view(0)
+        };
+        let v = views(&[("A", view(5)), ("B", view(0)), ("C", full), ("D", off)]);
+        assert!(
+            rooms
+                .tick(t0 + Duration::from_millis(100), &r, &v)
+                .is_empty(),
+            "window not over"
+        );
+        let decided = rooms.tick(t0 + r.window, &r, &v);
+        assert_eq!(decided.len(), 1);
+        let d = &decided[0];
+        // A: (-70 - 61) / 2 = -65.5, rounded down -66, +5 = -61; B -60.
+        assert_eq!((d.heard[0].average, d.heard[0].corrected), (-66, -61));
+        assert_eq!(d.heard[2].skip, Some("full"));
+        assert_eq!(d.heard[3].skip, Some("Bluetooth off"));
+        assert_eq!(d.node.as_deref(), Some("B"));
+        assert_eq!(
+            d.connect(),
+            Some((
+                "B".into(),
+                Message::Connect {
+                    address_type: 0,
+                    address: PAD
+                }
+            ))
+        );
+        let text = d.text("Xbox", &|n| format!("Room {n}"));
+        assert!(
+            text.contains("Room A -66 dBm (+5 dB correction: -61)"),
+            "{text}"
+        );
+        assert!(text.ends_with("-> Room B (strongest signal)"), "{text}");
+        // While the CONNECT is out, no new burst; connected: none either.
+        assert!(!rooms.advert("A", 0, PAD, -50, false, t0 + r.window));
+        rooms.connected("B", PAD, t0 + r.window);
+        assert!(!rooms.advert("A", 0, PAD, -50, true, t0 + r.window));
+        let (room, _) = rooms.json(&PAD, t0 + r.window, &|n| n.to_owned());
+        assert_eq!(room["node"], "B");
+        assert_eq!(room["readings"][0]["dbm"], -66);
+    }
+
+    #[test]
+    fn a_failed_connect_tries_the_next_node_that_still_hears_it() {
+        let t0 = Instant::now();
+        let r = rules();
+        let mut rooms = Rooms::default();
+        let v = views(&[("A", view(0)), ("B", view(0)), ("C", view(0))]);
+        rooms.advert("A", 0, PAD, -50, false, t0);
+        rooms.advert("B", 0, PAD, -60, false, t0);
+        rooms.advert("C", 0, PAD, -70, false, t0);
+        let first = rooms.tick(t0 + r.window, &r, &v);
+        assert_eq!(first[0].node.as_deref(), Some("A"));
+        // B keeps hearing it; C doesn't any more.
+        let t1 = t0 + Duration::from_secs(1);
+        rooms.advert("B", 0, PAD, -60, false, t1);
+        let next = rooms.connect_failed("A", PAD, 2, t1, &v).unwrap();
+        assert_eq!((next.node.as_deref(), &next.why), (Some("B"), &Why::Next));
+        let t2 = t0 + Duration::from_secs(3);
+        assert!(
+            rooms.connect_failed("B", PAD, 1, t2, &v).is_none(),
+            "C is quiet"
+        );
+        // Both refused for a while: skipped in the next burst.
+        rooms.advert("A", 0, PAD, -50, false, t2);
+        rooms.advert("C", 0, PAD, -70, false, t2);
+        let d = rooms.tick(t2 + r.window, &r, &v);
+        assert_eq!(d[0].heard[0].skip, Some("refused it"));
+        assert_eq!(d[0].node.as_deref(), Some("C"));
+        // A weak-link drop refuses for its seconds.
+        rooms.connected("C", PAD, t2 + r.window);
+        rooms.link_weak("C", PAD, -88, 10, t2 + r.window);
+        let (_, events) = rooms.json(&PAD, t2 + r.window, &|n| n.to_owned());
+        assert_eq!(events[0]["kind"], "link_weak");
+        assert_eq!(events[0]["seconds"], 10);
+        assert_eq!(events[2]["status"], "the node is full");
+    }
+
+    #[test]
+    fn handoffs_are_remembered_for_the_grace_period() {
+        let t0 = Instant::now();
+        let mut rooms = Rooms::default();
+        assert!(!rooms.handed_off_recently(&PAD, t0));
+        rooms.handoff("A", PAD, -82, 30, t0);
+        assert!(rooms.handed_off_recently(&PAD, t0 + Duration::from_secs(2)));
+        assert!(!rooms.handed_off_recently(&PAD, t0 + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn room_settings_are_sent_once_and_only_where_they_differ() {
+        let mut roaming = Roaming::default();
+        let wanted = wanted_settings(&roaming);
+        assert_eq!(
+            Message::NodeSettings(wanted.clone()).encode().unwrap(),
+            [0x04, 1, 0xAB, 0x05, 1, 10, 0x06, 1, 0, 0x07, 1, 3, 0x08, 1, 30],
+            "handoff off: key 6 is 0"
+        );
+        roaming.handoff = true;
+        assert_eq!(
+            wanted_settings(&roaming)[2],
+            NodeSetting::byte(setting::HANDOFF_BELOW, 0xB0)
+        );
+        let mut rooms = Rooms::default();
+        let listed = vec![
+            NodeSetting::byte(setting::MAX_DEVICES, 8),
+            NodeSetting::byte(setting::WEAK_LINK_BELOW, 0xAB),
+            NodeSetting::byte(setting::REFUSE_FOR, 20),
+        ];
+        assert!(
+            rooms.settings_for("A", &listed, &wanted).is_none(),
+            "not 0.11"
+        );
+        rooms.node_hello("A", [0, 11, 0]);
+        let send = rooms.settings_for("A", &listed, &wanted);
+        assert_eq!(
+            send,
+            Some(Message::NodeSettings(vec![NodeSetting::byte(
+                setting::REFUSE_FOR,
+                10
+            )])),
+            "only listed keys that differ"
+        );
+        assert!(
+            rooms.settings_for("A", &listed, &wanted).is_none(),
+            "not again"
+        );
+        rooms.settings_changed();
+        assert!(rooms.settings_for("A", &listed, &wanted).is_some());
+    }
+}

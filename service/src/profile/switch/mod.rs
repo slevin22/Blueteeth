@@ -10,13 +10,20 @@
 //!   or NSO GameCube controller as a Pro Controller, Joy-Con 2 as halves
 //!   of one.
 //!
+//! Any of them can instead be presented as an Xbox 360 controller (the
+//! owner's `presentation = "xbox360"`): see [`pro`]. A Joy-Con pair is
+//! presented as its first half chose; the second half's choice is only
+//! logged if it differs ([`Pair::join_as`]).
+//!
 //! [`link`] runs each Switch 1 controller's Bluetooth side (init,
 //! subcommands, rumble), [`gen2`] each Switch 2 controller's; [`pro`] is
-//! the virtual wired Pro Controller.
+//! the virtual wired Pro Controller; [`rumble`] makes HD rumble from Xbox
+//! 360 motor speeds.
 
 pub mod gen2;
 pub mod link;
 pub mod pro;
+pub mod rumble;
 
 // =============================================================================
 // Imports
@@ -25,6 +32,8 @@ pub mod pro;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+use log::warn;
 
 use super::playstation::lock;
 use crate::descriptors::DescriptorError;
@@ -162,8 +171,8 @@ pub fn role(dev: &DevConnected) -> Option<Role> {
     }
 }
 
-/// The virtual wired Pro Controller for `dev` and its converter. Starts the
-/// controller's init.
+/// The virtual wired Pro Controller for `dev` and its converter, or with
+/// `xbox360` a virtual Xbox 360 controller. Starts the controller's init.
 ///
 /// # Errors
 /// [`DescriptorError`] only if the built-in descriptors are inconsistent.
@@ -171,15 +180,30 @@ pub fn build(
     dev: &DevConnected,
     role: Role,
     single: bool,
+    xbox360: bool,
     outputs: Sender<Message>,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
-    let pad = if single && role != Role::Whole {
+    let single = single && role != Role::Whole;
+    let pad = if single {
         pro::Pad::new_single()
     } else {
         pro::Pad::new(role != Role::Whole)
     };
-    let pad = Arc::new(Mutex::new(pad));
-    let device = pro::device(dev, pad.clone())?;
+    let (pad, device) = if xbox360 {
+        let product = match role {
+            Role::Whole => "Pro Controller (Roamba)",
+            Role::Left if single => "Joy-Con (L) (Roamba)",
+            Role::Right if single => "Joy-Con (R) (Roamba)",
+            Role::Left | Role::Right => "Joy-Con (L) + (R) (Roamba)",
+        };
+        let pad = Arc::new(Mutex::new(pad.into_xbox360()));
+        let device = pro::xbox_device(dev, pad.clone(), product)?;
+        (pad, device)
+    } else {
+        let pad = Arc::new(Mutex::new(pad));
+        let device = pro::device(dev, pad.clone())?;
+        (pad, device)
+    };
     let converter = Pair(pad).join(dev, role, outputs);
     Ok((device, converter))
 }
@@ -201,6 +225,35 @@ impl Pair {
         }
     }
 
+    /// Adds `dev` as `role`, as [`Self::join`] does. The pair stays
+    /// presented as its first half chose: if `xbox360` (this half's own
+    /// choice) differs, that is logged and the pair's kept.
+    pub fn join_as(
+        &self,
+        dev: &DevConnected,
+        role: Role,
+        outputs: Sender<Message>,
+        xbox360: bool,
+    ) -> Converter {
+        let pair_xbox360 = lock(&self.0).is_xbox360();
+        if pair_xbox360 != xbox360 {
+            let name = |x: bool| if x { "Xbox 360" } else { "native" };
+            warn!(
+                "dev {}: this Joy-Con is set to {} but joins a pair presented as {}; \
+                 the pair keeps its first half's choice",
+                dev.dev,
+                name(xbox360),
+                name(pair_xbox360)
+            );
+        }
+        self.join(dev, role, outputs)
+    }
+
+    /// Whether the pair is presented as an Xbox 360 controller.
+    pub fn is_xbox360(&self) -> bool {
+        lock(&self.0).is_xbox360()
+    }
+
     /// Whether no controller is left in it.
     pub fn is_empty(&self) -> bool {
         lock(&self.0).is_empty()
@@ -214,6 +267,8 @@ impl Pair {
 
 impl Converter {
     /// The USB endpoint and report for a Bluetooth input report, if any.
+    /// (The Pro Controller and the Xbox 360 controller both send on
+    /// endpoint 1.)
     pub fn input(&mut self, bt: &[u8]) -> Option<(u8, Vec<u8>)> {
         lock(&self.pad)
             .input(self.role, bt, Instant::now())
@@ -238,6 +293,20 @@ impl Converter {
         pad.is_empty()
     }
 
+    /// The presented controller's neutral report (see
+    /// [`pro::Pad::neutral_report`]): endpoint and report.
+    pub fn neutral(&self) -> Option<(u8, Vec<u8>)> {
+        lock(&self.pad)
+            .neutral_report()
+            .map(|usb| (pro::IN_ENDPOINT, usb))
+    }
+
+    /// The same controller connected again (`dev`, on whichever node): it
+    /// rejoins the presented controller it left, in the same role.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Converter {
+        Pair(self.pad.clone()).join(dev, self.role, outputs)
+    }
+
     /// The Joy-Con pair this is part of, if it's a Joy-Con.
     pub fn pair(&self) -> Option<Pair> {
         (self.role != Role::Whole).then(|| Pair(self.pad.clone()))
@@ -251,9 +320,12 @@ impl Converter {
 
     /// Short name of the presentation, for logs.
     pub fn family(&self) -> &'static str {
-        match self.role {
-            Role::Whole => "Switch Pro Controller",
-            Role::Left | Role::Right => "Switch Pro Controller, from Joy-Con",
+        let xbox360 = lock(&self.pad).is_xbox360();
+        match (self.role, xbox360) {
+            (Role::Whole, false) => "Switch Pro Controller",
+            (Role::Left | Role::Right, false) => "Switch Pro Controller, from Joy-Con",
+            (Role::Whole, true) => "Xbox 360 controller, from Switch Pro Controller",
+            (Role::Left | Role::Right, true) => "Xbox 360 controller, from Joy-Con",
         }
     }
 }
@@ -408,7 +480,7 @@ mod tests {
     fn a_pair_fills_and_empties() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
-        let (_device, converter) = build(&left, Role::Left, false, tx.clone()).unwrap();
+        let (_device, converter) = build(&left, Role::Left, false, false, tx.clone()).unwrap();
         let pair = converter.pair().unwrap();
         assert!(!pair.has_room(Role::Left));
         assert!(pair.has_room(Role::Right));
@@ -419,5 +491,45 @@ mod tests {
         assert!(pair.has_room(Role::Left));
         assert!(right.leave());
         assert!(pair.is_empty());
+    }
+
+    #[test]
+    fn xbox360_builds_an_xbox_360_controller_for_each_kind() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let pro = switch_dev(1, PRO_CONTROLLER, "Pro Controller");
+        let left = switch_dev(2, JOYCON_L, "Joy-Con (L)");
+        let right = switch_dev(3, JOYCON_R, "Joy-Con (R)");
+        for (dev, role, single, family) in [
+            (
+                &pro,
+                Role::Whole,
+                false,
+                "Xbox 360 controller, from Switch Pro Controller",
+            ),
+            (
+                &left,
+                Role::Left,
+                false,
+                "Xbox 360 controller, from Joy-Con",
+            ),
+            (
+                &right,
+                Role::Right,
+                true,
+                "Xbox 360 controller, from Joy-Con",
+            ),
+        ] {
+            let (device, converter) = build(dev, role, single, true, tx.clone()).unwrap();
+            let exported = device.exported("1-1", 1, 1);
+            assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
+            assert_eq!(converter.family(), family);
+        }
+        // A pair keeps its first half's choice.
+        let (_device, converter) = build(&left, Role::Left, false, true, tx.clone()).unwrap();
+        let pair = converter.pair().unwrap();
+        let joined = pair.join_as(&right, Role::Right, tx, false);
+        assert!(pair.is_xbox360());
+        assert_eq!(joined.family(), "Xbox 360 controller, from Joy-Con");
+        assert_eq!(pro::IN_ENDPOINT, crate::xbox360::IN_ENDPOINT);
     }
 }

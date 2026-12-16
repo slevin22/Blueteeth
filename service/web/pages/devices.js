@@ -1,4 +1,5 @@
 import { store, patchDevice, forgetDevice, emit } from '../api.js';
+import { roomLine, roomEvents } from './signal.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
 function listRow(st, d, cur, weakDbm) {
@@ -37,9 +38,40 @@ function joyPic(single) {
 
 const PRES_NOTE = {
   native: 'Wired form of the same controller, so Steam and games use their own support for it.',
-  xbox360: 'Works in every game that takes an Xbox controller. Gyro and touchpad are lost.',
+  xbox360: 'Works in every game that takes an Xbox controller. Gyro, touchpad and lights are lost. Applies when it next connects.',
   passthrough: 'The raw Bluetooth device, unchanged. For testing and tools that read it directly.',
+  already: 'Already appears as an Xbox 360 controller, which every game that takes an Xbox controller can use.',
+  none: 'Windows sees it as it is. Keyboards, mice and other devices that aren’t game controllers are never changed.',
 };
+
+const SONY_PADS = { 0x05c4: 'DualShock 4', 0x09cc: 'DualShock 4', 0x0ce6: 'DualSense', 0x0df2: 'DualSense Edge' };
+const SWITCH_PADS = [0x2006, 0x2007, 0x2009, 0x2066, 0x2067, 0x2069, 0x2073];
+
+// What Xbox 360 means for a device, as the service says ('available': PlayStation and Switch
+// controllers; 'native': already an Xbox 360 controller; 'none': not a game controller).
+// Guessed from its IDs and name if it hasn't connected since the service started.
+function xboxOption(d) {
+  if (d.xbox360 && d.xbox360 !== 'unknown') return d.xbox360;
+  if (d.vendor_id === 0x054c && SONY_PADS[d.product_id]) return 'available';
+  if (isJoyCon(d) || d.name === 'Pro Controller' || (d.vendor_id === 0x057e && SWITCH_PADS.includes(d.product_id))) return 'available';
+  if (/^Xbox/.test(d.family || '') || /Xbox|Steam|Wii U/.test(d.name || '')) return 'native';
+  return 'none';
+}
+
+// The "How Windows sees it" choices that apply to a device, and which one is current.
+function presentation(d, set, single) {
+  const kind = xboxOption(d);
+  if (kind === 'none') return { kind, options: null, value: 'native', note: PRES_NOTE.none };
+  if (kind === 'native') {
+    const value = set.presentation === 'passthrough' ? 'passthrough' : 'native';
+    return { kind, value, note: value === 'native' ? PRES_NOTE.already : PRES_NOTE.passthrough,
+      options: [['native', 'Xbox 360 (native)'], ['passthrough', 'Passthrough']] };
+  }
+  const own = d.vendor_id === 0x054c && SONY_PADS[d.product_id] ? SONY_PADS[d.product_id] : 'Switch Pro Controller';
+  const value = set.presentation || 'native';
+  return { kind, value, note: PRES_NOTE[value] || '',
+    options: [['native', single ? 'As Joy-Con (sideways)' : 'As ' + own], ['xbox360', 'Xbox 360'], ['passthrough', 'Passthrough']] };
+}
 
 function detail(st, d, features, weakDbm) {
   const set = d.settings || {};
@@ -53,7 +85,7 @@ function detail(st, d, features, weakDbm) {
   const status = d.connected
     ? 'Connected to ' + (nodeN || 'a node') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Low Energy' : 'Classic') + ' Bluetooth'
     : 'Asleep. It connects again when you wake it.';
-  const nativeLabel = single ? 'As Joy-Con (sideways)' : 'As ' + String(d.family || 'itself').split(',')[0];
+  const pres = presentation(d, set, single);
   const ctl = store.settings?.controllers;
   const tuning = ctl ? [
     ['Stick dead zone', ctl.deadzone + ' %'], ['Rumble strength', ctl.rumble + ' %'],
@@ -86,14 +118,16 @@ function detail(st, d, features, weakDbm) {
             patchDevice(d.address, { name: !v || v === own ? null : v });
           },
         }),
-        h('h2', { id: 'det-h', class: 'status' }, status)),
+        h('h2', { id: 'det-h', class: 'status' }, status),
+        roomLine(d) ? h('p', { class: 'sm nomar' }, roomLine(d)) : null,
+        roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t))),
       savedBadge(store, key)),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'How Windows sees it'),
-        group({ label: 'How Windows sees it', value: set.presentation, onPick: (v) => patchDevice(d.address, { presentation: v }),
-          options: [['native', nativeLabel], ['xbox360', 'Xbox 360'], ['passthrough', 'Passthrough']] }),
-        h('p', { class: 'note' }, PRES_NOTE[set.presentation] || '')),
+        pres.options ? group({ label: 'How Windows sees it', value: pres.value, onPick: (v) => patchDevice(d.address, { presentation: v }),
+          options: pres.options }) : null,
+        h('p', { class: 'note' }, pres.note)),
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Player'),
         group({ label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }),
@@ -135,7 +169,8 @@ function detail(st, d, features, weakDbm) {
 
 export default function devices({ route, chip }) {
   const st = store.state;
-  const weakDbm = store.settings?.roaming?.weak_dbm ?? -80;
+  const weakSet = store.settings?.roaming?.weak_dbm;
+  const weakDbm = weakSet < 0 ? weakSet : -80; // 0: never dropped; still shown as weak below −80
   const all = visibleDevices(st);
   const nConn = all.filter((d) => d.connected).length;
   const flt = store.ui.devFilter;

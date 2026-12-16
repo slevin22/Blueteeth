@@ -422,9 +422,14 @@ impl Window {
         if let Err(answer) = self.save(&next) {
             return answer;
         }
-        *config = next;
+        let before = std::mem::replace(&mut *config, next).settings.roaming;
         info!("window: settings changed ({})", keys(&patch));
-        ok(&json!({ "settings": config.settings, "applies": applies }))
+        let answer = json!({ "settings": config.settings, "applies": applies });
+        drop(config);
+        if before != self.shared.config().settings.roaming {
+            self.shared.roaming_changed(&before);
+        }
+        ok(&answer)
     }
 
     /// Checks the network and password, and sends them to the node. The
@@ -1729,6 +1734,137 @@ mod tests {
         let unauthorised = answer(w.handle(&request("POST", "/api/v1/scan", &[], "")));
         assert_eq!(unauthorised.status, 401);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rooms_are_chosen_and_their_settings_pushed() {
+        use crate::tunnel::message::{setting, NodeSetting};
+        use crate::web::model::Link;
+        use std::sync::mpsc::{channel, Receiver};
+        use std::time::Duration;
+
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let drain = |rx: &Receiver<Message>| -> Vec<Message> { rx.try_iter().collect() };
+        let connect = |serial: &str, firmware: [u8; 3]| {
+            let (tx, rx) = channel();
+            shared.node_attached(serial, tx);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, firmware, 1, 8);
+            shared.radio_hello(serial, firmware);
+            rx
+        };
+        const PAD: [u8; 6] = [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2];
+        let seen = |rssi| Message::AdvSeen {
+            address_type: 0,
+            address: PAD,
+            rssi,
+            kind: 1,
+            flags: 1,
+        };
+
+        // Mode 1 for 0.11 nodes only, at HELLO.
+        let a = connect("A", [0, 11, 0]);
+        let b = connect("B", [0, 11, 0]);
+        let old = connect("C", [0, 10, 1]);
+        assert!(drain(&a).contains(&Message::Arbitration { mode: 1 }));
+        assert!(drain(&b).contains(&Message::Arbitration { mode: 1 }));
+        assert!(!drain(&old)
+            .iter()
+            .any(|m| matches!(m, Message::Arbitration { .. })));
+
+        // The room keys a node lists are brought in line, once.
+        let listed = vec![
+            NodeSetting::byte(setting::MAX_DEVICES, 8),
+            NodeSetting::byte(setting::WEAK_LINK_BELOW, 0),
+            NodeSetting::byte(setting::REFUSE_FOR, 10),
+            NodeSetting::byte(setting::HANDOFF_BELOW, 0),
+            NodeSetting::byte(setting::HANDOFF_AFTER, 3),
+            NodeSetting::byte(setting::HANDOFF_COOLDOWN, 30),
+        ];
+        shared.radio_message("A", Message::NodeSettings(listed.clone()));
+        assert_eq!(
+            drain(&a),
+            vec![Message::NodeSettings(vec![NodeSetting::byte(
+                setting::WEAK_LINK_BELOW,
+                0xAB
+            )])],
+            "-85 dBm"
+        );
+        shared.radio_message("A", Message::NodeSettings(listed.clone()));
+        assert!(drain(&a).is_empty(), "not sent again in a loop");
+        shared.radio_message("C", Message::NodeSettings(listed));
+
+        // A change goes to every 0.11 node at once; turning choosing off
+        // sends mode 0.
+        let patched = answer(w.handle(&request(
+            "PATCH",
+            "/api/v1/settings",
+            &[AUTH],
+            r#"{"roaming":{"handoff":true,"by_signal":false}}"#,
+        )));
+        assert_eq!(patched.status, 200);
+        let sent = drain(&a);
+        assert!(sent.contains(&Message::Arbitration { mode: 0 }), "{sent:?}");
+        assert!(sent.iter().any(|m| matches!(m, Message::NodeSettings(list)
+            if list.contains(&NodeSetting::byte(setting::HANDOFF_BELOW, 0xB0)))));
+        assert!(drain(&b).contains(&Message::Arbitration { mode: 0 }));
+        assert!(drain(&old).is_empty(), "older nodes get nothing new");
+        answer(w.handle(&request(
+            "PATCH",
+            "/api/v1/settings",
+            &[AUTH],
+            r#"{"roaming":{"by_signal":true}}"#,
+        )));
+        drain(&a);
+        drain(&b);
+
+        // Both hear the pad; B by more than the margin: B connects it.
+        assert!(shared.radio_message("A", seen(-71)).is_none());
+        shared.radio_message("B", seen(-60));
+        shared.radio_message("B", seen(-56));
+        let now = Instant::now();
+        shared.rooms_tick(now);
+        assert!(drain(&b).is_empty(), "the window isn't over yet");
+        shared.rooms_tick(now + Duration::from_millis(200));
+        let connect_msg = Message::Connect {
+            address_type: 0,
+            address: PAD,
+        };
+        assert_eq!(drain(&b), vec![connect_msg.clone()]);
+        assert!(drain(&a).is_empty());
+        // B can't: A, still hearing it, is tried at once.
+        shared.radio_message("A", seen(-70));
+        shared.radio_message(
+            "B",
+            Message::ConnectFailed {
+                address_type: 0,
+                address: PAD,
+                status: 2,
+            },
+        );
+        assert_eq!(drain(&a), vec![connect_msg]);
+
+        // The device's detail shows the choice and what happened.
+        let mut fake = serde_json::json!({"devices": [{"address": "3C:FA:06:00:00:C2"}]});
+        shared.decorate_rooms(&mut fake, &shared.config());
+        let d = &fake["devices"][0];
+        assert_eq!(d["room"]["node"], "A");
+        assert_eq!(
+            d["room"]["readings"][1]["dbm"], -58,
+            "B: mean of -60 and -56"
+        );
+        assert_eq!(d["room_events"][0]["kind"], "connect_failed");
+        // Its advertising went into the Signal page's history.
+        assert!(shared
+            .model()
+            .signal
+            .latest("3C:FA:06:00:00:C2", "A", Instant::now())
+            .is_some());
     }
 
     #[test]

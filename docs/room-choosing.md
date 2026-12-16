@@ -106,3 +106,42 @@ where this hardware or BTstack forced something close but different:
 - **Devices per node:** "most devices at once" is now 1–8 (default 8). BTstack is built for
   9 links (one spare). Classic allows at most 7 active links per node; the controller
   refuses an 8th Classic link, which ends like any failed connection.
+
+## Service 0.11 side (built 2026-12-16): where it differs
+
+`service/src/web/rooms.rs` (rules and state), `service/src/grace.rs` (grace period):
+
+- **Mode 1 at HELLO.** SYNC goes out before `HELLO` in each session, so `ARBITRATION 1` is
+  sent when a node on 0.11 or later says `HELLO` (never to older nodes), and again (0 or 1)
+  when "When a device wakes near two nodes" changes. Off sends 0: nodes connect first come.
+- **Averages** are the mean of each node's readings in the window, rounded down, plus the
+  node's signal correction. "Full" uses the node's "most devices at once" setting (else its
+  `HELLO` limit) against the devices it holds now. A node that refused a device (`LINK_WEAK`
+  for its seconds; `CONNECT_FAILED` for 10 s) is skipped; a node that handed it off is not.
+- **After `CONNECT_FAILED`** the next best node from the same decision is tried at once if it
+  reported the device in the last 1.5 s; otherwise the next burst decides. A `CONNECT` with no
+  answer in 7 s is given up. While a `CONNECT` is out, or the device is connected anywhere,
+  readings go only to the Signal page.
+- **Settings** are service-wide (`config.toml` `[settings.roaming]`): `window_ms` 50–500,
+  `margin_db` 0–20, `prefer_last`, `weak_dbm` −127..0 (0 = never, default −85), `deny_s`
+  1–255, `handoff` with `handoff_dbm` (−80), `handoff_s` (3), `handoff_cooldown_s` (30), and
+  `grace_s` 0–30 (5). Keys 0x04–0x08 are sent to each 0.11 node that lists them, when it
+  sends its settings and whenever they change, only the keys whose values differ; key 0x06
+  is 0 while handoff is off.
+- **Grace period** applies to a device handed off (`HANDOFF` in the last 5 s) or dropped with
+  a lost-link reason (0x08, 0x22, 0x28, 0x1F, 0x3D, 0x3E). The virtual device gets one
+  neutral report (sticks centred, nothing pressed) and stays attached; a device that comes
+  back on any node with the same IDs and report descriptor carries on with it (output
+  reports follow it to the new node). **Not held:** Joy-Con pairs (either half) and
+  passthrough devices are unplugged at once as before. A device switched off (0x13 from the
+  device, 0x16 from the node) also goes at once. Note: firmware 0.11 disconnects a weak or
+  handed-off Classic link with 0x13 from the node's side; such a device is held only if the
+  `HANDOFF` came first (a `LINK_WEAK` drop happens before the device is announced, so there's
+  nothing to hold).
+- **Window:** Settings → "Choosing a room" has every setting; the Signal page keeps a short
+  panel. A device's detail (Devices and Signal pages) shows its last choice, e.g. "Connected
+  through Bedroom (−58 dBm; Living room −71): strongest signal.", and recent handoffs,
+  weak-link drops and failed connects. State: `devices[].room {node, node_name, why,
+  readings: [{node, node_name, dbm, corrected, skipped}], ago_s}` (null if none) and
+  `devices[].room_events [{kind: handoff|link_weak|connect_failed, node, node_name, rssi,
+  seconds, status, ago_s}]`.

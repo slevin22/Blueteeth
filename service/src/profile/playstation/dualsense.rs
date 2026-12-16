@@ -25,6 +25,13 @@
 //!
 //! The report descriptor is Roamba's own, with the real one's report IDs
 //! and sizes.
+//!
+//! **As an Xbox 360 controller** ([`build_xbox360`]): the same input
+//! conversion, then the USB report is read as Xbox 360 controls
+//! ([`super::xbox_state`]). The host's rumble becomes an output that sets
+//! only the motors (with the rumble flags above), so the lightbar and
+//! player LEDs stay as the pad sets them. Only the firmware is read, for
+//! the rumble flag.
 
 // =============================================================================
 // Imports
@@ -36,12 +43,13 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info};
 
-use super::{address_le, ideal_calibration, lock, put_crc, seed, SONY_VENDOR_ID};
+use super::{address_le, ideal_calibration, lock, put_crc, seed, xbox_state, SONY_VENDOR_ID};
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 use crate::usbip::InterfaceClass;
+use crate::xbox360::{self, Output};
 
 // =============================================================================
 // Constants
@@ -90,10 +98,14 @@ mod report {
 #[rustfmt::skip]
 mod output {
     pub const VALID_FLAG0       : usize = 1;
+    pub const WEAK_MOTOR        : usize = 3;
+    pub const STRONG_MOTOR      : usize = 4;
     pub const VALID_FLAG2       : usize = 39;
     pub const LIGHTBAR_SETUP    : usize = 42;
-    /// valid_flag0: compatible vibration (the older rumble flag).
+    /// valid_flag0: compatible vibration (the older rumble flag), and
+    /// haptics select, which older firmware wants with it.
     pub const RUMBLE_V1         : u8 = 0x01;
+    pub const HAPTICS_SELECT    : u8 = 0x02;
     /// valid_flag2: lightbar setup; and compatible vibration v2.
     pub const SETUP_LIGHTBAR    : u8 = 0x02;
     pub const RUMBLE_V2         : u8 = 0x04;
@@ -184,6 +196,14 @@ pub struct Converter {
     connected: Instant,
     resent_after_animation: bool,
     last_switch: Option<Instant>,
+    /// Presented as an Xbox 360 controller, not the wired DualSense.
+    xbox360: bool,
+}
+
+/// The virtual Xbox 360 controller's rumble, for a DualSense presented as
+/// one.
+struct XboxHandler {
+    shared: Arc<Mutex<Shared>>,
 }
 
 /// The virtual DualSense's control requests and output.
@@ -245,32 +265,80 @@ pub fn build(
         ],
         report_descriptors: vec![(0, REPORT_DESCRIPTOR.to_vec())],
     };
-    let shared = Arc::new(Mutex::new(Shared {
-        dev: dev.dev,
-        outputs,
-        calibration: None,
-        firmware: None,
-        last_output: None,
-        seq: 0,
-    }));
+    let shared = new_shared(dev, outputs);
     let handler = Handler {
         address: dev.address,
         shared: shared.clone(),
     };
-    let mut converter = Converter {
-        shared,
-        connected: Instant::now(),
-        resent_after_animation: false,
-        last_switch: None,
-    };
-    converter.switch_to_full_reports(Instant::now());
+    let converter = Converter::new(shared, false);
     Ok((
         VirtualDevice::new(descriptors, Box::new(handler)),
         converter,
     ))
 }
 
+/// A virtual Xbox 360 controller for the DualSense, and its converter.
+/// Also sends the output that switches the pad to full reports and fades
+/// its connect animation.
+///
+/// # Errors
+/// [`DescriptorError`] only if the built-in descriptors are inconsistent.
+pub fn build_xbox360(
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+) -> Result<(VirtualDevice, Converter), DescriptorError> {
+    let shared = new_shared(dev, outputs);
+    let product = if dev.product_id == EDGE {
+        "DualSense Edge (Roamba)"
+    } else {
+        "DualSense (Roamba)"
+    };
+    let handler = XboxHandler {
+        shared: shared.clone(),
+    };
+    let device = xbox360::device(product, &passthrough::serial(dev), Box::new(handler))?;
+    Ok((device, Converter::new(shared, true)))
+}
+
+fn new_shared(dev: &DevConnected, outputs: Sender<Message>) -> Arc<Mutex<Shared>> {
+    Arc::new(Mutex::new(Shared {
+        dev: dev.dev,
+        outputs,
+        calibration: None,
+        firmware: None,
+        last_output: None,
+        seq: 0,
+    }))
+}
+
 impl Converter {
+    /// A converter that has just sent the switch to full reports.
+    fn new(shared: Arc<Mutex<Shared>>, xbox360: bool) -> Self {
+        let mut converter = Self {
+            shared,
+            connected: Instant::now(),
+            resent_after_animation: false,
+            last_switch: None,
+            xbox360,
+        };
+        converter.switch_to_full_reports(Instant::now());
+        converter
+    }
+
+    /// Short name of the presentation, for logs.
+    pub fn family(&self) -> &'static str {
+        if self.xbox360 {
+            "Xbox 360 controller, from DualSense"
+        } else {
+            "DualSense"
+        }
+    }
+
+    /// Whether the DualSense is presented as an Xbox 360 controller.
+    pub fn is_xbox360(&self) -> bool {
+        self.xbox360
+    }
+
     /// The USB endpoint and report for a Bluetooth input report, if any.
     pub fn input(&mut self, bt: &[u8]) -> Option<(u8, Vec<u8>)> {
         let now = Instant::now();
@@ -285,11 +353,18 @@ impl Converter {
             }
             _ => return None,
         };
+        if self.xbox360 {
+            return Some((xbox360::IN_ENDPOINT, usb_to_xbox(&usb).report().to_vec()));
+        }
         Some((IN_ENDPOINT, usb))
     }
 
-    /// Reports to read from the pad at connect: firmware, then calibration.
+    /// Reports to read from the pad at connect: firmware, then calibration
+    /// (only the firmware as an Xbox 360 controller).
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
+        if self.xbox360 {
+            return vec![(3, report::FIRMWARE)];
+        }
         vec![(3, report::FIRMWARE), (3, report::CALIBRATION)]
     }
 
@@ -357,6 +432,29 @@ fn full_to_usb(bt: &[u8]) -> Vec<u8> {
     usb[0] = report::USB_INPUT;
     usb[1..].copy_from_slice(&bt[2..report::BT_FULL_MIN_LEN]);
     usb
+}
+
+/// A neutral Bluetooth reduced report (DS4 order): sticks centred, hat
+/// released, no buttons, triggers up.
+const NEUTRAL_BT: [u8; 10] = [0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0];
+
+/// The wired report that releases everything (sticks centred, no buttons,
+/// triggers up, no touch): sent while the pad is away for a moment, so
+/// nothing stays held.
+#[must_use]
+pub fn neutral() -> (u8, Vec<u8>) {
+    (IN_ENDPOINT, reduced_to_usb(&NEUTRAL_BT))
+}
+
+/// The Xbox 360 controls in a USB 0x01 report (sticks, L2, R2, counter,
+/// then three button bytes).
+fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
+    let byte = |i: usize| usb.get(i).copied().unwrap_or(0);
+    xbox_state(
+        [byte(1), byte(2), byte(3), byte(4)],
+        [byte(5), byte(6)],
+        [byte(8), byte(9), byte(10)],
+    )
 }
 
 /// Reduced Bluetooth 0x01 (DS4 order: sticks, 3 button bytes, triggers)
@@ -466,7 +564,31 @@ impl DeviceHandler for Handler {
     }
 }
 
+impl DeviceHandler for XboxHandler {
+    fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
+        if let Some(Output::Rumble { strong, weak }) = xbox360::parse_output(data) {
+            lock(&self.shared).rumble(strong, weak);
+        }
+    }
+}
+
 impl Shared {
+    /// Xbox 360 motor speeds as a USB output that sets only the motors,
+    /// with the rumble flags SDL uses for the pad's firmware; sent on if it
+    /// changed.
+    fn rumble(&mut self, strong: u8, weak: u8) {
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        if !self.firmware_has_rumble_v2() {
+            // `send` adds the older flag itself.
+            usb[output::VALID_FLAG0] = output::HAPTICS_SELECT;
+        }
+        usb[output::VALID_FLAG2] = output::RUMBLE_V2;
+        usb[output::WEAK_MOTOR] = weak;
+        usb[output::STRONG_MOTOR] = strong;
+        self.host_output(&usb);
+    }
+
     /// An output report from the host: sent on if it changed.
     fn host_output(&mut self, usb: &[u8]) {
         if usb.first() != Some(&report::USB_OUTPUT) || self.last_output.as_deref() == Some(usb) {
@@ -637,6 +759,63 @@ mod tests {
         sent(&rx);
         handler.interrupt_out(OUT_ENDPOINT, &rumble(1, 2));
         assert_eq!(sent(&rx)[0][3], 0x02);
+    }
+
+    #[test]
+    fn as_xbox360_reads_the_controls_and_sends_only_rumble() {
+        let (tx, rx) = mpsc::channel();
+        let (device, mut converter) = build_xbox360(&dualsense(EDGE), tx).unwrap();
+        let exported = device.exported("1-1", 1, 1);
+        assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
+        assert_eq!(converter.family(), "Xbox 360 controller, from DualSense");
+        assert_eq!(converter.wanted_reports(), vec![(3, 0x20)]);
+        assert_eq!(sent(&rx).len(), 1); // switch and fade
+
+        // Right stick full right and down, R2, square + triangle, Create,
+        // the touchpad click (also Back), R3.
+        let mut bt = vec![0u8; 78];
+        bt[0] = 0x31;
+        bt[2..9].copy_from_slice(&[0x80, 0x80, 0xFF, 0xFF, 0x00, 0xF0, 0x00]);
+        bt[9] = 0x10 | 0x80 | 0x08;
+        bt[10] = 0x10 | 0x80;
+        bt[11] = 0x02;
+        let (endpoint, report) = converter.input(&bt).unwrap();
+        assert_eq!(endpoint, xbox360::IN_ENDPOINT);
+        let expected = xbox360::State {
+            buttons: xbox360::button::X
+                | xbox360::button::Y
+                | xbox360::button::BACK
+                | xbox360::button::RIGHT_STICK,
+            right_trigger: 0xF0,
+            right_x: 32767,
+            right_y: -32767,
+            ..Default::default()
+        };
+        assert_eq!(report, expected.report().to_vec());
+
+        let mut handler = XboxHandler {
+            shared: converter.shared.clone(),
+        };
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xC0, 0x30, 0, 0, 0]);
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xC0, 0x30, 0, 0, 0]);
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        let bt = &reports[0];
+        // Firmware unknown: both rumble flags and haptics select; nothing
+        // for the lightbar (valid_flag1 clear).
+        assert_eq!(&bt[3..7], &[0x03, 0x00, 0x30, 0xC0]);
+        assert_eq!((bt[41], bt[44], bt[48]), (output::RUMBLE_V2, 0, 0));
+        assert!(crc_ok(seed::OUTPUT, bt));
+
+        // New firmware: only the newer flag.
+        let mut firmware = vec![0u8; 64];
+        firmware[0] = 0x20;
+        firmware[44..46].copy_from_slice(&0x0230u16.to_le_bytes());
+        converter.report_reply(0x20, ReplyStatus::Ok, &firmware);
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0x00, 0x00, 0, 0, 0]);
+        let bt = &sent(&rx)[0];
+        assert_eq!(&bt[3..7], &[0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(bt[41], output::RUMBLE_V2);
     }
 
     #[test]

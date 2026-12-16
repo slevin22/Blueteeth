@@ -29,7 +29,13 @@
 //! bonds in step with the master copy in the secrets folder, and take
 //! settings (protocol/tunnel.md §12-13, `roamba::web::pairing`). From
 //! 0.10.1 they also get the shared Bluetooth identity, kept beside the
-//! bonds (§15, `roamba::web::identity`).
+//! bonds (§15, `roamba::web::identity`). From 0.11 the service chooses
+//! which node connects each LE device, by signal (§14, `roamba::web::rooms`).
+//!
+//! A device handed off between nodes, or whose link is lost, keeps its
+//! virtual device for the grace period (`roaming.grace_s`, `roamba::grace`):
+//! if it connects again on any node within it, the same virtual device
+//! carries on and Windows sees no unplug.
 
 #![forbid(unsafe_code)]
 
@@ -44,11 +50,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{debug, error, info, trace, warn};
+use roamba::grace::{self, GraceBook, Relay};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::ota::{self, Updater};
@@ -94,6 +101,9 @@ const WIFI_SILENCE: Duration = Duration::from_secs(5);
 /// The first firmware that takes `NET_SETUP`.
 const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
 
+/// How often devices in their grace period are checked for running out.
+const GRACE_CHECK: Duration = Duration::from_millis(250);
+
 /// usbip-win2's command-line tool, where its installer puts it. Override
 /// with the `ROAMBA_USBIP` environment variable.
 const DEFAULT_USBIP: &str = r"C:\Program Files\USBip\usbip.exe";
@@ -126,7 +136,29 @@ struct Options {
     shared: Arc<Shared>,
     /// The nodes' keys for Wi-Fi, or `None` if there's no place for them.
     keys: Option<Arc<KeyStore>>,
+    /// Devices away for their grace period, on any node.
+    grace: Grace,
 }
+
+/// What's needed to keep a presented device through a gap.
+struct Held {
+    relay: Relay,
+    address: [u8; 6],
+    /// Vendor ID, product ID and report descriptor: a device that comes
+    /// back must match to carry on with the same virtual device.
+    ids: (u16, u16, Vec<u8>),
+}
+
+/// A device away for its grace period.
+struct Parked {
+    node: String,
+    dev: u8,
+    device: (DeviceHandle, Converter),
+    held: Held,
+}
+
+/// Devices away for their grace period, by address.
+type Grace = Arc<Mutex<GraceBook<Parked>>>;
 
 /// A node with a running thread.
 struct ActiveNode {
@@ -162,6 +194,10 @@ struct DeviceLatency {
 fn host_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+fn lock_grace(grace: &Grace) -> MutexGuard<'_, GraceBook<Parked>> {
+    grace.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn lock_sync(sync: &Mutex<ClockSync>) -> std::sync::MutexGuard<'_, ClockSync> {
@@ -320,6 +356,130 @@ fn add_device(
     Ok((handle, presented.converter))
 }
 
+impl Held {
+    fn new(dev: &DevConnected, relay: Relay) -> Self {
+        Self {
+            relay,
+            address: dev.address,
+            ids: (dev.vendor_id, dev.product_id, dev.descriptor.clone()),
+        }
+    }
+}
+
+/// A device has gone: keeps its virtual device for the grace period if it
+/// was handed off or its link was lost (`roamba::grace`), else releases it.
+#[allow(clippy::too_many_arguments)] // the session's pieces, as release takes
+fn depart(
+    server: &Server,
+    options: &Options,
+    node: &str,
+    dev: u8,
+    reason: u8,
+    device: (DeviceHandle, Converter),
+    held: Option<Held>,
+    pairs: &mut Pairs,
+) {
+    let grace = options.shared.grace_period();
+    let Some(held) = held.filter(|h| {
+        device.1.pair().is_none()
+            && grace::should_park(
+                grace,
+                device.1.can_hold(),
+                options.shared.handed_off_recently(&h.address),
+                reason,
+            )
+    }) else {
+        release(server, &options.attach, node, dev, &device, pairs);
+        return;
+    };
+    let (handle, converter) = &device;
+    converter.leave();
+    held.relay.pause();
+    if let Some((endpoint, report)) = converter.neutral() {
+        if let Err(e) = handle.send_input(endpoint, report) {
+            debug!("node {node} dev {dev}: neutral report: {e}");
+        }
+    }
+    info!(
+        "node {node} dev {dev}: keeping {} for {} s in case it comes back",
+        handle.busid(),
+        grace.as_secs()
+    );
+    let address = held.address;
+    let parked = Parked {
+        node: node.to_owned(),
+        dev,
+        device,
+        held,
+    };
+    let replaced = lock_grace(&options.grace).park(address, parked, Instant::now() + grace);
+    if let Some(old) = replaced {
+        remove_device(server, &options.attach, &old.node, old.dev, &old.device.0);
+    }
+}
+
+/// A device in its grace period is back (on this node or another): carries
+/// on with the same virtual device if it's the same kind of device, or
+/// gives it back to be released.
+fn resume(
+    node: &str,
+    dev: &DevConnected,
+    parked: Parked,
+    outputs: &Sender<Message>,
+    choices: &Choices,
+) -> Result<((DeviceHandle, Converter), Held), Parked> {
+    let held = Held::new(dev, parked.held.relay.clone());
+    if held.ids != parked.held.ids {
+        return Err(parked);
+    }
+    parked.held.relay.retarget(outputs.clone(), dev.dev);
+    let sender = parked.held.relay.sender();
+    let (handle, old) = &parked.device;
+    let converter = match old.rejoin(dev, sender.clone()) {
+        Some(rejoined) => Some(rejoined),
+        None => profile::build(dev, sender, choices)
+            .ok()
+            .map(|p| p.converter)
+            .filter(|c| c.family() == old.family()),
+    };
+    let Some(converter) = converter else {
+        parked.held.relay.pause();
+        return Err(parked);
+    };
+    info!(
+        "node {node} dev {}: {} \"{}\" is back; carrying on as {} (was node {} dev {})",
+        dev.dev,
+        address(&dev.address),
+        dev.name,
+        handle.busid(),
+        parked.node,
+        parked.dev
+    );
+    Ok(((handle.clone(), converter), held))
+}
+
+/// Releases the devices whose grace period is over. Runs for the life of
+/// the service.
+fn reap_grace(server: &Server, options: &Options) {
+    loop {
+        thread::sleep(GRACE_CHECK);
+        let due = lock_grace(&options.grace).expired(Instant::now());
+        for (bytes, parked) in due {
+            info!(
+                "{}: didn't come back within the grace period",
+                address(&bytes)
+            );
+            remove_device(
+                server,
+                &options.attach,
+                &parked.node,
+                parked.dev,
+                &parked.device.0,
+            );
+        }
+    }
+}
+
 /// Joy-Con pairs on a node and the device each is exported as.
 type Pairs = Vec<(Pair, DeviceHandle)>;
 
@@ -356,7 +516,7 @@ fn join_pair(
 ) -> Option<(DeviceHandle, Converter)> {
     let role = profile::joycon_role(dev, choices)?;
     let (pair, handle) = pairs.iter().find(|(pair, _)| pair.has_room(role))?;
-    let converter = pair.join(dev, role, outputs.clone());
+    let converter = pair.join_as(dev, role, outputs.clone(), choices.xbox360);
     info!(
         "node {node} dev {}: {} \"{}\" joined {} ({})",
         dev.dev,
@@ -568,6 +728,8 @@ fn run_session(
 
     let mut devices: HashMap<u8, (DeviceHandle, Converter)> = HashMap::new();
     let mut pairs: Pairs = Vec::new();
+    // What's needed to keep each device through a gap (not Joy-Con pairs).
+    let mut held: HashMap<u8, Held> = HashMap::new();
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -768,18 +930,51 @@ fn run_session(
             }
             Ok(Message::DevConnected(dev)) => {
                 if let Some(old) = devices.remove(&dev.dev) {
+                    held.remove(&dev.dev);
                     release(server, attach, node, dev.dev, &old, &mut pairs); // announced again
                 }
                 requests.forget(dev.dev);
                 options.shared.bond_name(dev.address, &dev.name);
+                options.shared.room_connected(node, dev.address);
                 let choices = options.shared.choices_for(&options.choices, &dev);
+                let parked = lock_grace(&options.grace).take(&dev.address);
+                if let Some(parked) = parked {
+                    match resume(node, &dev, parked, &outputs, &choices) {
+                        Ok((resumed, kept)) => {
+                            show_connected(options, node, &dev, &resumed);
+                            if can_get_reports {
+                                for asked in reports_to_read(&dev, &resumed.1, options) {
+                                    let _ = outputs.send(requests.ask(asked, Instant::now()));
+                                }
+                            }
+                            devices.insert(dev.dev, resumed);
+                            held.insert(dev.dev, kept);
+                            continue;
+                        }
+                        Err(parked) => {
+                            info!(
+                                "node {node} dev {}: back, but not as the same device",
+                                dev.dev
+                            );
+                            remove_device(
+                                server,
+                                attach,
+                                &parked.node,
+                                parked.dev,
+                                &parked.device.0,
+                            );
+                        }
+                    }
+                }
                 if let Some(joined) = join_pair(node, &dev, &outputs, &choices, &pairs) {
                     show_connected(options, node, &dev, &joined);
                     devices.insert(dev.dev, joined);
                     continue;
                 }
-                match add_device(server, attach, node, &dev, outputs.clone(), &choices) {
+                let relay = Relay::new(outputs.clone(), dev.dev);
+                match add_device(server, attach, node, &dev, relay.sender(), &choices) {
                     Ok(added) => {
+                        held.insert(dev.dev, Held::new(&dev, relay));
                         show_connected(options, node, &dev, &added);
                         if let Some(pair) = added.1.pair() {
                             pairs.push((pair, added.0.clone()));
@@ -800,7 +995,8 @@ fn run_session(
             Ok(Message::DevDisconnected { dev, reason }) => {
                 info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
                 if let Some(gone) = devices.remove(&dev) {
-                    release(server, attach, node, dev, &gone, &mut pairs);
+                    let kept = held.remove(&dev);
+                    depart(server, options, node, dev, reason, gone, kept, &mut pairs);
                 }
                 options.shared.model().device_disconnected(node, dev);
                 latency.remove(&dev);
@@ -880,6 +1076,7 @@ fn run_session(
                 if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type)
                     || frame_type == kind::NODE_SETTINGS
                     || Shared::is_identity_frame(frame_type)
+                    || (kind::ARBITRATION..=kind::HANDOFF).contains(&frame_type)
                 {
                     options.shared.radio_refused(node, frame_type);
                 }
@@ -1106,6 +1303,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
         choices,
         shared,
         keys,
+        grace: Grace::default(),
     })
 }
 
@@ -1170,6 +1368,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::process::exit(1);
         }
     });
+
+    let reaping = (server.clone(), options.clone());
+    thread::spawn(move || reap_grace(&reaping.0, &reaping.1));
+    Shared::start_rooms(&shared);
 
     options.attach.clear_leftovers();
     info!("Roamba service running; waiting for nodes");

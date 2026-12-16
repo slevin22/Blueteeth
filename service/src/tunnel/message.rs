@@ -76,6 +76,12 @@ pub mod kind {
     pub const BONDS_END: u8 = 0x3D;
     pub const BOND_PUSH: u8 = 0x3E;
     pub const BOND_PUSHED: u8 = 0x3F;
+    pub const ARBITRATION: u8 = 0x40;
+    pub const ADV_SEEN: u8 = 0x41;
+    pub const CONNECT: u8 = 0x42;
+    pub const CONNECT_FAILED: u8 = 0x43;
+    pub const LINK_WEAK: u8 = 0x44;
+    pub const HANDOFF: u8 = 0x45;
     pub const IDENTITY: u8 = 0x46;
     pub const IDENTITY_GET: u8 = 0x47;
     pub const IDENTITY_RECORD: u8 = 0x48;
@@ -91,6 +97,16 @@ pub mod setting {
     pub const MAX_DEVICES: u8 = 0x01;
     pub const STATUS_LIGHT: u8 = 0x02;
     pub const TX_POWER: u8 = 0x03;
+    /// i8 dBm, -127 to 0 (0: never drop a weak Classic link) (§14).
+    pub const WEAK_LINK_BELOW: u8 = 0x04;
+    /// u8 seconds, 1 to 255: how long a dropped device is refused.
+    pub const REFUSE_FOR: u8 = 0x05;
+    /// i8 dBm, -127 to 0 (0: handoff off).
+    pub const HANDOFF_BELOW: u8 = 0x06;
+    /// u8 seconds, 1 to 60.
+    pub const HANDOFF_AFTER: u8 = 0x07;
+    /// u8 seconds, 1 to 255.
+    pub const HANDOFF_COOLDOWN: u8 = 0x08;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }
@@ -614,6 +630,66 @@ pub enum Message {
         /// switched on), 2 malformed, 3 busy pairing.
         status: u8,
     },
+    /// Service → node: who decides which node connects an LE device
+    /// (firmware 0.11, §14): 0 the node (first come), 1 the service.
+    Arbitration {
+        /// 0 or 1.
+        mode: u8,
+    },
+    /// Node → service: a bonded LE device is advertising (mode 1 only).
+    AdvSeen {
+        /// LE address type of `address` (the bond's identity address).
+        address_type: u8,
+        /// The device's identity address.
+        address: [u8; 6],
+        /// Signal, dBm.
+        rssi: i8,
+        /// 0 undirected, 1 directed to us, 2 Switch 2 wake-up.
+        kind: u8,
+        /// Bit 0: bonded on this node.
+        flags: u8,
+    },
+    /// Service → node: connect this LE device.
+    Connect {
+        /// LE address type.
+        address_type: u8,
+        /// The identity address from `ADV_SEEN`.
+        address: [u8; 6],
+    },
+    /// Node → service: a `CONNECT` didn't work.
+    ConnectFailed {
+        /// LE address type.
+        address_type: u8,
+        /// The device's address.
+        address: [u8; 6],
+        /// 1 timed out, 2 full, 3 Bluetooth off, 4 not bonded here, 5 busy
+        /// pairing.
+        status: u8,
+    },
+    /// Node → service: a Classic device's new link was too weak; the node
+    /// dropped it and refuses it for `seconds`.
+    LinkWeak {
+        /// Classic (LE in later firmware).
+        transport: Transport,
+        /// The device's address.
+        address: [u8; 6],
+        /// The average reading, dBm.
+        rssi: i8,
+        /// How long it's refused.
+        seconds: u8,
+    },
+    /// Node → service: the node let go of a device whose link stayed weak
+    /// (experimental handoff); `DEV_DISCONNECTED` follows.
+    Handoff {
+        /// Classic or LE.
+        transport: Transport,
+        /// The device's address (an LE bond's identity address).
+        address: [u8; 6],
+        /// The average reading, dBm.
+        rssi: i8,
+        /// The node's cooldown for it.
+        seconds: u8,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -985,6 +1061,12 @@ impl Message {
             Self::BondPush(_) => kind::BOND_PUSH,
             Self::BondPushed { .. } => kind::BOND_PUSHED,
             Self::NodeSettings(_) => kind::NODE_SETTINGS,
+            Self::Arbitration { .. } => kind::ARBITRATION,
+            Self::AdvSeen { .. } => kind::ADV_SEEN,
+            Self::Connect { .. } => kind::CONNECT,
+            Self::ConnectFailed { .. } => kind::CONNECT_FAILED,
+            Self::LinkWeak { .. } => kind::LINK_WEAK,
+            Self::Handoff { .. } => kind::HANDOFF,
             Self::Identity(_) => kind::IDENTITY,
             Self::IdentityGet => kind::IDENTITY_GET,
             Self::IdentityRecord(_) => kind::IDENTITY_RECORD,
@@ -1260,6 +1342,44 @@ impl Message {
                     settings.push(NodeSetting { key, value });
                 }
                 Self::NodeSettings(settings)
+            }
+            kind::ARBITRATION => Self::Arbitration { mode: c.u8()? },
+            kind::ADV_SEEN => Self::AdvSeen {
+                address_type: c.u8()?,
+                address: c.array()?,
+                rssi: i8::from_le_bytes([c.u8()?]),
+                kind: c.u8()?,
+                flags: c.u8()?,
+            },
+            kind::CONNECT => Self::Connect {
+                address_type: c.u8()?,
+                address: c.array()?,
+            },
+            kind::CONNECT_FAILED => Self::ConnectFailed {
+                address_type: c.u8()?,
+                address: c.array()?,
+                status: c.u8()?,
+            },
+            kind::LINK_WEAK | kind::HANDOFF => {
+                let transport = Transport::from_byte(c.u8()?);
+                let address = c.array()?;
+                let rssi = i8::from_le_bytes([c.u8()?]);
+                let seconds = c.u8()?;
+                if kind == kind::LINK_WEAK {
+                    Self::LinkWeak {
+                        transport,
+                        address,
+                        rssi,
+                        seconds,
+                    }
+                } else {
+                    Self::Handoff {
+                        transport,
+                        address,
+                        rssi,
+                        seconds,
+                    }
+                }
             }
             kind::IDENTITY => Self::Identity(NodeIdentity {
                 active: c.array()?,
@@ -1560,6 +1680,52 @@ impl Message {
                     out.push(length);
                     out.extend_from_slice(&setting.value);
                 }
+            }
+            Self::Arbitration { mode } => out.push(*mode),
+            Self::AdvSeen {
+                address_type,
+                address,
+                rssi,
+                kind: advert,
+                flags,
+            } => {
+                out.push(*address_type);
+                out.extend_from_slice(address);
+                out.extend_from_slice(&rssi.to_le_bytes());
+                out.extend_from_slice(&[*advert, *flags]);
+            }
+            Self::Connect {
+                address_type,
+                address,
+            } => {
+                out.push(*address_type);
+                out.extend_from_slice(address);
+            }
+            Self::ConnectFailed {
+                address_type,
+                address,
+                status,
+            } => {
+                out.push(*address_type);
+                out.extend_from_slice(address);
+                out.push(*status);
+            }
+            Self::LinkWeak {
+                transport,
+                address,
+                rssi,
+                seconds,
+            }
+            | Self::Handoff {
+                transport,
+                address,
+                rssi,
+                seconds,
+            } => {
+                out.push(transport.to_byte());
+                out.extend_from_slice(address);
+                out.extend_from_slice(&rssi.to_le_bytes());
+                out.push(*seconds);
             }
             Self::Identity(identity) => {
                 out.extend_from_slice(&identity.active);
@@ -1981,6 +2147,62 @@ mod tests {
         ));
         assert!(Message::decode(kind::BOND_RECORD, &[0; 256]).is_ok());
         assert!(BondRecord::new(vec![1; 8]).is_none());
+    }
+
+    #[test]
+    fn room_messages_match_the_layout() {
+        let messages = [
+            (Message::Arbitration { mode: 1 }, vec![1]),
+            (
+                Message::AdvSeen {
+                    address_type: 1,
+                    address: ADDRESS,
+                    rssi: -58,
+                    kind: 2,
+                    flags: 1,
+                },
+                [&[1][..], &ADDRESS, &[0xC6, 2, 1]].concat(),
+            ),
+            (
+                Message::Connect {
+                    address_type: 0,
+                    address: ADDRESS,
+                },
+                [&[0][..], &ADDRESS].concat(),
+            ),
+            (
+                Message::ConnectFailed {
+                    address_type: 0,
+                    address: ADDRESS,
+                    status: 5,
+                },
+                [&[0][..], &ADDRESS, &[5]].concat(),
+            ),
+            (
+                Message::LinkWeak {
+                    transport: Transport::Classic,
+                    address: ADDRESS,
+                    rssi: -88,
+                    seconds: 10,
+                },
+                [&[1][..], &ADDRESS, &[0xA8, 10]].concat(),
+            ),
+            (
+                Message::Handoff {
+                    transport: Transport::Le,
+                    address: ADDRESS,
+                    rssi: -82,
+                    seconds: 30,
+                },
+                [&[2][..], &ADDRESS, &[0xAE, 30]].concat(),
+            ),
+        ];
+        for (kind, (message, payload)) in (0x40..).zip(messages) {
+            assert_eq!(message.kind(), kind);
+            assert_eq!(message.encode().unwrap(), payload, "{message:?}");
+            assert_eq!(Message::decode(kind, &payload).unwrap(), message);
+            assert!(Message::decode(kind, &payload[..payload.len() - 1]).is_err());
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! - [`pairing`]: pairing from the window, forgetting, bond sync and node
 //!   settings.
 //! - [`identity`]: the shared Bluetooth identity, copied to every node.
+//! - [`rooms`]: choosing which node a device connects through, by signal.
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -42,6 +43,7 @@ pub mod identity;
 pub mod logs;
 pub mod model;
 pub mod pairing;
+pub mod rooms;
 pub mod settings;
 pub mod signal;
 pub mod time;
@@ -137,6 +139,10 @@ pub struct Shared {
     identity: Mutex<IdentityBook>,
     /// Where the identity is kept (`None`: in memory only).
     identity_file: Mutex<Option<PathBuf>>,
+    /// Choosing a room: readings, decisions, refusals (§14).
+    rooms: Mutex<rooms::Rooms>,
+    /// Wakes the room chooser's thread when a burst starts.
+    room_wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -171,6 +177,8 @@ impl Shared {
             bond_file: Mutex::new(None),
             identity: Mutex::new(IdentityBook::default()),
             identity_file: Mutex::new(None),
+            rooms: Mutex::new(rooms::Rooms::default()),
+            room_wake: Mutex::new(None),
             config: Mutex::new(config),
             config_path,
             logs,
@@ -473,6 +481,9 @@ pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choice
     let ids = (dev.vendor_id, dev.product_id);
     let settings = config.device(&address_text(&dev.address));
     choices.joycon_single = settings.joycon == "single";
+    // Only PlayStation and Switch controllers act on it; profile::build
+    // ignores it for everything else (keyboards and mice stay native).
+    choices.xbox360 = settings.presentation == "xbox360";
     if settings.presentation == "passthrough" && !choices.passthrough.contains(&ids) {
         choices.passthrough.push(ids);
     }
@@ -580,5 +591,37 @@ mod tests {
             choices_for(&config, &cli, &dev).passthrough,
             vec![(1, 2), (0x2DC8, 0x6006), (0x054C, 0x0CE6)]
         );
+    }
+
+    #[test]
+    fn xbox360_is_chosen_per_device_or_by_the_default() {
+        let dev = DevConnected {
+            dev: 1,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [1, 2, 3, 4, 5, 6],
+            id_source: IdSource::UsbIf,
+            vendor_id: 0x054C,
+            product_id: 0x0CE6,
+            version: 0,
+            name: "Pad".into(),
+            descriptor: Vec::new(),
+        };
+        let cli = Choices::default();
+        let mut config = Config::default();
+        assert!(!choices_for(&config, &cli, &dev).xbox360);
+        config
+            .patch_settings(&json!({"controllers": {"presentation": "xbox360"}}))
+            .unwrap();
+        assert!(choices_for(&config, &cli, &dev).xbox360);
+        config
+            .patch_device("01:02:03:04:05:06", &json!({"presentation": "native"}))
+            .unwrap();
+        assert!(!choices_for(&config, &cli, &dev).xbox360);
+        config
+            .patch_device("01:02:03:04:05:06", &json!({"presentation": "xbox360"}))
+            .unwrap();
+        let choices = choices_for(&config, &cli, &dev);
+        assert!(choices.xbox360 && choices.passthrough.is_empty());
     }
 }

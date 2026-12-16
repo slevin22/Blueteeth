@@ -414,3 +414,71 @@ fn identity_vectors_decode_to_the_documented_fields() {
         Message::IdentityPushed { status: 1 }
     );
 }
+
+/// The room-choosing vectors (§14), from the firmware's codec.
+#[test]
+fn room_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    let pad = [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2];
+    assert_eq!(decode("arbitration"), Message::Arbitration { mode: 1 });
+    assert_eq!(
+        decode("adv_seen"),
+        Message::AdvSeen {
+            address_type: 0,
+            address: pad,
+            rssi: -58,
+            kind: 1,
+            flags: 1,
+        }
+    );
+    assert_eq!(
+        decode("connect"),
+        Message::Connect {
+            address_type: 0,
+            address: pad,
+        }
+    );
+    assert_eq!(
+        decode("connect_failed"),
+        Message::ConnectFailed {
+            address_type: 0,
+            address: pad,
+            status: 1,
+        }
+    );
+    assert_eq!(
+        decode("link_weak"),
+        Message::LinkWeak {
+            transport: Transport::Classic,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            rssi: -88,
+            seconds: 10,
+        }
+    );
+    assert_eq!(
+        decode("handoff"),
+        Message::Handoff {
+            transport: Transport::Le,
+            address: pad,
+            rssi: -82,
+            seconds: 30,
+        }
+    );
+    let byte = |key, value: i8| NodeSetting::byte(key, value.to_le_bytes()[0]);
+    assert_eq!(
+        decode("node_settings_room"),
+        Message::NodeSettings(vec![
+            NodeSetting::byte(setting::MAX_DEVICES, 8),
+            NodeSetting::byte(setting::STATUS_LIGHT, 1),
+            byte(setting::WEAK_LINK_BELOW, -85),
+            NodeSetting::byte(setting::REFUSE_FOR, 10),
+            byte(setting::HANDOFF_BELOW, -80),
+            NodeSetting::byte(setting::HANDOFF_AFTER, 3),
+            NodeSetting::byte(setting::HANDOFF_COOLDOWN, 30),
+        ])
+    );
+}

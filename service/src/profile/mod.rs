@@ -22,6 +22,13 @@
 //!
 //! The owner can keep any device as it is with [`Choices::passthrough`];
 //! a device is never presented both ways at once.
+//!
+//! The owner can also have a PlayStation or Switch controller presented as
+//! an Xbox 360 controller instead of its wired self ([`Choices::xbox360`]),
+//! for games that only take an Xbox controller. Profiles that already
+//! present an Xbox 360 controller (Xbox, Steam, Wii U, generic gamepads)
+//! are the same either way, and devices that aren't gamepads (keyboards,
+//! mice, anything passed through) ignore it: see [`xbox360_option`].
 
 pub mod generic;
 mod pad;
@@ -77,6 +84,23 @@ pub struct Choices {
     /// This device, if it's a Joy-Con, is used on its own, held sideways,
     /// instead of joining the other half (gui-plan §4.5).
     pub joycon_single: bool,
+    /// This device, if it's a PlayStation or Switch controller, is
+    /// presented as an Xbox 360 controller instead of its wired self.
+    pub xbox360: bool,
+}
+
+/// What the Xbox 360 presentation means for a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Xbox360Option {
+    /// Its profile presents its own wired form; Xbox 360 is the
+    /// alternative (PlayStation and Switch controllers).
+    Available,
+    /// Its profile already presents an Xbox 360 controller (Xbox, Steam,
+    /// Wii U, generic gamepads).
+    Native,
+    /// Not a gamepad with a profile (keyboards, mice, remotes): it's passed
+    /// through as it is, and the choice doesn't apply.
+    NotApplicable,
 }
 
 /// A device ready to export, and how to convert its reports.
@@ -145,6 +169,48 @@ impl Converter {
         }
     }
 
+    /// The report that releases everything on the presented device (sticks
+    /// centred, no buttons, triggers up): endpoint and report. Sent while a
+    /// device is away for its grace period so nothing stays held. `None`
+    /// for passthrough (its neutral report isn't known), and for a Switch
+    /// controller the host hasn't started streaming.
+    pub fn neutral(&self) -> Option<(u8, Vec<u8>)> {
+        match self {
+            Self::Passthrough => None,
+            Self::Xbox(_) | Self::Generic(_) | Self::Steam(_) | Self::Wii(_) => Some((
+                crate::xbox360::IN_ENDPOINT,
+                crate::xbox360::State::default().report().to_vec(),
+            )),
+            Self::Ds4(converter) if converter.is_xbox360() => Some((
+                crate::xbox360::IN_ENDPOINT,
+                crate::xbox360::State::default().report().to_vec(),
+            )),
+            Self::DualSense(converter) if converter.is_xbox360() => Some((
+                crate::xbox360::IN_ENDPOINT,
+                crate::xbox360::State::default().report().to_vec(),
+            )),
+            Self::Ds4(_) => Some(playstation::ds4::neutral()),
+            Self::DualSense(_) => Some(playstation::dualsense::neutral()),
+            Self::Switch(converter) => converter.neutral(),
+        }
+    }
+
+    /// Whether the presented device can be kept through a short gap: its
+    /// neutral report is known (everything but passthrough).
+    pub fn can_hold(&self) -> bool {
+        !matches!(self, Self::Passthrough)
+    }
+
+    /// The same device connected again: a Switch controller rejoins the
+    /// presented controller it left (its host-side state lives there);
+    /// `None` for the others, which get a fresh converter.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Option<Converter> {
+        match self {
+            Self::Switch(converter) => Some(Self::Switch(Box::new(converter.rejoin(dev, outputs)))),
+            _ => None,
+        }
+    }
+
     /// The Joy-Con pair this device is part of, if any.
     pub fn pair(&self) -> Option<switch::Pair> {
         match self {
@@ -205,8 +271,8 @@ impl Converter {
             Self::Passthrough => "HID passthrough",
             Self::Xbox(_) => "Xbox 360 controller",
             Self::Generic(_) => "Xbox 360 controller, from a generic gamepad",
-            Self::Ds4(_) => "DualShock 4",
-            Self::DualSense(_) => "DualSense",
+            Self::Ds4(converter) => converter.family(),
+            Self::DualSense(converter) => converter.family(),
             Self::Switch(converter) => converter.family(),
             Self::Steam(converter) => converter.family(),
             Self::Wii(converter) => converter.family(),
@@ -234,21 +300,30 @@ pub fn build(
             });
         }
         if playstation::ds4::matches(dev) {
-            let (device, converter) = playstation::ds4::build(dev, outputs)?;
+            let (device, converter) = if choices.xbox360 {
+                playstation::ds4::build_xbox360(dev, outputs)?
+            } else {
+                playstation::ds4::build(dev, outputs)?
+            };
             return Ok(Presented {
                 device,
                 converter: Converter::Ds4(Box::new(converter)),
             });
         }
         if playstation::dualsense::matches(dev) {
-            let (device, converter) = playstation::dualsense::build(dev, outputs)?;
+            let (device, converter) = if choices.xbox360 {
+                playstation::dualsense::build_xbox360(dev, outputs)?
+            } else {
+                playstation::dualsense::build(dev, outputs)?
+            };
             return Ok(Presented {
                 device,
                 converter: Converter::DualSense(Box::new(converter)),
             });
         }
         if let Some(role) = switch::role(dev) {
-            let (device, converter) = switch::build(dev, role, choices.joycon_single, outputs)?;
+            let (device, converter) =
+                switch::build(dev, role, choices.joycon_single, choices.xbox360, outputs)?;
             return Ok(Presented {
                 device,
                 converter: Converter::Switch(Box::new(converter)),
@@ -281,6 +356,37 @@ pub fn build(
     })
 }
 
+/// What the Xbox 360 presentation means for `dev`, going by the profile
+/// [`build`] would pick (whatever the owner chose).
+pub fn xbox360_option(dev: &DevConnected) -> Xbox360Option {
+    if xbox::Converter::for_device(dev).is_some() {
+        Xbox360Option::Native
+    } else if playstation::ds4::matches(dev)
+        || playstation::dualsense::matches(dev)
+        || switch::role(dev).is_some()
+    {
+        Xbox360Option::Available
+    } else if steam::model(dev).is_some()
+        || wii::matches(dev)
+        || generic::Converter::for_device(dev).is_some()
+    {
+        Xbox360Option::Native
+    } else {
+        Xbox360Option::NotApplicable
+    }
+}
+
+impl Xbox360Option {
+    /// The name the window's API uses: `available`, `native` or `none`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Native => "native",
+            Self::NotApplicable => "none",
+        }
+    }
+}
+
 /// The Joy-Con half a newly connected device can fill in an existing pair,
 /// if it's a Joy-Con the owner hasn't chosen to pass through.
 pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role> {
@@ -296,4 +402,125 @@ fn chosen_passthrough(dev: &DevConnected, choices: &Choices) -> bool {
         && choices
             .passthrough
             .contains(&(dev.vendor_id, dev.product_id))
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::tunnel::message::Transport;
+
+    fn dev(vendor_id: u16, product_id: u16, name: &str, descriptor: &[u8]) -> DevConnected {
+        DevConnected {
+            dev: 1,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            id_source: IdSource::UsbIf,
+            vendor_id,
+            product_id,
+            version: 0x0100,
+            name: name.to_owned(),
+            descriptor: descriptor.to_vec(),
+        }
+    }
+
+    const GAMEPAD: [u8; 7] = [0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0];
+    #[rustfmt::skip]
+    const KEYBOARD: [u8; 23] = [
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+        0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0,
+    ];
+
+    fn presented(dev: &DevConnected, xbox360: bool) -> Presented {
+        let choices = Choices {
+            xbox360,
+            ..Choices::default()
+        };
+        build(dev, mpsc::channel().0, &choices).unwrap()
+    }
+
+    fn ids(presented: &Presented) -> (u16, u16) {
+        let exported = presented.device.exported("1-1", 1, 1);
+        (exported.vendor_id, exported.product_id)
+    }
+
+    #[test]
+    fn xbox360_presents_playstation_and_switch_controllers_as_one() {
+        for (dev, native, family) in [
+            (
+                dev(0x054C, 0x09CC, "Wireless Controller", &GAMEPAD),
+                "DualShock 4",
+                "Xbox 360 controller, from DualShock 4",
+            ),
+            (
+                dev(0x054C, 0x0CE6, "DualSense Wireless Controller", &GAMEPAD),
+                "DualSense",
+                "Xbox 360 controller, from DualSense",
+            ),
+            (
+                dev(0x057E, 0x2009, "Pro Controller", &GAMEPAD),
+                "Switch Pro Controller",
+                "Xbox 360 controller, from Switch Pro Controller",
+            ),
+            (
+                dev(0x057E, 0x2006, "Joy-Con (L)", &GAMEPAD),
+                "Switch Pro Controller, from Joy-Con",
+                "Xbox 360 controller, from Joy-Con",
+            ),
+        ] {
+            assert_eq!(xbox360_option(&dev), Xbox360Option::Available);
+            let own = presented(&dev, false);
+            assert_eq!(own.converter.family(), native);
+            assert_ne!(ids(&own), (0x045E, 0x028E));
+            let xbox = presented(&dev, true);
+            assert_eq!(xbox.converter.family(), family);
+            assert_eq!(ids(&xbox), (0x045E, 0x028E));
+            assert_eq!(
+                xbox.converter.neutral(),
+                Some((
+                    crate::xbox360::IN_ENDPOINT,
+                    crate::xbox360::State::default().report().to_vec()
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn native_xbox_360_profiles_are_the_same_either_way() {
+        let wii = dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD);
+        assert_eq!(xbox360_option(&wii), Xbox360Option::Native);
+        for xbox360 in [false, true] {
+            let presented = presented(&wii, xbox360);
+            assert_eq!(ids(&presented), (0x045E, 0x028E));
+            assert!(matches!(presented.converter, Converter::Wii(_)));
+        }
+    }
+
+    #[test]
+    fn a_keyboard_set_to_xbox360_is_passed_through_as_native() {
+        let keyboard = dev(0x046D, 0xB35B, "Keyboard", &KEYBOARD);
+        assert_eq!(xbox360_option(&keyboard), Xbox360Option::NotApplicable);
+        let presented = presented(&keyboard, true);
+        assert!(matches!(presented.converter, Converter::Passthrough));
+        assert_eq!(ids(&presented), (0x046D, 0xB35B));
+    }
+
+    #[test]
+    fn passthrough_wins_over_xbox360() {
+        let ds4 = dev(0x054C, 0x09CC, "Wireless Controller", &GAMEPAD);
+        let choices = Choices {
+            passthrough: vec![(0x054C, 0x09CC)],
+            xbox360: true,
+            ..Choices::default()
+        };
+        let presented = build(&ds4, mpsc::channel().0, &choices).unwrap();
+        assert!(matches!(presented.converter, Converter::Passthrough));
+    }
 }

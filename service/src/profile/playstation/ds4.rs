@@ -18,6 +18,12 @@
 //!
 //! The report descriptor is Roamba's own: the same report IDs and sizes as
 //! the real one, with the standard gamepad controls DirectInput reads.
+//!
+//! **As an Xbox 360 controller** ([`build_xbox360`]): the same input
+//! conversion, then the USB report is read as Xbox 360 controls
+//! ([`super::xbox_state`]). The host's rumble becomes a Bluetooth 0x11
+//! that sets only the motors, so the lightbar stays as it is. No features
+//! are read: nothing on the Xbox 360 side uses them.
 
 // =============================================================================
 // Imports
@@ -29,12 +35,15 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 
-use super::{address_le, crc_ok, ideal_calibration, lock, put_crc, seed, SONY_VENDOR_ID};
+use super::{
+    address_le, crc_ok, ideal_calibration, lock, put_crc, seed, xbox_state, SONY_VENDOR_ID,
+};
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 use crate::usbip::InterfaceClass;
+use crate::xbox360::{self, Output};
 
 // =============================================================================
 // Constants
@@ -86,6 +95,10 @@ mod report {
 const HW_CONTROL: u8 = 0xC0 | 4;
 /// Output valid flags: rumble, lightbar colour, lightbar blink.
 const VALID_ALL: u8 = 0x07;
+const VALID_RUMBLE: u8 = 0x01;
+/// USB output offsets of the right (weak) and left (strong) motors.
+const WEAK_MOTOR: usize = 4;
+const STRONG_MOTOR: usize = 5;
 /// The lightbar until the host sets one: dim blue.
 const DEFAULT_LIGHTBAR: [u8; 3] = [0x00, 0x00, 0x40];
 /// Status byte 1 bit "dongle: controller disconnected": must be clear, or
@@ -161,6 +174,16 @@ pub struct Converter {
     outputs: Sender<Message>,
     features: Arc<Mutex<Features>>,
     last_switch: Option<Instant>,
+    /// Presented as an Xbox 360 controller, not the wired DS4.
+    xbox360: bool,
+}
+
+/// The virtual Xbox 360 controller's rumble, for a DS4 presented as one.
+struct XboxHandler {
+    dev: u8,
+    outputs: Sender<Message>,
+    /// The last motor speeds sent (strong, weak), so repeats aren't.
+    last: Option<(u8, u8)>,
 }
 
 /// The virtual DS4's control requests and output.
@@ -234,12 +257,43 @@ pub fn build(
         outputs,
         features,
         last_switch: None,
+        xbox360: false,
     };
     converter.switch_to_full_reports(Instant::now());
     Ok((
         VirtualDevice::new(descriptors, Box::new(handler)),
         converter,
     ))
+}
+
+/// A virtual Xbox 360 controller for the DS4, and its converter. Also
+/// sends the output that switches the pad to full reports.
+///
+/// # Errors
+/// [`DescriptorError`] only if the built-in descriptors are inconsistent.
+pub fn build_xbox360(
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+) -> Result<(VirtualDevice, Converter), DescriptorError> {
+    let handler = XboxHandler {
+        dev: dev.dev,
+        outputs: outputs.clone(),
+        last: None,
+    };
+    let device = xbox360::device(
+        "DualShock 4 (Roamba)",
+        &passthrough::serial(dev),
+        Box::new(handler),
+    )?;
+    let mut converter = Converter {
+        dev: dev.dev,
+        outputs,
+        features: Arc::default(),
+        last_switch: None,
+        xbox360: true,
+    };
+    converter.switch_to_full_reports(Instant::now());
+    Ok((device, converter))
 }
 
 impl Converter {
@@ -253,11 +307,32 @@ impl Converter {
             }
             _ => return None,
         };
+        if self.xbox360 {
+            return Some((xbox360::IN_ENDPOINT, usb_to_xbox(&usb).report().to_vec()));
+        }
         Some((IN_ENDPOINT, usb))
     }
 
-    /// Reports to read from the pad at connect: calibration and firmware.
+    /// Short name of the presentation, for logs.
+    pub fn family(&self) -> &'static str {
+        if self.xbox360 {
+            "Xbox 360 controller, from DualShock 4"
+        } else {
+            "DualShock 4"
+        }
+    }
+
+    /// Whether the DS4 is presented as an Xbox 360 controller.
+    pub fn is_xbox360(&self) -> bool {
+        self.xbox360
+    }
+
+    /// Reports to read from the pad at connect: calibration and firmware
+    /// (none as an Xbox 360 controller).
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
+        if self.xbox360 {
+            return Vec::new();
+        }
         vec![(3, report::BT_CALIBRATION), (3, report::FIRMWARE)]
     }
 
@@ -330,6 +405,18 @@ fn full_to_usb(bt: &[u8]) -> Option<Vec<u8>> {
     Some(usb)
 }
 
+/// A neutral Bluetooth reduced report (DS4 order): sticks centred, hat
+/// released, no buttons, triggers up.
+const NEUTRAL_BT: [u8; 10] = [0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0];
+
+/// The wired report that releases everything (sticks centred, no buttons,
+/// triggers up, no touch): sent while the pad is away for a moment, so
+/// nothing stays held.
+#[must_use]
+pub fn neutral() -> (u8, Vec<u8>) {
+    (IN_ENDPOINT, reduced_to_usb(&NEUTRAL_BT))
+}
+
 /// Reduced Bluetooth 0x01 (sticks, buttons, triggers) to USB 0x01, with no
 /// motion or touch.
 fn reduced_to_usb(bt: &[u8]) -> Vec<u8> {
@@ -337,6 +424,17 @@ fn reduced_to_usb(bt: &[u8]) -> Vec<u8> {
     usb[0] = report::USB_INPUT;
     usb[1..report::BT_REDUCED_LEN].copy_from_slice(&bt[1..report::BT_REDUCED_LEN]);
     usb
+}
+
+/// The Xbox 360 controls in a USB 0x01 report (sticks, three button bytes,
+/// then L2 and R2).
+fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
+    let byte = |i: usize| usb.get(i).copied().unwrap_or(0);
+    xbox_state(
+        [byte(1), byte(2), byte(3), byte(4)],
+        [byte(8), byte(9)],
+        [byte(5), byte(6), byte(7)],
+    )
 }
 
 /// USB output 0x05 to Bluetooth 0x11 (research §3.10). Short writes are
@@ -387,6 +485,28 @@ impl Handler {
             dev: self.dev,
             report_type: 2,
             report: output_to_bt(usb),
+        });
+    }
+}
+
+impl DeviceHandler for XboxHandler {
+    fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
+        let Some(Output::Rumble { strong, weak }) = xbox360::parse_output(data) else {
+            return;
+        };
+        if self.last == Some((strong, weak)) {
+            return;
+        }
+        self.last = Some((strong, weak));
+        let mut usb = [0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[1] = VALID_RUMBLE;
+        usb[WEAK_MOTOR] = weak;
+        usb[STRONG_MOTOR] = strong;
+        let _ = self.outputs.send(Message::OutputReport {
+            dev: self.dev,
+            report_type: 2,
+            report: output_to_bt(&usb),
         });
     }
 }
@@ -605,6 +725,66 @@ mod tests {
         assert_eq!(
             &reports[0][..11],
             &[0x11, 0xC4, 0, 0x03, 0, 0, 0x10, 0x80, 0xFF, 0, 0]
+        );
+        assert!(crc_ok(seed::OUTPUT, &reports[0]));
+    }
+
+    #[test]
+    fn as_xbox360_reads_the_controls_and_sends_only_rumble() {
+        let (tx, rx) = mpsc::channel();
+        let (device, mut converter) = build_xbox360(&ds4(), tx).unwrap();
+        let exported = device.exported("1-1", 1, 1);
+        assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
+        assert_eq!(converter.family(), "Xbox 360 controller, from DualShock 4");
+        assert!(converter.wanted_reports().is_empty());
+        assert_eq!(sent(&rx).len(), 1); // the switch to full reports
+
+        // Full report: left stick full left and up, cross + hat east,
+        // Options, PS, L2 half.
+        let mut common = [0u8; 32];
+        common[..4].copy_from_slice(&[0x00, 0x00, 0x80, 0x80]);
+        common[4] = 0x20 | 0x02;
+        common[5] = 0x20;
+        common[6] = 0x01;
+        common[7] = 0x80;
+        let (endpoint, report) = converter.input(&bt_full(&common, 0)).unwrap();
+        assert_eq!(endpoint, xbox360::IN_ENDPOINT);
+        let expected = xbox360::State {
+            buttons: xbox360::button::A
+                | xbox360::button::DPAD_RIGHT
+                | xbox360::button::START
+                | xbox360::button::GUIDE,
+            left_trigger: 0x80,
+            left_x: -32768,
+            left_y: 32767,
+            ..Default::default()
+        };
+        assert_eq!(report, expected.report().to_vec());
+        // A reduced report too.
+        let bt = [0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0x02, 0x00, 0x00, 0xFF];
+        let (_, report) = converter.input(&bt).unwrap();
+        let expected = xbox360::State {
+            buttons: xbox360::button::RB,
+            right_trigger: 0xFF,
+            ..Default::default()
+        };
+        assert_eq!(report, expected.report().to_vec());
+
+        let (tx, rx) = mpsc::channel();
+        let mut handler = XboxHandler {
+            dev: 3,
+            outputs: tx,
+            last: None,
+        };
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xC0, 0x30, 0, 0, 0]);
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xC0, 0x30, 0, 0, 0]);
+        handler.interrupt_out(2, &[0x01, 0x03, 0x06]); // LEDs: ignored
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        // Only the rumble flag; weak (right) then strong (left) motor.
+        assert_eq!(
+            &reports[0][..9],
+            &[0x11, 0xC4, 0, 0x01, 0, 0, 0x30, 0xC0, 0]
         );
         assert!(crc_ok(seed::OUTPUT, &reports[0]));
     }

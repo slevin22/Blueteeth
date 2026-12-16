@@ -122,7 +122,8 @@ Built 2026-12-16 without the undo (§6.4).
   the first L and R on the same node). Pairing across nodes is offered once the network plan
   allows it; for now it says "both halves must be on one node".
 - Single sideways: SL/SR become shoulders, the stick turns 90°, presented as a Pro Controller
-  (Steam: "Joy-Con (L)" layout) or Xbox 360, chosen in the presentation setting.
+  (Steam: "Joy-Con (L)" layout) or Xbox 360, chosen in the presentation setting (built: the
+  stick becomes the Xbox left stick, SL/SR the bumpers).
 - Same for Joy-Con 2.
 - Changing it takes effect **now**: the virtual device(s) are replaced.
 
@@ -175,7 +176,7 @@ Applies: now, conn (next connect), restart (node restart).
 | Setting | Scope | Values | Default | Applies |
 |---|---|---|---|---|
 | Name | D | text | the device's own | now |
-| Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | now (re-presents) |
+| Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | conn (now once reconnect-on-change lands) |
 | Player slot | D | auto · 1-8 pinned | auto | now |
 | Joy-Con mode | D | pair · single | pair | now |
 | Face button layout (Nintendo → Xbox) | D* | by position · by label | by position | now |
@@ -195,6 +196,21 @@ Actions: **Reconnect**, **Identify** (rumble or blink), **Diagnose**, **Forget d
 Read-only detail: address, transport, IDs (VID:PID), firmware family, node now, signal now and
 history, report rate, dropped reports, latency through the tunnel, battery, virtual device
 (bus id, presented as), paired on (date, node).
+
+Presentation, as built (2026-12-16, `service/src/profile`): **Xbox 360** applies to
+PlayStation (DualShock 4, DualSense, Edge) and Switch controllers (Pro Controller, Joy-Con
+pair, single sideways Joy-Con, Switch 2 pads); each becomes a wired Xbox 360 controller
+(045E:028E, XInput). Buttons by position (cross/B south → A, circle/A east → B, square/Y west
+→ X, triangle/X north → Y); Share, Create and the touchpad click → Back, Options/Plus → Start,
+PS/Home → Guide, Minus → Back, Capture → nothing; ZL/ZR are full-or-nothing triggers;
+Switch sticks are scaled with each stick's own calibration. Host rumble goes to the pad's
+motors (PlayStation) or becomes HD rumble, the strong motor at 160 Hz and the weak at 320 Hz
+(Switch). Motion, touch, lightbar and adaptive triggers are lost. A Joy-Con pair is presented
+as its first half chose (a different choice on the second half is logged). Xbox, Steam, Wii U
+and generic gamepads already are Xbox 360 controllers: the page shows "Xbox 360 (native)" and
+Passthrough only. Keyboards, mice and other non-gamepads get no choice; a stored `xbox360`
+is treated as native. The service says which applies per device in `GET /api/v1/state`
+(`xbox360`: `available` · `native` · `none`, `unknown` before it connects).
 
 ### 5.2 Players (global)
 
@@ -225,11 +241,16 @@ From plan §3.4.
 | Decision window | G | 50-500 ms | 150 ms |
 | Better-by margin | G | 0-20 dB | 6 dB |
 | Prefer the last node | G | on · off | on |
-| Weak link (Classic) threshold | G / N | -95 to -50 dBm | -80 dBm |
-| Weak link check time | G | 0.5-5 s | 1.5 s |
-| Deny after weak drop | G | 2-60 s | 10 s |
+| Weak link (Classic) threshold | G | off · -100 to -50 dBm (stored -127..0, 0 = off) | -85 dBm |
+| Weak link check time | — | fixed by firmware 0.11 at 1.5 s (`check_ms` kept, unused) | 1.5 s |
+| Deny after weak drop | G | 1-60 s (stored 1-255) | 10 s |
 | RSSI offset (placement correction) | N | -20 to +20 dB | 0 |
-| Weak-link handoff while connected | G | off · on (with hold time and cooldown) | off |
+| Weak-link handoff while connected | G | off · on: below -100..-50 dBm, for 1-30 s, cooldown 5-120 s | off (-80, 3 s, 30 s) |
+| Grace period after a handoff or lost link | G | off · 2 · 5 · 10 s | 5 s |
+
+Built 2026-12-16 (service side of firmware 0.11, `docs/room-choosing.md` "Service 0.11
+side"): Settings → **Choosing a room** has all of these; the Signal page's panel keeps the
+common ones with a link there. Applies at once; keys 0x04–0x08 go to every 0.11 node.
 
 The Signal page draws each threshold on the chart it changes, so the effect is visible.
 

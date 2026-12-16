@@ -1,6 +1,7 @@
 //! Each device's signal over the last ten minutes, as heard by each node it
-//! was connected to (`LINK_QUALITY`, `protocol/tunnel.md` §11), for the
-//! window's Signal page.
+//! was connected to (`LINK_QUALITY`, `protocol/tunnel.md` §11) and by every
+//! node that heard it advertise (`ADV_SEEN`, §14), for the window's Signal
+//! page.
 //!
 //! Keyed by the device's Bluetooth address, so one controller's history
 //! carries on across nodes and reconnects. Memory is bounded: at most
@@ -41,6 +42,10 @@ pub const MAX_NODES: usize = 8;
 
 /// A device's latest reading counts as its signal now for this long.
 pub const FRESH: Duration = Duration::from_secs(5);
+
+/// Advertising readings (up to ten a second) are kept at most this often per
+/// node, like `LINK_QUALITY`'s once a second.
+pub const ADVERT_EVERY: Duration = Duration::from_millis(900);
 
 /// How often devices are checked for [`FORGET_AFTER`].
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
@@ -129,6 +134,22 @@ impl SignalHistory {
         device
             .nodes
             .retain(|_, t| !t.points.is_empty() || t.last.is_some_and(|(last, _)| last >= cutoff));
+    }
+
+    /// A node heard the device advertise (`ADV_SEEN`): kept like a reading,
+    /// at most one per [`ADVERT_EVERY`] per node.
+    pub fn record_advert(&mut self, address: &str, node: &str, dbm: i8, now: Instant) {
+        let last = self
+            .devices
+            .get(address)
+            .and_then(|d| d.nodes.get(node))
+            .and_then(|t| t.last);
+        if let Some((at, _)) = last {
+            if self.age(at, now).is_some_and(|age| age < ADVERT_EVERY) {
+                return;
+            }
+        }
+        self.record(address, node, Some(dbm), now);
     }
 
     /// The device's latest reading from `node`, if that node sent one in
@@ -237,6 +258,23 @@ fn ticks(duration: Duration) -> u32 {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn adverts_from_every_node_are_kept_once_a_second() {
+        let t0 = Instant::now();
+        let mut history = SignalHistory::default();
+        for i in 0..20u64 {
+            let at = t0 + Duration::from_millis(i * 100);
+            history.record_advert("AA", "N1", -60, at);
+            history.record_advert("AA", "N2", -75, at);
+        }
+        let json = history.json("AA", t0 + Duration::from_secs(2), SystemTime::now());
+        let nodes = json["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2, "every node that heard it");
+        // Kept at 0, 0.9 and 1.8 s, not ten a second.
+        assert_eq!(nodes[0]["points"].as_array().unwrap().len(), 3);
+        assert_eq!(nodes[1]["points"][0][1], -75);
+    }
 
     const DEV: &str = "AA:BB:CC:DD:EE:01";
 

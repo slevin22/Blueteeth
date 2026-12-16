@@ -83,26 +83,43 @@ pub struct Pairing {
     pub unknown: String,
 }
 
-/// Roaming between nodes.
+/// Choosing a room: which node a device connects through (docs/room-choosing.md,
+/// `protocol/tunnel.md` §14). `weak_dbm`, `deny_s` and the handoff fields
+/// are sent to nodes on firmware 0.11 as node settings 0x04-0x08.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Roaming {
-    /// Pick the node by signal.
+    /// Pick the node by signal (LE devices; nodes on 0.11). Off: the first
+    /// node to hear a device connects it.
     pub by_signal: bool,
-    /// Signal averaging window, ms.
+    /// How long nodes' readings are collected before choosing, ms (50-500).
     pub window_ms: u16,
-    /// How much better another node must be, dB.
+    /// How much better another node must be than the last one, dB (0-20).
     pub margin_db: u8,
     /// Prefer the node a device used last.
     pub prefer_last: bool,
-    /// Signal below this is weak, dBm.
+    /// A Classic device's new link below this is dropped, dBm (-127 to 0;
+    /// 0: never). Node setting 0x04.
     pub weak_dbm: i8,
-    /// How often a weak link is checked, ms.
+    /// How long the link is measured after connecting, ms. Kept; the
+    /// firmware measures for 1.5 s.
     pub check_ms: u16,
-    /// How long a node is skipped after refusing, s.
+    /// How long a node refuses a device it dropped, s (1-255). Node setting
+    /// 0x05; the service skips a node that refused for the same time.
     pub deny_s: u8,
-    /// Move devices between nodes while connected.
+    /// Move devices mid-session (experimental): a node lets go of a device
+    /// whose link stays weak.
     pub handoff: bool,
+    /// Hand off below this, dBm (-127 to -1). Node setting 0x06 (0 while
+    /// `handoff` is off).
+    pub handoff_dbm: i8,
+    /// For this long, s (1-60). Node setting 0x07.
+    pub handoff_s: u8,
+    /// Not again for this long, s (1-255). Node setting 0x08.
+    pub handoff_cooldown_s: u8,
+    /// A device that drops unexpectedly or is handed off keeps its virtual
+    /// USB device this long, s (0-30), so a reconnect anywhere carries on.
+    pub grace_s: u8,
 }
 
 /// Nodes over the network (gui-plan §7.1). `wifi_nodes` and `port` are
@@ -305,10 +322,14 @@ impl Default for Roaming {
             window_ms: 150,
             margin_db: 6,
             prefer_last: true,
-            weak_dbm: -80,
+            weak_dbm: -85,
             check_ms: 1500,
             deny_s: 10,
             handoff: false,
+            handoff_dbm: -80,
+            handoff_s: 3,
+            handoff_cooldown_s: 30,
+            grace_s: 5,
         }
     }
 }
@@ -659,11 +680,15 @@ impl Settings {
         within("pairing.scan_seconds", pairing.scan_seconds, 5, 120)?;
         one_of("pairing.unknown", &pairing.unknown, &["refuse", "ask"])?;
         let r = &self.roaming;
-        within("roaming.window_ms", r.window_ms, 50, 2000)?;
-        within("roaming.margin_db", r.margin_db, 0, 30)?;
-        within("roaming.weak_dbm", r.weak_dbm, -100, -40)?;
+        within("roaming.window_ms", r.window_ms, 50, 500)?;
+        within("roaming.margin_db", r.margin_db, 0, 20)?;
+        within("roaming.weak_dbm", r.weak_dbm, -127, 0)?;
         within("roaming.check_ms", r.check_ms, 250, 10_000)?;
-        within("roaming.deny_s", r.deny_s, 0, 120)?;
+        within("roaming.deny_s", r.deny_s, 1, 255)?;
+        within("roaming.handoff_dbm", r.handoff_dbm, -127, -1)?;
+        within("roaming.handoff_s", r.handoff_s, 1, 60)?;
+        within("roaming.handoff_cooldown_s", r.handoff_cooldown_s, 1, 255)?;
+        within("roaming.grace_s", r.grace_s, 0, 30)?;
         let n = &self.network;
         one_of("network.discovery", &n.discovery, &["mdns", "manual"])?;
         within("network.port", n.port, 1024, 65_535)?;
@@ -740,6 +765,12 @@ fn settings_applies(patch: &Value) -> Applies {
                 match (section.as_str(), field.as_str()) {
                     ("general", "theme")
                     | ("network", "wifi_nodes" | "port")
+                    | (
+                        "roaming",
+                        "by_signal" | "window_ms" | "margin_db" | "prefer_last" | "weak_dbm"
+                        | "deny_s" | "handoff" | "handoff_dbm" | "handoff_s" | "handoff_cooldown_s"
+                        | "grace_s",
+                    )
                     | ("advanced", "firmware_file") => {}
                     ("advanced", "passthrough" | "read_reports") => used_at_connect = true,
                     _ => used_now = false,
@@ -866,9 +897,13 @@ mod tests {
         assert_eq!(config.passthrough_ids(), vec![(0x054C, 0x0CE6)]);
 
         let applies = config
-            .patch_settings(&json!({"roaming": {"margin_db": 8}}))
+            .patch_settings(&json!({"roaming": {"margin_db": 8, "handoff": true}}))
             .unwrap();
-        assert_eq!(applies, Applies::Stored);
+        assert_eq!(applies, Applies::Now, "room choosing uses it at once");
+        let applies = config
+            .patch_settings(&json!({"roaming": {"check_ms": 2000}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Stored, "the firmware measures for 1.5 s");
 
         let applies = config
             .patch_settings(&json!({"network": {"wifi_nodes": true, "port": 47131}}))
@@ -890,6 +925,13 @@ mod tests {
             json!({"players": {"slots": 0}}),
             json!({"players": {"slots": "four"}}),
             json!({"advanced": {"passthrough": ["nope"]}}),
+            json!({"roaming": {"window_ms": 501}}),
+            json!({"roaming": {"margin_db": 21}}),
+            json!({"roaming": {"weak_dbm": 1}}),
+            json!({"roaming": {"deny_s": 0}}),
+            json!({"roaming": {"handoff_dbm": 0}}),
+            json!({"roaming": {"handoff_s": 61}}),
+            json!({"roaming": {"grace_s": 31}}),
             json!("theme"),
         ] {
             assert!(config.patch_settings(&patch).is_err(), "{patch}");

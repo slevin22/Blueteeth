@@ -1,8 +1,37 @@
 import { store, patchSettings, emit } from '../api.js';
 import { h, group, slider, field, row, savedBadge, notice } from '../dom.js';
 
-const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['advanced', 'Advanced']];
+const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['advanced', 'Advanced']];
 const onOff = [[true, 'On'], [false, 'Off']];
+
+const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
+
+// Which node a device connects through (docs/room-choosing.md). Sent to nodes on firmware 0.11.
+function roomRows(r, p) {
+  const weakOn = r.weak_dbm < 0;
+  const sl = (id, label, min, max, value, fmt, key, step) =>
+    slider({ id, label, min, max, step, value: Math.max(min, Math.min(max, value)), fmt, onCommit: (v) => p({ [key]: v }) });
+  return [
+    row({ label: 'When a device wakes near two nodes', control: group({ label: 'When a device wakes near two nodes', value: r.by_signal, onPick: (v) => p({ by_signal: v }), options: [[true, 'Strongest signal'], [false, 'First to answer']] }),
+      hint: 'Low Energy devices, with every node on firmware 0.11. Classic devices go to the node they call.' }),
+    row({ label: 'Listen for', forId: 'r-win', control: sl('r-win', 'Listen for', 50, 500, r.window_ms, (v) => v + ' ms', 'window_ms', 10), hint: 'How long to compare nodes before connecting. Longer is surer and slower.' }),
+    row({ label: 'Better by at least', forId: 'r-mar', control: sl('r-mar', 'Better by at least', 0, 20, r.margin_db, (v) => v + ' dB', 'margin_db'), hint: 'Another room must beat the last one by this much.' }),
+    row({ label: 'Prefer the room it used last', control: group({ label: 'Prefer the room it used last', value: r.prefer_last, onPick: (v) => p({ prefer_last: v }), options: onOff }) }),
+    row({ label: 'Drop a weak new Classic link', control: group({ label: 'Drop a weak new Classic link', value: weakOn, onPick: (v) => p({ weak_dbm: v ? -85 : 0 }), options: onOff }),
+      hint: 'A node lets go of a Classic device whose new link is weak, so its next try reaches another room.' }),
+    weakOn ? row({ label: 'Weak means below', forId: 'r-weak', control: sl('r-weak', 'Weak means below', -100, -50, r.weak_dbm, (v) => minus(v) + ' dBm', 'weak_dbm') }) : null,
+    row({ label: 'Then refuse it for', forId: 'r-deny', control: sl('r-deny', 'Then refuse it for', 1, 60, r.deny_s, (v) => v + ' s', 'deny_s'), hint: 'Also how long a node that couldn’t connect it is skipped. Never locks a device out.' }),
+    row({ label: 'Move devices mid-session (experimental)', control: group({ label: 'Move devices mid-session', value: r.handoff, onPick: (v) => p({ handoff: v }), options: [[false, 'Off'], [true, 'On']] }),
+      hint: 'A node lets go of a connected device whose signal stays weak, so a nearer node can take it. Expect a short pause.' }),
+    r.handoff ? [
+      row({ label: 'When signal stays below', forId: 'r-hdb', control: sl('r-hdb', 'When signal stays below', -100, -50, r.handoff_dbm, (v) => minus(v) + ' dBm', 'handoff_dbm') }),
+      row({ label: 'For', forId: 'r-hs', control: sl('r-hs', 'For', 1, 30, r.handoff_s, (v) => v + ' s', 'handoff_s') }),
+      row({ label: 'Not again for', forId: 'r-hc', control: sl('r-hc', 'Not again for', 5, 120, r.handoff_cooldown_s, (v) => v + ' s', 'handoff_cooldown_s', 5) }),
+    ] : null,
+    row({ label: 'Keep a dropped controller for', control: group({ label: 'Keep a dropped controller for', value: r.grace_s, onPick: (v) => p({ grace_s: v }), options: [[0, 'Off'], [2, '2 s'], [5, '5 s'], [10, '10 s']] }),
+      hint: 'If it comes back on any node in time, Windows and games see a pause, not an unplug. Joy-Con pairs and passthrough devices are always unplugged.' }),
+  ];
+}
 
 function sectionBody(sec, set) {
   const P = (grp) => (o) => patchSettings({ [grp]: o });
@@ -20,7 +49,7 @@ function sectionBody(sec, set) {
   if (sec === 'controllers') {
     const c = set.controllers, p = P('controllers');
     return [
-      row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Generic pads with no profile always appear as Xbox 360.' }),
+      row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other gamepads already appear as one; keyboards and mice never change. Applies when a controller next connects.' }),
       row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['position', 'By position'], ['label', 'By label']] }), hint: 'By position: the right button is always Xbox B. By label: A stays A.' }),
       row({ label: 'New Joy-Cons', control: group({ label: 'New Joy-Cons', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Pair halves on one node'], ['single', 'Each on its own']] }) }),
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: '0 leaves it to the game.' }),
@@ -38,6 +67,7 @@ function sectionBody(sec, set) {
       row({ label: 'Pairings', control: h('div', { class: 'wrap gap8' }, ['Export…', 'Import…'].map((t) => h('button', { type: 'button', class: 'act', disabled: true }, t))), hint: 'Saving pairings to a file is not built yet.' }),
     ];
   }
+  if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
   const a = set.advanced, p = P('advanced');
   const port = (key, id, label, hint) => row({ label, forId: id, hint, control: field({ id, mono: true, type: 'number', min: 1024, max: 65535, value: a[key], label, width: 100, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) p({ [key]: x }); else emit(); } }) });
   return [
@@ -60,7 +90,7 @@ export default function settings({ chip }) {
   const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections' },
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
     SECTIONS.map(([id, l]) => h('button', { type: 'button', class: 'sbtn', 'aria-current': id === sec ? 'true' : null, onclick: () => { store.ui.settingsSec = id; emit(); } }, l)),
-    h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players and signal settings live on the Players and Signal pages.'));
+    h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     set ? h('div', { class: 'setlist' }, sectionBody(sec, set)) : notice("The service didn't send its settings. Try reloading this page."));

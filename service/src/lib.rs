@@ -16,6 +16,8 @@
 //!   profile such as Xbox controllers as Xbox 360 controllers.
 //! - [`firmware`]: node firmware images (`.uf2`) for updates.
 //! - [`ota`]: sending a firmware update to a node over its tunnel.
+//! - [`grace`]: keeping a device's virtual USB device through a short gap
+//!   (a handoff between nodes, or a lost link).
 //! - [`web`]: the Roamba window: settings, live state, log lines and the
 //!   local web server for the page.
 
@@ -27,6 +29,7 @@ pub mod demo_devices;
 pub mod descriptors;
 pub mod device;
 pub mod firmware;
+pub mod grace;
 pub mod hid_report;
 pub mod latency;
 pub mod ota;
