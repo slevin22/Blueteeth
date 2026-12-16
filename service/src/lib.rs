@@ -42,6 +42,7 @@ pub mod demo_devices;
 pub mod descriptors;
 pub mod device;
 pub mod discovery;
+pub mod esp_rom;
 pub mod firmware;
 pub mod grace;
 pub mod hid_kind;

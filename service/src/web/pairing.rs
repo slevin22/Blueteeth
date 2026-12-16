@@ -1823,6 +1823,7 @@ impl Shared {
         self.decorate_rooms(state, config);
         self.decorate_signing(state);
         self.decorate_boards(state, config);
+        self.decorate_serial(state, config);
         let offsets: BTreeMap<String, i8> = config
             .nodes
             .iter()

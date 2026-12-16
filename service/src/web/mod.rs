@@ -64,6 +64,7 @@ pub mod pairing;
 pub mod reconnect;
 pub mod reset;
 pub mod rooms;
+pub mod serial_flash;
 pub mod settings;
 pub mod signal;
 pub mod time;
@@ -185,6 +186,8 @@ pub struct Shared {
     firmware: Mutex<FirmwareCache>,
     /// Boards in boot mode and the flash of one.
     boards: Mutex<Boards>,
+    /// USB-serial ports (ESP32 boards), their nodes, and the flash of one.
+    serial_ports: Mutex<serial_flash::SerialPorts>,
     /// The scan, the pairing, and each node's pairing support and settings.
     radio: Mutex<Radio>,
     /// The master copy of the Bluetooth bonds.
@@ -243,6 +246,7 @@ impl Shared {
             signing_dir: Mutex::new(signing::default_dir()),
             firmware: Mutex::new(FirmwareCache::default()),
             boards: Mutex::new(Boards::default()),
+            serial_ports: Mutex::new(serial_flash::SerialPorts::default()),
             radio: Mutex::new(Radio::default()),
             bonds: Mutex::new(BondBook::default()),
             bond_file: Mutex::new(None),
@@ -432,15 +436,14 @@ impl Shared {
                 image.version_text()
             );
         }
-        self.requests()
-            .insert(
-                serial.to_owned(),
-                UpdateRequest {
-                    image,
-                    signature,
-                    older: going_back,
-                },
-            );
+        self.requests().insert(
+            serial.to_owned(),
+            UpdateRequest {
+                image,
+                signature,
+                older: going_back,
+            },
+        );
         Ok(version)
     }
 

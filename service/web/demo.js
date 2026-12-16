@@ -29,6 +29,9 @@ export function createBackend() {
     },
     shared_identity: SHARED,
     boot_boards: [],
+    serial_boards: [{ port: 'COM9', node: null }],
+    serial_flash: null,
+    esp32_boards: [{ sdk: 'esp32_atom_u', name: 'M5Stack ATOM U (ESP32)', version: '0.11.26' }],
     firmware_available: '0.11.18',
     pairing: { scan: null, pair: null },
     nodes: [
@@ -618,6 +621,30 @@ export function createBackend() {
           Object.assign(b, { state: 'done', serial: D });
         }, 9500);
         return { flashing: true, drive, version };
+      }
+      if (path === '/serial/flash' && method === 'POST') {
+        // An ESP32 board on a USB-serial port (docs/esp32.md): writing takes about 2 minutes; here, 8 s.
+        if (state.serial_flash && ['connecting', 'writing', 'waiting_for_node'].includes(state.serial_flash.state)) throw Object.assign(new Error('Another board is being flashed'), { status: 409 });
+        const p = state.serial_boards.find((x) => x.port === body.port && !x.node);
+        if (!p) throw Object.assign(new Error((body.port || 'That port') + " isn't a USB-serial port Roam BT can flash"), { status: 409 });
+        const total = 1047472;
+        const job = { port: p.port, board: 'esp32_atom_u', board_name: 'M5Stack ATOM U (ESP32)', version: '0.11.26', state: 'connecting', done: 0, total, error: null, serial: null };
+        state.serial_flash = job;
+        let step = 0;
+        const tick = setInterval(() => {
+          step += 1;
+          Object.assign(job, { state: 'writing', done: Math.min(total, Math.round((total * step) / 8)) });
+          if (step < 8) return;
+          clearInterval(tick);
+          job.state = 'waiting_for_node';
+          setTimeout(() => {
+            const E = 'E53264B708000190';
+            state.nodes.push({ serial: E, name: 'Node 0190', plugged_in: true, link: 'usb', board: { sdk: 'esp32_atom_u', name: 'M5Stack ATOM U (ESP32)', updates: true, why: null }, wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.26', identity: ident(SHARED, '64:B7:08:00:01:92', 0), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 4.0 });
+            p.node = E;
+            Object.assign(job, { state: 'done', serial: E });
+          }, 2500);
+        }, 1000);
+        return { flashing: true, port: p.port, version: job.version };
       }
       const bt = path.match(/^\/nodes\/([^/]+)\/bluetooth$/);
       if (bt && method === 'POST') {

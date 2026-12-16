@@ -104,7 +104,7 @@ use roambt::signing;
 use roambt::tunnel::bonds::BOND_FILE;
 use roambt::tunnel::identity::IDENTITY_FILE;
 use roambt::tunnel::keys::KeyStore;
-use roambt::tunnel::link::{self, LinkReader, LinkWriter, ProbeBackoff};
+use roambt::tunnel::link::{self, LinkReader, LinkWriter};
 use roambt::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
 use roambt::tunnel::net::{self, Incoming, Listener, NodeKey};
 use roambt::web::devtools::IDENTIFY_FOR;
@@ -2113,9 +2113,9 @@ fn wifi_only(serial: &str) -> bool {
 /// Serial ports to try as nodes (ESP32 boards behind a USB-serial chip,
 /// docs/esp32.md): every port on such a chip ([`link::node_serial_ports`]),
 /// or the comma-separated list in `ROAMBT_SERIAL_NODES` (`COM9`), or none
-/// if that's `off`. Ports found by themselves that didn't answer as a node
-/// wait their turn ([`ProbeBackoff`]); listed ones are tried every scan.
-fn serial_node_ports(now: Instant) -> Vec<(String, bool)> {
+/// if that's `off`. Whether each was found by itself: one that didn't
+/// answer as a node then waits its turn (the window's `SerialPorts`).
+fn serial_node_ports() -> Vec<(String, bool)> {
     match std::env::var("ROAMBT_SERIAL_NODES") {
         Ok(list) if list.trim().eq_ignore_ascii_case("off") => Vec::new(),
         Ok(list) if !list.trim().is_empty() => list
@@ -2124,30 +2124,25 @@ fn serial_node_ports(now: Instant) -> Vec<(String, bool)> {
             .filter(|p| !p.is_empty())
             .map(|p| (p.to_owned(), false))
             .collect(),
-        _ => {
-            let probes = serial_probes();
-            link::node_serial_ports()
-                .into_iter()
-                .filter(|port| probes.due(port, now))
-                .map(|port| (port, true))
-                .collect()
-        }
+        _ => link::node_serial_ports()
+            .into_iter()
+            .map(|port| (port, true))
+            .collect(),
     }
-}
-
-/// Serial ports that didn't answer as a node, and when to try them again.
-fn serial_probes() -> MutexGuard<'static, ProbeBackoff> {
-    static PROBES: OnceLock<Mutex<ProbeBackoff>> = OnceLock::new();
-    PROBES
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Starts a thread for each serial node not already running. Its name is
 /// the USB-serial chip's serial number, or the port if that's unknown.
 fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
-    for (port, found) in serial_node_ports(Instant::now()) {
+    for (port, found) in serial_node_ports() {
+        // Not while the Firmware page flashes it, nor before its turn.
+        if !options
+            .shared
+            .serial_ports()
+            .may_probe(&port, found, Instant::now())
+        {
+            continue;
+        }
         // The port is held while it's probed, so it's opened once at a time.
         let port_key = format!("port:{port}");
         let Some(port_stop) = claim(active, &port_key, Link::Usb) else {
@@ -2157,12 +2152,10 @@ fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) 
         thread::spawn(move || {
             let answered = run_serial_port(&port, &server, &options, &active);
             if found {
-                let mut probes = serial_probes();
-                if answered {
-                    probes.forget(&port);
-                } else {
-                    probes.failed(&port, Instant::now());
-                }
+                options
+                    .shared
+                    .serial_ports()
+                    .probed(&port, answered, Instant::now());
             }
             release_node(&active, &port_key, &port_stop);
         });
@@ -2209,7 +2202,9 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         .and_then(|stats| {
             info!("node {serial}: found on {port}");
             options.shared.model().node_found(&serial, Link::Usb);
+            options.shared.serial_node_on(port, Some(&serial));
             let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+            options.shared.serial_node_on(port, None);
             options.shared.model().node_stopped(&serial);
             result
         });

@@ -1,4 +1,4 @@
-import { store, emit, flashBoard, LAN, ONLY_HERE } from '../api.js';
+import { store, emit, flashBoard, flashSerial, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, nodeName, realNodes } from '../dom.js';
 import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, availFor, boardUpdates } from './nodes.js';
 import { offlineText } from '../wifi.js';
@@ -88,6 +88,84 @@ function flashArea(st) {
   return h('span', { class: 'block', 'aria-live': 'polite' }, out);
 }
 
+// ESP32 boards (docs/esp32.md): flashed over their USB-serial port through the chip's own loader.
+const ESP_STEPS = [
+  ['Check the board', 'An original ESP32 (not an S2, S3, C3 or C6) with 4 MB of flash. Roam BT has firmware for the M5Stack ATOM U so far.'],
+  ['Plug it into this PC', 'Most ESP32 boards start their loader by themselves: no button to hold.'],
+  ['Flash it', 'Roam BT lists boards on USB-serial ports. Nothing is written until you say so.'],
+  ['It joins automatically', 'About 3 minutes in all. Then name its room on the Nodes page.'],
+];
+const SERIAL_STEPS = [
+  ['connecting', 'Reaching the board’s loader', 'The board restarts into it.'],
+  ['writing', 'Roam BT firmware', 'About 2 minutes. Leave it plugged in.'],
+  ['waiting_for_node', 'Waiting for the node to say hello', 'It restarts as a Roam BT node.'],
+  ['done', 'Done', null],
+];
+const SERIAL_BUSY = ['connecting', 'writing', 'waiting_for_node'];
+
+function serialProgress(st, job) {
+  const at = SERIAL_STEPS.findIndex(([k]) => k === job.state);
+  const pct = job.total ? Math.floor((100 * job.done) / job.total) : 0;
+  return h('ol', { class: 'flsteps', 'aria-label': 'Flashing progress' }, SERIAL_STEPS.map(([k, t, sub], i) => {
+    const done = i < at || job.state === 'done';
+    const cur = i === at && job.state !== 'done';
+    const title = k === 'writing' && job.version ? t + ' ' + job.version + (cur ? ' (' + pct + ' %)' : '') : k === 'done' && job.serial ? 'Done: ' + nodeName(st, job.serial) + ' is a Roam BT node' : t;
+    return h('li', { class: 'flstep' + (cur ? ' cur' : done ? ' did' : ''), 'aria-current': cur ? 'step' : null },
+      h('span', { class: 'sn' + (done ? ' done' : '') }, done ? checkIcon() : i + 1),
+      h('span', null, h('span', { class: 'block' }, title + (cur ? '…' : '')),
+        cur && k === 'writing' ? h('span', { class: 'bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'Written' }, h('span', { class: 'fill', style: { width: pct + '%' } })) : null,
+        cur && sub ? h('span', { class: 'block sm muted' }, sub) : null));
+  }));
+}
+
+// Step 3 of the ESP32 guide: boards on USB-serial ports, the Flash Roam BT button and the flash's progress.
+function serialArea(st) {
+  const ports = st.serial_boards || [];
+  const kinds = (st.esp32_boards || []).filter((b) => b.version);
+  const local = store.ui.serialFlash;
+  const job = st.serial_flash;
+  const busy = (local && local.state === 'starting') || (job && SERIAL_BUSY.includes(job.state));
+  const out = [];
+  if (job && job.state !== 'failed') out.push(serialProgress(st, job));
+  if (job && job.state === 'failed') out.push(h('span', { class: 'block sm bad topgap12', role: 'alert' }, 'Flashing failed. ' + sentence(job.error || 'Try again')));
+  if (!kinds.length) {
+    out.push(h('span', { class: 'block sm muted topgap12' }, 'This PC has no ESP32 firmware to flash.'));
+    return h('span', { class: 'block', 'aria-live': 'polite' }, out);
+  }
+  const free = ports.filter((p) => !p.node);
+  for (const p of ports.filter((q) => q.node)) {
+    out.push(h('span', { class: 'block sm muted topgap12' }, h('b', { class: 'mono' }, p.port), ' runs ' + nodeName(st, p.node) + '. Update it from the list of nodes.'));
+  }
+  for (const p of free) {
+    const as = store.ui.serialAs[p.port] || kinds[0].sdk;
+    out.push(h('span', { class: 'block sm topgap12' }, 'Found a USB-serial board on ', h('b', { class: 'mono' }, p.port), '.'));
+    if (kinds.length > 1) {
+      const id = 'serial-as-' + p.port;
+      out.push(h('span', { class: 'inl topgap12' }, h('label', { for: id, class: 'sm' }, 'Which board is it?'),
+        h('select', { id, class: 'fld', disabled: busy, onchange: (e) => { store.ui.serialAs[p.port] = e.target.value; emit(); } },
+          kinds.map((k) => h('option', { value: k.sdk, selected: k.sdk === as }, k.name)))));
+    }
+    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashSerial(p.port, as); } },
+      busy && local?.port === p.port ? 'Starting…' : 'Flash Roam BT onto ' + p.port));
+  }
+  if (!free.length && !busy) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for an ESP32 board on a USB-serial port…'));
+  if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roam BT on the computer it is plugged into.'));
+  if (local && local.state === 'error') out.push(h('span', { class: 'block sm bad topgap12', role: 'alert' }, sentence(local.msg)));
+  return h('span', { class: 'block', 'aria-live': 'polite' }, out);
+}
+
+function esp32Guide(st, flashing) {
+  return h('section', { class: 'panel c-tl', 'aria-labelledby': 'esp-h' },
+    h('h2', { id: 'esp-h', class: 'h2 indent' }, 'Set up an ESP32 node'),
+    h('p', { class: 'sm muted indent' }, 'ESP32 boards work like the Picos, a little slower: an update takes about 3 minutes over USB. See the guide for which models work.'),
+    h('ol', { class: 'guide' }, ESP_STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
+      h('span', { class: 'gnum' }, i + 1),
+      h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
+        i === 2 && flashing ? serialArea(st) : null,
+        i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Roam BT service can’t flash ESP32 boards itself.') : null,
+        i === 3 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))));
+}
+
 // Signed updates (docs/ota.md §9): whether this PC has its signing key.
 function signingNote(st) {
   const sg = st.firmware_signing;
@@ -103,7 +181,7 @@ export default function firmware({ chip }) {
   const newest = newestFirmware(st);
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Firmware'), chip(),
-    h('span', { class: 'muted' }, newest ? ['Newest node firmware seen: ', h('b', { class: 'mono text' }, newest), '.'] : 'Node firmware for the Pimoroni Pico Plus 2 W, the Pico 2 W and the Pico W.'));
+    h('span', { class: 'muted' }, newest ? ['Newest node firmware seen: ', h('b', { class: 'mono text' }, newest), '.'] : 'Node firmware for the Pimoroni Pico Plus 2 W, the Pico 2 W, the Pico W and ESP32 boards.'));
 
   const guide = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'new-h' },
     h('h2', { id: 'new-h', class: 'h2 indent' }, 'Set up a new node'),
@@ -147,5 +225,7 @@ export default function firmware({ chip }) {
       : notice('This Roam BT service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Roam BT on this PC.', 'info'),
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect in another room meanwhile.'));
 
-  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, guide, list));
+  // ESP32 boards: a second guide, only for a service that knows them (serial_boards in its state).
+  const esp = Array.isArray(st.serial_boards) ? esp32Guide(st, flashing) : null;
+  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, guide, list), esp);
 }

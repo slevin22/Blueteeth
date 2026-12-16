@@ -183,6 +183,9 @@ pub enum Route {
     /// `POST /api/v1/boards/<drive>/flash`: install Roam BT on a board in
     /// boot mode (the drive ID in capitals).
     FlashBoard(String),
+    /// `POST /api/v1/serial/flash`: install Roam BT on an ESP32 board on a
+    /// USB-serial port (`{"port", "board"}`).
+    FlashSerial,
     /// `POST /api/v1/devices/<address>/forget`: unpair it everywhere.
     ForgetDevice(String),
     /// `POST /api/v1/devices/<address>/reconnect`: unplug its virtual USB
@@ -561,6 +564,15 @@ impl Window {
                     Err(e) => error(409, &e.to_string()),
                 }
             }
+            Route::FlashSerial => {
+                match super::serial_flash::start_serial_flash_request(&self.shared, &request.body) {
+                    Ok((port, version)) => json_answer(
+                        202,
+                        &json!({ "flashing": true, "port": port, "version": version_text(version) }),
+                    ),
+                    Err(e) => error(409, &e),
+                }
+            }
             Route::ForgetDevice(address) => match pairing::parse(Some(&address)) {
                 Some(bytes) => ok(&self.shared.forget_device(bytes)),
                 None => error(404, "not found"),
@@ -877,7 +889,10 @@ impl Window {
             Ask::default()
         } else {
             let Ok(ask) = serde_json::from_slice::<Ask>(body) else {
-                return error(400, "send nothing, or {\"older\": true} to go back to an older version");
+                return error(
+                    400,
+                    "send nothing, or {\"older\": true} to go back to an older version",
+                );
             };
             ask
         };
@@ -885,7 +900,9 @@ impl Window {
             Ok(version) => {
                 let version = version_text(version);
                 if ask.older {
-                    info!("window: updating node {serial} to firmware {version} (going back allowed)");
+                    info!(
+                        "window: updating node {serial} to firmware {version} (going back allowed)"
+                    );
                 } else {
                     info!("window: updating node {serial} to firmware {version}");
                 }
@@ -1107,6 +1124,7 @@ pub fn route(method: &str, url: &str) -> Route {
             ["nodes", serial, "identity"] if valid_serial(serial) => {
                 only("POST", Route::NodeIdentity((*serial).to_owned()))
             }
+            ["serial", "flash"] => only("POST", Route::FlashSerial),
             ["boards", drive, "flash"] if boards::valid_drive(drive) => {
                 only("POST", Route::FlashBoard(drive.to_ascii_uppercase()))
             }

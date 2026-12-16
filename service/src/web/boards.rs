@@ -349,7 +349,7 @@ impl Shared {
 
     /// [`Shared::firmware_for`], with the configured firmware file given
     /// (the configuration may be locked by the caller).
-    fn firmware_for_from(
+    pub(super) fn firmware_for_from(
         &self,
         board: &'static Board,
         configured: Option<PathBuf>,

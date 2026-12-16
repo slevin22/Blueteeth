@@ -6,7 +6,7 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
   demo: false,
   live: false,        // event stream connected
   offlineSince: null, // when the event stream dropped (null: up, or not started yet)
@@ -468,6 +468,23 @@ export async function flashBoard(drive, board) {
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     store.ui.flash = { state: 'error', drive, msg: e.message };
+    emit();
+    return false;
+  }
+}
+
+// An ESP32 board on a USB-serial port (docs/esp32.md): the port goes in the body, since on Linux it's a path.
+export async function flashSerial(port, board) {
+  store.ui.serialFlash = { state: 'starting', port };
+  emit();
+  try {
+    await backend.send('POST', '/serial/flash', board ? { port, board } : { port });
+    store.ui.serialFlash = null;
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.serialFlash = { state: 'error', port, msg: e.message };
     emit();
     return false;
   }

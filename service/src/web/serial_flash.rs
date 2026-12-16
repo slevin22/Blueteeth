@@ -1,0 +1,402 @@
+//! ESP32 boards on USB-serial ports, for the Firmware page (docs/esp32.md):
+//! which ports could hold one, which run a node, and flashing one through
+//! its ROM loader ([`crate::esp_rom`]) — the ESP32's counterpart of
+//! [`super::boards`]' BOOTSEL drives.
+//!
+//! The service's node scan (the binary) tries the same ports as nodes; it
+//! asks [`SerialPorts::may_probe`] first, so a port being flashed is left
+//! alone, and keeps here which ports didn't answer ([`ProbeBackoff`]) and
+//! which run a node ([`Shared::serial_node_on`]).
+//!
+//! A flash, in its own thread:
+//!
+//! 1. Open the port (the scan may hold it for a moment: a few tries).
+//! 2. Reset into the ROM loader, write the build's files (bootloader,
+//!    partition table, update data, app), check each, restart. Pairings and
+//!    settings are in NVS, which isn't written: they stay.
+//! 3. Wait for a node to answer on the port (the scan tries it at once): its
+//!    serial number is shown. The node keeps its new image by itself (no
+//!    trial after a flash).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::{info, warn};
+use serde_json::{json, Value};
+
+use super::Shared;
+use crate::esp_rom::{self, Progress};
+use crate::firmware::{self, version_text, Board, ESP32};
+use crate::tunnel::link::{self, ProbeBackoff};
+
+/// How long a fresh node has to answer on its port after a flash.
+const NODE_WAIT: Duration = Duration::from_secs(40);
+/// How long the port is tried before giving up (the scan may hold it).
+const OPEN_WAIT: Duration = Duration::from_secs(8);
+/// How long a list of ports is reused.
+const LIST_AGE: Duration = Duration::from_secs(2);
+
+/// Where a flash is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SerialStep {
+    /// Opening the port and reaching the ROM loader.
+    Connecting,
+    /// Writing and checking the files.
+    Writing,
+    /// Written; waiting for the node to answer.
+    WaitingForNode,
+    /// The node answered.
+    Done,
+    /// It stopped; see the error.
+    Failed,
+}
+
+impl SerialStep {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Writing => "writing",
+            Self::WaitingForNode => "waiting_for_node",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// One flash of a board on a serial port.
+#[derive(Debug, Clone)]
+pub struct SerialJob {
+    /// The port.
+    pub port: String,
+    /// The board it's flashed as.
+    pub board: &'static Board,
+    /// The firmware version written.
+    pub version: [u8; 3],
+    /// Where it is.
+    pub step: SerialStep,
+    /// Bytes written, of all.
+    pub progress: Progress,
+    /// Why it failed.
+    pub error: Option<String>,
+    /// The node that answered.
+    pub serial: Option<String>,
+}
+
+/// The serial ports, the nodes on them, and the flash of one.
+#[derive(Debug, Default)]
+pub struct SerialPorts {
+    /// Ports that could hold an ESP32 board, and when they were listed.
+    listed: Option<(Instant, Vec<String>)>,
+    /// Port → the node running on it.
+    nodes: HashMap<String, String>,
+    /// Ports that didn't answer as a node.
+    probes: ProbeBackoff,
+    /// The current or last flash.
+    job: Option<SerialJob>,
+}
+
+impl SerialPorts {
+    /// Whether the node scan may open `port` now: not while it's flashed,
+    /// and (`found`: a port found by itself, not listed by hand) not before
+    /// its turn after not answering.
+    #[must_use]
+    pub fn may_probe(&self, port: &str, found: bool, now: Instant) -> bool {
+        let flashing = self.job.as_ref().is_some_and(|j| {
+            j.port == port && matches!(j.step, SerialStep::Connecting | SerialStep::Writing)
+        });
+        !flashing && (!found || self.probes.due(port, now))
+    }
+
+    /// The node scan's answer from `port`: whether a node answered.
+    pub fn probed(&mut self, port: &str, answered: bool, now: Instant) {
+        if answered {
+            self.probes.forget(port);
+        } else {
+            self.probes.failed(port, now);
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| {
+            matches!(
+                j.step,
+                SerialStep::Connecting | SerialStep::Writing | SerialStep::WaitingForNode
+            )
+        })
+    }
+
+    /// The ports (listed at most every [`LIST_AGE`]).
+    fn ports(&mut self, now: Instant) -> Vec<String> {
+        match &self.listed {
+            Some((at, ports)) if now.duration_since(*at) < LIST_AGE => ports.clone(),
+            _ => {
+                let ports = link::node_serial_ports();
+                self.listed = Some((now, ports.clone()));
+                ports
+            }
+        }
+    }
+
+    fn job_json(&self) -> Value {
+        let Some(job) = &self.job else {
+            return Value::Null;
+        };
+        json!({
+            "port": job.port,
+            "board": job.board.sdk,
+            "board_name": job.board.name,
+            "version": version_text(job.version),
+            "state": job.step.text(),
+            "done": job.progress.done,
+            "total": job.progress.total,
+            "error": job.error,
+            "serial": job.serial,
+        })
+    }
+}
+
+/// The ESP32 boards Roam BT builds for.
+pub fn esp32_boards() -> impl Iterator<Item = &'static Board> {
+    firmware::BOARDS.iter().filter(|b| b.family == ESP32)
+}
+
+impl Shared {
+    /// The serial ports' state.
+    pub fn serial_ports(&self) -> std::sync::MutexGuard<'_, SerialPorts> {
+        self.serial_ports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A node runs on `port` (`Some(serial)`), or no longer does (`None`).
+    pub fn serial_node_on(&self, port: &str, serial: Option<&str>) {
+        let mut ports = self.serial_ports();
+        match serial {
+            Some(serial) => {
+                ports.nodes.insert(port.to_owned(), serial.to_owned());
+            }
+            None => {
+                ports.nodes.remove(port);
+            }
+        }
+    }
+
+    /// `serial_boards`: each port that could hold an ESP32 board, with the
+    /// node on it; `serial_flash`: the current or last flash; and
+    /// `esp32_boards`: the boards it can be flashed as, with whether this
+    /// PC has their firmware.
+    /// The settings are locked by the caller: `config` is them.
+    pub fn decorate_serial(&self, state: &mut Value, config: &super::settings::Config) {
+        let configured = super::configured_firmware_path(config);
+        let now = Instant::now();
+        let (ports, job) = {
+            let mut serial = self.serial_ports();
+            let ports: Vec<Value> = serial
+                .ports(now)
+                .into_iter()
+                .map(|port| json!({ "port": port, "node": serial.nodes.get(&port) }))
+                .collect();
+            (ports, serial.job_json())
+        };
+        let boards: Vec<Value> = esp32_boards()
+            .map(|b| {
+                let version = self
+                    .firmware_for_from(b, configured.clone())
+                    .ok()
+                    .map(|i| version_text(i.version));
+                json!({ "sdk": b.sdk, "name": b.name, "version": version })
+            })
+            .collect();
+        state["serial_boards"] = Value::Array(ports);
+        state["serial_flash"] = job;
+        state["esp32_boards"] = Value::Array(boards);
+    }
+}
+
+/// `POST /api/v1/serial/flash` `{"port": "COM9", "board": "esp32_atom_u"}`:
+/// starts flashing the board on `port` as `board` (the only ESP32 board, if
+/// it names none). Returns the version.
+///
+/// # Errors
+/// Why it wasn't started (as text for the window); nothing was written.
+pub fn start_serial_flash_request(
+    shared: &Arc<Shared>,
+    body: &[u8],
+) -> Result<(String, [u8; 3]), String> {
+    let asked: Value = serde_json::from_slice(body).map_err(|_| "Say which port".to_owned())?;
+    let port = asked["port"].as_str().ok_or("Say which port")?.to_owned();
+    let board = match asked.get("board") {
+        None | Some(Value::Null) => esp32_boards().next(),
+        Some(Value::String(sdk)) => esp32_boards().find(|b| b.sdk == sdk),
+        Some(_) => None,
+    }
+    .ok_or("Roam BT has no firmware for that board")?;
+    let version = start_serial_flash(shared, &port, board)?;
+    Ok((port, version))
+}
+
+/// Starts flashing `board`'s firmware to the board on `port`, in its own
+/// thread. Returns the version.
+///
+/// # Errors
+/// Why it wasn't started: a port that isn't one of [`link::node_serial_ports`],
+/// one running a node, a flash under way, or no firmware.
+pub fn start_serial_flash(
+    shared: &Arc<Shared>,
+    port: &str,
+    board: &'static Board,
+) -> Result<[u8; 3], String> {
+    let image = shared
+        .firmware_for(board)
+        .map_err(|e| format!("No {} firmware on this PC: {e}", board.name))?;
+    let folder: PathBuf = shared
+        .firmware_file_for(board)
+        .and_then(|file| file.parent().map(PathBuf::from))
+        .ok_or_else(|| format!("No {} firmware on this PC", board.name))?;
+    let files = esp_rom::load_build(&folder).map_err(|e| e.to_string())?;
+    {
+        let mut serial = shared.serial_ports();
+        if !serial.ports(Instant::now()).iter().any(|p| p == port) {
+            return Err(format!("{port} isn't a USB-serial port Roam BT can flash"));
+        }
+        if let Some(node) = serial.nodes.get(port) {
+            return Err(format!(
+                "{port} runs node {node}: update it from the list of nodes instead"
+            ));
+        }
+        if serial.running() {
+            return Err("Another board is being flashed".into());
+        }
+        serial.job = Some(SerialJob {
+            port: port.to_owned(),
+            board,
+            version: image.version,
+            step: SerialStep::Connecting,
+            progress: Progress { done: 0, total: 0 },
+            error: None,
+            serial: None,
+        });
+    }
+    info!(
+        "window: flashing {} {} onto the board on {port}",
+        board.name,
+        image.version_text()
+    );
+    let (shared, port) = (shared.clone(), port.to_owned());
+    thread::spawn(move || run_flash(&shared, &port, &files));
+    Ok(image.version)
+}
+
+fn run_flash(shared: &Arc<Shared>, port: &str, files: &[esp_rom::FlashFile]) {
+    let set = |f: &dyn Fn(&mut SerialJob)| {
+        if let Some(job) = shared.serial_ports().job.as_mut() {
+            f(job);
+        }
+    };
+    // The node scan may be trying the port: a few tries.
+    let started = Instant::now();
+    let result = loop {
+        let result = esp_rom::flash(port, files, |progress| {
+            set(&|job| {
+                job.step = SerialStep::Writing;
+                job.progress = progress;
+            });
+        });
+        let busy = matches!(&result, Err(esp_rom::EspFlashError::Port(_)));
+        if !busy || started.elapsed() > OPEN_WAIT {
+            break result;
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
+    if let Err(e) = result {
+        warn!("flash of the board on {port}: {e}");
+        set(&|job| {
+            job.step = SerialStep::Failed;
+            job.error = Some(e.to_string());
+        });
+        return;
+    }
+    info!("flash of the board on {port}: written; waiting for the node");
+    {
+        let mut serial = shared.serial_ports();
+        serial.probes.forget(port);
+        if let Some(job) = serial.job.as_mut() {
+            job.step = SerialStep::WaitingForNode;
+        }
+    }
+    let deadline = Instant::now() + NODE_WAIT;
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(500));
+        let node = shared.serial_ports().nodes.get(port).cloned();
+        if let Some(node) = node {
+            info!("flash of the board on {port}: node {node} answered");
+            set(&|job| {
+                job.step = SerialStep::Done;
+                job.serial = Some(node.clone());
+            });
+            return;
+        }
+    }
+    set(&|job| {
+        job.step = SerialStep::Failed;
+        job.error = Some(
+            "Written, but no node answered. Press the board's reset button, or unplug it and plug it in again"
+                .into(),
+        );
+    });
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scan_leaves_a_port_alone_while_it_is_flashed() {
+        let now = Instant::now();
+        let mut serial = SerialPorts::default();
+        assert!(serial.may_probe("COM9", true, now));
+        serial.probed("COM9", false, now);
+        assert!(!serial.may_probe("COM9", true, now), "waits its turn");
+        assert!(
+            serial.may_probe("COM9", false, now),
+            "listed by hand: every scan"
+        );
+        serial.probed("COM9", true, now);
+        assert!(serial.may_probe("COM9", true, now));
+        serial.job = Some(SerialJob {
+            port: "COM9".into(),
+            board: &firmware::BOARDS[3],
+            version: [0, 11, 26],
+            step: SerialStep::Writing,
+            progress: Progress { done: 0, total: 1 },
+            error: None,
+            serial: None,
+        });
+        assert!(!serial.may_probe("COM9", false, now));
+        assert!(serial.may_probe("COM3", true, now));
+        assert!(serial.running());
+        if let Some(job) = serial.job.as_mut() {
+            job.step = SerialStep::WaitingForNode;
+        }
+        assert!(
+            serial.may_probe("COM9", true, now),
+            "the fresh node is looked for at once"
+        );
+        assert_eq!(serial.job_json()["state"], "waiting_for_node");
+    }
+
+    #[test]
+    fn the_esp32_boards_are_listed() {
+        assert_eq!(
+            esp32_boards().map(|b| b.sdk).collect::<Vec<_>>(),
+            ["esp32_atom_u"]
+        );
+    }
+}
