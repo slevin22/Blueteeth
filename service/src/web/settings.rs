@@ -122,6 +122,17 @@ pub struct Roaming {
     pub handoff_s: u8,
     /// Not again for this long, s (1-255). Node setting 0x08.
     pub handoff_cooldown_s: u8,
+    /// Which kinds of device move (`crate::hid_kind`); each device's own
+    /// `handoff` can override its kind's. Node setting 0x0E (firmware
+    /// 0.11.18). All on by default, so turning `handoff` on moves every
+    /// device.
+    pub handoff_mice: bool,
+    /// Keyboards (and keyboards with a touchpad) move.
+    pub handoff_keyboards: bool,
+    /// Controllers move.
+    pub handoff_controllers: bool,
+    /// Other devices (remotes, vendor devices) move.
+    pub handoff_other: bool,
     /// A device that drops unexpectedly or is handed off keeps its virtual
     /// USB device this long, s (0-30), so a reconnect anywhere carries on.
     pub grace_s: u8,
@@ -248,6 +259,12 @@ pub struct DeviceSettings {
     /// joined computer's id. Only written when not `default`.
     #[serde(skip_serializing_if = "is_default_computer")]
     pub computer: String,
+    /// Moving mid-session: `default` (its kind's switch, `roaming.handoff_*`),
+    /// `always` or `never`. `roaming.handoff` off still moves nothing. Sent
+    /// to nodes on firmware 0.11.18 (`HANDOFF_OVERRIDES`). Only written when
+    /// not `default`.
+    #[serde(skip_serializing_if = "is_default_choice")]
+    pub handoff: String,
 }
 
 /// One node's settings, keyed by its serial number.
@@ -382,6 +399,10 @@ impl Default for Roaming {
             handoff_dbm: -80,
             handoff_s: 3,
             handoff_cooldown_s: 30,
+            handoff_mice: true,
+            handoff_keyboards: true,
+            handoff_controllers: true,
+            handoff_other: true,
             grace_s: 5,
         }
     }
@@ -446,6 +467,7 @@ impl Default for DeviceSettings {
             rumble: None,
             idle_minutes: None,
             computer: crate::computers::DEFAULT.into(),
+            handoff: "default".into(),
         }
     }
 }
@@ -575,7 +597,9 @@ impl Config {
         // connected device whose presentation, Joy-Con mode or partner
         // changes is unplugged and plugged in again, in Windows
         // (`roambt::web::reconnect`), and a player number moves the device
-        // to its slot and sets its lights (`crate::players`).
+        // to its slot and sets its lights (`crate::players`), and its own
+        // choice for moving mid-session goes to the nodes
+        // (`roambt::web::rooms`).
         let applies = Applies::Now;
         self.devices.insert(address.to_owned(), next.clone());
         Ok((next, applies))
@@ -708,6 +732,39 @@ fn is_zero(value: &i8) -> bool {
 #[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
 fn is_default_computer(value: &String) -> bool {
     value == crate::computers::DEFAULT
+}
+
+#[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
+fn is_default_choice(value: &String) -> bool {
+    value == "default"
+}
+
+impl Roaming {
+    /// Node setting 0x0E: the kinds of device that may move
+    /// (`crate::hid_kind::Kind::bit`).
+    #[must_use]
+    pub fn handoff_kinds(&self) -> u8 {
+        u8::from(self.handoff_mice)
+            | u8::from(self.handoff_keyboards) << 1
+            | u8::from(self.handoff_controllers) << 2
+            | u8::from(self.handoff_other) << 3
+    }
+}
+
+impl Config {
+    /// Devices whose own `handoff` isn't `default`, by address, with
+    /// their choice: what `HANDOFF_OVERRIDES` carries.
+    #[must_use]
+    pub fn handoff_choices(&self) -> Vec<(String, crate::hid_kind::Choice)> {
+        self.devices
+            .iter()
+            .filter_map(|(address, d)| {
+                crate::hid_kind::Choice::from_setting(&d.handoff)
+                    .filter(|c| *c != crate::hid_kind::Choice::Default)
+                    .map(|c| (address.clone(), c))
+            })
+            .collect()
+    }
 }
 
 /// Checks a computer setting: one of `named` or a computer id.
@@ -938,6 +995,7 @@ impl DeviceSettings {
         if self.computer != crate::computers::THIS {
             computer_choice("computer", &self.computer, crate::computers::DEFAULT)?;
         }
+        one_of("handoff", &self.handoff, &["default", "always", "never"])?;
         let partner = &self.joycon_partner;
         if !partner.is_empty() && super::http::parse_address(partner).is_none() {
             return Err(SettingsError::Value {
@@ -983,8 +1041,20 @@ fn settings_applies(patch: &Value) -> Applies {
                     | ("network", "wifi_nodes" | "port" | "discovery" | "lan_window")
                     | (
                         "roaming",
-                        "by_signal" | "window_ms" | "margin_db" | "prefer_last" | "weak_dbm"
-                        | "deny_s" | "handoff" | "handoff_dbm" | "handoff_s" | "handoff_cooldown_s"
+                        "by_signal"
+                        | "window_ms"
+                        | "margin_db"
+                        | "prefer_last"
+                        | "weak_dbm"
+                        | "deny_s"
+                        | "handoff"
+                        | "handoff_dbm"
+                        | "handoff_s"
+                        | "handoff_cooldown_s"
+                        | "handoff_mice"
+                        | "handoff_keyboards"
+                        | "handoff_controllers"
+                        | "handoff_other"
                         | "grace_s",
                     )
                     | ("advanced", "firmware_file" | "passthrough")
@@ -1404,5 +1474,44 @@ mod tests {
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn moving_by_kind_and_each_devices_choice() {
+        let mut config = Config::default();
+        assert_eq!(
+            config.settings.roaming.handoff_kinds(),
+            0x0F,
+            "every kind by default"
+        );
+        config
+            .patch_settings(
+                &json!({"roaming": {"handoff_keyboards": false, "handoff_other": false}}),
+            )
+            .unwrap();
+        assert_eq!(config.settings.roaming.handoff_kinds(), 0x05);
+        let me = "3C:FA:06:00:00:C2";
+        assert_eq!(config.device(me).handoff, "default");
+        assert!(config
+            .patch_device(me, &json!({"handoff": "maybe"}))
+            .is_err());
+        config
+            .patch_device(me, &json!({"handoff": "never"}))
+            .unwrap();
+        config
+            .patch_device("28:CD:C1:00:00:A1", &json!({"name": "Pad"}))
+            .unwrap();
+        assert_eq!(
+            config.handoff_choices(),
+            vec![(me.to_owned(), crate::hid_kind::Choice::Never)],
+            "only devices with their own choice"
+        );
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(
+            text.matches("handoff = ").count(),
+            2,
+            "handoff and one device's: {text}"
+        );
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
     }
 }

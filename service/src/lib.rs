@@ -11,6 +11,8 @@
 //! - [`latency`]: report latency from Bluetooth to the host (M3b).
 //! - [`mqtt`]: MQTT control with Home Assistant discovery.
 //! - [`passthrough`]: a Bluetooth HID device presented as a USB HID device.
+//! - [`hid_kind`]: whether a device is a mouse, keyboard, controller or
+//!   other, as nodes judge it for moving by device type.
 //! - [`hid_report`]: finds the controls in a HID report descriptor.
 //! - [`xbox360`]: the wired Xbox 360 controller Windows knows (XInput).
 //! - [`profile`]: how each device is presented: passthrough or a family
@@ -42,6 +44,7 @@ pub mod device;
 pub mod discovery;
 pub mod firmware;
 pub mod grace;
+pub mod hid_kind;
 pub mod hid_report;
 pub mod latency;
 pub mod linux_attach;

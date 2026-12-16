@@ -19,9 +19,13 @@
 //! node's reading, and kept for the device's detail with its recent
 //! handoffs and weak-link drops.
 //!
-//! The node settings for weak links and handoffs (keys 0x04-0x08) come from
-//! the service-wide `roaming` settings and are sent to every 0.11 node that
-//! lists them, when it sends its settings and when they change.
+//! The node settings for weak links and handoffs (keys 0x04-0x08, and 0x0E
+//! for the kinds of device that move) come from the service-wide `roaming`
+//! settings and are sent to every 0.11 node that lists them, when it sends
+//! its settings and when they change. A node that lists key 0x0E (firmware
+//! 0.11.18) also gets each device's own choice for moving
+//! (`HANDOFF_OVERRIDES`): once a session, after it first lists its
+//! settings, and again whenever a device's choice changes.
 //!
 //! [`Rooms`] has the rules (no I/O, tested directly); the methods on
 //! [`Shared`] gather the nodes' state, send the frames and log.
@@ -42,8 +46,11 @@ use serde_json::{json, Value};
 use super::model::{address_text, Link};
 use super::settings::Roaming;
 use super::Shared;
+use crate::hid_kind::{self, Choice as MoveChoice, Kind};
 use crate::tunnel::bonds::Address;
-use crate::tunnel::message::{setting, Message, NodeSetting, Transport};
+use crate::tunnel::message::{
+    setting, HandoffOverride, Message, NodeSetting, Transport, MAX_HANDOFF_OVERRIDES,
+};
 
 // =============================================================================
 // Constants
@@ -212,6 +219,8 @@ struct RoomNode {
     capable: bool,
     /// The settings last sent to it this session.
     pushed: Option<Vec<NodeSetting>>,
+    /// The `HANDOFF_OVERRIDES` last sent to it this session.
+    overrides: Option<Vec<HandoffOverride>>,
 }
 
 /// Every device's and node's room state.
@@ -303,7 +312,33 @@ pub fn wanted_settings(roaming: &Roaming) -> Vec<NodeSetting> {
         ),
         NodeSetting::byte(setting::HANDOFF_AFTER, roaming.handoff_s),
         NodeSetting::byte(setting::HANDOFF_COOLDOWN, roaming.handoff_cooldown_s),
+        NodeSetting::byte(setting::HANDOFF_KINDS, roaming.handoff_kinds()),
     ]
+}
+
+/// The `HANDOFF_OVERRIDES` list for `choices` (address, choice), in address
+/// order, at most [`MAX_HANDOFF_OVERRIDES`] (a node keeps one per bond, so
+/// more can't be paired anyway); addresses that don't parse are skipped.
+#[must_use]
+pub fn wanted_overrides(choices: &[(String, MoveChoice)]) -> Vec<HandoffOverride> {
+    let mut list: Vec<HandoffOverride> = choices
+        .iter()
+        .filter_map(|(address, choice)| {
+            Some(HandoffOverride {
+                address: super::pairing::parse(Some(address))?,
+                choice: choice.byte(),
+            })
+        })
+        .collect();
+    list.sort_by_key(|o| o.address);
+    if list.len() > MAX_HANDOFF_OVERRIDES {
+        warn!(
+            "rooms: {} devices have their own choice for moving; nodes take the first {MAX_HANDOFF_OVERRIDES}",
+            list.len()
+        );
+        list.truncate(MAX_HANDOFF_OVERRIDES);
+    }
+    list
 }
 
 /// `CONNECT_FAILED` in plain words.
@@ -329,6 +364,7 @@ impl Rooms {
         let entry = self.nodes.entry(node.to_owned()).or_default();
         entry.capable = firmware >= ROOM_FIRMWARE;
         entry.pushed = None;
+        entry.overrides = None;
         entry.capable
     }
 
@@ -597,6 +633,24 @@ impl Rooms {
         }
         entry.pushed = Some(send.clone());
         Some(Message::NodeSettings(send))
+    }
+
+    /// The `HANDOFF_OVERRIDES` to send a node: `wanted`, if it takes them
+    /// (`lists_kinds`: it lists key 0x0E) and wasn't sent the same list this
+    /// session. The first list of a session is sent even if empty, since the
+    /// node may still hold one from before.
+    pub fn overrides_for(
+        &mut self,
+        node: &str,
+        lists_kinds: bool,
+        wanted: &[HandoffOverride],
+    ) -> Option<Message> {
+        let entry = self.nodes.get_mut(node).filter(|n| n.capable)?;
+        if !lists_kinds || entry.overrides.as_deref() == Some(wanted) {
+            return None;
+        }
+        entry.overrides = Some(wanted.to_vec());
+        Some(Message::HandoffOverrides(wanted.to_vec()))
     }
 
     /// The settings changed: every node may be sent them again.
@@ -922,6 +976,40 @@ impl Shared {
             debug!("node {serial}: sending the room settings");
             self.send_to_node(serial, message);
         }
+        self.room_overrides_listed(serial);
+    }
+
+    /// Whether a node lists key 0x0E (firmware 0.11.18): it moves by kind
+    /// and takes `HANDOFF_OVERRIDES`. `None` before it has listed its
+    /// settings.
+    fn moves_by_kind(&self, serial: &str) -> Option<bool> {
+        self.radio()
+            .settings(serial)
+            .map(|list| list.iter().any(|s| s.key == setting::HANDOFF_KINDS))
+    }
+
+    /// Sends a node each device's own choice for moving, if it takes them
+    /// and doesn't have this list yet.
+    fn room_overrides_listed(&self, serial: &str) {
+        let lists_kinds = self.moves_by_kind(serial) == Some(true);
+        let wanted = wanted_overrides(&self.config().handoff_choices());
+        let send = self.rooms().overrides_for(serial, lists_kinds, &wanted);
+        if let Some(message) = send {
+            debug!(
+                "node {serial}: {} device(s) with their own choice for moving",
+                wanted.len()
+            );
+            self.send_to_node(serial, message);
+        }
+    }
+
+    /// A device's own choice for moving changed: every node that takes
+    /// them gets the new list.
+    pub fn handoff_choices_changed(&self) {
+        let nodes: Vec<String> = self.outputs().keys().cloned().collect();
+        for node in &nodes {
+            self.room_overrides_listed(node);
+        }
     }
 
     /// The `roaming` settings changed: every 0.11 node gets the room
@@ -1026,6 +1114,18 @@ impl Shared {
         None
     }
 
+    /// Connected nodes that hand devices off but don't move by kind (on
+    /// firmware 0.11 before 0.11.18): they move every device while moving
+    /// is on, whatever its kind or own choice. By room name.
+    fn older_movers(&self, config: &super::settings::Config) -> Vec<String> {
+        let nodes: Vec<String> = self.outputs().keys().cloned().collect();
+        nodes
+            .into_iter()
+            .filter(|n| self.rooms().capable(n) && self.moves_by_kind(n) == Some(false))
+            .map(|n| super::node_name(config, &n))
+            .collect()
+    }
+
     fn node_label(&self, serial: &str) -> String {
         super::node_name(&self.config(), serial)
     }
@@ -1063,6 +1163,8 @@ impl Shared {
     /// holds the settings).
     pub fn decorate_rooms(&self, state: &mut Value, config: &super::settings::Config) {
         let name = |n: &str| super::node_name(config, n);
+        let older = self.older_movers(config);
+        let roaming = &config.settings.roaming;
         let rooms = self.rooms();
         let now = Instant::now();
         if let Some(devices) = state["devices"].as_array_mut() {
@@ -1073,6 +1175,16 @@ impl Shared {
                 let (room, events) = rooms.json(&address, now, &name);
                 device["room"] = room;
                 device["room_events"] = events;
+                let kind = Kind::from_name(device["kind"].as_str().unwrap_or_default());
+                let choice = device["settings"]["handoff"]
+                    .as_str()
+                    .and_then(MoveChoice::from_setting)
+                    .unwrap_or(MoveChoice::Default);
+                device["moving"] = json!({
+                    "moves": roaming.handoff
+                        && hid_kind::may_move(kind, roaming.handoff_kinds(), choice),
+                    "older_nodes": older,
+                });
             }
         }
     }
@@ -1287,8 +1399,8 @@ mod tests {
         let wanted = wanted_settings(&roaming);
         assert_eq!(
             Message::NodeSettings(wanted.clone()).encode().unwrap(),
-            [0x04, 1, 0xAB, 0x05, 1, 10, 0x06, 1, 0, 0x07, 1, 3, 0x08, 1, 30],
-            "handoff off: key 6 is 0"
+            [0x04, 1, 0xAB, 0x05, 1, 10, 0x06, 1, 0, 0x07, 1, 3, 0x08, 1, 30, 0x0E, 1, 0x0F],
+            "handoff off: key 6 is 0; every kind moves by default"
         );
         roaming.handoff = true;
         assert_eq!(
@@ -1321,5 +1433,74 @@ mod tests {
         );
         rooms.settings_changed();
         assert!(rooms.settings_for("A", &listed, &wanted).is_some());
+    }
+
+    #[test]
+    fn the_kind_switches_make_key_0x0e() {
+        let roaming = Roaming {
+            handoff_keyboards: false,
+            handoff_other: false,
+            ..Roaming::default()
+        };
+        assert_eq!(
+            wanted_settings(&roaming).last(),
+            Some(&NodeSetting::byte(setting::HANDOFF_KINDS, 0x05)),
+            "mice and controllers"
+        );
+    }
+
+    #[test]
+    fn overrides_go_once_a_session_to_nodes_that_move_by_kind() {
+        let choices = vec![
+            ("3C:FA:06:00:00:C2".to_owned(), MoveChoice::Never),
+            ("28:CD:C1:00:00:A1".to_owned(), MoveChoice::Always),
+            ("not an address".to_owned(), MoveChoice::Always),
+        ];
+        let wanted = wanted_overrides(&choices);
+        assert_eq!(
+            wanted,
+            vec![
+                HandoffOverride {
+                    address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+                    choice: 1
+                },
+                HandoffOverride {
+                    address: PAD,
+                    choice: 2
+                },
+            ],
+            "in address order, bad addresses skipped"
+        );
+        let mut rooms = Rooms::default();
+        assert!(
+            rooms.overrides_for("A", true, &wanted).is_none(),
+            "not 0.11"
+        );
+        rooms.node_hello("A", [0, 11, 17]);
+        assert!(
+            rooms.overrides_for("A", false, &wanted).is_none(),
+            "doesn't list key 0x0E"
+        );
+        rooms.node_hello("A", [0, 11, 18]);
+        assert_eq!(
+            rooms.overrides_for("A", true, &[]),
+            Some(Message::HandoffOverrides(Vec::new())),
+            "the first list of a session goes even if empty"
+        );
+        assert!(rooms.overrides_for("A", true, &[]).is_none(), "not again");
+        assert_eq!(
+            rooms.overrides_for("A", true, &wanted),
+            Some(Message::HandoffOverrides(wanted.clone())),
+            "a changed list goes at once"
+        );
+        rooms.node_hello("A", [0, 11, 18]);
+        assert!(
+            rooms.overrides_for("A", true, &wanted).is_some(),
+            "again in a new session"
+        );
+        let many: Vec<(String, MoveChoice)> = (0..40)
+            .map(|i| (format!("28:CD:C1:00:00:{i:02X}"), MoveChoice::Never))
+            .collect();
+        assert_eq!(wanted_overrides(&many).len(), MAX_HANDOFF_OVERRIDES);
     }
 }

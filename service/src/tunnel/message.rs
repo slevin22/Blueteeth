@@ -38,6 +38,7 @@ pub mod kind {
     pub const DEV_DISCONNECTED: u8 = 0x11;
     pub const INPUT_REPORT: u8 = 0x12;
     pub const OUTPUT_REPORT: u8 = 0x13;
+    pub const HANDOFF_OVERRIDES: u8 = 0x14;
     pub const PING: u8 = 0x20;
     pub const PONG: u8 = 0x21;
     pub const LOG: u8 = 0x22;
@@ -100,6 +101,7 @@ pub mod kind {
 #[allow(missing_docs)] // the names are the documentation
 pub mod setting {
     pub const MAX_DEVICES: u8 = 0x01;
+    /// The status light: [`super::light`] (Quiet: firmware 0.11.18).
     pub const STATUS_LIGHT: u8 = 0x02;
     pub const TX_POWER: u8 = 0x03;
     /// i8 dBm, -127 to 0 (0: never drop a weak Classic link) (§14).
@@ -112,6 +114,10 @@ pub mod setting {
     pub const HANDOFF_AFTER: u8 = 0x07;
     /// u8 seconds, 1 to 255.
     pub const HANDOFF_COOLDOWN: u8 = 0x08;
+    /// The kinds of device that may be handed off: u8 bits 0 mouse, 1
+    /// keyboard, 2 controller, 3 other (default 0x0F) (firmware 0.11.18,
+    /// `crate::hid_kind`).
+    pub const HANDOFF_KINDS: u8 = 0x0E;
     /// A short press of the node's BOOTSEL button pairs: u8 0 off, 1 on
     /// (§17, firmware 0.11.10).
     pub const BOOTSEL_PAIRING: u8 = 0x09;
@@ -126,6 +132,19 @@ pub mod setting {
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }
+
+/// Status light values (`setting::STATUS_LIGHT`, §13).
+#[allow(missing_docs)] // the names are the documentation
+pub mod light {
+    pub const OFF: u8 = 0;
+    pub const ON: u8 = 1;
+    /// Off, with a short blink every few seconds (firmware 0.11.18).
+    pub const QUIET: u8 = 2;
+}
+
+/// Most entries in one `HANDOFF_OVERRIDES`: one per bond a node can hold
+/// (16 LE and 16 Classic).
+pub const MAX_HANDOFF_OVERRIDES: usize = 32;
 
 /// Longest room name a node keeps (`setting::ROOM_NAME`), bytes.
 pub const MAX_ROOM_NAME: usize = 32;
@@ -370,6 +389,18 @@ pub struct NodeIdentity {
 /// zeros when it's dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SharedIdentity([u8; IDENTITY_LEN]);
+
+/// One device in `HANDOFF_OVERRIDES` (§14): its address (an LE bond's
+/// identity address) and its own choice, [`crate::hid_kind::Choice`] as a
+/// byte (1 always moves, 2 never moves; a node treats anything else as
+/// following its kind's switch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandoffOverride {
+    /// The device's address.
+    pub address: [u8; 6],
+    /// 1 always, 2 never.
+    pub choice: u8,
+}
 
 /// One entry of a `NODE_SETTINGS` (§13): a key and its value bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -745,6 +776,10 @@ pub enum Message {
         /// The node's cooldown for it.
         seconds: u8,
     },
+    /// Service → node: the devices with their own choice for moving
+    /// mid-session; the list replaces the node's last one whole (firmware
+    /// 0.11.18, §14). At most [`MAX_HANDOFF_OVERRIDES`].
+    HandoffOverrides(Vec<HandoffOverride>),
     /// Service → node: drop the link to this device but keep its pairing,
     /// so it connects again (firmware 0.11.1, §16).
     DevDrop {
@@ -1163,6 +1198,7 @@ impl Message {
             Self::ConnectFailed { .. } => kind::CONNECT_FAILED,
             Self::LinkWeak { .. } => kind::LINK_WEAK,
             Self::Handoff { .. } => kind::HANDOFF,
+            Self::HandoffOverrides(_) => kind::HANDOFF_OVERRIDES,
             Self::Identity(_) => kind::IDENTITY,
             Self::IdentityGet => kind::IDENTITY_GET,
             Self::IdentityRecord(_) => kind::IDENTITY_RECORD,
@@ -1494,6 +1530,23 @@ impl Message {
                         seconds,
                     }
                 }
+            }
+            kind::HANDOFF_OVERRIDES => {
+                let count = usize::from(c.u8()?);
+                if count > MAX_HANDOFF_OVERRIDES {
+                    return Err(MessageError::Malformed {
+                        kind,
+                        reason: "more than 32 devices",
+                    });
+                }
+                let mut entries = Vec::with_capacity(count);
+                for _ in 0..count {
+                    entries.push(HandoffOverride {
+                        address: c.array()?,
+                        choice: c.u8()?,
+                    });
+                }
+                Self::HandoffOverrides(entries)
             }
             kind::IDENTITY => Self::Identity(NodeIdentity {
                 active: c.array()?,
@@ -1855,6 +1908,16 @@ impl Message {
                 }
             }
             Self::Arbitration { mode } => out.push(*mode),
+            Self::HandoffOverrides(entries) => {
+                if entries.len() > MAX_HANDOFF_OVERRIDES {
+                    return Err(invalid(kind, "more than 32 devices"));
+                }
+                out.push(u8::try_from(entries.len()).unwrap_or(u8::MAX));
+                for entry in entries {
+                    out.extend_from_slice(&entry.address);
+                    out.push(entry.choice);
+                }
+            }
             Self::AdvSeen {
                 address_type,
                 address,

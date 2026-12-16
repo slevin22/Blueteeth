@@ -805,6 +805,11 @@ impl Window {
             .shared
             .model()
             .device_json_by_address(address, &config, Instant::now());
+        drop(config);
+        if patch.get("handoff").is_some() {
+            // Its own choice for moving mid-session goes to the nodes.
+            self.shared.handoff_choices_changed();
+        }
         ok(&json!({ "device": device, "applies": applies }))
     }
 
@@ -2652,6 +2657,153 @@ mod tests {
             200
         );
         assert!(drain(&old).is_empty());
+    }
+
+    #[test]
+    fn moving_by_kind_and_quiet_lights_reach_only_nodes_that_take_them() {
+        use crate::tunnel::message::{setting, HandoffOverride, NodeSetting};
+        use crate::web::model::Link;
+        use std::sync::mpsc::{channel, Receiver};
+
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let call = |method: &str, url: &str, body: &str| {
+            answer(w.handle(&request(method, url, &[AUTH], body))).status
+        };
+        let drain = |rx: &Receiver<Message>| -> Vec<Message> { rx.try_iter().collect() };
+        let connect = |serial: &str, firmware: [u8; 3]| {
+            let (tx, rx) = channel();
+            shared.node_attached(serial, tx);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, firmware, 1, 5);
+            shared.radio_hello(serial, firmware);
+            rx
+        };
+        // Everything at the service's values, so only the overrides go.
+        let listed = |kinds: bool| {
+            let mut list = vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 8),
+                NodeSetting::byte(setting::STATUS_LIGHT, 1),
+            ];
+            list.extend(crate::web::rooms::wanted_settings(
+                &shared.config().settings.roaming,
+            ));
+            if !kinds {
+                list.retain(|s| s.key != setting::HANDOFF_KINDS);
+            }
+            Message::NodeSettings(list)
+        };
+        let pad = [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2];
+
+        let new = connect("NEW", [0, 11, 18]);
+        let old = connect("OLD", [0, 11, 17]);
+        assert!(shared.radio_message("NEW", listed(true)).is_none());
+        assert!(shared.radio_message("OLD", listed(false)).is_none());
+        assert_eq!(
+            drain(&new).last(),
+            Some(&Message::HandoffOverrides(Vec::new())),
+            "a 0.11.18 node gets the (empty) list once"
+        );
+        assert!(
+            !drain(&old)
+                .iter()
+                .any(|m| matches!(m, Message::HandoffOverrides(_))),
+            "an older node never does"
+        );
+
+        // A device's own choice goes to the nodes that take it, at once.
+        let url = "/api/v1/devices/3C:FA:06:00:00:C2";
+        assert_eq!(call("PATCH", url, r#"{"handoff": "sometimes"}"#), 400);
+        assert_eq!(call("PATCH", url, r#"{"handoff": "never"}"#), 200);
+        assert_eq!(
+            drain(&new),
+            vec![Message::HandoffOverrides(vec![HandoffOverride {
+                address: pad,
+                choice: 2
+            }])]
+        );
+        assert!(drain(&old).is_empty());
+        assert_eq!(call("PATCH", url, r#"{"name": "Desk pad"}"#), 200);
+        assert!(drain(&new).is_empty(), "nothing else sends it again");
+
+        // The device's page: whether it moves, and the older nodes.
+        let mut roaming = shared.config().settings.roaming.clone();
+        roaming.handoff = true;
+        shared.config().settings.roaming = roaming;
+        let mut fake = json!({"devices": [
+            {"address": "3C:FA:06:00:00:C2", "kind": "controller", "settings": {"handoff": "never"}},
+            {"address": "28:CD:C1:00:00:A1", "kind": "keyboard", "settings": {"handoff": "default"}},
+            {"address": "28:CD:C1:00:00:A2", "kind": "unknown", "settings": {"handoff": "always"}},
+        ]});
+        shared.decorate_rooms(&mut fake, &shared.config());
+        let moving = |i: usize| fake["devices"][i]["moving"].clone();
+        assert_eq!(moving(0)["moves"], false, "its own choice is Never");
+        assert_eq!(moving(1)["moves"], true, "keyboards move by default");
+        assert_eq!(
+            moving(2)["moves"],
+            false,
+            "a kind not known yet never moves"
+        );
+        assert_eq!(moving(0)["older_nodes"], json!(["Node OLD"]));
+
+        // The status light: Quiet only for nodes that have it.
+        assert_eq!(
+            call(
+                "POST",
+                "/api/v1/nodes/OLD/settings",
+                r#"{"status_light": "quiet"}"#
+            ),
+            409
+        );
+        assert!(drain(&old).is_empty());
+        assert_eq!(
+            call(
+                "POST",
+                "/api/v1/nodes/NEW/settings",
+                r#"{"status_light": "dim"}"#
+            ),
+            400
+        );
+        assert_eq!(
+            call(
+                "POST",
+                "/api/v1/nodes/NEW/settings",
+                r#"{"status_light": "quiet"}"#
+            ),
+            200
+        );
+        assert_eq!(
+            drain(&new),
+            vec![Message::NodeSettings(vec![NodeSetting::byte(
+                setting::STATUS_LIGHT,
+                2
+            )])]
+        );
+        assert_eq!(
+            call(
+                "POST",
+                "/api/v1/nodes/OLD/settings",
+                r#"{"status_light": "off"}"#
+            ),
+            200
+        );
+        let nodes = w.state_json()["nodes"].clone();
+        let node = |serial: &str| {
+            nodes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["serial"] == serial)
+                .unwrap()["settings"]
+                .clone()
+        };
+        assert_eq!(node("NEW")["quiet_light"], true);
+        assert_eq!(node("OLD")["quiet_light"], false);
+        assert_eq!(node("OLD")["status_light"], "on");
     }
 
     #[test]

@@ -6,8 +6,8 @@
 
 use roambt::tunnel::frame::{Frame, Reader};
 use roambt::tunnel::message::{
-    setting, DevConnected, Hello, IdSource, Message, NodeIdentity, NodeSetting, ReplyStatus,
-    ScanResult, Transport, UnknownDevice,
+    light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, NodeIdentity,
+    NodeSetting, ReplyStatus, ScanResult, Transport, UnknownDevice, MAX_HANDOFF_OVERRIDES,
 };
 
 const VECTORS: &str = include_str!("../../protocol/vectors.txt");
@@ -500,6 +500,56 @@ fn dev_drop_vectors_decode_to_the_documented_fields() {
             status: 1,
         }
     );
+}
+
+/// Moving by device type: each device's own choice, key 0x0E and a quiet
+/// status light (§14, firmware 0.11.18).
+#[test]
+fn moving_by_kind_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    assert_eq!(
+        decode("handoff_overrides"),
+        Message::HandoffOverrides(vec![
+            HandoffOverride {
+                address: [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2],
+                choice: 1,
+            },
+            HandoffOverride {
+                address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+                choice: 2,
+            },
+        ])
+    );
+    assert_eq!(
+        decode("handoff_overrides_empty"),
+        Message::HandoffOverrides(Vec::new())
+    );
+    assert_eq!(
+        decode("node_settings_kinds"),
+        Message::NodeSettings(vec![
+            NodeSetting::byte(setting::STATUS_LIGHT, light::QUIET),
+            NodeSetting::byte(setting::HANDOFF_KINDS, 0x05),
+        ])
+    );
+    // Cut short, a count over 32, and one too many to send.
+    let f = named(&frames, "handoff_overrides");
+    let short = &f.frame.payload[..f.frame.payload.len() - 1];
+    assert!(Message::decode(f.frame.kind, short).is_err());
+    let mut over = vec![33u8];
+    over.resize(1 + 33 * 7, 0);
+    assert!(Message::decode(f.frame.kind, &over).is_err());
+    let many = vec![
+        HandoffOverride {
+            address: [0; 6],
+            choice: 2,
+        };
+        MAX_HANDOFF_OVERRIDES + 1
+    ];
+    assert!(Message::HandoffOverrides(many).encode().is_err());
 }
 
 /// The unknown-device and BOOTSEL vectors (§17).

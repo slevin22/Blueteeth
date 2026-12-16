@@ -217,6 +217,10 @@ pub struct DeviceState {
     pub node: Option<String>,
     /// `classic` or `le`.
     pub transport: &'static str,
+    /// `mouse`, `keyboard`, `controller` or `other`, as the nodes judge it
+    /// for moving by kind ([`crate::hid_kind`]); `unknown` before it has
+    /// connected.
+    pub kind: &'static str,
     /// USB vendor ID, 0 if unknown.
     pub vendor_id: u16,
     /// USB product ID, 0 if unknown.
@@ -693,6 +697,7 @@ impl Model {
                 Transport::Le => "le",
                 Transport::Other(_) => "other",
             },
+            kind: crate::hid_kind::classify(&dev.descriptor, dev.id_source, dev.vendor_id).as_str(),
             vendor_id: dev.vendor_id,
             product_id: dev.product_id,
             busid: routed.is_none().then(|| presented.busid.to_owned()),
@@ -1015,6 +1020,7 @@ impl Model {
             "connected": device.connected,
             "node": device.node,
             "transport": device.transport,
+            "kind": device.kind,
             "vendor_id": device.vendor_id,
             "product_id": device.product_id,
             "busid": device.busid,
@@ -1059,6 +1065,7 @@ impl Model {
                     connected: false,
                     node: None,
                     transport: "classic",
+                    kind: "unknown",
                     vendor_id: 0,
                     product_id: 0,
                     busid: None,

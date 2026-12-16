@@ -39,7 +39,7 @@ use super::settings::{Config, Pairing};
 use super::Shared;
 use crate::tunnel::bonds::{Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK};
 use crate::tunnel::message::{
-    kind, setting, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
+    kind, light, setting, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
 };
 
 // =============================================================================
@@ -51,6 +51,10 @@ pub const PAIRING_FIRMWARE: [u8; 3] = [0, 10, 0];
 
 /// What the window says for a node too old for these.
 pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it from the Firmware page";
+
+/// The first firmware whose status light can be Quiet (§13 key `0x02` = 2).
+/// Older nodes skip the value, so the window greys Quiet out for them.
+pub const QUIET_LIGHT_FIRMWARE: [u8; 3] = [0, 11, 18];
 
 /// A scan with no `SCAN_DONE` this long after its time is over.
 const SCAN_GRACE: Duration = Duration::from_secs(5);
@@ -185,12 +189,47 @@ pub struct NodeChange {
     pub signal_offset_db: Option<i8>,
     /// Most devices at once (sent to the node).
     pub max_devices: Option<u8>,
-    /// Status light on or off (sent to the node).
-    pub status_light: Option<bool>,
+    /// Status light: `"on"`, `"quiet"` or `"off"` (sent to the node);
+    /// `true` and `false` still mean on and off.
+    pub status_light: Option<LightChange>,
     /// Bluetooth transmit power, dBm (sent to the node; after a restart).
     pub tx_power_dbm: Option<i8>,
     /// The node's own status page on or off (sent to the node).
     pub status_page: Option<bool>,
+}
+
+/// A status light value from the window.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(untagged)]
+pub enum LightChange {
+    /// `true` on, `false` off (the window before Quiet).
+    Flag(bool),
+    /// `on`, `quiet` or `off`.
+    Word(String),
+}
+
+impl LightChange {
+    /// The §13 key `0x02` value, if it's one.
+    fn value(&self) -> Option<u8> {
+        match self {
+            Self::Flag(on) => Some(if *on { light::ON } else { light::OFF }),
+            Self::Word(word) => match word.as_str() {
+                "on" => Some(light::ON),
+                "quiet" => Some(light::QUIET),
+                "off" => Some(light::OFF),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// The window's word for a status light value.
+fn light_word(value: u8) -> &'static str {
+    match value {
+        light::OFF => "off",
+        light::QUIET => "quiet",
+        _ => "on",
+    }
 }
 
 /// `Option<Option<T>>` that tells a missing field from `null`.
@@ -331,6 +370,13 @@ fn age_s(at: Instant, now: Instant) -> u64 {
     now.saturating_duration_since(at).as_secs()
 }
 
+/// A status light change as its value, or why it isn't one.
+fn light_value(change: &LightChange) -> Result<u8, Refused> {
+    change
+        .value()
+        .ok_or_else(|| refused(400, "The status light is on, quiet or off"))
+}
+
 fn setting_u8(settings: &[NodeSetting], key: u8) -> Option<u8> {
     settings
         .iter()
@@ -353,7 +399,8 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
         "supported": supported,
         "keys": list.iter().map(|s| s.key).collect::<Vec<_>>(),
         "max_devices": setting_u8(list, setting::MAX_DEVICES),
-        "status_light": setting_u8(list, setting::STATUS_LIGHT).map(|v| v != 0),
+        "status_light": setting_u8(list, setting::STATUS_LIGHT).map(light_word),
+        "quiet_light": firmware.is_some_and(|f| f >= QUIET_LIGHT_FIRMWARE),
         "tx_power_dbm": setting_u8(list, setting::TX_POWER).map(|v| i8::from_le_bytes([v])),
         "status_page": setting_u8(list, setting::STATUS_PAGE).map(|v| v != 0),
     })
@@ -1660,8 +1707,14 @@ impl Shared {
         if let Some(v) = change.max_devices {
             send.push(NodeSetting::byte(setting::MAX_DEVICES, v));
         }
-        if let Some(v) = change.status_light {
-            send.push(NodeSetting::byte(setting::STATUS_LIGHT, u8::from(v)));
+        if let Some(v) = &change.status_light {
+            send.push(NodeSetting::byte(setting::STATUS_LIGHT, light_value(v)?));
+            if v.value() == Some(light::QUIET) && !self.quiet_light(serial) {
+                return Err(refused(
+                    409,
+                    "Quiet needs node firmware 0.11.18 — update it from the Firmware page",
+                ));
+            }
         }
         if let Some(v) = change.tx_power_dbm {
             send.push(NodeSetting::byte(setting::TX_POWER, v.to_le_bytes()[0]));
@@ -1700,6 +1753,16 @@ impl Shared {
 
     /// Checks a node is connected and lists every setting in `send` (or,
     /// for actions, has sent its settings at all).
+    /// Whether a node's firmware has the Quiet status light.
+    fn quiet_light(&self, serial: &str) -> bool {
+        self.model()
+            .nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .and_then(|n| n.firmware)
+            .is_some_and(|f| f >= QUIET_LIGHT_FIRMWARE)
+    }
+
     fn node_can_take(&self, serial: &str, send: &[NodeSetting]) -> Result<(), Refused> {
         if !self.outputs().contains_key(serial) {
             return Err(refused(409, "The node isn't connected"));
@@ -2073,7 +2136,21 @@ mod tests {
         let json = radio.settings_json("A", Some([0, 10, 0]));
         assert_eq!(json["supported"], true);
         assert_eq!(json["max_devices"], 4);
-        assert_eq!(json["status_light"], false);
+        assert_eq!(json["status_light"], "off");
+        assert_eq!(json["quiet_light"], false, "0.10 has no Quiet");
+        radio.node_settings("A", vec![NodeSetting::byte(setting::STATUS_LIGHT, 2)]);
+        let json = radio.settings_json("A", Some(QUIET_LIGHT_FIRMWARE));
+        assert_eq!(
+            (&json["status_light"], &json["quiet_light"]),
+            (&json!("quiet"), &json!(true))
+        );
+        radio.node_settings(
+            "A",
+            vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 4),
+                NodeSetting::byte(setting::STATUS_LIGHT, 0),
+            ],
+        );
         assert_eq!(json["tx_power_dbm"], Value::Null, "not listed");
         assert_eq!(radio.setting_keys("A"), Some(vec![1, 2]));
         radio.node_settings("A", vec![NodeSetting::byte(setting::TX_POWER, 0xFC)]);
