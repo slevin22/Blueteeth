@@ -62,9 +62,25 @@ the stored key. The link starts at BTstack's 30 ms / latency 4 and, unlike on th
 nodes, the controller's own request for 7.5 ms never completes, giving ~17 reports/s at
 60–90 ms gaps. With the ESP32 asking for 7.5 ms itself once HID is up
 (`gap_update_connection_parameters`), it gets it in 0.4 s: ~66 reports/s with sticks
-moving, mostly 10–20 ms apart. A port must make that request too. Not yet tested: Classic
-controllers, reconnect after a restart (LE bonds are not reloaded by this test), and
-anything with Wi-Fi on.
+moving, mostly 10–20 ms apart. A port must make that request too.
+
+Wi-Fi from the window (service `ROAMBT_SERIAL_NODES=COM9`, the test speaking the tunnel over
+its console port): scanned 4 networks and joined in 2 s at −73 dBm (weak). A part-frame left
+when the service stopped mid-frame swallowed typed commands until a 200 ms stall timeout was
+added.
+
+Coexistence, Xbox controller on LE at 7.5 ms, Wi-Fi power saving off, UDP to the PC:
+
+| Wi-Fi load | Reports/s | Gaps ≤ 20 ms | Gaps > 50 ms (per 5 s) | Longest | Wi-Fi delivered |
+|---|---|---|---|---|---|
+| off | ~66 | ~93% | 0–1 | 30–64 ms | |
+| 1000 packets/s (stress) | 46–66 | ~70% | 7–16 | 69–97 ms | ~100/s; the rest failed |
+| 100 packets/s (a node's real rate) | not measured (no stick movement) | | | | 81–93/s, 2–14% failed |
+
+So the ESP32's radio sharing squeezes Wi-Fi hard and delays some reports under load. At a
+node's real rate Wi-Fi delivery still lost a few percent with Bluetooth idle, at a weak
+signal. Still to measure: the controller at 100 packets/s, a stronger signal, Classic
+controllers, and LE reconnect after a restart (this test doesn't reload LE bonds).
 
 ## Running it
 
