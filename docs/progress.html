@@ -33,7 +33,7 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Joy-Con and Joy-Con 2 pairs both pass</h1>
+<h1>The Roamba window runs on live data; Wi-Fi work started</h1>
 <p class="lede">Both your Joy-Con pairs work through Roamba. The original pair: buttons, sticks, gyro, rumble and rejoin. The Joy-Con 2 pair: all working after node firmware 0.7.2, and they no longer buzz on connecting. Next: building the window's service side (the page and tray double click are done). Updated <b id="upd">2026-12-16, after the Joy-Con 2 test</b>.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
@@ -71,12 +71,21 @@ const tasks=[
 ['done','Panel bottoms line up with the nav (mockup republished)'],
 ['done','Window page: all 10 screens (helper; sample data so far)'],
 ['done','Tray: double click opens the window (helper; not yet reviewed)'],
-['now','Service: serve the page, live data, settings file'],
-['wait','Next: nodes over Wi-Fi']];
+['done','Service: serve the page, live data, settings file (helper; checked live)'],
+['done','Battery percent per controller; Switch 2 shows charging in Steam'],
+['done','Node firmware 0.8.0: joins Wi-Fi (not flashed yet)'],
+['now','Encrypted tunnel over Wi-Fi: node side'],
+['wait','Encrypted tunnel over Wi-Fi: service side and key setup'],
+['wait','Measure Bluetooth with Wi-Fi on (needs you to type the Wi-Fi password)']];
 const tests=[
+['Wi-Fi coexistence (M3c)','Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy'],
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['400dbad','Service serves the Roamba window with live data'],
+['5fd8a64','Node firmware 0.8.0: joins Wi-Fi'],
+['d1093eb','Switch 2 controllers report charging'],
+['6a0f389','Battery percent per controller'],
 ['01646cb','Joy-Con 2 pair passes; no connect buzz'],
 ['128d04e','Node firmware 0.7.2: Joy-Con 2 finish connecting'],
 ['839763d','Window page: all ten screens'],
