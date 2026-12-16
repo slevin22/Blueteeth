@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Roam BT: after 0.1.0</h1>
-<p class="lede">16 Dec, evening. Now: ESP32 nodes. The full node firmware runs on the M5Stack ATOM U: Bluetooth up, console, and the service talks to it over its USB-serial port, under its own serial number (E53264B708000190). It fits the ESP32’s RAM after trimming (about 34 KB free with Wi-Fi on); the ATOM U’s serial path only works at 115200. Next: Wi-Fi and updates on it, the service finding and flashing ESP32 boards, the window, and the docs. Pico firmware 0.11.26 (Bluetooth-off triple flash) is ready on the Firmware page.</p>
+<p class="lede">16 Dec, night. ESP32 nodes work end to end from the window on the M5Stack ATOM U: the service finds the board by itself, flashes a blank one from the Firmware page (2 minutes), updates it with signed firmware and rollback (about 2.5 minutes over USB), and gives it the shared Bluetooth address. docs/esp32.md and the window’s guide list the compatible ESP32 models and their limits. Still to try on the ESP32: a controller through the node firmware, Classic controllers, and running on Wi-Fi only. Node firmware is 0.11.27 (an ESP32-only change; updating the Picos is optional).</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -126,13 +126,15 @@ const tasks=[
 ['done','ESP32: node firmware builds and runs on the ATOM U (Bluetooth, console, RGB light, button)'],
 ['done','ESP32: the service runs it over its serial port, under its own serial number'],
 ['done','Pico 0.11.26: three flashes while Bluetooth is off (Quiet: three blips)'],
-['now','ESP32: Wi-Fi, encrypted link and updates on the ATOM U'],
-['wait','Service: find ESP32 boards on their own, flash them from the Firmware page'],
-['wait','Window and docs: ESP32 boards, compatible models and their limits'],
+['done','ESP32: updates from the window (signed, rollback), shared Bluetooth address, node 0.11.27'],
+['done','Service finds ESP32 boards by itself and flashes them from the Firmware page'],
+['done','Window and docs: ESP32 boards, compatible models and their limits'],
+['done','Refresh button on the tray-only page; red Bluetooth-off badge'],
 ['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices; rename to Blueteeth']];
 const tests=[
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
-['ESP32: shared identity','The ATOM U kept 2 pairings from the test firmware, so it waits for you: Nodes page → use the shared identity (or forget its pairings)'],
+['ESP32: a controller','Pair a controller on the ATOM U (Xbox, then a DualSense or Switch Pro): it should play like on a Pico'],
+['ESP32: Wi-Fi only','Enter Wi-Fi for the ATOM U on the Nodes page, then power it from a charger: it should come back over Wi-Fi'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
 ['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],
 ['Go back from the window','Put an older roambt_m4.uf2 in place: the Nodes page offers Go back and asks first'],
@@ -157,6 +159,13 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['89719a7','ESP32 boards and their limits in the window’s guide'],
+['d84c7db','Node 0.11.27 (ESP32 LE speed, address); docs/esp32.md'],
+['5cb50d8','Flash ESP32 boards from the Firmware page'],
+['daf0df5','Service finds ESP32 nodes by itself'],
+['c1de62f','Update ESP32 nodes over the tunnel'],
+['ca95884','Refresh on the tray-only page; red Bluetooth-off badge'],
+['c257244','ESP32: stray UART output kept out of frames'],
 ['1e76d59','Serial nodes known by their own serial number (node 0.11.26)'],
 ['f2f2c0b','Triple flash while Bluetooth is off'],
 ['ab74b6b','ESP32 node boots on the ATOM U'],
