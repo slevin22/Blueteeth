@@ -25,6 +25,9 @@
 #if ROAMBA_USB_LINK
 #include "usb_link.h"
 #endif
+#if ROAMBA_WIFI
+#include "wifi.h"
+#endif
 
 // =============================================================================
 // Constants
@@ -53,6 +56,11 @@ static const char CONSOLE_HELP[] =
 #if ROAMBA_USB_LINK
     "  usb                  USB tunnel status\n"
 #endif
+#if ROAMBA_WIFI
+    "  wifi                 Wi-Fi status\n"
+    "  wifi join <name>     store a network and join it (asks for the password)\n"
+    "  wifi forget          forget the stored network\n"
+#endif
     "  reboot               restart the node\n";
 
 // =============================================================================
@@ -62,6 +70,11 @@ static const char CONSOLE_HELP[] =
 static char   console_line[CONSOLE_MAX_LINE];
 static size_t console_length;
 static bool   console_overflow;
+#if ROAMBA_WIFI
+// Set while the next line is a Wi-Fi password for this network: not echoed.
+static char console_wifi_ssid[33];
+static bool console_reading_password;
+#endif
 
 // =============================================================================
 // Helpers
@@ -172,6 +185,21 @@ static void console_execute(const char *line)
     } else if (strcmp(line, "radio off") == 0) {
         hci_power_control(HCI_POWER_OFF);
         printf("radio off\n");
+#if ROAMBA_WIFI
+    } else if (strcmp(line, "wifi") == 0) {
+        wifi_print_status();
+    } else if (strcmp(line, "wifi forget") == 0) {
+        wifi_forget();
+        printf("Wi-Fi network forgotten\n");
+    } else if ((argument = console_argument(line, "wifi join")) != NULL) {
+        if (strlen(argument) == 0 || strlen(argument) >= sizeof console_wifi_ssid) {
+            printf("usage: wifi join <network name> (at most 32 characters)\n");
+        } else {
+            strcpy(console_wifi_ssid, argument);
+            console_reading_password = true;
+            printf("password (not shown; empty for an open network): ");
+        }
+#endif
 #if ROAMBA_USB_LINK
     } else if (strcmp(line, "usb") == 0) {
         usb_link_print_status();
@@ -190,6 +218,20 @@ static void console_execute(const char *line)
 static void console_on_char(char c)
 {
     if (c == '\r' || c == '\n') {
+#if ROAMBA_WIFI
+        if (console_reading_password) {
+            console_reading_password = false;
+            console_line[console_length] = '\0';
+            printf("\n");
+            if (console_overflow || !wifi_set(console_wifi_ssid, console_line)) {
+                printf("not stored: the password must be 8 to 63 characters\n");
+            }
+            memset(console_wifi_ssid, 0, sizeof console_wifi_ssid);
+            console_wipe_line();
+            printf("> ");
+            return;
+        }
+#endif
         if (console_overflow) {
             printf("\nline too long; ignored\n");
         } else if (console_length > 0) {
@@ -216,6 +258,11 @@ static void console_on_char(char c)
         return;
     }
     console_line[console_length++] = c;
+#if ROAMBA_WIFI
+    if (console_reading_password) {
+        return; // a password isn't echoed
+    }
+#endif
     putchar(c); // echo
 }
 

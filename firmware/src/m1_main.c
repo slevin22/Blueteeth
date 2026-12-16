@@ -28,6 +28,9 @@
 #include "hid_le.h"
 #include "identity.h"
 #include "pico/cyw43_arch.h"
+#if ROAMBA_WIFI
+#include "wifi.h"
+#endif
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #if ROAMBA_USB_LINK
@@ -153,6 +156,9 @@ int main(void)
 
     console_init();
     identity_power_on();
+#if ROAMBA_WIFI
+    wifi_init();
+#endif
     btstack_run_loop_execute();
     return 0;
 }
