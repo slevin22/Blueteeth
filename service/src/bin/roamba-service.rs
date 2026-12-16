@@ -378,6 +378,9 @@ fn show_connected(
         busid: handle.busid(),
     };
     options.shared.model().device_connected(node, &presented);
+    options
+        .shared
+        .remember_device_name(&address(&dev.address), &dev.name);
 }
 
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {

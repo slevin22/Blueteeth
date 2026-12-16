@@ -227,6 +227,9 @@ pub struct Model {
     pub devices: Vec<DeviceState>,
     /// Each device's signal over the last ten minutes, by node.
     pub signal: SignalHistory,
+    /// Each device's own Bluetooth name as last seen, by address; kept in
+    /// `device-names.toml` so a pinned device that is away can be named.
+    pub remembered: BTreeMap<String, String>,
 }
 
 // =============================================================================
@@ -622,6 +625,17 @@ impl Model {
         }
     }
 
+    /// Remembers a device's own name. Returns whether it changed (so the
+    /// caller saves only then); an empty name is ignored.
+    pub fn remember_name(&mut self, address: &str, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.remembered.get(address).is_some_and(|n| n == name) {
+            return false;
+        }
+        self.remembered.insert(address.to_owned(), name.to_owned());
+        true
+    }
+
     /// A device left its node.
     pub fn device_disconnected(&mut self, serial: &str, dev: u8) {
         if let Some(device) = self.device_at(serial, dev) {
@@ -818,7 +832,7 @@ impl Model {
             },
             "nodes": nodes,
             "devices": devices,
-            "players": players_json(config),
+            "players": players_json(config, &self.remembered),
         })
     }
 
@@ -1041,9 +1055,13 @@ fn is_gen2(device: &DeviceState) -> bool {
 }
 
 /// Player slots and the device pinned to each, from the settings.
-fn players_json(config: &Config) -> Value {
+///
+/// `names` gives each assigned slot's device name: the owner's own name for
+/// it, else the one it was last seen with, else null.
+fn players_json(config: &Config, remembered: &BTreeMap<String, String>) -> Value {
     let slots = config.settings.players.slots;
     let mut assigned = serde_json::Map::new();
+    let mut names = serde_json::Map::new();
     for slot in 1..=slots {
         let key = slot.to_string();
         let address = config
@@ -1051,9 +1069,19 @@ fn players_json(config: &Config) -> Value {
             .iter()
             .find(|(_, s)| s.player == key)
             .map(|(address, _)| Value::String(address.clone()));
+        if let Some(Value::String(address)) = &address {
+            let custom = config
+                .devices
+                .get(address)
+                .and_then(|s| s.name.as_deref())
+                .map(str::trim)
+                .filter(|n| !n.is_empty());
+            let name = custom.or_else(|| remembered.get(address).map(String::as_str));
+            names.insert(key.clone(), name.map_or(Value::Null, |n| json!(n)));
+        }
         assigned.insert(key, address.unwrap_or(Value::Null));
     }
-    json!({"slots": slots, "assigned": assigned})
+    json!({"slots": slots, "assigned": assigned, "names": names})
 }
 
 // =============================================================================
@@ -1222,6 +1250,40 @@ mod tests {
     }
 
     #[test]
+    fn players_json_names_custom_first_then_remembered() {
+        let mut config = Config::default();
+        config
+            .patch_device(
+                "AA:00:00:00:00:01",
+                &json!({"player": "1", "name": "Dad's pad"}),
+            )
+            .unwrap();
+        config
+            .patch_device("AA:00:00:00:00:02", &json!({"player": "2"}))
+            .unwrap();
+        config
+            .patch_device("AA:00:00:00:00:03", &json!({"player": "3"}))
+            .unwrap();
+        let mut model = Model::default();
+        assert!(model.remember_name("AA:00:00:00:00:01", "Xbox Wireless Controller"));
+        assert!(model.remember_name("AA:00:00:00:00:02", "DualSense"));
+        assert!(!model.remember_name("AA:00:00:00:00:02", "DualSense"));
+        assert!(model.remember_name("AA:00:00:00:00:02", "DualSense Edge"));
+        let players = players_json(&config, &model.remembered);
+        assert_eq!(players["names"]["1"], "Dad's pad");
+        assert_eq!(players["names"]["2"], "DualSense Edge");
+        assert_eq!(players["names"]["3"], Value::Null);
+        assert!(players["names"].get("4").is_none(), "free slots have none");
+    }
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let config =
+            Config::from_toml("[devices.\"AA:00:00:00:00:01\"]\nplayer = \"2\"\n").unwrap();
+        assert_eq!(config.devices["AA:00:00:00:00:01"].player, "2");
+    }
+
+    #[test]
     fn players_come_from_device_settings() {
         let mut config = Config::default();
         config
@@ -1230,7 +1292,7 @@ mod tests {
         config
             .patch_device("AA:00:00:00:00:02", &json!({"player": "7"}))
             .unwrap();
-        let players = players_json(&config);
+        let players = players_json(&config, &BTreeMap::new());
         assert_eq!(players["slots"], 4);
         assert_eq!(players["assigned"]["1"], Value::Null);
         assert_eq!(players["assigned"]["2"], "AA:00:00:00:00:01");

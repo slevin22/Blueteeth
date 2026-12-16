@@ -7,6 +7,8 @@ export default function players({ chip }) {
   const slots = st.players?.slots || 4;
   const assigned = st.players?.assigned || {};
   const devs = visibleDevices(st);
+  // An away pinned slot: the device's name, else its address tail.
+  const awayName = (n) => st.players?.names?.[n] || 'Device …' + assigned[n].slice(-5);
   const byAddr = (a) => (a ? st.devices.find((d) => d.address === a) : null);
   let sel = store.ui.slot;
   if (sel > slots) sel = store.ui.slot = 1;
@@ -25,7 +27,7 @@ export default function players({ chip }) {
     const chosen = n === sel;
     return h('button', {
       type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen,
-      'aria-label': 'Player ' + n + (d ? ': ' + devLabel(d) : assigned[n] ? ': kept for device ' + assigned[n] + ', away' : ': free'), onclick: () => { store.ui.slot = n; emit(); },
+      'aria-label': 'Player ' + n + (d ? ': ' + devLabel(d) : assigned[n] ? ': kept for ' + (st.players?.names?.[n] || 'device ' + assigned[n]) + ', away' : ': free'), onclick: () => { store.ui.slot = n; emit(); },
     },
       h('span', { class: 'bignum' }, n),
       d ? [h('span', { class: 'bigdisc' + (d.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
@@ -33,7 +35,7 @@ export default function players({ chip }) {
         h('span', { class: 'sm muted' }, (d.settings.player === 'auto' ? 'auto' : 'pinned') + ' · ' + (d.connected ? 'connected' : 'asleep'))]
         : assigned[n]
           // Pinned to a device not seen since the service started: kept for it.
-          ? [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, 'Device …' + assigned[n].slice(-5)), h('span', { class: 'sm muted' }, 'pinned · away')]
+          ? [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, awayName(n)), h('span', { class: 'sm muted' }, 'pinned · away')]
           : [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'), h('span', { class: 'sm muted' }, 'next device to connect')]);
   });
 

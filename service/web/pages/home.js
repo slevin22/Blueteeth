@@ -99,7 +99,7 @@ export default function home({ chip }) {
           h('span', { class: 'disc sm22 ' + (d ? 'on' : addr ? 'off' : 'free'), 'aria-hidden': 'true' }, n),
           // Pinned to a device that hasn't connected since the service started:
           // the slot is kept for it, so it isn't Free.
-          h('span', { class: 'ell' }, d ? devLabel(d) : addr ? 'Device …' + addr.slice(-5) : 'Free'),
+          h('span', { class: 'ell' }, d ? devLabel(d) : addr ? (st.players?.names?.[n] || 'Device …' + addr.slice(-5)) : 'Free'),
           h('span', { class: 'sm muted' }, d ? (d.settings.player === 'auto' ? 'auto' : 'pinned') : addr ? 'pinned · away' : ''));
       })));
 

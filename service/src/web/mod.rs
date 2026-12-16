@@ -18,7 +18,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -147,8 +147,14 @@ impl Shared {
     /// Shared state with these settings, saved to `config_path`.
     #[must_use]
     pub fn new(config: Config, config_path: Option<PathBuf>, logs: Arc<LogRing>) -> Self {
+        let model = Model {
+            remembered: names_path(config_path.as_deref())
+                .map(|p| load_names(&p))
+                .unwrap_or_default(),
+            ..Model::default()
+        };
         Self {
-            model: Mutex::new(Model::default()),
+            model: Mutex::new(model),
             node_outputs: Mutex::new(HashMap::new()),
             update_requests: Mutex::new(HashMap::new()),
             firmware: Mutex::new(FirmwareCache::default()),
@@ -160,6 +166,24 @@ impl Shared {
             config_path,
             logs,
             started: SystemTime::now(),
+        }
+    }
+
+    /// Remembers a connected device's own name, and saves the names file
+    /// only when the name is new or changed.
+    pub fn remember_device_name(&self, address: &str, name: &str) {
+        let saved = {
+            let mut model = self.model();
+            model
+                .remember_name(address, name)
+                .then(|| model.remembered.clone())
+        };
+        let Some(names) = saved else { return };
+        let Some(path) = names_path(self.config_path.as_deref()) else {
+            return;
+        };
+        if let Err(e) = save_names(&path, &names) {
+            warn!("can't save {}: {e}", path.display());
         }
     }
 
@@ -378,6 +402,32 @@ pub fn default_firmware_path() -> Option<PathBuf> {
     )
 }
 
+/// Where the remembered device names live: beside the settings file.
+/// They are kept apart from it so that remembering a name never adds a
+/// settings entry (which would freeze the global defaults for that device).
+fn names_path(config_path: Option<&Path>) -> Option<PathBuf> {
+    config_path.map(|p| p.with_file_name("device-names.toml"))
+}
+
+/// Reads the names file; missing or unreadable gives none.
+fn load_names(path: &Path) -> BTreeMap<String, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+            warn!("ignoring {}: {e}", path.display());
+            BTreeMap::new()
+        }),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Writes the names file through a temporary file.
+fn save_names(path: &Path, names: &BTreeMap<String, String>) -> Result<(), String> {
+    let text = toml::to_string(names).map_err(|e| e.to_string())?;
+    let temporary = path.with_extension("toml.new");
+    fs::write(&temporary, text).map_err(|e| e.to_string())?;
+    fs::rename(&temporary, path).map_err(|e| e.to_string())
+}
+
 /// Reads the firmware file, logging what was found.
 fn read_firmware(path: &Path, exists: bool) -> (Option<Arc<FirmwareImage>>, String) {
     if !exists {
@@ -441,6 +491,45 @@ pub fn node_name(config: &Config, serial: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
+
+    #[test]
+    fn a_name_is_stored_on_first_connect_and_only_rewritten_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("roamba-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        let names = dir.join("device-names.toml");
+        let shared = Shared::new(
+            Config::default(),
+            Some(config_path.clone()),
+            Arc::new(LogRing::default()),
+        );
+        shared.remember_device_name("AA:BB:CC:DD:EE:01", "Xbox Wireless Controller");
+        assert!(fs::read_to_string(&names)
+            .unwrap()
+            .contains("Xbox Wireless Controller"));
+        assert!(!config_path.exists(), "settings are not touched");
+        // Unchanged: not rewritten (the file is gone, so a write would show).
+        fs::remove_file(&names).unwrap();
+        shared.remember_device_name("AA:BB:CC:DD:EE:01", "Xbox Wireless Controller");
+        assert!(!names.exists());
+        // Changed: rewritten, and a restart reads it back.
+        shared.remember_device_name("AA:BB:CC:DD:EE:01", "DualSense");
+        let again = Shared::new(
+            Config::default(),
+            Some(config_path),
+            Arc::new(LogRing::default()),
+        );
+        assert_eq!(
+            again
+                .model()
+                .remembered
+                .get("AA:BB:CC:DD:EE:01")
+                .map(String::as_str),
+            Some("DualSense")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
     use super::*;
     use crate::tunnel::message::{IdSource, Transport};
     use serde_json::json;
