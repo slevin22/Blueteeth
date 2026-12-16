@@ -3,7 +3,7 @@
 //!
 //! The kernel's `vhci-hcd` takes a device only from root, and the service
 //! runs as the signed-in user. So the packages ship one systemd template
-//! unit, `roamba-usbip@<port>:<busid>.service`, whose only command is
+//! unit, `roamba-usbip@<port>-<busid>.service`, whose only command is
 //! `usbip --tcp-port <port> attach -r 127.0.0.1 -b <busid>` (and, on stop,
 //! the detach of that same device): the address is fixed in the unit, so it
 //! can only ever attach from a USB/IP server on this computer (the
@@ -46,7 +46,7 @@ pub fn unit_for(port: u16, busid: &str) -> Option<String> {
     let digits = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
     let ok =
         port != 0 && digits(bus) && ports.split('.').count() <= 7 && ports.split('.').all(digits);
-    ok.then(|| format!("{UNIT_PREFIX}{port}:{busid}.service"))
+    ok.then(|| format!("{UNIT_PREFIX}{port}-{busid}.service"))
 }
 
 /// Attaches `busid` from the USB/IP server on `port`: starts its unit and
@@ -117,11 +117,11 @@ mod tests {
     fn bus_ids_name_their_unit_and_nothing_else_gets_through() {
         assert_eq!(
             unit_for(3240, "1-1").as_deref(),
-            Some("roamba-usbip@3240:1-1.service")
+            Some("roamba-usbip@3240-1-1.service")
         );
         assert_eq!(
             unit_for(13240, "1-12.3").as_deref(),
-            Some("roamba-usbip@13240:1-12.3.service")
+            Some("roamba-usbip@13240-1-12.3.service")
         );
         assert_eq!(unit_for(0, "1-1"), None);
         for bad in [
@@ -145,11 +145,11 @@ mod tests {
     #[test]
     fn systemctl_never_prompts() {
         assert_eq!(
-            systemctl_args("start", "roamba-usbip@3240:1-1.service"),
+            systemctl_args("start", "roamba-usbip@3240-1-1.service"),
             [
                 "start",
                 "--no-ask-password",
-                "roamba-usbip@3240:1-1.service"
+                "roamba-usbip@3240-1-1.service"
             ]
         );
     }

@@ -9,7 +9,6 @@
 // =============================================================================
 
 use std::collections::hash_map::RandomState;
-use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -86,15 +85,16 @@ pub fn write_port(path: &Path, port: u16) -> io::Result<()> {
     crate::private_files::write_private(&file, format!("{port}\n").as_bytes())
 }
 
-/// Writes `token` to `path`, making its folder if needed.
+/// Writes `token` to `path`, making its folder if needed: owner-only on
+/// Unix (file 0600, folder 0700), as the other private files.
 ///
 /// # Errors
 /// Any I/O error.
 pub fn write(path: &Path, token: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        crate::private_files::create_dir(dir)?;
     }
-    fs::write(path, format!("{token}\n"))
+    crate::private_files::write_private(path, format!("{token}\n").as_bytes())
 }
 
 /// Whether `given` is `token`, in time that doesn't depend on where they
@@ -117,6 +117,7 @@ pub fn matches(given: &str, token: &str) -> bool {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::fs;
 
     #[test]
     fn tokens_are_long_hex_and_distinct() {
@@ -162,6 +163,13 @@ mod tests {
         let path = dir.join("sub").join("window-token");
         write(&path, "abc").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "abc\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600, "the token is owner-only");
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }
