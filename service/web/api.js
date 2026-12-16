@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null },
+  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {} },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -36,6 +36,7 @@ const real = {
       throw new HttpError(r.status, msg);
     }
     const ct = r.headers.get('content-type') || '';
+    if (r.status === 202 || r.status === 204) { const txt = await r.text(); if (!txt) return {}; try { return JSON.parse(txt); } catch (e) { return {}; } }
     if (!ct.includes('json')) throw new HttpError(502, 'Not the Roamba service');
     return r.json();
   },
@@ -196,5 +197,41 @@ export async function post(path, body, key) {
   } catch (e) {
     setSaved(key || path, { state: 'error', msg: e.message });
     return null;
+  }
+}
+
+// ---------- node Wi-Fi ----------
+// The password is only ever a function argument: it is sent once and never stored or logged.
+function wifiUi(serial, v) {
+  store.ui.wifi[serial] = v ? Object.assign({ at: Date.now() }, v) : undefined;
+  if (v && v.state === 'sent') setTimeout(emit, 10200);
+  emit();
+}
+
+export async function setNodeWifi(serial, ssid, password) {
+  wifiUi(serial, { state: 'sending' });
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/wifi', { ssid, password });
+    wifiUi(serial, { state: 'sent' });
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    wifiUi(serial, { state: 'error', msg: e.message });
+    return false;
+  }
+}
+
+export async function forgetNodeWifi(serial) {
+  wifiUi(serial, { state: 'sending' });
+  try {
+    await backend.send('DELETE', '/nodes/' + encodeURIComponent(serial) + '/wifi');
+    wifiUi(serial, { state: 'forgot' });
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    wifiUi(serial, { state: 'error', msg: e.message });
+    return false;
   }
 }

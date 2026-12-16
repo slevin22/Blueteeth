@@ -64,7 +64,7 @@ export function morph(old, neu) {
   }
   const tag = old.nodeName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
-    if (old !== document.activeElement) {
+    if (old !== document.activeElement && !old.hasAttribute('data-keep')) {
       if (old.value !== neu.value) old.value = neu.value;
       if (old.checked !== neu.checked) old.checked = neu.checked;
     }

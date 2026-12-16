@@ -296,3 +296,14 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .mono.sm,.mono.val{white-space:nowrap}
 .col2,.col3{display:flex;flex-direction:column;gap:16px}
 .snav .between{flex-wrap:wrap}
+
+/* Node Wi-Fi */
+.wifibox{display:flex;flex-direction:column;gap:12px;margin-top:20px;padding:16px 18px;border-radius:12px;background:var(--raised)}
+.wifibox .notice{background:var(--panel);margin:0}
+.notice.info{align-items:center}
+.notice.info .act{margin-left:auto;flex:none}
+.wifist{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.wifiform{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+.pwrow{display:flex;gap:6px;align-items:center}
+.wire.wifi{border-top:3px dashed var(--live)}
+.bad{color:var(--failed)}

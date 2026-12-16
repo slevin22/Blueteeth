@@ -13,11 +13,11 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: false, network: false, flashing: false },
+    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, flashing: false },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, firmware: '0.7.1', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
-      { serial: B, name: 'Bedroom', plugged_in: true, firmware: '0.5.1', protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 1.4 },
-      { serial: C, name: 'Office', plugged_in: false, firmware: '0.7.1', protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, firmware: '0.8.1', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.8.1', protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
+      { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair' } }),
@@ -146,6 +146,21 @@ export function createBackend() {
         if (body.players) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
+      }
+      const w = path.match(/^\/nodes\/([^/]+)\/wifi$/);
+      if (w) {
+        const nd = state.nodes.find((x) => x.serial === decodeURIComponent(w[1]));
+        if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
+        if (!nd.wifi) throw Object.assign(new Error('This node\'s firmware is too old for Wi-Fi.'), { status: 409 });
+        if (nd.link === 'wifi' || !nd.plugged_in) throw Object.assign(new Error('Plug the node in by USB first.'), { status: 409 });
+        if (method === 'DELETE') { nd.wifi = { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }; return {}; }
+        if (method === 'POST') {
+          if (!body.ssid) throw Object.assign(new Error('The network name is empty.'), { status: 409 });
+          const bad = /wrong/i.test(body.password || '');
+          nd.wifi = { configured: true, state: 'joining', ssid: body.ssid, ip: null, rssi: null, net: 'idle' };
+          setTimeout(() => { nd.wifi = bad ? { configured: true, state: 'wrong_password', ssid: body.ssid, ip: null, rssi: null, net: 'idle' } : { configured: true, state: 'connected', ssid: body.ssid, ip: '192.168.1.41', rssi: -58, net: 'connected' }; }, 2500);
+          return { sent: true };
+        }
       }
       throw Object.assign(new Error('Not available in demo'), { status: 501 });
     },

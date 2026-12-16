@@ -1,5 +1,6 @@
-import { store, emit } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi } from '../api.js';
 import { h, mark, notice, num, group, field, slider } from '../dom.js';
+import { wifiInfo, linkName } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -19,15 +20,84 @@ function card(st, n, sel, newest) {
     ['Firmware', n.firmware ? (old ? n.firmware + ' ▲ older' : n.firmware) : '—', old ? 'changed' : ''],
     ['Frames', n.plugged_in ? num(n.frames_per_s, '/s', 0) : '—'],
     ['Dropped', n.plugged_in ? String(n.dropped) : '—'],
-    ['USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
+    [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
     ['Protocol', n.protocol != null ? String(n.protocol) : '—'],
   ];
   return h('button', { type: 'button', class: 'ncard' + (on ? ' sel' : ''), 'aria-pressed': on, onclick: () => { store.ui.node = n.serial; emit(); } },
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4))),
-    h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + (n.plugged_in ? 'USB' : 'not plugged in')),
+    h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + (n.plugged_in ? linkName(n) : 'not plugged in')),
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
+    st.features?.wifi_setup ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
     h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])));
+}
+
+
+function wifiSection(st, n) {
+  const set = store.settings;
+  const info = wifiInfo(n);
+  const ui = store.ui;
+  const sent = ui.wifi[n.serial];
+  const open = ui.wifiForm === n.serial;
+  const onWifi = n.link === 'wifi';
+  const stale = !n.wifi;
+  const busy = sent && sent.state === 'sending';
+  const blocked = onWifi || !n.plugged_in || stale || busy;
+  const configured = !!(n.wifi && n.wifi.configured);
+  const joining = n.wifi && (n.wifi.state === 'joining' || n.wifi.state === 'no_address');
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const sEl = document.getElementById('wf-ssid');
+    const pEl = document.getElementById('wf-pw');
+    const ssid = sEl ? sEl.value.trim() : '';
+    const pw = pEl ? pEl.value : '';
+    if (pEl) pEl.value = ''; // gone from the page before anything is sent
+    if (!ssid) { ui.wifi[n.serial] = { state: 'error', msg: 'Type the network name.', at: Date.now() }; emit(); return; }
+    if (new TextEncoder().encode(ssid).length > 32) { ui.wifi[n.serial] = { state: 'error', msg: 'A network name is at most 32 bytes.', at: Date.now() }; emit(); return; }
+    const ok = await setNodeWifi(n.serial, ssid, pw);
+    if (ok) ui.wifiForm = null;
+    emit();
+  };
+
+  let msg = null;
+  if (sent && sent.state === 'error') msg = h('p', { class: 'sm bad', role: 'alert' }, sent.msg);
+  else if (sent && sent.state === 'sending') msg = h('p', { class: 'sm muted', role: 'status' }, 'Sending…');
+  else if (sent && sent.state === 'sent' && (joining || Date.now() - sent.at < 10000)) msg = h('p', { class: 'sm muted', role: 'status' }, 'Sent. The node is joining…');
+  else if (sent && sent.state === 'forgot' && Date.now() - sent.at < 10000) msg = h('p', { class: 'sm muted', role: 'status' }, 'Sent. The node is forgetting the network.');
+
+  const form = open ? h('form', { class: 'wifiform', onsubmit: submit, autocomplete: 'off' },
+    h('div', null, h('label', { for: 'wf-ssid', class: 'lbl block' }, 'Network name'),
+      h('input', { id: 'wf-ssid', class: 'fld', type: 'text', name: 'ssid', value: n.wifi && n.wifi.ssid || '', maxlength: 32, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', disabled: blocked, 'data-keep': '1', style: { width: '200px' } })),
+    h('div', null, h('label', { for: 'wf-pw', class: 'lbl block' }, 'Password'),
+      h('div', { class: 'pwrow' },
+        h('input', { id: 'wf-pw', class: 'fld', type: ui.wifiShow ? 'text' : 'password', name: 'wifi-password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', disabled: blocked, 'data-keep': '1', style: { width: '200px' } }),
+        h('button', { type: 'button', class: 'act', 'aria-pressed': ui.wifiShow, disabled: blocked, onclick: () => { ui.wifiShow = !ui.wifiShow; emit(); } }, ui.wifiShow ? 'Hide' : 'Show'))),
+    h('button', { type: 'submit', class: 'pri', disabled: blocked }, 'Send to node'),
+    h('button', { type: 'button', class: 'act', onclick: () => { ui.wifiForm = null; emit(); } }, 'Cancel')) : null;
+
+  const askForget = ui.wifiForget === n.serial;
+  const actions = h('div', { class: 'wrap gap8' },
+    open ? null : h('button', { type: 'button', class: 'act solid', disabled: blocked, onclick: () => { ui.wifiForm = n.serial; ui.wifiForget = null; if (ui.wifi[n.serial] && ui.wifi[n.serial].state === 'error') ui.wifi[n.serial] = undefined; emit(); } }, configured ? 'Change network' : 'Set up Wi-Fi'),
+    configured && !askForget ? h('button', { type: 'button', class: 'act danger', disabled: blocked, onclick: () => { ui.wifiForget = n.serial; emit(); } }, 'Forget network') : null,
+    configured && askForget ? h('span', { class: 'confirm' },
+      h('span', null, 'Forget ' + (n.wifi.ssid || 'this network') + ' on ' + (n.name || 'this node') + '? It will only work over USB until you set Wi-Fi up again.'),
+      h('button', { type: 'button', class: 'act danger', disabled: blocked, onclick: async () => { ui.wifiForget = null; await forgetNodeWifi(n.serial); } }, 'Forget network'),
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.wifiForget = null; emit(); } }, 'Keep')) : null);
+
+  const allow = set && set.network && !set.network.wifi_nodes ? h('div', { class: 'notice info', role: 'note' },
+    h('span', null, 'Allowing nodes over Wi-Fi is off. Turn it on and this node will connect to this PC over Wi-Fi when you unplug it from USB.'),
+    h('button', { type: 'button', class: 'act solid', onclick: () => patchSettings({ network: { wifi_nodes: true } }, 'network') }, 'Allow nodes over Wi-Fi')) : null;
+
+  return h('div', { class: 'wifibox', 'data-key': 'wifi-' + n.serial, 'aria-labelledby': 'wf-h' },
+    h('h3', { id: 'wf-h', class: 'h3' }, 'Wi-Fi'),
+    h('div', { class: 'wifist' }, h('span', { class: info.kind === 'bad' ? 'bad strong' : info.kind === 'ok' ? 'strong' : 'muted' }, info.text)),
+    h('p', { class: 'sm muted' }, n.plugged_in ? 'Talking to this PC by ' + linkName(n) + '.' : 'Not reachable right now.'),
+    allow,
+    onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
+    !onWifi && !n.plugged_in ? notice('Plug the node in by USB to set up Wi-Fi.', 'info') : null,
+    !onWifi && n.plugged_in && stale ? notice('This node has not reported Wi-Fi. Update its firmware to 0.8 or newer first.', 'info') : null,
+    actions, form, msg);
 }
 
 export default function nodes({ chip }) {
@@ -53,7 +123,7 @@ export default function nodes({ chip }) {
         h('h2', { id: 'ns-h', class: 'h2' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
         notice(why),
         h('div', null, h('label', { for: 'room', class: 'lbl block' }, 'Room name'), field({ id: 'room', value: sel.name || '', label: 'Room name', width: 260, disabled: true })),
-        h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
+        f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
           h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),
         h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
           group({ label: 'Most devices at once', disabled: true, value: sel.max_devices, onPick: () => {}, options: [1, 2, 3, 4, 5].map((n) => [n, String(n)]) }))),
@@ -63,7 +133,8 @@ export default function nodes({ chip }) {
         h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'), slider({ id: 'corr', label: 'Signal correction in dB', min: -20, max: 20, value: 0, fmt: (v) => v + ' dB', onCommit: () => {}, disabled: true })),
         h('div', { class: 'actions' },
           ['Identify (blink)', 'Restart'].map((t) => h('button', { type: 'button', class: 'act', disabled: true }, t)),
-          h('a', { class: 'act', href: '#/firmware' }, isOlder(sel.firmware, newest) ? 'Update firmware…' : 'Firmware is current'))))) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
+          h('a', { class: 'act', href: '#/firmware' }, isOlder(sel.firmware, newest) ? 'Update firmware…' : 'Firmware is current')))),
+    f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
   return h('main', { class: 'main' }, head, cards, settings);
 }
