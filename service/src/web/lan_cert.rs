@@ -129,8 +129,8 @@ impl Cert {
             .collect::<Result<_, rcgen::Error>>()?;
         let mut subject = DistinguishedName::new();
         let host = names.first().map_or("this PC", String::as_str);
-        subject.push(DnType::CommonName, format!("Roamba on {host}"));
-        subject.push(DnType::OrganizationName, "Roamba (self-signed)");
+        subject.push(DnType::CommonName, format!("Roam BT on {host}"));
+        subject.push(DnType::OrganizationName, "Roam BT (self-signed)");
         params.distinguished_name = subject;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_certificate_is_made_kept_and_reused() {
-        let dir = std::env::temp_dir().join(format!("roamba-lan-cert-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-lan-cert-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let now = SystemTime::now();
 

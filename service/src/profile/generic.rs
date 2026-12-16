@@ -329,7 +329,7 @@ impl Converter {
 /// [`DescriptorError`] only if the built-in descriptors are inconsistent.
 pub fn device(dev: &DevConnected) -> Result<VirtualDevice, DescriptorError> {
     let product = if dev.name.is_empty() {
-        "Gamepad (Roamba)".to_owned()
+        "Gamepad (Roam BT)".to_owned()
     } else {
         passthrough::product_name(dev)
     };

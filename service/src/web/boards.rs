@@ -17,13 +17,13 @@
 //!
 //! A flash, in its own thread:
 //!
-//! 1. RP2350 boards only: copy `roamba_pt.uf2` (the partition table, family `absolute`) onto
+//! 1. RP2350 boards only: copy `roambt_pt.uf2` (the partition table, family `absolute`) onto
 //!    the drive. The bootrom writes it to the first flash sector and
 //!    restarts; with no app in the new partitions it comes back in BOOTSEL.
 //!    Seen here as the drive going away, or coming back without the file
 //!    (its FAT is made up afresh at each start). The firmware is written
 //!    only after that, so it can't land in flash without the table.
-//! 2. Copy `roamba_m4.uf2` onto the drive that came back. The bootrom puts
+//! 2. Copy `roambt_m4.uf2` onto the drive that came back. The bootrom puts
 //!    it in partition A and starts it on trial. (A Pico W just runs it.)
 //! 3. Wait for a node to say `HELLO`. The service's USB scan finds it and
 //!    sends `SYNC`, which makes the node keep the image; nothing here
@@ -62,10 +62,10 @@ pub const SCAN_INTERVAL: Duration = Duration::from_millis(1500);
 pub const INFO_FILE: &str = "INFO_UF2.TXT";
 
 /// The partition table, beside the firmware file.
-pub const TABLE_FILE: &str = "roamba_pt.uf2";
+pub const TABLE_FILE: &str = "roambt_pt.uf2";
 
 /// The name the firmware is written to the drive under.
-pub const FIRMWARE_FILE: &str = "roamba_m4.uf2";
+pub const FIRMWARE_FILE: &str = "roambt_m4.uf2";
 
 /// A drive that takes longer than this to answer (a sleeping network
 /// share, say) is left alone for [`SLOW_BACKOFF`].
@@ -166,7 +166,7 @@ pub struct Boards {
     /// Each board's firmware file as last read, by SDK name.
     firmware: HashMap<&'static str, BoardFirmware>,
     /// Where the boards' builds are instead of [`board_firmware_path`]:
-    /// `<root>/<folder>/roamba_m4.uf2` (tests).
+    /// `<root>/<folder>/roambt_m4.uf2` (tests).
     pub firmware_root: Option<PathBuf>,
 }
 
@@ -192,10 +192,10 @@ pub enum FlashError {
     /// The board asked for has another chip than the one on the drive.
     #[error("The board on drive {0} is an {1}, so it can't be a {2}")]
     WrongChip(String, &'static str, &'static str),
-    /// The board asked for isn't one Roamba builds for.
-    #[error("Roamba has no firmware for the board \"{0}\"")]
+    /// The board asked for isn't one Roam BT builds for.
+    #[error("Roam BT has no firmware for the board \"{0}\"")]
     UnknownBoard(String),
-    /// No firmware file, or not a Roamba image.
+    /// No firmware file, or not a Roam BT image.
     #[error("No node firmware to install: {0}")]
     NoFirmware(String),
     /// No partition table beside it.
@@ -277,7 +277,7 @@ fn boards_json(chip: Chip) -> Value {
 
 /// Where `board`'s firmware is when the `advanced.firmware_file` setting
 /// doesn't give it: the development build's,
-/// `~/.cache/roamba/firmware/<folder>/roamba_m4.uf2` (`%USERPROFILE%` on
+/// `~/.cache/roambt/firmware/<folder>/roambt_m4.uf2` (`%USERPROFILE%` on
 /// Windows), when there is one; otherwise the installed copy,
 /// `firmware/<folder>/` beside the service (see
 /// [`super::installed_firmware_path`]). For the Pimoroni this is
@@ -292,7 +292,7 @@ pub fn board_firmware_path(board: &Board) -> Option<PathBuf> {
     let development = home.filter(|h| !h.is_empty()).map(|home| {
         PathBuf::from(home)
             .join(".cache")
-            .join("roamba")
+            .join("roambt")
             .join("firmware")
             .join(board.folder)
             .join(FIRMWARE_FILE)
@@ -425,7 +425,7 @@ impl Shared {
     }
 
     /// Adds each node's `firmware_available`: the version the service would
-    /// install on it, for its board (`null`: none, or a board Roamba has no
+    /// install on it, for its board (`null`: none, or a board Roam BT has no
     /// firmware for).
     /// `config` is the caller's (locked) configuration.
     pub fn decorate_boards(&self, state: &mut Value, config: &super::settings::Config) {
@@ -499,7 +499,7 @@ impl Boards {
         match result {
             Ok(serial) => {
                 info!(
-                    "flash: node {serial} is running Roamba {}",
+                    "flash: node {serial} is running Roam BT {}",
                     version_text(job.version)
                 );
                 job.step = FlashStep::Done;
@@ -658,7 +658,7 @@ pub fn valid_drive(text: &str) -> bool {
 ///
 /// # Errors
 /// As [`start_flash_board`], and [`FlashError::UnknownBoard`] for a body
-/// that names no board Roamba knows.
+/// that names no board Roam BT knows.
 pub fn start_flash_request(
     shared: &Arc<Shared>,
     drive: &str,
@@ -763,7 +763,7 @@ pub fn start_flash_board(
         boards.timing.clone()
     };
     info!(
-        "flash: installing Roamba {} on the board on {} as a {}",
+        "flash: installing Roam BT {} on the board on {} as a {}",
         version_text(version),
         drive_text(&board.id),
         target.name
@@ -828,7 +828,7 @@ fn candidates() -> Vec<(String, PathBuf)> {
 }
 
 /// Reads `target`'s firmware file ([`Shared::firmware_file_for`]) and
-/// checks it's a Roamba node image built for that board. Returns its path,
+/// checks it's a Roam BT node image built for that board. Returns its path,
 /// bytes and version.
 fn read_firmware(
     shared: &Shared,
@@ -858,7 +858,7 @@ fn check_built_for(image: &FirmwareImage, target: &Board) -> Result<(), String> 
     }
 }
 
-/// Reads `roamba_pt.uf2` beside the firmware file and checks it's a
+/// Reads `roambt_pt.uf2` beside the firmware file and checks it's a
 /// partition table.
 fn read_table(firmware: &Path) -> Result<Vec<u8>, FlashError> {
     let path = firmware.with_file_name(TABLE_FILE);
@@ -944,12 +944,12 @@ fn run(shared: &Shared, plan: &Plan) -> Result<String, String> {
         }
         if probe(&board.id, &board.root).is_some_and(|d| d.chip == board.chip) {
             return Err(if table.is_some() {
-                "The board went back to boot mode instead of starting Roamba: it didn't hear from \
-                 Roamba within its trial window, or the firmware didn't start. Press Flash Roamba \
+                "The board went back to boot mode instead of starting Roam BT: it didn't hear from \
+                 Roam BT within its trial window, or the firmware didn't start. Press Flash Roam BT \
                  to try again"
             } else {
-                "The board went back to boot mode instead of starting Roamba: the firmware didn't \
-                 start. Check it's a Pico W, then press Flash Roamba to try again"
+                "The board went back to boot mode instead of starting Roam BT: the firmware didn't \
+                 start. Check it's a Pico W, then press Flash Roam BT to try again"
             }
             .into());
         }
@@ -1068,7 +1068,7 @@ mod tests {
     impl Bench {
         fn new(name: &str) -> Self {
             let dir =
-                std::env::temp_dir().join(format!("roamba-flash-{name}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("roambt-flash-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("build")).unwrap();
             let shared = Arc::new(Shared::new(
@@ -1076,7 +1076,7 @@ mod tests {
                 None,
                 Arc::new(LogRing::default()),
             ));
-            let path = dir.join("build").join("roamba_m4.uf2");
+            let path = dir.join("build").join("roambt_m4.uf2");
             let patch = json!({"advanced": {"firmware_file": path.to_string_lossy()}});
             shared.config().patch_settings(&patch).unwrap();
             shared.boards().timing = quick();
@@ -1087,8 +1087,8 @@ mod tests {
         fn files(&self) {
             let build = self.dir.join("build");
             fs::write(
-                build.join("roamba_m4.uf2"),
-                uf2(&image("roamba_m4", Some("0.9.1"), 3000)),
+                build.join("roambt_m4.uf2"),
+                uf2(&image("roambt_m4", Some("0.9.1"), 3000)),
             )
             .unwrap();
             fs::write(build.join(TABLE_FILE), table_uf2()).unwrap();
@@ -1171,7 +1171,7 @@ mod tests {
         );
 
         let table = table_uf2();
-        let firmware = fs::read(bench.dir.join("build").join("roamba_m4.uf2")).unwrap();
+        let firmware = fs::read(bench.dir.join("build").join("roambt_m4.uf2")).unwrap();
         let board = {
             let shared = bench.shared.clone();
             let root = drive.root.clone();
@@ -1257,7 +1257,7 @@ mod tests {
         let board = thread::spawn(move || {
             take(&root, TABLE_FILE, table_uf2().len());
             fs::write(root.join(INFO_FILE), RP2350_INFO).unwrap();
-            let size = fs::metadata(root.parent().unwrap().join("build/roamba_m4.uf2"))
+            let size = fs::metadata(root.parent().unwrap().join("build/roambt_m4.uf2"))
                 .unwrap()
                 .len() as usize;
             take(&root, FIRMWARE_FILE, size);
@@ -1285,7 +1285,7 @@ mod tests {
     fn a_pico_w_gets_its_firmware_and_no_partition_table() {
         let bench = Bench::new("picow");
         let firmware = uf2_family(
-            &image_for("roamba_m4", Some("0.11.16"), Some("pico_w"), 2000),
+            &image_for("roambt_m4", Some("0.11.16"), Some("pico_w"), 2000),
             RP2040,
         );
         board_files(&bench, "pico_w", &firmware, false);
@@ -1318,7 +1318,7 @@ mod tests {
         let bench = Bench::new("pico2w");
         bench.files(); // the Pimoroni's, from the setting
         let pico2 = uf2(&image_for(
-            "roamba_m4",
+            "roambt_m4",
             Some("0.11.16"),
             Some("pico2_w"),
             2500,
@@ -1352,7 +1352,7 @@ mod tests {
         board_files(
             &bench,
             "pico2_w",
-            &fs::read(bench.dir.join("build/roamba_m4.uf2")).unwrap(),
+            &fs::read(bench.dir.join("build/roambt_m4.uf2")).unwrap(),
             true,
         );
         bench.shared.boards().job = None;
@@ -1367,7 +1367,7 @@ mod tests {
         let bench = Bench::new("nodeboards");
         bench.files(); // the Pimoroni's 0.9.1
         let pico2 = uf2(&image_for(
-            "roamba_m4",
+            "roambt_m4",
             Some("0.11.16"),
             Some("pico2_w"),
             100,
@@ -1465,7 +1465,7 @@ mod tests {
         ));
         let build = bench.dir.join("build");
         fs::write(
-            build.join("roamba_m4.uf2"),
+            build.join("roambt_m4.uf2"),
             uf2(&image("blink", Some("1.0.0"), 0)),
         )
         .unwrap();
@@ -1474,8 +1474,8 @@ mod tests {
             Err(FlashError::NoFirmware(_))
         ));
         fs::write(
-            build.join("roamba_m4.uf2"),
-            uf2(&image("roamba_m4", Some("0.9.1"), 0)),
+            build.join("roambt_m4.uf2"),
+            uf2(&image("roambt_m4", Some("0.9.1"), 0)),
         )
         .unwrap();
         assert!(matches!(
@@ -1484,7 +1484,7 @@ mod tests {
         ));
         fs::write(
             build.join(TABLE_FILE),
-            uf2(&image("roamba_m4", Some("0.9.1"), 0)),
+            uf2(&image("roambt_m4", Some("0.9.1"), 0)),
         )
         .unwrap();
         assert!(matches!(

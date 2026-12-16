@@ -462,56 +462,56 @@ pub(crate) mod tests {
         let id = key().device_id("4C:B9:9B:11:2A:01");
         let p = |topic: &str, payload: &str| parse(&t, topic, payload.as_bytes(), false);
         assert_eq!(
-            p("roamba/node/N1/bluetooth/set", "ON"),
+            p("roambt/node/N1/bluetooth/set", "ON"),
             Ok(Command::NodeBluetooth {
                 serial: "N1".into(),
                 on: true
             })
         );
         assert_eq!(
-            p("roamba/node/N1/bluetooth/set", " off\n"),
+            p("roambt/node/N1/bluetooth/set", " off\n"),
             Ok(Command::NodeBluetooth {
                 serial: "N1".into(),
                 on: false
             })
         );
         assert_eq!(
-            p("roamba/node/N1/command", "restart"),
+            p("roambt/node/N1/command", "restart"),
             Ok(Command::NodeRestart("N1".into()))
         );
         assert_eq!(
-            p("roamba/node/N1/command", "identify"),
+            p("roambt/node/N1/command", "identify"),
             Ok(Command::NodeIdentify("N1".into()))
         );
         assert_eq!(
-            p("roamba/node/N1/command", "pair"),
+            p("roambt/node/N1/command", "pair"),
             Ok(Command::NodePair("N1".into()))
         );
-        let dev = format!("roamba/device/{id}/command");
+        let dev = format!("roambt/device/{id}/command");
         assert_eq!(p(&dev, "reconnect"), Ok(Command::Reconnect(id.clone())));
         assert_eq!(
             p(&dev, "reconnect_bluetooth"),
             Ok(Command::ReconnectBluetooth(id.clone()))
         );
         assert_eq!(p(&dev, "FORGET"), Ok(Command::Forget(id.clone())));
-        assert_eq!(p("roamba/pairing/command", "start"), Ok(Command::PairStart));
-        assert_eq!(p("roamba/pairing/command", "stop"), Ok(Command::PairStop));
+        assert_eq!(p("roambt/pairing/command", "start"), Ok(Command::PairStart));
+        assert_eq!(p("roambt/pairing/command", "stop"), Ok(Command::PairStop));
 
         // Not commands.
-        assert_eq!(p("roamba/node/N1/state", "x"), Err(NotCommand::Topic));
+        assert_eq!(p("roambt/node/N1/state", "x"), Err(NotCommand::Topic));
         assert_eq!(p("other/pairing/command", "start"), Err(NotCommand::Topic));
         assert_eq!(
-            p("roamba/node/../command", "restart"),
+            p("roambt/node/../command", "restart"),
             Err(NotCommand::Topic)
         );
         // A switch's ON can't forget or restart: those need their own word.
         assert!(matches!(p(&dev, "ON"), Err(NotCommand::Payload(_))));
         assert!(matches!(
-            p("roamba/node/N1/command", "ON"),
+            p("roambt/node/N1/command", "ON"),
             Err(NotCommand::Payload(_))
         ));
         assert!(matches!(
-            p("roamba/node/N1/command", &"restart".repeat(20)),
+            p("roambt/node/N1/command", &"restart".repeat(20)),
             Err(NotCommand::Payload(_))
         ));
         // Retained commands never run.

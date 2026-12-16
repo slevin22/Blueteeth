@@ -1,13 +1,13 @@
-# One Roamba computer for the multi-computer test (test.sh): the .rpm
+# One Roam BT computer for the multi-computer test (test.sh): the .rpm
 # installed in a clean Fedora, the test-only fake node, and the service
 # running as an ordinary user with --no-attach (no vhci-hcd in containers).
 FROM registry.fedoraproject.org/fedora:latest
-COPY roamba.rpm /tmp/roamba.rpm
-RUN dnf -y install --setopt=install_weak_deps=False /tmp/roamba.rpm curl jq procps-ng iproute \
-    && dnf clean all && rm /tmp/roamba.rpm
-COPY roamba-fake-node rapi /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/roamba-fake-node /usr/local/bin/rapi && useradd -m roamba
-USER roamba
-WORKDIR /home/roamba
+COPY roambt.rpm /tmp/roambt.rpm
+RUN dnf -y install --setopt=install_weak_deps=False /tmp/roambt.rpm curl jq procps-ng iproute \
+    && dnf clean all && rm /tmp/roambt.rpm
+COPY roambt-fake-node rapi /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/roambt-fake-node /usr/local/bin/rapi && useradd -m roambt
+USER roambt
+WORKDIR /home/roambt
 ENV RUST_LOG=info
-CMD ["roamba-service", "--no-attach"]
+CMD ["roambt-service", "--no-attach"]

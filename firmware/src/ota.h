@@ -8,8 +8,8 @@
  * The new image confirms itself once the service is talking to it; if it
  * never does, the bootrom goes back to the old image.
  */
-#ifndef ROAMBA_OTA_H
-#define ROAMBA_OTA_H
+#ifndef ROAMBT_OTA_H
+#define ROAMBT_OTA_H
 
 #include <stdbool.h>
 #include <stddef.h>

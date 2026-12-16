@@ -6,7 +6,7 @@
 # the Arm toolchain. Run with the presets in this folder.
 
 cmake_minimum_required(VERSION 3.25)
-project(roamba_firmware_tests C)
+project(roambt_firmware_tests C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -85,15 +85,15 @@ add_test(NAME rx_buffer COMMAND test_rx_buffer)
 
 # fw_sign and net_kx against the shared vectors, with the Pico SDK's mbedtls
 # built for the host under the firmware's own mbedtls_config.h.
-if(NOT ROAMBA_MBEDTLS_PATH)
+if(NOT ROAMBT_MBEDTLS_PATH)
     if(DEFINED ENV{PICO_MBEDTLS_PATH})
-        set(ROAMBA_MBEDTLS_PATH $ENV{PICO_MBEDTLS_PATH})
+        set(ROAMBT_MBEDTLS_PATH $ENV{PICO_MBEDTLS_PATH})
     elseif(DEFINED ENV{PICO_SDK_PATH})
-        set(ROAMBA_MBEDTLS_PATH $ENV{PICO_SDK_PATH}/lib/mbedtls)
+        set(ROAMBT_MBEDTLS_PATH $ENV{PICO_SDK_PATH}/lib/mbedtls)
     endif()
 endif()
-if(ROAMBA_MBEDTLS_PATH AND EXISTS ${ROAMBA_MBEDTLS_PATH}/library/ecdsa.c)
-    set(MBEDTLS_LIBRARY ${ROAMBA_MBEDTLS_PATH}/library)
+if(ROAMBT_MBEDTLS_PATH AND EXISTS ${ROAMBT_MBEDTLS_PATH}/library/ecdsa.c)
+    set(MBEDTLS_LIBRARY ${ROAMBT_MBEDTLS_PATH}/library)
     add_library(host_mbedtls STATIC
         ${MBEDTLS_LIBRARY}/asn1parse.c
         ${MBEDTLS_LIBRARY}/asn1write.c
@@ -111,11 +111,11 @@ if(ROAMBA_MBEDTLS_PATH AND EXISTS ${ROAMBA_MBEDTLS_PATH}/library/ecdsa.c)
         ${MBEDTLS_LIBRARY}/platform_util.c
         ${MBEDTLS_LIBRARY}/poly1305.c
         ${MBEDTLS_LIBRARY}/sha256.c)
-    target_include_directories(host_mbedtls PUBLIC ${ROAMBA_MBEDTLS_PATH}/include ${MBEDTLS_LIBRARY})
+    target_include_directories(host_mbedtls PUBLIC ${ROAMBT_MBEDTLS_PATH}/include ${MBEDTLS_LIBRARY})
     # By full path: a bare "mbedtls_config.h" finds mbedtls's own full config
     # beside build_info.h first.
-    get_filename_component(ROAMBA_MBEDTLS_CONFIG ${FIRMWARE_SRC}/../config/mbedtls_config.h ABSOLUTE)
-    target_compile_definitions(host_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="${ROAMBA_MBEDTLS_CONFIG}"
+    get_filename_component(ROAMBT_MBEDTLS_CONFIG ${FIRMWARE_SRC}/../config/mbedtls_config.h ABSOLUTE)
+    target_compile_definitions(host_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="${ROAMBT_MBEDTLS_CONFIG}"
         _CRT_SECURE_NO_WARNINGS)
 
     add_executable(test_fw_sign test_fw_sign.c ${FIRMWARE_SRC}/fw_sign.c)
@@ -137,6 +137,6 @@ if(ROAMBA_MBEDTLS_PATH AND EXISTS ${ROAMBA_MBEDTLS_PATH}/library/ecdsa.c)
     target_link_libraries(test_net_kx PRIVATE host_mbedtls)
     add_test(NAME net_kx COMMAND test_net_kx)
 else()
-    message(WARNING "No mbedtls found (set ROAMBA_MBEDTLS_PATH, PICO_MBEDTLS_PATH or "
+    message(WARNING "No mbedtls found (set ROAMBT_MBEDTLS_PATH, PICO_MBEDTLS_PATH or "
         "PICO_SDK_PATH): the fw_sign and net_kx tests are skipped")
 endif()

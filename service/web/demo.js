@@ -1,7 +1,7 @@
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
 const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18';
 const SHARED = '28:CD:C1:00:00:A1';
-const DESK = 'RC8A41F0C2D97E15'; // the other Roamba computer
+const DESK = 'RC8A41F0C2D97E15'; // the other Roam BT computer
 // A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
 const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
@@ -19,7 +19,7 @@ export function createBackend() {
   const state = {
     service: { version: '0.1.0', usbip: true, started },
     features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true },
-    // Several Roamba computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
+    // Several Roam BT computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
       this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', role: 'main' },
       joined: [{ id: DESK, name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0 }],
@@ -41,7 +41,7 @@ export function createBackend() {
       dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55 }),
       // The right half dropped and came back through the Bedroom node: still one pair.
       dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60 }),
-      // Plays on the desk PC (several Roamba computers).
+      // Plays on the desk PC (several Roam BT computers).
       dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', identify: false, transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: DESK } }),
       dev('7C:BB:8A:44:90:13', 'Xbox Wireless Controller', { node: B, family: 'Xbox controller', transport: 'le', rssi: -77, battery: 45, reports_per_s: 125, latency_ms: 1.1, busid: '2-1', settings: { name: null, presentation: 'native', player: '3', joycon: 'pair' },
         room: { node: B, node_name: 'Bedroom', why: 'the room it used last; Living room wasn\'t better by the margin', ago_s: 340,
@@ -68,11 +68,11 @@ export function createBackend() {
     computers: { default: 'this', when_away: 'fallback' },
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '' },
-    mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'roamba', base_topic: 'roamba', discovery: true, discovery_prefix: 'homeassistant' },
+    mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'roambt', base_topic: 'roambt', discovery: true, discovery_prefix: 'homeassistant' },
   };
   const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
   const log = [
-    [3, 'info', 'Service', 'Roamba service started.'],
+    [3, 'info', 'Service', 'Roam BT service started.'],
     [3, 'info', 'Living room', 'Node ready: firmware 0.7.1, shared Bluetooth address.'],
     [3, 'info', 'Bedroom', 'Node ready: firmware 0.5.1, shared Bluetooth address.'],
     [3, 'info', 'Service', 'usbip-win2 found. Listening on 127.0.0.1:3240 and :47800.'],
@@ -224,7 +224,7 @@ export function createBackend() {
   }
   recompute();
 
-  // A new board turns up in boot mode a few seconds in, for the Firmware page's Flash Roamba.
+  // A new board turns up in boot mode a few seconds in, for the Firmware page's Flash Roam BT.
   setTimeout(() => { state.boot_boards.push({ drive: 'E', board: 'RP2350', state: 'ready', error: null, serial: null, version: null }); }, 4000);
 
   // Signal readings (LINK_QUALITY): once a second for each connected device, only from nodes on 0.9.5 or later.
@@ -430,12 +430,12 @@ export function createBackend() {
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, grace_s: 5 },
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '' },
-    mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'roamba', discovery: true, discovery_prefix: 'homeassistant' },
+    mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'roambt', discovery: true, discovery_prefix: 'homeassistant' },
   });
   const files = { pairings: 0 };
 
   // Settings → Home Assistant: connected while on with a broker; the password is only ever said to be set.
-  let mqttPassword = 'homeassistant.local:1883:roamba';
+  let mqttPassword = 'homeassistant.local:1883:roambt';
   const mqttView = () => {
     const m = settings.mqtt;
     const broker = m.host ? m.host + ':' + m.port : null;
@@ -534,7 +534,7 @@ export function createBackend() {
       if (id && method === 'POST') {
         const d = state.devices.find((x) => x.address === id[1]);
         if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
-        if (!d.identify) throw Object.assign(new Error("This device can't rumble through Roamba"), { status: 409 });
+        if (!d.identify) throw Object.assign(new Error("This device can't rumble through Roam BT"), { status: 409 });
         return { identifying: true, ms: 300 };
       }
       const rc = path.match(/^\/devices\/([^/]+)\/(reconnect|reconnect-bluetooth)$/);
@@ -712,18 +712,18 @@ export function createBackend() {
       if (path === '/pairings/export' && method === 'POST') {
         if (!body || [...(body.passphrase || '')].length < 8) throw err(400, 'The passphrase needs at least 8 characters');
         const n = ++files.pairings;
-        return { path: 'C:\\Users\\you\\Documents\\Roamba pairings ' + new Date().toISOString().slice(0, 10) + (n > 1 ? ' (' + n + ')' : '') + '.roamba',
+        return { path: 'C:\\Users\\you\\Documents\\Roam BT pairings ' + new Date().toISOString().slice(0, 10) + (n > 1 ? ' (' + n + ')' : '') + '.roambt',
           count: state.devices.filter((d) => d.paired).length, identity: true };
       }
       if (path === '/pairings/import' && method === 'POST') {
         if (!body || !body.file_base64) throw err(400, "That file couldn't be read; choose it again");
         // Any passphrase with "wrong" in it acts as a wrong one.
-        if (/wrong/i.test(body.passphrase || '')) throw err(400, 'Wrong passphrase, or not a Roamba pairings file');
+        if (/wrong/i.test(body.passphrase || '')) throw err(400, 'Wrong passphrase, or not a Roam BT pairings file');
         return { added: 1, replaced: 2, unchanged: 5, identity: 'kept' };
       }
       if (path === '/diagnostics' && method === 'POST') {
         const t = new Date().toISOString();
-        return { path: 'C:\\Users\\you\\Documents\\Roamba diagnostics ' + t.slice(0, 10) + ' ' + t.slice(11, 13) + t.slice(14, 16) + '.txt' };
+        return { path: 'C:\\Users\\you\\Documents\\RoamBT diagnostics ' + t.slice(0, 10) + ' ' + t.slice(11, 13) + t.slice(14, 16) + '.txt' };
       }
       if (path === '/settings/reset' && method === 'POST') {
         const fresh = defaults();

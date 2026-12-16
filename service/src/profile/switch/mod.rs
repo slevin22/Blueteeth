@@ -208,10 +208,10 @@ pub fn build(
     .with_tuning(tuning);
     let (pad, device) = if xbox360 {
         let product = match role {
-            Role::Whole => "Pro Controller (Roamba)",
-            Role::Left if single => "Joy-Con (L) (Roamba)",
-            Role::Right if single => "Joy-Con (R) (Roamba)",
-            Role::Left | Role::Right => "Joy-Con (L) + (R) (Roamba)",
+            Role::Whole => "Pro Controller (Roam BT)",
+            Role::Left if single => "Joy-Con (L) (Roam BT)",
+            Role::Right if single => "Joy-Con (R) (Roam BT)",
+            Role::Left | Role::Right => "Joy-Con (L) + (R) (Roam BT)",
         };
         let pad = Arc::new(Mutex::new(pad.into_xbox360()));
         let device = pro::xbox_device(dev, pad.clone(), product)?;

@@ -29,7 +29,7 @@
 #define IDENTITY_TAG_SM_ER IDENTITY_TAG32('S', 'M', 'E', 'R')
 #define IDENTITY_TAG_SM_IR IDENTITY_TAG32('S', 'M', 'I', 'R')
 
-// Our tag for the shared public address ("Roamba ADdress").
+// Our tag for the shared public address ("Bluetooth Roam ADdress"; flash TLV tag, kept byte-for-byte across renames).
 #define IDENTITY_TAG_ADDRESS IDENTITY_TAG32('B', 'R', 'A', 'D')
 
 // =============================================================================

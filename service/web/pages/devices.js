@@ -12,7 +12,7 @@ function listRow(st, d, cur, weakDbm) {
     h('span', { class: 'sm muted nowrap' }, slot ? 'Player ' + slot : ''));
 }
 
-// Where a connected device plays, when it isn't this PC (several Roamba computers).
+// Where a connected device plays, when it isn't this PC (several Roam BT computers).
 function playsOn(d) {
   if (!d.plays_on) return '';
   const name = d.plays_on_name || 'another computer';
@@ -113,7 +113,7 @@ function playerNote(st, d, set, kind) {
     : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects. ';
   const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
   let lights;
-  if (set.presentation === 'passthrough') lights = 'Passed through, Roamba sets no lights.';
+  if (set.presentation === 'passthrough') lights = 'Passed through, Roam BT sets no lights.';
   else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual controller is attached in slot order, so the player number games see usually matches; Windows has the last word, and its lights follow Windows’ number.';
   else if (sony === 'DualShock 4') lights = 'Sets its light bar colour.';
   else if (sony) lights = 'Sets its player dots and light bar colour.';
@@ -224,7 +224,7 @@ function diagnosePanel(d) {
       h('div', { class: 'dtrigs' }, trigger(c.left_trigger, 'LT'), trigger(c.right_trigger, 'RT')),
       h('div', { class: 'dbtns', 'aria-label': 'Buttons held' },
         c.buttons.length ? c.buttons.map((b) => h('span', { class: 'dbtn' }, b)) : h('span', { class: 'sm muted' }, 'No buttons held')))
-      : h('p', { class: 'sm muted nomar' }, 'Passed through unchanged: Roamba doesn’t read its controls.'));
+      : h('p', { class: 'sm muted nomar' }, 'Passed through unchanged: Roam BT doesn’t read its controls.'));
 }
 
 const IDENTIFY_HINT = 'Rumbles it for a moment and flashes its lights where it has them.';
@@ -283,10 +283,10 @@ function detail(st, d, features, weakDbm) {
   const rbBusy = store.saved['reconnect-bluetooth:' + d.address]?.state === 'saving' || ['asked', 'dropped'].includes(d.bluetooth_reconnect);
   const canRc = !!features.reconnect && d.connected;
   const canRb = canRc && !!d.reconnect_bluetooth;
-  const rcWhy = !features.reconnect ? 'Needs a newer Roamba service' : 'Connect it first';
+  const rcWhy = !features.reconnect ? 'Needs a newer Roam BT service' : 'Connect it first';
   const rbWhy = !canRc ? rcWhy : 'Needs node firmware 0.11.1';
   const canId = d.connected && !!d.identify;
-  const idWhy = !d.connected ? 'Connect it first' : 'Roamba can’t rumble this device';
+  const idWhy = !d.connected ? 'Connect it first' : 'Roam BT can’t rumble this device';
   const idBusy = store.saved['identify:' + d.address]?.state === 'saving';
   const diagOpen = store.ui.diagnose === d.address;
   const canForget = features.forget;
@@ -361,14 +361,14 @@ function detail(st, d, features, weakDbm) {
           h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '.'),
           h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget ' + devLabel(d)),
           h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Keep'))
-        : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs a newer Roamba service',
+        : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs a newer Roam BT service',
           onclick: () => { store.ui.confirmForget = d.address; emit(); } },
           icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…'),
       h('div', { class: 'rchints' },
         reconnectStatus(d),
         !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Reconnect, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
-        !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Roamba service.') : null,
-        LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Roamba on the computer: there it shows what games on the computer see.') : null,
+        !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Roam BT service.') : null,
+        LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Roam BT on the computer: there it shows what games on the computer see.') : null,
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Identify: '), canId || !d.connected ? IDENTIFY_HINT : IDENTIFY_HINT + ' ' + idWhy + '.')),

@@ -4,7 +4,7 @@ import { h, s } from '../dom.js';
 // built with DOM calls (CSP: no inline styles): a wide variant, and a tall one for phones (CSS picks).
 
 export const SECTIONS = [
-  ['how', 'How Roamba works'],
+  ['how', 'How Roam BT works'],
   ['add', 'Add a controller'],
   ['rooms', 'Moving between rooms'],
   ['players', 'Players'],
@@ -122,14 +122,14 @@ const go = (href, t) => h('a', { class: 'glink', href }, t);
 function body(id) {
   switch (id) {
     case 'how': return [
-      flow('How Roamba works: your controller connects to the nearest node, in its room. The node passes it to this PC by USB cable or Wi-Fi. Roamba gives it to Windows, which sees a normal controller.',
-        ['Your controller', 'The nearest node, in its room', 'This PC, by USB cable or Wi-Fi', 'Roamba', 'Windows sees a normal controller']),
-      p('A ', b('node'), ' is a small board that listens for Bluetooth in one room. Your controller connects to the node nearest to it. The node sends everything on to Roamba on this PC, and Roamba hands it to Windows as if the controller were plugged in, so games need no setup. All nodes use one ', b('shared Bluetooth address'), ', so your controllers see them as one Bluetooth adapter: pair once, play in any room.'),
+      flow('How Roam BT works: your controller connects to the nearest node, in its room. The node passes it to this PC by USB cable or Wi-Fi. Roam BT gives it to Windows, which sees a normal controller.',
+        ['Your controller', 'The nearest node, in its room', 'This PC, by USB cable or Wi-Fi', 'Roam BT', 'Windows sees a normal controller']),
+      p('A ', b('node'), ' is a small board that listens for Bluetooth in one room. Your controller connects to the node nearest to it. The node sends everything on to Roam BT on this PC, and Roam BT hands it to Windows as if the controller were plugged in, so games need no setup. All nodes use one ', b('shared Bluetooth address'), ', so your controllers see them as one Bluetooth adapter: pair once, play in any room.'),
       p(go('#/', 'Home'), ' shows each room and the devices connected there now.'),
     ];
     case 'add': return [
-      flow('Add a controller: put it in pairing mode. On the Pair page press Start looking, or briefly press a node’s BOOTSEL button. Roamba lists what it finds. Pick it and press Pair. It’s paired, and every node knows it.',
-        ['Put the controller in pairing mode', 'Pair page: Start looking (or briefly press a node’s BOOTSEL button)', 'Roamba lists what it finds, strongest first', 'Pick it, then press Pair', 'Paired: every node knows it']),
+      flow('Add a controller: put it in pairing mode. On the Pair page press Start looking, or briefly press a node’s BOOTSEL button. Roam BT lists what it finds. Pick it and press Pair. It’s paired, and every node knows it.',
+        ['Put the controller in pairing mode', 'Pair page: Start looking (or briefly press a node’s BOOTSEL button)', 'Roam BT lists what it finds, strongest first', 'Pick it, then press Pair', 'Paired: every node knows it']),
       ul(
         ['The ', go('#/pair', 'Pair'), ' page shows how to put common controllers in pairing mode. Many stop after a minute: start again if nothing shows up.'],
         ['Without the window: briefly press the ', b('BOOTSEL'), ' button on a running node. It pairs the first controller, keyboard or mouse in pairing mode, and its light blinks fast meanwhile. Turn this on in ', b('Settings → Pairing'), '.'],
@@ -150,24 +150,24 @@ function body(id) {
         [b('Auto'), ': a controller takes the lowest free number when it connects, and keeps it.'],
         [b('Pinned'), ': it always gets the same number. On the ', go('#/players', 'Players'), ' page choose a number, then the device.'],
         ['While a pinned device is asleep, its number is held for it, or lent to another player (', b('Players → Rules'), '). You can have 4 or 8 numbers.'],
-        [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers Windows gives the numbers; Roamba keeps the order when it can.'],
+        [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers Windows gives the numbers; Roam BT keeps the order when it can.'],
         ['Keyboards and mice get no number.']),
     ];
     case 'nodes': return [
-      flow('Set up a new node: hold BOOTSEL and plug it into this PC. On the Firmware page press Flash Roamba. It restarts in about 20 seconds. It gets the shared Bluetooth address and every pairing. Then name its room on the Nodes page.',
-        ['Hold BOOTSEL and plug it into this PC', 'Firmware page: Flash Roamba', 'It restarts (about 20 seconds)', 'It gets the shared Bluetooth address and every pairing', 'Name its room on the Nodes page']),
+      flow('Set up a new node: hold BOOTSEL and plug it into this PC. On the Firmware page press Flash Roam BT. It restarts in about 20 seconds. It gets the shared Bluetooth address and every pairing. Then name its room on the Nodes page.',
+        ['Hold BOOTSEL and plug it into this PC', 'Firmware page: Flash Roam BT', 'It restarts (about 20 seconds)', 'It gets the shared Bluetooth address and every pairing', 'Name its room on the Nodes page']),
       ul(
         [b('New node'), ': a Pimoroni Pico Plus 2 W. The ', go('#/firmware', 'Firmware'), ' page walks you through it and shows where BOOTSEL is.'],
         [b('Wi-Fi'), ': turn on ', b('Allow nodes over Wi-Fi'), ' on the ', go('#/network', 'Network'), ' page. Then, with the node plugged in, enter your Wi-Fi on its page in ', go('#/nodes', 'Nodes'), '. Unplug it and power it from any USB charger.'],
-        [b('Its own page'), ': a node on Wi-Fi shows a small read-only page at its address (the link is on its Nodes page; ', b('Status page'), ' turns it off). With no working Wi-Fi, hold its BOOTSEL button 5 seconds: it opens the network ', b('Roamba-setup-<last 4 of its serial>'), ' for 10 minutes, where a phone can enter your Wi-Fi. That network is open, so setting up over USB is safer.'],
+        [b('Its own page'), ': a node on Wi-Fi shows a small read-only page at its address (the link is on its Nodes page; ', b('Status page'), ' turns it off). With no working Wi-Fi, hold its BOOTSEL button 5 seconds: it opens the network ', b('RoamBT-setup-<last 4 of its serial>'), ' for 10 minutes, where a phone can enter your Wi-Fi. That network is open, so setting up over USB is safer.'],
         [b('Updates'), ': the Firmware page shows each node’s version and an ', b('Update'), ' button. Updates are signed by this PC, and nodes take no others. Updating over USB is safest.'],
-        [b('Offline: <reason>'), ' means Roamba can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: no Wi-Fi'), ': check it has power and your Wi-Fi works.']),
+        [b('Offline: <reason>'), ' means Roam BT can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: no Wi-Fi'), ': check it has power and your Wi-Fi works.']),
     ];
     case 'computers': return [
       ul(
-        [b('Play on another computer'), ': run Roamba there too. On it, open ', b('Network → Let another Roamba computer use this PC'), ' to show a join code. On this PC (the one the nodes use), choose ', b('Network → Add a computer'), ' and type the code. Then pick where each device plays with ', b('Plays on'), ' in Devices.'],
+        [b('Play on another computer'), ': run Roam BT there too. On it, open ', b('Network → Let another Roam BT computer use this PC'), ' to show a join code. On this PC (the one the nodes use), choose ', b('Network → Add a computer'), ' and type the code. Then pick where each device plays with ', b('Plays on'), ' in Devices.'],
         [b('Use a phone or tablet'), ': on the Network page, turn on ', b('Open this window from phones and tablets'), ' under ', b('Phone access'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Sign in a phone or tablet'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days.'],
-        [b('Home Assistant'), ': to see Roamba in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
+        [b('Home Assistant'), ': to see Roam BT in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
     ];
     case 'trouble': return [
       ladder('When a device won’t connect: is its node online? If not, plug it in or fix its Wi-Fi on the Nodes page. Is the device paired? If not, pair it on the Pair page. Is it awake and charged? If not, press its home button or charge it. If all are yes, open the device in Devices, press Diagnose, then check the Log.',
@@ -176,10 +176,10 @@ function body(id) {
           ['Is it awake and charged?', 'Press its home button, or charge it']],
         'Devices → the device → Diagnose, then the Log'),
       ul(
-        [b('Diagnose'), ', on a device’s page in Devices, shows what Roamba knows about it and what Windows gets from it.'],
+        [b('Diagnose'), ', on a device’s page in Devices, shows what Roam BT knows about it and what Windows gets from it.'],
         ['The ', go('#/test', 'Test'), ' page shows the buttons and sticks as Windows sees them.'],
         ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics…'), ' there writes a text file to send with a bug report.'],
-        ['If Home says ', b('usbip-win2 driver not found'), ': Roamba needs that driver to hand controllers to Windows. Install it, then restart the PC.']),
+        ['If Home says ', b('usbip-win2 driver not found'), ': Roam BT needs that driver to hand controllers to Windows. Install it, then restart the PC.']),
     ];
     default: return [];
   }

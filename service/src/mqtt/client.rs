@@ -653,7 +653,7 @@ impl Session {
             }
         }
         if !discovery && !self.cleared {
-            // Discovery was turned off: take Roamba out of Home Assistant.
+            // Discovery was turned off: take Roam BT out of Home Assistant.
             self.cleared = true;
             let mut all =
                 discovery::config_topics(&topics, &discovery::hub_object(hub_id), HUB_ENTITIES);
@@ -950,13 +950,13 @@ mod tests {
             enabled: true,
             host: "127.0.0.1".into(),
             port: broker.port(),
-            username: "roamba".into(),
+            username: "roambt".into(),
             ..MqttSettings::default()
         };
         secrets.set_password(&settings, "s3cret-pass").unwrap();
         // A device forgotten while the service was away, still on the broker.
         broker.retain(
-            "roamba/device/0123456789abcdef/state",
+            "roambt/device/0123456789abcdef/state",
             b"{\"state\":\"asleep\"}",
         );
         let service = Arc::new(FakeService {
@@ -971,17 +971,19 @@ mod tests {
         // Connects with the user and password, and a last will.
         wait_for("connected", || status.lock().unwrap().state == "connected");
         let connect = broker.connect().unwrap();
-        assert_eq!(connect.username.as_deref(), Some("roamba"));
+        assert_eq!(connect.username.as_deref(), Some("roambt"));
         assert_eq!(connect.password.as_deref(), Some("s3cret-pass"));
         assert_eq!(
             connect.will,
-            Some(("roamba/status".into(), b"offline".to_vec(), true))
+            Some(("roambt/status".into(), b"offline".to_vec(), true))
         );
-        assert!(connect.client_id.starts_with("roamba-"));
+        assert!(connect
+            .client_id
+            .starts_with(crate::mqtt::secrets::CLIENT_ID_PREFIX));
 
         // Availability, state and discovery, retained.
         let id = secrets.id_key().unwrap().device_id("4C:B9:9B:11:2A:01");
-        let pad_state = format!("roamba/device/{id}/state");
+        let pad_state = format!("roambt/device/{id}/state");
         wait_for("discovery", || {
             broker
                 .retained(&format!(
@@ -990,11 +992,11 @@ mod tests {
                 .is_some()
         });
         assert_eq!(
-            broker.retained("roamba/status").as_deref(),
+            broker.retained("roambt/status").as_deref(),
             Some(&b"online"[..])
         );
         let node: Value =
-            serde_json::from_slice(&broker.retained("roamba/node/N2/state").unwrap()).unwrap();
+            serde_json::from_slice(&broker.retained("roambt/node/N2/state").unwrap()).unwrap();
         assert_eq!(node["status"], "Offline: no Wi-Fi");
         let pad: Value = serde_json::from_slice(&broker.retained(&pad_state).unwrap()).unwrap();
         assert_eq!(
@@ -1007,14 +1009,14 @@ mod tests {
         // The device left on the broker is cleared.
         wait_for("stale device cleared", || {
             broker
-                .retained("roamba/device/0123456789abcdef/state")
+                .retained("roambt/device/0123456789abcdef/state")
                 .is_none()
         });
 
         // Commands run through the handlers; retained ones never do.
-        broker.send("roamba/node/N1/bluetooth/set", b"OFF", false);
-        broker.send("roamba/node/N1/command", b"restart", true);
-        broker.send(&format!("roamba/device/{id}/command"), b"reconnect", false);
+        broker.send("roambt/node/N1/bluetooth/set", b"OFF", false);
+        broker.send("roambt/node/N1/command", b"restart", true);
+        broker.send(&format!("roambt/device/{id}/command"), b"reconnect", false);
         wait_for("commands", || service.actions.calls().len() >= 2);
         thread::sleep(Duration::from_millis(300));
         assert_eq!(
@@ -1025,7 +1027,7 @@ mod tests {
             ]
         );
         let result: Value =
-            serde_json::from_slice(&broker.last_published("roamba/result").unwrap()).unwrap();
+            serde_json::from_slice(&broker.last_published("roambt/result").unwrap()).unwrap();
         assert_eq!(result["ok"], true);
 
         // A big signal change goes out at once; a small one then waits.
@@ -1050,7 +1052,7 @@ mod tests {
 
         // "Pair a device": the scan starts, and the first device in pairing
         // mode it finds is paired.
-        broker.send("roamba/pairing/command", b"start", false);
+        broker.send("roambt/pairing/command", b"start", false);
         wait_for("auto pair", || {
             service
                 .actions
@@ -1060,7 +1062,7 @@ mod tests {
         });
 
         // Forget clears the device from Home Assistant.
-        broker.send(&format!("roamba/device/{id}/command"), b"forget", false);
+        broker.send(&format!("roambt/device/{id}/command"), b"forget", false);
         wait_for("forgotten", || {
             broker
                 .retained(&format!(
@@ -1082,12 +1084,12 @@ mod tests {
         wait_for("second broker", || second.connect().is_some());
         let connect = second.connect().unwrap();
         assert_eq!(connect.password, None);
-        assert_eq!(connect.username.as_deref(), Some("roamba"));
+        assert_eq!(connect.username.as_deref(), Some("roambt"));
 
         // Turning it off says offline first.
         service.settings.lock().unwrap().enabled = false;
         wait_for("offline", || {
-            second.retained("roamba/status").as_deref() == Some(&b"offline"[..])
+            second.retained("roambt/status").as_deref() == Some(&b"offline"[..])
         });
         wait_for("off", || status.lock().unwrap().state == "off");
         stop.stop();

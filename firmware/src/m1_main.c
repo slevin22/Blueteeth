@@ -1,5 +1,5 @@
 /*
- * Roamba firmware, M1 address-cloning image (plan §7, M1).
+ * Roam BT firmware, M1 address-cloning image (plan §7, M1).
  *
  * The go/no-go test for the whole design: two nodes share one Bluetooth
  * identity (address, IR/ER, bonds), and a device paired with node A
@@ -33,22 +33,22 @@
 #include "node_settings.h"
 #include "radio.h"
 #include "pico/cyw43_arch.h"
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 #include "net_link.h"
 #include "wifi.h"
 #endif
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
 #include "bootsel.h"
 #include "pairing.h"
 #include "usb_link.h"
-#if ROAMBA_OTA
+#if ROAMBT_OTA
 #include "ota.h"
 #include "resets.h"
 #endif
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 #include "node_page.h"
 #endif
 
@@ -60,7 +60,7 @@ enum {
     M1_LED_SLOW_MS  = 500,
     M1_LED_FAST_MS  = 100,
     M1_LED_CHECK_MS = 100, // how often a solid LED re-checks the state
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
 };
@@ -81,10 +81,10 @@ static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
     bool fast = node_settings_identifying();
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     fast = fast || pairing_button_busy();
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     fast = fast || node_page_setup_active(); // Wi-Fi setup network open
 #endif
     if (fast) {
@@ -132,21 +132,21 @@ static void m1_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
 
 int main(void)
 {
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     resets_init(); // first: why the last boot ended (docs/ota.md, "extra resets")
 #endif
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     usb_link_init(); // before stdio, which expects TinyUSB running
 #endif
     stdio_init_all();
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     usb_link_wait_for_console(M1_CONSOLE_WAIT_MS);
 #endif
 
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
-    printf("[m1] Roamba M1 address cloning, board %s, unique ID %s\n", ROAMBA_BOARD_NAME, board_id);
-#if ROAMBA_OTA
+    printf("[m1] Roam BT M1 address cloning, board %s, unique ID %s\n", ROAMBT_BOARD_NAME, board_id);
+#if ROAMBT_OTA
     resets_print();
 #endif
 
@@ -156,7 +156,7 @@ int main(void)
         return 1;
     }
 
-#if ROAMBA_DEBUG_HCI_DUMP
+#if ROAMBT_DEBUG_HCI_DUMP
     printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");
     hci_dump_init(hci_dump_embedded_stdout_get_instance());
 #endif
@@ -187,20 +187,20 @@ int main(void)
     btstack_run_loop_add_timer(&m1_led_timer);
 
     console_init();
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     resets_start();
     ota_init();
 #endif
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     bootsel_init(); // a short press pairs, a long one cancels (§17)
 #endif
     radio_start(); // Bluetooth on, unless switched off from the Nodes page
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     wifi_init();
     net_link_init();
     node_page_init(); // the node's own status page, and Wi-Fi setup (docs/gui-plan.md)
 #endif
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     // Last: the service's frames are handled from interrupt level (the
     // CYW43 background async context) as soon as this runs, and nothing above
     // may race with them. A SYNC that came in before ota_init() started the

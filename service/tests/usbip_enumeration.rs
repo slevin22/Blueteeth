@@ -14,8 +14,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use roamba::demo_devices;
-use roamba::server::{DeviceHandle, Server};
+use roambt::demo_devices;
+use roambt::server::{DeviceHandle, Server};
 
 // =============================================================================
 // Client helpers

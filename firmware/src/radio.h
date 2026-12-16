@@ -5,8 +5,8 @@
  * Kept in flash, so a disabled node stays disabled across restarts even
  * before the service talks to it.
  */
-#ifndef ROAMBA_RADIO_H
-#define ROAMBA_RADIO_H
+#ifndef ROAMBT_RADIO_H
+#define ROAMBT_RADIO_H
 
 #include <stdbool.h>
 

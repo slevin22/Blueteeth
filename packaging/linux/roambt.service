@@ -1,13 +1,13 @@
-# Roamba service, run as the signed-in user (as on Windows), from the user's
+# Roam BT service, run as the signed-in user (as on Windows), from the user's
 # own systemd manager. Installed to /usr/lib/systemd/user/ and enabled for
 # every user by the package (docs/packaging.md).
 [Unit]
-Description=Roamba service: Bluetooth devices from the nodes as virtual devices
-Documentation=file:///usr/share/doc/roamba/packaging.md
+Description=Roam BT service: Bluetooth devices from the nodes as virtual devices
+Documentation=file:///usr/share/doc/roambt/packaging.md
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/roamba-service
+ExecStart=/usr/bin/roambt-service
 Restart=on-failure
 RestartSec=5
 Environment=RUST_LOG=info

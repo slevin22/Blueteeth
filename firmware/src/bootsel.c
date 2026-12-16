@@ -18,10 +18,10 @@
 #include "hardware/structs/sio.h"
 #include "hardware/sync.h"
 #include "pairing.h"
-#if ROAMBA_OTA
+#if ROAMBT_OTA
 #include "ota.h"
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 #include "node_page.h"
 #endif
 
@@ -80,7 +80,7 @@ static bool __no_inline_not_in_flash_func(bootsel_read)(void)
 
 static void bootsel_on_timer(btstack_timer_source_t *timer)
 {
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     bool skip = ota_busy();
 #else
     bool skip = false;
@@ -99,7 +99,7 @@ static void bootsel_on_timer(btstack_timer_source_t *timer)
             if (!pairing_button_cancel()) {
                 printf("[bootsel] long press: nothing to cancel\n");
             }
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
         } else if (pressed && !bootsel_setup_done && now - bootsel_down_ms >= BOOTSEL_SETUP_MS) {
             bootsel_setup_done = true;
             node_page_setup_start(false);

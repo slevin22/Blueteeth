@@ -1,9 +1,14 @@
-# Roamba tunnel protocol, version 1
+# Roam BT tunnel protocol, version 1
 
 How a node and the service talk over the node's USB tunnel interface
 (plan §4.3). This file is the reference: the C code (`firmware/src/tunnel_*`)
 and the Rust code (`service/src/tunnel/`) both follow it, and both are tested
 against `vectors.txt` in this folder. Change all three together.
+
+The key and signature labels (`roamba v2 n2s`, `roamba discovery`, `roamba join v2 …`,
+`roamba-fw-sig-v1`) and the magics (`RMBA`, `RMBB`, `RMBJ`) come from the project's name before
+the rename to Roam BT. They are protocol, not branding, and stay byte-for-byte: nodes in the field
+and saved keys depend on them (`docs/rename.md`).
 
 ## 1. Transport
 
@@ -617,7 +622,7 @@ says the node needs firmware 0.10.
 | `0x09`–`0x0A` | Pairing from the BOOTSEL button, unknown devices | see §17 (firmware 0.11.10) |
 | `0x0B` | Find the service by its beacon | see §18 (firmware 0.11.11) |
 | `0x0C` | The node's own status page | u8: 0 off, 1 on (default). Firmware 0.11.15, Wi-Fi nodes. A read-only page on port 80 of the node's Wi-Fi address (docs/gui-plan.md, "Small setup and status page on each node"). Off closes the port; Wi-Fi setup from the BOOTSEL button (held 5 s) works either way. |
-| `0x0D` | Room name for the node's own page | UTF-8, 0–32 bytes, no NUL (default empty: the page says "Roamba node <last 4 of the serial>"). Firmware 0.11.15. Stored in flash only when it changes. The service should send the node's name (its room) when it differs from what the node lists. Too long or containing a NUL: skipped. |
+| `0x0D` | Room name for the node's own page | UTF-8, 0–32 bytes, no NUL (default empty: the page says "Roam BT node <last 4 of the serial>"). Firmware 0.11.15. Stored in flash only when it changes. The service should send the node's name (its room) when it differs from what the node lists. Too long or containing a NUL: skipped. |
 | `0x02` | Status light | u8: 0 off, 1 on (default) |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
@@ -965,7 +970,7 @@ A `beacon` line must encode to exactly those bytes and be accepted by that node 
 fields; a `reject` line must be refused by rules 1 and 2 (tampered, another node's, wrong size,
 wrong magic or version, port 0, or an address no service can have).
 
-## 19. Several Roamba computers (service only, no firmware change)
+## 19. Several Roam BT computers (service only, no firmware change)
 
 One computer, **main**, owns the nodes. Another computer running the service can **join**
 it; main then connects to the joined computer's node listener (§8, TCP port `network.port`,

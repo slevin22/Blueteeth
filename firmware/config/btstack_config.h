@@ -1,5 +1,5 @@
 /*
- * BTstack configuration for Roamba nodes.
+ * BTstack configuration for Roam BT nodes.
  *
  * BTstack reads this header by name. ENABLE_BLE and ENABLE_CLASSIC come from
  * the pico_btstack_ble / pico_btstack_classic CMake libraries. Values follow
@@ -17,9 +17,9 @@
 
 // BTstack's info log prints raw keys (log_info_key in sm.c, and the HCI dump
 // shows link keys and LTKs inside packets). Standards §1.2: never log keys,
-// so it is only on in debug builds made with -DROAMBA_DEBUG_HCI_DUMP=ON,
+// so it is only on in debug builds made with -DROAMBT_DEBUG_HCI_DUMP=ON,
 // whose logs must not be shared or kept.
-#if ROAMBA_DEBUG_HCI_DUMP
+#if ROAMBT_DEBUG_HCI_DUMP
 #define ENABLE_LOG_INFO
 #endif
 #define ENABLE_LOG_ERROR

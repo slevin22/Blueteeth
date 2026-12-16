@@ -21,7 +21,7 @@ and rumble reaches the controller.
 
 ## Procedure
 
-1. Node A on the new firmware, `roamba-service --stats` running, controller connected.
+1. Node A on the new firmware, `roambt-service --stats` running, controller connected.
 2. Windows Device Manager: the controller shows as **Xbox 360 Controller for Windows**.
 3. In a gamepad API test page (XInput, as games see it): press every button, move both
    sticks to every edge, pull both triggers fully. Check each control is the right one.

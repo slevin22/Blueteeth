@@ -38,9 +38,9 @@ enum {
     WIFI_SETUP_AFTER_MS = 3 * 60 * 1000,
 };
 
-// Our TLV tag for the stored network ("Roamba WiFi").
+// Our TLV tag for the stored network ("Roam WiFi").
 #define WIFI_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'I' << 8) | 'F')
-// The security mode that last joined the stored network ("Roamba WiFi Auth
+// The security mode that last joined the stored network ("Roam WiFi Auth
 // Mode"), one byte: tried first, so a restart doesn't spend 10 s or more on
 // each wrong mode (an update on trial must reach the service in time).
 #define WIFI_MODE_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'A' << 8) | 'M')
@@ -463,7 +463,7 @@ const char *wifi_setup_refused(void)
         return NULL;
     }
     if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_UP) {
-        return "Wi-Fi is connected; change it from the Roamba window";
+        return "Wi-Fi is connected; change it from the Roam BT window";
     }
     uint32_t down_ms = btstack_run_loop_get_time_ms() - wifi_up_ms;
     if (down_ms < WIFI_SETUP_AFTER_MS) {

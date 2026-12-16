@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Roam BT tray
+Comment=Roam BT status in the notification area
+Exec=roambt-tray
+Icon=roambt
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

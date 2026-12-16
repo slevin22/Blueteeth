@@ -803,7 +803,7 @@ mod tests {
         assert!(BondBook::decode(&extra).is_none());
         assert!(BondBook::decode(b"RMB2").is_none());
 
-        let dir = std::env::temp_dir().join(format!("roamba-bonds-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-bonds-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join(BOND_FILE);
         assert!(

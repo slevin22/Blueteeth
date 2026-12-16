@@ -15,8 +15,8 @@
  * Only in the tunnel image (it needs pairing.c).
  */
 
-#ifndef ROAMBA_BOOTSEL_H
-#define ROAMBA_BOOTSEL_H
+#ifndef ROAMBT_BOOTSEL_H
+#define ROAMBT_BOOTSEL_H
 
 // Starts reading the button. Call once, after the run loop is set up.
 void bootsel_init(void);

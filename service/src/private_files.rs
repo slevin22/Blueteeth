@@ -1,4 +1,4 @@
-//! Private files: the service's data folder (`%ProgramData%\Roamba` on
+//! Private files: the service's data folder (`%ProgramData%\RoamBT` on
 //! Windows) and the files in it, written so that other local users can
 //! neither read them nor plant files for the service to pick up.
 //!
@@ -49,20 +49,20 @@ pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 const UNTRUSTED_MARK: &str = ".untrusted-";
 
 /// The owner check: prints `<owner SID>\t<full path>` for the folder in
-/// `ROAMBA_CHECK_DIR` and everything inside, not descending into links.
+/// `ROAMBT_CHECK_DIR` and everything inside, not descending into links.
 #[cfg(windows)]
 const OWNER_SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $sid = [Security.Principal.SecurityIdentifier]
-function Show-RoambaItem($item) {
+function Show-RoamBtItem($item) {
   $owner = (Get-Acl -LiteralPath $item.FullName).GetOwner($sid).Value
   [Console]::Out.WriteLine($owner + [char]9 + $item.FullName)
   $link = $item.Attributes -band [IO.FileAttributes]::ReparsePoint
   if ($item.PSIsContainer -and -not $link) {
-    Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { Show-RoambaItem $_ }
+    Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { Show-RoamBtItem $_ }
   }
 }
-Show-RoambaItem (Get-Item -LiteralPath $env:ROAMBA_CHECK_DIR -Force)
+Show-RoamBtItem (Get-Item -LiteralPath $env:ROAMBT_CHECK_DIR -Force)
 ";
 
 /// Starts a process with no console window.
@@ -96,7 +96,7 @@ pub fn folder_protected() -> bool {
     PROTECTED.load(Ordering::Relaxed)
 }
 
-/// The data folder: `%ProgramData%\Roamba` on Windows; `None` elsewhere
+/// The data folder: `%ProgramData%\RoamBT` on Windows; `None` elsewhere
 /// (each file there is made owner-only as it's written).
 #[must_use]
 pub fn data_folder() -> Option<PathBuf> {
@@ -104,7 +104,7 @@ pub fn data_folder() -> Option<PathBuf> {
         return None;
     }
     let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(base).join("Roamba"))
+    Some(PathBuf::from(base).join("RoamBT"))
 }
 
 /// Whether `path`, or a folder it is in, was found untrusted and couldn't
@@ -276,7 +276,7 @@ pub fn protect_data_folder() {
             );
         } else {
             error!(
-                "data folder {} ISN'T PROTECTED: other users of this PC may read Roamba's keys \
+                "data folder {} ISN'T PROTECTED: other users of this PC may read Roam BT's keys \
                  or plant files in it (see the warnings above)",
                 root.display()
             );
@@ -449,7 +449,7 @@ mod windows {
                 "-Command",
                 OWNER_SCRIPT,
             ])
-            .env("ROAMBA_CHECK_DIR", root);
+            .env("ROAMBT_CHECK_DIR", root);
         let output = run(command).map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err(format!(
@@ -543,7 +543,7 @@ mod tests {
 
     fn temporary_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("roamba-private-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("roambt-private-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         create_dir(&dir).unwrap();
         dir
@@ -627,12 +627,12 @@ mod tests {
 
     #[test]
     fn the_icacls_arguments_are_by_sid() {
-        let root = Path::new(r"C:\ProgramData\Roamba");
+        let root = Path::new(r"C:\ProgramData\RoamBT");
         let sid = "S-1-5-21-1-2-3-1001";
         assert_eq!(
             icacls_protect_args(root, sid),
             [
-                r"C:\ProgramData\Roamba",
+                r"C:\ProgramData\RoamBT",
                 "/inheritance:r",
                 "/grant:r",
                 "*S-1-5-21-1-2-3-1001:(OI)(CI)F",
@@ -644,7 +644,7 @@ mod tests {
         );
         assert_eq!(
             icacls_reset_args(root),
-            [r"C:\ProgramData\Roamba", "/reset", "/T", "/C", "/Q"].map(OsString::from)
+            [r"C:\ProgramData\RoamBT", "/reset", "/T", "/C", "/Q"].map(OsString::from)
         );
     }
 
@@ -657,18 +657,18 @@ mod tests {
         assert_eq!(parse_whoami("\"oak\\ana\",\"nobody\""), None);
         assert_eq!(parse_whoami(""), None);
         let owners = parse_owners(
-            "S-1-5-21-1-1103\tC:\\ProgramData\\Roamba\r\nS-1-5-32-545\tC:\\ProgramData\\Roamba\\x y\r\nbad line\n",
+            "S-1-5-21-1-1103\tC:\\ProgramData\\RoamBT\r\nS-1-5-32-545\tC:\\ProgramData\\RoamBT\\x y\r\nbad line\n",
         );
         assert_eq!(
             owners,
             vec![
                 (
                     "S-1-5-21-1-1103".to_owned(),
-                    PathBuf::from(r"C:\ProgramData\Roamba")
+                    PathBuf::from(r"C:\ProgramData\RoamBT")
                 ),
                 (
                     "S-1-5-32-545".to_owned(),
-                    PathBuf::from(r"C:\ProgramData\Roamba\x y")
+                    PathBuf::from(r"C:\ProgramData\RoamBT\x y")
                 ),
             ]
         );

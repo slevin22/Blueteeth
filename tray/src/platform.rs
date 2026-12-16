@@ -34,17 +34,23 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The tray's entry under [`RUN_KEY`].
 #[cfg(target_os = "windows")]
-const RUN_VALUE: &str = "Roamba tray";
+const RUN_VALUE: &str = "Roam BT tray";
+
+/// The tray's entry under [`RUN_KEY`] before the rename to Roam BT
+/// (docs/rename.md): moved to [`RUN_VALUE`], and removed whenever that is
+/// written or removed.
+#[cfg(target_os = "windows")]
+const OLD_RUN_VALUE: &str = "Roamba tray";
 
 /// The name notifications are shown under. Windows shows toasts only for a
 /// known app ID; an unpackaged program makes one known by naming it here,
 /// for this user only.
 #[cfg(target_os = "windows")]
-const APP_ID: &str = "Roamba.Tray";
+const APP_ID: &str = "RoamBT.Tray";
 
 /// Where [`APP_ID`] is described to Windows.
 #[cfg(target_os = "windows")]
-const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Roamba.Tray";
+const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\RoamBT.Tray";
 
 /// Starts a console program without a console window flashing up.
 #[cfg(target_os = "windows")]
@@ -52,7 +58,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The XDG autostart entry's file name, the same in the package's system
 /// folder and the user's.
-pub const AUTOSTART_FILE: &str = "roamba-tray.desktop";
+pub const AUTOSTART_FILE: &str = "roambt-tray.desktop";
 
 /// Where the package puts the autostart entry for every user.
 pub const SYSTEM_AUTOSTART_DIR: &str = "/etc/xdg/autostart";
@@ -77,8 +83,8 @@ const TOAST_SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
 [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
 $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
 $lines = $xml.GetElementsByTagName('text'); \
-[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:ROAMBA_TOAST_TITLE)); \
-[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:ROAMBA_TOAST_BODY)); \
+[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:ROAMBT_TOAST_TITLE)); \
+[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:ROAMBT_TOAST_BODY)); \
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)";
 
@@ -160,14 +166,14 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
 }
 
 /// The installed service beside the tray program `tray_exe`
-/// (`roamba-service.exe` in the same folder, as the installer lays them
+/// (`roambt-service.exe` in the same folder, as the installer lays them
 /// out).
 #[must_use]
 pub fn service_beside(tray_exe: &Path) -> PathBuf {
     tray_exe.with_file_name(if cfg!(target_os = "windows") {
-        "roamba-service.exe"
+        "roambt-service.exe"
     } else {
-        "roamba-service"
+        "roambt-service"
     })
 }
 
@@ -213,22 +219,25 @@ pub fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
 }
 
 /// The folder the service keeps its window token in and the tray its
-/// first-run file: `%LOCALAPPDATA%\Roamba` on Windows,
-/// `~/.local/share/roamba` elsewhere (as the service). `None` without that
-/// variable.
+/// first-run file: `%LOCALAPPDATA%\RoamBT` on Windows,
+/// `~/.local/share/roambt` elsewhere (as the service); the old folder from
+/// before the rename while it hasn't moved yet ([`crate::rename`]). `None`
+/// without that variable.
 #[must_use]
 pub fn data_dir() -> Option<PathBuf> {
+    Some(crate::rename::pick_data_dir(&data_base()?))
+}
+
+/// The folder [`data_dir`] is in: `%LOCALAPPDATA%` on Windows,
+/// `~/.local/share` elsewhere.
+#[must_use]
+pub fn data_base() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(base).join("Roamba"))
+        Some(PathBuf::from(base))
     } else {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-        Some(
-            PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("roamba"),
-        )
+        Some(PathBuf::from(home).join(".local").join("share"))
     }
 }
 
@@ -256,9 +265,9 @@ pub fn autostart_entry(exe: &Path, enabled: bool) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let mut text = format!(
-        "[Desktop Entry]\nType=Application\nName=Roamba tray\n\
-         Comment=Roamba status in the notification area\nExec=\"{quoted}\"\n\
-         Icon=roamba\nTerminal=false\nNoDisplay=true\n\
+        "[Desktop Entry]\nType=Application\nName=Roam BT tray\n\
+         Comment=Roam BT status in the notification area\nExec=\"{quoted}\"\n\
+         Icon=roambt\nTerminal=false\nNoDisplay=true\n\
          X-GNOME-Autostart-enabled={enabled}\n"
     );
     if !enabled {
@@ -305,7 +314,7 @@ pub fn open_url(url: &str) -> io::Result<()> {
 }
 
 /// Names the tray's app ID for Windows (once per run), so its toasts show
-/// as "Roamba". Only this user's settings are touched.
+/// as "Roam BT". Only this user's settings are touched.
 #[cfg(target_os = "windows")]
 fn register_app_id() -> bool {
     static DONE: OnceLock<bool> = OnceLock::new();
@@ -319,7 +328,7 @@ fn register_app_id() -> bool {
                 "/t",
                 "REG_SZ",
                 "/d",
-                "Roamba",
+                "Roam BT",
                 "/f",
             ])
             .stdout(Stdio::null())
@@ -357,8 +366,8 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
                 "-Command",
                 &TOAST_SCRIPT.replace("{APP_ID}", APP_ID),
             ])
-            .env("ROAMBA_TOAST_TITLE", title)
-            .env("ROAMBA_TOAST_BODY", body)
+            .env("ROAMBT_TOAST_TITLE", title)
+            .env("ROAMBT_TOAST_BODY", body)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -369,7 +378,7 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
     #[cfg(not(target_os = "windows"))]
     {
         Command::new("notify-send")
-            .args(["--app-name=Roamba", "--icon=roamba", "--", title, body])
+            .args(["--app-name=Roam BT", "--icon=roambt", "--", title, body])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -403,6 +412,50 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
+/// Moves the sign-in entry from its name before the rename to Roam BT
+/// (docs/rename.md) to the new one, keeping whether it is on. `Ok(true)`
+/// if there was one to move.
+///
+/// # Errors
+///
+/// If it couldn't be moved.
+pub fn migrate_autostart() -> io::Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        let old = Command::new("reg.exe")
+            .args(["query", RUN_KEY, "/v", OLD_RUN_VALUE])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|status| status.success());
+        if !old {
+            return Ok(false);
+        }
+        // An old entry means it was on; writing the new one removes it.
+        set_autostart(true)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let Some(dir) = user_autostart_dir(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        ) else {
+            return Ok(false);
+        };
+        let old = dir.join(crate::rename::OLD_AUTOSTART_FILE);
+        let Ok(text) = std::fs::read_to_string(&old) else {
+            return Ok(false);
+        };
+        if !dir.join(AUTOSTART_FILE).exists() {
+            set_autostart(autostart_entry_enabled(&text))?;
+        }
+        std::fs::remove_file(old)?;
+        Ok(true)
+    }
+}
+
 /// Makes the tray start at sign-in, or stops it doing so. Only this user's
 /// sign-in is affected; no admin rights are needed.
 ///
@@ -426,6 +479,13 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()?;
+        // The old name's entry goes either way (it may not be there).
+        let _ = Command::new("reg.exe")
+            .args(["delete", RUN_KEY, "/v", OLD_RUN_VALUE, "/f"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
         if status.success() {
             Ok(())
         } else {
@@ -465,22 +525,22 @@ mod tests {
 
     #[test]
     fn the_service_is_looked_for_beside_the_tray() {
-        let service = service_beside(Path::new("app").join("roamba-tray.exe").as_path());
+        let service = service_beside(Path::new("app").join("roambt-tray.exe").as_path());
         let name = if cfg!(target_os = "windows") {
-            "roamba-service.exe"
+            "roambt-service.exe"
         } else {
-            "roamba-service"
+            "roambt-service"
         };
         assert_eq!(service, Path::new("app").join(name));
     }
 
     #[test]
     fn autostart_entries_start_or_hide() {
-        let on = autostart_entry(Path::new("/usr/bin/roamba-tray"), true);
+        let on = autostart_entry(Path::new("/usr/bin/roambt-tray"), true);
         assert!(on.starts_with("[Desktop Entry]\n"));
-        assert!(on.contains("Exec=\"/usr/bin/roamba-tray\"\n"));
+        assert!(on.contains("Exec=\"/usr/bin/roambt-tray\"\n"));
         assert!(autostart_entry_enabled(&on));
-        let off = autostart_entry(Path::new("/usr/bin/roamba-tray"), false);
+        let off = autostart_entry(Path::new("/usr/bin/roambt-tray"), false);
         assert!(off.contains("Hidden=true\n"));
         assert!(!autostart_entry_enabled(&off));
         let odd = autostart_entry(Path::new("/opt/a \"b\""), true);
@@ -489,7 +549,7 @@ mod tests {
 
     #[test]
     fn the_users_autostart_entry_wins_over_the_packages() {
-        let on = "[Desktop Entry]\nExec=roamba-tray\n";
+        let on = "[Desktop Entry]\nExec=roambt-tray\n";
         let off = "[Desktop Entry]\nHidden=true\n";
         assert!(xdg_autostart_enabled(None, Some(on)));
         assert!(!xdg_autostart_enabled(Some(off), Some(on)));
@@ -517,7 +577,7 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)] // tests fail loudly by design
     fn programs_are_found_on_the_path() {
-        let dir = std::env::temp_dir().join(format!("roamba-path-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("chromium"), "").unwrap();
         let path = std::env::join_paths([PathBuf::from("nowhere"), dir.clone()]).unwrap();

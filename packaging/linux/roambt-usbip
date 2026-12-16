@@ -1,26 +1,26 @@
 #!/bin/bash
-# Run by roamba-usbip@<port>-<busid>.service (as root): attaches or
-# detaches one Roamba virtual device, always from a USB/IP server on
-# 127.0.0.1 (the Roamba service's own, on its advanced.usbip_port). Not
+# Run by roambt-usbip@<port>-<busid>.service (as root): attaches or
+# detaches one Roam BT virtual device, always from a USB/IP server on
+# 127.0.0.1 (the Roam BT service's own, on its advanced.usbip_port). Not
 # setuid; nothing but systemd runs it.
 #
-#   roamba-usbip attach <port>-<busid>
-#   roamba-usbip detach <port>-<busid>
+#   roambt-usbip attach <port>-<busid>
+#   roambt-usbip detach <port>-<busid>
 set -euo pipefail
 
-usage() { echo "usage: roamba-usbip attach|detach <port>-<busid>" >&2; exit 2; }
+usage() { echo "usage: roambt-usbip attach|detach <port>-<busid>" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage
 action=$1
 if [[ ! $2 =~ ^([0-9]{1,5})-([0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6})$ ]]; then
-    echo "roamba-usbip: bad port or bus ID" >&2
+    echo "roambt-usbip: bad port or bus ID" >&2
     exit 2
 fi
 port=$((10#${BASH_REMATCH[1]}))
 busid=${BASH_REMATCH[2]}
-((port >= 1 && port <= 65535)) || { echo "roamba-usbip: bad port" >&2; exit 2; }
+((port >= 1 && port <= 65535)) || { echo "roambt-usbip: bad port" >&2; exit 2; }
 
 usbip=$(command -v usbip || true)
-[[ -n $usbip ]] || { echo "roamba-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
+[[ -n $usbip ]] || { echo "roambt-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
 
 case $action in
 attach)

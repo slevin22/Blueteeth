@@ -148,7 +148,7 @@ fn pair(
 // Public API
 // =============================================================================
 
-/// Every Roamba node on USB.
+/// Every Roam BT node on USB.
 ///
 /// # Errors
 /// [`LinkError::Usb`] if USB devices can't be listed.

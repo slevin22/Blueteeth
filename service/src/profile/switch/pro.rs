@@ -91,7 +91,7 @@ const HID_INTERFACE: InterfaceClass = InterfaceClass {
     protocol: 0x00,
 };
 
-/// Roamba's Pro Controller report descriptor. Report 0x30 is described as
+/// Roam BT's Pro Controller report descriptor. Report 0x30 is described as
 /// it is laid out (24 buttons, four 12-bit stick axes, then vendor bytes),
 /// so even plain DirectInput reads the buttons and sticks; 0x21, 0x81 and
 /// the outputs are vendor data, 63 bytes each, as on the real controller.
@@ -202,7 +202,7 @@ pub fn device(dev: &DevConnected, pad: Arc<Mutex<Pad>>) -> Result<VirtualDevice,
         },
         configuration,
         strings: vec![
-            "Roamba".into(),
+            "Roam BT".into(),
             "Pro Controller".into(),
             passthrough::serial(dev),
         ],

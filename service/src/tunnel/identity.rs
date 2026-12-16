@@ -105,7 +105,7 @@ pub struct Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum UseError {
     /// The service hasn't taken a shared identity from any node yet.
-    #[error("Roamba doesn't have the shared Bluetooth address yet; connect a node that has it")]
+    #[error("Roam BT doesn't have the shared Bluetooth address yet; connect a node that has it")]
     NoShared,
     /// The node never reported its identity (not connected, or older firmware).
     #[error("Needs node firmware 0.10.1 — update it from the Firmware page")]
@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn the_file_round_trips_and_hides_keys() {
-        let dir = std::env::temp_dir().join(format!("roamba-identity-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-identity-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join(IDENTITY_FILE);
         assert!(IdentityBook::load(&path)

@@ -1,4 +1,4 @@
-# Nintendo controllers: research for Roamba family profiles
+# Nintendo controllers: research for Roam BT family profiles
 
 Researched 2026-12-15. Byte layouts are given in my own words and tables. Source tags in
 brackets refer to the Sources section at the end (for example [DN-BT], [SDL-SW]). Anything
@@ -6,7 +6,7 @@ not confirmed from a source is marked **UNCONFIRMED**.
 
 ## Summary (easiest first)
 
-| # | Controller | BT type | What Roamba needs | Blockers / big unknowns |
+| # | Controller | BT type | What Roam BT needs | Blockers / big unknowns |
 |---|---|---|---|---|
 | 1 | **Switch Pro Controller** | Classic HID | Existing `hid_host` path is enough. Service puts the controller in 0x30 mode at connect, caches device info and SPI calibration, then presents a virtual USB `057E:2009`. It emulates the USB-only `0x80` handshake locally and passes `0x01`/`0x10` output and `0x21` replies through. | No GET_REPORT is needed: the protocol is output report then input `0x21` reply. Must answer USB-only `0x80 xx` commands locally (no BT equivalent). Must meet SDL's ~100 ms reply window, or answer cached subcommands locally. Must rate-limit subcommands toward BT. |
 | 2 | **NSO SNES / N64 / Genesis** | Classic HID | Same code as Pro. Device type byte 0x0B/0x0C/0x0D. No IMU, so skip IMU calibration. Wired USB PIDs exist (`0x2017`, `0x2019`, `0x201E`). | Wired USB behaviour of these pads (does `0x80` handshake work?) is **UNCONFIRMED**. Genesis reports PID `0x2017` over BT [HN]. |
@@ -103,7 +103,7 @@ reports [SDL-SW]. Layout per [DN-BT]:
 
 - Neutral rumble: `00 01 40 40 00 01 40 40` [DN-BT][SDL-SW]. Each 4-byte side packs a 9-bit
   high-band frequency/amplitude pair and a low-band pair. The encoding tables are in dekuNukem
-  `rumble_data_table.md`. **Roamba does not need to encode rumble for Switch 1.** USB and BT use
+  `rumble_data_table.md`. **Roam BT does not need to encode rumble for Switch 1.** USB and BT use
   identical bytes, so pass them through.
 - Other output IDs: 0x11 (MCU/NFC/IR request plus rumble), 0x12 (unknown), 0x03 (MCU firmware
   update). Do not forward 0x03 [DN-BT].
@@ -180,7 +180,7 @@ Notes:
 - **0x3F simple report** (BT default) [DN-BT][SDL-SW]: byte 1-2 buttons (byte 1: Down, Right,
   Left, Up, SL, SR in the Joy-Con sideways layout; byte 2: Minus, Plus, LS, RS, Home, Capture,
   L/R, ZL/ZR). Byte 3 is the hat (8 = neutral). Bytes 4-7 are the left stick and 8-11 the right
-  stick as u16 LE (Pro only; Joy-Cons fill). Roamba should not present 0x3F on USB. It should
+  stick as u16 LE (Pro only; Joy-Cons fill). Roam BT should not present 0x3F on USB. It should
   switch the controller to 0x30 at connect.
 
 ### 2.5 0x02 device info reply data (at 0x21 byte 15) [DN-SUB]
@@ -308,7 +308,7 @@ the name is from memory and **UNCONFIRMED** from the fetched excerpt. Vertical m
 `SDL_HINT_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS`. Steam combines Joy-Cons via a user gesture in the UI
 (**UNCONFIRMED** detail).
 
-**Options for Roamba:**
+**Options for Roam BT:**
 1. (Recommended to try first) Present each Joy-Con as its own virtual USB HID device `057E:2006` /
    `2007`, reusing the Pro descriptor with product string "Joy-Con (L)"/"(R)", and implement the
    §3.2 handshake with type 1/2. SDL will open it as a USB Switch device, since its USB-vs-BT
@@ -390,7 +390,7 @@ spacing, each step waiting for its 0x21 reply:
   bits [HN]. SDL special-cases "HORI Wireless Switch Pad" (`0F0D:00F6`) and the PDP RealMz Wireless
   (`0E6F:018C`, no IMU) [SDL-SW][SDL-IDS]. Many wired PowerA/HORI Switch pads are plain HID
   gamepads (e.g. `20D6:xxxx`), not the Pro protocol, and are best treated as generic HID.
-- Rule for Roamba: identify the Switch protocol by trying 0x02 device info after connect. If it
+- Rule for Roam BT: identify the Switch protocol by trying 0x02 device info after connect. If it
   answers, use the Switch family profile with the reported type. If not, fall back to generic HID.
 
 ## 8. Wii U Pro Controller and Wii Remote (brief)
@@ -464,10 +464,10 @@ spacing, each step waiting for its 0x21 reply:
   4. 0x15/0x03: commit to flash 0x1FA000.
 
   How the LTK is then used for link encryption on reconnect (standard LL encryption with that LTK?)
-  is **UNCONFIRMED**. Roamba could skip pairing and require the user to press sync for each
+  is **UNCONFIRMED**. Roam BT could skip pairing and require the user to press sync for each
   connect; reconnection-on-button-press is then not available.
 - Windows' own BT stack gives a 60 ms interval (about 16 Hz), so native Windows BLE is poor. This
-  is why Steam/SDL have no BT support yet. Roamba's Pico host avoids this.
+  is why Steam/SDL have no BT support yet. Roam BT's Pico host avoids this.
 
 ### 9.3 Command protocol (same over USB bulk and BLE) [NDR-CMD][SDL-SW2]
 
@@ -525,7 +525,7 @@ descriptor having report IDs).
   Switch 1. Mouse 0x10 (Joy-Con). Magnetometer 0x19. Battery mV 0x1F. Charge 0x21. Motion at 0x2A:
   u32 µs timestamp, int16 temperature, accel XYZ (±8 G, 8/32767 G per LSB), gyro XYZ (±2000 dps).
   GC triggers 0x3C/0x3D.
-  **Report 0x05 has a documented IMU layout and is the best one for Roamba to request.**
+  **Report 0x05 has a documented IMU layout and is the best one for Roam BT to request.**
 - **0x07 / 0x08 / 0x09 / 0x0A:** u8 counter, power byte (bit 0 external, bit 1 charging, bits 2-5
   level 0-9), 2-3 bytes buttons, 12-bit sticks at 0x05/0x08, then a motion length byte and a
   motion blob. GC triggers are at 0x0C/0x0D in 0x0A. SDL (USB) selects these device-specific
@@ -590,7 +590,7 @@ because the Switch 1 path is mature.
 | AlexmChadwick/Switch-2-Controller-Helper | macOS BLE → virtual HID | motion/rumble incomplete per author |
 | espp `switch2_pro` (ESP32) | BLE peripheral emulating a Pro 2 to a Switch 2 | the opposite direction, but confirms GATT/pairing details |
 
-No mainstream PC-side BLE host implementation exists yet. Roamba would be among the first, so
+No mainstream PC-side BLE host implementation exists yet. Roam BT would be among the first, so
 expect to work from ndeadly's docs and SDL's USB driver as the report/command reference.
 
 ---
@@ -696,7 +696,7 @@ combine-hint name, and Switch 2 rumble and motion encoding).
 - To games, Steam exposes a combined pair as one virtual XInput or Steam Input controller, with
   gyro available to Steam Input.
 
-### 12.3 What Roamba should present
+### 12.3 What Roam BT should present
 
 | Option | Virtual USB device(s) | Pros | Cons |
 |---|---|---|---|
@@ -801,7 +801,7 @@ Other facts:
 - Defaults when converting XInput-style rumble: hid-nintendo uses LF 160 Hz / HF 320 Hz [HN];
   SDL uses its own default codes [SDL-SW]. Send at most every about 15-50 ms (SDL 30 ms,
   hid-nintendo 50 ms). After stopping, send several zero-amplitude packets (hid-nintendo sends 5).
-- **For Roamba (Option A or B) no encoding is needed.** Hosts send already-encoded bytes. Pass
+- **For Roam BT (Option A or B) no encoding is needed.** Hosts send already-encoded bytes. Pass
   them through per actuator half.
 
 ---
@@ -820,7 +820,7 @@ Other facts:
   wake/reconnect** to the host. Without it, the user presses sync to reconnect each time
   (**UNCONFIRMED** whether an unpaired Joy-Con 2 reconnects to a non-console host by itself after
   a button press; probably not).
-- If Roamba implements 0x15 pairing, the node must later handle reconnection: the controller
+- If Roam BT implements 0x15 pairing, the node must later handle reconnection: the controller
   sends a "reconnection" advert containing the stored host address. Whether the link is then
   encrypted with the LTK via standard LL encryption (and BTstack would need that LTK injected
   into its LE device DB) is **UNCONFIRMED**.
@@ -1002,7 +1002,7 @@ Scales:
 No ESP32 or Pico **host** implementation for Joy-Con 2 was found. BlueRetro support for Switch 2
 is **UNCONFIRMED** (not checked).
 
-### 13.8 Recommended Roamba plan for the Joy-Con 2 pair
+### 13.8 Recommended Roam BT plan for the Joy-Con 2 pair
 
 1. **Firmware:**
    - Add an LE "Nintendo S2" client path. Scan filter: company 0x0553, VID 057E. No SMP.

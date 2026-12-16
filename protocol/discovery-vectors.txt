@@ -1,4 +1,4 @@
-# Roamba discovery beacon vectors (protocol/tunnel.md §18).
+# Roam BT discovery beacon vectors (protocol/tunnel.md §18).
 # Generated once by an independent script (Python hmac/hashlib); the C and Rust code must both agree.
 # kdisc  <node key hex> <K_disc hex>                      K_disc = HMAC-SHA256(node key, "roamba discovery")
 # beacon <name> <serial> <node key hex> <a.b.c.d> <port> <timestamp> <nonce hex> <beacon hex>   accepted, with these fields

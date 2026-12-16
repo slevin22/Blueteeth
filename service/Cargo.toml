@@ -1,13 +1,13 @@
 [package]
-name = "roamba-service"
+name = "roambt-service"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Roamba host service: presents Bluetooth devices tunnelled from the nodes as virtual devices (USB/IP on Windows, uhid on Linux)"
+description = "Roam BT host service: presents Bluetooth devices tunnelled from the nodes as virtual devices (USB/IP on Windows, uhid on Linux)"
 license = "MIT"
 
 [lib]
-name = "roamba"
+name = "roambt"
 path = "src/lib.rs"
 
 [[bin]]
@@ -15,8 +15,8 @@ name = "usbip-demo"
 path = "src/bin/usbip-demo.rs"
 
 [[bin]]
-name = "roamba-service"
-path = "src/bin/roamba-service.rs"
+name = "roambt-service"
+path = "src/bin/roambt-service.rs"
 
 [[bin]]
 name = "tunnel-check"
@@ -26,12 +26,12 @@ path = "src/bin/tunnel-check.rs"
 # (packaging/containers/multi-computer): a fake node over the network link.
 # Only with `--features fake-node`; never in a release or a package.
 [[bin]]
-name = "roamba-fake-node"
+name = "roambt-fake-node"
 path = "src/bin/fake-node.rs"
 required-features = ["fake-node"]
 
 [features]
-# Builds `roamba-fake-node` (above). No code in the library depends on it.
+# Builds `roambt-fake-node` (above). No code in the library depends on it.
 fake-node = []
 
 [dependencies]

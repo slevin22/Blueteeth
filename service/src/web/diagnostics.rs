@@ -1,7 +1,7 @@
 //! The diagnostics file (docs/gui-plan.md §4.9 and §9, "Pairings file,
 //! diagnostics and reset"): one plain UTF-8 text file for a bug report,
 //! written by the service to the owner's Documents folder as
-//! `Roamba diagnostics YYYY-MM-DD HHMM.txt` (UTC). Not a zip: that would
+//! `Roam BT diagnostics YYYY-MM-DD HHMM.txt` (UTC). Not a zip: that would
 //! need a new crate, and text can be read and checked before it's sent.
 //!
 //! It holds: the service's version, the system and uptime; each node
@@ -81,7 +81,7 @@ impl Shared {
     pub fn save_diagnostics(&self, dir: &Path) -> Result<Value, Refused> {
         let now = SystemTime::now();
         let text = self.diagnostics_text(now);
-        let stem = format!("Roamba diagnostics {}", minute_stamp(now));
+        let stem = format!("Roam BT diagnostics {}", minute_stamp(now));
         let path = write_new(dir, &stem, &text).map_err(|e| {
             warn!(
                 "window: can't write the diagnostics file in {}: {e}",
@@ -117,9 +117,9 @@ impl Shared {
         let devices = state["devices"].as_array().unwrap_or(&empty);
 
         let mut out = String::new();
-        let _ = writeln!(out, "Roamba diagnostics");
+        let _ = writeln!(out, "Roam BT diagnostics");
         let _ = writeln!(out, "Written {} (UTC)", rfc3339(now));
-        let _ = writeln!(out, "Service roamba-service {VERSION}");
+        let _ = writeln!(out, "Service roambt-service {VERSION}");
         let _ = writeln!(
             out,
             "System {} {} ({})",
@@ -498,7 +498,7 @@ mod tests {
             url: "/api/v1/nodes/AB12/wifi".into(),
             headers: vec![
                 ("Host".into(), "127.0.0.1:47800".into()),
-                ("X-Roamba-Token".into(), TOKEN.into()),
+                ("X-RoamBT-Token".into(), TOKEN.into()),
             ],
             body: json!({"ssid": "HomeNet", "password": PASSWORD})
                 .to_string()
@@ -520,18 +520,18 @@ mod tests {
         logs.push("info", "node AB12: Wi-Fi joined HomeNet".into());
         logs.push("warn", "something odd".into());
 
-        let dir = std::env::temp_dir().join(format!("roamba-diag-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-diag-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let saved = shared.save_diagnostics(&dir).unwrap();
         let path = saved["path"].as_str().unwrap();
-        assert!(path.contains("Roamba diagnostics ") && path.ends_with(".txt"));
+        assert!(path.contains("Roam BT diagnostics ") && path.ends_with(".txt"));
         let again = shared.save_diagnostics(&dir).unwrap();
         assert_ne!(again["path"], saved["path"], "never overwritten");
         let text = fs::read_to_string(path).unwrap();
 
         for wanted in [
-            "Service roamba-service",
+            "Service roambt-service",
             "Node AB12 (AB12)",
             "firmware 0.11.0",
             "link usb",

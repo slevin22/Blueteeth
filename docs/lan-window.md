@@ -21,7 +21,7 @@ only with `Content-Length` (no chunked uploads); idle keep-alive connections clo
 
 **Certificate** (`service/src/web/lan_cert.rs`). Made by `rcgen` on first use: ECDSA P-256,
 valid 800 days, SANs this PC's name (`name`, `name.local`) and its LAN IPv4 addresses. Kept in
-`%ProgramData%\Roamba\secrets\lan-window-cert.json` (written with `write_private`). Every 30 s
+`%ProgramData%\RoamBT\secrets\lan-window-cert.json` (written with `write_private`). Every 30 s
 the listener looks at the addresses; if one appears that the certificate doesn't name (or the
 certificate is within 30 days of its end), a new one is made, and phones warn again once. The
 Network page shows its SHA-256 fingerprint to compare with the phone's warning page.
@@ -30,13 +30,13 @@ Network page shows its SHA-256 fingerprint to compare with the phone's warning p
 the code shown on the PC". On the PC, Network → "Sign in a phone or tablet" shows a 6-digit code
 (`POST /api/v1/lan/code`, this PC only; only that answer holds it): valid 2 minutes, single use,
 void after 5 wrong tries. Each address may try 10 codes per 10 minutes (right or wrong), then
-gets 429. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-roamba` = a random 256-bit id
+gets 429. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-roambt` = a random 256-bit id
 (`Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age` 30 days). Only its SHA-256 is kept, in
 `secrets\lan-sessions.json`, with a summary of the browser ("Safari on iPhone"; never the full
 user agent), its address and last-seen time (written at most every 5 minutes). Sessions end 30
 days after sign-in (not renewed), on "Sign out this device", or on Remove under Network →
 "Signed-in devices" (its live page is cut off within a second). The tray shows "A device signed
-in to Roamba" when a new session appears, unless its notifications are off.
+in to Roam BT" when a new session appears, unless its notifications are off.
 
 **Checks on the network** (`Window::screen_lan`, before the body is read):
 
@@ -59,7 +59,7 @@ local until it is listed (`lan::lan_allowed`).
 2. Windows Firewall: the service needs an inbound rule for TCP 47801 on the Private profile
    (Windows asks the first time the service listens if it runs as a normal program; a service
    running as SYSTEM gets no prompt). As administrator:
-   `netsh advfirewall firewall add rule name="Roamba window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private`
+   `netsh advfirewall firewall add rule name="Roam BT window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private`
 3. On the phone, open the address. The browser warns the connection isn't private; open the
    certificate's details, check the SHA-256 fingerprint matches the PC's, then go on.
 4. On the PC: Network → "Show a sign-in code"; type it on the phone.

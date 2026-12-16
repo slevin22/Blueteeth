@@ -9,7 +9,7 @@
 #include "btstack_tlv.h"
 #include "identity.h"
 
-// "Roamba Radio Off": present (1) while Bluetooth is switched off.
+// "Roam Radio Off": present (1) while Bluetooth is switched off.
 #define RADIO_OFF_TAG (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'O' << 8) | 'F')
 
 static bool radio_on = true;

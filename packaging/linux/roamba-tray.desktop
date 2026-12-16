@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Roamba tray
-Comment=Roamba status in the notification area
-Exec=roamba-tray
-Icon=roamba
-Terminal=false
-NoDisplay=true
-X-GNOME-Autostart-enabled=true

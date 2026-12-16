@@ -4,8 +4,8 @@
 //!
 //! The settings' `advanced.log_detail` adds the service's debug lines
 //! (`detailed`) at once, and `advanced.keep_logs_days` writes every kept
-//! line to a daily file, `roamba-YYYY-MM-DD.log` (UTC dates) under
-//! `%ProgramData%\Roamba\logs\`, deleting files older than that many days
+//! line to a daily file, `roambt-YYYY-MM-DD.log` (UTC dates) under
+//! `%ProgramData%\RoamBT\logs\`, deleting files older than that many days
 //! (0: no files). Nothing the service logs at any level carries keys,
 //! passwords or the window token: their types print without them.
 //!
@@ -39,9 +39,13 @@ use super::time::{civil_from_days, rfc3339};
 /// Lines kept.
 pub const CAPACITY: usize = 500;
 
-/// Lines from targets starting with this are kept (the library `roamba`
-/// and the binary `roamba_service`).
-const TARGET_PREFIX: &str = "roamba";
+/// Lines from targets starting with this are kept (the library `roambt`
+/// and the binary `roambt_service`).
+const TARGET_PREFIX: &str = "roambt";
+
+/// The daily files' names start with one of these: `roambt-`, or `roamba-`
+/// from before the rename to Roam BT (docs/rename.md), still pruned.
+const FILE_PREFIXES: [&str; 2] = ["roambt-", "roamba-"];
 
 // =============================================================================
 // Types
@@ -224,7 +228,7 @@ impl LogRing {
 
 impl Capture {
     /// Installs the logger for the process: `RUST_LOG` chooses what is
-    /// written (default `info`), and the ring gets `roamba` info and above.
+    /// written (default `info`), and the ring gets `roambt` info and above.
     ///
     /// # Errors
     /// If a logger is already installed.
@@ -381,10 +385,10 @@ fn today() -> i64 {
     day_of(SystemTime::now())
 }
 
-/// The daily file's name: `roamba-2026-12-16.log`.
+/// The daily file's name: `roambt-2026-12-16.log`.
 fn file_name(day: i64) -> String {
     let (year, month, date) = civil_from_days(day);
-    format!("roamba-{year:04}-{month:02}-{date:02}.log")
+    format!("roambt-{year:04}-{month:02}-{date:02}.log")
 }
 
 /// Deletes daily files in `dir` older than `keep_days` days before `day`
@@ -398,10 +402,11 @@ fn prune(dir: &Path, day: i64, keep_days: u16) {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let daily = name.len() == oldest_kept.len()
-            && name.starts_with("roamba-")
+            && FILE_PREFIXES.iter().any(|p| name.starts_with(p))
             && name.ends_with(".log");
-        // Same-length ISO dates sort as text.
-        if daily && name < oldest_kept {
+        // Same-length ISO dates (after a same-length prefix) sort as text.
+        let date = |n: &str| n.get(FILE_PREFIXES[0].len()..).map(str::to_owned);
+        if daily && date(&name) < date(&oldest_kept) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -427,7 +432,7 @@ mod tests {
         assert_eq!(node_serial("node 2307AB"), Some("2307AB"));
         assert_eq!(node_serial("nodes are scanned"), None);
         assert_eq!(node_serial("node : odd"), None);
-        assert_eq!(node_serial("Roamba service running"), None);
+        assert_eq!(node_serial("Roam BT service running"), None);
     }
 
     #[test]
@@ -468,15 +473,19 @@ mod tests {
 
     #[test]
     fn daily_files_are_written_and_old_ones_deleted() {
-        let dir = std::env::temp_dir().join(format!("roamba-logs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-logs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(file_name(20_438), "roamba-2025-12-16.log");
+        assert_eq!(file_name(20_438), "roambt-2025-12-16.log");
         let day = today();
         for d in day - 9..day {
             fs::write(dir.join(file_name(d)), "old\n").unwrap();
         }
         fs::write(dir.join("notes.txt"), "mine").unwrap();
+        // Files from before the rename are pruned by the same rule.
+        let old_name = |d: i64| file_name(d).replacen("roambt-", "roamba-", 1);
+        fs::write(dir.join(old_name(day - 9)), "old\n").unwrap();
+        fs::write(dir.join(old_name(day - 1)), "old\n").unwrap();
         let ring = LogRing::default();
         // Configuring prunes at once.
         ring.configure(false, 7, Some(dir.clone()));
@@ -486,7 +495,9 @@ mod tests {
             .collect();
         names.sort();
         let mut expected: Vec<String> = (day - 6..day).map(file_name).collect();
-        expected.insert(0, "notes.txt".into());
+        expected.push("notes.txt".into());
+        expected.push(old_name(day - 1));
+        expected.sort();
         assert_eq!(names, expected, "6 days before and today's are kept");
 
         // A line goes into the day's file, appended.
@@ -524,7 +535,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "node A: Evil\\nnode B: forged");
 
-        let dir = std::env::temp_dir().join(format!("roamba-logs-escape-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-logs-escape-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         ring.configure(false, 1, Some(dir.clone()));
         let at = SystemTime::now();
@@ -543,7 +554,7 @@ mod tests {
         let ring = LogRing::default();
         let debug = Metadata::builder()
             .level(Level::Debug)
-            .target("roamba::profile")
+            .target("roambt::profile")
             .build();
         let other = Metadata::builder()
             .level(Level::Info)

@@ -113,10 +113,10 @@ export function notice(text, kind = 'warn') {
 // (state.security.folder_protected).
 export function folderNotice(st) {
   if (!st || !st.security || st.security.folder_protected !== false) return null;
-  return notice('Roamba couldn’t make its data folder (`%ProgramData%\\Roamba`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
+  return notice('Roam BT couldn’t make its data folder (`%ProgramData%\\RoamBT`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
 }
 
-// Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Roamba
+// Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Roam BT
 // in a manifest signed by the release key (state.update.available; docs/releases.md). Nothing is downloaded.
 export function updateNotice(st) {
   const a = st?.update?.available;
@@ -124,7 +124,7 @@ export function updateNotice(st) {
   const link = typeof a.notes_url === 'string' && /^https:\/\//.test(a.notes_url)
     ? h('a', { class: 'link', href: a.notes_url, target: '_blank', rel: 'noopener noreferrer' }, 'What’s new') : null;
   return h('div', { class: 'notice info', role: 'note' },
-    h('span', null, 'Roamba ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link));
+    h('span', null, 'Roam BT ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link));
 }
 
 // view: the choice only changes what the page shows (a filter, a tab), so it stays usable while offline.
@@ -197,7 +197,7 @@ export function num(v, unit, digits = 1) { return v == null ? '—' : (Number.is
 // ---------- data helpers ----------
 export function devLabel(d) { return d.label || d.settings?.name || d.name || d.address; }
 export function nodeBySerial(st, serial) { return st.nodes.find((n) => n.serial === serial); }
-// The nodes, without the links of main Roamba computers that use this PC (they're no boards: no node actions).
+// The nodes, without the links of main Roam BT computers that use this PC (they're no boards: no node actions).
 export function realNodes(st) { return st.nodes.filter((n) => !n.computer); }
 export function nodeName(st, serial) {
   if (!serial) return null;

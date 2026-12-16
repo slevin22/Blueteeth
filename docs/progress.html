@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Roamba controller progress</title>
+<title>Roam BT controller progress</title>
 <meta name="claude:search" content="A progress page for the controller support work on a Bluetooth controller relay project. It lists the eight planned controller steps with their status, the current step's tasks, recent commits and the hardware tests waiting for the owner. Styled like a ruled planning-office table.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Home Assistant, a user guide, packaging and two more boards are in</h1>
-<p class="lede">16 Dec, midday. After the UX/UI audit and your approved terms: a Guide page with flowcharts; Home Assistant over MQTT; a stricter local web server, a QR code for phones, configurable ports and a signed update check; firmware 0.11.16 fixes the extra resets after updates, adds a reset report, each node&#39;s own status page and Wi-Fi setup, and builds for the Pico 2 W and Pico W. A Windows installer and .deb/.rpm packages passed their tests in Fedora, Debian and Ubuntu containers, and three Roamba computers passed a 28-check network test in containers. Both nodes run 0.11.16 with no extra reset after the update, and the service and tray run the new build. What is left needs you: the hardware tests below.</p>
+<p class="lede">16 Dec, midday. After the UX/UI audit and your approved terms: a Guide page with flowcharts; Home Assistant over MQTT; a stricter local web server, a QR code for phones, configurable ports and a signed update check; firmware 0.11.16 fixes the extra resets after updates, adds a reset report, each node&#39;s own status page and Wi-Fi setup, and builds for the Pico 2 W and Pico W. A Windows installer and .deb/.rpm packages passed their tests in Fedora, Debian and Ubuntu containers, and three Roam BT computers passed a 28-check network test in containers. Both nodes run 0.11.16 with no extra reset after the update, and the service and tray run the new build. What is left needs you: the hardware tests below.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -83,7 +83,7 @@ const tasks=[
 ['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
 ['done','Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now'],
 ['done','OTA updates work over the tunnel: 3 clean updates on node B (0.9.3–0.9.5)'],
-['done','Flash Roamba from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept'],
+['done','Flash Roam BT from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept'],
 ['done','Disable toggle: node side (0.9.2)'],
 ['done','Signal strength: node side (0.9.5)'],
 ['done','Disable toggle on the Nodes page (built; live test next)'],
@@ -102,7 +102,7 @@ const tasks=[
 ['wait','Test an update over Wi-Fi again (needs a node on Wi-Fi)'],
 ['done','Gray-outs fixed; every grayed-out feature built'],
 ['done','Player numbers: lights, attach order, Auto slots'],
-['done','Several Roamba computers; route each device to a chosen one'],
+['done','Several Roam BT computers; route each device to a chosen one'],
 ['done','Signed firmware updates, forward secrecy, window from phones over HTTPS'],
 ['done','UX/UI audit fixes and one set of terms'],
 ['done','User guide with flowcharts (Guide in the menu, ? on each page)'],
@@ -115,9 +115,9 @@ const tasks=[
 const tests=[
 ['Paired controllers on 0.11.16','Check each still reconnects on both nodes (unknown devices are now refused)'],
 ['Node status page','Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone'],
-['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join Roamba-setup-XXXX from a phone'],
+['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join RoamBT-setup-XXXX from a phone'],
 ['Home Assistant','Point Settings → Home Assistant at your broker; check nodes and devices appear'],
-['Installer','Run Roamba-0.1.0-setup.exe on a PC (installs for you only)'],
+['Installer','Run RoamBT-0.1.0-setup.exe on a PC (installs for you only)'],
 ['Window from a phone','Turn it on in Network, add the firewall rule, check the fingerprint, sign in with the code'],
 ['Wi-Fi link','Unplug a node: it should connect over Wi-Fi with the new link version'],
 ['Player numbers and lights','2-3 pads: lights per slot, XInput order, close the gap'],
@@ -135,7 +135,7 @@ const commits=[
 ['0091a85','Room name and Status page switch per node'],
 ['bd71d67','Each node’s board; Pico W updates by USB drive'],
 ['f6449e8','Owner-only window token on Linux'],
-['e9d294d','Signed update check for Roamba'],
+['e9d294d','Signed update check for Roam BT'],
 ['0efeaa7','Linux attach; fake node for tests'],
 ['c2b93c2','Node 0.11.16: Pico 2 W and Pico W, board check'],
 ['9fb8727','Tray on Linux'],
@@ -163,7 +163,7 @@ const commits=[
 ['0ec202e','Private data folder, unplantable writes, escaped log lines'],
 ['9f9ae38','Roaming fixes on joined computers; network hardening'],
 ['fae5d05','Node 0.11.12: review fixes'],
-['ee5bff7','Several Roamba computers'],
+['ee5bff7','Several Roam BT computers'],
 ['316b93b','Discovery beacons wired in'],
 ['65a1b83','Node 0.11.11: discovery'],
 ['e4a98bb','Tuning, Identify, Diagnose, log files, latency'],
@@ -202,7 +202,7 @@ const commits=[
 ['25f4c97','Window: set up a node\'s Wi-Fi'],
 ['e8016a1','Node firmware 0.8.2: Wi-Fi set up from the service'],
 ['58d3cfc','Node firmware 0.8.1: encrypted tunnel over Wi-Fi'],
-['400dbad','Service serves the Roamba window with live data'],
+['400dbad','Service serves the Roam BT window with live data'],
 ['5fd8a64','Node firmware 0.8.0: joins Wi-Fi'],
 ['d1093eb','Switch 2 controllers report charging'],
 ['6a0f389','Battery percent per controller'],

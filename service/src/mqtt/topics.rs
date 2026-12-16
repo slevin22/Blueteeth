@@ -169,7 +169,7 @@ impl Topics {
     }
 }
 
-/// Whether `text` can be one level of a topic Roamba names: 1 to 32 ASCII
+/// Whether `text` can be one level of a topic Roam BT names: 1 to 32 ASCII
 /// letters and digits (node serials and device ids).
 #[must_use]
 pub fn valid_id(text: &str) -> bool {
@@ -299,7 +299,7 @@ mod tests {
 
     fn topics() -> Topics {
         Topics::new(&MqttSettings {
-            base_topic: "home/roamba".into(),
+            base_topic: "home/roambt".into(),
             ..MqttSettings::default()
         })
     }
@@ -307,21 +307,21 @@ mod tests {
     #[test]
     fn topics_sit_under_the_base() {
         let t = topics();
-        assert_eq!(t.status(), "home/roamba/status");
-        assert_eq!(t.hub_state(), "home/roamba/state");
-        assert_eq!(t.node_state("N1"), "home/roamba/node/N1/state");
-        assert_eq!(t.node_bluetooth("N1"), "home/roamba/node/N1/bluetooth/set");
-        assert_eq!(t.node_command("N1"), "home/roamba/node/N1/command");
-        assert_eq!(t.device_state("ab12"), "home/roamba/device/ab12/state");
-        assert_eq!(t.device_command("ab12"), "home/roamba/device/ab12/command");
-        assert_eq!(t.pairing_command(), "home/roamba/pairing/command");
+        assert_eq!(t.status(), "home/roambt/status");
+        assert_eq!(t.hub_state(), "home/roambt/state");
+        assert_eq!(t.node_state("N1"), "home/roambt/node/N1/state");
+        assert_eq!(t.node_bluetooth("N1"), "home/roambt/node/N1/bluetooth/set");
+        assert_eq!(t.node_command("N1"), "home/roambt/node/N1/command");
+        assert_eq!(t.device_state("ab12"), "home/roambt/device/ab12/state");
+        assert_eq!(t.device_command("ab12"), "home/roambt/device/ab12/command");
+        assert_eq!(t.pairing_command(), "home/roambt/pairing/command");
         assert_eq!(t.prefix(), "homeassistant");
         assert_eq!(t.command_filters().len(), 4);
         assert_eq!(
-            t.device_state_id("home/roamba/device/ab12/state"),
+            t.device_state_id("home/roambt/device/ab12/state"),
             Some("ab12")
         );
-        assert_eq!(t.device_state_id("home/roamba/device/a+b/state"), None);
+        assert_eq!(t.device_state_id("home/roambt/device/a+b/state"), None);
         assert_eq!(t.device_state_id("other/device/ab12/state"), None);
         assert!(publishable("a/b") && !publishable("a/+") && !publishable(""));
         assert!(valid_id("N1") && !valid_id("a/b") && !valid_id(""));

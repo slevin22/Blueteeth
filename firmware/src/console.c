@@ -22,18 +22,18 @@
 #include "hid_le.h"
 #include "identity.h"
 #include "radio.h"
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
 #include "tunnel_node.h"
 #endif
 #include "report_log.h"
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
 #include "usb_link.h"
-#if ROAMBA_OTA
+#if ROAMBT_OTA
 #include "ota.h"
 #include "resets.h"
 #endif
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 #include "net_link.h"
 #include "node_page.h"
 #include "wifi.h"
@@ -63,13 +63,13 @@ static const char CONSOLE_HELP[] =
     "  stats [reset]        report timing per device (M3 capacity test)\n"
     "  reports on|off       show or hide sampled report lines\n"
     "  radio on|off         switch Bluetooth on or off\n"
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     "  usb                  USB tunnel status\n"
 #endif
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     "  resets               why the node restarted, the last few boots\n"
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     "  wifi                 Wi-Fi status\n"
     "  wifi join <name>     store a network and join it (asks for the password)\n"
     "  wifi forget          forget the stored network\n"
@@ -88,7 +88,7 @@ static const char CONSOLE_HELP[] =
 static char   console_line[CONSOLE_MAX_LINE];
 static size_t console_length;
 static bool   console_overflow;
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 // Set while the next line is a Wi-Fi password for this network: not echoed.
 static char console_wifi_ssid[33];
 static bool console_reading_password;
@@ -151,7 +151,7 @@ static void console_import(const char *text)
 static void console_on_reboot(btstack_timer_source_t *timer)
 {
     (void)timer;
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     resets_planned(RESET_PLANNED_CONSOLE);
 #endif
     watchdog_reboot(0, 0, 0);
@@ -206,17 +206,17 @@ static void console_execute(const char *line)
         if (!radio_set_enabled(true)) {
             printf("radio already on\n");
         }
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
         tunnel_node_radio_changed();
 #endif
     } else if (strcmp(line, "radio off") == 0) {
         if (!radio_set_enabled(false)) {
             printf("radio already off\n");
         }
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
         tunnel_node_radio_changed();
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     } else if (strcmp(line, "wifi") == 0) {
         wifi_print_status();
     } else if (strcmp(line, "wifi scan") == 0) {
@@ -256,14 +256,14 @@ static void console_execute(const char *line)
             printf("password (not shown; empty for an open network): ");
         }
 #endif
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
     } else if (strcmp(line, "usb") == 0) {
         usb_link_print_status();
-#if ROAMBA_OTA
+#if ROAMBT_OTA
         ota_print_status();
 #endif
 #endif
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     } else if (strcmp(line, "resets") == 0) {
         resets_print();
 #endif
@@ -281,7 +281,7 @@ static void console_execute(const char *line)
 static void console_on_char(char c)
 {
     if (c == '\r' || c == '\n') {
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
         if (console_reading_password) {
             console_reading_password = false;
             console_line[console_length] = '\0';
@@ -321,7 +321,7 @@ static void console_on_char(char c)
         return;
     }
     console_line[console_length++] = c;
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     if (console_reading_password) {
         return; // a password isn't echoed
     }

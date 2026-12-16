@@ -60,7 +60,8 @@ use super::link::{self, LinkReader, LinkWriter};
 // Constants
 // =============================================================================
 
-/// The first four bytes of a node's hello.
+/// The first four bytes of a node's hello (`RMBA`, and `RMBJ` and the
+/// beacon's `RMBB`, are from the project's old name and stay: protocol).
 pub const HELLO_MAGIC: [u8; 4] = *b"RMBA";
 /// The first four bytes of a main computer's `PEER_JOIN` (§19).
 pub const JOIN_MAGIC: [u8; 4] = *b"RMBJ";
@@ -99,7 +100,9 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a whole join exchange (§19.1) may take, all steps together.
 pub const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The labels the two session keys are made with: link version 1...
+/// The labels the two session keys are made with. All four are kept
+/// byte-for-byte from the project's old name (docs/rename.md): they are
+/// protocol, not branding, and the nodes make the same keys. Link version 1...
 const LABEL_NODE_TO_SERVICE: &[u8] = b"roamba n2s";
 const LABEL_SERVICE_TO_NODE: &[u8] = b"roamba s2n";
 /// ...and link version 2.
@@ -133,7 +136,7 @@ pub enum NetError {
     #[error(transparent)]
     Io(#[from] io::Error),
     /// The hello doesn't start with `RMBA`.
-    #[error("not a Roamba node (bad hello)")]
+    #[error("not a Roam BT node (bad hello)")]
     BadMagic,
     /// The hello's link version isn't one this code speaks.
     #[error("link version {0} isn't supported (this service speaks 1 and 2)")]
@@ -1100,7 +1103,7 @@ fn greet(
             peer.ip(),
             &format!(
                 "Wi-Fi connection from {peer} as computer {}: link version 1 refused \
-                 (computers speak version 2: update Roamba there)",
+                 (computers speak version 2: update Roam BT there)",
                 hello.serial
             ),
         );

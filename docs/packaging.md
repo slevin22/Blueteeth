@@ -1,6 +1,6 @@
 # Packaging and releases
 
-How Roamba is packaged for Windows, Fedora and Debian/Ubuntu, and how a release is built and
+How Roam BT is packaged for Windows, Fedora and Debian/Ubuntu, and how a release is built and
 tested. Files: `packaging/`. Decided 2026-12-16 (owner approved new tools for this).
 
 **Release work only.** Day to day the project builds the Pimoroni board and Windows. The other
@@ -10,33 +10,33 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
 
 ## Versions
 
-- **Roamba's version** is the `version` in `service/Cargo.toml`; `tray/Cargo.toml` must say the
+- **Roam BT's version** is the `version` in `service/Cargo.toml`; `tray/Cargo.toml` must say the
   same (both release scripts refuse to build otherwise). The installer, the packages, the release
   manifest and the update check all take it from there. Bump both for a release.
-- **The firmware** keeps its own version (`ROAMBA_VERSION_*` in `firmware/CMakeLists.txt`): nodes
+- **The firmware** keeps its own version (`ROAMBT_VERSION_*` in `firmware/CMakeLists.txt`): nodes
   and the service compare firmware versions, not app versions. A release bundles whatever
   firmware version the tree builds, and says so (manifest `firmware_version`).
 
 ## Windows: Inno Setup, per user
 
-`packaging/windows/roamba.iss` → `Roamba-<version>-setup.exe`.
+`packaging/windows/roambt.iss` → `RoamBT-<version>-setup.exe`.
 
 - **Inno Setup 6, not MSI/WiX.** WiX v4+ needs the .NET SDK (an admin install here) and per-user
   MSIs are awkward; Inno Setup installs per user without admin (`winget --scope user`), builds one
   `.exe`, has a scripting step to detect and install usbip-win2, and its licence allows any use.
 - **Per user, no admin** (`PrivilegesRequired=lowest`, into
-  `%LOCALAPPDATA%\Programs\Roamba`): the service runs as the signed-in user, as it does today
-  (data in `%ProgramData%\Roamba` locked to that user, token in `%LOCALAPPDATA%\Roamba`). A
+  `%LOCALAPPDATA%\Programs\RoamBT`): the service runs as the signed-in user, as it does today
+  (data in `%ProgramData%\RoamBT` locked to that user, token in `%LOCALAPPDATA%\RoamBT`). A
   per-machine install would add nothing until the service becomes a Windows service (M9).
 - **Start with Windows**: a task (on by default) writes the tray's own `Run` value
-  (`HKCU\…\Run`, "Roamba tray"), the same one the tray's menu toggles. **The tray starts the
-  service**: when it doesn't answer at tray start, the tray runs `roamba-service.exe` from its own
+  (`HKCU\…\Run`, "Roam BT tray"), the same one the tray's menu toggles. **The tray starts the
+  service**: when it doesn't answer at tray start, the tray runs `roambt-service.exe` from its own
   folder with no console window (development builds have no service beside the tray, so nothing
   changes there).
 - **usbip-win2 is bundled, pinned, and installed only if missing** (owner decision, 2026-12-16).
   - *Pinned*: `packaging/windows/usbip-win2.lock` names one release (now 0.9.8.1, x64): its URL,
     SHA-256 and the thumbprint of the certificate that signs it. `build-release.ps1` downloads it
-    once to `%USERPROFILE%\.cache\roamba\downloads\usbip-win2-<version>\` and refuses to build
+    once to `%USERPROFILE%\.cache\roambt\downloads\usbip-win2-<version>\` and refuses to build
     unless the hash matches and the Authenticode signature is valid and from that certificate.
     The binary is never committed. To move to a newer release, change every line of the lock
     together and refresh `usbip-win2-LICENSE.txt` from that tag.
@@ -60,18 +60,18 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
     setup evidently doesn't enforce it (it installed here with test signing off). If a future
     release does, the run fails and the fallback below applies.
   - *Restart*: its setup always asks for one (`AlwaysRestart=yes`); after a successful run
-    Roamba's setup asks for the restart at the end (`NeedRestart`), and honours `/NORESTART`.
+    Roam BT's setup asks for the restart at the end (`NeedRestart`), and honours `/NORESTART`.
   - *Declined or failed* (UAC refused, a non-zero exit other than 3010, or no usbip.exe of at
-    least the pinned version afterwards): Roamba stays installed, and a page after installing says
+    least the pinned version afterwards): Roam BT stays installed, and a page after installing says
     why, with the releases link (also offered at the end).
   - *Uninstall* leaves usbip-win2 installed and says so: remove it from Installed apps if nothing
     else uses it.
   - *Licence*: usbip-win2 is **BSD 2-Clause** (its `LICENSE.txt` at the tag; earlier notes here
     said GPL-3.0, which was wrong). That allows redistributing the binary if its copyright notice,
-    conditions and disclaimer go with it. The installer's licence page shows Roamba's MIT licence,
+    conditions and disclaimer go with it. The installer's licence page shows Roam BT's MIT licence,
     then a notice naming the bundled version, its download URL and hash, its source at
     <https://github.com/vadimgrn/usbip-win2/tree/v.0.9.8.1>, and its licence text. The same notice
-    is installed as `{app}\usbip-win2\NOTICE.txt`. Roamba stays MIT.
+    is installed as `{app}\usbip-win2\NOTICE.txt`. Roam BT stays MIT.
   - *Tests*: `packaging/windows/tests/usbip-win2-test.iss` unit-tests the shared logic in
     `usbip-win2.isi` (version comparison, what is offered, the switches, how a run is judged, the
     hash check, that `ShellExec` returns the exit code). It's a setup whose `InitializeSetup` runs
@@ -79,14 +79,14 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
     the installer. Neither installer is run.
   - Size: the setup is about 30 MB, of which usbip-win2's is 25 MB (stored as is).
 - **Firmware**: every board's UF2 files the release built go to `firmware\<board>\` beside the
-  service; the Firmware page offers `firmware\pimoroni\roamba_m4.uf2` when no development build
+  service; the Firmware page offers `firmware\pimoroni\roambt_m4.uf2` when no development build
   exists.
-- **Shortcuts**: Start menu "Roamba" runs `roamba-tray.exe --open` (opens the window) and "Roamba
+- **Shortcuts**: Start menu "Roam BT" runs `roambt-tray.exe --open` (opens the window) and "Roam BT
   tray". The uninstaller stops both programs, removes the `Run` value and the program folder;
-  settings and keys in `%ProgramData%\Roamba` and `%LOCALAPPDATA%\Roamba` stay (as with the
+  settings and keys in `%ProgramData%\RoamBT` and `%LOCALAPPDATA%\RoamBT` stay (as with the
   Linux packages), and the uninstaller says where they are.
 - **Icons**: none yet (Windows' default); a `.ico` from the brand mark is for the branding session.
-- **Signing (later, not now)**: sign `roamba-service.exe`, `roamba-tray.exe` and the setup with
+- **Signing (later, not now)**: sign `roambt-service.exe`, `roambt-tray.exe` and the setup with
   `signtool` through Inno Setup's `SignTool=` directive (it signs the uninstaller too), with an
   OV/EV code-signing certificate or Azure Trusted Signing, timestamped. Until then SmartScreen
   warns on first run. Release manifests are already signed with the release key
@@ -103,17 +103,17 @@ and the distribution's own tools compute the library dependencies.
 
 | File | Installed as | Why |
 |---|---|---|
-| `roamba-service`, `roamba-tray` | `/usr/bin/` | |
-| `roamba.service` | `/usr/lib/systemd/user/` | the service, **a systemd user service** (runs as the user, as on Windows), enabled for every user by the package (`systemctl --global enable`) |
-| `roamba-usbip@.service`, `roamba-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/roamba/` | attaching as root (below) |
-| `50-roamba-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the active local user start/stop that unit only |
-| `modules-load.conf` | `/usr/lib/modules-load.d/roamba.conf` | loads `vhci-hcd` at boot |
-| `70-roamba.rules` | `/usr/lib/udev/rules.d/` | `uaccess` on the nodes (1209:0002), so the user's service can open them |
-| `roamba.desktop` | `/usr/share/applications/` | app menu "Roamba": `roamba-tray --open` |
-| `roamba-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
-| brand mark | `/usr/share/icons/hicolor/scalable/apps/roamba.svg` | |
-| firmware | `/usr/share/roamba/firmware/<board>/` | as on Windows |
-| `LICENSE.txt`, `THIRD-PARTY-LICENSES.txt` | `/usr/share/licenses/roamba/` | MIT, and every crate built in with its licence files (`packaging/third-party-licenses.py`) |
+| `roambt-service`, `roambt-tray` | `/usr/bin/` | |
+| `roambt.service` | `/usr/lib/systemd/user/` | the service, **a systemd user service** (runs as the user, as on Windows), enabled for every user by the package (`systemctl --global enable`) |
+| `roambt-usbip@.service`, `roambt-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/roambt/` | attaching as root (below) |
+| `50-roambt-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the active local user start/stop that unit only |
+| `modules-load.conf` | `/usr/lib/modules-load.d/roambt.conf` | loads `vhci-hcd` at boot |
+| `70-roambt.rules` | `/usr/lib/udev/rules.d/` | `uaccess` on the nodes (1209:0002), so the user's service can open them |
+| `roambt.desktop` | `/usr/share/applications/` | app menu "Roam BT": `roambt-tray --open` |
+| `roambt-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
+| brand mark | `/usr/share/icons/hicolor/scalable/apps/roambt.svg` | |
+| firmware | `/usr/share/roambt/firmware/<board>/` | as on Windows |
+| `LICENSE.txt`, `THIRD-PARTY-LICENSES.txt` | `/usr/share/licenses/roambt/` | MIT, and every crate built in with its licence files (`packaging/third-party-licenses.py`) |
 
 Dependencies: `usbip` (Debian, Fedora) or `linux-tools-generic` (Ubuntu, which has no `usbip`
 package), `polkitd`/`polkit`, `systemd`, `kmod`; recommended `libnotify-bin`/`libnotify` (for
@@ -121,8 +121,8 @@ package), `polkitd`/`polkit`, `systemd`, `kmod`; recommended `libnotify-bin`/`li
 backend, no GTK): KDE, Cinnamon, Xfce and Ubuntu's GNOME show it; plain GNOME (Fedora
 Workstation) needs the AppIndicator extension.
 
-Data on Linux, per user: settings `~/.config/roamba/` (0700, files 0600), keys
-`~/.config/roamba/secrets/` (0700), token and signing key `~/.local/share/roamba/` (0700).
+Data on Linux, per user: settings `~/.config/roambt/` (0700, files 0600), keys
+`~/.config/roambt/secrets/` (0700), token and signing key `~/.local/share/roambt/` (0700).
 Removing the package leaves them, like any per-user data; delete those folders to clear them.
 
 ### Attaching without root
@@ -130,13 +130,13 @@ Removing the package leaves them, like any per-user data; delete those folders t
 `vhci-hcd` takes devices only from root; the service runs as the user. **Decision: a systemd
 template unit plus a polkit rule** (no setuid helper, no sudoers):
 
-- `roamba-usbip@<port>-<busid>.service` (root, oneshot) runs
+- `roambt-usbip@<port>-<busid>.service` (root, oneshot) runs
   `usbip --tcp-port <port> attach -r 127.0.0.1 -b <busid>`, and on stop detaches that device. The
   address is fixed: it can only attach from a USB/IP server on this computer (the service's own,
   on `advanced.usbip_port`). The helper script checks the instance's format again.
 - The polkit rule allows `start`/`stop` of units matching exactly that name pattern, without a
   password, for a **local, active** session only.
-- The service (`roamba::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
+- The service (`roambt::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
   thread and `stop` to detach; at start it stops any left from an earlier run.
 
 To check on real hardware (not possible in containers): that polkit treats the user service as
@@ -150,18 +150,18 @@ installed (else `xdg-open`), notifications use `notify-send`, start at sign-in i
 ## Building a release
 
 1. On Windows: `packaging\build-release.ps1 [-OutDir <dir>]` (default
-   `%USERPROFILE%\.cache\roamba\dist\<version>`, outside the synced folder): release service and
+   `%USERPROFILE%\.cache\roambt\dist\<version>`, outside the synced folder): release service and
    tray, firmware for every board (`pimoroni`, `pico2_w`, `pico_w`; a board that fails to build is
    reported in the summary, the rest go on), the installer, `SHA256SUMS.txt`, and an unsigned
    `release-manifest.json` draft. Needs Inno Setup 6 (per user:
    `winget install JRSoftware.InnoSetup --scope user`).
 2. In WSL (or any Linux with podman or docker): `packaging/test-release.sh --firmware
    <OutDir>/firmware` builds the `.deb` and `.rpm` with that firmware and runs the container tests
-   (below). Packages go to `~/.cache/roamba/dist/linux` unless `--out` says otherwise.
+   (below). Packages go to `~/.cache/roambt/dist/linux` unless `--out` says otherwise.
 3. Sign the manifest (`docs/releases.md`) after setting its `notes_url`, and publish.
 
 The update check (`docs/releases.md`) only says that a version exists; the manifest's
-`service_sha256` is the Windows `roamba-service.exe` (the script fills it in). The Linux packages
+`service_sha256` is the Windows `roambt-service.exe` (the script fills it in). The Linux packages
 are updated by downloading the new package; when the manifest grows per-platform hashes, the
 release script is the place that computes them.
 
@@ -169,7 +169,7 @@ release script is the place that computes them.
 
 `packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi]`, one
 command, under WSL (Fedora with podman) or any Linux. Cargo's downloads and build output are kept
-in volumes (`roamba-cargo-*`, `roamba-target-*`), so later runs are quick. It builds from a copy of
+in volumes (`roambt-cargo-*`, `roambt-target-*`), so later runs are quick. It builds from a copy of
 the working tree (`service`, `tray`, `packaging`, `protocol`, `firmware/signing`, the brand mark and
 this file), uncommitted changes included: run it from a clean checkout for a release. Logs and a
 results table go to `<out>/logs`; the script exits non-zero if any test failed. From Windows:
@@ -185,7 +185,7 @@ packaging/test-release.sh'`.
   user service is no longer enabled.
 - **multi** (`containers/multi-computer/`): three services (main, desk, den) in containers on one
   network, built from the `.rpm`, `--no-attach` (containers have no `vhci-hcd`), driven through
-  their HTTP APIs: desk and den join main with codes; a fake node (`roamba-fake-node`, the
+  their HTTP APIs: desk and den join main with codes; a fake node (`roambt-fake-node`, the
   service's `fake-node` feature, test builds only) connects to main over the network link with a
   DualShock 4; the pad is routed to desk and appears there and nowhere else; desk's player light
   comes back to the fake node as an output report; it moves to den; removing den sends it back to

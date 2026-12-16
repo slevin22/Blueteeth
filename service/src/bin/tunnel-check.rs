@@ -1,4 +1,4 @@
-//! M4 step 3 check (plan §7): finds every Roamba node on USB and talks the
+//! M4 step 3 check (plan §7): finds every Roam BT node on USB and talks the
 //! tunnel protocol (protocol/tunnel.md) to it.
 //!
 //! For each node it opens the tunnel the way the service will (`PING` fence,
@@ -21,9 +21,9 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
-use roamba::tunnel::frame::Frame;
-use roamba::tunnel::link::{self, LinkReader, LinkWriter};
-use roamba::tunnel::message::{kind, Message, Transport};
+use roambt::tunnel::frame::Frame;
+use roambt::tunnel::link::{self, LinkReader, LinkWriter};
+use roambt::tunnel::message::{kind, Message, Transport};
 
 // =============================================================================
 // Constants
@@ -316,7 +316,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let nodes = link::find_nodes()?;
     info!("{} node(s) found", nodes.len());
     if nodes.is_empty() {
-        return Err("no Roamba node found on USB (is it running the M4 firmware?)".into());
+        return Err("no Roam BT node found on USB (is it running the M4 firmware?)".into());
     }
     let mut failed = false;
     for node in &nodes {

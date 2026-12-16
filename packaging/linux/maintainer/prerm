@@ -1,11 +1,11 @@
 #!/bin/sh
-# Roamba .deb: before removal (not upgrade). Detaches Roamba's virtual
+# Roam BT .deb: before removal (not upgrade). Detaches Roam BT's virtual
 # devices and stops enabling the user service.
 set -e
 if [ "$1" = "remove" ]; then
     if [ -d /run/systemd/system ]; then
-        systemctl stop 'roamba-usbip@*.service' >/dev/null 2>&1 || true
+        systemctl stop 'roambt-usbip@*.service' >/dev/null 2>&1 || true
     fi
-    systemctl --global disable roamba.service >/dev/null 2>&1 || true
+    systemctl --global disable roambt.service >/dev/null 2>&1 || true
 fi
 exit 0

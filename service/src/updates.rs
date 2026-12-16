@@ -1,4 +1,4 @@
-//! Looking for new versions of Roamba itself (docs/releases.md).
+//! Looking for new versions of Roam BT itself (docs/releases.md).
 //!
 //! While `general.check_updates` is on and `advanced.update_url` is set,
 //! the service fetches a small JSON manifest from that HTTPS address once
@@ -13,11 +13,11 @@
 //! key over [`canonical`] of the other fields, the same key type and key as
 //! firmware updates ([`crate::signing`]): the public key the build embeds
 //! (`firmware/signing/firmware-signing.pub`), or this PC's own
-//! (`%LOCALAPPDATA%\Roamba\signing\firmware-signing.pub`). A newer version
+//! (`%LOCALAPPDATA%\RoamBT\signing\firmware-signing.pub`). A newer version
 //! is then shown in the window and in the state (`update`), where the tray
 //! notices it. Nothing is ever downloaded or run.
 //!
-//! `roamba-service --sign-release-manifest <file>` signs a manifest with
+//! `roambt-service --sign-release-manifest <file>` signs a manifest with
 //! this PC's private key ([`sign_manifest`]).
 
 // =============================================================================
@@ -39,7 +39,9 @@ use crate::signing::{self, SigningKey};
 // Constants
 // =============================================================================
 
-/// What starts every signed release message.
+/// What starts every signed release message, kept byte-for-byte from the project's old name (docs/rename.md): it is
+/// protocol, not branding: manifests already
+/// signed, and older versions checking new ones, depend on it.
 pub const MESSAGE_TAG: &str = "roamba-release-v1";
 
 /// How often a manifest is fetched while checking is on.
@@ -71,7 +73,7 @@ pub struct Manifest {
     pub version: String,
     /// Its release notes, an `https://` address.
     pub notes_url: String,
-    /// SHA-256 of the new `roamba-service` program, hex.
+    /// SHA-256 of the new `roambt-service` program, hex.
     pub service_sha256: String,
     /// The node firmware it ships, `MAJOR.MINOR.PATCH`.
     pub firmware_version: String,
@@ -90,7 +92,7 @@ pub enum ManifestError {
     #[error("{0}")]
     Field(String),
     /// The signature isn't by a release key.
-    #[error("its signature isn't by the Roamba release key")]
+    #[error("its signature isn't by the Roam BT release key")]
     Signature,
 }
 
@@ -281,7 +283,7 @@ impl Checker {
             Ok(manifest) => {
                 if newer(&manifest.version, VERSION) {
                     log::info!(
-                        "updates: Roamba {} is available ({})",
+                        "updates: Roam BT {} is available ({})",
                         manifest.version,
                         manifest.notes_url
                     );
@@ -380,7 +382,7 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
         .https_only(true)
         .max_redirects(3)
         .timeout_global(Some(Duration::from_secs(30)))
-        .user_agent(format!("roamba-service/{VERSION}"))
+        .user_agent(format!("roambt-service/{VERSION}"))
         .build()
         .into();
     let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
@@ -450,7 +452,7 @@ mod tests {
     fn unsigned(version: &str) -> String {
         json!({
             "version": version,
-            "notes_url": "https://example.com/roamba/0.2.0",
+            "notes_url": "https://example.com/roambt/0.2.0",
             "service_sha256": "AB".repeat(32),
             "firmware_version": "0.11.15",
         })
@@ -467,7 +469,7 @@ mod tests {
         assert_eq!(
             canonical(&m),
             format!(
-                "roamba-release-v1\nversion=0.2.0\nnotes_url=https://example.com/roamba/0.2.0\n\
+                "roamba-release-v1\nversion=0.2.0\nnotes_url=https://example.com/roambt/0.2.0\n\
                  service_sha256={}\nfirmware_version=0.11.15\n",
                 "ab".repeat(32)
             )
@@ -555,7 +557,7 @@ mod tests {
     #[test]
     fn update_addresses_must_be_https() {
         assert!(url_ok(""));
-        assert!(url_ok("https://example.com/roamba/latest.json"));
+        assert!(url_ok("https://example.com/roambt/latest.json"));
         assert!(!url_ok("http://example.com/latest.json"));
         assert!(!url_ok("https://"));
         assert!(!url_ok("https://example.com/a b"));

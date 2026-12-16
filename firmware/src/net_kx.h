@@ -26,7 +26,9 @@ enum {
 };
 
 // The labels of the version 2 session keys (version 1's are "roamba n2s" and
-// "roamba s2n").
+// "roamba s2n"). All four are kept byte-for-byte from the project's old name
+// (docs/rename.md): they are protocol, not branding, and nodes and saved keys
+// depend on them.
 #define NET_KX_LABEL_N2S "roamba v2 n2s"
 #define NET_KX_LABEL_S2N "roamba v2 s2n"
 

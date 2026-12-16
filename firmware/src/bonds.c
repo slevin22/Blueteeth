@@ -98,7 +98,7 @@ static bool bonds_import_classic(const bond_classic_t *classic)
     return true;
 }
 
-#if ROAMBA_BOND_EXPORT
+#if ROAMBT_BOND_EXPORT
 static void bonds_print_record(const bond_record_t *record)
 {
     char line[BOND_TEXT_MAX_LINE];
@@ -147,7 +147,7 @@ void bonds_list(void)
 
 void bonds_export(void)
 {
-#if ROAMBA_BOND_EXPORT
+#if ROAMBT_BOND_EXPORT
     bond_record_t record;
 
     record.kind = BOND_RECORD_IDENTITY;

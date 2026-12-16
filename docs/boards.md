@@ -1,6 +1,6 @@
 # Boards
 
-Roamba's node firmware builds for three boards. Day to day only the Pimoroni is built and
+Roam BT's node firmware builds for three boards. Day to day only the Pimoroni is built and
 tested; the other two are built for releases (`packaging/build-release.ps1` builds all three).
 All three have the CYW43439 radio (Wi-Fi, Bluetooth Classic and LE) and the same firmware
 features: the Bluetooth host, the USB and Wi-Fi tunnel, the node page and Wi-Fi setup.
@@ -29,15 +29,15 @@ cmake --preset pico_w
 cmake --build --preset pico_w
 ```
 
-The files land in `%USERPROFILE%\.cache\roamba\firmware\<preset>\`: `roamba_m4.uf2`, plus
-`roamba_pt.uf2` (the partition table) for the two RP2350 boards. A release puts them in
-`firmware\<preset>\` beside the service (`/usr/share/roamba/firmware/<preset>/` on Linux); the
+The files land in `%USERPROFILE%\.cache\roambt\firmware\<preset>\`: `roambt_m4.uf2`, plus
+`roambt_pt.uf2` (the partition table) for the two RP2350 boards. A release puts them in
+`firmware\<preset>\` beside the service (`/usr/share/roambt/firmware/<preset>/` on Linux); the
 service looks there, or in the development build folder first.
 
 ## Installing and updating
 
 **First install, all boards:** hold BOOTSEL, plug the board into the PC and press **Flash
-Roamba** on the Firmware page. The drive says only which chip it is, so for an RP2350 the page
+Roam BT** on the Firmware page. The drive says only which chip it is, so for an RP2350 the page
 asks whether it's a Pimoroni Pico Plus 2 W or a Pico 2 W (their builds differ: flash size, so
 partition table and where pairings are stored). An RP2040 drive (`RPI-RP2`) is a Pico W. RP2350
 boards get the partition table first, then the firmware (`docs/ota.md` §6); the Pico W gets the
@@ -52,7 +52,7 @@ image on a Pico 2 W would look for its pairings at 16 MB − 8 KB, past the end 
 **Updates, Pico W: by USB drive only.** The node says so in `NODE_BOARD` (`protocol/tunnel.md`
 §4.1); the window greys out its Update button with the reason, and the node refuses
 `UPDATE_BEGIN` with `UPDATE_READY` 7. To update: hold BOOTSEL, plug it into this PC, **Flash
-Roamba**. Pairings, settings, the Wi-Fi network and the node key stay (they're at the end of
+Roam BT**. Pairings, settings, the Wi-Fi network and the node key stay (they're at the end of
 the flash, which the new firmware doesn't overwrite). A Pico W on Wi-Fi only therefore has to
 be brought to the PC for an update.
 

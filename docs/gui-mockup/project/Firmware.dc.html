@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Roamba: Firmware</title>
+<title>Roam BT: Firmware</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -31,7 +31,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
 <header style="background: var(--panel); border-radius: 12px; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px">
 <h1 style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Firmware</h1>
-<span style="color: var(--muted)">This copy of Roamba carries node firmware <b class="mono" style="color: var(--text)">0.7.0</b> for the Pimoroni Pico Plus 2 W.</span>
+<span style="color: var(--muted)">This copy of Roam BT carries node firmware <b class="mono" style="color: var(--text)">0.7.0</b> for the Pimoroni Pico Plus 2 W.</span>
 </header>
 
 <div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
@@ -62,7 +62,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 <span style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--raised)">
 <svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="var(--live)"></circle></svg>
 <span style="flex: 1 1 220px"><b>Blank board found</b><span style="display: block; font-size: 12px; color: var(--muted)">RP2350 in boot mode · 16 MB flash · serial …8A21</span></span>
-<button class="pri" onClick="{{flash}}">Flash Roamba 0.7.0</button>
+<button class="pri" onClick="{{flash}}">Flash Roam BT 0.7.0</button>
 </span>
 </sc-if>
 <sc-if value="{{s.showProgress}}" hint-placeholder-val="{{ false }}">
@@ -79,10 +79,10 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </sc-for>
 </ol>
 <details style="margin-top: 4px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line)">
-<summary style="cursor: pointer; font-weight: 500">Doing it by hand, or Roamba doesn't see the board</summary>
+<summary style="cursor: pointer; font-weight: 500">Doing it by hand, or Roam BT doesn't see the board</summary>
 <ol style="margin: 10px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px">
 <li>With BOOTSEL held as above, the board shows up as a drive named <b class="mono" style="color: var(--text)">RP2350</b>.</li>
-<li><button style="color: var(--live)">Save roamba-node-0.7.0.uf2</button>, then drag it onto that drive.</li>
+<li><button style="color: var(--live)">Save roambt-node-0.7.0.uf2</button>, then drag it onto that drive.</li>
 <li>The drive disappears by itself when the copy is done; the node restarts.</li>
 <li>No drive at all? Try another cable or USB port, and hold BOOTSEL until it's fully plugged in.</li>
 </ol>
@@ -100,9 +100,9 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </div>
 </sc-for>
 <p style="margin: 0; font-size: 12px; color: var(--muted)">An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.</p>
-<div><p class="lbl">When Roamba brings newer node firmware</p><div class="grp"><button aria-pressed="true">Ask me</button><button aria-pressed="false">Update when idle</button><button aria-pressed="false">Never</button></div><p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">"When idle" waits until the node has no devices connected.</p></div>
+<div><p class="lbl">When Roam BT brings newer node firmware</p><div class="grp"><button aria-pressed="true">Ask me</button><button aria-pressed="false">Update when idle</button><button aria-pressed="false">Never</button></div><p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">"When idle" waits until the node has no devices connected.</p></div>
 <div style="display: flex; flex-wrap: wrap; gap: 8px"><button class="act">Flash a file… (.uf2)</button><button class="act">Restart a node into boot mode</button></div>
-<p style="margin: 0; font-size: 12px; color: var(--muted)">A file is checked first: it must be built for this board and say it's Roamba firmware.</p>
+<p style="margin: 0; font-size: 12px; color: var(--muted)">A file is checked first: it must be built for this board and say it's Roam BT firmware.</p>
 </section>
 </div>
 </main>
@@ -116,8 +116,8 @@ class Component extends DCLogic {
     const list = [
       ['Check the board', 'A Pimoroni Pico Plus 2 W. Other boards aren’t supported yet.'],
       ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
-      ['Flash it', 'Roamba notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
-      ['Wait for it to restart', 'About 20 seconds. It comes back as a Roamba node with its own, temporary Bluetooth address.'],
+      ['Flash it', 'Roam BT notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
+      ['Wait for it to restart', 'About 20 seconds. It comes back as a Roam BT node with its own, temporary Bluetooth address.'],
       ['Give it the shared identity', 'On the Nodes page, Set up copies the shared address and every pairing to it. Then put it in its room.'],
     ];
     const steps = list.map(([title, body], i) => {

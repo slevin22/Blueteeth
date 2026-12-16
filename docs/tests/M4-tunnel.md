@@ -5,7 +5,7 @@ USB with the tunnel protocol (`../../protocol/tunnel.md`): each device is announ
 with its report descriptor, its input reports arrive intact and in order, and a device
 going away is reported.
 
-**Needs:** node A running `roamba_m4` (step 3 or later) on USB, and the devices it
+**Needs:** node A running `roambt_m4` (step 3 or later) on USB, and the devices it
 already has bonds for from M1 and M3a:
 
 | Device | Transport | Expect |
@@ -34,7 +34,7 @@ considers active):
 1. Claude runs, from `service/`:
 
    ```powershell
-   & "$env:USERPROFILE\.cache\roamba\service-target\debug\tunnel-check.exe" --watch 70
+   & "$env:USERPROFILE\.cache\roambt\service-target\debug\tunnel-check.exe" --watch 70
    ```
 
    (70 s: 30 s for the first device and 20 s for each of the other two.)
@@ -99,7 +99,7 @@ as if plugged in: input reaches applications, output reports (keyboard LEDs) rea
 device, devices and the node can come and go. And it measures the report latency from
 Bluetooth to the USB/IP client.
 
-**Setup:** node A running `roamba_m4`, and `roamba-service --stats` running (Claude
+**Setup:** node A running `roambt_m4`, and `roambt-service --stats` running (Claude
 starts it, from `service/`, release build). Devices: the TH80, the MX Master 3 and Xbox
 controller #1, as in step 3.
 

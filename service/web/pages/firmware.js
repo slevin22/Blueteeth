@@ -6,9 +6,9 @@ import { offlineText } from '../wifi.js';
 const STEPS = [
   ['Check the board', 'A Pimoroni Pico Plus 2 W, a Raspberry Pi Pico 2 W or a Raspberry Pi Pico W. A Pico W takes updates by USB only.'],
   ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
-  ['Flash it', 'Roamba notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
-  ['Wait for it to restart', 'About 20 seconds. It comes back as a Roamba node with its own, temporary Bluetooth address.'],
-  ['It joins automatically', 'When the new node connects, Roamba copies the shared Bluetooth address and every pairing to it. Then name its room on the Nodes page.'],
+  ['Flash it', 'Roam BT notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
+  ['Wait for it to restart', 'About 20 seconds. It comes back as a Roam BT node with its own, temporary Bluetooth address.'],
+  ['It joins automatically', 'When the new node connects, Roam BT copies the shared Bluetooth address and every pairing to it. Then name its room on the Nodes page.'],
 ];
 
 function board() {
@@ -24,8 +24,8 @@ function board() {
 
 const FLASH_STEPS = [
   ['flashing_table', 'Partition table', 'So later updates can come over USB or Wi-Fi.'],
-  ['flashing_firmware', 'Roamba firmware', 'The drive disappears and the board restarts.'],
-  ['waiting_for_node', 'Waiting for the node to say hello', 'It has about 16 seconds to hear from Roamba. Leave it plugged in.'],
+  ['flashing_firmware', 'Roam BT firmware', 'The drive disappears and the board restarts.'],
+  ['waiting_for_node', 'Waiting for the node to say hello', 'It has about 16 seconds to hear from Roam BT. Leave it plugged in.'],
   ['done', 'Done', null],
 ];
 const BUSY = ['flashing_table', 'flashing_firmware', 'waiting_for_node'];
@@ -42,14 +42,14 @@ function flashProgress(st, b) {
   return h('ol', { class: 'flsteps', 'aria-label': 'Flashing progress' }, steps.map(([k, t, sub], i) => {
     const done = i < at || b.state === 'done';
     const cur = i === at && b.state !== 'done';
-    const title = k === 'flashing_firmware' && b.version ? t + ' ' + b.version : k === 'done' && b.serial ? 'Done: ' + nodeName(st, b.serial) + ' is a Roamba node' : t;
+    const title = k === 'flashing_firmware' && b.version ? t + ' ' + b.version : k === 'done' && b.serial ? 'Done: ' + nodeName(st, b.serial) + ' is a Roam BT node' : t;
     return h('li', { class: 'flstep' + (cur ? ' cur' : done ? ' did' : ''), 'aria-current': cur ? 'step' : null },
       h('span', { class: 'sn' + (done ? ' done' : '') }, done ? checkIcon() : i + 1),
       h('span', null, h('span', { class: 'block' }, title + (cur ? '…' : '')), cur && sub ? h('span', { class: 'block sm muted' }, sub) : null));
   }));
 }
 
-// Step 3 of the guide: the boards in boot mode, the Flash Roamba button and the flash's progress.
+// Step 3 of the guide: the boards in boot mode, the Flash Roam BT button and the flash's progress.
 function flashArea(st) {
   const boards = st.boot_boards || [];
   const local = store.ui.flash;
@@ -76,12 +76,12 @@ function flashArea(st) {
     }
     if (b.error) out.push(h('span', { class: 'block sm bad', role: 'alert' }, 'The last try failed. ' + sentence(b.error)));
     out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashBoard(b.drive, as); } },
-      busy && local?.drive === b.drive ? 'Starting…' : (b.error ? 'Flash Roamba again' : ready.length > 1 ? 'Flash Roamba onto ' + driveText(b.drive) : 'Flash Roamba')));
+      busy && local?.drive === b.drive ? 'Starting…' : (b.error ? 'Flash Roam BT again' : ready.length > 1 ? 'Flash Roam BT onto ' + driveText(b.drive) : 'Flash Roam BT')));
     // Over the network (docs/lan-window.md), flashing a board stays on this PC.
-    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roamba on the computer it is plugged into.'));
+    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roam BT on the computer it is plugged into.'));
   }
   if (!ready.length && !busy) {
-    if (!job || job.state === 'failed') out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: true, title: 'Waiting for a board in boot mode' }, 'Flash Roamba'));
+    if (!job || job.state === 'failed') out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: true, title: 'Waiting for a board in boot mode' }, 'Flash Roam BT'));
     if (!job) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for a board in boot mode…'));
   }
   if (local && local.state === 'error') out.push(h('span', { class: 'block sm bad topgap12', role: 'alert' }, sentence(local.msg)));
@@ -92,7 +92,7 @@ function flashArea(st) {
 function signingNote(st) {
   const sg = st.firmware_signing;
   if (!sg) return null;
-  if (sg.key) return h('p', { class: 'sm muted' }, 'Signed by this PC: updates carry this PC’s Roamba key (', h('span', { class: 'mono' }, sg.fingerprint), '). Nodes on ' + sg.first_signed + ' or later take no others.');
+  if (sg.key) return h('p', { class: 'sm muted' }, 'Signed by this PC: updates carry this PC’s Roam BT key (', h('span', { class: 'mono' }, sg.fingerprint), '). Nodes on ' + sg.first_signed + ' or later take no others.');
   return notice('Make a signing key first: run `' + sg.command + '` on this PC. Nodes on ' + sg.first_signed + ' or later take only updates signed by it.', 'warn');
 }
 
@@ -112,18 +112,18 @@ export default function firmware({ chip }) {
       h('span', { class: 'gnum' }, i + 1),
       h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
         i === 1 ? h('span', { class: 'inl topgap12' }, board(), h('span', { class: 'sm muted' }, 'Hold it, plug in, then let go.', h('br'), 'The board’s light stays off: that’s normal.')) : null,
-        i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Roamba service can’t flash boards itself: copy the files by hand, as described below.') : null,
+        i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Roam BT service can’t flash boards itself: copy the files by hand, as described below.') : null,
         i === 2 && flashing ? flashArea(st) : null,
         i === 4 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))),
     h('details', { class: 'by-hand' },
-      h('summary', null, 'Doing it by hand, or Roamba doesn’t see the board'),
+      h('summary', null, 'Doing it by hand, or Roam BT doesn’t see the board'),
       h('ol', { class: 'sm muted handlist' },
         h('li', null, 'With BOOTSEL held as above, the board shows up as a drive named ', h('b', { class: 'mono text' }, 'RP2350'), ' (a Pico W: ', h('b', { class: 'mono text' }, 'RPI-RP2'), '). Take the files from the folder for your board: ', h('code', { class: 'mono' }, 'pimoroni'), ', ', h('code', { class: 'mono' }, 'pico2_w'), ' or ', h('code', { class: 'mono' }, 'pico_w'), '.'),
-        h('li', null, 'Copy ', h('code', { class: 'mono' }, 'roamba_pt.uf2'), ' (the partition table) onto that drive. The drive disappears and comes back by itself. (A Pico W has none: skip this.)'),
-        h('li', null, 'Then copy ', h('code', { class: 'mono' }, 'roamba_m4.uf2'), ' onto it. The drive disappears again and the node starts, with Roamba running so it keeps the new firmware.'),
+        h('li', null, 'Copy ', h('code', { class: 'mono' }, 'roambt_pt.uf2'), ' (the partition table) onto that drive. The drive disappears and comes back by itself. (A Pico W has none: skip this.)'),
+        h('li', null, 'Then copy ', h('code', { class: 'mono' }, 'roambt_m4.uf2'), ' onto it. The drive disappears again and the node starts, with Roam BT running so it keeps the new firmware.'),
         h('li', null, 'No drive at all? Try another cable or USB port, and hold BOOTSEL until it’s fully plugged in.'))));
 
-  // Every Roamba service with this window updates nodes itself (features.ota); without it, by hand.
+  // Every Roam BT service with this window updates nodes itself (features.ota); without it, by hand.
   const list = h('section', { class: 'panel c-br col3', 'aria-labelledby': 'up-h' },
     h('h2', { id: 'up-h', class: 'h2' }, 'Your nodes'),
     st.nodes.length ? st.nodes.map((n) => {
@@ -146,7 +146,7 @@ export default function firmware({ chip }) {
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
-      : notice('This Roamba service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Roamba on this PC.', 'info'),
+      : notice('This Roam BT service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Roam BT on this PC.', 'info'),
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect in another room meanwhile.'));
 
   return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, guide, list));

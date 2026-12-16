@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hmac::{Hmac, Mac};
-use roamba::tunnel::frame::{Frame, Reader};
-use roamba::tunnel::keys::KeyStore;
-use roamba::tunnel::link;
-use roamba::tunnel::message::{Hello, Message};
-use roamba::tunnel::net::{self, Incoming, Listener, NodeKey};
+use roambt::tunnel::frame::{Frame, Reader};
+use roambt::tunnel::keys::KeyStore;
+use roambt::tunnel::link;
+use roambt::tunnel::message::{Hello, Message};
+use roambt::tunnel::net::{self, Incoming, Listener, NodeKey};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -81,6 +81,7 @@ fn derive_v2(
         node_public,
         service_public,
     ];
+    // The labels keep the project's old name on purpose (docs/rename.md).
     (
         derive(key, b"roamba v2 n2s", &parts),
         derive(key, b"roamba v2 s2n", &parts),
@@ -208,7 +209,7 @@ impl FakeNode {
 // =============================================================================
 
 fn temporary_keys(name: &str) -> Arc<KeyStore> {
-    let dir = std::env::temp_dir().join(format!("roamba-net-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("roambt-net-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     Arc::new(KeyStore::new(dir))
 }

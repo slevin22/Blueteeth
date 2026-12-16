@@ -69,7 +69,7 @@ function passwordRow(v) {
       h('input', { id: 'mq-pw', class: 'fld', type: 'password', autocomplete: 'new-password', 'aria-label': 'Password', 'data-keep': '1', maxlength: 256, style: { width: '180px', maxWidth: '100%' } }),
       h('button', { type: 'button', class: 'act', disabled: u.busy, onclick: () => savePassword(false) }, 'Save password'),
       has === 'set' || has === 'other_broker' ? h('button', { type: 'button', class: 'act', disabled: u.busy, onclick: () => savePassword(true) }, 'Remove') : null),
-    hint: (u.pwMsg ? u.pwMsg + ' ' : '') + now + ' Kept in Roamba’s secrets folder on this PC, never in the settings file or the log, and sent only to this broker.' });
+    hint: (u.pwMsg ? u.pwMsg + ' ' : '') + now + ' Kept in Roam BT’s secrets folder on this PC, never in the settings file or the log, and sent only to this broker.' });
 }
 
 export function mqttRows(set) {
@@ -93,7 +93,7 @@ export function mqttRows(set) {
     row({ label: 'User name', forId: 'mq-user', hint: 'If the broker wants one. In Home Assistant’s Mosquitto add-on, a Home Assistant user.',
       control: field({ id: 'mq-user', value: m.username, label: 'User name', width: 180, onCommit: (x) => p({ username: x }) }) }),
     passwordRow(v),
-    row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Roamba topic starts with this, such as roamba/node/…/state. Give each Roamba computer its own.',
+    row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Roam BT topic starts with this, such as roambt/node/…/state. Give each Roam BT computer its own.',
       control: field({ id: 'mq-base', mono: true, value: m.base_topic, label: 'Base topic', width: 160, onCommit: (x) => p({ base_topic: x.trim() }) }) }),
     row({ label: 'Home Assistant discovery', control: group({ label: 'Home Assistant discovery', value: !!m.discovery, onPick: (x) => p({ discovery: x }), options: onOff }),
       hint: 'Each node and paired device appears in Home Assistant by itself, with its sensors and buttons. Off removes them from Home Assistant.' }),

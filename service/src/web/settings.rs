@@ -36,7 +36,7 @@ pub struct General {
     pub theme: String,
     /// `connections`, `battery`, `problems` or `off`.
     pub notifications: String,
-    /// Look for new versions of Roamba once a day at
+    /// Look for new versions of Roam BT once a day at
     /// `advanced.update_url` (`crate::updates`); nothing is downloaded.
     pub check_updates: bool,
 }
@@ -147,7 +147,7 @@ pub struct Network {
     pub lan_window: bool,
 }
 
-/// Several Roamba computers (`crate::computers`): where devices play by
+/// Several Roam BT computers (`crate::computers`): where devices play by
 /// default, and what happens while their computer is away.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -182,7 +182,7 @@ pub struct Advanced {
     /// The node firmware (`.uf2`) offered as an update; empty for the one
     /// the service ships with (for now the development build).
     pub firmware_file: String,
-    /// Where Roamba looks for new versions: an `https://` address of a
+    /// Where Roam BT looks for new versions: an `https://` address of a
     /// signed release manifest (`crate::updates`); empty: don't check.
     pub update_url: String,
 }
@@ -203,7 +203,7 @@ pub struct Settings {
     pub roaming: Roaming,
     /// Network.
     pub network: Network,
-    /// Several Roamba computers.
+    /// Several Roam BT computers.
     pub computers: Computers,
     /// Advanced.
     pub advanced: Advanced,
@@ -229,7 +229,7 @@ pub struct DeviceSettings {
     pub joycon: String,
     /// For a Joy-Con in pair mode: the address of the other Joy-Con it
     /// pairs with, or empty to pair automatically (with the most recently
-    /// connected; `roamba::profile::switch::partners`). Only written when
+    /// connected; `roambt::profile::switch::partners`). Only written when
     /// set.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub joycon_partner: String,
@@ -290,7 +290,7 @@ pub enum Applies {
     Conn,
     /// Kept, but nothing uses it yet.
     Stored,
-    /// When the Roamba service next starts.
+    /// When the Roam BT service next starts.
     #[serde(rename = "service_restart")]
     Restart,
 }
@@ -454,19 +454,19 @@ impl Default for DeviceSettings {
 // Public API
 // =============================================================================
 
-/// Where the settings file lives: `%ProgramData%\Roamba\config.toml` on
-/// Windows, `~/.config/roamba/config.toml` elsewhere.
+/// Where the settings file lives: `%ProgramData%\RoamBT\config.toml` on
+/// Windows, `~/.config/roambt/config.toml` elsewhere.
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(base).join("Roamba").join("config.toml"))
+        Some(PathBuf::from(base).join("RoamBT").join("config.toml"))
     } else {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
         Some(
             PathBuf::from(home)
                 .join(".config")
-                .join("roamba")
+                .join("roambt")
                 .join("config.toml"),
         )
     }
@@ -574,7 +574,7 @@ impl Config {
         // Everything a device has applies at once: the name shows, a
         // connected device whose presentation, Joy-Con mode or partner
         // changes is unplugged and plugged in again, in Windows
-        // (`roamba::web::reconnect`), and a player number moves the device
+        // (`roambt::web::reconnect`), and a player number moves the device
         // to its slot and sets its lights (`crate::players`).
         let applies = Applies::Now;
         self.devices.insert(address.to_owned(), next.clone());
@@ -1185,7 +1185,7 @@ mod tests {
         let mut config = Config::default();
         let applies = config
             .patch_settings(&json!({"general": {"check_updates": false},
-                "advanced": {"update_url": "https://example.com/roamba/latest.json"}}))
+                "advanced": {"update_url": "https://example.com/roambt/latest.json"}}))
             .unwrap();
         assert_eq!(applies, Applies::Now);
         assert!(config
@@ -1390,7 +1390,7 @@ mod tests {
 
     #[test]
     fn files_are_saved_and_loaded() {
-        let dir = std::env::temp_dir().join(format!("roamba-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-settings-{}", std::process::id()));
         let path = dir.join("config.toml");
         assert_eq!(
             Config::load(&path).unwrap(),

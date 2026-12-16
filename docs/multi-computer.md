@@ -1,11 +1,11 @@
-# Several Roamba computers — design (2026-12-16), built 2026-12-16
+# Several Roam BT computers — design (2026-12-16), built 2026-12-16
 
 **Status: built** (service: `service/src/computers/`, `service/src/web/computers.rs`, routing in
-`service/src/bin/roamba-service.rs`; window: Network → Roamba computers, Devices → Plays on, Home;
+`service/src/bin/roambt-service.rs`; window: Network → Roam BT computers, Devices → Plays on, Home;
 wire format: `protocol/tunnel.md` §19). The design below is kept as written; what changed while
 building it is in [As built](#as-built) at the end.
 
-Goal (gui-plan to-do): a second PC running Roamba can join, and each device is routed to a
+Goal (gui-plan to-do): a second PC running Roam BT can join, and each device is routed to a
 chosen computer — one controller to the living-room PC, another to the desk PC — through the
 same nodes.
 
@@ -31,13 +31,13 @@ usbip client pointed at another host, and would bypass profiles on the joined PC
 
 No new crates: the existing link already authenticates by a shared 32-byte key per "serial".
 
-1. On the **joined** computer's window: Network → "Join another Roamba computer" shows a
+1. On the **joined** computer's window: Network → "Join another Roam BT computer" shows a
    **join code**: 20 base32 characters (100 bits) plus its address, e.g.
    `KQ7M-2XPA-9RTV-HC4D-W8NB @ 192.168.1.50`, valid 10 minutes, one use.
 2. On the **main** computer's window: Network → "Add a computer", type the code (and the
    address if discovery is off).
 3. Main connects to the joined computer's 47130 with a `PEER_JOIN` exchange sealed by a key
-   HMAC-SHA256(join code, "roamba join" ‖ nonces): main sends its 32-byte random link key and
+   HMAC-SHA256(join code, "roambt join" ‖ nonces): main sends its 32-byte random link key and
    its id; the joined computer stores it under that id in its secrets folder (same place as
    node keys) and answers with its name. From then on main connects like a node with that key.
 4. Either side can remove the other (deletes the key); a wrong code three times locks joining
@@ -91,13 +91,13 @@ What differs from the design above, and the decisions made while building it:
 - **Join wire format** (`protocol/tunnel.md` §19.1): main opens a TCP connection to the joined
   computer's node port and sends magic `RMBJ` (not the nodes' `RMBA`), so one listener serves
   both. Both sides send a 16-byte nonce and prove the code with HMAC-SHA256(code, label ‖ main
-  nonce ‖ joined nonce), main first (labels `roamba join main` / `roamba join joined`); the
+  nonce ‖ joined nonce), main first (labels `roambt join main` / `roambt join joined`); the
   joined side checks main's proof in constant time before answering. Main's offer (its id, a
   fresh 32-byte link key, its name) and the joined side's answer (its id and name) then go as
-  one ChaCha20-Poly1305 record each, under keys HMAC(code, "roamba join m2j"/"j2m" ‖ nonces).
+  one ChaCha20-Poly1305 record each, under keys HMAC(code, "roambt join m2j"/"j2m" ‖ nonces).
   Test vectors are in §19.3 and in `computers/join.rs`'s tests.
 - **Forward secrecy (join version 2, 2026-12-16):** each side also sends an ephemeral X25519
-  public key with its nonce; the proofs cover both public keys (labels `roamba join v2 …`) and
+  public key with its nonce; the proofs cover both public keys (labels `roambt join v2 …`) and
   the sealing keys also take the X25519 shared secret, so a join code that leaks later doesn't
   open a recorded join. Version 1 joins are refused. Main's links to joined computers use link
   version 2 (§8, ephemeral X25519 per connection) and the joined computer refuses version 1
@@ -132,7 +132,7 @@ What differs from the design above, and the decisions made while building it:
   the right half it's paired with says, else where the right Joy-Con that connected last says.
 - **Window**: the join code shows only in the page that asked for it, once, with a countdown; the
   state shows only that a code is open and for how long. Main's link shows on the joined
-  computer's Home as a room named after main ("Roamba computer"), and nowhere among nodes
+  computer's Home as a room named after main ("Roam BT computer"), and nowhere among nodes
   (Nodes, Firmware, Pair, Network's node list).
 - **Address**: typed as an IP address (port optional); no discovery of computers in v1.
 - **Joining runs in the window's request** (a few seconds at most: 5 s per step).

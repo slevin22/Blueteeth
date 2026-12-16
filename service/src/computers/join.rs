@@ -1,4 +1,4 @@
-//! Joining one Roamba computer to another (`PEER_JOIN`,
+//! Joining one Roam BT computer to another (`PEER_JOIN`,
 //! protocol/tunnel.md §19.1).
 //!
 //! The computer to be joined shows a **join code**: 20 Crockford base32
@@ -81,6 +81,9 @@ pub mod status {
     pub const LOCKED: u8 = 2;
 }
 
+// The join exchange's labels (protocol/tunnel.md §19), kept byte-for-byte
+// from the project's old name (docs/rename.md): they are protocol, not
+// branding, and computers on an older version make the same keys.
 const LABEL_MAIN_PROOF: &[u8] = b"roamba join v2 main";
 const LABEL_JOINED_PROOF: &[u8] = b"roamba join v2 joined";
 const LABEL_SEAL_M2J: &[u8] = b"roamba join v2 m2j";
@@ -101,9 +104,9 @@ pub enum JoinError {
     /// The connection failed or timed out.
     #[error("couldn't reach that computer: {0}")]
     Io(#[from] io::Error),
-    /// The other side isn't a Roamba computer that takes joins.
-    #[error("that isn't a Roamba computer that can be joined (is Roamba running there?)")]
-    NotRoamba,
+    /// The other side isn't a Roam BT computer that takes joins.
+    #[error("that isn't a Roam BT computer that can be joined (is Roam BT running there?)")]
+    NotRoamBt,
     /// No join code is open there (none made, used, or expired).
     #[error("that computer has no join code open: make a new one there")]
     NoCode,
@@ -617,7 +620,7 @@ pub fn join(address: SocketAddr, code: &JoinCode, offer: &Offer) -> Result<Accep
     let mut answer = [0; 1 + NONCE_LEN + PUBLIC_LEN];
     net::read_exact_soon(&mut stream, &mut answer[..1 + NONCE_LEN]).map_err(|e| {
         match e.kind() {
-            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => JoinError::NotRoamba,
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => JoinError::NotRoamBt,
             _ => JoinError::Io(e),
         }
     })?;

@@ -1,12 +1,12 @@
-# Roamba service
+# Roam BT service
 
-The host-side program of Roamba (see `../docs/plan.md`). It will talk to the
+The host-side program of Roam BT (see `../docs/plan.md`). It will talk to the
 nodes over USB and present each Bluetooth device as a virtual device: USB/IP
 on Windows, uhid on Linux.
 
 **Current state:** the M2 spike. A USB/IP server on 127.0.0.1 serves demo
 devices (a mouse that moves in a circle, an Xbox 360 controller) to
-usbip-win2 or Linux `usbip attach`. M4 is under way: `roamba-service` finds nodes on
+usbip-win2 or Linux `usbip attach`. M4 is under way: `roambt-service` finds nodes on
 USB, opens their tunnels (`../protocol/tunnel.md`), and presents each
 Bluetooth device as a USB HID device in Windows through the USB/IP server and
 usbip-win2. It runs as a console program for now.
@@ -25,7 +25,7 @@ usbip-win2. It runs as a console program for now.
 | `src/profile/` | How each device is presented: a family profile if one matches (`xbox.rs`: Xbox Wireless controllers as wired Xbox 360 controllers, reports and rumble converted), else passthrough |
 | `src/hid_report.rs` | Finds each input control in a HID report descriptor, so profiles read controls by usage, not fixed offsets |
 | `src/xbox360.rs` | The wired Xbox 360 controller (045E:028E, `xusb22`/XInput): descriptors, input report, rumble/LED messages |
-| `src/bin/roamba-service.rs` | The service: nodes → profile or passthrough devices → `usbip attach --once`. `--no-attach` only exports; `--stats` logs latency; `--read-reports` reads and logs every input and feature report a device declares (`docs/tests/get-report.md`); `--passthrough VID:PID` (repeatable) keeps a device as it is instead of converting it |
+| `src/bin/roambt-service.rs` | The service: nodes → profile or passthrough devices → `usbip attach --once`. `--no-attach` only exports; `--stats` logs latency; `--read-reports` reads and logs every input and feature report a device declares (`docs/tests/get-report.md`); `--passthrough VID:PID` (repeatable) keeps a device as it is instead of converting it |
 | `src/report_requests.rs` | `GET_REPORT` requests sent to a node: numbering, matching replies, 2 s expiry |
 | `src/profile/generic.rs` | Standard generic gamepads → Xbox 360 controller (`docs/tests/generic-gamepad.md`) |
 | `src/profile/pad.rs` | Stick, trigger and hat scaling shared by the Xbox 360 profiles |

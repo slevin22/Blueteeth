@@ -34,8 +34,8 @@ enum {
     OTA_BEGIN_SIZE          = OTA_BEGIN_UNSIGNED_SIZE + FW_SIGN_SIGNATURE_SIZE,
 };
 
-static const uint8_t ota_running_version[3] = {ROAMBA_VERSION_MAJOR, ROAMBA_VERSION_MINOR,
-                                               ROAMBA_VERSION_PATCH};
+static const uint8_t ota_running_version[3] = {ROAMBT_VERSION_MAJOR, ROAMBT_VERSION_MINOR,
+                                               ROAMBT_VERSION_PATCH};
 
 #if OTA_SUPPORTED
 // Bootrom scratch space for partition lookups and the trial confirmation.
@@ -453,9 +453,9 @@ uint8_t ota_on_end(void)
     // Same chip, other board: its flash size, so its storage, differ.
     char board[FW_IMAGE_MAX_BOARD];
     if (!fw_image_board(image, ota_size, XIP_BASE, board, sizeof board) ||
-        strcmp(board, ROAMBA_BOARD_NAME) != 0) {
+        strcmp(board, ROAMBT_BOARD_NAME) != 0) {
         printf("[ota] image built for board \"%s\", not %s; not restarting\n", board,
-               ROAMBA_BOARD_NAME);
+               ROAMBT_BOARD_NAME);
         return OTA_DONE_WRONG_BOARD;
     }
     ota_written = true;
@@ -493,7 +493,7 @@ void ota_print_status(void)
     }
 #else
     printf("[ota] %s: updates by USB drive (BOOTSEL) only, none over the tunnel\n",
-           ROAMBA_BOARD_NAME);
+           ROAMBT_BOARD_NAME);
 #endif
     uint8_t        minimum[3];
     const uint8_t *lowest = ota_running_version;

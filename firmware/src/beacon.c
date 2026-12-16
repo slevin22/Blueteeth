@@ -14,6 +14,8 @@
 // Constants
 // =============================================================================
 
+// The beacon's magic, kept byte-for-byte from the project's old name
+// (docs/rename.md): it is protocol, not branding, and nodes depend on it.
 static const uint8_t BEACON_MAGIC[4] = {'R', 'M', 'B', 'B'};
 
 enum {

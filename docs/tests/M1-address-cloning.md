@@ -8,7 +8,7 @@ If not, the roaming design has to change before we build more.
 **Time:** about 20 minutes per device. Test at least one Classic device and
 one BLE device if you have them; every model you can try helps.
 
-**Already done by Claude (2026-12-15):** both nodes run `roamba_m1`. Node B
+**Already done by Claude (2026-12-15):** both nodes run `roambt_m1`. Node B
 holds node A's identity: B's `addr` shows active address
 `28:CD:C1:00:00:A1`, the same as A. So you only need to pair a device and
 copy its bond (steps 2–4).

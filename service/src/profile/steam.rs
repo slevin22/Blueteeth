@@ -12,7 +12,7 @@
 //!   the service turns lizard mode (keyboard and mouse) off with three
 //!   command writes, as SDL does. Its two trackpad actuators stand in for
 //!   rumble: each motor's strength becomes a buzz on one pad (strong on the
-//!   left, weak on the right), Roamba's own mapping.
+//!   left, weak on the right), Roam BT's own mapping.
 //! - **Steam Controller (2026, 28DE:1303).** State is report 0x45. Lizard
 //!   mode and its watchdog are turned off at connect, and again every 3 s
 //!   as SDL does in case the watchdog comes back. Rumble is report 0x80,
@@ -243,8 +243,8 @@ pub fn build(
     writer.pump(now);
     let writer = Arc::new(Mutex::new(writer));
     let product = match model {
-        Model::Original => "Steam Controller (Roamba)",
-        Model::Triton => "Steam Controller 2026 (Roamba)",
+        Model::Original => "Steam Controller (Roam BT)",
+        Model::Triton => "Steam Controller 2026 (Roam BT)",
     };
     let handler = Handler {
         writer: writer.clone(),

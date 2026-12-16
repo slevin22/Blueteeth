@@ -1,4 +1,4 @@
-# PlayStation controllers: reference for Roamba family profiles
+# PlayStation controllers: reference for Roam BT family profiles
 
 Researched 2026-12-15. Covers DualShock 3 / Sixaxis, DualShock 4 v1/v2, DualSense, DualSense Edge.
 Everything here comes from public source code and dumps. Each fact names its source (short tags,
@@ -7,7 +7,7 @@ psdevwiki.com and controllers.fandom.com (Nielk1's wiki) returned HTTP 403/402 t
 so nothing here was taken from them directly.
 
 Byte offsets are 0-based and **include the report ID byte** at offset 0, unless a table says otherwise.
-"BT" means the report as Roamba's node forwards it: 0xA1/0xA2 HIDP header removed, report ID first.
+"BT" means the report as Roam BT's node forwards it: 0xA1/0xA2 HIDP header removed, report ID first.
 
 ---
 
@@ -24,7 +24,7 @@ Byte offsets are 0-based and **include the report ID byte** at offset 0, unless 
 
 ### Blockers and decisions for the owner
 
-1. **GET_REPORT (feature read) from the BT device is missing from Roamba.** BTstack already has it
+1. **GET_REPORT (feature read) from the BT device is missing from Roam BT.** BTstack already has it
    (`hid_host_send_get_report`, result in `HID_SUBEVENT_GET_REPORT_RESPONSE`; [BTstack-hid_host.h] L259).
    The tunnel needs a request/response pair. Where it matters:
    - DS4: BT feature 0x05 (41 bytes, CRC) gives the real IMU calibration, served to Windows as USB 0x02.
@@ -109,7 +109,7 @@ USB reports carry no CRC.
 Notes:
 - DS4 feature 0xA3 (firmware info) has **no CRC** even over BT ([Linux-ps] comment in
   `dualshock4_get_firmware_info`).
-- Roamba forwards BT input with the 0xA1 header stripped. To verify a CRC, the service (or node)
+- Roam BT forwards BT input with the 0xA1 header stripped. To verify a CRC, the service (or node)
   uses the constant 0xA1 as seed. Verifying is optional but cheap. [SDL-ps4] tolerates the occasional
   bad CRC. [Linux-ps] drops bad reports.
 - With BTstack, `hid_host_send_report(cid, report_id, data, len)` sends DATA|Output (0xA2) on the
@@ -133,7 +133,7 @@ v1 and v2 use the same BT and USB protocol in every source. Differences:
   reconnects (pages) to the last host. Nothing special for BTstack beyond a normal bonded HID host
   (**UNCONFIRMED**: SSP/IO-capability details not found in sources; works with BlueZ and BlueRetro).
 - BlueZ also supports "cable pairing": host reads USB feature 0x12 and writes 0x13 with the host address and a
-  16-byte link key ([BlueZ-sixaxis] `ds4_set_central_bdaddr`). This is irrelevant to Roamba (no USB host).
+  16-byte link key ([BlueZ-sixaxis] `ds4_set_central_bdaddr`). This is irrelevant to Roam BT (no USB host).
 - After connecting, the DS4 sends **reduced report 0x01** (10 bytes: ID + LX, LY, RX, RY, 3 button bytes,
   L2, R2) ([Linux-ps] `DS4_INPUT_REPORT_BT_MINIMAL_SIZE 10`).
 - **Switch to the full 0x11 report** in either of these ways:
@@ -191,7 +191,7 @@ Touch frame (9 bytes, [Linux-ps] `dualshock4_touch_report`):
 
 Other BT input IDs 0x12 to 0x19 are the same data plus audio payload. They are bigger and only appear when audio is
 enabled (sizes in the BT descriptor: 0x12 = 142 bytes, up to 0x19 = 547 bytes, [hid-tools] PS4ControllerBluetooth).
-[SDL-ps4] parses all of 0x11-0x19 at `&data[3]`. Roamba should accept 0x11 and ignore the rest unless they appear.
+[SDL-ps4] parses all of 0x11-0x19 at `&data[3]`. Roam BT should accept 0x11 and ignore the rest unless they appear.
 
 ### 3.4 Output reports
 
@@ -359,7 +359,7 @@ forward with `hid_host_send_set_report(FEATURE)` only if known safe. Default: dr
   `dualsense_reset_leds` sends valid_flag2 bit 1 (LIGHTBAR_SETUP_CONTROL_ENABLE) with `lightbar_setup=0x02`
   (LIGHT_OUT, fade out) before programming the lightbar. [SDL-ps5] instead waits until the input sensor
   timestamp is ≥ 10,200,000 (×0.33 µs ≈ 3.4 s) before sending "LED reset" (valid_flag1 bit 3) and the colour.
-  **Roamba:** Windows-side software believes it is on USB, so it won't wait. The node or service should apply one of
+  **Roam BT:** Windows-side software believes it is on USB, so it won't wait. The node or service should apply one of
   these procedures after connect and **re-send the last lightbar/player-LED state** once the animation has ended.
 - Edge: same BT protocol and same report IDs ([Linux-ps], [SDL-ps5]).
 
@@ -457,7 +457,7 @@ Sources: [Linux-ps] `dualsense_output_report_common`, [dualsensectl], [SDL-ps5] 
 Trigger effect modes ([dualsensectl] constants): 0x05 off, 0x21 feedback, 0x22 bow/weapon-like, 0x23 galloping,
 0x25 weapon, 0x26 vibration, 0x27 machine. Older "raw" modes 0x01 (continuous) and 0x02 (section) are used by
 [DS4Windows-DualSense] and [BlueRetro-ps]. Parameter encodings: see [dualsensectl] `command_trigger_*` and
-Nielk1's trigger-effect documentation (not fetched). **Roamba passes these bytes through unchanged, so it does
+Nielk1's trigger-effect documentation (not fetched). **Roam BT passes these bytes through unchanged, so it does
 not need to understand them.**
 
 **Rumble flag choice** ([SDL-ps5], [Linux-ps]):
@@ -539,7 +539,7 @@ c0
   (used by native-DualSense PC ports) needs the audio endpoint or interface 3 to enable triggers is **UNCONFIRMED**.
   Same recommendation as DS4: keep HID at interface 3 with stub audio interfaces if cheap.
 - Over BT, audio/haptics travel in output reports 0x32-0x39 (BT descriptor sizes 142 to 547 bytes). Linux does not
-  support them. DSX (closed source) recently added BT haptics. A Roamba implementation would need reverse-engineered
+  support them. DSX (closed source) recently added BT haptics. A Roam BT implementation would need reverse-engineered
   formats and much more BT bandwidth. **Future work at best.**
 
 ### 4.6 What a virtual DualSense must answer (GET_REPORT feature)
@@ -689,7 +689,7 @@ None. The 49-byte report is identical. Drop reports with `[1]==0xFF`. USB output
   - Sends output reports (rumble/LED/player LEDs) only in "enhanced mode". On USB, enhanced reports are assumed. On
     BT the `SDL_HINT_JOYSTICK_ENHANCED_REPORTS` hint ("auto" by default) delays switching until the app uses
     rumble/LED/sensors, so DirectInput users of the same pad aren't broken.
-  - **Because Roamba presents USB, SDL sends outputs freely.**
+  - **Because Roam BT presents USB, SDL sends outputs freely.**
   - USB is preferred over BT if both exist for the same serial (`HIDAPI_HasConnectedUSBDevice`). Make sure the
     controller isn't also paired directly with the PC's own Bluetooth.
 - **Steam Input:** native support for DS4, DualSense and Edge over USB and BT (well known; Steam's
@@ -705,9 +705,9 @@ None. The 49-byte report is identical. Drop reports with `[1]==0xFF`. USB output
 - **Games with native DualSense support on PC** (Sony first-party ports etc.): adaptive triggers usually work over USB
   HID. Haptics need the USB audio interface (Sony: "USB connection required for haptic feedback" [sony-pc]).
 
-### 6.3 USB vs Bluetooth behaviour differences that matter for Roamba
+### 6.3 USB vs Bluetooth behaviour differences that matter for Roam BT
 
-| Topic | On a real USB pad | Roamba consequence |
+| Topic | On a real USB pad | Roam BT consequence |
 |---|---|---|
 | SDL enhanced mode | Always on | SDL sends outputs immediately. Fine. |
 | DualSense lightbar animation | None | Node/service must re-assert the lightbar after the BT animation (4.1) |

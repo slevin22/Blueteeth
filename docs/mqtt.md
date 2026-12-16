@@ -1,6 +1,6 @@
 # MQTT control and Home Assistant
 
-The Roamba service can connect to an MQTT broker, publish what each node and device is doing,
+The Roam BT service can connect to an MQTT broker, publish what each node and device is doing,
 and take commands back. With Home Assistant discovery on, every node and paired device appears in
 Home Assistant by itself. Code: `service/src/mqtt/`. Settings: **Settings → Home Assistant** in
 the window.
@@ -8,12 +8,12 @@ the window.
 ## Pointing Home Assistant at it
 
 1. In Home Assistant, install the **Mosquitto broker** add-on (or use any MQTT broker) and the
-   **MQTT** integration. Make a Home Assistant user for Roamba (Settings → People → Users).
-2. In the Roamba window, **Settings → Home Assistant**: turn on **Connect to an MQTT broker**, set
+   **MQTT** integration. Make a Home Assistant user for Roam BT (Settings → People → Users).
+2. In the Roam BT window, **Settings → Home Assistant**: turn on **Connect to an MQTT broker**, set
    **Broker address** (such as `homeassistant.local`), **Port** 1883, **User name**, then type the
    **Password** and press **Save password**.
 3. The panel shows "Connected to homeassistant.local:1883". In Home Assistant, Settings → Devices
-   shows "Roamba on <this PC>", one "<room> node" per node and one device per paired controller,
+   shows "Roam BT on <this PC>", one "<room> node" per node and one device per paired controller,
    keyboard or mouse.
 
 TLS: turn **TLS** on (the port moves to 8883). The broker's certificate is checked against the
@@ -21,11 +21,11 @@ certificates Windows trusts, or against **CA file** (a PEM file) for a broker wi
 certificate authority. Without a valid certificate it doesn't connect.
 
 To try it without Home Assistant: run `mosquitto -v` on this PC, set the broker to `127.0.0.1`,
-and watch with `mosquitto_sub -v -t 'roamba/#' -t 'homeassistant/#'`.
+and watch with `mosquitto_sub -v -t 'roambt/#' -t 'homeassistant/#'`.
 
 ## Topics
 
-`<base>` is the base topic (default `roamba`). Give each Roamba computer on one broker its own.
+`<base>` is the base topic (default `roambt`). Give each Roam BT computer on one broker its own.
 
 | Topic | Retained | Payload |
 |---|---|---|
@@ -61,7 +61,7 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
   `<base>/result` and the log.
 - Every command is logged with its topic and broker ("mqtt: forget DualSense, asked by MQTT topic
   … on homeassistant.local:1883"). MQTT 3.1.1 doesn't say which client sent a message: anyone who
-  can publish to the broker can send these, so give Roamba's topics an ACL on a shared broker.
+  can publish to the broker can send these, so give Roam BT's topics an ACL on a shared broker.
 - Retained messages are never run (a retained `forget` would run again at every connect).
 - Restart and Forget need their own word as payload; in Home Assistant they are buttons, never
   switches.
@@ -75,20 +75,20 @@ All entities are available while `<base>/status` is `online`.
 
 | Device | Entities |
 |---|---|
-| Roamba on <computer> | Looking for devices (binary sensor); Pair a device, Stop pairing (buttons) |
+| Roam BT on <computer> | Looking for devices (binary sensor); Pair a device, Stop pairing (buttons) |
 | <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected (sensors); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
 | each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player, Plays on (sensors); Reconnect, Reconnect Bluetooth, Forget (buttons) |
 
-Discovery configs are retained under `<prefix>/<component>/roamba_<hub|node|device>_<id>/<entity>/config`.
+Discovery configs are retained under `<prefix>/<component>/roambt_<hub|node|device>_<id>/<entity>/config`.
 A forgotten device's configs and state are cleared (empty retained messages). Devices forgotten
 while the service was off are cleared the next time it connects. Turning discovery off removes
-Roamba's entities from Home Assistant.
+Roam BT's entities from Home Assistant.
 
 ## Security
 
 - **Never published:** keys, Wi-Fi passwords or network names, the window token, join codes,
   signing keys, the broker password, Bluetooth addresses.
-- **The password** is kept in the secrets folder (`%ProgramData%\Roamba\secrets\mqtt-password.json`,
+- **The password** is kept in the secrets folder (`%ProgramData%\RoamBT\secrets\mqtt-password.json`,
   readable by this user, SYSTEM and Administrators only), never in `config.toml`, never logged.
   The window's API (`GET /api/v1/mqtt`) only says `set`, `none` or `other_broker`, and the
   password routes work only on this PC, not from phones and tablets.

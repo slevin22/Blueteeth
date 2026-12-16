@@ -1,5 +1,5 @@
 //! The service's window token: a random line the service writes at start to
-//! `%LOCALAPPDATA%\Roamba\window-token` (`~/.local/share/roamba/window-token`
+//! `%LOCALAPPDATA%\RoamBT\window-token` (`~/.local/share/roambt/window-token`
 //! on Linux). The tray sends it with its status
 //! requests and puts it in the page address it opens. It is never logged.
 
@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 // Constants
 // =============================================================================
 
-/// The token file, under the `Roamba` folder in the local app data folder.
-const TOKEN_FILE: [&str; 2] = ["Roamba", "window-token"];
+/// The token file, in the data folder ([`crate::platform::data_dir`]).
+const TOKEN_FILE: &str = "window-token";
 
 // =============================================================================
 // Public API
@@ -27,7 +27,7 @@ const TOKEN_FILE: [&str; 2] = ["Roamba", "window-token"];
 #[must_use]
 pub fn path_from(local_app_data: Option<OsString>) -> Option<PathBuf> {
     let base = PathBuf::from(local_app_data.filter(|v| !v.is_empty())?);
-    Some(TOKEN_FILE.iter().fold(base, |path, part| path.join(part)))
+    Some(crate::rename::pick_data_dir(&base).join(TOKEN_FILE))
 }
 
 /// The token in a file's text: the first line, trimmed. `None` if empty.
@@ -51,14 +51,14 @@ pub fn read() -> Option<String> {
 }
 
 /// Where the service writes the token: [`path_from`] `%LOCALAPPDATA%` on
-/// Windows, `~/.local/share/roamba/window-token` elsewhere
+/// Windows, `~/.local/share/roambt/window-token` elsewhere
 /// ([`crate::platform::data_dir`]).
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
         path_from(std::env::var_os("LOCALAPPDATA"))
     } else {
-        Some(crate::platform::data_dir()?.join(TOKEN_FILE[1]))
+        Some(crate::platform::data_dir()?.join(TOKEN_FILE))
     }
 }
 
@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn path_is_built_from_the_env_value() {
         let path = path_from(Some(OsString::from("base"))).unwrap();
-        assert_eq!(path, Path::new("base").join("Roamba").join("window-token"));
+        assert_eq!(path, Path::new("base").join("RoamBT").join("window-token"));
         assert_eq!(path_from(None), None);
         assert_eq!(path_from(Some(OsString::new())), None);
     }
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn read_from_handles_missing_empty_and_good_files() {
-        let dir = std::env::temp_dir().join(format!("roamba-token-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-token-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("window-token");
         assert_eq!(read_from(&file), None); // missing

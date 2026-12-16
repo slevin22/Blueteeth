@@ -1,4 +1,4 @@
-; Roamba installer for Windows (docs/packaging.md): Inno Setup 6, per user,
+; Roam BT installer for Windows (docs/packaging.md): Inno Setup 6, per user,
 ; no admin. Built by packaging\build-release.ps1, which passes:
 ;   /DAppVersion=<service version>  /DStageDir=<folder with the programs,
 ;   licences and firmware\<board>\*.uf2>  /DOutputDir=<where the setup goes>
@@ -30,51 +30,59 @@
 #define UsbipReleases "https://github.com/vadimgrn/usbip-win2/releases"
 #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 ; The tray's own Run value (tray/src/platform.rs), so its menu and this agree.
-#define RunValue "Roamba tray"
+#define RunValue "Roam BT tray"
+; Before the rename to Roam BT (docs/rename.md) the project was called
+; Roamba: an upgrade over a Roamba install stops its programs and removes
+; its Run value, shortcuts and programs. Its data folders are moved by the
+; service itself on first start, never by setup.
+#define OldRunValue "Roamba tray"
 
 [Setup]
 AppId={{AF94493A-D346-40D6-9023-A29058B62E2B}
-AppName=Roamba
+AppName=Roam BT
 AppVersion={#AppVersion}
-AppVerName=Roamba {#AppVersion}
-AppPublisher=Roamba
+AppVerName=Roam BT {#AppVersion}
+AppPublisher=Roam BT
+AppPublisherURL=https://github.com/slevin22/Roam-BT
+AppSupportURL=https://github.com/slevin22/Roam-BT
+AppUpdatesURL=https://github.com/slevin22/Roam-BT/releases
 VersionInfoVersion={#AppVersion}
-; Per user, no admin: %LOCALAPPDATA%\Programs\Roamba. Only usbip-win2's own
+; Per user, no admin: %LOCALAPPDATA%\Programs\RoamBT. Only usbip-win2's own
 ; setup, if the user picks it, asks for administrator approval.
 PrivilegesRequired=lowest
-DefaultDirName={autopf}\Roamba
+DefaultDirName={autopf}\RoamBT
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=Roamba-{#AppVersion}-setup
+OutputBaseFilename=RoamBT-{#AppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 #ifdef UsbipSetup
-; Roamba's licence, then usbip-win2's notice (BSD 2-Clause) and source.
+; Roam BT's licence, then usbip-win2's notice (BSD 2-Clause) and source.
 LicenseFile={#StageDir}\LICENSE-installer.txt
 #else
 LicenseFile={#StageDir}\LICENSE.txt
 #endif
-UninstallDisplayName=Roamba
-UninstallDisplayIcon={app}\roamba-tray.exe
+UninstallDisplayName=Roam BT
+UninstallDisplayIcon={app}\roambt-tray.exe
 CloseApplications=yes
 ; Signing later (docs/packaging.md): SignTool=<name> here signs the setup
 ; and the uninstaller; build-release.ps1 would sign the two programs first.
 
 [Tasks]
-Name: "autostart"; Description: "Start Roamba when I sign in to Windows"; GroupDescription: "Start-up:"
+Name: "autostart"; Description: "Start Roam BT when I sign in to Windows"; GroupDescription: "Start-up:"
 #ifdef UsbipSetup
-Name: "usbip"; Description: "Install usbip-win2 {#UsbipVersion}, which shows Roamba's devices in Windows. Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Check: UsbipOffer(0)
+Name: "usbip"; Description: "Install usbip-win2 {#UsbipVersion}, which shows Roam BT's devices in Windows. Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Check: UsbipOffer(0)
 Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an older version is installed). Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Flags: unchecked; Check: UsbipOffer(1)
 #endif
 
 [Files]
-Source: "{#StageDir}\roamba-service.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\roamba-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\roambt-service.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\roambt-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\firmware\*"; DestDir: "{app}\firmware"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
@@ -88,17 +96,23 @@ Source: "{#StageDir}\usbip-win2\NOTICE.txt"; DestDir: "{app}\usbip-win2"; Flags:
 ; Firmware from an earlier version, so a board dropped from a release
 ; doesn't linger.
 Type: filesandordirs; Name: "{app}\firmware"
+; A Roamba install's programs and shortcuts (an upgrade keeps its folder).
+Type: files; Name: "{app}\roamba-service.exe"
+Type: files; Name: "{app}\roamba-tray.exe"
+Type: files; Name: "{autoprograms}\Roamba.lnk"
+Type: files; Name: "{autoprograms}\Roamba tray icon.lnk"
 
 [Icons]
-Name: "{autoprograms}\Roamba"; Filename: "{app}\roamba-tray.exe"; Parameters: "--open"; Comment: "Open the Roamba window"
-Name: "{autoprograms}\Roamba tray icon"; Filename: "{app}\roamba-tray.exe"; Comment: "Roamba's icon in the notification area"
+Name: "{autoprograms}\Roam BT"; Filename: "{app}\roambt-tray.exe"; Parameters: "--open"; Comment: "Open the Roam BT window"
+Name: "{autoprograms}\Roam BT tray icon"; Filename: "{app}\roambt-tray.exe"; Comment: "Roam BT's icon in the notification area"
 
 [Registry]
-Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\roamba-tray.exe"""; Tasks: autostart
+Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "{#OldRunValue}"; Flags: deletevalue
+Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\roambt-tray.exe"""; Tasks: autostart
 
 [Run]
 ; The tray starts the service when it doesn't answer (docs/packaging.md).
-Filename: "{app}\roamba-tray.exe"; Description: "Start Roamba now"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\roambt-tray.exe"; Description: "Start Roam BT now"; Flags: postinstall nowait skipifsilent
 Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (needed to attach devices)"; Flags: postinstall shellexec skipifsilent; Check: not UsbipPresent
 
 [UninstallDelete]
@@ -134,12 +148,15 @@ begin
 #endif
 end;
 
-{ Stops this user's Roamba tray and service, so their files can be replaced
+{ Stops this user's Roam BT tray and service, so their files can be replaced
   or removed. }
-procedure StopRoamba;
+procedure StopRoamBt;
 var
   Code: Integer;
 begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roambt-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roambt-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  { A Roamba install's programs, from before the rename. }
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roamba-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roamba-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
@@ -160,7 +177,7 @@ begin
   { Shown after installing, only when usbip-win2 still isn't there. }
   UsbipMissingPage := CreateOutputMsgPage(wpInstalling,
     'usbip-win2 isn''t installed',
-    'Roamba shows devices in Windows through usbip-win2.',
+    'Roam BT shows devices in Windows through usbip-win2.',
     '');
 end;
 
@@ -178,7 +195,7 @@ begin
       Why := 'usbip-win2 wasn''t found on this PC.';
     end;
     UsbipMissingPage.MsgLabel.Caption := Why + #13#10#13#10 +
-      'Roamba is installed and runs without it, but devices only appear in Windows once ' +
+      'Roam BT is installed and runs without it, but devices only appear in Windows once ' +
       'usbip-win2 is installed. Its installer needs administrator rights; get it from:' + #13#10#13#10 +
       '{#UsbipReleases}' + #13#10#13#10 +
       'You can open that page at the end of this setup, or run this setup again.';
@@ -192,13 +209,13 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopRoamba;
+  StopRoamBt;
   Result := '';
 end;
 
 #ifdef UsbipSetup
 { Runs usbip-win2's bundled setup elevated, quietly, and judges it by what
-  is installed afterwards. Declining or a failure leaves Roamba installed
+  is installed afterwards. Declining or a failure leaves Roam BT installed
   and shows the "isn't installed" page. }
 procedure RunUsbipSetup;
 var
@@ -247,15 +264,15 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    StopRoamba;
+    StopRoamBt;
     { Also when the tray's own menu turned start-up on after installing. }
     RegDeleteValue(HKEY_CURRENT_USER, '{#RunKey}', '{#RunValue}');
   end;
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin
-    Text := 'Roamba is removed. Your settings, pairings and keys are kept in ' +
-      ExpandConstant('{commonappdata}') + '\Roamba and ' + ExpandConstant('{localappdata}') +
-      '\Roamba; delete those folders to remove them too.';
+    Text := 'Roam BT is removed. Your settings, pairings and keys are kept in ' +
+      ExpandConstant('{commonappdata}') + '\RoamBT and ' + ExpandConstant('{localappdata}') +
+      '\RoamBT; delete those folders to remove them too.';
     { usbip-win2 is left installed: other programs may use it. }
     if UsbipPresent then
       Text := Text + #13#10#13#10 + 'usbip-win2 is still installed; remove it from ' +

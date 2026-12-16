@@ -102,9 +102,9 @@ function identitySection(st, n) {
   if (id.shared === true) {
     body = h('p', { class: 'sm strong' }, 'Shared Bluetooth address. Devices paired in any room connect here too.');
   } else if (id.shared === null) {
-    body = h('p', { class: 'sm muted' }, "Roamba doesn't have the shared Bluetooth address yet. It takes it from the first node that has one.");
+    body = h('p', { class: 'sm muted' }, "Roam BT doesn't have the shared Bluetooth address yet. It takes it from the first node that has one.");
   } else if (id.own_bonds === 0) {
-    body = h('p', { class: 'sm muted' }, 'Own address for now. Roamba gives it the shared one by itself.');
+    body = h('p', { class: 'sm muted' }, 'Own address for now. Roam BT gives it the shared one by itself.');
   } else {
     const name = n.name || 'this node';
     body = [
@@ -383,7 +383,7 @@ function settingsSection(st, n, f) {
       h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'),
         slider({ id: 'corr-' + n.serial, label: 'Signal correction in dB', min: -20, max: 20, value: n.signal_offset_db || 0,
           fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
-        h('p', { class: 'note' }, 'Added to what this node hears when Roamba picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
+        h('p', { class: 'note' }, 'Added to what this node hears when Roam BT picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
       on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
         group({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
         h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null),
@@ -427,7 +427,7 @@ export default function nodes({ route, chip }) {
   const cards = h('div', { class: 'cards' },
     st.nodes.map((n) => card(st, n, sel && sel.serial, newest)),
     h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
-      h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Roamba on it from the Firmware page.'),
+      h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Roam BT on it from the Firmware page.'),
       h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')));
 
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },

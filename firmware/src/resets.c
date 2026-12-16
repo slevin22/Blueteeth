@@ -146,9 +146,9 @@ void resets_init(void)
         entry.flags |= RESET_FLAG_OUR_WATCHDOG;
     }
     resets_boot_info(&entry);
-    entry.version[0] = ROAMBA_VERSION_MAJOR;
-    entry.version[1] = ROAMBA_VERSION_MINOR;
-    entry.version[2] = ROAMBA_VERSION_PATCH;
+    entry.version[0] = ROAMBT_VERSION_MAJOR;
+    entry.version[1] = ROAMBT_VERSION_MINOR;
+    entry.version[2] = ROAMBT_VERSION_PATCH;
 
     if (resets_valid()) {
         entry.uptime_ms      = resets_area.uptime_ms;

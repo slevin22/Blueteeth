@@ -1,4 +1,4 @@
-# Steam, Xbox (Bluetooth variants) and generic Bluetooth gamepads: reference for Roamba
+# Steam, Xbox (Bluetooth variants) and generic Bluetooth gamepads: reference for Roam BT
 
 Researched 2026-12-15. Covers the Steam Controller (2015) and Steam Controller (2026, "Triton"/"Ibex"),
 every Xbox Bluetooth firmware/PID variant, and generic or third-party Bluetooth pads (8BitDo, GameSir,
@@ -7,8 +7,8 @@ section 8). **UNCONFIRMED** marks anything no source confirmed. Formats are desc
 No GPL code is copied.
 
 Conventions: byte offsets are 0-based and **include the report ID at byte 0** unless a table says
-otherwise. "BT" = the report as Roamba's node forwards it (report ID first). 16-bit fields are little-endian.
-"360" = the XUSB wired Xbox 360 report Roamba already emits (045E:028E).
+otherwise. "BT" = the report as Roam BT's node forwards it (report ID first). 16-bit fields are little-endian.
+"360" = the XUSB wired Xbox 360 report Roam BT already emits (045E:028E).
 
 ---
 
@@ -85,7 +85,7 @@ otherwise. "BT" = the report as Roamba's node forwards it (report ID first). 16-
 | 28DE:1102 | `D0G_PID` / `USB_DEVICE_ID_STEAM_CONTROLLER` | USB cable | Composite: if0 mouse, if1 keyboard, **if2 = controller** (vendor HID) [Linux-hid-steam, SDL-steam] |
 | 28DE:1142 | `D0GGLE_PID` / `..._WIRELESS` | Valve 2.4 GHz dongle | if0 keyboard, if1–4 = controller slots [Linux-hid-steam] |
 | 28DE:1105 | `D0G_BLE_PID` | BLE | Older BLE firmware [SDL-consts] |
-| 28DE:1106 | `D0G_BLE2_PID` | BLE | Current BLE firmware. This is what Roamba will see [SDL-consts, SDL-hid.m] |
+| 28DE:1106 | `D0G_BLE2_PID` | BLE | Current BLE firmware. This is what Roam BT will see [SDL-consts, SDL-hid.m] |
 | 28DE:1101/1103/1104/2202 | CHELL/ELI/FREEMAN/BASTILLE | prototypes | [SDL-consts] |
 | 28DE:11FF | Steam Virtual Gamepad | — | Steam's own virtual pad, treated as XInput by SDL [SDL-joystick] |
 
@@ -115,7 +115,7 @@ otherwise. "BT" = the report as Roamba's node forwards it (report ID first). 16-
   - Example, CLEAR_DIGITAL_MAPPINGS: `03 C0 81 00 … 00` (20 bytes). SDL sends only the type byte, with
     no length byte, for this command [SDL-steam].
 - **Feature reads on BLE.** These are GATT reads of the Feature report characteristic. SDL retries up to
-  8 times (`BLE_MAX_READ_RETRIES`) [SDL-steam]. **Roamba cannot do this today.**
+  8 times (`BLE_MAX_READ_RETRIES`) [SDL-steam]. **Roam BT cannot do this today.**
 
 ### 1.3 Reassembled BLE state message (`k_EBLEReportState` = 4)
 
@@ -195,7 +195,7 @@ Status message (type 5): the gist decoded battery voltage in mV at offset 12–1
   [SDL-steam].
 - **Linux:** 0x81, then `87 06 07 07 00 08 07 00` (both trackpads NONE). To re-enable lizard mode it
   sends 0x85, then 0x8E [Linux-hid-steam].
-- **For Roamba's 360 mode, only steps 2–4 are needed, and they are all writes.** No GET_REPORT is needed.
+- **For Roam BT's 360 mode, only steps 2–4 are needed, and they are all writes.** No GET_REPORT is needed.
 
 **Attributes reply (0x83).** Up to 12 entries of `tag (u8), value (u32)`:
 - 0 UNIQUE_ID, 1 PRODUCT_ID, 2 CAPABILITIES, 3 FIRMWARE_VERSION, 4 FIRMWARE_BUILD_TIME,
@@ -217,7 +217,7 @@ Status message (type 5): the gist decoded battery voltage in mV at offset 12–1
   In Linux's bytes: `8F 08 pad durLE intLE cntLE gain`. Linux swaps pad 0 and 1 [SDL-structs,
   Linux-hid-steam].
 - SDL's 2015 driver returns "unsupported" for rumble.
-- **Mapping 360 rumble to pulses is Roamba's own design choice** (for example, a pulse train whose
+- **Mapping 360 rumble to pulses is Roam BT's own design choice** (for example, a pulse train whose
   interval shrinks as magnitude grows, strong → left pad, weak → right pad). **UNCONFIRMED** how Steam
   itself does it.
 
@@ -396,7 +396,7 @@ L5 → left paddle 2.
   - SDL **resends this every 3000 ms** because the firmware watchdog re-enables lizard mode [SDL-triton].
   - Linux instead also writes setting 71 STEAM_WATCHDOG_ENABLE = 0: `87 06 09 00 00 47 00 00`
     [Linux-hid-steam].
-  - Roamba should do both. Writes only; no GET_REPORT needed.
+  - Roam BT should do both. Writes only; no GET_REPORT needed.
 - **Rumble:** output 0x80, 10 bytes:
 
   | Byte | Field |
@@ -553,7 +553,7 @@ collection to `BTN_GAMEPAD + n − 1` [Linux-hid-input].
 | 14 | THUMBL | LS | 15.5 | LS |
 | 15 | THUMBR | RS | 15.6 | RS |
 
-This matches Roamba's verified mapping for 0x0B13.
+This matches Roam BT's verified mapping for 0x0B13.
 
 **Elite paddles.**
 
@@ -577,7 +577,7 @@ This matches Roamba's verified mapping for 0x0B13.
 - A rewrite of the Elite's Assign Selection nibble into four buttons.
 - Trigger usages changed from Brake/Accelerator to Z/Rz.
 
-Roamba's service sees the raw descriptor, so the profile must cope with the truncated variant: treat a
+Roam BT's service sees the raw descriptor, so the profile must cope with the truncated variant: treat a
 missing report 3 as "rumble still report 0x03".
 
 ### 3.3 Rumble: identical on every Microsoft BT firmware
@@ -618,7 +618,7 @@ page (usages 0x97, 0x70 ×4, 0x50, 0xA7, 0x7C) in every dump.
 
 ---
 
-## 4. The Xbox → Xbox 360 profile Roamba needs
+## 4. The Xbox → Xbox 360 profile Roam BT needs
 
 ### 4.1 Choose the layout from the descriptor, not the PID
 
@@ -654,7 +654,7 @@ descriptor path [SDL-xboxone].
 
 In all layouts, invert Y on both sticks and convert u16 to s16 by subtracting 32768.
 
-Rumble: 360 output → BT report 0x03 as in 3.3 (Roamba already does this). For pads without trigger
+Rumble: 360 output → BT report 0x03 as in 3.3 (Roam BT already does this). For pads without trigger
 motors, leave the trigger magnitudes at 0.
 
 ### 4.3 Elite paddles, Elite profile button and Series Share: no 360 equivalent
@@ -685,7 +685,7 @@ Options, best first:
 
 ### 5.1 Identification table
 
-| Pad / mode | BT VID:PID | Protocol over BT | Roamba handling | Source |
+| Pad / mode | BT VID:PID | Protocol over BT | Roam BT handling | Source |
 |---|---|---|---|---|
 | 8BitDo (Pro 2, SN30 Pro+, …) **X-input** mode | 045E:02E0 | Xbox One S layout W | Xbox profile | [xpadneo-desc-8bitdo] |
 | 8BitDo **Switch** mode | 057E:2009 | Switch Pro protocol | Nintendo profile (see controllers-nintendo.md) | [controlchecker] |
@@ -771,7 +771,7 @@ convention.
   - X, Y, Z, Rx, Ry, Rz, Slider and Dial (Slider and Dial both → slider) and Wheel (→ Z).
   - Simulation usages: Steering → X, **Accelerator → Y, Brake → Rz**, Rudder → Rz, Throttle → slider
     [MS-axis].
-  - The table is from a legacy (Windows 2000) page. Present-day behaviour matches Roamba's observation:
+  - The table is from a legacy (Windows 2000) page. Present-day behaviour matches Roam BT's observation:
     Brake and Accelerator are dropped when Y and Rz are already taken. **UNCONFIRMED** as a documented
     rule.
 - **Hat:** Hat switch → POV (DirectInput supports up to 4 POVs).
@@ -808,7 +808,7 @@ convention.
   - **Android:** the reverse.
 - SDL's HIDAPI and XInput devices get generated or built-in mappings and do not use the database.
 
-**Implication for Roamba passthrough on Windows:**
+**Implication for Roam BT passthrough on Windows:**
 - The virtual device is bus USB with the original VID/PID.
 - The Windows section of SDL_GameControllerDB uses bus `03` even for Bluetooth pads. Examples:
   `03000000c82d00000660…` (8BitDo Pro 2, 2DC8:6006), `03000000d11800000094…` (Stadia),

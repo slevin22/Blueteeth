@@ -19,9 +19,9 @@ use serde::Deserialize;
 // Constants
 // =============================================================================
 
-/// The file that says the tray has opened the window on its own once, under
-/// the `Roamba` folder in the local app data folder (next to the token).
-const FIRST_RUN_FILE: [&str; 2] = ["Roamba", "tray-first-run-done"];
+/// The file that says the tray has opened the window on its own once, in
+/// the data folder ([`crate::platform::data_dir`], next to the token).
+const FIRST_RUN_FILE: &str = "tray-first-run-done";
 
 /// Battery warning level used when notifications are set to "Low battery"
 /// but "Warn when battery is below" is off (0).
@@ -220,11 +220,7 @@ pub fn should_open_on_start(setting: OpenOnStart, opened_before: bool) -> bool {
 #[must_use]
 pub fn first_run_path(local_app_data: Option<OsString>) -> Option<PathBuf> {
     let base = PathBuf::from(local_app_data.filter(|v| !v.is_empty())?);
-    Some(
-        FIRST_RUN_FILE
-            .iter()
-            .fold(base, |path, part| path.join(part)),
-    )
+    Some(crate::rename::pick_data_dir(&base).join(FIRST_RUN_FILE))
 }
 
 /// Whether the tray has started once before (the first-run file exists).
@@ -241,7 +237,7 @@ fn first_run_file() -> Option<PathBuf> {
     if cfg!(windows) {
         first_run_path(std::env::var_os("LOCALAPPDATA"))
     } else {
-        Some(crate::platform::data_dir()?.join(FIRST_RUN_FILE[1]))
+        Some(crate::platform::data_dir()?.join(FIRST_RUN_FILE))
     }
 }
 
@@ -258,7 +254,7 @@ pub fn note_started() -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, "The Roamba tray icon has started on this account.\n")
+    std::fs::write(path, "The Roam BT tray icon has started on this account.\n")
 }
 
 // =============================================================================
@@ -335,7 +331,7 @@ mod tests {
     #[test]
     fn first_run_file_sits_next_to_the_token() {
         let path = first_run_path(Some(OsString::from("C:\\Users\\x\\AppData\\Local"))).unwrap();
-        assert!(path.ends_with("Roamba/tray-first-run-done"));
+        assert!(path.ends_with("RoamBT/tray-first-run-done"));
         assert_eq!(first_run_path(Some(OsString::new())), None);
         assert_eq!(first_run_path(None), None);
     }

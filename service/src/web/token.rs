@@ -1,5 +1,5 @@
 //! The window token (gui-plan §1): a random secret made at each start and
-//! written to `%LOCALAPPDATA%\Roamba\window-token`, where the tray reads it.
+//! written to `%LOCALAPPDATA%\RoamBT\window-token`, where the tray reads it.
 //! The tray opens the page with it after the `#`, and the page then holds
 //! it in its session storage and sends it in a header; API calls without it
 //! are refused. It is never logged.
@@ -48,17 +48,17 @@ pub fn generate() -> String {
     out
 }
 
-/// Where the token file goes: `%LOCALAPPDATA%\Roamba\window-token` on
-/// Windows (as the tray expects), `~/.local/share/roamba/window-token`
+/// Where the token file goes: `%LOCALAPPDATA%\RoamBT\window-token` on
+/// Windows (as the tray expects), `~/.local/share/roambt/window-token`
 /// elsewhere.
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(base).join("Roamba").join("window-token"))
+        Some(PathBuf::from(base).join("RoamBT").join("window-token"))
     } else {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(home).join(".local/share/roamba/window-token"))
+        Some(PathBuf::from(home).join(".local/share/roambt/window-token"))
     }
 }
 
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn the_port_is_written_beside_the_token() {
-        let dir = std::env::temp_dir().join(format!("roamba-port-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-port-{}", std::process::id()));
         let token = dir.join("window-token");
         assert_eq!(port_path(&token), dir.join("window-port"));
         write_port(&token, 47_900).unwrap();
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_file_is_written() {
-        let dir = std::env::temp_dir().join(format!("roamba-token-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-token-{}", std::process::id()));
         let path = dir.join("sub").join("window-token");
         write(&path, "abc").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "abc\n");

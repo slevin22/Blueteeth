@@ -34,7 +34,7 @@ export default function network({ chip }) {
         h('td', { class: nd.plugged_in ? 'mono' : 'muted' }, nd.plugged_in ? rt(nd) : offlineText(nd)));
     }))));
 
-  // Every Roamba service with this window sets up Wi-Fi from the Nodes page (features.wifi_setup).
+  // Every Roam BT service with this window sets up Wi-Fi from the Nodes page (features.wifi_setup).
   const move = h('div', { class: 'raisedbox' },
     h('h3', { class: 'h3' }, 'Move a node to Wi-Fi'),
     h('p', { class: 'sm muted' }, 'Do this while it\'s still plugged in by USB: the network name and password go over the cable to the node.'),
@@ -49,14 +49,14 @@ export default function network({ chip }) {
 
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
     h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
-    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while another Roamba computer uses it, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while another Roam BT computer uses it, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
     h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: n?.discovery, onPick: (v) => P({ discovery: v }), options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
     h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and computers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: n?.port, label: 'Port nodes and computers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) P({ port: x }); } })),
     h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
       h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'))),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }),
-      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Roamba at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards and adding computers stay on this PC.')));
+      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Roam BT at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards and adding computers stay on this PC.')));
 
   const comp = st.features?.computers && st.computers ? computers(st, set) : null;
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, left, right), lanPanel(st), comp);
@@ -105,7 +105,7 @@ function lanPanel(st) {
   const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Phone access');
   if (!l.on) {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d in this page\u2019s Settings to use Roamba from a phone or tablet on your network.'));
+      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d in this page\u2019s Settings to use Roam BT from a phone or tablet on your network.'));
   }
   const where = l.running
     ? h('div', { class: 'stack6' },
@@ -173,7 +173,7 @@ function lanPanel(st) {
     list);
 }
 
-// ---------- several Roamba computers (docs/multi-computer.md) ----------
+// ---------- several Roam BT computers (docs/multi-computer.md) ----------
 const STATE = {
   connected: ['nodeok', 'Connected'],
   connecting: ['weak', 'Connecting…'],
@@ -183,7 +183,7 @@ const STATE = {
 const ROLE = {
   alone: 'Only this PC. Add a computer to play some devices on another computer.',
   main: 'Main: nodes connect to this PC, and it plays some devices on the computers below.',
-  joined: 'Joined: another Roamba computer plays some of its devices on this PC.',
+  joined: 'Joined: another Roam BT computer plays some of its devices on this PC.',
   both: 'Main for the computers below, and joined to another.',
 };
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -225,7 +225,7 @@ function computers(st, set) {
   const added = ui.computer;
   const add = h('div', { class: 'raisedbox' },
     h('h3', { class: 'h3' }, 'Add a computer'),
-    h('p', { class: 'sm muted' }, 'On the other PC, open Roamba, then Network → “Let another Roamba computer use this PC”. Type the code and address it shows. The code works once, for 10 minutes.'),
+    h('p', { class: 'sm muted' }, 'On the other PC, open Roam BT, then Network → “Let another Roam BT computer use this PC”. Type the code and address it shows. The code works once, for 10 minutes.'),
     h('form', { class: 'wrap gap12 endalign', onsubmit: (e) => {
       e.preventDefault();
       const code = document.getElementById('jc');
@@ -258,10 +258,10 @@ function computers(st, set) {
   if (ui.joinCode && !join.open_s) ui.joinCode = null; // used or expired
   const port = join.port && join.port !== 47130 ? ':' + join.port : '';
   const offer = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Let another Roamba computer use this PC'),
+    h('h3', { class: 'h3' }, 'Let another Roam BT computer use this PC'),
     join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
       : code ? h('div', { class: 'stack6' },
-        h('p', { class: 'sm' }, 'On the main computer, open Roamba, then Network → Add a computer, and type:'),
+        h('p', { class: 'sm' }, 'On the main computer, open Roam BT, then Network → Add a computer, and type:'),
         h('div', { class: 'wrap gap12 endalign' },
           h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode' }, code.code)),
           h('div', null, h('span', { class: 'lbl block' }, 'Address'), h('span', { class: 'mono strong' }, (code.address || join.address || 'this PC’s address') + port))),
@@ -278,7 +278,7 @@ function computers(st, set) {
 
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'pc-h' },
     h('div', { class: 'between wrap gap12' },
-      h('h2', { id: 'pc-h', class: 'h2' }, 'Roamba computers'),
+      h('h2', { id: 'pc-h', class: 'h2' }, 'Roam BT computers'),
       savedBadge(store, 'computers')),
     h('p', { class: 'sm' }, h('b', null, 'This PC: ' + c.this.name + '. '), ROLE[c.this.role] || ''),
     list,

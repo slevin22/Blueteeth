@@ -1,4 +1,4 @@
-//! Roamba service library.
+//! Roam BT service library.
 //!
 //! - [`usbip`]: USB/IP wire format (encode/decode), independent of I/O.
 //! - [`descriptors`]: builders for USB descriptors.
@@ -24,10 +24,11 @@
 //!   virtual devices in slot order.
 //! - [`discovery`]: the beacon nodes find the service by when its address
 //!   changes (protocol/tunnel.md §18).
-//! - [`computers`]: several Roamba computers: joining one to another, and
+//! - [`computers`]: several Roam BT computers: joining one to another, and
 //!   main playing a node to each joined computer for the devices routed
 //!   there.
-//! - [`web`]: the Roamba window: settings, live state, log lines and the
+//! - [`migrate`]: moving the data folders from before the rename to Roam BT.
+//! - [`web`]: the Roam BT window: settings, live state, log lines and the
 //!   local web server for the page.
 
 #![forbid(unsafe_code)]
@@ -44,6 +45,7 @@ pub mod grace;
 pub mod hid_report;
 pub mod latency;
 pub mod linux_attach;
+pub mod migrate;
 pub mod mqtt;
 pub mod ota;
 pub mod passthrough;

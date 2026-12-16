@@ -121,7 +121,7 @@ static switch2_seen_t switch2_seen[SWITCH2_MAX_SEEN];
 
 // Controllers paired here with `pair`, kept in flash: a Switch 2 controller
 // connects without Bluetooth bonding, so nothing else remembers it across a
-// restart ("Roamba Switch 2 Known").
+// restart ("Roam Switch 2 Known").
 #define SWITCH2_KNOWN_TAG (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'2' << 8) | 'K')
 static bd_addr_t switch2_known[SWITCH2_MAX_SEEN];
 static int       switch2_known_count = -1; // -1: not loaded yet

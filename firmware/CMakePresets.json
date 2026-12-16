@@ -7,7 +7,7 @@
             "hidden": true,
             "description": "Tools as installed on the owner's Windows PC (see HANDOFF.md, 'Local toolchain'). The explicit paths stop older copies elsewhere on PATH (DaisyToolchain) from being used.",
             "generator": "Ninja",
-            "binaryDir": "$env{USERPROFILE}/.cache/roamba/firmware/${presetName}",
+            "binaryDir": "$env{USERPROFILE}/.cache/roambt/firmware/${presetName}",
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
             "cacheVariables": {
                 "PICO_SDK_PATH":       "$env{USERPROFILE}/.pico-sdk/sdk/2.2.0",
@@ -21,7 +21,7 @@
             "hidden": true,
             "description": "Linux: arm-none-eabi-gcc from PATH, Pico SDK from PICO_SDK_PATH; the SDK builds picotool and pioasm itself.",
             "generator": "Ninja",
-            "binaryDir": "$env{HOME}/.cache/roamba/firmware/${presetName}",
+            "binaryDir": "$env{HOME}/.cache/roambt/firmware/${presetName}",
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
             "cacheVariables": {
                 "PICO_SDK_PATH": "$env{PICO_SDK_PATH}"

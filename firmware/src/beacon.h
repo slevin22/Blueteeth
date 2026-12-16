@@ -29,6 +29,8 @@ enum {
 };
 
 // The label K_disc is made with: K_disc = HMAC-SHA256(node key, label).
+// Kept byte-for-byte from the project's old name (docs/rename.md): it is
+// protocol, not branding, and nodes and saved keys depend on it.
 #define BEACON_KEY_LABEL "roamba discovery"
 
 // =============================================================================

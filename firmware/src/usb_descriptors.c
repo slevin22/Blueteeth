@@ -438,12 +438,12 @@ static const uint8_t MS_OS_20_DESCRIPTOR[] = {
 TU_VERIFY_STATIC(sizeof MS_OS_20_DESCRIPTOR == MS_OS_20_TOTAL_LEN, "MS OS 2.0 length");
 
 static const char *const STRINGS[STR_COUNT] = {
-    [STR_MANUFACTURER] = "Roamba",
-    [STR_PRODUCT]      = "Roamba node",
+    [STR_MANUFACTURER] = "Roam BT",
+    [STR_PRODUCT]      = "Roam BT node",
     [STR_SERIAL]       = NULL, // the board's unique ID, filled in on request
-    [STR_CONSOLE]      = "Roamba console",
+    [STR_CONSOLE]      = "Roam BT console",
     [STR_RESET]        = "Reset",
-    [STR_TUNNEL]       = "Roamba tunnel",
+    [STR_TUNNEL]       = "Roam BT tunnel",
 };
 
 // =============================================================================

@@ -1,11 +1,11 @@
-//! The Roamba window's web server (gui-plan §1, §6): serves the page and its
+//! The Roam BT window's web server (gui-plan §1, §6): serves the page and its
 //! JSON API on `127.0.0.1` only.
 //!
 //! Every request is checked first: its `Host` must be this server by
 //! loopback address or `localhost` (which stops DNS rebinding), and an
 //! `Origin`, if sent, must be this server too. The page's files need nothing
 //! more (they hold no data). The API needs the window token in the
-//! `X-Roamba-Token` header: the tray sends it, and the page sends the one
+//! `X-RoamBT-Token` header: the tray sends it, and the page sends the one
 //! the tray put after the `#` of its address (`/#t=<token>`; never a
 //! cookie, which every server on `127.0.0.1` would be sent). These checks
 //! come before any request body is read.
@@ -71,7 +71,11 @@ pub const DEFAULT_PORT: u16 = 47_800;
 pub const MAX_BODY: usize = 64 * 1024;
 
 /// The header the tray and the page send the token in.
-pub const TOKEN_HEADER: &str = "X-Roamba-Token";
+pub const TOKEN_HEADER: &str = "X-RoamBT-Token";
+
+/// The token header's name before the rename to Roam BT (docs/rename.md),
+/// still taken from a tray that hasn't been restarted since.
+pub const OLD_TOKEN_HEADER: &str = "X-Roamba-Token";
 
 /// Connections for requests open at once on `127.0.0.1`.
 pub const MAX_HANDLERS: usize = 32;
@@ -176,7 +180,7 @@ pub enum Route {
     UpdateNode(String),
     /// `POST /api/v1/nodes/<serial>/bluetooth`: turn its Bluetooth on or off.
     SetNodeBluetooth(String),
-    /// `POST /api/v1/boards/<drive>/flash`: install Roamba on a board in
+    /// `POST /api/v1/boards/<drive>/flash`: install Roam BT on a board in
     /// boot mode (the drive ID in capitals).
     FlashBoard(String),
     /// `POST /api/v1/devices/<address>/forget`: unpair it everywhere.
@@ -226,7 +230,7 @@ pub struct Window {
     streams: Arc<AtomicUsize>,
     /// Other devices on the network: sign-ins and sessions.
     lan: Arc<Lan>,
-    /// The once-a-day look for new versions of Roamba.
+    /// The once-a-day look for new versions of Roam BT.
     updates: Arc<Checker>,
 }
 
@@ -268,7 +272,7 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
         (s.general.check_updates, s.advanced.update_url.clone())
     });
     if let Err(e) = looked {
-        warn!("window: can't look for new versions of Roamba: {e}");
+        warn!("window: can't look for new versions of Roam BT: {e}");
     }
     serve_local(window, listener, front::LIMITS)
 }
@@ -454,7 +458,7 @@ impl Window {
             .split_once('?')
             .map_or(&*request.url, |(p, _)| p);
         if path.starts_with("/api/") && !self.authorized(&request.headers) {
-            return Some(error(401, "open Roamba from the tray icon"));
+            return Some(error(401, "open Roam BT from the tray icon"));
         }
         None
     }
@@ -756,7 +760,7 @@ impl Window {
             }
             Err(SignInError::NoCode) => error(
                 403,
-                "No code is open. On the PC, open Roamba, then Network \u{2192} \u{201c}Sign in a phone or tablet\u{201d}.",
+                "No code is open. On the PC, open Roam BT, then Network \u{2192} \u{201c}Sign in a phone or tablet\u{201d}.",
             ),
             Err(SignInError::Wrong(0)) => error(
                 403,
@@ -773,7 +777,9 @@ impl Window {
     }
 
     fn authorized(&self, headers: &[(String, String)]) -> bool {
-        header(headers, TOKEN_HEADER).is_some_and(|t| token::matches(t, &self.token))
+        header(headers, TOKEN_HEADER)
+            .or_else(|| header(headers, OLD_TOKEN_HEADER))
+            .is_some_and(|t| token::matches(t, &self.token))
     }
 
     fn patch_device(&self, address: &str, body: &[u8]) -> Answer {
@@ -1279,7 +1285,7 @@ fn busy(mut stream: TcpStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     // Take what's there of the request, so closing doesn't reset the answer.
     let _ = stream.read(&mut [0u8; 4096]);
-    let busy = error(503, "the Roamba window is busy; try again");
+    let busy = error(503, "the Roam BT window is busy; try again");
     let _ = front::write_answer(&mut stream, busy, false);
     let _ = stream.shutdown(Shutdown::Write);
 }
@@ -1296,7 +1302,7 @@ fn local_connection(window: &Window, stream: TcpStream, limits: Limits) -> io::R
         return Ok(());
     };
     let Some(slot) = window.stream_slot() else {
-        let full = error(503, "too many Roamba windows are open");
+        let full = error(503, "too many Roam BT windows are open");
         return front::write_answer(&mut conn.stream, full, false);
     };
     conn.stream.set_read_timeout(None)?;
@@ -1487,10 +1493,18 @@ mod tests {
         let header = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
         assert_eq!(header.status, 200);
         assert_eq!(body(&header)["service"]["usbip"], true);
+        // A tray from before the rename sends the old header name.
+        let old = answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[(OLD_TOKEN_HEADER, TOKEN)],
+            "",
+        )));
+        assert_eq!(old.status, 200);
         let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
         assert_eq!(body(&status), json!({"nodes": [], "devices": []}));
         // A cookie is no way in: every server on 127.0.0.1 would be sent it.
-        let cookie = format!("roamba_session={TOKEN}");
+        let cookie = format!("roambt_session={TOKEN}");
         let by_cookie = answer(w.handle(&request(
             "GET",
             "/api/v1/status",
@@ -2157,9 +2171,9 @@ mod tests {
     fn node_update_starts_once_for_a_node_that_can_take_it() {
         use crate::firmware::tests::{image, uf2};
         use crate::web::model::{Link, UpdatePhase};
-        let dir = std::env::temp_dir().join(format!("roamba-ota-http-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-ota-http-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("roamba_m4.uf2");
+        let file = dir.join("roambt_m4.uf2");
         let shared = Arc::new(Shared::new(
             Config::default(),
             None,
@@ -2192,7 +2206,7 @@ mod tests {
         assert_eq!(state()["firmware_available"], Value::Null);
         assert_eq!(state()["features"]["ota"], true);
 
-        std::fs::write(&file, uf2(&image("roamba_m4", Some("0.9.1"), 3000))).unwrap();
+        std::fs::write(&file, uf2(&image("roambt_m4", Some("0.9.1"), 3000))).unwrap();
         assert_eq!(state()["firmware_available"], "0.9.1");
         assert_eq!(post().status, 409, "not connected");
         let (outputs, _sent) = std::sync::mpsc::channel();
@@ -2234,7 +2248,7 @@ mod tests {
         use crate::web::model::Link;
         use std::sync::mpsc::{channel, Receiver};
 
-        let dir = std::env::temp_dir().join(format!("roamba-pair-http-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-pair-http-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shared = Arc::new(Shared::new(
             Config::default(),
@@ -2777,7 +2791,7 @@ mod tests {
         use crate::web::model::Link;
         use std::sync::mpsc::{channel, Receiver};
 
-        let dir = std::env::temp_dir().join(format!("roamba-identity-http-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-identity-http-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shared = Arc::new(Shared::new(
             Config::default(),

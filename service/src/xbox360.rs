@@ -199,7 +199,7 @@ pub fn device(
         .interrupt_endpoint(OUT_ENDPOINT, 32, 8)
         .build()?;
 
-    let mut strings = vec!["Roamba".to_owned(), product.to_owned()];
+    let mut strings = vec!["Roam BT".to_owned(), product.to_owned()];
     if !serial.is_empty() {
         strings.push(serial.to_owned());
     }

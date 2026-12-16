@@ -1,13 +1,13 @@
 #!/bin/bash
-# rapi METHOD PATH [JSON]: asks this container's Roamba service, with its
+# rapi METHOD PATH [JSON]: asks this container's Roam BT service, with its
 # window token. Prints the answer's body, then its HTTP status on a line of
 # its own.
 set -euo pipefail
 method=$1
 path=$2
 body=${3:-}
-token=$(cat "$HOME/.local/share/roamba/window-token")
-args=(-sS -m 10 -X "$method" -H "X-Roamba-Token: $token" -w '\n%{http_code}\n')
+token=$(cat "$HOME/.local/share/roambt/window-token")
+args=(-sS -m 10 -X "$method" -H "X-RoamBT-Token: $token" -w '\n%{http_code}\n')
 if [[ -n $body ]]; then
     args+=(-H 'Content-Type: application/json' -d "$body")
 fi

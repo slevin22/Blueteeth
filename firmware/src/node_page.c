@@ -195,9 +195,9 @@ static const char *page_link_text(void)
         return "Wi-Fi";
     }
     if (!net_link_configured()) {
-        return "Offline: not linked yet. Plug the node into the Roamba computer by USB once.";
+        return "Offline: not linked yet. Plug the node into the Roam BT computer by USB once.";
     }
-    return "Offline: can't reach the Roamba computer";
+    return "Offline: can't reach the Roam BT computer";
 }
 
 static void page_render_status(web_out_t *out)
@@ -217,7 +217,7 @@ static void page_render_status(web_out_t *out)
     web_status_t status = {
         .room         = node_settings_room_name(),
         .serial4      = serial4,
-        .version      = {ROAMBA_VERSION_MAJOR, ROAMBA_VERSION_MINOR, ROAMBA_VERSION_PATCH},
+        .version      = {ROAMBT_VERSION_MAJOR, ROAMBT_VERSION_MINOR, ROAMBT_VERSION_PATCH},
         .uptime_s     = page_now_ms() / 1000,
         .wifi_up      = wifi.link_status == CYW43_LINK_UP,
         .wifi_ssid    = wifi.ssid,
@@ -345,7 +345,7 @@ static void page_answer(web_out_t *out, const struct tcp_pcb *pcb, const web_req
     }
     if (request->method != WEB_METHOD_GET && request->method != WEB_METHOD_HEAD) {
         web_render_error(out, "405 Method Not Allowed",
-                         "This page is read-only. Change settings in the Roamba window.");
+                         "This page is read-only. Change settings in the Roam BT window.");
     } else if (strcmp(request->path, "/") != 0) {
         web_render_error(out, "404 Not Found", "Nothing here. The node's page is at /.");
     } else {
@@ -559,7 +559,7 @@ static void setup_open(void)
     char serial4[5];
     page_serial4(serial4);
     char ssid[32];
-    snprintf(ssid, sizeof ssid, "Roamba-setup-%s", serial4);
+    snprintf(ssid, sizeof ssid, "RoamBT-setup-%s", serial4);
     cyw43_arch_enable_ap_mode(ssid, NULL, CYW43_AUTH_OPEN);
     if (!setup_net_start(page_ap_netif())) {
         printf("[setup] can't start the setup network's DHCP and DNS\n");

@@ -25,12 +25,12 @@
 #include "room.h"
 #include "switch2.h"
 #include "usb_link.h"
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 #include "net_link.h"
 #include "node_page.h"
 #include "wifi.h"
 #endif
-#if ROAMBA_OTA
+#if ROAMBT_OTA
 #include "ota.h"
 #include "resets.h"
 #endif
@@ -102,7 +102,7 @@ static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
         .payload   = tunnel_node_payload,
     };
     size_t size = tunnel_frame_encode(&frame, tunnel_node_frame, sizeof tunnel_node_frame);
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     bool sent = size > 0 && (net_link_ready() ? net_link_send(tunnel_node_frame, size)
                                               : usb_link_send(tunnel_node_frame, size));
 #else
@@ -157,9 +157,9 @@ static void tunnel_node_send_hello(void)
 {
     tunnel_hello_t hello = {
         .protocol_version = TUNNEL_PROTOCOL_VERSION,
-        .firmware_major   = ROAMBA_VERSION_MAJOR,
-        .firmware_minor   = ROAMBA_VERSION_MINOR,
-        .firmware_patch   = ROAMBA_VERSION_PATCH,
+        .firmware_major   = ROAMBT_VERSION_MAJOR,
+        .firmware_minor   = ROAMBT_VERSION_MINOR,
+        .firmware_patch   = ROAMBT_VERSION_PATCH,
         .max_devices      = TUNNEL_NODE_MAX_DEVICES,
         .max_payload      = TUNNEL_MAX_PAYLOAD,
     };
@@ -172,12 +172,12 @@ static void tunnel_node_send_hello(void)
 static void tunnel_node_send_board(void)
 {
     uint8_t features = 0;
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     if (OTA_SUPPORTED) {
         features |= TUNNEL_BOARD_UPDATES;
     }
 #endif
-    size_t length = tunnel_node_board_encode(features, ROAMBA_BOARD_NAME, tunnel_node_payload,
+    size_t length = tunnel_node_board_encode(features, ROAMBT_BOARD_NAME, tunnel_node_payload,
                                              sizeof tunnel_node_payload);
     tunnel_node_send(TUNNEL_TYPE_NODE_BOARD, length, time_us_32());
 }
@@ -279,7 +279,7 @@ static int tunnel_node_free_slot(void)
 // Helpers: frames from the service
 // =============================================================================
 
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
 static void tunnel_node_send_wifi_status(void)
 {
     wifi_state_t state;
@@ -354,7 +354,7 @@ void tunnel_node_wifi_scan_done(bool ok)
 }
 #endif
 
-#if ROAMBA_OTA
+#if ROAMBT_OTA
 static btstack_timer_source_t tunnel_node_ota_timer;
 
 static void tunnel_node_ota_restart(btstack_timer_source_t *timer)
@@ -458,7 +458,7 @@ static void tunnel_node_send_settings(void)
         {TUNNEL_SETTING_BOOTSEL_PAIRING, node_settings_bootsel_pairing() ? 1 : 0},
         {TUNNEL_SETTING_UNKNOWN_DEVICES, node_settings_unknown_devices()},
         {TUNNEL_SETTING_FIND_SERVICE, node_settings_find_service() ? 1 : 0},
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
         {TUNNEL_SETTING_STATUS_PAGE, node_settings_status_page() ? 1 : 0},
 #endif
     };
@@ -467,7 +467,7 @@ static void tunnel_node_send_settings(void)
         tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used, values[i][0],
                             &values[i][1], 1);
     }
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     const char *room_name = node_settings_room_name();
     tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
                         TUNNEL_SETTING_ROOM_NAME, (const uint8_t *)room_name, (uint8_t)strlen(room_name));
@@ -478,7 +478,7 @@ static void tunnel_node_send_settings(void)
 static void tunnel_node_on_restart(btstack_timer_source_t *timer)
 {
     (void)timer;
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     resets_planned(RESET_PLANNED_WINDOW);
 #endif
     watchdog_reboot(0, 0, 0);
@@ -534,7 +534,7 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
                 node_settings_set_find_service(value[0] == 1);
             }
             break;
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
         case TUNNEL_SETTING_STATUS_PAGE:
             if (length == 1 && value[0] <= 1) {
                 node_settings_set_status_page(value[0] == 1);
@@ -723,7 +723,7 @@ static void tunnel_node_on_sync(void)
     if (net_link_take_report(net_report, sizeof net_report)) {
         tunnel_node_send_log(TUNNEL_LOG_WARNING, net_report);
     }
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     if (ota_take_watchdog_restart()) {
         tunnel_node_send_log(TUNNEL_LOG_WARNING,
                              "restarted by the watchdog: the node had stopped responding");
@@ -739,7 +739,7 @@ static void tunnel_node_on_sync(void)
     resets_note(RESET_STATE_SERVICE);
     ota_service_reached(); // a new image on trial is working: keep it
 #endif
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     tunnel_node_send_wifi_status();
 #endif
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
@@ -1009,7 +1009,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_GET_REPORT:
         tunnel_node_on_get_report(frame);
         break;
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     case TUNNEL_TYPE_NET_SETUP:
         // The network link drops these, so this one came over USB.
         tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
@@ -1028,7 +1028,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         break;
     }
 #endif
-#if ROAMBA_OTA
+#if ROAMBT_OTA
     case TUNNEL_TYPE_UPDATE_BEGIN:
         tunnel_node_send(TUNNEL_TYPE_UPDATE_READY,
                          ota_on_begin(frame->payload, frame->length, tunnel_node_payload),
@@ -1101,7 +1101,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
 
 bool tunnel_node_service_present(void)
 {
-#if ROAMBA_WIFI
+#if ROAMBT_WIFI
     return usb_link_service_present() || net_link_ready();
 #else
     return usb_link_service_present();

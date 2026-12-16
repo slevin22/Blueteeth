@@ -2619,7 +2619,7 @@ mod tests {
             message.encode().unwrap(),
             [0x0C, 1, 0, 0x0D, 4, b'H', b'a', b'l', b'l']
         );
-        // No name: an empty value (the node's page says "Roamba node …").
+        // No name: an empty value (the node's page says "Roam BT node …").
         assert_eq!(
             Message::NodeSettings(vec![NodeSetting::room_name("")])
                 .encode()

@@ -21,24 +21,24 @@
 // Constants
 // =============================================================================
 
-// "Roamba Max Devices" and "Roamba Status Light": present once changed.
+// "Roam Max Devices" and "Roam Status Light": present once changed.
 #define NODE_SETTINGS_DEVICES_TAG                                                                  \
     (((uint32_t)'R' << 24) | ((uint32_t)'M' << 16) | ((uint32_t)'D' << 8) | 'V')
 #define NODE_SETTINGS_LIGHT_TAG                                                                    \
     (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'L' << 8) | 'T')
-// "Roamba Room Choosing": the five §14 limits, in key order.
+// "Roam Room Choosing": the five §14 limits, in key order.
 #define NODE_SETTINGS_ROOM_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'C' << 8) | 'H')
 enum { NODE_SETTINGS_ROOM_LEN = 5 };
-// "Roamba BOOTSEL Pairing" and "Roamba Unknown Devices" (§17).
+// "Roam BOOTSEL Pairing" and "Roam Unknown Devices" (§17).
 #define NODE_SETTINGS_BOOTSEL_TAG                                                                  \
     (((uint32_t)'R' << 24) | ((uint32_t)'B' << 16) | ((uint32_t)'S' << 8) | 'P')
 #define NODE_SETTINGS_UNKNOWN_TAG                                                                  \
     (((uint32_t)'R' << 24) | ((uint32_t)'U' << 16) | ((uint32_t)'N' << 8) | 'K')
-// "Roamba DiSCovery" (§18).
+// "Roam DiSCovery" (§18).
 #define NODE_SETTINGS_FIND_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'D' << 16) | ((uint32_t)'S' << 8) | 'C')
-// "Roamba Status PaGe" and "Roamba Room NaMe" (§13, the node's own page).
+// "Roam Status PaGe" and "Roam Room NaMe" (§13, the node's own page).
 #define NODE_SETTINGS_PAGE_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'P' << 8) | 'G')
 #define NODE_SETTINGS_ROOM_NAME_TAG                                                                \

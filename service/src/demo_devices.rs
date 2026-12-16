@@ -168,7 +168,7 @@ pub fn circle_mouse() -> Result<VirtualDevice, DescriptorError> {
             serial_index: 0,
         },
         configuration,
-        strings: vec!["Roamba".into(), "Roamba demo mouse".into()],
+        strings: vec!["Roam BT".into(), "Roam BT demo mouse".into()],
         report_descriptors: vec![(0, MOUSE_REPORT_DESCRIPTOR.to_vec())],
     };
     Ok(VirtualDevice::new(descriptors, Box::new(PlainHandler)))

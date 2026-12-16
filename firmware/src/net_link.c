@@ -73,11 +73,13 @@ enum {
     NET_REPLAY_SIZE       = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
 };
 
+// The hello's magic, kept byte-for-byte from the project's old name
+// (docs/rename.md): it is protocol, not branding, and nodes depend on it.
 static const uint8_t NET_MAGIC[4] = {'R', 'M', 'B', 'A'};
 
-// Our TLV tag for the key and the service's address ("Roamba NET").
+// Our TLV tag for the key and the service's address ("Roam NET").
 #define NET_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'E' << 8) | 'T')
-// The last beacon accepted when the address was stored ("Roamba Net Discovery
+// The last beacon accepted when the address was stored ("Roam Net Discovery
 // Beacon"): beacons older than it are refused after a restart too.
 #define NET_REPLAY_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'D' << 8) | 'B')
 
@@ -293,7 +295,8 @@ static bool net_hmac(const uint8_t *key, size_t key_length, const uint8_t *a, si
     return ok;
 }
 
-// The beacon key (§18): HMAC-SHA256(node key, "roamba discovery").
+// The beacon key (§18): HMAC-SHA256(node key, "roamba discovery"), a label
+// kept from the old name (docs/rename.md).
 static void net_make_beacon_key(void)
 {
     if (!net_hmac(net_setup, NET_KEY_SIZE, (const uint8_t *)BEACON_KEY_LABEL,

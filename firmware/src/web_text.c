@@ -148,7 +148,7 @@ static void web_put_title(web_out_t *out, const char *room, const char *serial4)
     if (room != NULL && room[0] != '\0') {
         web_put_text(out, room);
     } else {
-        web_put(out, "Roamba node ");
+        web_put(out, "Roam BT node ");
         web_put_text(out, serial4);
     }
 }
@@ -407,17 +407,17 @@ void web_render_status(web_out_t *out, const web_status_t *s)
     web_put(out, WEB_HEAD);
     web_putf(out, "<meta http-equiv=\"refresh\" content=\"%d\"><title>", WEB_REFRESH_S);
     web_put_title(out, s->room, s->serial4);
-    web_put(out, " &#183; Roamba</title>");
+    web_put(out, " &#183; Roam BT</title>");
     web_put(out, WEB_STYLE);
     web_put(out, "<h1>");
     web_put_title(out, s->room, s->serial4);
     web_put(out, "</h1><p class=\"m\">");
     if (s->room != NULL && s->room[0] != '\0') {
-        web_put(out, "Roamba node ");
+        web_put(out, "Roam BT node ");
         web_put_text(out, s->serial4);
         web_put(out, ". ");
     }
-    web_putf(out, "This page refreshes every %d s. Settings are in the Roamba window.</p>",
+    web_putf(out, "This page refreshes every %d s. Settings are in the Roam BT window.</p>",
              WEB_REFRESH_S);
 
     web_put(out, "<table>");
@@ -438,7 +438,7 @@ void web_render_status(web_out_t *out, const web_status_t *s)
             web_put(out, "not connected");
         }
     }
-    web_put(out, "</td></tr><tr><th>Roamba computer</th><td>");
+    web_put(out, "</td></tr><tr><th>Roam BT computer</th><td>");
     web_put_text(out, s->link);
     web_put(out, "</td></tr><tr><th>Bluetooth</th><td>");
     web_put(out, s->bluetooth_on ? "On" : "Off");
@@ -473,9 +473,9 @@ void web_render_setup(web_out_t *out, const web_setup_t *s)
     web_put(out, "HTTP/1.1 200 OK\r\n");
     web_put(out, WEB_HEADERS);
     web_put(out, WEB_HEAD);
-    web_put(out, "<title>Set up Wi-Fi &#183; Roamba</title>");
+    web_put(out, "<title>Set up Wi-Fi &#183; Roam BT</title>");
     web_put(out, WEB_STYLE);
-    web_put(out, "<h1>Set up Wi-Fi</h1><p>Roamba node ");
+    web_put(out, "<h1>Set up Wi-Fi</h1><p>Roam BT node ");
     web_put_text(out, s->serial4);
     web_put(out, ". Choose the network this node should join.</p>");
     if (s->error != NULL) {
@@ -510,8 +510,8 @@ void web_render_setup(web_out_t *out, const web_setup_t *s)
     web_putf(out,
              "<p class=\"m\">This setup network is open: anyone nearby can join it while it's "
              "on. It closes when you press Join, or in %lu min. Setting up Wi-Fi from the "
-             "Roamba window over USB is safer.</p>"
-             "<p class=\"m\">Afterwards, plug the node into the Roamba computer by USB once to "
+             "Roam BT window over USB is safer.</p>"
+             "<p class=\"m\">Afterwards, plug the node into the Roam BT computer by USB once to "
              "link it.</p>",
              (unsigned long)s->minutes_left);
     web_put(out, WEB_END);
@@ -522,12 +522,12 @@ void web_render_joining(web_out_t *out, const char *ssid)
     web_put(out, "HTTP/1.1 200 OK\r\n");
     web_put(out, WEB_HEADERS);
     web_put(out, WEB_HEAD);
-    web_put(out, "<title>Joining &#183; Roamba</title>");
+    web_put(out, "<title>Joining &#183; Roam BT</title>");
     web_put(out, WEB_STYLE);
     web_put(out, "<h1>Saved</h1><p>The node is closing this setup network and joining &#8220;");
     web_put_text(out, ssid);
     web_put(out, "&#8221;. Your phone goes back to its usual network.</p>"
-                 "<p>Plug the node into the Roamba computer by USB once to link it. After that "
+                 "<p>Plug the node into the Roam BT computer by USB once to link it. After that "
                  "it works over Wi-Fi.</p><p class=\"m\">If it can't join (a wrong password), "
                  "hold its BOOTSEL button for 5 s again after a few minutes to start over.</p>");
     web_put(out, WEB_END);
@@ -538,7 +538,7 @@ void web_render_error(web_out_t *out, const char *status, const char *text)
     web_putf(out, "HTTP/1.1 %s\r\n", status);
     web_put(out, WEB_HEADERS);
     web_put(out, WEB_HEAD);
-    web_put(out, "<title>Roamba</title>");
+    web_put(out, "<title>Roam BT</title>");
     web_put(out, WEB_STYLE);
     web_put(out, "<p>");
     web_put_text(out, text);

@@ -1,17 +1,17 @@
 [package]
-name = "roamba-tray"
+name = "roambt-tray"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Roamba tray icon: service status at a glance, and a shortcut to its web page"
+description = "Roam BT tray icon: service status at a glance, and a shortcut to its web page"
 license = "MIT"
 
 [lib]
-name = "roamba_tray"
+name = "roambt_tray"
 path = "src/lib.rs"
 
 [[bin]]
-name = "roamba-tray"
+name = "roambt-tray"
 path = "src/main.rs"
 
 [dependencies]

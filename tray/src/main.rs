@@ -1,9 +1,9 @@
-//! Roamba tray icon. See the library docs (`lib.rs`) and `README.md`.
+//! Roam BT tray icon. See the library docs (`lib.rs`) and `README.md`.
 //!
-//! Usage: `roamba-tray [--demo] [--port N] [--open]`. `--demo` shows
+//! Usage: `roambt-tray [--demo] [--port N] [--open]`. `--demo` shows
 //! made-up status (labelled as such) instead of asking the service.
-//! `--open` only opens the Roamba window and exits (the Start menu's and
-//! the Linux app menu's "Roamba" launcher; docs/packaging.md). Set `RUST_LOG=debug`
+//! `--open` only opens the Roam BT window and exits (the Start menu's and
+//! the Linux app menu's "Roam BT" launcher; docs/packaging.md). Set `RUST_LOG=debug`
 //! for more detail.
 
 #![forbid(unsafe_code)]
@@ -21,13 +21,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{debug, error, info, warn};
-use roamba_tray::client::Client;
-use roamba_tray::icon::{self, ICON_SIZE, IconKind};
-use roamba_tray::menu_model::{self, Action, Entry};
-use roamba_tray::notify::{Notifier, Poll, Rules};
-use roamba_tray::platform;
-use roamba_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
-use roamba_tray::status::{DEFAULT_PORT, ServiceState, Status};
+use roambt_tray::client::Client;
+use roambt_tray::icon::{self, ICON_SIZE, IconKind};
+use roambt_tray::menu_model::{self, Action, Entry};
+use roambt_tray::notify::{Notifier, Poll, Rules};
+use roambt_tray::platform;
+use roambt_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
+use roambt_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
@@ -41,7 +41,7 @@ use winit::window::WindowId;
 // Constants
 // =============================================================================
 
-const USAGE: &str = "usage: roamba-tray [--demo] [--port N] [--open]";
+const USAGE: &str = "usage: roambt-tray [--demo] [--port N] [--open]";
 
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -168,7 +168,7 @@ fn make_menu(entries: &[Entry]) -> Result<Menu, tray_icon::menu::Error> {
 }
 
 /// Shows each notification; failures are logged, not retried.
-fn show(notices: Vec<roamba_tray::notify::Notice>) {
+fn show(notices: Vec<roambt_tray::notify::Notice>) {
     for notice in notices {
         info!("notification: {}", notice.title);
         if let Err(e) = platform::show_notification(&notice.title, &notice.body) {
@@ -191,9 +191,9 @@ fn start_service_if_down(client: &Client) {
         return;
     }
     match platform::start_service() {
-        Ok(true) => info!("started the Roamba service"),
+        Ok(true) => info!("started the Roam BT service"),
         Ok(false) => debug!("no service beside the tray to start"),
-        Err(e) => warn!("couldn't start the Roamba service: {e}"),
+        Err(e) => warn!("couldn't start the Roam BT service: {e}"),
     }
 }
 
@@ -293,7 +293,7 @@ impl App {
             WindowMode::Browser => platform::open_url(&url),
         };
         if let Err(e) = opened {
-            error!("couldn't open the Roamba window: {e}");
+            error!("couldn't open the Roam BT window: {e}");
         }
     }
 
@@ -441,11 +441,13 @@ impl ApplicationHandler<UserEvent> for App {
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
     let options = parse_options()?;
+    // Folders and the sign-in entry from before the rename to Roam BT.
+    roambt_tray::rename::run();
     if options.open {
         // The address holds the token, so it is never logged.
         let url = Client::new(options.port)
             .page(None)
-            .ok_or("Roamba isn't running: start the Roamba service first")?;
+            .ok_or("Roam BT isn't running: start the Roam BT service first")?;
         platform::open_app_window(&url)?;
         return Ok(());
     }

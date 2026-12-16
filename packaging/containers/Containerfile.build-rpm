@@ -1,4 +1,4 @@
-# Builds Roamba's .rpm from source (packaging/test-release.sh), on the
+# Builds Roam BT's .rpm from source (packaging/test-release.sh), on the
 # current Fedora.
 FROM registry.fedoraproject.org/fedora:latest
 ARG RUST_VERSION

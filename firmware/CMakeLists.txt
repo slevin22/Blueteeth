@@ -1,5 +1,5 @@
 # =============================================================================
-# Roamba node firmware
+# Roam BT node firmware
 # =============================================================================
 #
 # Builds for the Pimoroni Pico Plus 2 W (default), the Pico 2 W and the
@@ -15,15 +15,15 @@ cmake_minimum_required(VERSION 3.13)
 # =============================================================================
 
 set(PICO_BOARD pimoroni_pico_plus2_w_rp2350 CACHE STRING "Target board")
-set(ROAMBA_SUPPORTED_BOARDS pimoroni_pico_plus2_w_rp2350 pico2_w pico_w)
-if(NOT PICO_BOARD IN_LIST ROAMBA_SUPPORTED_BOARDS)
-    message(FATAL_ERROR "PICO_BOARD must be one of: ${ROAMBA_SUPPORTED_BOARDS}")
+set(ROAMBT_SUPPORTED_BOARDS pimoroni_pico_plus2_w_rp2350 pico2_w pico_w)
+if(NOT PICO_BOARD IN_LIST ROAMBT_SUPPORTED_BOARDS)
+    message(FATAL_ERROR "PICO_BOARD must be one of: ${ROAMBT_SUPPORTED_BOARDS}")
 endif()
 
 # Must come before project(): it sets up the cross toolchain.
 include(pico_sdk_import.cmake)
 
-project(roamba_firmware C CXX ASM)
+project(roambt_firmware C CXX ASM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -38,20 +38,20 @@ pico_sdk_init()
 
 # Debug only: BTstack's HCI dump and info log print link keys and LTKs
 # (standards §1.2). Never share logs from a build with this on.
-option(ROAMBA_DEBUG_HCI_DUMP "Print BTstack's HCI dump and info log (contains KEYS)" OFF)
+option(ROAMBT_DEBUG_HCI_DUMP "Print BTstack's HCI dump and info log (contains KEYS)" OFF)
 
 # M1 only: the console's `export` prints keys so bonds can be copied between
 # nodes by hand. Removed or gated off before M6 (standards §1.2).
-option(ROAMBA_BOND_EXPORT "Allow the console's export command (prints keys)" ON)
+option(ROAMBT_BOND_EXPORT "Allow the console's export command (prints keys)" ON)
 
 # Directory-wide (so before the targets): btstack_config.h reads it, and the
 # SDK's BTstack sources compile into each target with that header.
-add_compile_definitions(ROAMBA_DEBUG_HCI_DUMP=$<BOOL:${ROAMBA_DEBUG_HCI_DUMP}>)
+add_compile_definitions(ROAMBT_DEBUG_HCI_DUMP=$<BOOL:${ROAMBT_DEBUG_HCI_DUMP}>)
 
 # Strict warnings apply to our sources only. The SDK, BTstack and TinyUSB are
 # compiled into the same targets, but we can't fix their warnings
 # (standards §3.1).
-set(ROAMBA_WARNINGS -Wall -Wextra -Werror)
+set(ROAMBT_WARNINGS -Wall -Wextra -Werror)
 
 
 # =============================================================================
@@ -60,18 +60,18 @@ set(ROAMBA_WARNINGS -Wall -Wextra -Werror)
 
 set(M0_SOURCES src/m0_main.c)
 
-add_executable(roamba_m0 ${M0_SOURCES})
-set_source_files_properties(${M0_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
+add_executable(roambt_m0 ${M0_SOURCES})
+set_source_files_properties(${M0_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBT_WARNINGS}")
 
-target_include_directories(roamba_m0 PRIVATE src config)
+target_include_directories(roambt_m0 PRIVATE src config)
 
-target_compile_definitions(roamba_m0 PRIVATE
-    ROAMBA_BOARD_NAME="${PICO_BOARD}"
+target_compile_definitions(roambt_m0 PRIVATE
+    ROAMBT_BOARD_NAME="${PICO_BOARD}"
     # Give the owner time to open the serial terminal before the first logs.
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=3000
 )
 
-target_link_libraries(roamba_m0
+target_link_libraries(roambt_m0
     pico_stdlib
     pico_unique_id
     pico_cyw43_arch_none
@@ -81,10 +81,10 @@ target_link_libraries(roamba_m0
 )
 
 # Logs go to USB CDC now; UART is also on for when a Debug Probe arrives.
-pico_enable_stdio_usb(roamba_m0 1)
-pico_enable_stdio_uart(roamba_m0 1)
+pico_enable_stdio_usb(roambt_m0 1)
+pico_enable_stdio_uart(roambt_m0 1)
 
-pico_add_extra_outputs(roamba_m0)
+pico_add_extra_outputs(roambt_m0)
 
 
 # =============================================================================
@@ -108,18 +108,18 @@ set(M1_SOURCES
     src/switch2.c
 )
 
-add_executable(roamba_m1 ${M1_SOURCES})
-set_source_files_properties(${M1_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
+add_executable(roambt_m1 ${M1_SOURCES})
+set_source_files_properties(${M1_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBT_WARNINGS}")
 
-target_include_directories(roamba_m1 PRIVATE src config)
+target_include_directories(roambt_m1 PRIVATE src config)
 
-target_compile_definitions(roamba_m1 PRIVATE
-    ROAMBA_BOARD_NAME="${PICO_BOARD}"
-    ROAMBA_BOND_EXPORT=$<BOOL:${ROAMBA_BOND_EXPORT}>
+target_compile_definitions(roambt_m1 PRIVATE
+    ROAMBT_BOARD_NAME="${PICO_BOARD}"
+    ROAMBT_BOND_EXPORT=$<BOOL:${ROAMBT_BOND_EXPORT}>
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=3000
 )
 
-target_link_libraries(roamba_m1
+target_link_libraries(roambt_m1
     pico_stdlib
     pico_unique_id
     hardware_watchdog
@@ -129,10 +129,10 @@ target_link_libraries(roamba_m1
     pico_btstack_classic
 )
 
-pico_enable_stdio_usb(roamba_m1 1)
-pico_enable_stdio_uart(roamba_m1 1)
+pico_enable_stdio_usb(roambt_m1 1)
+pico_enable_stdio_uart(roambt_m1 1)
 
-pico_add_extra_outputs(roamba_m1)
+pico_add_extra_outputs(roambt_m1)
 
 # =============================================================================
 # M4: the M1 node plus the USB tunnel (composite device: console, picotool
@@ -166,78 +166,78 @@ set(M4_SOURCES
     src/setup_net.c
 )
 
-add_executable(roamba_m4 ${M4_SOURCES})
-set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
+add_executable(roambt_m4 ${M4_SOURCES})
+set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBT_WARNINGS}")
 
 # The public key updates must be signed with (docs/ota.md §9): this PC's,
-# from `roamba-service --make-signing-key`, embedded as
-# generated/fw_signing_key.h. Another file with -DROAMBA_SIGNING_PUBLIC_KEY.
-set(ROAMBA_SIGNING_PUBLIC_KEY ${CMAKE_CURRENT_LIST_DIR}/signing/firmware-signing.pub
+# from `roambt-service --make-signing-key`, embedded as
+# generated/fw_signing_key.h. Another file with -DROAMBT_SIGNING_PUBLIC_KEY.
+set(ROAMBT_SIGNING_PUBLIC_KEY ${CMAKE_CURRENT_LIST_DIR}/signing/firmware-signing.pub
     CACHE FILEPATH "Firmware signing public key (hex, SEC1 uncompressed)")
-if(NOT EXISTS ${ROAMBA_SIGNING_PUBLIC_KEY})
+if(NOT EXISTS ${ROAMBT_SIGNING_PUBLIC_KEY})
     message(FATAL_ERROR
-        "No firmware signing public key at ${ROAMBA_SIGNING_PUBLIC_KEY}.\n"
+        "No firmware signing public key at ${ROAMBT_SIGNING_PUBLIC_KEY}.\n"
         "Nodes take only updates signed by this PC (docs/ota.md §9). Make the key once, from the "
-        "Roamba checkout:\n"
-        "  cd service; cargo run --release --bin roamba-service -- --make-signing-key\n"
-        "It writes the private key to %LOCALAPPDATA%\\Roamba\\signing and the public key to "
+        "Roam BT checkout:\n"
+        "  cd service; cargo run --release --bin roambt-service -- --make-signing-key\n"
+        "It writes the private key to %LOCALAPPDATA%\\RoamBT\\signing and the public key to "
         "firmware/signing/firmware-signing.pub (commit that). Then configure again.")
 endif()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ROAMBA_SIGNING_PUBLIC_KEY})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ROAMBT_SIGNING_PUBLIC_KEY})
 # Only lines of hex digits: comment lines may hold ";", which would split a CMake list.
-file(STRINGS ${ROAMBA_SIGNING_PUBLIC_KEY} ROAMBA_SIGNING_LINES REGEX "^[ \t]*[0-9a-fA-F]+[ \t\r]*$")
-set(ROAMBA_SIGNING_HEX "")
-foreach(line IN LISTS ROAMBA_SIGNING_LINES)
+file(STRINGS ${ROAMBT_SIGNING_PUBLIC_KEY} ROAMBT_SIGNING_LINES REGEX "^[ \t]*[0-9a-fA-F]+[ \t\r]*$")
+set(ROAMBT_SIGNING_HEX "")
+foreach(line IN LISTS ROAMBT_SIGNING_LINES)
     string(STRIP "${line}" line)
     if(line AND NOT line MATCHES "^#")
-        set(ROAMBA_SIGNING_HEX "${line}")
+        set(ROAMBT_SIGNING_HEX "${line}")
         break()
     endif()
 endforeach()
-string(TOLOWER "${ROAMBA_SIGNING_HEX}" ROAMBA_SIGNING_HEX)
-if(NOT ROAMBA_SIGNING_HEX MATCHES "^04[0-9a-f]+$")
-    message(FATAL_ERROR "${ROAMBA_SIGNING_PUBLIC_KEY} isn't a signing public key: expected a line "
-        "of 130 hex digits starting 04 (as roamba-service --make-signing-key writes it)")
+string(TOLOWER "${ROAMBT_SIGNING_HEX}" ROAMBT_SIGNING_HEX)
+if(NOT ROAMBT_SIGNING_HEX MATCHES "^04[0-9a-f]+$")
+    message(FATAL_ERROR "${ROAMBT_SIGNING_PUBLIC_KEY} isn't a signing public key: expected a line "
+        "of 130 hex digits starting 04 (as roambt-service --make-signing-key writes it)")
 endif()
-string(LENGTH "${ROAMBA_SIGNING_HEX}" ROAMBA_SIGNING_HEX_LENGTH)
-if(NOT ROAMBA_SIGNING_HEX_LENGTH EQUAL 130)
-    message(FATAL_ERROR "${ROAMBA_SIGNING_PUBLIC_KEY} isn't a signing public key: expected 130 hex "
-        "digits, found ${ROAMBA_SIGNING_HEX_LENGTH}")
+string(LENGTH "${ROAMBT_SIGNING_HEX}" ROAMBT_SIGNING_HEX_LENGTH)
+if(NOT ROAMBT_SIGNING_HEX_LENGTH EQUAL 130)
+    message(FATAL_ERROR "${ROAMBT_SIGNING_PUBLIC_KEY} isn't a signing public key: expected 130 hex "
+        "digits, found ${ROAMBT_SIGNING_HEX_LENGTH}")
 endif()
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " ROAMBA_SIGNING_BYTES "${ROAMBA_SIGNING_HEX}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " ROAMBT_SIGNING_BYTES "${ROAMBT_SIGNING_HEX}")
 file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_signing_key.h CONTENT
-"/* Generated from @ROAMBA_SIGNING_PUBLIC_KEY@ by CMake: don't edit. */
+"/* Generated from @ROAMBT_SIGNING_PUBLIC_KEY@ by CMake: don't edit. */
 #ifndef FW_SIGNING_KEY_H
 #define FW_SIGNING_KEY_H
 #include <stdint.h>
 // The public key updates must be signed with (SEC1 uncompressed).
-static const uint8_t FW_SIGNING_PUBLIC_KEY[65] = {@ROAMBA_SIGNING_BYTES@};
+static const uint8_t FW_SIGNING_PUBLIC_KEY[65] = {@ROAMBT_SIGNING_BYTES@};
 #endif
 " @ONLY)
-message(STATUS "Firmware signing key: ${ROAMBA_SIGNING_PUBLIC_KEY}")
+message(STATUS "Firmware signing key: ${ROAMBT_SIGNING_PUBLIC_KEY}")
 
 # config/usb first: its tusb_config.h replaces pico_stdio_usb's.
-target_include_directories(roamba_m4 PRIVATE config/usb src config
+target_include_directories(roambt_m4 PRIVATE config/usb src config
     ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # The node firmware's version: reported in the tunnel's HELLO (0.4 =
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
-set(ROAMBA_VERSION_MAJOR 0)
-set(ROAMBA_VERSION_MINOR 11)
-set(ROAMBA_VERSION_PATCH 16)
-pico_set_program_version(roamba_m4
-    "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
+set(ROAMBT_VERSION_MAJOR 0)
+set(ROAMBT_VERSION_MINOR 11)
+set(ROAMBT_VERSION_PATCH 16)
+pico_set_program_version(roambt_m4
+    "${ROAMBT_VERSION_MAJOR}.${ROAMBT_VERSION_MINOR}.${ROAMBT_VERSION_PATCH}")
 
-target_compile_definitions(roamba_m4 PRIVATE
-    ROAMBA_BOARD_NAME="${PICO_BOARD}"
-    ROAMBA_BOND_EXPORT=$<BOOL:${ROAMBA_BOND_EXPORT}>
-    ROAMBA_USB_LINK=1
-    ROAMBA_WIFI=1
-    ROAMBA_OTA=1
-    ROAMBA_VERSION_MAJOR=${ROAMBA_VERSION_MAJOR}
-    ROAMBA_VERSION_MINOR=${ROAMBA_VERSION_MINOR}
-    ROAMBA_VERSION_PATCH=${ROAMBA_VERSION_PATCH}
+target_compile_definitions(roambt_m4 PRIVATE
+    ROAMBT_BOARD_NAME="${PICO_BOARD}"
+    ROAMBT_BOND_EXPORT=$<BOOL:${ROAMBT_BOND_EXPORT}>
+    ROAMBT_USB_LINK=1
+    ROAMBT_WIFI=1
+    ROAMBT_OTA=1
+    ROAMBT_VERSION_MAJOR=${ROAMBT_VERSION_MAJOR}
+    ROAMBT_VERSION_MINOR=${ROAMBT_VERSION_MINOR}
+    ROAMBT_VERSION_PATCH=${ROAMBT_VERSION_PATCH}
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
     PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1
@@ -249,10 +249,10 @@ target_compile_definitions(roamba_m4 PRIVATE
 # (docs/ota.md). The RP2040 (Pico W) has no trial boot or partitions; it is
 # updated by its USB drive only (docs/boards.md).
 if(PICO_RP2350)
-    target_compile_definitions(roamba_m4 PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+    target_compile_definitions(roambt_m4 PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
 endif()
 
-target_link_libraries(roamba_m4
+target_link_libraries(roambt_m4
     pico_stdlib
     pico_unique_id
     hardware_watchdog
@@ -269,31 +269,31 @@ target_link_libraries(roamba_m4
     tinyusb_device
 )
 
-# BTstack's storage through Roamba's reader, which works inside a partition
+# BTstack's storage through Roam BT's reader, which works inside a partition
 # (src/flash_bank.c).
-target_link_options(roamba_m4 PRIVATE -Wl,--wrap=pico_flash_bank_instance)
+target_link_options(roambt_m4 PRIVATE -Wl,--wrap=pico_flash_bank_instance)
 
-pico_enable_stdio_usb(roamba_m4 1)
-pico_enable_stdio_uart(roamba_m4 1)
+pico_enable_stdio_usb(roambt_m4 1)
+pico_enable_stdio_uart(roambt_m4 1)
 
-pico_add_extra_outputs(roamba_m4)
+pico_add_extra_outputs(roambt_m4)
 
 # The partition table, installed once by USB before the first OTA-capable
-# image (docs/ota.md §6): roamba_pt.uf2 beside roamba_m4.uf2. Two 4 MB
+# image (docs/ota.md §6): roambt_pt.uf2 beside roambt_m4.uf2. Two 4 MB
 # partitions on the Pimoroni (16 MB of flash), two of 1984 KB on the Pico 2 W
 # (4 MB); both leave the BTstack storage at the end of flash outside them.
 # None on the Pico W (RP2040: no partitions).
 if(PICO_RP2350)
     if(PICO_BOARD STREQUAL "pico2_w")
-        set(ROAMBA_PARTITIONS ${CMAKE_CURRENT_LIST_DIR}/partitions-4mb.json)
+        set(ROAMBT_PARTITIONS ${CMAKE_CURRENT_LIST_DIR}/partitions-4mb.json)
     else()
-        set(ROAMBA_PARTITIONS ${CMAKE_CURRENT_LIST_DIR}/partitions.json)
+        set(ROAMBT_PARTITIONS ${CMAKE_CURRENT_LIST_DIR}/partitions.json)
     endif()
     add_custom_command(
-        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2
-        COMMAND picotool partition create ${ROAMBA_PARTITIONS}
-                ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2
-        DEPENDS ${ROAMBA_PARTITIONS}
-        COMMENT "Making the partition table roamba_pt.uf2")
-    add_custom_target(roamba_pt ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2)
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/roambt_pt.uf2
+        COMMAND picotool partition create ${ROAMBT_PARTITIONS}
+                ${CMAKE_CURRENT_BINARY_DIR}/roambt_pt.uf2
+        DEPENDS ${ROAMBT_PARTITIONS}
+        COMMENT "Making the partition table roambt_pt.uf2")
+    add_custom_target(roambt_pt ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/roambt_pt.uf2)
 endif()

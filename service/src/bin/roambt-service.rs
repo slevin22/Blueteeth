@@ -1,4 +1,4 @@
-//! The Roamba service (plan §5, M4 step 4), run as a console program for now.
+//! The Roam BT service (plan §5, M4 step 4), run as a console program for now.
 //!
 //! Watches USB for nodes. For each node it opens the tunnel, and for each
 //! Bluetooth device the node announces it exports a passthrough USB HID
@@ -7,21 +7,21 @@
 //! virtual device; output reports (LEDs, rumble) flow back. When a device or
 //! node goes away, its virtual devices are removed (unplugged).
 //!
-//! `roamba-service --make-signing-key [PUBLIC_KEY_COPY]` makes this PC's
+//! `roambt-service --make-signing-key [PUBLIC_KEY_COPY]` makes this PC's
 //! firmware signing key if there's none (never replacing one), and copies
 //! its public key to `PUBLIC_KEY_COPY`, by default the
 //! `firmware/signing/firmware-signing.pub` of the checkout it's run in
 //! (docs/ota.md §9). The service also makes the key at start-up if missing.
 //!
-//! Usage: `roamba-service [--no-attach] [--stats]`. `--no-attach` exports
+//! Usage: `roambt-service [--no-attach] [--stats]`. `--no-attach` exports
 //! devices without attaching them, for attaching by hand or from another
 //! computer. On Linux, devices are attached through the packages' systemd
-//! helper unit instead of usbip-win2 (`roamba::linux_attach`).
+//! helper unit instead of usbip-win2 (`roambt::linux_attach`).
 //! `--stats` prints each device's report latency every 10 s (M3b): from the
 //! report's arrival over Bluetooth to the service, and on to the USB/IP
 //! client. Set `RUST_LOG=debug` for more detail.
 //!
-//! It also serves the Roamba window (docs/gui-plan.md) on
+//! It also serves the Roam BT window (docs/gui-plan.md) on
 //! `127.0.0.1:47800`: the page, live state, the log and the settings file,
 //! which add to the command line's choices when a device connects.
 //!
@@ -35,13 +35,13 @@
 //!
 //! Nodes on firmware 0.10 or later also pair from the window, keep their
 //! bonds in step with the master copy in the secrets folder, and take
-//! settings (protocol/tunnel.md §12-13, `roamba::web::pairing`). From
+//! settings (protocol/tunnel.md §12-13, `roambt::web::pairing`). From
 //! 0.10.1 they also get the shared Bluetooth identity, kept beside the
-//! bonds (§15, `roamba::web::identity`). From 0.11 the service chooses
-//! which node connects each LE device, by signal (§14, `roamba::web::rooms`).
+//! bonds (§15, `roambt::web::identity`). From 0.11 the service chooses
+//! which node connects each LE device, by signal (§14, `roambt::web::rooms`).
 //!
 //! A device handed off between nodes, or whose link is lost, keeps its
-//! virtual device for the grace period (`roaming.grace_s`, `roamba::grace`):
+//! virtual device for the grace period (`roaming.grace_s`, `roambt::grace`):
 //! if it connects again on any node within it, the same virtual device
 //! carries on and Windows sees no unplug.
 //!
@@ -50,16 +50,16 @@
 //! connected device is presented (or its Joy-Con mode) does the same at
 //! once. "Reconnect Bluetooth" has the node drop the link (firmware 0.11.1,
 //! `DEV_DROP`), and the disconnect that follows gets the grace period
-//! (`roamba::web::reconnect`).
+//! (`roambt::web::reconnect`).
 //!
-//! Each gamepad gets a player slot (`roamba::players`, kept in the window's
+//! Each gamepad gets a player slot (`roambt::players`, kept in the window's
 //! model). When a device's slot is given or changes, its node's thread
 //! shows it on the device's own lights where the presentation has them
 //! (`Converter::show_player`). Virtual devices are attached a moment after
 //! they're exported, several at once in slot order, so XInput's numbers
 //! usually follow the slots.
 //!
-//! Several Roamba computers (`roamba::computers`, docs/multi-computer.md):
+//! Several Roam BT computers (`roambt::computers`, docs/multi-computer.md):
 //! a device whose `computer` setting (or `computers.default`) names a
 //! computer joined to this one isn't presented here: its node's thread
 //! routes it there ([`Routing`]), and moves it when the setting or the
@@ -87,32 +87,32 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{debug, error, info, trace, warn};
-use roamba::computers::{self, Route, Target};
-use roamba::grace::{self, GraceBook, Relay};
-use roamba::hid_report::InputMap;
-use roamba::latency::{ClockSync, LatencyStats, Summary};
-use roamba::linux_attach;
-use roamba::ota::{self, Updater};
-use roamba::players::AttachQueue;
-use roamba::profile::switch::partners::{Member, Partners};
-use roamba::profile::switch::Role;
-use roamba::profile::tuning::Activity;
-use roamba::profile::{self, Choices, Converter};
-use roamba::report_requests::{Asked, ReportRequests};
-use roamba::server::{DeviceHandle, Server};
-use roamba::signing;
-use roamba::tunnel::bonds::BOND_FILE;
-use roamba::tunnel::identity::IDENTITY_FILE;
-use roamba::tunnel::keys::KeyStore;
-use roamba::tunnel::link::{self, LinkReader, LinkWriter};
-use roamba::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
-use roamba::tunnel::net::{self, Incoming, Listener, NodeKey};
-use roamba::web::devtools::IDENTIFY_FOR;
-use roamba::web::logs::{Capture, LogRing};
-use roamba::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
-use roamba::web::reconnect::can_drop;
-use roamba::web::settings::{self, Config};
-use roamba::web::{http, token, Shared};
+use roambt::computers::{self, Route, Target};
+use roambt::grace::{self, GraceBook, Relay};
+use roambt::hid_report::InputMap;
+use roambt::latency::{ClockSync, LatencyStats, Summary};
+use roambt::linux_attach;
+use roambt::ota::{self, Updater};
+use roambt::players::AttachQueue;
+use roambt::profile::switch::partners::{Member, Partners};
+use roambt::profile::switch::Role;
+use roambt::profile::tuning::Activity;
+use roambt::profile::{self, Choices, Converter};
+use roambt::report_requests::{Asked, ReportRequests};
+use roambt::server::{DeviceHandle, Server};
+use roambt::signing;
+use roambt::tunnel::bonds::BOND_FILE;
+use roambt::tunnel::identity::IDENTITY_FILE;
+use roambt::tunnel::keys::KeyStore;
+use roambt::tunnel::link::{self, LinkReader, LinkWriter};
+use roambt::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
+use roambt::tunnel::net::{self, Incoming, Listener, NodeKey};
+use roambt::web::devtools::IDENTIFY_FOR;
+use roambt::web::logs::{Capture, LogRing};
+use roambt::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
+use roambt::web::reconnect::can_drop;
+use roambt::web::settings::{self, Config};
+use roambt::web::{http, token, Shared};
 
 // =============================================================================
 // Constants
@@ -151,7 +151,7 @@ const GRACE_CHECK: Duration = Duration::from_millis(250);
 const ATTACH_CHECK: Duration = Duration::from_millis(50);
 
 /// usbip-win2's command-line tool, where its installer puts it. Override
-/// with the `ROAMBA_USBIP` environment variable.
+/// with the `ROAMBT_USBIP` environment variable.
 const DEFAULT_USBIP: &str = r"C:\Program Files\USBip\usbip.exe";
 
 /// usbip-win2's USB/IP port unless told otherwise.
@@ -444,7 +444,7 @@ impl Attach {
 /// Attaches exported virtual devices to Windows, one at a time: those
 /// exported around the same time (service start, a node coming up) wait a
 /// moment together and go in player slot order, so XInput, which numbers
-/// controllers as they arrive, usually agrees (`roamba::players`). Runs for
+/// controllers as they arrive, usually agrees (`roambt::players`). Runs for
 /// the life of the service.
 fn run_attacher(attach: &Attach, shared: &Shared) {
     loop {
@@ -575,7 +575,7 @@ impl Held {
 
 /// A device has gone: keeps its virtual device for the grace period if it
 /// was handed off, its link was lost, or the window asked for the drop
-/// (`asked`, "Reconnect Bluetooth"; `roamba::grace`), else releases it.
+/// (`asked`, "Reconnect Bluetooth"; `roambt::grace`), else releases it.
 fn depart(
     server: &Server,
     options: &Options,
@@ -755,7 +755,7 @@ struct Presenting {
 impl Presenting {
     /// Presents a device that has just connected (and isn't back from its
     /// grace period): a Joy-Con in pair mode joins the pair device its
-    /// partner is in, on any node (`roamba::profile::switch::partners`),
+    /// partner is in, on any node (`roambt::profile::switch::partners`),
     /// else the device is exported. Returns whether its reports should be
     /// read.
     fn present(
@@ -1006,7 +1006,7 @@ fn show_connected(
 
 /// Disconnects gamepads left idle for their `idle_minutes`: `DEV_DROP`, once
 /// per connection, so the controller can sleep. Only devices whose
-/// controls Roamba reads have an [`Activity`] (keyboards, mice and devices
+/// controls Roam BT reads have an [`Activity`] (keyboards, mice and devices
 /// passed through never time out). Not held for the grace period: it
 /// wasn't asked for from the window. Nodes before 0.11.1 can't drop a
 /// device; that's logged once per device.
@@ -1064,7 +1064,7 @@ struct Away {
     route: Option<Route>,
 }
 
-/// A node's devices that don't play here (`roamba::computers`).
+/// A node's devices that don't play here (`roambt::computers`).
 #[derive(Default)]
 struct Routing {
     devices: HashMap<u8, Away>,
@@ -2247,7 +2247,7 @@ fn update_wifi_listener(
                 if network.wifi_nodes {
                     "Wi-Fi nodes on"
                 } else {
-                    "for other Roamba computers only"
+                    "for other Roam BT computers only"
                 },
                 listener.local_addr(),
                 options
@@ -2259,9 +2259,9 @@ fn update_wifi_listener(
             if beacons {
                 let stop = Arc::new(AtomicBool::new(false));
                 let store = keys_for_beacon;
-                match roamba::discovery::Beaconer::spawn(
+                match roambt::discovery::Beaconer::spawn(
                     stop.clone(),
-                    move || roamba::discovery::store_keys(&store),
+                    move || roambt::discovery::store_keys(&store),
                     network.port,
                 ) {
                     Ok(handle) => {
@@ -2289,7 +2289,7 @@ fn parse_ids(text: &str) -> Option<(u16, u16)> {
 }
 
 fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
-    const USAGE: &str = "usage: roamba-service [--no-attach] [--stats] [--read-reports] \
+    const USAGE: &str = "usage: roambt-service [--no-attach] [--stats] [--read-reports] \
         [--passthrough VID:PID]...";
     let mut attach = true;
     let mut stats = false;
@@ -2309,7 +2309,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
         }
     }
     let usbip = attach.then(|| {
-        std::env::var_os("ROAMBA_USBIP").map_or_else(|| PathBuf::from(DEFAULT_USBIP), PathBuf::from)
+        std::env::var_os("ROAMBT_USBIP").map_or_else(|| PathBuf::from(DEFAULT_USBIP), PathBuf::from)
     });
     // Linux: root attaches, through the packages' helper unit.
     let helper = cfg!(target_os = "linux");
@@ -2369,7 +2369,7 @@ fn start_window(shared: &Arc<Shared>) {
     let port = shared.config().settings.advanced.window_port;
     match http::start(shared.clone(), token, port) {
         Ok(()) => {
-            info!("Roamba window on http://127.0.0.1:{port}/");
+            info!("Roam BT window on http://127.0.0.1:{port}/");
             if let Some(path) = &path {
                 if let Err(e) = token::write_port(path, port) {
                     warn!(
@@ -2381,7 +2381,7 @@ fn start_window(shared: &Arc<Shared>) {
             }
         }
         Err(e) => error!(
-            "can't serve the Roamba window on 127.0.0.1:{port}: {e}; change Settings \u{2192} \
+            "can't serve the Roam BT window on 127.0.0.1:{port}: {e}; change Settings \u{2192} \
              Advanced \u{2192} Window port in config.toml (advanced.window_port)"
         ),
     }
@@ -2430,7 +2430,7 @@ fn make_signing_key(copy: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
             );
         }
         None => println!(
-            "Copy it to firmware/signing/{} in the Roamba checkout (or run this from there), \
+            "Copy it to firmware/signing/{} in the Roam BT checkout (or run this from there), \
              then build the firmware.",
             signing::PUBLIC_FILE
         ),
@@ -2448,7 +2448,7 @@ fn ensure_signing_key(shared: &Shared) {
     };
     match signing::create(&dir) {
         Ok(created) if created.made => info!(
-            "made this PC's firmware signing key in {} (fingerprint {}); run `{}` in the Roamba \
+            "made this PC's firmware signing key in {} (fingerprint {}); run `{}` in the Roam BT \
              checkout to put its public key where the firmware build reads it",
             dir.display(),
             signing::fingerprint(&created.public),
@@ -2468,12 +2468,12 @@ fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let dir = signing::default_dir().ok_or("no folder for the signing key")?;
     let key = signing::load(&dir)?;
     let text = std::fs::read_to_string(file)?;
-    let manifest = roamba::updates::sign_manifest(&text, &key)?;
+    let manifest = roambt::updates::sign_manifest(&text, &key)?;
     let mut out = serde_json::to_string_pretty(&manifest)?;
     out.push('\n');
     std::fs::write(file, out)?;
     println!(
-        "Signed {} (Roamba {}) with key {}",
+        "Signed {} (Roam BT {}) with key {}",
         file.display(),
         manifest.version,
         signing::fingerprint(&key.public())
@@ -2482,25 +2482,28 @@ fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let logs = Arc::new(LogRing::default());
+    Capture::install(logs.clone())?;
+    // Before anything in the data folders is read or written: folders from
+    // before the rename to Roam BT move to their new names (docs/rename.md).
+    roambt::migrate::run_default()?;
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().map(String::as_str) == Some("--sign-release-manifest") {
         return match all.as_slice() {
             [_, file] => sign_release_manifest(std::path::Path::new(file)),
-            _ => Err("usage: roamba-service --sign-release-manifest FILE".into()),
+            _ => Err("usage: roambt-service --sign-release-manifest FILE".into()),
         };
     }
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--make-signing-key") {
         let copy = args.next().map(PathBuf::from);
         if args.next().is_some() {
-            return Err("usage: roamba-service --make-signing-key [PUBLIC_KEY_COPY]".into());
+            return Err("usage: roambt-service --make-signing-key [PUBLIC_KEY_COPY]".into());
         }
         return make_signing_key(copy);
     }
-    let logs = Arc::new(LogRing::default());
-    Capture::install(logs.clone())?;
     // Before anything in the data folder is read or written.
-    roamba::private_files::protect_data_folder();
+    roambt::private_files::protect_data_folder();
     let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
     let options = parse_options(shared.clone())?;
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
@@ -2509,7 +2512,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ensure_signing_key(&shared);
     host_us(); // starts the clock
     start_window(&shared);
-    roamba::mqtt::start(shared.clone());
+    roambt::mqtt::start(shared.clone());
 
     let server = Server::new();
     // Loopback only: USB/IP has no authentication.
@@ -2536,7 +2539,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Shared::start_rooms(&shared);
 
     options.attach.clear_leftovers();
-    info!("Roamba service running; waiting for nodes");
+    info!("Roam BT service running; waiting for nodes");
     let active = ActiveNodes::default();
     let mut listening = WifiListening::default();
     loop {
@@ -2554,7 +2557,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
-    use roamba::tunnel::message::{IdSource, Transport};
+    use roambt::tunnel::message::{IdSource, Transport};
     use serde_json::json;
 
     const NODE: &str = "N1";
@@ -2696,7 +2699,7 @@ mod tests {
     }
 
     fn patch_device(options: &Options, dev: &DevConnected, patch: &serde_json::Value) {
-        let address = roamba::web::model::address_text(&dev.address);
+        let address = roambt::web::model::address_text(&dev.address);
         options
             .shared
             .config()
@@ -2740,7 +2743,7 @@ mod tests {
         show_players(NODE, &mut presenting, &mut shown, &options.shared);
         assert!(lights(&sent).is_empty());
         // Pinned to 3: shown again, once.
-        let address = roamba::web::model::address_text(&ds4().address);
+        let address = roambt::web::model::address_text(&ds4().address);
         let mut config = options.shared.config();
         config
             .patch_device(&address, &json!({"player": "3"}))
@@ -2993,7 +2996,7 @@ mod tests {
         patch_device(
             &options,
             &chooser,
-            &json!({"joycon_partner": roamba::web::model::address_text(&left.address)}),
+            &json!({"joycon_partner": roambt::web::model::address_text(&left.address)}),
         );
         b.connect(&server, &options, &chooser);
         assert_eq!(b.busid(3), paired);
@@ -3011,7 +3014,7 @@ mod tests {
         patch_device(
             &options,
             &choosing,
-            &json!({"joycon_partner": roamba::web::model::address_text(&wanted.address)}),
+            &json!({"joycon_partner": roambt::web::model::address_text(&wanted.address)}),
         );
         a.connect(&server, &options, &choosing);
         b.connect(&server, &options, &waiting);
@@ -3042,7 +3045,7 @@ mod tests {
         patch_device(
             &options,
             &left,
-            &json!({"joycon_partner": roamba::web::model::address_text(&other.address)}),
+            &json!({"joycon_partner": roambt::web::model::address_text(&other.address)}),
         );
         assert_eq!(a.presenting.changed(&options), vec![1]);
         a.settle(&server, &options);
@@ -3110,12 +3113,12 @@ mod tests {
         shared.node_attached(NODE, outputs.clone());
         shared
             .model()
-            .node_found(NODE, roamba::web::model::Link::Usb);
+            .node_found(NODE, roambt::web::model::Link::Usb);
         shared.model().node_hello(NODE, [0, 11, 1], 1, 4);
         connect(&mut presenting, &server, &options, &dev, &outputs);
         while sent.try_recv().is_ok() {}
 
-        let address = roamba::web::model::address_text(&dev.address);
+        let address = roambt::web::model::address_text(&dev.address);
         shared.reconnect_bluetooth(&address).unwrap();
         assert_eq!(
             sent.try_recv().unwrap(),
@@ -3162,7 +3165,7 @@ mod tests {
             .model()
             .devices
             .iter()
-            .find(|d| d.address == roamba::web::model::address_text(&dev.address))
+            .find(|d| d.address == roambt::web::model::address_text(&dev.address))
             .cloned()
             .unwrap();
         assert!(device.connected);
@@ -3190,24 +3193,24 @@ mod tests {
         shared.node_attached(NODE, outputs.clone());
         shared
             .model()
-            .node_found(NODE, roamba::web::model::Link::Usb);
+            .node_found(NODE, roambt::web::model::Link::Usb);
         shared.model().node_hello(NODE, [0, 11, 2], 1, 4);
         let [left, right] = joycons();
         connect(&mut presenting, &server, &options, &left, &outputs);
         connect(&mut presenting, &server, &options, &right, &outputs);
-        let address = roamba::web::model::address_text(&left.address);
+        let address = roambt::web::model::address_text(&left.address);
         shared.reconnect_bluetooth(&address).unwrap();
         presenting.disconnected(&server, &options, NODE, 1, 0x16);
         assert!(lock_grace(&options.grace).is_empty());
     }
 
     // =========================================================================
-    // Two Roamba computers in one process (docs/multi-computer.md)
+    // Two Roam BT computers in one process (docs/multi-computer.md)
     // =========================================================================
 
-    use roamba::computers::JoinCode;
-    use roamba::tunnel::message::Hello;
-    use roamba::tunnel::net::NodeKey;
+    use roambt::computers::JoinCode;
+    use roambt::tunnel::message::Hello;
+    use roambt::tunnel::net::NodeKey;
 
     const NODE_SERIAL: &str = "E6614C311B7A8B2C";
 
@@ -3223,7 +3226,7 @@ mod tests {
     impl Computer {
         fn new(name: &str, wifi_nodes: bool) -> Self {
             let dir =
-                std::env::temp_dir().join(format!("roamba-two-{name}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("roambt-two-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let keys = Arc::new(KeyStore::new(dir));
             let mut options = options();
@@ -3262,8 +3265,8 @@ mod tests {
         }
 
         /// The device at `address` in this computer's window.
-        fn device(&self, address: &[u8; 6]) -> Option<roamba::web::model::DeviceState> {
-            let text = roamba::web::model::address_text(address);
+        fn device(&self, address: &[u8; 6]) -> Option<roambt::web::model::DeviceState> {
+            let text = roambt::web::model::address_text(address);
             self.shared()
                 .model()
                 .devices
@@ -3431,7 +3434,7 @@ mod tests {
         assert_eq!(on_main.busid, None, "not presented on main");
         assert_eq!(
             main.shared()
-                .player_slot(&roamba::web::model::address_text(&dev.address)),
+                .player_slot(&roambt::web::model::address_text(&dev.address)),
             None,
             "not a player here"
         );

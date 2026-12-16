@@ -17,8 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use log::{error, info};
-use roamba::demo_devices::{self, CircleMotion};
-use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
+use roambt::demo_devices::{self, CircleMotion};
+use roambt::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 
 // =============================================================================
 // Constants

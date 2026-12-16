@@ -4,7 +4,7 @@
   "v": 1,
   "at": "2026-12-15T23:30:00Z"
  },
- "title": "Roamba window mockup",
+ "title": "Roam BT window mockup",
  "launch": {
   "view": "canvas"
  },
@@ -125,7 +125,7 @@
   "about": {
    "x": 0,
    "y": -300,
-   "text": "Roamba window — opens on a double click of the tray icon. Antsible look (GUI standards v1.6). Mockup data.",
+   "text": "Roam BT window — opens on a double click of the tray icon. Antsible look (GUI standards v1.6). Mockup data.",
    "kind": "title1",
    "maxW": 5360
   }

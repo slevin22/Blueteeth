@@ -30,7 +30,7 @@ function deviceRow(st, d, weakDbm) {
       h('span', { class: 'between sm muted' }, h('span', null, weak ? '▲ Weak, watching' : where(d)), h('span', null, extra.join(' · ')))));
 }
 
-// Where a connected device plays: here, or on another Roamba computer.
+// Where a connected device plays: here, or on another Roam BT computer.
 function where(d) {
   if (!d.plays_on) return 'Connected';
   return (d.waiting ? 'Waiting for ' : 'Plays on ') + (d.plays_on_name || 'another computer');
@@ -42,7 +42,7 @@ function nodeColumn(st, n, devs, weakDbm) {
     h('div', { class: 'roomhead' },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
-        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Roamba computer · ' + n.devices + ' playing here' : 'Roamba computer · offline')
+        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Roam BT computer · ' + n.devices + ' playing here' : 'Roam BT computer · offline')
           : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null))),
@@ -83,7 +83,7 @@ export default function home({ chip }) {
   // The facts are a list; the separators come from CSS and stay at the end of a line when it wraps.
   const header = h('header', { class: 'panel head' },
     h('h1', { class: 'sr' }, 'Home'),
-    h('p', { class: 'brand', 'aria-hidden': 'true' }, h('span', { class: 'roam' }, 'Roam'), 'ba'),
+    h('p', { class: 'brand', 'aria-hidden': 'true' }, h('span', { class: 'roam' }, 'Roam'), ' BT'),
     chip(),
     h('ul', { class: 'facts' },
       store.live

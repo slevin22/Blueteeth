@@ -4,13 +4,13 @@
  *
  * Status page: plain HTTP on port 80 of the node's Wi-Fi address, read-only
  * (no settings, no forms), refreshed by the browser every 30 s. Shows the
- * room, firmware, uptime, Wi-Fi, the link to the Roamba computer and the
+ * room, firmware, uptime, Wi-Fi, the link to the Roam BT computer and the
  * connected devices (name, Bluetooth LE or Classic Bluetooth, signal); no
  * addresses, keys or passwords. Node setting 0x0C turns it off.
  *
  * Wi-Fi setup without a computer: holding BOOTSEL for 5 s, when no network
  * is stored or the stored one hasn't been joined for 3 minutes, scans for
- * networks and opens the access point "Roamba-setup-<last 4 of the serial>"
+ * networks and opens the access point "RoamBT-setup-<last 4 of the serial>"
  * for 10 minutes: open, one DHCP lease, a DNS that answers everything with
  * the node (so phones show the page as a sign-in page). Its page lists the
  * networks and takes a name and password; the POST must carry the session's

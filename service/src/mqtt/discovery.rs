@@ -1,8 +1,9 @@
 //! Home Assistant MQTT discovery (docs/mqtt.md): one retained config per
 //! entity, `<prefix>/<component>/<object>/<key>/config`, where `<object>`
-//! is `roamba_hub_<id>`, `roamba_node_<serial>` or `roamba_device_<id>`.
+//! is `roamba_hub_<id>`, `roamba_node_<serial>` or `roamba_device_<id>`
+//! ([`OBJECT_PREFIX`]: the old name, kept so Home Assistant keeps its entities).
 //!
-//! - **This computer** ("Roamba on GAMING-PC"): looking for devices, and
+//! - **This computer** ("Roam BT on GAMING-PC"): looking for devices, and
 //!   the buttons Pair a device and Stop pairing.
 //! - **Each node** ("Living room node", in the area of its room): online,
 //!   status, room, link, firmware, devices connected, the Bluetooth switch,
@@ -80,22 +81,27 @@ pub const DEVICE_ENTITIES: &[(&str, &str)] = &[
 // Public API
 // =============================================================================
 
+/// What every object id (and so every `unique_id`) starts with. It is the
+/// project's old name, kept on purpose (docs/rename.md): Home Assistant
+/// knows the entities by these ids, and new ones would duplicate them.
+pub const OBJECT_PREFIX: &str = "roamba";
+
 /// Home Assistant's object id for this computer.
 #[must_use]
 pub fn hub_object(hub_id: &str) -> String {
-    format!("roamba_hub_{hub_id}")
+    format!("{OBJECT_PREFIX}_hub_{hub_id}")
 }
 
 /// Home Assistant's object id for a node.
 #[must_use]
 pub fn node_object(serial: &str) -> String {
-    format!("roamba_node_{serial}")
+    format!("{OBJECT_PREFIX}_node_{serial}")
 }
 
 /// Home Assistant's object id for a device.
 #[must_use]
 pub fn device_object(id: &str) -> String {
-    format!("roamba_device_{id}")
+    format!("{OBJECT_PREFIX}_device_{id}")
 }
 
 /// The config topic of one entity.
@@ -119,9 +125,9 @@ pub fn hub(topics: &Topics, hub_id: &str, computer: &str) -> Vec<(String, Value)
     let object = hub_object(hub_id);
     let device = json!({
         "identifiers": [object],
-        "name": format!("Roamba on {computer}"),
-        "manufacturer": "Roamba",
-        "model": "Roamba service",
+        "name": format!("Roam BT on {computer}"),
+        "manufacturer": "Roam BT",
+        "model": "Roam BT service",
         "sw_version": VERSION,
     });
     let state = topics.hub_state();
@@ -169,8 +175,8 @@ pub fn node(topics: &Topics, hub_id: &str, node: &NodeView) -> Vec<(String, Valu
     let mut device = json!({
         "identifiers": [object],
         "name": format!("{} node", node.room),
-        "manufacturer": "Roamba",
-        "model": "Roamba node",
+        "manufacturer": "Roam BT",
+        "model": "Roam BT node",
         "serial_number": node.serial,
         "suggested_area": node.room,
         "via_device": hub_object(hub_id),
@@ -261,7 +267,7 @@ pub fn device(topics: &Topics, hub_id: &str, device: &DeviceView) -> Vec<(String
     let mut ha_device = json!({
         "identifiers": [object],
         "name": device.name,
-        "manufacturer": "Roamba",
+        "manufacturer": "Roam BT",
         "model": if device.model.is_empty() { "Bluetooth device" } else { device.model.as_str() },
         "via_device": hub_object(hub_id),
     });
@@ -366,7 +372,7 @@ fn finish(
                 extra.insert("payload_not_available".into(), json!(OFFLINE));
                 extra.insert(
                     "origin".into(),
-                    json!({ "name": "Roamba", "sw_version": VERSION }),
+                    json!({ "name": "Roam BT", "sw_version": VERSION }),
                 );
                 map.extend(extra);
             }
@@ -411,18 +417,18 @@ mod tests {
             assert_eq!(config["device"]["name"], "Living room node");
             assert_eq!(config["device"]["suggested_area"], "Living room");
             assert_eq!(config["device"]["via_device"], "roamba_hub_hub1");
-            assert_eq!(config["availability_topic"], "roamba/status");
+            assert_eq!(config["availability_topic"], "roambt/status");
             assert!(config["unique_id"]
                 .as_str()
                 .unwrap()
                 .starts_with("roamba_node_N1_"));
         }
         let switch = by_key(&configs, "switch/roamba_node_N1/bluetooth/config");
-        assert_eq!(switch["command_topic"], "roamba/node/N1/bluetooth/set");
-        assert_eq!(switch["state_topic"], "roamba/node/N1/state");
+        assert_eq!(switch["command_topic"], "roambt/node/N1/bluetooth/set");
+        assert_eq!(switch["state_topic"], "roambt/node/N1/state");
         let restart = by_key(&configs, "button/roamba_node_N1/restart/config");
         assert_eq!(restart["payload_press"], "restart");
-        assert_eq!(restart["command_topic"], "roamba/node/N1/command");
+        assert_eq!(restart["command_topic"], "roambt/node/N1/command");
         let online = by_key(&configs, "binary_sensor/roamba_node_N1/online/config");
         assert_eq!(online["device_class"], "connectivity");
         assert_eq!(
@@ -468,9 +474,9 @@ mod tests {
         let configs = hub(&topics(), "hub1", "GAMING-PC");
         assert_eq!(configs.len(), HUB_ENTITIES.len());
         let pair = by_key(&configs, "button/roamba_hub_hub1/pair/config");
-        assert_eq!(pair["command_topic"], "roamba/pairing/command");
+        assert_eq!(pair["command_topic"], "roambt/pairing/command");
         assert_eq!(pair["payload_press"], "start");
-        assert_eq!(pair["device"]["name"], "Roamba on GAMING-PC");
+        assert_eq!(pair["device"]["name"], "Roam BT on GAMING-PC");
         assert_eq!(
             by_key(&configs, "/stop_pairing/config")["payload_press"],
             "stop"

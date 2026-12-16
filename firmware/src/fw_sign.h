@@ -25,6 +25,9 @@ enum {
 };
 
 // What starts every signed message.
+// Kept byte-for-byte from the project's old name (docs/rename.md): it is
+// protocol, not branding, and nodes and saved keys depend on it
+// (nodes in the field check signatures over it).
 #define FW_SIGN_TAG "roamba-fw-sig-v1"
 
 // =============================================================================

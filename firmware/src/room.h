@@ -33,7 +33,7 @@
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 
-#if ROAMBA_USB_LINK
+#if ROAMBT_USB_LINK
 
 // =============================================================================
 // Public API: tunnel_node

@@ -1,4 +1,4 @@
-//! The window's side of several Roamba computers (`crate::computers`,
+//! The window's side of several Roam BT computers (`crate::computers`,
 //! docs/multi-computer.md): its routes and the `computers` state.
 //!
 //! - `POST /api/v1/computers` `{"code": "KQ7M-…", "address": "192.168.1.50"}`

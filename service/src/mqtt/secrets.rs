@@ -1,5 +1,5 @@
 //! The broker password and the device-id key, in the secrets folder
-//! (`%ProgramData%\Roamba\secrets` on Windows), written with
+//! (`%ProgramData%\RoamBT\secrets` on Windows), written with
 //! [`crate::private_files::write_private`].
 //!
 //! - **The password** is kept with the broker it was given for (host, port
@@ -39,6 +39,10 @@ pub const PASSWORD_FILE: &str = "mqtt-password.json";
 
 /// The key device ids are made with.
 pub const ID_KEY_FILE: &str = "mqtt-id.key";
+
+/// What every client id starts with: kept from the project's old name
+/// (docs/rename.md), so the broker keeps seeing the same client.
+pub const CLIENT_ID_PREFIX: &str = "roamba-";
 
 /// Longest password taken, in bytes.
 pub const MAX_PASSWORD: usize = 256;
@@ -257,9 +261,12 @@ impl IdKey {
     }
 
     /// The MQTT client id for this computer: `roamba-` and 12 hex digits.
+    /// The prefix is the project's old name, kept on purpose (docs/rename.md):
+    /// the broker knows this computer by it (ACLs, its session), like Home
+    /// Assistant knows the entities by their `roamba_*` unique ids.
     #[must_use]
     pub fn client_id(&self) -> String {
-        format!("roamba-{}", &self.hash(b"client", "")[..12])
+        format!("{CLIENT_ID_PREFIX}{}", &self.hash(b"client", "")[..12])
     }
 
     fn hash(&self, label: &[u8], text: &str) -> String {
@@ -304,7 +311,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("roamba-mqtt-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("roambt-mqtt-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -313,7 +320,7 @@ pub(crate) mod tests {
     fn broker() -> MqttSettings {
         MqttSettings {
             host: "Broker.local".into(),
-            username: "roamba".into(),
+            username: "roambt".into(),
             ..MqttSettings::default()
         }
     }
@@ -393,7 +400,7 @@ pub(crate) mod tests {
         assert!(!id.to_ascii_uppercase().contains("4CB99B"));
         let other = IdKey::from_bytes([7; 32]);
         assert_ne!(other.device_id("4C:B9:9B:11:2A:01"), id);
-        assert!(key.client_id().starts_with("roamba-") && key.client_id().len() == 19);
+        assert!(key.client_id().starts_with(CLIENT_ID_PREFIX) && key.client_id().len() == 19);
         assert_eq!(format!("{key:?}"), "IdKey(…)");
         let _ = fs::remove_dir_all(&dir);
     }
