@@ -16,9 +16,9 @@
 use std::error::Error;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 use roamba_tray::client::Client;
 use roamba_tray::icon::{self, ICON_SIZE, IconKind};
 use roamba_tray::menu_model::{self, Action, Entry};
@@ -41,6 +41,9 @@ const USAGE: &str = "usage: roamba-tray [--demo] [--port N]";
 
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long a change made from the tray menu outranks the window's old
+/// choice while it reaches the service (a few polls).
+const TRAY_CHANGE_GRACE: Duration = Duration::from_secs(6);
 
 /// The web page's route for the pairing screen (after the `#`).
 const ADD_DEVICE_ROUTE: &str = "/add";
@@ -59,6 +62,8 @@ enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     State(ServiceState),
+    /// The window's "Start with Windows" choice, read with the status.
+    AutostartWanted(bool),
 }
 
 struct App {
@@ -68,6 +73,13 @@ struct App {
     tray: Option<TrayIcon>,
     state: ServiceState,
     autostart: bool,
+    /// Until then, the window's choice is ignored: a change made from the
+    /// tray menu is still on its way to the service.
+    tray_change_until: Option<Instant>,
+    /// Whether the window's setting has been brought in line with what
+    /// Windows has. Until then Windows wins: the setting's default (on)
+    /// must not quietly add the tray to startup.
+    synced: bool,
 }
 
 // =============================================================================
@@ -151,8 +163,20 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
     }
     thread::spawn(move || {
         loop {
-            if proxy.send_event(UserEvent::State(client.fetch())).is_err() {
+            let state = client.fetch();
+            let running = matches!(state, ServiceState::Running(_));
+            if proxy.send_event(UserEvent::State(state)).is_err() {
                 return; // the event loop has ended
+            }
+            if running {
+                if let Some(wanted) = client.autostart_setting() {
+                    if proxy
+                        .send_event(UserEvent::AutostartWanted(wanted))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -206,6 +230,45 @@ impl App {
         }
     }
 
+    /// Applies the window's "Start with Windows" choice when it differs from
+    /// what Windows has, unless the tray itself just changed it.
+    fn follow_window_autostart(&mut self, wanted: bool) {
+        if !self.synced {
+            self.synced = true;
+            if wanted != self.autostart {
+                self.send_autostart_setting();
+            }
+            return;
+        }
+        if self.tray_change_until.is_some_and(|t| Instant::now() < t) || wanted == self.autostart {
+            return;
+        }
+        match platform::set_autostart(wanted) {
+            Ok(()) => info!(
+                "start with Windows: {} (chosen in the window)",
+                if wanted { "on" } else { "off" }
+            ),
+            Err(e) => error!("couldn't change starting with Windows: {e}"),
+        }
+        self.autostart = platform::autostart_enabled();
+        if let Err(e) = self.refresh() {
+            error!("couldn't update the tray icon: {e}");
+        }
+    }
+
+    /// Tells the window what Windows has, off this thread (the request can
+    /// wait up to a second); meanwhile the window's old choice is ignored.
+    fn send_autostart_setting(&mut self) {
+        self.tray_change_until = Some(Instant::now() + TRAY_CHANGE_GRACE);
+        let client = Arc::clone(&self.client);
+        let on = self.autostart;
+        thread::spawn(move || {
+            if !client.set_autostart_setting(on) {
+                debug!("the window's Start with Windows setting wasn't updated");
+            }
+        });
+    }
+
     fn on_action(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
             Action::Open => self.open_page(None),
@@ -218,6 +281,7 @@ impl App {
                 }
                 // Show what is actually set, whether or not the change worked.
                 self.autostart = platform::autostart_enabled();
+                self.send_autostart_setting();
                 if let Err(e) = self.refresh() {
                     error!("couldn't update the tray icon: {e}");
                 }
@@ -257,6 +321,7 @@ impl ApplicationHandler<UserEvent> for App {
                 Some(action) => self.on_action(event_loop, action),
                 None => warn!("unknown menu item {:?}", event.id.0),
             },
+            UserEvent::AutostartWanted(wanted) => self.follow_window_autostart(wanted),
             UserEvent::State(state) => {
                 if state != self.state {
                     self.state = state;
@@ -297,6 +362,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         tray: None,
         state: ServiceState::Checking,
         autostart: platform::autostart_enabled(),
+        tray_change_until: None,
+        synced: false,
     };
     event_loop.run_app(&mut app)?;
     Ok(())

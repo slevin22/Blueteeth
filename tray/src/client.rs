@@ -22,6 +22,30 @@ const TOKEN_HEADER: &str = "X-Roamba-Token";
 /// The service is on this machine, so anything slower means it's stuck.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The window's settings: the tray reads and writes "Start with Windows".
+const SETTINGS_PATH: &str = "/api/v1/settings";
+
+/// The part of the settings the tray cares about.
+#[derive(Debug, serde::Deserialize)]
+struct SettingsReply {
+    general: GeneralReply,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GeneralReply {
+    autostart: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct AutostartPatch {
+    general: AutostartGeneral,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct AutostartGeneral {
+    autostart: bool,
+}
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -30,6 +54,7 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 pub struct Client {
     agent: ureq::Agent,
     status_url: String,
+    settings_url: String,
     page_url: String,
     /// The window token last read from the service's file.
     token: Mutex<Option<String>>,
@@ -51,6 +76,7 @@ impl Client {
         Self {
             agent,
             status_url: format!("http://127.0.0.1:{port}{STATUS_PATH}"),
+            settings_url: format!("http://127.0.0.1:{port}{SETTINGS_PATH}"),
             page_url: format!("http://127.0.0.1:{port}/"),
             token: Mutex::new(None),
         }
@@ -82,6 +108,48 @@ impl Client {
 
     /// Asks the service for its status. Any failure (not running, no token
     /// file, an error reply, a reply that doesn't parse) counts as
+    /// The window's "Start with Windows" choice, if the service answers.
+    #[must_use]
+    pub fn autostart_setting(&self) -> Option<bool> {
+        let token = self.token()?;
+        match self
+            .agent
+            .get(&self.settings_url)
+            .header(TOKEN_HEADER, &token)
+            .call()
+            .and_then(|mut r| r.body_mut().read_json::<SettingsReply>())
+        {
+            Ok(reply) => Some(reply.general.autostart),
+            Err(e) => {
+                debug!("settings request failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// Records a change made from the tray menu in the window's settings, so
+    /// the two agree. Returns whether the service took it.
+    pub fn set_autostart_setting(&self, on: bool) -> bool {
+        let Some(token) = self.token() else {
+            return false;
+        };
+        let patch = AutostartPatch {
+            general: AutostartGeneral { autostart: on },
+        };
+        match self
+            .agent
+            .patch(&self.settings_url)
+            .header(TOKEN_HEADER, &token)
+            .send_json(&patch)
+        {
+            Ok(_) => true,
+            Err(e) => {
+                debug!("settings change failed: {e}");
+                false
+            }
+        }
+    }
+
     /// unreachable; the reason is logged at debug level. A 401 means the
     /// service has a new token, so the file is read again once.
     #[must_use]
