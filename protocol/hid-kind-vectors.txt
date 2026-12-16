@@ -1,4 +1,4 @@
-# Roam BT device kinds (protocol/tunnel.md §14, "Moving by device type"; firmware 0.11.18).
+# Roam BT device kinds (protocol/tunnel.md §14, "Which devices a handoff may move"; firmware 0.11.18).
 # Read by the firmware's host tests (firmware/tests/test_hid_kind.c) and the service's Rust tests
 # (service/src/hid_kind.rs): both must agree, since the node decides handoffs and the window shows
 # the kind. Descriptors written by hand from HID 1.11 §6.2.2 and the HID Usage Tables.

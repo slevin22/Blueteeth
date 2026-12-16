@@ -72,6 +72,36 @@ hears it advertise.
 - **Window:** Settings → "Choosing a room" → "Move devices mid-session (experimental)":
   off/on, threshold, duration, cooldown. The device's detail shows recent handoffs.
 
+### By device type, and each device's own choice (owner request 2026-12-16, firmware 0.11.18)
+
+Moving a keyboard mid-sentence or a mouse mid-drag costs more than it gains, so the owner
+can choose which devices move.
+
+- **Types.** Under "Move devices mid-session": Mice, Keyboards, Controllers, Other devices,
+  all On by default (so turning moving on behaves as before). They go to the node as §13 key
+  `0x0E`, a bitmask (bit 0 mice, 1 keyboards, 2 controllers, 3 other; default `0x0F`).
+- **Classifying.** The node judges each device's type from its report descriptor's
+  top-level collections when it announces it: Nintendo or Valve Device ID → controller
+  (Switch 2 controllers and Steam lizard mode would otherwise read as other or keyboard);
+  any Gamepad or Joystick → controller; else Keyboard or Keypad → keyboard; else Mouse or
+  Pointer → mouse; else other. A device not yet classified (its descriptor not read) is
+  never moved. The node does it in `firmware/src/hid_kind.c` (pure, host-tested), the service
+  in `service/src/hid_kind.rs` with the same rules, both tested against
+  `protocol/hid-kind-vectors.txt`. The device's page shows "Type: Controller".
+- **Each device.** A device's page has "Move mid-session: Default · Always · Never",
+  saved in the service's device settings (`handoff`, left out when Default). Default follows
+  its type's switch; Always moves it even if its type doesn't; Never keeps it. The main
+  switch still rules: off, nothing moves. The service sends the devices with Always or
+  Never to each node as `HANDOFF_OVERRIDES` (`0x14`, at most 32, one per bond): once a session,
+  after the node lists its settings, and again when a choice changes. The node keeps the list
+  in RAM only.
+- **Older nodes** (before 0.11.18) don't list key `0x0E`, so the service sends them neither
+  it nor the overrides, and they move every device while moving is on. A device's page names
+  such nodes while moving is on.
+- **A kept device** is logged on the node once ("signal … is weak, but it stays: its kind
+  doesn't move" / "its own choice is Never" / "its kind isn't known") until its signal
+  recovers.
+
 ## Firmware 0.11: how the node does it, and where it differs
 
 Wire formats are exactly as specified. Behaviour choices the spec left open, and the places

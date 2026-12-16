@@ -112,6 +112,7 @@ than its layout is an error.
 | `0x11` | `DEV_DISCONNECTED` | node → service | 1 |
 | `0x12` | `INPUT_REPORT` | node → service | 1 |
 | `0x13` | `OUTPUT_REPORT` | service → node | 1 |
+| `0x14` | `HANDOFF_OVERRIDES` | service → node | 1 (firmware 0.11.18, §14) |
 | `0x20` | `PING` | either | 1 |
 | `0x21` | `PONG` | either | 1 |
 | `0x22` | `LOG` | node → service | 1 |
@@ -622,8 +623,9 @@ says the node needs firmware 0.10.
 | `0x09`–`0x0A` | Pairing from the BOOTSEL button, unknown devices | see §17 (firmware 0.11.10) |
 | `0x0B` | Find the service by its beacon | see §18 (firmware 0.11.11) |
 | `0x0C` | The node's own status page | u8: 0 off, 1 on (default). Firmware 0.11.15, Wi-Fi nodes. A read-only page on port 80 of the node's Wi-Fi address (docs/gui-plan.md, "Small setup and status page on each node"). Off closes the port; Wi-Fi setup from the BOOTSEL button (held 5 s) works either way. |
+| `0x0E` | Kinds of device a handoff may move | see §14 (firmware 0.11.18) |
 | `0x0D` | Room name for the node's own page | UTF-8, 0–32 bytes, no NUL (default empty: the page says "Roam BT node <last 4 of the serial>"). Firmware 0.11.15. Stored in flash only when it changes. The service should send the node's name (its room) when it differs from what the node lists. Too long or containing a NUL: skipped. |
-| `0x02` | Status light | u8: 0 off, 1 on (default) |
+| `0x02` | Status light | u8: 0 off, 1 on (default), 2 quiet (firmware 0.11.18): off, with an 80 ms blink every 4 s. Identify, pairing (from the BOOTSEL button or the window), scans and the Wi-Fi setup network still blink it fast. The light is on the CYW43's GPIO (no PWM), so it is only written when it changes: two bus writes per quiet blink. Older nodes skip 2 as out of range and keep their value; the service only offers it from firmware 0.11.18. There is no error blink yet. |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
@@ -657,6 +659,11 @@ range is skipped like an unknown key):
 | `0x06` | Hand off below | i8 dBm, −127–0 (default 0 = off; suggested −80) |
 | `0x07` | Hand off after | u8 seconds, 1–60 (default 3) |
 | `0x08` | Handoff cooldown | u8 seconds, 1–255 (default 30) |
+| `0x0E` | Kinds a handoff may move | u8 bits, 0–0x0F (default 0x0F, all): bit 0 mice, bit 1 keyboards, bit 2 controllers, bit 3 other devices. Firmware 0.11.18 |
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x14` | `HANDOFF_OVERRIDES` | service → node | count u8 (0–32), then count × (addr[6], choice u8: 1 always, 2 never) — firmware 0.11.18 |
 
 - **`ARBITRATION`.** A payload of any other value, or none, is answered `ERROR` 2 and changes
   nothing. Every SYNC puts the node back in mode 0, so the service sends `ARBITRATION` after
@@ -710,13 +717,40 @@ range is skipped like an unknown key):
   for it ends that early. It never hands the same device off twice within the cooldown (a
   device that came back keeps its link even if still weak), and needs key-`0x07` readings
   after each connection before the first handoff.
+- **Which devices a handoff may move** (firmware 0.11.18). The node gives each device a
+  kind when it announces it, from the top-level collections of its report descriptor
+  (HID 1.11 §6.2.2; Push/Pop followed, long items skipped, a descriptor cut short judged on
+  what came before the cut). Its Device ID decides first: vendor 0x057E (Nintendo) or 0x28DE
+  (Valve) → controller, since Switch 2 controllers describe a vendor-defined report and a
+  Steam controller in lizard mode a keyboard and a mouse. Then Generic Desktop Gamepad
+  (0x05) or Joystick (0x04) anywhere at the top → controller; else Keyboard (0x06) or Keypad
+  (0x07) → keyboard; else Mouse (0x02) or Pointer (0x01) → mouse; else other. A device whose
+  descriptor isn't known yet (no announcement) has no kind and is never handed off. A weak
+  device is then handed off if its `HANDOFF_OVERRIDES` choice is always; never if it is
+  never; otherwise if its kind's bit is set in key `0x0E`. A device kept by this logs "signal
+  … is weak, but it stays: …" once until its signal recovers. Key `0x06` = 0 still turns
+  handoff off for every device. The service classifies with the same rules:
+  `hid-kind-vectors.txt` holds descriptors with their expected kinds, and the decision table,
+  for both test suites.
+- **`HANDOFF_OVERRIDES`.** Devices whose owner chose Always or Never, kept in RAM: each list
+  replaces the last one whole (an empty list clears it), and a restart clears it, so the
+  service sends it once a session after the node lists key `0x0E` (which is how it knows the
+  node takes it) and again whenever a choice changes. At most 32 entries, one per bond; the
+  service sends them in address order and drops any beyond 32. A list that is cut short or
+  says more than 32 is answered `ERROR` 2 and changes nothing; a choice other than 1 or 2 is
+  treated as no choice. Older nodes answer it with `ERROR` (unknown type), and the service
+  doesn't send it to them: such nodes move every device while key `0x06` is on, and the
+  window says so on a device's page.
 - **Disconnect reason.** BTstack disconnects with HCI reason 0x13 (remote user terminated);
   it has no way to choose another. `LINK_WEAK` and `HANDOFF` are sent before the disconnect,
   so the service knows why before `DEV_DISCONNECTED` arrives.
 - **Refused Classic connections** are rejected with HCI reason 0x0E (rejected for security reasons;
   BTstack's for any refused request), the same as over the device limit.
 - `vectors.txt`: `arbitration`, `adv_seen`, `connect`, `connect_failed`, `link_weak`,
-  `handoff`, and `node_settings_room` (a full settings list with keys 0x04–0x08).
+  `handoff`, and `node_settings_room` (a full settings list with keys 0x04–0x08);
+  `handoff_overrides`, `handoff_overrides_empty` and `node_settings_kinds` (key 0x02 = 2,
+  key 0x0E) for firmware 0.11.18. `hid-kind-vectors.txt`: `kind` lines (descriptor, Device
+  ID source and vendor, expected kind) and `move` lines (kind, key 0x0E, choice, moves).
 
 ## 15. The shared identity (firmware 0.10.1)
 

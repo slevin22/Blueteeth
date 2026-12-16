@@ -97,7 +97,8 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 Room-choosing settings have one set of labels (`service/web/rooms.js`), used by both Signal and
 Settings: "When a device wakes near two rooms", **Listen for**, "Better by at least", "Prefer the
 room it used last", "Drop a weak new Classic Bluetooth link", "Weak means below", "Then refuse it
-for", "Move devices mid-session", "Keep a dropped controller for". Each control's aria-label is its
+for", "Move devices mid-session" (and under it "Mice", "Keyboards", "Controllers", "Other
+devices"), "Keep a dropped controller for". Each control's aria-label is its
 visible label. Home's logo is the page's look; a visually hidden h1 "Home" names the page.
 
 ## 4. Workflows
@@ -277,8 +278,15 @@ Applies: now, conn (next connect), restart (node restart).
 | Battery warning | D* | off · 10 % · 20 % | 20 % | now |
 | Allowed nodes | D | all · chosen nodes | all | now |
 | Preferred node | D | none · a node | none | conn |
+| Move mid-session | D | Default · Always · Never | Default (its type's switch) | now (built 2026-12-16, nodes 0.11.18) |
 | Disconnect after idle | D* | never · 5-120 min | 15 min (controllers), never (keyboards) | now (built 2026-12-16) |
 | Wake PC from sleep | D | on · off | off | restart |
+
+The page also shows the device's **Type** (Mouse, Keyboard, Controller or Other device, as the
+nodes judge it from its report descriptor; "Not known yet" before it first connects), next to
+Move mid-session, with a line saying what that means now (moving off in Settings, its type's
+switch, its own choice) and, while moving is on, which connected nodes' older firmware moves
+every device whatever it says (`docs/room-choosing.md`, "By device type").
 
 Actions: **Reconnect**, **Reconnect Bluetooth**, **Identify** (rumble or blink), **Diagnose**,
 **Forget device…**. Built 2026-12-16 (`service/src/web/reconnect.rs`, `service/src/web/devtools.rs`).
@@ -390,6 +398,7 @@ From plan §3.4.
 | Deny after weak drop | G | 1-60 s (stored 1-255) | 10 s |
 | RSSI offset (placement correction) | N | -20 to +20 dB | 0 |
 | Weak-link handoff while connected | G | off · on: below -100..-50 dBm, for 1-30 s, cooldown 5-120 s | off (-80, 3 s, 30 s) |
+| Which types move: Mice · Keyboards · Controllers · Other devices | G | on · off each (node key 0x0E, firmware 0.11.18) | all on |
 | Grace period after a handoff or lost link | G | off · 2 · 5 · 10 s | 5 s |
 
 Built 2026-12-16 (service side of firmware 0.11, `docs/room-choosing.md` "Service 0.11
@@ -402,8 +411,14 @@ The Signal page draws each threshold on the chart it changes, so the effect is v
 
 Built 2026-12-16 (§6.4): Room name, Signal correction (−20 to 20 dB, service-side), Most devices
 at once (1–8; the node lists its own value and cap: 0.10 nodes default to 4 and hold 6), Status
-light On/Off (no Dim), Identify and Restart. Bluetooth transmit power shows only if the node
+light On · Quiet · Off, Identify and Restart. Bluetooth transmit power shows only if the node
 lists it; Pico nodes never do (the CYW43439 can't). The rest of this table isn't built.
+
+**Status light** On · Quiet · Off (Quiet built 2026-12-16, node firmware 0.11.18, §13 key
+`0x02` = 2, applies now), hint "Quiet: off, with a short blink every few seconds. It still blinks
+fast while pairing, for Identify and on errors." The light is the CYW43's GPIO, which can't dim,
+so Quiet replaces the Dim the plan had. Older nodes skip 2: Quiet is greyed out with "Needs node
+firmware 0.11.18" (also as its tooltip) and the service refuses it with 409.
 
 **Status page** On/Off (built 2026-12-16, node firmware 0.11.15, §13 key `0x0C`, applies now):
 the node's own read-only page, hint "A small read-only page at http://<its Wi-Fi address>/
@@ -423,7 +438,7 @@ skips it isn't sent the same name again until it reconnects. Nodes before 0.11.1
 | Connection | USB · Wi-Fi | USB | restart |
 | Max devices | 1-5 | 5 | now |
 | Fallback keyboard and mouse (no service) | on · off | on | restart |
-| Status light | on · dim · off | on | now |
+| Status light | on · quiet · off | on | now |
 | Bluetooth transmit power | low · normal · high | normal | restart |
 | Scan duty (LE) | power-saving · normal · fast | normal | now |
 | Firmware updates (global) | ask me · when idle · never | ask me | — |
