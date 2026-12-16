@@ -881,3 +881,16 @@ The Network page and node "Connection" setting above are its UI.
   Bluetooth, restart, identify and pairing, device reconnect, reconnect Bluetooth and forget, through
   the window's own code paths. Devices appear by a keyed hash of their address, never the address.
   See docs/mqtt.md.
+- **Bluetooth off on the light (2026-12-16, firmware done).** On nodes with a single-colour
+  light, Bluetooth switched off shows three flashes every 2 s; in Quiet, three short blips every
+  4 s. Off still means off. Pico firmware `m1_main.c`. RGB nodes: not decided yet.
+- **RGB and dimmable lights on every board (2026-12-16, not started).** Support an RGB LED
+  (WS2812/SK6812 or separate red/green/blue pins) and a single-colour LED that can be dimmed (PWM)
+  on all boards, Pico and ESP32: the RGB status scheme of the ATOM U (blue pulse standing by,
+  blue flash pairing, dim green connected) wherever an RGB LED is fitted, pulsing and dimming on a
+  PWM pin, and the plain on/off blinks where only the Pico W's radio-chip LED exists. Needs a
+  per-board light description (pin, kind, colour order) and the Nodes page's light settings to
+  match.
+- **Home links to the right screen (2026-12-16, not started).** Clicking a node on the Home page
+  opens the Nodes page with that node selected; clicking a device opens the Devices page with that
+  device selected.
