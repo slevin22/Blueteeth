@@ -83,11 +83,11 @@ const tasks=[
 ['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
 ['done','Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now'],
 ['done','OTA updates work over the tunnel: 3 clean updates on node B (0.9.3–0.9.5)'],
-['done','Flash a new board from the Firmware page (built, not yet tried on a board)'],
+['done','Flash Roamba from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept'],
 ['done','Disable toggle: node side (0.9.2)'],
 ['done','Signal strength: node side (0.9.5)'],
-['now','Disable toggle: service and Nodes page (background agent)'],
-['wait','Signal page: service side and chart'],
+['done','Disable toggle on the Nodes page (built; live test next)'],
+['now','Signal page: service side and chart'],
 ['wait','Start + Select shows as the Xbox button on the test page'],
 ['wait','Later: several Roamba computers; route each device to a chosen one'],
 ['wait','Later: small setup and status page served by each node']];
@@ -96,6 +96,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['ae4c505','Per-node Bluetooth switch; rollbacks reported after an update'],
 ['2a6b905','Node 0.9.5: report each device\'s signal strength'],
 ['56ba572','Node 0.9.4: confirm new firmware even when the service is quick'],
 ['376d649','Node 0.9.3: confirm reliably; no hang on a second update'],
