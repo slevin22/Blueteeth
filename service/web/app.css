@@ -1,6 +1,6 @@
 /* Colour tokens: the only place raw colours appear. */
 .dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
-.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#6e748e;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
 
 *{box-sizing:border-box}
 html{color-scheme:dark}
@@ -288,6 +288,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 
 /* Settings */
 .snav{flex:1 1 200px;max-width:240px;display:flex;flex-direction:column;gap:2px;padding:18px 12px}
+.stabs{display:flex;flex-direction:column;gap:2px}
 .sbtn{height:34px;padding:0 12px;border-radius:8px;color:var(--muted)}
 .sbtn:hover{background:var(--raised)}
 .sbtn[aria-current="true"]{background:var(--text);color:var(--page);font-weight:600}
@@ -332,8 +333,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .slot{height:190px}
   .set{grid-template-columns:1fr}
   .hint{grid-column:1}
-  .snav{max-width:none;flex:1 1 100%;flex-direction:row;flex-wrap:wrap}
-  .snav .between,.snav>p{flex:1 1 100%}
+  .snav{max-width:none;flex:1 1 100%;gap:8px}
   .kv,.hints{grid-template-columns:1fr;gap:2px}
   .res{grid-template-columns:minmax(0,1fr) 70px}
   .sigs{grid-column:1;grid-row:auto}
@@ -343,6 +343,30 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .ln>:nth-child(3){display:none}
   .legend{margin-left:0}
   .actions .right,.confirm{margin-left:0}
+  /* Home: Players before the rooms, Recently after them, and a smaller ring */
+  .row>.side.homeside{display:contents}
+  .homeside>.players{order:-1}
+  .homeside>.recent{order:1}
+  .homeside>.players,.homeside>.recent{flex:1 1 100%;min-width:0}
+  .ringsvg{max-width:180px}
+  /* Devices: the action row follows the content, no gap above it */
+  .detail .actions{margin-top:0}
+  /* Players: the slot grows with what's in it */
+  .slot{height:auto;min-height:170px;padding:12px 8px 16px;gap:8px}
+  .bignum{font-size:40px;line-height:40px}
+  .bigdisc{width:40px;height:40px}
+  /* Touch targets at least 44 px tall */
+  .act,.pri,.grp>button,.grp>.grpa,.chipbtn,.step{height:auto;min-height:44px}
+  .sbtn,.lrow,.netrow,.prow,.moremenu a{min-height:44px}
+  .pairbtn{height:auto;min-height:44px}
+  /* Settings sections: one row that scrolls sideways, not several wrapped rows */
+  .stabs{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
+  .stabs .sbtn{flex:none}
+  /* Network: the node box may shrink and wrap */
+  .links{grid-template-columns:64px minmax(0,1fr) minmax(0,140px)}
+  .nodebox{min-width:0;height:auto;min-height:44px;padding:4px 10px}
+  .nodebox>span{min-width:0;overflow-wrap:anywhere}
+  .nodebox .mono.sm{white-space:normal}
 }
 .mono.sm,.mono.val{white-space:nowrap}
 .frow .mono.sm{white-space:normal;overflow-wrap:anywhere}
@@ -432,3 +456,13 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .askbtns{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto;flex:none}
 .clash{margin-top:6px;color:var(--changed)}
 .clash svg{vertical-align:-2px}
+
+/* Controls on raised boxes get an edge, or they vanish into the box */
+.wifibox .act,.raisedbox .act,.confirm .act,.notice .act,.joybox .act,.toolbox .act,.promptbox .act,.frow .act,.askbtns .act,
+.wifibox .grp>button:not([aria-pressed="true"]),.joybox .grp>button:not([aria-pressed="true"]),.raisedbox .grp>button:not([aria-pressed="true"]),.toolbox .grp>button:not([aria-pressed="true"]){box-shadow:inset 0 0 0 1px var(--edge)}
+.act.solid{box-shadow:none}
+
+/* Home header: facts with separators that stay at line ends */
+.facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 0;list-style:none;margin:0;padding:0}
+.facts>li{display:inline-flex;align-items:center;gap:6px}
+.facts>li:not(:last-child)::after{content:"\00b7";color:var(--muted);margin:0 10px}

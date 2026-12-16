@@ -18,7 +18,7 @@ function board() {
     s('circle', { cx: 52, cy: 54, r: 7, fill: 'var(--text)' }),
     s('circle', { cx: 52, cy: 54, r: 12, fill: 'none', stroke: 'var(--brand)', 'stroke-width': 2.5 }),
     s('text', { x: 52, y: 22, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--brand)', 'font-weight': 600 }, 'BOOTSEL'),
-    s('text', { x: 15, y: 66, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--muted)' }, 'USB'));
+    s('text', { x: 12, y: 62, 'text-anchor': 'middle', 'font-size': 9, fill: 'var(--muted)' }, 'USB'));
 }
 
 const FLASH_STEPS = [

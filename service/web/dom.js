@@ -228,4 +228,5 @@ export function liveSlots(st) {
     return { address: a, addresses: [a], name: d ? devLabel(d) : st.players?.names?.[n] || null, connected: !!d?.connected, pinned: true, held: !d?.connected, lent_by: null };
   });
 }
-export function weakPct(dbmv) { return Math.max(0, Math.min(100, ((dbmv + 100) / 70) * 100)); }
+// −100 to −40 dBm, the same scale as the Signal page's chart.
+export function weakPct(dbmv) { return Math.max(0, Math.min(100, ((dbmv + 100) / 60) * 100)); }

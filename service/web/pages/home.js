@@ -18,7 +18,7 @@ function deviceRow(st, d, weakDbm) {
   return h('a', { class: 'dev', href: '#/devices/' + d.address },
     disc(slot, weak ? 'weak' : slot ? 'on' : 'ring'),
     h('span', { class: 'devbody' },
-      h('span', { class: 'between' }, h('span', { class: 'devname' }, devLabel(d)), h('span', { class: 'mono muted sm' }, dbm(d.rssi))),
+      h('span', { class: 'between' }, h('span', { class: 'devname' }, slot ? h('span', { class: 'sr' }, 'Player ' + slot + ': ') : null, devLabel(d)), h('span', { class: 'mono muted sm' }, dbm(d.rssi))),
       bar,
       h('span', { class: 'between sm muted' }, h('span', null, weak ? '▲ Weak, watching' : where(d)), h('span', null, extra.join(' · ')))));
 }
@@ -73,25 +73,24 @@ export default function home({ chip }) {
   const unnumbered = st.players?.unnumbered || [];
   const lines = store.log.slice(-4).reverse();
 
+  // The facts are a list; the separators come from CSS and stay at the end of a line when it wraps.
   const header = h('header', { class: 'panel head' },
     h('h1', { class: 'brand' }, h('span', { class: 'roam' }, 'Roam'), 'ba'),
     chip(),
-    store.live
-      ? h('span', { class: 'inl muted' }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 5, fill: 'var(--live)' })), 'Service running')
-      : h('span', { class: 'inl warnt' }, triIcon(12), 'Not connected to the service'),
-    h('span', { class: 'muted' }, '·'),
-    h('span', { class: 'muted' }, plugged + ' of ' + boards.length + ' nodes'),
-    h('span', { class: 'muted' }, '·'),
-    h('span', { class: 'muted' }, connected.length + ' device' + (connected.length === 1 ? '' : 's') + ' connected'),
-    h('span', { class: 'muted' }, '·'),
-    st.service.usbip
-      ? h('span', { class: 'inl muted' }, checkIcon(), 'usbip-win2 driver')
-      : h('span', { class: 'inl warnt' }, triIcon(12), 'usbip-win2 driver not found'),
+    h('ul', { class: 'facts' },
+      store.live
+        ? h('li', { class: 'muted' }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 5, fill: 'var(--live)' })), 'Service running')
+        : h('li', { class: 'warnt' }, triIcon(12), 'Not connected to the service'),
+      h('li', { class: 'muted' }, plugged + ' of ' + boards.length + ' nodes'),
+      h('li', { class: 'muted' }, connected.length + ' device' + (connected.length === 1 ? '' : 's') + ' connected'),
+      st.service.usbip
+        ? h('li', { class: 'muted' }, checkIcon(), 'usbip-win2 driver')
+        : h('li', { class: 'warnt' }, triIcon(12), 'usbip-win2 driver not found')),
     h('a', { class: 'pri add', href: '#/pair' }, h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
 
   const rooms = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),
-      h('span', { class: 'sm muted' }, 'Where each device is connected now. Signal bars show −100 to −30 dBm; the tick is the weak-link limit (' + weakDbm + ').')),
+      h('span', { class: 'sm muted' }, 'Where each device is connected now. Signal bars show −100 to −40 dBm, as on the Signal page; the tick is the weak-link limit (−' + Math.abs(weakDbm) + ' dBm).')),
     boards.length === 0 && st.nodes.length === 0
       ? notice('No nodes yet. Plug a node in by USB. The Firmware page shows how to set up a new board.', 'info')
       : h('div', { class: 'rooms' },
@@ -100,7 +99,7 @@ export default function home({ chip }) {
     h('div', { class: 'sleepers' }, h('span', { class: 'sm muted' }, asleep.length ? 'Paired, asleep:' : 'No sleeping devices.'),
       asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 4.5, fill: 'none', stroke: 'var(--skipped)', 'stroke-width': 1.5 })), devLabel(d)))));
 
-  const players = h('section', { class: 'panel c-br', 'aria-labelledby': 'pl-h' },
+  const players = h('section', { class: 'panel c-br players', 'aria-labelledby': 'pl-h' },
     h('h2', { id: 'pl-h', class: 'h2' }, 'Players'),
     ring(taken, slots),
     h('div', { class: 'stack2' },
@@ -112,7 +111,7 @@ export default function home({ chip }) {
         const how = !p ? '' : p.held ? 'pinned · away' : (p.pinned ? 'pinned' : p.lent_by ? 'auto · borrowing' : 'auto') + (p.connected ? '' : ' · away');
         return h('a', { class: 'prow', href: '#/players' },
           h('span', { class: 'disc sm22 ' + (!p ? 'free' : p.connected ? 'on' : 'off'), 'aria-hidden': 'true' }, n),
-          h('span', { class: 'ell' }, name),
+          h('span', { class: 'ell' }, h('span', { class: 'sr' }, 'Player ' + n + ': '), name),
           h('span', { class: 'sm muted' }, how));
       }),
       unnumbered.length ? h('a', { class: 'prow', href: '#/players' },
@@ -120,11 +119,11 @@ export default function home({ chip }) {
         h('span', { class: 'ell' }, unnumbered.map((p) => p.name).join(', ')),
         h('span', { class: 'sm muted' }, 'no number: slots full')) : null));
 
-  const recent = h('section', { class: 'panel', 'aria-labelledby': 'ev-h' },
+  const recent = h('section', { class: 'panel recent', 'aria-labelledby': 'ev-h' },
     h('h2', { id: 'ev-h', class: 'h3' }, 'Recently'),
     lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
   return h('main', { class: 'main' }, header,
-    h('div', { class: 'row grow' }, rooms, h('aside', { class: 'col side' }, players, recent)));
+    h('div', { class: 'row grow' }, rooms, h('aside', { class: 'col side homeside' }, players, recent)));
 }
