@@ -18,6 +18,22 @@
 #include "pico/bootrom.h"
 #include "pico/flash.h"
 #include "btstack_run_loop.h"
+#include "btstack_tlv.h"
+#include "fw_sign.h"
+#include "fw_signing_key.h" // generated from firmware/signing/firmware-signing.pub
+
+// The lowest version this node takes over the tunnel (anti-rollback,
+// docs/ota.md §9): the running version once a new image is confirmed.
+#define OTA_MINIMUM_TAG                                                                            \
+    (((uint32_t)'R' << 24) | ((uint32_t)'F' << 16) | ((uint32_t)'W' << 8) | 'M')
+
+enum {
+    OTA_BEGIN_UNSIGNED_SIZE = 4 + 32 + 3, // before 0.11.13: refused now
+    OTA_BEGIN_SIZE          = OTA_BEGIN_UNSIGNED_SIZE + FW_SIGN_SIGNATURE_SIZE,
+};
+
+static const uint8_t ota_running_version[3] = {ROAMBA_VERSION_MAJOR, ROAMBA_VERSION_MINOR,
+                                               ROAMBA_VERSION_PATCH};
 
 // Bootrom scratch space for partition lookups and the trial confirmation.
 static uint8_t __attribute__((aligned(4))) ota_workarea[4 * 1024];
@@ -33,6 +49,7 @@ static uint32_t ota_next;      // next byte wanted
 static uint32_t ota_erased;    // bytes erased so far, from ota_start
 static uint8_t  ota_hash[32];
 static uint8_t  ota_version[3];
+static uint8_t  ota_signature[FW_SIGN_SIGNATURE_SIZE];
 static uint8_t  ota_page[FLASH_PAGE_SIZE];
 
 // While on trial the bootrom's watchdog restarts into the old image after
@@ -121,6 +138,39 @@ static bool ota_write_page(uint32_t at, const uint8_t *page)
 }
 
 // =============================================================================
+// Anti-rollback minimum, in BTstack's TLV storage
+// =============================================================================
+
+static bool ota_read_minimum(uint8_t out[3])
+{
+    const btstack_tlv_t *tlv     = NULL;
+    void                *context = NULL;
+    btstack_tlv_get_instance(&tlv, &context);
+    return tlv != NULL && tlv->get_tag(context, OTA_MINIMUM_TAG, out, 3) == 3;
+}
+
+// A confirmed image raises (or, after a BOOTSEL flash of an older one,
+// lowers) the minimum to its own version. Only physical access lowers it.
+static void ota_store_minimum(void)
+{
+    uint8_t stored[3];
+    if (ota_read_minimum(stored) && fw_version_compare(stored, ota_running_version) == 0) {
+        return;
+    }
+    const btstack_tlv_t *tlv     = NULL;
+    void                *context = NULL;
+    btstack_tlv_get_instance(&tlv, &context);
+    if (tlv == NULL) {
+        return; // not ready yet; ota_init() tries again
+    }
+    uint8_t version[3];
+    memcpy(version, ota_running_version, sizeof version);
+    tlv->store_tag(context, OTA_MINIMUM_TAG, version, sizeof version);
+    printf("[ota] updates older than %u.%u.%u refused from now on\n", version[0], version[1],
+           version[2]);
+}
+
+// =============================================================================
 // Public API
 // =============================================================================
 
@@ -154,6 +204,9 @@ void ota_init(void)
     // The bootrom says whether this image still has to confirm itself; the
     // boot type alone isn't reliable (picotool's restart after a load is one
     // too).
+    if (ota_trial && ota_confirmed) {
+        ota_store_minimum(); // confirmed before the storage was ready
+    }
     if (ota_trial && !ota_confirmed) {
         printf("[ota] running a new image on trial; confirming once the service talks to us\n");
         ota_trial_left_ms = OTA_TRIAL_MS;
@@ -192,6 +245,7 @@ void ota_service_reached(void)
                    (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     printf("[ota] new image %s (%d)\n", pending ? "NOT confirmed" : "confirmed", result);
     if (!pending) {
+        ota_store_minimum();
         ota_watchdog_start(); // the trial's watchdog is done with
     }
 }
@@ -238,10 +292,21 @@ static bool ota_find_target(void)
     return true;
 }
 
+// Whether `version` may be installed (fw_version_allowed).
+static bool ota_version_allowed(const uint8_t version[3])
+{
+    uint8_t minimum[3];
+    bool    stored = ota_read_minimum(minimum);
+    return fw_version_allowed(version, ota_running_version, stored ? minimum : NULL);
+}
+
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
 {
     uint8_t status = OTA_READY_OK;
-    if (length != 4 + 32 + 3) {
+    if (length == OTA_BEGIN_UNSIGNED_SIZE) {
+        status = OTA_READY_UNSIGNED; // an older service, or one with no key
+        printf("[ota] update refused: not signed\n");
+    } else if (length != OTA_BEGIN_SIZE) {
         status = OTA_READY_BAD;
     } else if (ota_written || (ota_trial && !ota_confirmed)) {
         status = OTA_READY_BUSY; // restarting, or this image isn't confirmed yet
@@ -255,9 +320,22 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
             }
         }
     }
+    // Checked up front too, so a refused image isn't sent first; the
+    // signature again in ota_on_end() over the hash of what was written.
+    if (status == OTA_READY_OK && !ota_version_allowed(payload + 36)) {
+        status = OTA_READY_TOO_OLD;
+        printf("[ota] update to %u.%u.%u refused: older than this node takes\n", payload[36],
+               payload[37], payload[38]);
+    }
+    if (status == OTA_READY_OK && !fw_sign_verify(FW_SIGNING_PUBLIC_KEY, payload + 36, ota_size,
+                                                  payload + 4, payload + OTA_BEGIN_UNSIGNED_SIZE)) {
+        status = OTA_READY_UNSIGNED;
+        printf("[ota] update refused: not signed by this node's key\n");
+    }
     if (status == OTA_READY_OK) {
         memcpy(ota_hash, payload + 4, sizeof ota_hash);
         memcpy(ota_version, payload + 36, sizeof ota_version);
+        memcpy(ota_signature, payload + OTA_BEGIN_UNSIGNED_SIZE, sizeof ota_signature);
         ota_active = true;
         ota_next   = 0;
         ota_erased = 0;
@@ -330,8 +408,15 @@ uint8_t ota_on_end(void)
         printf("[ota] image hash doesn't match; not restarting\n");
         return OTA_DONE_BAD_HASH;
     }
+    // The signature over the hash of what is in flash, and the version
+    // rule, before anything can restart into it.
+    if (!ota_version_allowed(ota_version) ||
+        !fw_sign_verify(FW_SIGNING_PUBLIC_KEY, ota_version, ota_size, hash, ota_signature)) {
+        printf("[ota] image not signed by this node's key; not restarting\n");
+        return OTA_DONE_BAD_SIGNATURE;
+    }
     ota_written = true;
-    printf("[ota] image verified; restarting into it\n");
+    printf("[ota] image verified and signed; restarting into it\n");
     return OTA_DONE_OK;
 }
 
@@ -353,6 +438,14 @@ void ota_print_status(void)
     } else {
         printf("[ota] boot info unavailable\n");
     }
+    uint8_t        minimum[3];
+    const uint8_t *lowest = ota_running_version;
+    if (ota_read_minimum(minimum) && fw_version_compare(minimum, lowest) > 0) {
+        lowest = minimum;
+    }
+    printf("[ota] takes updates signed by key %02x%02x%02x%02x..., %u.%u.%u or later\n",
+           FW_SIGNING_PUBLIC_KEY[1], FW_SIGNING_PUBLIC_KEY[2], FW_SIGNING_PUBLIC_KEY[3],
+           FW_SIGNING_PUBLIC_KEY[4], lowest[0], lowest[1], lowest[2]);
     if (ota_active) {
         printf("[ota] receiving: %lu of %lu bytes\n", (unsigned long)ota_next,
                (unsigned long)ota_size);

@@ -154,21 +154,69 @@ set(M4_SOURCES
     src/rx_buffer.c
     src/beacon.c
     src/ota.c
+    src/fw_sign.c
     src/flash_bank.c
 )
 
 add_executable(roamba_m4 ${M4_SOURCES})
 set_source_files_properties(${M4_SOURCES} PROPERTIES COMPILE_OPTIONS "${ROAMBA_WARNINGS}")
 
+# The public key updates must be signed with (docs/ota.md §9): this PC's,
+# from `roamba-service --make-signing-key`, embedded as
+# generated/fw_signing_key.h. Another file with -DROAMBA_SIGNING_PUBLIC_KEY.
+set(ROAMBA_SIGNING_PUBLIC_KEY ${CMAKE_CURRENT_LIST_DIR}/signing/firmware-signing.pub
+    CACHE FILEPATH "Firmware signing public key (hex, SEC1 uncompressed)")
+if(NOT EXISTS ${ROAMBA_SIGNING_PUBLIC_KEY})
+    message(FATAL_ERROR
+        "No firmware signing public key at ${ROAMBA_SIGNING_PUBLIC_KEY}.\n"
+        "Nodes take only updates signed by this PC (docs/ota.md §9). Make the key once, from the "
+        "Roamba checkout:\n"
+        "  cd service; cargo run --release --bin roamba-service -- --make-signing-key\n"
+        "It writes the private key to %LOCALAPPDATA%\\Roamba\\signing and the public key to "
+        "firmware/signing/firmware-signing.pub (commit that). Then configure again.")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ROAMBA_SIGNING_PUBLIC_KEY})
+file(STRINGS ${ROAMBA_SIGNING_PUBLIC_KEY} ROAMBA_SIGNING_LINES)
+set(ROAMBA_SIGNING_HEX "")
+foreach(line IN LISTS ROAMBA_SIGNING_LINES)
+    string(STRIP "${line}" line)
+    if(line AND NOT line MATCHES "^#")
+        set(ROAMBA_SIGNING_HEX "${line}")
+        break()
+    endif()
+endforeach()
+string(TOLOWER "${ROAMBA_SIGNING_HEX}" ROAMBA_SIGNING_HEX)
+if(NOT ROAMBA_SIGNING_HEX MATCHES "^04[0-9a-f]+$")
+    message(FATAL_ERROR "${ROAMBA_SIGNING_PUBLIC_KEY} isn't a signing public key: expected a line "
+        "of 130 hex digits starting 04 (as roamba-service --make-signing-key writes it)")
+endif()
+string(LENGTH "${ROAMBA_SIGNING_HEX}" ROAMBA_SIGNING_HEX_LENGTH)
+if(NOT ROAMBA_SIGNING_HEX_LENGTH EQUAL 130)
+    message(FATAL_ERROR "${ROAMBA_SIGNING_PUBLIC_KEY} isn't a signing public key: expected 130 hex "
+        "digits, found ${ROAMBA_SIGNING_HEX_LENGTH}")
+endif()
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " ROAMBA_SIGNING_BYTES "${ROAMBA_SIGNING_HEX}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/fw_signing_key.h CONTENT
+"/* Generated from @ROAMBA_SIGNING_PUBLIC_KEY@ by CMake: don't edit. */
+#ifndef FW_SIGNING_KEY_H
+#define FW_SIGNING_KEY_H
+#include <stdint.h>
+// The public key updates must be signed with (SEC1 uncompressed).
+static const uint8_t FW_SIGNING_PUBLIC_KEY[65] = {@ROAMBA_SIGNING_BYTES@};
+#endif
+" @ONLY)
+message(STATUS "Firmware signing key: ${ROAMBA_SIGNING_PUBLIC_KEY}")
+
 # config/usb first: its tusb_config.h replaces pico_stdio_usb's.
-target_include_directories(roamba_m4 PRIVATE config/usb src config)
+target_include_directories(roamba_m4 PRIVATE config/usb src config
+    ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # The node firmware's version: reported in the tunnel's HELLO (0.4 =
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
 set(ROAMBA_VERSION_MINOR 11)
-set(ROAMBA_VERSION_PATCH 12)
+set(ROAMBA_VERSION_PATCH 13)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 

@@ -10,7 +10,8 @@
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
             "cacheVariables": {
                 "CMAKE_C_COMPILER":  "C:/Program Files/LLVM/bin/clang.exe",
-                "CMAKE_RC_COMPILER": "C:/Program Files/LLVM/bin/llvm-rc.exe"
+                "CMAKE_RC_COMPILER": "C:/Program Files/LLVM/bin/llvm-rc.exe",
+                "ROAMBA_MBEDTLS_PATH": "$env{USERPROFILE}/.pico-sdk/sdk/2.2.0/lib/mbedtls"
             }
         },
         {
@@ -18,7 +19,8 @@
             "displayName": "Host unit tests (Linux)",
             "generator": "Ninja",
             "binaryDir": "$env{HOME}/.cache/roamba/firmware-tests",
-            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+            "cacheVariables": { "ROAMBA_MBEDTLS_PATH": "$env{PICO_SDK_PATH}/lib/mbedtls" }
         }
     ],
     "buildPresets": [

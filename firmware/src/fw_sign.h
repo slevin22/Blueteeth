@@ -1,0 +1,53 @@
+/*
+ * Signed firmware updates (docs/ota.md §9, protocol/tunnel.md §9): the
+ * signed message, the signature check (ECDSA P-256 with mbedtls) and the
+ * anti-rollback rule. No SDK beyond mbedtls, so the host tests build it
+ * against the shared vectors.
+ */
+
+#ifndef FW_SIGN_H
+#define FW_SIGN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    FW_SIGN_PUBLIC_KEY_SIZE = 65, // SEC1 uncompressed: 04 || X || Y
+    FW_SIGN_SIGNATURE_SIZE  = 64, // r || s, big-endian
+    FW_SIGN_TAG_SIZE        = 16,
+    // tag || version (3) || size u32 LE || image SHA-256 (32)
+    FW_SIGN_MESSAGE_SIZE = FW_SIGN_TAG_SIZE + 3 + 4 + 32,
+};
+
+// What starts every signed message.
+#define FW_SIGN_TAG "roamba-fw-sig-v1"
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+// The message the service signs for an image.
+void fw_sign_message(const uint8_t version[3], uint32_t size, const uint8_t sha256[32],
+                     uint8_t out[FW_SIGN_MESSAGE_SIZE]);
+
+// Whether `signature` is `public_key`'s over this image's message (ECDSA
+// P-256 over its SHA-256). False for a malformed key or signature.
+bool fw_sign_verify(const uint8_t public_key[FW_SIGN_PUBLIC_KEY_SIZE], const uint8_t version[3],
+                    uint32_t size, const uint8_t sha256[32],
+                    const uint8_t signature[FW_SIGN_SIGNATURE_SIZE]);
+
+// <0, 0, >0 as a is older than, the same as, or newer than b.
+int fw_version_compare(const uint8_t a[3], const uint8_t b[3]);
+
+// Anti-rollback: whether an update to `candidate` may be installed by a node
+// running `running`, whose stored minimum is `minimum` (NULL if none is
+// stored). Nothing older than either; the same version again is fine.
+bool fw_version_allowed(const uint8_t candidate[3], const uint8_t running[3],
+                        const uint8_t *minimum);
+
+#endif // FW_SIGN_H

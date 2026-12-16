@@ -401,6 +401,28 @@ Messages 0x77–0x7C update a node's firmware over either link. The layout, flow
 are in `docs/ota.md` §3. All integers are little-endian. A node built without update support
 answers them with `ERROR` (unknown type).
 
+### 9.1 Signed updates (firmware 0.11.13)
+
+From 0.11.13 `UPDATE_BEGIN` is 103 bytes: the 39 bytes before (size u32, sha256 [32], version
+u8×3), then the signature [64]. The signature is ECDSA P-256 (SHA-256), `r‖s` big-endian, by
+the sending PC's firmware signing key over the 55-byte message
+
+```
+"roamba-fw-sig-v1" (16, ASCII) | version major, minor, patch (3) | size u32 LE (4) | sha256 (32)
+```
+
+A node on 0.11.13 or later checks it with the public key built into its firmware and answers
+`UPDATE_READY` status 5 to a 39-byte (unsigned) request or a bad signature, and status 6 to a
+version older than it runs or has run (anti-rollback). After `UPDATE_END` it checks the
+signature again over the hash of what it wrote, and answers `UPDATE_DONE` status 5 if that
+fails. Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
+the 39-byte form. Keys, the rule and the recovery path (BOOTSEL): `docs/ota.md` §9.
+
+Test vectors (`protocol/vectors.txt`): `fwsig` lines, one signature each and whether it must
+verify (a good one; a tampered image hash, wrong key, wrong version, wrong size, a bent and an
+all-zero signature, which must not), and the frames `update_begin_signed` and
+`update_begin_unsigned`.
+
 ## 10. Bluetooth on or off (firmware 0.9.2)
 
 The Nodes page's "disable" switch turns a node's Bluetooth off, dropping every connection

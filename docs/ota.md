@@ -32,8 +32,10 @@ stays built into the image (no separate CYW43 partition): one file per update.
   calls `rom_explicit_buy` when the service first talks to it (a SYNC over USB or Wi-Fi). If that doesn't happen within the bootrom's trial window (16.7 s), the
   watchdog restarts it into the previous image. A bad update therefore can't leave a node
   stuck, and BOOTSEL (in ROM) always remains as a last resort.
-- Not signed. Secure boot needs OTP fuses to be burned, which can't be undone; not worth it
-  for v1. Who may update is decided by the link instead (§4).
+- Signed by this PC from firmware 0.11.13 (§9): a node takes only images signed with the
+  key its own firmware was built with, and none older than it runs or has run. (Not secure
+  boot: that needs OTP fuses burned, which can't be undone. The bootrom still boots any image
+  copied on by BOOTSEL, which needs the board in hand.)
 
 ## 3. Protocol (tunnel messages 0x77–0x7C)
 
@@ -42,12 +44,12 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 
 | ID | Name | Direction | Payload |
 |---|---|---|---|
-| 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3 (39 bytes) |
-| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request), chunk u16 LE (largest data chunk it accepts) |
+| 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3, signature [64] (103 bytes; before 0.11.13 without the signature, 39 bytes) |
+| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request, 5 not signed by this node's key, 6 older than the node takes), chunk u16 LE (largest data chunk it accepts) |
 | 0x79 | `UPDATE_DATA` | service → node | offset u32, data (≤ chunk bytes) |
 | 0x7A | `UPDATE_ACK` | node → service | offset u32 LE of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error, 3 not started) |
 | 0x7B | `UPDATE_END` | service → node | none |
-| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started) |
+| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started; 5 signature or version refused) |
 
 - The image sent is the binary for partition A/B, taken from the build's UF2 (family
   `rp2350-arm-s`, blocks in address order, gaps filled with 0xFF). The service checks the UF2's
@@ -70,6 +72,8 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 
 ## 4. Who may update
 
+- Over either link, only images signed by the PC whose public key the node's firmware was
+  built with, and no older version than it runs or has run (§9, from 0.11.13).
 - Over USB: whoever has the service (as today with picotool).
 - Over Wi-Fi: only the service holding the node's key, since every frame is authenticated by
   the encrypted link. The node refuses `UPDATE_BEGIN` on any other path.
@@ -192,3 +196,77 @@ settings toggled: no reset). Not yet ruled out: the bootrom's trial/TBYB handlin
 across the update restart (the console only reopens ~1.5 s in) or read the reset reason
 (`watchdog_hw->reason`, POWMAN chip reset) at boot and send it as a LOG. Also seen: 20 s
 after one restart, A's Wi-Fi was "join failed" before it retried.
+
+## 9. Signed updates and anti-rollback (firmware 0.11.13)
+
+A security review found that a node took any image whose SHA-256 matched the one the sender
+gave, and only printed the version: anyone with local USB access or a node key could install
+any image, older ones included. From 0.11.13 the node also checks a signature and the version.
+
+**Keys.** One ECDSA P-256 key pair per PC that builds and sends firmware:
+
+- private: `%LOCALAPPDATA%\Roamba\signing\firmware-signing.key` (the 32-byte scalar; the
+  folder is made usable by this user, SYSTEM and Administrators only, `icacls` by SID; on
+  Linux/macOS `~/.local/share/roamba/signing/`, 0700/0600). Made once, never replaced, never
+  logged.
+- public: `firmware-signing.pub` beside it, and a copy in `firmware/signing/firmware-signing.pub`
+  (committed). Text: `#` comment lines, then the SEC1 uncompressed point (`04‖X‖Y`, 65 bytes)
+  in hex.
+- `roamba-service --make-signing-key [PUBLIC_KEY_COPY]` makes the key if missing and copies
+  the public key into the checkout's `firmware/signing/` (found from the current folder, or
+  the path given). It never replaces a different public key there: delete that file first if
+  this PC's key is to take over. The service also makes the key at start-up if it's missing
+  (and logs that the public key still has to be copied with the command).
+- The firmware build (`firmware/CMakeLists.txt`) reads the `.pub` into
+  `generated/fw_signing_key.h`; configuring fails with instructions if it's missing or
+  malformed. `-DROAMBA_SIGNING_PUBLIC_KEY=<file>` uses another file.
+
+**What is signed.** `"roamba-fw-sig-v1"` (16 bytes ASCII) ‖ version major, minor, patch ‖ size
+u32 LE ‖ SHA-256 of the image (32) = 55 bytes; ECDSA P-256 over their SHA-256, sent as `r‖s`
+(32 bytes each, big-endian) at the end of `UPDATE_BEGIN`. The version is inside, so an old
+signed image can't be passed off as a new one. Vectors: `fwsig` lines in
+`protocol/vectors.txt` (made by an independent script), checked by the service's
+`tests/tunnel_vectors.rs` and the firmware's `tests/test_fw_sign.c`.
+
+**Signing.** The service signs when it starts an update (`Shared::start_update`), with the key
+in the signing folder, for nodes on 0.11.13 or later. Nodes before 0.11.13 take only the
+39-byte unsigned `UPDATE_BEGIN`, so they get that. A node on 0.11.13+ with no key on this PC:
+the update is refused up front ("Make a signing key first: run `roamba-service
+--make-signing-key` on this PC"), and the Firmware page and the node's Firmware box say so.
+With a key, the Firmware page shows "Signed by this PC" and the key's fingerprint.
+
+**Node checks** (`src/ota.c`, `src/fw_sign.c`, mbedtls ECDSA/ECP/bignum, about 26 KB of flash):
+
+1. `UPDATE_BEGIN` of 39 bytes (unsigned) → `UPDATE_READY` 5; any other length but 103 → 4.
+2. Version older than the running version, or than the stored minimum → `UPDATE_READY` 6.
+3. Signature not by the embedded key → `UPDATE_READY` 5 (checked up front so a refused image
+   isn't sent first).
+4. `UPDATE_END`: after the hash of what was written matches, the signature (over that hash)
+   and the version rule are checked again before `ota_written` is set and before any
+   restart; a failure answers `UPDATE_DONE` 5 and nothing changes.
+
+The service shows statuses 5 as "The update isn't signed by this PC's Roamba key…" and 6 as
+"The node refuses firmware older than…".
+
+**Anti-rollback.** The minimum version is kept in flash (BTstack TLV, tag `RFWM`, 3 bytes): when
+a new image confirms itself (`rom_explicit_buy`), the minimum becomes its version. The same
+version again is allowed (reinstalling); anything older than the running version or the
+minimum is refused over either link. Console `ota` shows the key's first bytes and the lowest
+version taken.
+
+**Recovery and downgrades: BOOTSEL only.** Hold BOOTSEL, plug in, and copy an older
+`roamba_m4.uf2` onto the `RP2350` drive (or use **Flash Roamba**). That needs the board in
+hand. When that image confirms, the minimum follows it down. The same goes for a node whose
+firmware was built with another PC's key (or a lost key): flash it by BOOTSEL once with
+firmware built on this PC.
+
+**Transition (once).** Nodes on 0.11.12 and earlier accept unsigned images, so the first signed
+firmware is installed the old way:
+
+1. Run `cargo run --release --bin roamba-service -- --make-signing-key` from `service/` (or
+   start the service once, then run the command to copy the public key). Commit
+   `firmware/signing/firmware-signing.pub`.
+2. Build the firmware (0.11.13): it embeds that key.
+3. Update each node from the window as before: a 0.11.12 node gets the unsigned form and takes
+   it. Once it confirms 0.11.13, it stores 0.11.13 as its minimum.
+4. From then on every update is signed by the service, and the nodes refuse anything else.

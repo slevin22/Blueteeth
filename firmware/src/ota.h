@@ -2,7 +2,9 @@
  * Firmware updates over the tunnel (docs/ota.md).
  *
  * The node writes a new image into the partition it isn't running from,
- * checks its SHA-256, and restarts into it on trial ("try before you buy").
+ * checks its SHA-256 and the signature by the PC whose public key it was
+ * built with (fw_sign.h, docs/ota.md §9), refuses versions older than it
+ * runs or has run, and restarts into it on trial ("try before you buy").
  * The new image confirms itself once the service is talking to it; if it
  * never does, the bootrom goes back to the old image.
  */
@@ -24,6 +26,8 @@ enum {
     OTA_READY_TOO_BIG  = 2,
     OTA_READY_NO_TABLE = 3,
     OTA_READY_BAD      = 4,
+    OTA_READY_UNSIGNED = 5, // no signature, or not by the embedded key
+    OTA_READY_TOO_OLD  = 6, // older than the node runs or has run
 
     OTA_ACK_OK          = 0,
     OTA_ACK_OUT_OF_ORDER = 1,
@@ -35,6 +39,7 @@ enum {
     OTA_DONE_BAD_SIZE    = 2,
     OTA_DONE_FLASH_ERROR = 3,
     OTA_DONE_NOT_STARTED = 4,
+    OTA_DONE_BAD_SIGNATURE = 5,
 };
 
 // Call once at start-up: notes whether this boot is a trial of a new image.

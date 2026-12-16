@@ -65,3 +65,45 @@ add_executable(test_rx_buffer test_rx_buffer.c ${FIRMWARE_SRC}/rx_buffer.c)
 target_include_directories(test_rx_buffer PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_rx_buffer PRIVATE ${TEST_WARNINGS})
 add_test(NAME rx_buffer COMMAND test_rx_buffer)
+
+# fw_sign against the shared vectors, with the Pico SDK's mbedtls built for
+# the host under the firmware's own mbedtls_config.h.
+if(NOT ROAMBA_MBEDTLS_PATH)
+    if(DEFINED ENV{PICO_MBEDTLS_PATH})
+        set(ROAMBA_MBEDTLS_PATH $ENV{PICO_MBEDTLS_PATH})
+    elseif(DEFINED ENV{PICO_SDK_PATH})
+        set(ROAMBA_MBEDTLS_PATH $ENV{PICO_SDK_PATH}/lib/mbedtls)
+    endif()
+endif()
+if(ROAMBA_MBEDTLS_PATH AND EXISTS ${ROAMBA_MBEDTLS_PATH}/library/ecdsa.c)
+    set(MBEDTLS_LIBRARY ${ROAMBA_MBEDTLS_PATH}/library)
+    add_library(host_mbedtls STATIC
+        ${MBEDTLS_LIBRARY}/asn1parse.c
+        ${MBEDTLS_LIBRARY}/asn1write.c
+        ${MBEDTLS_LIBRARY}/bignum.c
+        ${MBEDTLS_LIBRARY}/bignum_core.c
+        ${MBEDTLS_LIBRARY}/constant_time.c
+        ${MBEDTLS_LIBRARY}/ecdsa.c
+        ${MBEDTLS_LIBRARY}/ecp.c
+        ${MBEDTLS_LIBRARY}/ecp_curves.c
+        ${MBEDTLS_LIBRARY}/platform.c
+        ${MBEDTLS_LIBRARY}/platform_util.c
+        ${MBEDTLS_LIBRARY}/sha256.c)
+    target_include_directories(host_mbedtls PUBLIC ${ROAMBA_MBEDTLS_PATH}/include ${MBEDTLS_LIBRARY})
+    # By full path: a bare "mbedtls_config.h" finds mbedtls's own full config
+    # beside build_info.h first.
+    get_filename_component(ROAMBA_MBEDTLS_CONFIG ${FIRMWARE_SRC}/../config/mbedtls_config.h ABSOLUTE)
+    target_compile_definitions(host_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="${ROAMBA_MBEDTLS_CONFIG}"
+        _CRT_SECURE_NO_WARNINGS)
+
+    add_executable(test_fw_sign test_fw_sign.c ${FIRMWARE_SRC}/fw_sign.c)
+    target_include_directories(test_fw_sign PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_compile_options(test_fw_sign PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_fw_sign PRIVATE
+        TUNNEL_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/vectors.txt")
+    target_link_libraries(test_fw_sign PRIVATE host_mbedtls)
+    add_test(NAME fw_sign COMMAND test_fw_sign)
+else()
+    message(WARNING "No mbedtls found (set ROAMBA_MBEDTLS_PATH, PICO_MBEDTLS_PATH or "
+        "PICO_SDK_PATH): the fw_sign test is skipped")
+endif()
