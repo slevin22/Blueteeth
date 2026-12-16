@@ -19,6 +19,7 @@ use super::settings::Config;
 use super::signal::SignalHistory;
 use super::time::rfc3339;
 use crate::profile::switch::gen2;
+use crate::profile::xbox360_option;
 use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
 
 // =============================================================================
@@ -187,6 +188,10 @@ pub struct DeviceState {
     pub name: String,
     /// How it's presented, from its converter.
     pub family: String,
+    /// What the Xbox 360 presentation means for it: `available`, `native`
+    /// or `none` ([`crate::profile::Xbox360Option`]); `unknown` before it
+    /// has connected.
+    pub xbox360: &'static str,
     /// Connected through a node now.
     pub connected: bool,
     /// The node's serial, while connected.
@@ -605,6 +610,7 @@ impl Model {
             address: address.clone(),
             name: dev.name.clone(),
             family: presented.family.to_owned(),
+            xbox360: xbox360_option(dev).as_str(),
             connected: true,
             node: Some(serial.to_owned()),
             transport: match dev.transport {
@@ -739,6 +745,7 @@ impl Model {
             "name": device.name,
             "label": self.label(device, config),
             "family": device.family,
+            "xbox360": device.xbox360,
             "connected": device.connected,
             "node": device.node,
             "transport": device.transport,
@@ -769,6 +776,7 @@ impl Model {
                     address: address.to_owned(),
                     name: address.to_owned(),
                     family: String::new(),
+                    xbox360: "unknown",
                     connected: false,
                     node: None,
                     transport: "classic",
@@ -1461,6 +1469,41 @@ mod tests {
             model.device_json_by_address("AA:00:00:00:00:09", &Config::default(), Instant::now());
         assert_eq!(json["connected"], false);
         assert_eq!(json["settings"]["player"], "auto");
+        assert_eq!(json["xbox360"], "unknown");
+    }
+
+    #[test]
+    fn devices_say_what_xbox_360_means_for_them() {
+        let mut model = Model::default();
+        // A Joy-Con can be presented as an Xbox 360 controller.
+        connect(
+            &mut model,
+            "N1",
+            &announced(0, 1, "Joy-Con (L)", 0x2006),
+            "1-1",
+        );
+        // A keyboard can't, however it's set.
+        let keyboard = DevConnected {
+            vendor_id: 0x046D,
+            product_id: 0xB35B,
+            descriptor: vec![0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0],
+            ..announced(1, 2, "Keyboard", 0)
+        };
+        connect(&mut model, "N1", &keyboard, "1-2");
+        // A Wii U Pro Controller already is one.
+        connect(
+            &mut model,
+            "N1",
+            &announced(2, 3, "Nintendo RVL-CNT-01-UC", 0x0330),
+            "1-3",
+        );
+        let now = Instant::now();
+        let option = |i: usize| {
+            model.device_json(&model.devices[i], &Config::default(), now)["xbox360"].clone()
+        };
+        assert_eq!(option(0), "available");
+        assert_eq!(option(1), "none");
+        assert_eq!(option(2), "native");
     }
     #[test]
     fn updates_end_done_rolled_back_failed_or_timed_out() {

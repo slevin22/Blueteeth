@@ -52,6 +52,12 @@ pub fn trigger(field: &Field, report: &[u8], uses_ids: bool) -> u8 {
     u8::try_from(scaled(field, report, uses_ids, 255)).unwrap_or(0)
 }
 
+/// D-pad bits for a hat position counted from north (0) clockwise; any
+/// other value (the null state) is centred.
+pub fn dpad(position: u8) -> u16 {
+    HAT.get(usize::from(position)).copied().unwrap_or(0)
+}
+
 /// D-pad bits for a hat switch: its logical minimum is north, then
 /// clockwise; anything outside the range (the null state) is centred.
 /// `None` if the report is too short.

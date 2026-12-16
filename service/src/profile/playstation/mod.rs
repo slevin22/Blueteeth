@@ -11,6 +11,12 @@
 //!
 //! Feature writes that would re-pair the real controller with another host
 //! are never forwarded.
+//!
+//! Either pad can instead be presented as an Xbox 360 controller (the
+//! owner's `presentation = "xbox360"`): its reports, converted to the USB
+//! layout as above, are read with [`xbox_state`], and the host's rumble goes
+//! to the pad's own motors. Motion, touch, the lightbar and the adaptive
+//! triggers have no Xbox 360 form; the lightbar stays as the pad sets it.
 
 pub mod ds4;
 pub mod dualsense;
@@ -20,6 +26,9 @@ pub mod dualsense;
 // =============================================================================
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use super::pad::dpad;
+use crate::xbox360::{button, State};
 
 // =============================================================================
 // Constants
@@ -106,6 +115,53 @@ pub fn ideal_calibration(id: u8, len: usize) -> Vec<u8> {
     report
 }
 
+/// A PlayStation pad's controls, as read from its USB input report, as an
+/// Xbox 360 controller's. Face buttons go by position: cross is A, circle B,
+/// square X, triangle Y. Share (Create) and the touchpad click are both
+/// Back, Options is Start and PS is Guide. `sticks` are left X, Y, right X,
+/// Y (0-255, centre 128, down positive); `triggers` L2, R2; `buttons` the
+/// three button bytes: hat and face, shoulders and the middle, PS and
+/// touchpad.
+pub(crate) fn xbox_state(sticks: [u8; 4], triggers: [u8; 2], buttons: [u8; 3]) -> State {
+    let pressed = |byte: usize, bit: u8| buttons[byte] & bit != 0;
+    #[rustfmt::skip]
+    let map: [(usize, u8, u16); 12] = [
+        (0, 0x10, button::X),           // square
+        (0, 0x20, button::A),           // cross
+        (0, 0x40, button::B),           // circle
+        (0, 0x80, button::Y),           // triangle
+        (1, 0x01, button::LB),          // L1
+        (1, 0x02, button::RB),          // R1
+        (1, 0x10, button::BACK),        // Share, Create
+        (1, 0x20, button::START),       // Options
+        (1, 0x40, button::LEFT_STICK),  // L3
+        (1, 0x80, button::RIGHT_STICK), // R3
+        (2, 0x01, button::GUIDE),       // PS
+        (2, 0x02, button::BACK),        // touchpad click
+    ];
+    let held = map
+        .iter()
+        .filter(|(byte, bit, _)| pressed(*byte, *bit))
+        .fold(0, |acc, (_, _, b)| acc | b);
+    State {
+        buttons: held | dpad(buttons[0] & 0x0F),
+        left_trigger: triggers[0],
+        right_trigger: triggers[1],
+        left_x: stick(sticks[0], false),
+        left_y: stick(sticks[1], true),
+        right_x: stick(sticks[2], false),
+        right_y: stick(sticks[3], true),
+    }
+}
+
+/// A PlayStation stick axis (0-255, centre 128) as an Xbox 360 one: centre
+/// 0, -32768 to 32767. `invert` for Y, which grows downwards.
+fn stick(value: u8, invert: bool) -> i16 {
+    let centred = i32::from(value) - 128;
+    let centred = if invert { -centred } else { centred };
+    (centred * 32767 / 127).clamp(-32768, 32767) as i16
+}
+
 /// Locks shared profile state, even if a thread panicked holding it: the
 /// data is plain bytes and stays usable.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -135,6 +191,43 @@ mod tests {
         report[1] ^= 1;
         assert!(!crc_ok(seed::OUTPUT, &report));
         assert!(!crc_ok(seed::OUTPUT, &[1, 2, 3]));
+    }
+
+    #[test]
+    fn controls_map_by_position() {
+        let state = xbox_state(
+            [0, 255, 128, 128],
+            [10, 200],
+            [0x20 | 0x03, 0x01 | 0x40, 0x01],
+        );
+        assert_eq!(
+            state.buttons,
+            button::A
+                | button::DPAD_DOWN
+                | button::DPAD_RIGHT
+                | button::LB
+                | button::LEFT_STICK
+                | button::GUIDE
+        );
+        assert_eq!((state.left_trigger, state.right_trigger), (10, 200));
+        assert_eq!((state.left_x, state.left_y), (-32767 - 1, -32767));
+        assert_eq!((state.right_x, state.right_y), (0, 0));
+        let state = xbox_state(
+            [255, 0, 128, 128],
+            [0, 0],
+            [0x08 | 0x40 | 0x80 | 0x10, 0x02 | 0x10 | 0x20 | 0x80, 0x02],
+        );
+        assert_eq!(
+            state.buttons,
+            button::B
+                | button::Y
+                | button::X
+                | button::RB
+                | button::BACK
+                | button::START
+                | button::RIGHT_STICK
+        );
+        assert_eq!((state.left_x, state.left_y), (32767, 32767));
     }
 
     #[test]
