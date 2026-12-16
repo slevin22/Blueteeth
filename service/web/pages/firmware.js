@@ -1,4 +1,4 @@
-import { store, post, updateNode, flashBoard } from '../api.js';
+import { store, post, updateNode, flashBoard, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, checkIcon, nodeName, realNodes } from '../dom.js';
 import { newestFirmware, isOlder, updateInfo } from './nodes.js';
 
@@ -61,8 +61,10 @@ function flashArea(st) {
   for (const b of ready) {
     out.push(h('span', { class: 'block sm topgap12' }, 'Found a board in boot mode on drive ', h('b', { class: 'mono' }, driveText(b.drive)), ' (' + b.board + ').'));
     if (b.error) out.push(h('span', { class: 'block sm bad', role: 'alert' }, 'The last try failed. ' + sentence(b.error)));
-    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy, onclick: () => { flashBoard(b.drive); } },
+    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashBoard(b.drive); } },
       busy && local?.drive === b.drive ? 'Starting…' : (b.error ? 'Flash Roamba again' : ready.length > 1 ? 'Flash Roamba onto ' + driveText(b.drive) : 'Flash Roamba')));
+    // Over the network (docs/lan-window.md), flashing a board stays on this PC.
+    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roamba on the PC it is plugged into.'));
   }
   for (const b of other) {
     out.push(h('span', { class: 'block sm topgap12' }, 'Drive ', h('b', { class: 'mono' }, driveText(b.drive)), ' is an ' + b.board + ' board (such as a Pico 1). It isn’t supported: Roamba needs an RP2350 board, the Pimoroni Pico Plus 2 W.'));
