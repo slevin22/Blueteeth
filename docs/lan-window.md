@@ -1,26 +1,84 @@
-# Opening the window from other devices — design question (2026-12-16)
+# Opening the window from other devices — built (2026-12-16), option a
 
-Setting `network.lan_window` ("Open the window from other devices") is grayed out. Today the
-window is served on 127.0.0.1:47800 only, and every API call needs the `X-Roamba-Token` from a
-file only this PC's user can read, plus a matching `Origin`. That is what keeps other people on
-the network from pairing devices, resetting settings or reading node details.
+Setting `network.lan_window` ("Open this window from other devices on the network", Network page)
+is **built** with option a below: HTTPS with a self-signed certificate, a sign-in code, and session
+cookies. Off by default; nothing listens on the network while it is off. The owner chose option a
+and approved the crates (`rustls`, `rcgen`) on 2026-12-16.
 
-## What opening it to the LAN needs
+## As built
 
-1. **A sign-in for other devices.** A phone opens `http://<pc>:47800`, sees "Enter the code
-   shown on the PC"; the PC's window (and a tray notification) shows a 6-digit code, valid 2
-   minutes, 5 tries. A correct code gives that browser a session cookie (HttpOnly,
-   SameSite=Strict, 30 days, revocable from Network → "Signed-in devices").
-2. **Encryption.** Without it, anyone on the same Wi-Fi who can see the traffic can copy the
-   session cookie and act as that phone. Options:
-   - **a. HTTPS with a self-signed certificate** made on first use. Needs a TLS crate
-     (`rustls` + `rcgen`), which is a new dependency for your OK. Phones show a certificate
-     warning once.
-   - **b. Plain HTTP, read-only.** Other devices can look (Home, players, battery, nodes) but
-     can't change anything; changes stay on the PC. No new crate. A copied cookie only reads.
-   - **c. Plain HTTP with full control.** Simplest, weakest: fine on a home network you trust,
-     not on shared or guest Wi-Fi.
+**Listener** (`service/src/web/lan_tls.rs`). While the setting is on, HTTPS on `0.0.0.0`, port
+**47801** (the window's port + 1). Never plain HTTP on the network; `127.0.0.1:47800` is unchanged.
+A thread checks the setting once a second (on: listens within a second; off: the port, every open
+connection and every live event stream close). TLS is rustls 0.23 with the **aws-lc-rs** provider
+(TLS 1.2/1.3, post-quantum key exchange preferred); rustls deprecates its `ring` provider. tiny_http's
+own `ssl-rustls` feature was not used: it ties to rustls 0.20 and ring 0.16, both old. Instead a small
+front terminates TLS and reads HTTP/1.1 itself (no other HTTP server crate), then hands each request
+to the same handler as the local server. Limits: 24 connections; only private, link-local,
+CGNAT (100.64/10, for example Tailscale) and loopback addresses are answered, others are closed
+unread; the TLS handshake and request head within 15 s (16 KiB, 64 headers); a body within 30 s and
+only with `Content-Length` (no chunked uploads); idle keep-alive connections close after 30 s.
+
+**Certificate** (`service/src/web/lan_cert.rs`). Made by `rcgen` on first use: ECDSA P-256,
+valid 800 days, SANs this PC's name (`name`, `name.local`) and its LAN IPv4 addresses. Kept in
+`%ProgramData%\Roamba\secrets\lan-window-cert.json` (written with `write_private`). Every 30 s
+the listener looks at the addresses; if one appears that the certificate doesn't name (or the
+certificate is within 30 days of its end), a new one is made, and phones warn again once. The
+Network page shows its SHA-256 fingerprint to compare with the phone's warning page.
+
+**Sign-in** (`service/src/web/lan.rs`). A browser on the network without a session sees "Enter
+the code shown on the PC". On the PC, Network → "Sign in a phone or tablet" shows a 6-digit code
+(`POST /api/v1/lan/code`, this PC only; only that answer holds it): valid 2 minutes, single use,
+void after 5 wrong tries. Each address may try 10 codes per 10 minutes (right or wrong), then
+gets 429. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-roamba` = a random 256-bit id
+(`Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age` 30 days). Only its SHA-256 is kept, in
+`secrets\lan-sessions.json`, with a summary of the browser ("Safari on iPhone"; never the full
+user agent), its address and last-seen time (written at most every 5 minutes). Sessions end 30
+days after sign-in (not renewed), on "Sign out this device", or on Remove under Network →
+"Signed-in devices" (its live page is cut off within a second). The tray shows "A device signed
+in to Roamba" when a new session appears, unless its notifications are off.
+
+**Checks on the network** (`Window::screen_lan`, before the body is read):
+
+- `Host` must be one of the certificate's names on port 47801 (stops DNS rebinding);
+- `Origin`, if sent, must be `https://<that host>:47801`, and is required for anything but `GET`;
+- the API needs the session cookie; the window token is **not** accepted on the network, and
+  the page there never has one (`api.js` sends the cookie over HTTPS, nothing over HTTP);
+- the same CSP and security headers as locally.
+
+**Only on this PC** (403 "Only on this PC", and disabled with that hint in the page): pairings
+export and import, reset, flashing boards, join codes and adding or removing computers, signing
+keys (any API path with "signing" or "key" in it), and the sign-in code and signed-in devices.
+API paths the module doesn't know are refused on the network too, so a route added later stays
+local until it is listed (`lan::lan_allowed`).
+
+## Trying it from a phone
+
+1. On the PC: Network → Settings → "Open this window from other devices" → On. The page then
+   shows the addresses (`https://<pc-name>:47801`, `https://<ip>:47801`) and the fingerprint.
+2. Windows Firewall: the service needs an inbound rule for TCP 47801 on the Private profile
+   (Windows asks the first time the service listens if it runs as a normal program; a service
+   running as SYSTEM gets no prompt). As administrator:
+   `netsh advfirewall firewall add rule name="Roamba window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private`
+3. On the phone, open the address. The browser warns the connection isn't private; open the
+   certificate's details, check the SHA-256 fingerprint matches the PC's, then go on.
+4. On the PC: Network → "Show a sign-in code"; type it on the phone.
+
+## Residual risks
+
+- The first visit trusts whatever certificate the phone is shown; comparing the fingerprint is
+  the only protection against someone on the network intercepting that first visit.
+- A phone that is signed in can do everything except the local-only actions above, for 30
+  days: losing the phone means removing it on the PC.
+- A 6-digit code: with 5 tries per code and 10 tries per address per 10 minutes, guessing is
+  1 in 200,000 per code, and only while the owner has one open.
+- Session cookies are sent only over HTTPS to this host, so they can't be read off the network,
+  but anyone who can use the phone's browser can use the session.
+
+## The options that were considered
+
+1. **A sign-in for other devices** (as built above).
+2. **Encryption.** Options were: **a. HTTPS with a self-signed certificate** (built);
+   **b. plain HTTP, read-only**; **c. plain HTTP with full control**. b was the earlier
+   recommendation (no new crate); a was chosen for control from a phone.
 3. Off by default either way; the listener binds the LAN only while the setting is on.
-
-Recommended: **b** now (no new crate, no write risk), **a** later if control from a phone is
-wanted.

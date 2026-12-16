@@ -6,10 +6,11 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, computer: null, joinCode: null, joinError: null, confirmComputer: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
+  signIn: null,       // another device without a session: { busy, error } for the sign-in page
   loading: true,
   fatal: null,
 };
@@ -22,6 +23,15 @@ export function emit() {
   queued = true;
   requestAnimationFrame(() => { queued = false; subs.forEach((f) => f()); });
 }
+
+// ---------- this PC or another device ----------
+// This PC opens the window over http://127.0.0.1 with the window token; another device on the network opens it over
+// https://<pc>:47801 and signs in with a code the PC shows, which gives it an HttpOnly session cookie (docs/lan-window.md).
+// So over HTTPS the cookie is sent (credentials: 'same-origin') and there is no token; on 127.0.0.1 cookies are never
+// sent ('omit').
+export const LAN = location.protocol === 'https:';
+const CREDENTIALS = LAN ? 'same-origin' : 'omit';
+export const ONLY_HERE = 'Only on this PC';
 
 // ---------- the window token ----------
 // The tray opens this page as /#t=<token> (then &r=<route>, such as /add). The token is never in a cookie (cookies
@@ -63,7 +73,7 @@ class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' 
 
 const real = {
   async request(method, path, body) {
-    const opt = { method, credentials: 'omit', cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
+    const opt = { method, credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch('/api/v1' + path, opt);
     if (r.status === 401) throw new HttpError(401, 'Unauthorized');
@@ -90,7 +100,7 @@ const real = {
     const connect = async () => {
       ctrl = new AbortController();
       try {
-        const r = await fetch('/api/v1/events', { credentials: 'omit', cache: 'no-store', headers: authHeaders({ Accept: 'text/event-stream' }), signal: ctrl.signal });
+        const r = await fetch('/api/v1/events', { credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'text/event-stream' }), signal: ctrl.signal });
         if (r.status === 401) { stopped = true; store.unauthorized = true; onStatus(false); return; }
         if (!r.ok || !r.body) throw new HttpError(r.status);
         onStatus(true);
@@ -171,7 +181,8 @@ export async function init() {
     else {
       try { store.state = await real.get('/state'); }
       catch (e) {
-        if (e.status === 401) { store.unauthorized = true; store.loading = false; emit(); return; }
+        if (e.status === 401) { store.unauthorized = true; if (LAN) store.signIn = {}; store.loading = false; emit(); return; }
+        if (LAN) throw e; // never made-up data on another device
         await useDemo();
       }
     }
@@ -622,4 +633,55 @@ export async function cancelJoinCode() {
   store.ui.joinError = null;
   try { await backend.send('DELETE', '/computers/join-code'); } catch (e) { store.ui.joinError = failed(e); }
   await refreshState();
+}
+
+// ---------- other devices on the network (docs/lan-window.md) ----------
+// Another device: sign in with the code the PC shows. The answer sets the session cookie; the page then starts afresh.
+export async function signIn(code) {
+  store.signIn = { busy: true };
+  emit();
+  try {
+    await real.send('POST', '/lan/sign-in', { code });
+    location.reload();
+  } catch (e) {
+    store.signIn = { error: e.message || String(e) };
+    emit();
+  }
+}
+
+export async function signOut() {
+  try { await backend.send('POST', '/lan/sign-out'); } catch (e) { /* signed out or gone either way */ }
+  location.reload();
+}
+
+// This PC: the sign-in code is held only in this page's memory while it's shown, like a join code.
+export async function openLanCode() {
+  store.ui.lanError = null;
+  try {
+    store.ui.lanCode = await backend.send('POST', '/lan/code');
+    await refreshState();
+  } catch (e) {
+    store.ui.lanCode = null;
+    store.ui.lanError = failed(e);
+    emit();
+  }
+}
+
+export async function cancelLanCode() {
+  store.ui.lanCode = null;
+  store.ui.lanError = null;
+  try { await backend.send('DELETE', '/lan/code'); } catch (e) { store.ui.lanError = failed(e); }
+  await refreshState();
+}
+
+export async function removeLanSession(id) {
+  store.ui.confirmLan = null;
+  setSaved('lan:' + id, { state: 'saving' });
+  try {
+    await backend.send('DELETE', '/lan/sessions/' + encodeURIComponent(id));
+    store.saved['lan:' + id] = undefined;
+    await refreshState();
+  } catch (e) {
+    setSaved('lan:' + id, { state: 'error', msg: failed(e) });
+  }
 }

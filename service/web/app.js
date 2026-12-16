@@ -1,4 +1,4 @@
-import { store, init, subscribe } from './api.js';
+import { store, init, subscribe, LAN, signIn } from './api.js';
 import { h, s, morph, icon } from './dom.js';
 import { askBanner } from './ask.js';
 
@@ -52,9 +52,32 @@ function message(title, body) {
     h('section', { class: 'panel c-tl msg' }, h('h1', { class: 'h1' }, title), h('p', { class: 'muted' }, body)));
 }
 
+// Another device without a session (docs/lan-window.md): the code the PC shows signs it in.
+function signInPage() {
+  const si = store.signIn || {};
+  const submit = (e) => {
+    e.preventDefault();
+    const f = document.getElementById('lancode');
+    const code = (f.value || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) { store.signIn = { error: 'The code is 6 digits.' }; render(); return; }
+    signIn(code);
+  };
+  return h('main', { class: 'main msgmain', 'data-key': 'signin' },
+    h('section', { class: 'panel c-tl msg' },
+      h('h1', { class: 'h1' }, 'Enter the code shown on the PC'),
+      h('p', { class: 'muted' }, 'On the PC, open Roamba, then Network \u2192 \u201cSign in a phone or tablet\u201d. Type the 6-digit code it shows; it works for 2 minutes.'),
+      h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
+        h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
+          h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
+        h('button', { type: 'submit', class: 'pri', disabled: !!si.busy }, si.busy ? 'Signing in\u2026' : 'Sign in')),
+      si.error ? h('p', { class: 'bad sm', role: 'alert' }, si.error) : null,
+      h('p', { class: 'note' }, 'This device then stays signed in for 30 days, until it signs out or the PC removes it.')));
+}
+
 function build() {
   let main;
-  if (store.unauthorized) main = message('Open Roamba from the tray icon', 'This page can only be opened from the Roamba tray icon. Double-click the tray icon, or choose Open Roamba from its menu.');
+  if (store.unauthorized && LAN) main = signInPage();
+  else if (store.unauthorized) main = message('Open Roamba from the tray icon', 'This page can only be opened from the Roamba tray icon. Double-click the tray icon, or choose Open Roamba from its menu.');
   else if (store.fatal) main = message('Roamba could not start this page', store.fatal);
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Roamba service for its state.');
   else {

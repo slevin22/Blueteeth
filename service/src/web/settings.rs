@@ -141,7 +141,8 @@ pub struct Network {
     pub keep_devices_s: u8,
     /// Latency above this is shown as a problem, ms.
     pub latency_warn_ms: u16,
-    /// Allow the window from other computers on the network.
+    /// Open the window to other devices on the network, over HTTPS with
+    /// a sign-in (`super::lan_tls`; docs/lan-window.md).
     pub lan_window: bool,
 }
 
@@ -924,7 +925,7 @@ fn settings_applies(patch: &Value) -> Applies {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
                     ("general", "theme")
-                    | ("network", "wifi_nodes" | "port" | "discovery")
+                    | ("network", "wifi_nodes" | "port" | "discovery" | "lan_window")
                     | (
                         "roaming",
                         "by_signal" | "window_ms" | "margin_db" | "prefer_last" | "weak_dbm"

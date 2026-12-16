@@ -19,8 +19,8 @@ Why a web page (plan §4.2 already chose it):
 - One UI for Windows and Linux; the service is the single owner of state, so there's nothing to
   keep in sync between two programs.
 - Live data (signal, report rates) streams easily (server-sent events).
-- The same page could later be opened from a phone on the LAN, once network access is secured
-  (§7). **Off by default.**
+- The same page can be opened from a phone on the LAN: built 2026-12-16 over HTTPS with a
+  sign-in code (docs/lan-window.md). **Off by default.**
 
 Security, since a local web page is reachable by every local program and by web pages through
 DNS rebinding:
@@ -406,7 +406,7 @@ quality, temperature if available.
 | Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
 | Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home) |
 | On network loss | G | keep devices for N seconds · drop at once | keep 5 s (the Network page points to Choosing a room's grace setting, which does this) |
-| Settings page from other devices on the LAN | G | off · on (with sign-in) | off |
+| Settings page from other devices on the LAN | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; signed-in devices listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
 
 ### 5.7 General
 
@@ -467,6 +467,7 @@ Advanced (behind "Show advanced", in the same page):
 | `GET/PATCH /api/settings` | global settings |
 | `GET /api/log?device=&node=&level=` | log lines |
 | `GET /api/events` | server-sent events: device up/down, signal samples, scan results, pairing progress, stats every second |
+| `POST/DELETE /api/v1/lan/code`, `DELETE /api/v1/lan/sessions/{id}` (built, this PC only); `POST /api/v1/lan/sign-in`, `/sign-out` (built, other devices only) | opening the window to other devices (docs/lan-window.md); the state's `lan` says whether it is open, its addresses, certificate fingerprint and, on this PC, the signed-in devices |
 
 ### 6.2 New tunnel messages this needs (plan §4.3 lists most)
 

@@ -44,6 +44,12 @@ chacha20poly1305 = "0.11.0"
 hmac = "0.13.0"
 sha2 = "0.11.0"
 getrandom = "0.4.4"
+# Opening the window from other devices over HTTPS (docs/lan-window.md,
+# option a): TLS with the `aws-lc-rs` provider (post-quantum key exchange;
+# rustls deprecates `ring`'s), and the self-signed certificate made on
+# first use. Approved by the owner 2026-12-16.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs"] }
 
 [profile.release]
 opt-level = 3

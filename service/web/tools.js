@@ -1,7 +1,7 @@
 // The file tools (gui-plan §9, "Pairings file, diagnostics and reset"): export and import pairings,
 // save a diagnostics file, reset settings. The service writes and reads the files; the page only ever
 // sends a passphrase (and, to import, the encrypted file) and shows a path and counts. No key reaches it.
-import { store, emit, post, refreshSettings } from './api.js';
+import { store, emit, post, refreshSettings, LAN, ONLY_HERE } from './api.js';
 import { h, row, notice } from './dom.js';
 
 const MIN_PASS = 8;
@@ -114,7 +114,11 @@ function message(m) {
   return m.kind === 'ok' ? h('p', { class: 'sm okline nomar wrapany', role: 'status' }, m.text) : notice(m.text);
 }
 
+// Over the network (docs/lan-window.md) pairings files and reset stay on this PC.
+const lanOnly = (label, hint) => row({ label, control: h('div', { class: 'toolcol' }, h('button', { type: 'button', class: 'act', disabled: true }, ONLY_HERE)), hint });
+
 export function pairingsRow() {
+  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Roamba on the PC.');
   const open = (which) => () => { ui.pair = which; ui.pass1 = ''; ui.pass2 = ''; ui.file = null; ui.pairMsg = null; emit(); };
   const control = h('div', { class: 'toolcol' },
     ui.pair ? (ui.pair === 'export' ? exportForm() : importForm())
@@ -158,6 +162,7 @@ async function doReset() {
 }
 
 export function resetRow() {
+  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Roamba on the PC.');
   const control = h('div', { class: 'toolcol' },
     ui.resetAsk
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Reset all settings to defaults?', 'aria-describedby': 'rs-why' },

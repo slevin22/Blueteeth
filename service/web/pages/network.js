@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession } from '../api.js';
 import { h, triIcon, mark, group, field, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
@@ -62,10 +62,83 @@ export default function network({ chip }) {
     h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
       h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'), '.')),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Latency warning', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
-    h('div', null, h('p', { class: 'lbl' }, 'Open this window from other devices on the network'), group({ label: 'Open from the LAN', disabled: true, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }), h('p', { class: 'note' }, 'Not built yet: needs a sign-in for other devices. Only this PC can open the window.')));
+    h('div', null, h('p', { class: 'lbl' }, 'Open this window from other devices on the network'), group({ label: 'Open from the LAN', disabled: !set, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }),
+      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Roamba at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards and adding computers stay on this PC.')));
 
   const comp = st.features?.computers && st.computers ? computers(st, set) : null;
-  return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, left, right), comp);
+  return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, left, right), lanPanel(st), comp);
+}
+
+// ---------- other devices on the network (docs/lan-window.md) ----------
+const mmssL = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+
+function lanPanel(st) {
+  const l = st.lan;
+  if (!l || (!l.on && !l.running && LAN)) return null;
+  const ui = store.ui;
+  const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Other devices');
+  if (!l.on) {
+    return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
+      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from other devices\u201d in this page\u2019s Settings to use Roamba from a phone or tablet on your network.'));
+  }
+  const where = l.running
+    ? h('div', { class: 'stack6' },
+      h('p', { class: 'sm' }, 'On a phone or tablet on the same network, open:'),
+      h('div', { class: 'stack6' }, (l.urls || []).map((u) => h('span', { class: 'mono strong wrapany' }, u))),
+      h('p', { class: 'note' }, 'The first time, the browser warns that the connection isn\u2019t private: the certificate is made by this PC, not by a company browsers know. Check that the fingerprint the warning page shows (under the certificate\u2019s details) is the one below, then choose to go on. It asks again only if this PC\u2019s address changes.'),
+      h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
+    : notice(l.error ? 'Can\u2019t open to other devices: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
+
+  if (l.here === 'lan') {
+    return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
+      h('p', { class: 'sm' }, 'This device is signed in. Signing other devices in, and seeing which are, is ' + ONLY_HERE.toLowerCase() + '.'),
+      h('button', { type: 'button', class: 'act self', onclick: () => signOut() }, 'Sign out this device'));
+  }
+
+  const code = ui.lanCode && l.code_open_s ? ui.lanCode : null;
+  if (ui.lanCode && !l.code_open_s) ui.lanCode = null; // used, expired or void
+  const signin = h('div', { class: 'raisedbox' },
+    h('h3', { class: 'h3' }, 'Sign in a phone or tablet'),
+    code ? h('div', { class: 'stack6' },
+      h('p', { class: 'sm' }, 'On the phone or tablet, open the address above and type:'),
+      h('span', { class: 'mono strong joincode' }, code.code),
+      h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmssL(l.code_open_s) + '. Five wrong tries and it stops working.'),
+      h('button', { type: 'button', class: 'act self', onclick: () => cancelLanCode() }, 'Cancel code'))
+      : h('div', { class: 'stack6' },
+        h('p', { class: 'sm muted' }, 'Shows a 6-digit code for 2 minutes. Typing it on the other device signs that browser in for 30 days.'),
+        h('button', { type: 'button', class: 'pri self', disabled: !l.running, onclick: () => openLanCode() }, 'Show a sign-in code')),
+    ui.lanError ? h('p', { class: 'bad sm', role: 'alert' }, ui.lanError) : null);
+
+  const sessions = l.sessions || [];
+  const remove = (x) => {
+    const key = 'lan:' + x.id;
+    const err = store.saved[key]?.state === 'error' ? h('span', { class: 'bad sm' }, store.saved[key].msg) : null;
+    if (ui.confirmLan === x.id) {
+      return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + x.agent + '?' },
+        h('span', null, h('b', null, 'Remove ' + x.agent + '? '), 'It is signed out at once and needs a new code to come back.'),
+        h('button', { type: 'button', class: 'act danger', onclick: () => removeLanSession(x.id) }, 'Remove'),
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmLan = null; emit(); } }, 'Keep'));
+    }
+    return h('span', { class: 'wrap gap8' }, err, h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + x.agent + ' at ' + x.ip,
+      disabled: store.saved[key]?.state === 'saving', onclick: () => { ui.confirmLan = x.id; emit(); } }, 'Remove\u2026'));
+  };
+  const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
+    h('tbody', null, sessions.map((x) => h('tr', null,
+      h('td', { class: 'strong' }, x.agent),
+      h('td', { class: 'mono' }, x.ip),
+      h('td', { class: 'muted' }, when(x.signed_in)),
+      h('td', { class: 'muted' }, when(x.last_seen)),
+      h('td', null, remove(x)))))))
+    : h('p', { class: 'sm muted' }, 'No devices are signed in.');
+
+  return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' },
+    h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan', 'All saved')),
+    where,
+    l.running ? signin : null,
+    h('h3', { class: 'h3 topgap12' }, 'Signed-in devices'),
+    list);
 }
 
 // ---------- several Roamba computers (docs/multi-computer.md) ----------
@@ -100,7 +173,7 @@ function computers(st, set) {
         h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmComputer = null; emit(); } }, 'Keep'));
     }
     return h('span', { class: 'wrap gap8' }, err, h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + x.name,
-      disabled: store.saved[key]?.state === 'saving', onclick: () => { ui.confirmComputer = x.id; emit(); } }, 'Remove…'));
+      disabled: LAN || store.saved[key]?.state === 'saving', title: LAN ? ONLY_HERE : null, onclick: () => { ui.confirmComputer = x.id; emit(); } }, 'Remove…'));
   };
 
   const list = joined.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
@@ -132,7 +205,8 @@ function computers(st, set) {
       h('input', { id: 'jc', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 32, style: { width: '260px', maxWidth: '100%' } })),
     h('div', null, h('label', { for: 'ja', class: 'lbl block' }, 'Its address'),
       h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', placeholder: '192.168.1.23', maxlength: 64, style: { width: '170px', maxWidth: '100%' } })),
-    h('button', { type: 'submit', class: 'pri', disabled: added?.state === 'adding' }, added?.state === 'adding' ? 'Adding…' : 'Add')),
+    h('button', { type: 'submit', class: 'pri', disabled: LAN || added?.state === 'adding' }, added?.state === 'adding' ? 'Adding…' : 'Add')),
+    LAN ? h('p', { class: 'note' }, ONLY_HERE + ': adding or removing a computer, and join codes.') : null,
     added?.state === 'error' ? h('p', { class: 'bad sm', role: 'alert' }, added.msg) : null,
     added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Added ' + added.name + '. Pick the devices that play there on the Devices page.') : null);
 
@@ -163,7 +237,8 @@ function computers(st, set) {
         h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code'))
         : h('div', { class: 'stack6' },
           h('p', { class: 'sm muted' }, 'Shows a code to type on the main PC. The main PC then sends this one the devices you pick for it, as if it were a node.'),
-          h('button', { type: 'button', class: 'pri self', onclick: () => openJoinCode() }, 'Show a join code')),
+          h('button', { type: 'button', class: 'pri self', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a join code'),
+          LAN ? h('p', { class: 'note' }, ONLY_HERE + '.') : null),
     ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null,
     used.length ? h('div', { class: 'stack6' }, used.map((x) => h('div', { class: 'between wrap gap8' },
       h('span', { class: 'inl' }, mark(x.connected ? 'nodeok' : 'nodeoff'), 'Used by ', h('b', null, x.name), h('span', { class: 'muted' }, x.connected ? ' · connected' : ' · not connected')),

@@ -19,12 +19,23 @@
 //! `tiny_http` has no time limits: a client that sends its request (or a
 //! body) very slowly keeps a handler busy until it closes. That is left to
 //! the cap above.
+//!
+//! Other devices on the network (docs/lan-window.md): while
+//! `network.lan_window` is on, [`super::lan_tls`] serves the same window
+//! over HTTPS on the port after this one, through [`Window::screen_lan`]
+//! and [`Window::handle_lan`]. There the `Host` must be this PC's name or
+//! LAN address on that port, the `Origin` its HTTPS origin (required for
+//! anything but `GET`), and the credential is the session cookie a sign-in
+//! code gives ([`super::lan`]); the window token is never accepted there,
+//! and what only this PC may do is refused 403. Requests on `127.0.0.1` are
+//! answered exactly as before.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -36,6 +47,7 @@ use serde_json::{json, Value};
 use super::assets;
 use super::boards;
 use super::computers;
+use super::lan::{self, Lan, SignInError};
 use super::logs::line_json;
 use super::pairing::{self, NodeChange, Refused};
 use super::settings::Config;
@@ -44,6 +56,7 @@ use super::token;
 use super::tools;
 use super::Shared;
 use crate::firmware::version_text;
+use crate::tunnel::keys::KeyStore;
 use crate::tunnel::message::{setting, Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
 
 // =============================================================================
@@ -79,7 +92,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const JSON: &str = "application/json";
 
 /// Sent with every response.
-const SECURITY_HEADERS: &[(&str, &str)] = &[
+pub const SECURITY_HEADERS: &[(&str, &str)] = &[
     (
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
@@ -212,6 +225,17 @@ pub struct Window {
     port: u16,
     /// Event streams open now.
     streams: Arc<AtomicUsize>,
+    /// Other devices on the network: sign-ins and sessions.
+    lan: Arc<Lan>,
+}
+
+/// Who is asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asker {
+    /// This PC (`127.0.0.1`, with the window token).
+    Pc,
+    /// Another device on the network, signed in with this session.
+    Lan(String),
 }
 
 /// One of at most so many places, given back when dropped.
@@ -231,7 +255,11 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     if let Err(e) = boards::watch(shared.clone()) {
         warn!("window: can't look for boards in boot mode: {e}");
     }
-    let window = Arc::new(Window::new(shared, token, port));
+    let lan = Arc::new(Lan::new(KeyStore::default_dir(), lan_port(port)));
+    let window = Arc::new(Window::with_lan(shared, token, port, lan));
+    if let Err(e) = super::lan_tls::supervise(window.clone()) {
+        warn!("window: can't watch \"Open this window from other devices\": {e}");
+    }
     thread::Builder::new()
         .name("window".into())
         .spawn(move || {
@@ -296,14 +324,104 @@ impl Drop for Slot {
 }
 
 impl Window {
-    /// A handler for the server on `port`, accepting `token`.
+    /// A handler for the server on `port`, accepting `token`. Sign-ins
+    /// from other devices are kept in memory only.
     #[must_use]
     pub fn new(shared: Arc<Shared>, token: String, port: u16) -> Self {
+        let lan = Arc::new(Lan::new(None, lan_port(port)));
+        Self::with_lan(shared, token, port, lan)
+    }
+
+    /// A handler with `lan` for other devices' sign-ins.
+    #[must_use]
+    pub fn with_lan(shared: Arc<Shared>, token: String, port: u16, lan: Arc<Lan>) -> Self {
         Self {
             shared,
             token,
             port,
             streams: Arc::new(AtomicUsize::new(0)),
+            lan,
+        }
+    }
+
+    /// The service's shared state.
+    #[must_use]
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// Other devices' sign-ins and sessions.
+    #[must_use]
+    pub fn lan(&self) -> &Arc<Lan> {
+        &self.lan
+    }
+
+    /// The checks made on a request from another device before its body
+    /// is read: `Host`, `Origin` (needed for anything but `GET`), the
+    /// session cookie (except to sign in) and whether it may do this. The
+    /// session's id if it passes (`None` for the page's files and signing
+    /// in).
+    ///
+    /// # Errors
+    /// The answer that refuses it.
+    pub fn screen_lan(&self, request: &Incoming, peer: IpAddr) -> Result<Option<String>, Answer> {
+        let header = |name: &str| header(&request.headers, name);
+        let origin = header("Origin");
+        let reads = matches!(request.method.as_str(), "GET" | "HEAD");
+        if !self.lan.host_ok(header("Host"))
+            || !self.lan.origin_ok(origin)
+            || (!reads && origin.is_none())
+        {
+            return Err(error(403, "not allowed from here"));
+        }
+        let path = path_of(&request.url);
+        if !path.starts_with("/api/") {
+            return Ok(None);
+        }
+        if lan::local_only(path) {
+            return Err(error(403, lan::ONLY_HERE));
+        }
+        if path == SIGN_IN {
+            return Ok(None);
+        }
+        let cookies: Vec<&str> = request
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("Cookie"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        let Some(id) = self
+            .lan
+            .session(&cookies, peer, Instant::now(), SystemTime::now())
+        else {
+            return Err(json_answer(
+                401,
+                &json!({ "error": "Sign in with the code shown on the PC", "sign_in": true }),
+            ));
+        };
+        if !lan::lan_allowed(&request.method, path) {
+            return Err(error(403, lan::ONLY_HERE));
+        }
+        Ok(Some(id))
+    }
+
+    /// Answers one request from another device (`peer`) on the network.
+    #[must_use]
+    pub fn handle_lan(&self, request: &Incoming, peer: IpAddr) -> Reply {
+        let session = match self.screen_lan(request, peer) {
+            Ok(session) => session,
+            Err(answer) => return Reply::Answer(answer),
+        };
+        if request.body_too_large {
+            return Reply::Answer(error(413, "request too large"));
+        }
+        let path = path_of(&request.url);
+        if path == SIGN_IN {
+            return Reply::Answer(self.sign_in(request, peer));
+        }
+        match session {
+            Some(id) => self.dispatch(request, &Asker::Lan(id)),
+            None => self.dispatch(request, &Asker::Pc).only_files(),
         }
     }
 
@@ -338,13 +456,21 @@ impl Window {
         if let Some(answer) = self.screen(request) {
             return Reply::Answer(answer);
         }
-        let path = request
-            .url
-            .split_once('?')
-            .map_or(&*request.url, |(p, _)| p);
+        if path_of(&request.url) == SIGN_IN {
+            return Reply::Answer(error(404, "not found")); // only over the network
+        }
+        self.dispatch(request, &Asker::Pc)
+    }
+
+    /// Answers a request that passed its checks.
+    fn dispatch(&self, request: &Incoming, asker: &Asker) -> Reply {
+        let path = path_of(&request.url);
         let route = route(&request.method, &request.url);
         if request.body_too_large {
             return Reply::Answer(error(413, "request too large"));
+        }
+        if let Some(answer) = self.lan_answer(&request.method, path, asker) {
+            return Reply::Answer(answer);
         }
         if let Some(answer) = tools::answer(&self.shared, &request.method, path, &request.body) {
             return Reply::Answer(answer);
@@ -364,7 +490,7 @@ impl Window {
                 let config = self.shared.config();
                 ok(&self.shared.model().status_json(&config))
             }
-            Route::State => ok(&self.state_json()),
+            Route::State => ok(&self.state_json_for(asker)),
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
             Route::GetSettings => ok(&json!(self.shared.config().settings)),
             Route::PatchSettings => self.patch_settings(&request.body),
@@ -455,9 +581,16 @@ impl Window {
         })
     }
 
-    /// `GET /api/v1/state`.
+    /// `GET /api/v1/state`, as this PC sees it.
     #[must_use]
     pub fn state_json(&self) -> Value {
+        self.state_json_for(&Asker::Pc)
+    }
+
+    /// `GET /api/v1/state` for `asker`: another device isn't shown the
+    /// signed-in devices or whether a sign-in code is open.
+    #[must_use]
+    pub fn state_json_for(&self, asker: &Asker) -> Value {
         let service = json!({
             "version": VERSION,
             "usbip": true,
@@ -476,7 +609,112 @@ impl Window {
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state["security"] = json!({ "folder_protected": crate::private_files::folder_protected() });
+        let on = config.settings.network.lan_window;
+        drop(config);
+        let session = match asker {
+            Asker::Pc => None,
+            Asker::Lan(id) => Some(id.as_str()),
+        };
+        state["lan"] = self.lan.json(
+            on,
+            *asker == Asker::Pc,
+            session,
+            Instant::now(),
+            SystemTime::now(),
+        );
         state
+    }
+
+    /// `/api/v1/lan/…` other than signing in: the code and the signed-in
+    /// devices (this PC), signing out (another device). `None` for other
+    /// paths.
+    fn lan_answer(&self, method: &str, path: &str, asker: &Asker) -> Option<Answer> {
+        let rest = path.strip_prefix("/api/v1/lan/")?;
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        Some(match (asker, method, rest) {
+            (Asker::Pc, "POST", "code") => match self.lan.open_code(now) {
+                Ok((code, expires_s)) => ok(&json!({ "code": code, "expires_s": expires_s })),
+                Err(refused) => error(refused.status, &refused.text),
+            },
+            (Asker::Pc, "DELETE", "code") => {
+                self.lan.cancel_code();
+                ok(&json!({}))
+            }
+            (Asker::Pc, "DELETE", id) => match id.strip_prefix("sessions/") {
+                Some(id) if self.lan.remove(id, now, wall) => ok(&json!({})),
+                _ => error(404, "not found"),
+            },
+            (Asker::Lan(id), "POST", "sign-out") => {
+                self.lan.remove(id, now, wall);
+                let mut answer = ok(&json!({}));
+                answer.headers.push(("Set-Cookie", lan::cleared_cookie()));
+                answer
+            }
+            (Asker::Pc, _, "code") | (Asker::Lan(_), _, "sign-out") => {
+                error(405, "method not allowed")
+            }
+            (Asker::Lan(_), _, _) => error(403, lan::ONLY_HERE),
+            _ => error(404, "not found"),
+        })
+    }
+
+    /// `POST /api/v1/lan/sign-in` `{"code": "123456"}` from another device.
+    fn sign_in(&self, request: &Incoming, peer: IpAddr) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SignIn {
+            code: String,
+        }
+        if request.method != "POST" {
+            return error(405, "method not allowed");
+        }
+        let Ok(body) = serde_json::from_slice::<SignIn>(&request.body) else {
+            return error(400, "send {\"code\": \"123456\"}");
+        };
+        if body.code.len() > 16 {
+            return error(400, "The code is 6 digits");
+        }
+        let agent = header(&request.headers, "User-Agent");
+        let result = self
+            .lan
+            .sign_in(peer, &body.code, agent, Instant::now(), SystemTime::now());
+        match result {
+            Ok(secret) => {
+                let mut answer = ok(&json!({ "signed_in": true }));
+                answer
+                    .headers
+                    .push(("Set-Cookie", lan::session_cookie(&secret)));
+                answer
+            }
+            Err(SignInError::Throttled(seconds)) => {
+                let minutes = seconds.div_ceil(60);
+                let mut answer = error(
+                    429,
+                    &format!(
+                        "Too many tries from this device. Try again in {minutes} minute{}.",
+                        if minutes == 1 { "" } else { "s" }
+                    ),
+                );
+                answer.headers.push(("Retry-After", seconds.to_string()));
+                answer
+            }
+            Err(SignInError::NoCode) => error(
+                403,
+                "No code is open. On the PC, open Roamba, then Network \u{2192} \u{201c}Sign in a phone or tablet\u{201d}.",
+            ),
+            Err(SignInError::Wrong(0)) => error(
+                403,
+                "That code isn't right, and it can't be used any more. Ask the PC for a new one.",
+            ),
+            Err(SignInError::Wrong(left)) => error(
+                403,
+                &format!(
+                    "That code isn't right. {left} more tr{} with this code.",
+                    if left == 1 { "y" } else { "ies" }
+                ),
+            ),
+        }
     }
 
     fn authorized(&self, headers: &[(String, String)]) -> bool {
@@ -864,6 +1102,33 @@ pub fn sse_head() -> String {
 // Helpers
 // =============================================================================
 
+/// The HTTPS port for other devices: the window's port + 1 (47801).
+#[must_use]
+pub fn lan_port(port: u16) -> u16 {
+    port.checked_add(1).unwrap_or(port - 1)
+}
+
+/// The sign-in path, only over the network.
+const SIGN_IN: &str = "/api/v1/lan/sign-in";
+
+/// `url` without its query.
+fn path_of(url: &str) -> &str {
+    url.split_once('?').map_or(url, |(p, _)| p)
+}
+
+impl Reply {
+    /// This reply if it is one of the page's files or a refusal; else 401
+    /// (for a request from another device without a session).
+    fn only_files(self) -> Self {
+        match self {
+            Self::Answer(answer) if answer.status != 200 || answer.content_type != Some(JSON) => {
+                Self::Answer(answer)
+            }
+            _ => Self::Answer(error(401, "Sign in with the code shown on the PC")),
+        }
+    }
+}
+
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -1011,7 +1276,7 @@ fn serve(window: &Window, mut request: tiny_http::Request, slot: Slot) {
         Reply::Events => match window.stream_slot() {
             Some(stream) => {
                 drop(slot);
-                stream_events(window, request.into_writer());
+                stream_events(window, request.into_writer(), &Asker::Pc);
                 drop(stream);
             }
             None => respond(request, error(503, "too many Roamba windows are open")),
@@ -1029,8 +1294,9 @@ fn handle_and_wipe(window: &Window, incoming: &mut Incoming) -> Reply {
 }
 
 /// Sends the state about once a second and each new log line, until the
-/// client goes away.
-fn stream_events(window: &Window, mut out: Box<dyn Write + Send>) {
+/// client goes away (or, for another device, its session ends or the
+/// window is closed to the network).
+pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, asker: &Asker) {
     let send = |out: &mut Box<dyn Write + Send>, text: &str| {
         out.write_all(text.as_bytes()).and_then(|()| out.flush())
     };
@@ -1041,8 +1307,13 @@ fn stream_events(window: &Window, mut out: Box<dyn Write + Send>) {
     let mut seq = logs.last_seq();
     let mut next_state = Instant::now();
     loop {
+        if let Asker::Lan(id) = asker {
+            if !window.lan.alive(id, SystemTime::now()) || !window.lan.status().running {
+                return;
+            }
+        }
         if Instant::now() >= next_state {
-            let frame = sse_frame("state", &window.state_json().to_string());
+            let frame = sse_frame("state", &window.state_json_for(asker).to_string());
             if send(&mut out, &frame).is_err() {
                 return;
             }
@@ -1233,6 +1504,233 @@ mod tests {
         }
         let state = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
         assert!(state.headers.iter().all(|(n, _)| *n != "Set-Cookie"));
+    }
+
+    /// A window open to the network as `192.168.1.20:47801`.
+    fn lan_window() -> Window {
+        let w = window();
+        w.lan.set_status(
+            lan::Status {
+                running: true,
+                names: vec!["gaming-pc".into(), "192.168.1.20".into()],
+                ..lan::Status::default()
+            },
+            None,
+        );
+        w
+    }
+
+    /// A request from another device to `192.168.1.20:47801`.
+    fn lan_request(method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Incoming {
+        let mut r = request(method, url, headers, body);
+        r.headers[0].1 = "192.168.1.20:47801".into();
+        r
+    }
+
+    const PHONE: &str = "192.168.1.30";
+    const LAN_ORIGIN: (&str, &str) = ("Origin", "https://192.168.1.20:47801");
+
+    /// Signs a phone in; its `Cookie` header.
+    fn signed_in(w: &Window) -> String {
+        let (code, _) = w.lan.open_code(Instant::now()).unwrap();
+        let reply = answer(w.handle_lan(
+            &lan_request(
+                "POST",
+                "/api/v1/lan/sign-in",
+                &[LAN_ORIGIN],
+                &format!("{{\"code\":\"{code}\"}}"),
+            ),
+            PHONE.parse().unwrap(),
+        ));
+        assert_eq!(reply.status, 200);
+        let (_, cookie) = reply
+            .headers
+            .iter()
+            .find(|(n, _)| *n == "Set-Cookie")
+            .unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn the_network_needs_a_sign_in_and_its_own_host_and_origin() {
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        // The page itself, yes; the API, not without a session.
+        assert_eq!(
+            answer(w.handle_lan(&lan_request("GET", "/", &[], ""), peer)).status,
+            200
+        );
+        let refused = answer(w.handle_lan(&lan_request("GET", "/api/v1/state", &[], ""), peer));
+        assert_eq!(refused.status, 401);
+        assert_eq!(body(&refused)["sign_in"], true);
+        // Not the window token either.
+        let refused = answer(w.handle_lan(&lan_request("GET", "/api/v1/state", &[AUTH], ""), peer));
+        assert_eq!(refused.status, 401);
+        // The local host or another one, refused.
+        for host in [
+            "127.0.0.1:47800",
+            "127.0.0.1:47801",
+            "192.168.1.20:47800",
+            "evil.example:47801",
+        ] {
+            let mut r = lan_request("GET", "/", &[], "");
+            r.headers[0].1 = host.into();
+            assert_eq!(answer(w.handle_lan(&r, peer)).status, 403, "{host}");
+        }
+
+        let cookie = signed_in(&w);
+        let with = |method: &str, url: &str, extra: &[(&str, &str)], body: &str| {
+            let mut headers = vec![("Cookie", cookie.as_str())];
+            headers.extend_from_slice(extra);
+            answer(w.handle_lan(&lan_request(method, url, &headers, body), peer))
+        };
+        let state = with("GET", "/api/v1/state", &[], "");
+        assert_eq!(state.status, 200);
+        let lan = &body(&state)["lan"];
+        assert_eq!(lan["here"], "lan");
+        assert!(
+            lan.get("sessions").is_none(),
+            "other devices aren't listed to a phone"
+        );
+        assert!(lan.get("code_open_s").is_none());
+        // Changes need the HTTPS origin.
+        assert_eq!(with("PATCH", "/api/v1/settings", &[], "{}").status, 403);
+        assert_eq!(
+            with(
+                "PATCH",
+                "/api/v1/settings",
+                &[("Origin", "http://192.168.1.20:47801")],
+                "{}"
+            )
+            .status,
+            403
+        );
+        assert_eq!(
+            with(
+                "PATCH",
+                "/api/v1/settings",
+                &[("Origin", "https://evil.example")],
+                "{}"
+            )
+            .status,
+            403
+        );
+        let changed = with(
+            "PATCH",
+            "/api/v1/settings",
+            &[LAN_ORIGIN],
+            r#"{"general":{"theme":"light"}}"#,
+        );
+        assert_eq!(changed.status, 200, "{:?}", body(&changed));
+
+        // Signing out ends the session and clears the cookie.
+        let out = with("POST", "/api/v1/lan/sign-out", &[LAN_ORIGIN], "");
+        assert_eq!(out.status, 200);
+        assert!(out
+            .headers
+            .iter()
+            .any(|(n, v)| *n == "Set-Cookie" && v.contains("Max-Age=0")));
+        assert_eq!(with("GET", "/api/v1/state", &[], "").status, 401);
+    }
+
+    #[test]
+    fn what_only_this_pc_may_do_is_refused_over_the_network() {
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let cookie = signed_in(&w);
+        for (method, url) in [
+            ("POST", "/api/v1/pairings/export"),
+            ("POST", "/api/v1/pairings/import"),
+            ("POST", "/api/v1/settings/reset"),
+            ("POST", "/api/v1/boards/E/flash"),
+            ("POST", "/api/v1/computers"),
+            ("POST", "/api/v1/computers/join-code"),
+            ("DELETE", "/api/v1/computers/0123456789abcdef"),
+            ("POST", "/api/v1/lan/code"),
+            ("DELETE", "/api/v1/lan/sessions/0123456789abcdef"),
+            ("POST", "/api/v1/somewhere-new"),
+        ] {
+            let reply = answer(w.handle_lan(
+                &lan_request(method, url, &[("Cookie", &cookie), LAN_ORIGIN], "{}"),
+                peer,
+            ));
+            assert_eq!(reply.status, 403, "{method} {url}");
+            assert_eq!(body(&reply)["error"], "Only on this PC", "{method} {url}");
+        }
+        // Without a session too, and before anything else.
+        let reply = answer(w.handle_lan(
+            &lan_request("POST", "/api/v1/settings/reset", &[LAN_ORIGIN], ""),
+            peer,
+        ));
+        assert_eq!(reply.status, 403);
+    }
+
+    #[test]
+    fn this_pc_shows_the_code_and_signed_in_devices() {
+        let w = lan_window();
+        // Signing in is only over the network.
+        let local = answer(w.handle(&request(
+            "POST",
+            "/api/v1/lan/sign-in",
+            &[AUTH],
+            r#"{"code":"123456"}"#,
+        )));
+        assert_eq!(local.status, 404);
+        // The code is asked for with the token, and shown only in the answer.
+        assert_eq!(
+            answer(w.handle(&request("POST", "/api/v1/lan/code", &[], ""))).status,
+            401
+        );
+        let code = answer(w.handle(&request("POST", "/api/v1/lan/code", &[AUTH], "")));
+        assert_eq!(code.status, 200);
+        let digits = body(&code)["code"].as_str().unwrap().to_owned();
+        let state = w.state_json();
+        assert!(!state.to_string().contains(&digits));
+        assert_eq!(state["lan"]["code_open_s"], 120);
+        assert_eq!(state["lan"]["here"], "pc");
+
+        let reply = answer(w.handle_lan(
+            &lan_request(
+                "POST",
+                "/api/v1/lan/sign-in",
+                &[
+                    LAN_ORIGIN,
+                    ("User-Agent", "Mozilla/5.0 (Linux; Android 15) Chrome/131.0"),
+                ],
+                &format!("{{\"code\":\"{digits}\"}}"),
+            ),
+            PHONE.parse().unwrap(),
+        ));
+        assert_eq!(reply.status, 200);
+        let sessions = w.state_json()["lan"]["sessions"].clone();
+        assert_eq!(sessions[0]["agent"], "Chrome on Android");
+        assert_eq!(sessions[0]["ip"], PHONE);
+        let id = sessions[0]["id"].as_str().unwrap();
+        let removed = answer(w.handle(&request(
+            "DELETE",
+            &format!("/api/v1/lan/sessions/{id}"),
+            &[AUTH],
+            "",
+        )));
+        assert_eq!(removed.status, 200);
+        assert_eq!(w.state_json()["lan"]["sessions"], json!([]));
+
+        // A wrong code says how many tries are left.
+        answer(w.handle(&request("POST", "/api/v1/lan/code", &[AUTH], "")));
+        let wrong = answer(w.handle_lan(
+            &lan_request(
+                "POST",
+                "/api/v1/lan/sign-in",
+                &[LAN_ORIGIN],
+                r#"{"code":"abc"}"#,
+            ),
+            PHONE.parse().unwrap(),
+        ));
+        assert_eq!(wrong.status, 403);
+        assert!(body(&wrong)["error"]
+            .as_str()
+            .unwrap()
+            .contains("4 more tries"));
     }
 
     #[test]
