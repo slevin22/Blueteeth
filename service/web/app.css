@@ -15,9 +15,11 @@ h1,h2,h3,p{margin:0}
 code,.mono{font-family:ui-monospace,Consolas,monospace}
 .boot{padding:24px;color:var(--muted)}
 
-/* Page frame: nav and main stretch to the same height, panels end on the same line. */
+/* Page frame: main fills at least the window; the nav is the window's height (below). */
 .app{min-height:100vh;padding:12px;display:flex;gap:12px;align-items:stretch}
 .nav{flex:none;width:72px;background:var(--panel);color:var(--muted);border-radius:32px 12px 12px 12px;padding:14px 6px;display:flex;flex-direction:column;gap:4px}
+/* Wide windows: the bar stays put while a long page scrolls, the window's height less the frame. */
+.nav{position:sticky;top:12px;align-self:flex-start;height:calc(100vh - 24px);height:calc(100dvh - 24px);overflow-y:auto}
 .logo{display:grid;place-items:center;height:56px;margin-bottom:6px}
 .navi{height:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;border-radius:10px;color:var(--muted)}
 .navi:hover{background:var(--raised)}
@@ -309,7 +311,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .app{flex-direction:column-reverse;padding:8px;gap:8px}
   .main{gap:8px}
   .row,.col{gap:8px}
-  .nav{width:auto;flex-direction:row;overflow-x:auto;border-radius:12px 12px 12px 32px;padding:6px;position:sticky;bottom:8px;z-index:5}
+  .nav{width:auto;flex-direction:row;overflow-x:auto;border-radius:12px 12px 12px 32px;padding:6px;position:sticky;top:auto;bottom:8px;z-index:5;height:auto;align-self:stretch;overflow-y:visible}
   .logo,.navx{display:none}
   .nav{overflow:visible;justify-content:space-between}
   .navi{flex:1 1 0;min-width:0;height:50px}
