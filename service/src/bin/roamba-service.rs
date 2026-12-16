@@ -24,6 +24,7 @@ use std::error::Error;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -348,19 +349,24 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Sends the host's output reports and the latency `PING`s to the node,
-/// until every sender is gone.
+/// until every sender is gone or the tunnel fails. A failure sets `failed`,
+/// which ends the node's session, so the node is found again and reopened
+/// (it may have restarted).
 fn run_writer(
     node: String,
     mut writer: LinkWriter,
     outputs: mpsc::Receiver<Message>,
     sync: Arc<Mutex<ClockSync>>,
+    failed: Arc<AtomicBool>,
 ) {
     for message in outputs {
         if let Message::Ping { cookie } = message {
             lock_sync(&sync).ping_sent(cookie, host_us());
         }
         if let Err(e) = writer.send(&message) {
-            warn!("node {node}: can't send {message:?}: {e}");
+            warn!("node {node}: can't send {message:?}: {e}; closing the tunnel");
+            failed.store(true, Ordering::Relaxed);
+            return;
         }
     }
 }
@@ -384,7 +390,9 @@ fn run_node(
     let sync = Arc::new(Mutex::new(ClockSync::default()));
     let writer_node = node.to_owned();
     let writer_sync = sync.clone();
-    thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync));
+    let failed = Arc::new(AtomicBool::new(false));
+    let writer_failed = failed.clone();
+    thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync, writer_failed));
 
     let mut devices: HashMap<u8, (DeviceHandle, Converter)> = HashMap::new();
     let mut pairs: Pairs = Vec::new();
@@ -395,6 +403,9 @@ fn run_node(
     let mut requests = ReportRequests::default();
     let mut can_get_reports = false;
     let result = loop {
+        if failed.load(Ordering::Relaxed) {
+            break Err("can't write to the node".into());
+        }
         let now = Instant::now();
         if now >= next_ping {
             cookie = cookie.wrapping_add(1);
@@ -431,7 +442,12 @@ fn run_node(
             }
         }
         let wake = devices.values().filter_map(|(_, c)| c.wake_at()).min();
-        let wait = next_ping.min(next_stats).min(now + READ_WAIT);
+        // The stats deadline counts only when stats are on: otherwise it
+        // stays in the past and the read would never wait (or read) again.
+        let mut wait = next_ping.min(now + READ_WAIT);
+        if options.stats {
+            wait = wait.min(next_stats);
+        }
         let wait = wake.map_or(wait, |at| wait.min(at.max(now)));
         let frame = match reader.next(wait) {
             Ok(Some(frame)) => frame,

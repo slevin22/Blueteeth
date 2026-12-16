@@ -40,6 +40,9 @@ const READ_TIMEOUT: Duration = Duration::from_millis(50);
 /// How long [`fence`] waits for its `PONG`.
 pub const FENCE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long [`fence`] reads off the node's backlog before asking anything.
+pub const DRAIN_TIME: Duration = Duration::from_millis(250);
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -157,12 +160,24 @@ pub fn open(node: &nusb::DeviceInfo) -> Result<(LinkReader, LinkWriter), LinkErr
 /// [`LinkError::NoFence`] if no `PONG` comes within [`FENCE_TIMEOUT`], or
 /// a USB error.
 pub fn fence(reader: &mut LinkReader, writer: &mut LinkWriter) -> Result<FenceStats, LinkError> {
+    // Take in the node's backlog first. While no one read, its send queue
+    // filled up, and answers it makes while the queue is full are dropped:
+    // the PONG and the device list (SYNC) would be lost.
+    let mut old_frames = 0;
+    let drain_until = Instant::now() + DRAIN_TIME;
+    while Instant::now() < drain_until {
+        if reader.next(drain_until)?.is_some() {
+            old_frames += 1;
+        }
+    }
     let cookie = now_us() ^ 0x5A5A_0000;
     writer.send(&Message::Ping { cookie })?;
     writer.send(&Message::Sync)?;
     let deadline = Instant::now() + FENCE_TIMEOUT;
-    let mut old_frames = 0;
-    while let Some(frame) = reader.next(deadline)? {
+    while Instant::now() < deadline {
+        let Some(frame) = reader.next(deadline)? else {
+            break;
+        };
         let answer = Message::decode(frame.kind, &frame.payload);
         if matches!(answer, Ok(Message::Pong { cookie: c, .. }) if c == cookie) {
             reader.lost = 0; // gaps before the fence don't count
@@ -189,13 +204,19 @@ impl LinkReader {
                 self.track_seq(frame.seq);
                 return Ok(Some(frame));
             }
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
+            // Read before checking the deadline, so a deadline already
+            // past still takes in what has arrived instead of starving.
             match self.reader.read(&mut buffer) {
                 Ok(count) => self.frames.push(&buffer[..count]),
                 Err(e) if e.kind() == ErrorKind::TimedOut => {}
                 Err(e) => return Err(e.into()),
+            }
+            if let Some(frame) = self.frames.next_frame() {
+                self.track_seq(frame.seq);
+                return Ok(Some(frame));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
             }
         }
     }
