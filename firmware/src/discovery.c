@@ -21,8 +21,15 @@
 // Constants
 // =============================================================================
 
+// Devices a scan keeps. Fewer on the ESP32, whose RAM is short with Wi-Fi on
+// (docs/esp32.md, "Memory").
+#if ROAMBT_ESP32
+#define DISCOVERY_MAX_DEVICES 32
+#else
+#define DISCOVERY_MAX_DEVICES 64
+#endif
+
 enum {
-    DISCOVERY_MAX_DEVICES = 64,
     DISCOVERY_MAX_NAME    = TUNNEL_MAX_NAME,
     DISCOVERY_PRINT_NAME  = 31, // console lines stay short
 

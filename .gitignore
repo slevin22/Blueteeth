@@ -6,6 +6,9 @@
 /firmware/esp32-test/build/
 /firmware/esp32-test/sdkconfig
 /firmware/esp32-test/sdkconfig.old
+/firmware/esp32/build/
+/firmware/esp32/sdkconfig
+/firmware/esp32/sdkconfig.old
 
 # Serial logs and bond exports can contain keys (standards §1.2).
 *.log

@@ -1,0 +1,73 @@
+# Roam BT node on the original ESP32 (docs/esp32.md). Only it has Bluetooth
+# Classic, which PlayStation and Switch controllers need.
+CONFIG_IDF_TARGET="esp32"
+
+# Bluetooth: the controller only (BTstack is the host), Classic and LE.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+CONFIG_BT_CONTROLLER_ENABLED=y
+CONFIG_BTDM_CTRL_MODE_BTDM=y
+CONFIG_BTDM_CTRL_HCI_MODE_VHCI=y
+CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN=7
+CONFIG_BTDM_CTRL_BLE_MAX_CONN=9
+CONFIG_BTDM_CTRL_PINNED_TO_CORE_0=y
+
+# Wi-Fi and Bluetooth share the radio (software coexistence).
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_FREERTOS_HZ=1000
+
+# Two update slots of 1.875 MB in 4 MB of flash (partitions.csv), and a new
+# image starts on trial: the node confirms it once it reaches the service,
+# else the bootloader goes back (docs/ota.md).
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# The console UART is also the tunnel to the PC (main/serial_link.c): the
+# bootloader stays quiet, so a node restarting doesn't spill text into it.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# lwIP's raw API, as on the Pico, with the core lock that the BTstack run
+# loop holds while it works (main/big_lock.c).
+CONFIG_LWIP_TCPIP_CORE_LOCKING=y
+# Not for input: the Wi-Fi driver would then wait for the run loop (main/big_lock.c).
+CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=n
+CONFIG_LWIP_MAX_ACTIVE_TCP=8
+CONFIG_LWIP_MAX_UDP_PCBS=8
+CONFIG_LWIP_IPV6=n
+
+# The crypto the Wi-Fi link and update signatures use (config/mbedtls_config.h
+# on the Pico): ChaCha20-Poly1305, X25519, P-256 ECDSA, SHA-256 and HMAC.
+CONFIG_MBEDTLS_CHACHA20_C=y
+CONFIG_MBEDTLS_POLY1305_C=y
+CONFIG_MBEDTLS_CHACHAPOLY_C=y
+CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=y
+CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED=y
+CONFIG_MBEDTLS_ECDSA_C=y
+CONFIG_MBEDTLS_ECDH_C=y
+
+# Wi-Fi plus Classic and LE overflow the ESP32's IRAM: keep these in flash
+# (the ESP32 test, docs/esp32.md).
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_LWIP_IRAM_OPTIMIZATION=n
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+
+# The node's watchdog (main/ota_esp32.c): the BTstack task, fed every second;
+# 8 s without, and the node restarts.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=8
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+
+# RAM: ESP-IDF's assertion messages sit in RAM; silent asserts still stop the
+# node (and the watchdog restarts it). Size-optimised code fits IRAM better.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_HAL_ASSERTION_SILENT=y
