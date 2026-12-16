@@ -183,16 +183,17 @@ function focusPage(preferMarked) {
 }
 
 // What identifies a control well enough to find it again after the page is rebuilt.
+const labelOf = (e) => e.getAttribute('aria-label') || (e.textContent || '').trim();
 function focusKey(el) {
-  return { id: el.id || null, tag: el.nodeName, label: el.getAttribute('aria-label') || (el.textContent || '').trim(), dialog: !!el.closest('[role="alertdialog"]') };
+  const label = labelOf(el);
+  const same = Array.from(root.querySelectorAll(el.nodeName)).filter((e) => labelOf(e) === label);
+  return { id: el.id || null, tag: el.nodeName, label, nth: same.indexOf(el), dialog: !!el.closest('[role="alertdialog"]') };
 }
 function findByKey(k) {
   if (!k) return null;
   if (k.id) { const e = document.getElementById(k.id); if (e && root.contains(e)) return e; }
-  for (const e of root.querySelectorAll(k.tag)) {
-    if ((e.getAttribute('aria-label') || (e.textContent || '').trim()) === k.label && !e.disabled) return e;
-  }
-  return null;
+  const same = Array.from(root.querySelectorAll(k.tag)).filter((e) => labelOf(e) === k.label && !e.disabled);
+  return same[Math.max(0, Math.min(k.nth, same.length - 1))] || null;
 }
 let opener = null; // the control that opened the confirm now showing
 

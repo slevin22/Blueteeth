@@ -1,6 +1,6 @@
-import { store, post, updateNode, flashBoard, LAN, ONLY_HERE } from '../api.js';
-import { h, s, mark, notice, checkIcon, nodeName, realNodes } from '../dom.js';
-import { newestFirmware, isOlder, updateInfo } from './nodes.js';
+import { store, flashBoard, LAN, ONLY_HERE } from '../api.js';
+import { h, s, mark, notice, checkIcon, triIcon, nodeName, realNodes } from '../dom.js';
+import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, WIFI_UPDATE_RISK } from './nodes.js';
 
 const STEPS = [
   ['Check the board', 'A Pimoroni Pico Plus 2 W. Other boards aren’t supported yet.'],
@@ -112,36 +112,30 @@ export default function firmware({ chip }) {
         h('li', null, 'Then copy ', h('code', { class: 'mono' }, 'roamba_m4.uf2'), ' onto it. The drive disappears again and the node starts, with Roamba running so it keeps the new firmware.'),
         h('li', null, 'No drive at all? Try another cable or USB port, and hold BOOTSEL until it’s fully plugged in.'))));
 
+  // Every Roamba service with this window updates nodes itself (features.ota); without it, by hand.
   const list = h('section', { class: 'panel c-br col3', 'aria-labelledby': 'up-h' },
     h('h2', { id: 'up-h', class: 'h2' }, 'Your nodes'),
     st.nodes.length ? st.nodes.map((n) => {
       const old = isOlder(n.firmware, newest);
-      if (ota) {
-        const u = updateInfo(st, n);
-        const can = old && n.plugged_in && st.firmware_available && !isOlder(n.firmware, '0.9.0');
-        const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
-        return h('div', { class: 'frow' },
-          mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
-          h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
-            h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · not plugged in')),
-            u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
-          can
-            ? h('button', { type: 'button', class: 'act solid', disabled: busy, onclick: () => { updateNode(n.serial); } }, 'Update')
-            : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Unreachable' : old ? 'Flash by USB once' : 'Up to date'));
-      }
-      return h('div', { class: 'frow' },
+      const u = updateInfo(st, n);
+      const can = ota && old && n.plugged_in && st.firmware_available && !isOlder(n.firmware, '0.9.0');
+      const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
+      const ask = can ? updateAsk(st, n) : null;
+      return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
-          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · not plugged in'))),
-        old && n.plugged_in
-          ? h('button', { type: 'button', class: 'act solid', disabled: !flashing, title: flashing ? null : 'Not ready yet', onclick: () => post('/nodes/' + n.serial + '/update', {}, 'node:' + n.serial) }, 'Update')
-          : h('span', { class: 'sm muted' }, n.plugged_in ? 'Up to date' : 'Unreachable'));
+          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · not plugged in')),
+          // Next to the button, so it is seen before updating, on a phone too.
+          can && n.link === 'wifi' ? h('span', { class: 'sm block warnt' }, triIcon(11), ' ' + WIFI_UPDATE_RISK) : null,
+          u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
+        can ? (ask ? h('span') : updateButton(n, 'Update', busy))
+          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Unreachable' : !old ? 'Up to date' : ota ? 'Flash by USB once' : 'Flash by hand'),
+        ask);
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
-    ota && st.nodes.some((x) => x.link === 'wifi') ? notice('Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.', 'warn') : null,
     ota ? signingNote(st) : null,
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
-      : !flashing ? notice('Updating a node from this window isn’t ready yet. Until then, flash the new .uf2 by hand (see the guide).') : null,
-    h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.'));
+      : notice('This Roamba service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Roamba on this PC.', 'info'),
+    h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect in another room meanwhile.'));
 
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, guide, list));
 }

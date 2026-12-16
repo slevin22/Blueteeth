@@ -421,3 +421,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .toolfld .filefld{width:100%;max-width:400px;padding:4px 8px;height:auto;min-height:32px}
 .okline{color:var(--ok)}
 .phead>.okline,.phead>.notice{flex-basis:100%;margin:0}
+
+/* An inline confirm across a firmware row (an update that drops devices, or goes over Wi-Fi) */
+.frow>.confirm{grid-column:1/-1;max-width:none;text-align:left;margin-left:0}
+.frow .warnt svg{vertical-align:-1px}

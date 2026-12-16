@@ -28,7 +28,7 @@ export function updateInfo(st, n) {
   switch (u.state) {
     case 'sending': return { state: u.state, percent: u.percent, text: 'Sending firmware ' + to + '… ' + u.percent + ' %', kind: 'busy' };
     case 'verifying': return { state: u.state, percent: 100, text: 'Sent. The node is checking the firmware…', kind: 'busy' };
-    case 'restarting': return { state: u.state, percent: 100, text: 'The node is restarting into ' + to + '. Its devices drop for a moment.', kind: 'busy' };
+    case 'restarting': return { state: u.state, percent: 100, text: 'The node is restarting into ' + to + '. Its devices drop for a few seconds.', kind: 'busy' };
     case 'confirming': return { state: u.state, percent: 100, text: 'Confirming… The node is back on ' + to + ' and has about a minute to keep it, or it goes back to the old firmware.', kind: 'busy' };
     case 'done': return { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
     case 'failed': return { state: u.state, percent: 0, text: 'Update failed. ' + (u.error || 'Try again.') + (u.error && !/[.!?]$/.test(u.error) ? '.' : ''), kind: 'bad' };
@@ -135,6 +135,28 @@ function cardUpdate(st, n) {
     h('span', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : 'muted') }, words[u.state] || u.text));
 }
 
+export const WIFI_UPDATE_RISK = 'Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.';
+
+// An update that risks something (over Wi-Fi, or with devices connected that will drop) asks first, inline,
+// like Forget and Restart. Used here and on the Firmware page.
+export function updateButton(n, label, busy) {
+  const risky = n.link === 'wifi' || n.devices > 0;
+  return h('button', { type: 'button', class: 'act solid', disabled: busy,
+    onclick: () => { if (risky) { store.ui.updateAsk = n.serial; emit(); } else updateNode(n.serial); } }, label);
+}
+export function updateAsk(st, n) {
+  if (store.ui.updateAsk !== n.serial) return null;
+  const name = n.name || 'this node';
+  const wifi = n.link === 'wifi';
+  const why = [];
+  if (wifi) why.push(WIFI_UPDATE_RISK);
+  if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
+  return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Update ' + name + (wifi ? ' over Wi-Fi' : '') + '?', 'aria-describedby': 'upd-why-' + n.serial },
+    h('span', { id: 'upd-why-' + n.serial }, h('b', null, 'Update ' + name + ' to ' + st.firmware_available + (wifi ? ' over Wi-Fi' : '') + '? '), why.join(' ')),
+    h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.updateAsk = null; updateNode(n.serial); } }, wifi ? 'Update over Wi-Fi' : 'Update'),
+    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.updateAsk = null; emit(); } }, 'Not now'));
+}
+
 // Firmware: the version, the update button when the service has a newer one, progress and the result.
 function updateSection(st, n) {
   const avail = st.firmware_available;
@@ -151,11 +173,12 @@ function updateSection(st, n) {
     !avail ? h('p', { class: 'sm muted' }, 'No node firmware to install on this PC.') : null,
     newer && !n.plugged_in ? notice('Connect the node, by USB or Wi-Fi, to update it.', 'info') : null,
     newer && n.plugged_in && tooOld ? notice('This node\'s firmware can\'t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see the Firmware page); after that, updates come from here.', 'info') : null,
-    newer && n.plugged_in && !tooOld ? h('div', { class: 'wrap gap8' },
-      h('button', { type: 'button', class: 'act solid', disabled: running, onclick: () => { updateNode(n.serial); } }, 'Update to ' + avail),
-      h('span', { class: 'sm muted' }, 'Over ' + linkName(n) + '. Controllers stay connected while it sends, then drop for a moment while the node restarts.')) : null,
+    // The Wi-Fi warning comes before the button, so it is next to it on a phone too.
+    newer && n.plugged_in && !tooOld && n.link === 'wifi' ? notice(WIFI_UPDATE_RISK, 'warn') : null,
     newer && n.plugged_in && !tooOld && st.firmware_signing && !st.firmware_signing.key && !isOlder(n.firmware, st.firmware_signing.first_signed) ? notice('Make a signing key first: run `' + st.firmware_signing.command + '` on this PC. This node takes only updates signed by it.', 'warn') : null,
-    newer && n.plugged_in && !tooOld && n.link === 'wifi' ? notice('Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.', 'warn') : null,
+    newer && n.plugged_in && !tooOld ? (updateAsk(st, n) || h('div', { class: 'wrap gap8' },
+      updateButton(n, 'Update to ' + avail, running),
+      h('span', { class: 'sm muted' }, 'Over ' + linkName(n) + '. Controllers stay connected while it sends, then drop for a few seconds while the node restarts.'))) : null,
     u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
     u.text ? h('p', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : u.kind === 'ok' ? 'strong' : 'muted'), role: u.kind === 'bad' ? 'alert' : 'status' }, u.text) : null);
 }
@@ -165,7 +188,19 @@ function bluetoothSection(st, n) {
   const bt = bluetoothInfo(n);
   const local = store.ui.bluetooth[n.serial];
   const sending = !!(local && local.state === 'sending');
-  const pick = (v) => { if ((v === 'on') !== bt.wanted) setNodeBluetooth(n.serial, v === 'on'); };
+  const ask = store.ui.btAsk === n.serial;
+  // Off with devices connected through it disconnects them: ask first.
+  const pick = (v) => {
+    if ((v === 'on') === bt.wanted) return;
+    if (v === 'off' && n.plugged_in && n.devices > 0) { store.ui.btAsk = n.serial; emit(); return; }
+    setNodeBluetooth(n.serial, v === 'on');
+  };
+  const name = n.name || 'this node';
+  const confirm = ask ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Turn Bluetooth off on ' + name + '?', 'aria-describedby': 'bt-why-' + n.serial },
+    h('span', { id: 'bt-why-' + n.serial }, h('b', null, 'Turn Bluetooth off on ' + name + '? '),
+      'The ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it disconnect now, and no controllers connect through it until you turn it back on.'),
+    h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.btAsk = null; setNodeBluetooth(n.serial, false); } }, 'Turn off'),
+    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.btAsk = null; emit(); } }, 'Keep it on')) : null;
   let status = null;
   if (local && local.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, local.msg);
   else if (sending) status = h('p', { class: 'sm muted', role: 'status' }, 'Saving…');
@@ -176,6 +211,7 @@ function bluetoothSection(st, n) {
   return h('div', { class: 'wifibox', 'data-key': 'bt-' + n.serial, 'aria-labelledby': 'bt-h' },
     h('h3', { id: 'bt-h', class: 'h3' }, 'Bluetooth'),
     group({ label: 'Bluetooth', disabled: bt.unsupported || sending, value: bt.wanted ? 'on' : 'off', onPick: pick, options: [['on', 'On'], ['off', 'Off']] }),
+    confirm,
     h('p', { class: 'sm muted' }, 'Off: no controllers connect through this node. It stays off after restarts.' + drops),
     bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware box.', 'info') : null,
     status);
