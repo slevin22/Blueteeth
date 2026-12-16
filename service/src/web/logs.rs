@@ -8,11 +8,16 @@
 //! `%ProgramData%\Roamba\logs\`, deleting files older than that many days
 //! (0: no files). Nothing the service logs at any level carries keys,
 //! passwords or the window token: their types print without them.
+//!
+//! Control characters in a line (from a device's name, say) are written as
+//! escapes (`\n`, `\u{85}`), on the console, in the ring and in the files,
+//! so text from outside can't forge a line of its own.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -104,6 +109,10 @@ impl LogRing {
 
     /// Adds a line and wakes the streams waiting for one.
     pub fn push(&self, level: &'static str, text: String) {
+        let text = match escape_controls(&text) {
+            Cow::Borrowed(_) => text,
+            Cow::Owned(escaped) => escaped,
+        };
         let node = node_serial(&text).map(str::to_owned);
         let mut ring = self.lock();
         ring.last_seq += 1;
@@ -174,19 +183,16 @@ impl LogRing {
         if files.open.as_ref().is_none_or(|(open, _)| *open != day) {
             files.open = None;
             prune(&dir, day, files.keep_days);
-            if fs::create_dir_all(&dir).is_err() {
+            if crate::private_files::create_dir(&dir).is_err() {
                 return;
             }
-            let opened = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join(file_name(day)));
-            match opened {
+            match open_log(&dir.join(file_name(day))) {
                 Ok(file) => files.open = Some((day, file)),
                 Err(_) => return,
             }
         }
         if let Some((_, file)) = &mut files.open {
+            let text = escape_controls(text);
             let _ = writeln!(file, "{} {:5} {text}", rfc3339(now), level.to_uppercase());
         }
     }
@@ -247,12 +253,28 @@ impl Log for Capture {
 
     fn log(&self, record: &Record<'_>) {
         let printed = self.inner.matches(record);
-        if printed {
-            self.inner.log(record);
+        let kept = kept(record.metadata(), self.ring.detailed());
+        if !printed && !kept {
+            return;
         }
-        if kept(record.metadata(), self.ring.detailed()) {
+        let text = record.args().to_string();
+        let text = match escape_controls(&text) {
+            Cow::Borrowed(_) => text,
+            Cow::Owned(escaped) => escaped,
+        };
+        if printed {
+            self.inner.log(
+                &Record::builder()
+                    .args(format_args!("{text}"))
+                    .metadata(record.metadata().clone())
+                    .module_path(record.module_path())
+                    .file(record.file())
+                    .line(record.line())
+                    .build(),
+            );
+        }
+        if kept {
             let level = level_name(record.level());
-            let text = record.args().to_string();
             if !printed {
                 // A debug line `RUST_LOG` doesn't print: on the console too.
                 eprintln!(
@@ -296,9 +318,44 @@ pub fn line_json(line: &LogLine, config: &Config) -> Value {
     })
 }
 
+/// `text` with control characters written as escapes: `\n`, `\r`, `\t`,
+/// and `\u{..}` for the other C0 and C1 controls, DEL, and the Unicode line
+/// and paragraph separators. Unchanged (borrowed) if there are none.
+#[must_use]
+pub fn escape_controls(text: &str) -> Cow<'_, str> {
+    let forging = |c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}';
+    if !text.contains(forging) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if forging(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// Opens a daily file to add to (owner-only on Unix); never one the
+/// start-up check found owned by another user.
+fn open_log(path: &Path) -> std::io::Result<File> {
+    if crate::private_files::is_untrusted(path) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
 
 fn kept(metadata: &Metadata<'_>, detailed: bool) -> bool {
     let most = if detailed { Level::Debug } else { Level::Info };
@@ -449,6 +506,36 @@ mod tests {
         ring.write_file_at("info", "nothing", next + Duration::from_secs(86_400));
         assert!(!dir.join(file_name(day + 2)).exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn control_characters_cant_forge_lines() {
+        assert!(matches!(
+            escape_controls("Pro Controller"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            escape_controls("Pad\n2026-12-16T00:00:00Z ERROR forged\r\t\u{1b}[31m\u{7f}\u{85}\u{2028}\u{2029}é"),
+            "Pad\\n2026-12-16T00:00:00Z ERROR forged\\r\\t\\u{1b}[31m\\u{7f}\\u{85}\\u{2028}\\u{2029}é"
+        );
+        let ring = LogRing::default();
+        ring.push("info", "node A: Evil\nnode B: forged".into());
+        let lines = ring.after(0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "node A: Evil\\nnode B: forged");
+
+        let dir = std::env::temp_dir().join(format!("roamba-logs-escape-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ring.configure(false, 1, Some(dir.clone()));
+        let at = SystemTime::now();
+        ring.write_file_at("info", "Evil\r\n2026 ERROR forged\u{2028}x", at);
+        let text = fs::read_to_string(dir.join(file_name(day_of(at)))).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        assert!(
+            text.ends_with("INFO  Evil\\r\\n2026 ERROR forged\\u{2028}x\n"),
+            "{text:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

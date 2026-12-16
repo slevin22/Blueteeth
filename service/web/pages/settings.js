@@ -1,5 +1,5 @@
 import { store, patchSettings, emit } from '../api.js';
-import { h, group, slider, field, row, savedBadge, notice } from '../dom.js';
+import { h, group, slider, field, row, savedBadge, notice, folderNotice } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 
 const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['advanced', 'Advanced']];
@@ -96,6 +96,7 @@ export default function settings({ chip }) {
     h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
+    folderNotice(store.state),
     set ? h('div', { class: 'setlist' }, sectionBody(sec, set)) : notice("The service didn't send its settings. Try reloading this page."));
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, navp, body));
 }

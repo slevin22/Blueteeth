@@ -2178,6 +2178,8 @@ fn start_window(shared: &Arc<Shared>) {
 fn main() -> Result<(), Box<dyn Error>> {
     let logs = Arc::new(LogRing::default());
     Capture::install(logs.clone())?;
+    // Before anything in the data folder is read or written.
+    roamba::private_files::protect_data_folder();
     let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
     let options = parse_options(shared.clone())?;
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));

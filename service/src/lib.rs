@@ -44,6 +44,7 @@ pub mod latency;
 pub mod ota;
 pub mod passthrough;
 pub mod players;
+pub mod private_files;
 pub mod profile;
 pub mod report_requests;
 pub mod server;

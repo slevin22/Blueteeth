@@ -10,7 +10,6 @@
 // =============================================================================
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -483,7 +482,7 @@ impl Config {
     /// [`SettingsError::Io`] if it can't be read, [`SettingsError::Parse`]
     /// if it isn't valid.
     pub fn load(path: &Path) -> Result<Self, SettingsError> {
-        match fs::read_to_string(path) {
+        match crate::private_files::read_to_string(path) {
             Ok(text) => Self::from_toml(&text),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
@@ -503,19 +502,18 @@ impl Config {
         Ok(config)
     }
 
-    /// Writes the file, through a temporary file so a crash can't leave
-    /// half of it.
+    /// Writes the file, through a new temporary file so a crash can't
+    /// leave half of it and a planted file is never reused
+    /// ([`crate::private_files::write_private`]).
     ///
     /// # Errors
     /// [`SettingsError::Io`] or [`SettingsError::Parse`].
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
         let text = toml::to_string_pretty(self).map_err(|e| SettingsError::Parse(e.to_string()))?;
         if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
+            crate::private_files::create_dir(dir)?;
         }
-        let temporary = path.with_extension("toml.new");
-        fs::write(&temporary, text)?;
-        fs::rename(&temporary, path)?;
+        crate::private_files::write_private(path, text.as_bytes())?;
         Ok(())
     }
 
@@ -968,6 +966,7 @@ fn settings_applies(patch: &Value) -> Applies {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     #[test]
     fn defaults_survive_a_round_trip_through_toml() {

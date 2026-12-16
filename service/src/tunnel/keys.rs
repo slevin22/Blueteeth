@@ -9,8 +9,10 @@
 //! Where: `%ProgramData%\Roamba\secrets\` on Windows. Elsewhere
 //! `/etc/roamba/secrets/` if this process can write there (running as
 //! root), else `~/.config/roamba/secrets/`; files are made owner-only
-//! (0600, folder 0700). On Windows the folder inherits `%ProgramData%`'s
-//! permissions, which let local users read it.
+//! (0600, folder 0700). On Windows the service protects `%ProgramData%\Roamba`
+//! at start-up so only this user, SYSTEM and Administrators can use it, and
+//! sets aside anything in it owned by someone else
+//! ([`crate::private_files`]): a planted key is never adopted.
 //!
 //! Several Roamba computers (`crate::computers`) keep their link keys here
 //! too: on a main computer, `computer-<id>.key` for each computer joined to
@@ -27,13 +29,14 @@
 // =============================================================================
 
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use super::net::{NetError, NodeKey, KEY_LEN};
+use crate::private_files;
 
 // =============================================================================
 // Types
@@ -75,26 +78,21 @@ fn check_serial(serial: &str) -> Result<(), KeyError> {
     }
 }
 
-pub(crate) fn create_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
-}
+pub(crate) use crate::private_files::{create_dir, write_private};
 
-/// Writes through a temporary file, owner-only where the system allows.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temporary = path.with_extension("new");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, path)
+/// The key in `path`, if there is one.
+fn read_key(path: PathBuf) -> Result<Option<NodeKey>, KeyError> {
+    match private_files::read(&path) {
+        Ok(bytes) => {
+            let bytes: [u8; KEY_LEN] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| KeyError::Corrupt(path))?;
+            Ok(Some(NodeKey::from_bytes(bytes)))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Deletes `path`; one that isn't there is already gone.
@@ -159,31 +157,28 @@ impl KeyStore {
     /// # Errors
     /// [`KeyError::BadSerial`], [`KeyError::Corrupt`] or an I/O error.
     pub fn key(&self, serial: &str) -> Result<Option<NodeKey>, KeyError> {
-        let path = self.path(serial, "key")?;
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let bytes: [u8; KEY_LEN] = bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| KeyError::Corrupt(path))?;
-                Ok(Some(NodeKey::from_bytes(bytes)))
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        read_key(self.path(serial, "key")?)
     }
 
-    /// The node's key, made and stored now if it has none.
+    /// The node's key, made and stored now if it has none. A key file
+    /// owned by another user (planted) is never adopted: a new key replaces
+    /// it.
     ///
     /// # Errors
     /// As [`key`](Self::key), or if a new key can't be made or stored.
     pub fn key_or_new(&self, serial: &str) -> Result<NodeKey, KeyError> {
-        if let Some(key) = self.key(serial)? {
-            return Ok(key);
+        let path = self.path(serial, "key")?;
+        match self.key(serial) {
+            Ok(Some(key)) => return Ok(key),
+            Ok(None) => {}
+            Err(KeyError::Io(_)) if private_files::is_untrusted(&path) => {
+                log::warn!("node {serial}: its key file isn't this user's; making a new key");
+            }
+            Err(e) => return Err(e),
         }
         let key = NodeKey::generate()?;
         create_dir(&self.dir)?;
-        write_private(&self.path(serial, "key")?, key.as_bytes())?;
+        write_private(&path, key.as_bytes())?;
         Ok(key)
     }
 
@@ -220,18 +215,7 @@ impl KeyStore {
     /// # Errors
     /// [`KeyError::BadSerial`], [`KeyError::Corrupt`] or an I/O error.
     pub fn computer_key(&self, id: &str) -> Result<Option<NodeKey>, KeyError> {
-        let path = self.computer_path(id)?;
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let bytes: [u8; KEY_LEN] = bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| KeyError::Corrupt(path))?;
-                Ok(Some(NodeKey::from_bytes(bytes)))
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        read_key(self.computer_path(id)?)
     }
 
     /// Stores the link key for a computer joined to this one.
@@ -257,7 +241,7 @@ impl KeyStore {
     /// The address and port the node was last set up with, if any.
     #[must_use]
     pub fn set_up_with(&self, serial: &str) -> Option<SocketAddrV4> {
-        let text = fs::read_to_string(self.path(serial, "setup").ok()?).ok()?;
+        let text = private_files::read_to_string(&self.path(serial, "setup").ok()?).ok()?;
         text.trim().parse().ok()
     }
 
@@ -334,6 +318,21 @@ mod tests {
         assert_eq!(store.key("RCAABBCCDDEEFF00").unwrap(), None);
         store.forget_computer("RC00112233445566").unwrap();
         assert_eq!(store.computer_key("RC00112233445566").unwrap(), None);
+        let _ = fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn a_planted_key_is_never_adopted() {
+        let store = temporary_store("planted");
+        create_dir(store.dir()).unwrap();
+        let path = store.dir().join("node-AB12.key");
+        fs::write(&path, [9; 32]).unwrap();
+        // As the start-up check marks a file another user owns.
+        private_files::tests_mark_untrusted(&path);
+        assert!(store.key("AB12").is_err(), "not read");
+        let made = store.key_or_new("AB12").unwrap();
+        assert_ne!(made, NodeKey::from_bytes([9; 32]), "not adopted");
+        assert_eq!(store.key("AB12").unwrap(), Some(made), "replaced");
         let _ = fs::remove_dir_all(store.dir());
     }
 

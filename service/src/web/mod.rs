@@ -498,7 +498,7 @@ fn names_path(config_path: Option<&Path>) -> Option<PathBuf> {
 
 /// Reads the names file; missing or unreadable gives none.
 fn load_names(path: &Path) -> BTreeMap<String, String> {
-    match fs::read_to_string(path) {
+    match crate::private_files::read_to_string(path) {
         Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
             warn!("ignoring {}: {e}", path.display());
             BTreeMap::new()
@@ -507,12 +507,10 @@ fn load_names(path: &Path) -> BTreeMap<String, String> {
     }
 }
 
-/// Writes the names file through a temporary file.
+/// Writes the names file through a new temporary file.
 fn save_names(path: &Path, names: &BTreeMap<String, String>) -> Result<(), String> {
     let text = toml::to_string(names).map_err(|e| e.to_string())?;
-    let temporary = path.with_extension("toml.new");
-    fs::write(&temporary, text).map_err(|e| e.to_string())?;
-    fs::rename(&temporary, path).map_err(|e| e.to_string())
+    crate::private_files::write_private(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Reads the firmware file, logging what was found.

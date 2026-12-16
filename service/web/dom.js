@@ -109,6 +109,13 @@ export function notice(text, kind = 'warn') {
   return h('div', { class: 'notice ' + kind, role: 'note' }, kind === 'warn' ? triIcon(14) : null, h('span', null, rich(text)));
 }
 
+// Shown on Network and Settings when the service couldn't make its data folder private
+// (state.security.folder_protected).
+export function folderNotice(st) {
+  if (!st || !st.security || st.security.folder_protected !== false) return null;
+  return notice('Roamba couldn’t make its data folder (`%ProgramData%\\Roamba`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
+}
+
 export function group({ label, options, value, onPick, disabled }) {
   return h('div', { class: 'grp', role: 'group', 'aria-label': label },
     options.map(([v, l]) => h('button', { type: 'button', 'aria-pressed': v === value, disabled: !!disabled, onclick: () => onPick(v) }, l)));

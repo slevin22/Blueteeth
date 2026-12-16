@@ -36,7 +36,6 @@
 // =============================================================================
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -205,7 +204,7 @@ impl BondBook {
     /// # Errors
     /// [`BondFileError::Corrupt`] or an I/O error.
     pub fn load(path: &Path) -> Result<Self, BondFileError> {
-        match fs::read(path) {
+        match crate::private_files::read(path) {
             Ok(mut bytes) => {
                 let book = Self::decode(&bytes);
                 bytes.fill(0);
@@ -593,6 +592,7 @@ impl BondBook {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use std::fs;
 
     const PAD: Address = [0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C];
     const KEYBOARD: Address = [0xE4, 0x17, 0xD8, 0x30, 0x5B, 0x02];

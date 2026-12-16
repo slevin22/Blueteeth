@@ -123,6 +123,10 @@ pub struct Route {
     pub peer: String,
     /// Its number for the device on the link (its "dev").
     pub vdev: u8,
+    /// Which routing this is: `vdev` is reused once the device leaves, so
+    /// a late `unroute` or message from an old route must not touch the
+    /// entry now under that number.
+    token: u64,
     tx: Sender<Out>,
 }
 
@@ -135,6 +139,8 @@ struct Routed {
     announced: DevConnected,
     /// The node thread's channel to its node.
     outputs: Sender<Message>,
+    /// The [`Route::token`] it was routed with.
+    token: u64,
 }
 
 /// A computer joined to this one.
@@ -204,6 +210,8 @@ pub struct Computers {
     desk: Mutex<JoinDesk>,
     epoch: AtomicU64,
     seq: AtomicU64,
+    /// The last [`Route::token`] handed out.
+    tokens: AtomicU64,
     grace_ms: AtomicU64,
 }
 
@@ -317,6 +325,7 @@ impl Default for Computers {
             desk: Mutex::new(JoinDesk::default()),
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
+            tokens: AtomicU64::new(0),
             grace_ms: AtomicU64::new(5000),
         }
     }
@@ -335,7 +344,7 @@ impl Computers {
         inner.running = true;
         if let Some(store) = &keys {
             let path = store.dir().join(COMPUTERS_FILE);
-            let saved: Saved = match fs::read_to_string(&path) {
+            let saved: Saved = match crate::private_files::read_to_string(&path) {
                 Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                     warn!(
                         "computers: {} isn't valid ({e}); starting afresh",
@@ -576,12 +585,14 @@ impl Computers {
         let vdev = (0..=u8::MAX).find(|v| !entry.devices.contains_key(v))?;
         let mut announced = dev.clone();
         announced.dev = vdev;
+        let token = self.tokens.fetch_add(1, Ordering::Relaxed) + 1;
         entry.devices.insert(
             vdev,
             Routed {
                 dev: dev.dev,
                 announced: announced.clone(),
                 outputs: outputs.clone(),
+                token,
             },
         );
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -595,25 +606,53 @@ impl Computers {
         Some(Route {
             peer: peer.to_owned(),
             vdev,
+            token,
             tx: entry.tx.clone(),
         })
     }
 
+    /// Whether `route` is still the routing of its number (not replaced by
+    /// the same device announced through another node, nor gone).
+    fn is_current(&self, route: &Route) -> bool {
+        self.inner()
+            .joined
+            .get(&route.peer)
+            .and_then(|p| p.devices.get(&route.vdev))
+            .is_some_and(|r| r.token == route.token)
+    }
+
     /// A routed device left (or moves): `DEV_DISCONNECTED` with `reason`
-    /// goes to its computer, and its outputs are no longer taken.
+    /// goes to its computer, and its outputs are no longer taken. Nothing
+    /// if the route was replaced already (the device announced through
+    /// another node first; [`Self::route`] said `DEV_DISCONNECTED` then).
     pub fn unroute(&self, route: &Route, reason: u8) {
         let mut inner = self.inner();
-        if let Some(peer) = inner.joined.get_mut(&route.peer) {
-            peer.devices.remove(&route.vdev);
+        let Some(peer) = inner.joined.get_mut(&route.peer) else {
+            return;
+        };
+        if peer
+            .devices
+            .get(&route.vdev)
+            .is_none_or(|r| r.token != route.token)
+        {
+            return;
         }
+        peer.devices.remove(&route.vdev);
         drop(inner);
-        self.forward(route, Message::DevDisconnected { dev: 0, reason });
+        self.send_routed(route, Message::DevDisconnected { dev: 0, reason });
     }
 
     /// Sends a message of a routed device's stream from its node (input
     /// report, `REPORT_REPLY`, `LINK_QUALITY`, `DEV_DROPPED`) to its
-    /// computer, renumbered for the link. Anything else is dropped.
+    /// computer, renumbered for the link. Anything else is dropped, and so
+    /// is anything from a route that was replaced or ended.
     pub fn forward(&self, route: &Route, message: Message) {
+        if self.is_current(route) {
+            self.send_routed(route, message);
+        }
+    }
+
+    fn send_routed(&self, route: &Route, message: Message) {
         let message = match message {
             Message::DevDropped { .. } => Some(message),
             other => with_dev(other, route.vdev),

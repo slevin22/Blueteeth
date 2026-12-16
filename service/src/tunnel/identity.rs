@@ -29,7 +29,6 @@
 // =============================================================================
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -186,7 +185,7 @@ impl IdentityBook {
     /// # Errors
     /// [`IdentityFileError::Corrupt`] or an I/O error.
     pub fn load(path: &Path) -> Result<Self, IdentityFileError> {
-        match fs::read(path) {
+        match crate::private_files::read(path) {
             Ok(mut bytes) => {
                 let shared = Self::decode(&bytes);
                 bytes.fill(0);
@@ -488,6 +487,7 @@ impl IdentityBook {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use std::fs;
 
     const A1: Address = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1];
     const A9: Address = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA9];

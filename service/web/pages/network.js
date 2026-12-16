@@ -1,5 +1,5 @@
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode } from '../api.js';
-import { h, triIcon, mark, group, field, savedBadge, notice, num, dbm, realNodes } from '../dom.js';
+import { h, triIcon, mark, group, field, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
 export default function network({ chip }) {
@@ -50,6 +50,7 @@ export default function network({ chip }) {
 
   const left = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('h2', { id: 'map-h', class: 'h2 indent' }, 'How each node reaches this PC'),
+    folderNotice(store.state),
     notice(live ? 'Each node shows how it reaches this PC. Turn on "Allow nodes over Wi-Fi" so a node can connect over Wi-Fi once you unplug it from USB.' : 'Proposed: the next piece of work. Everything on this page is shown for planning; its settings are disabled until nodes can join Wi-Fi.'),
     links, table, move);
 
