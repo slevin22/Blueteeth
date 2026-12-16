@@ -207,6 +207,11 @@ impl Pad {
         self.halves.retain(|h| h.link.dev() != dev);
     }
 
+    /// The `role` controller's battery charge in percent, if known.
+    pub fn battery(&self, role: Role) -> Option<u8> {
+        self.half(role)?.link.battery()
+    }
+
     /// Whether no controller is left.
     pub fn is_empty(&self) -> bool {
         self.halves.is_empty()

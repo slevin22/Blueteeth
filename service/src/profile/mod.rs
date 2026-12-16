@@ -134,6 +134,14 @@ impl Converter {
         }
     }
 
+    /// The device's battery charge in percent, where its profile knows it.
+    pub fn battery(&self) -> Option<u8> {
+        match self {
+            Self::Switch(converter) => converter.battery(),
+            _ => None,
+        }
+    }
+
     /// The Joy-Con pair this device is part of, if any.
     pub fn pair(&self) -> Option<switch::Pair> {
         match self {

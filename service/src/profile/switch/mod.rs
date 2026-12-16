@@ -237,6 +237,12 @@ impl Converter {
         (self.role != Role::Whole).then(|| Pair(self.pad.clone()))
     }
 
+    /// This controller's own battery charge in percent, if known. (The
+    /// presented pair reports the lower of the two to the computer.)
+    pub fn battery(&self) -> Option<u8> {
+        lock(&self.pad).battery(self.role)
+    }
+
     /// Short name of the presentation, for logs.
     pub fn family(&self) -> &'static str {
         match self.role {
@@ -279,6 +285,17 @@ impl Backend {
         match self {
             Self::One(l) => l.full,
             Self::Two(l) => l.full,
+        }
+    }
+
+    /// Battery charge in percent, once the controller has sent its state.
+    /// Switch 1 controllers give only a level (0-8), so this is coarse.
+    pub fn battery(&self) -> Option<u8> {
+        match self {
+            Self::One(l) => l.full.map(|f| (f[2] >> 5) * 25),
+            Self::Two(l) => {
+                (l.full.is_some() && l.battery_mv > 0).then(|| gen2::battery_percent(l.battery_mv))
+            }
         }
     }
 

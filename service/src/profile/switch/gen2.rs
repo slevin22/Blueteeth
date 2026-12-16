@@ -181,7 +181,8 @@ pub struct Link {
     flash: HashMap<u32, u8>,
     /// The latest state, as a Switch 1 0x30 report.
     pub full: Option<[u8; FULL_LEN]>,
-    battery_mv: u16,
+    /// Battery voltage, mV (0 until the first state).
+    pub battery_mv: u16,
     /// Rumble amplitudes (0-1): left/high, left/low, right/high, right/low.
     rumble: [f32; 4],
     rumble_sent: Option<Instant>,
@@ -497,14 +498,44 @@ fn axes(state: &[u8], at: usize, scale: f32) -> [i16; 3] {
     [y, -x, z].map(|v| v.round().clamp(-32768.0, 32767.0) as i16)
 }
 
+/// Battery mV to percent, on a typical lithium-ion curve under light load.
+#[must_use]
+pub fn battery_percent(mv: u16) -> u8 {
+    const CURVE: [(u16, u8); 9] = [
+        (3300, 0),
+        (3500, 10),
+        (3600, 20),
+        (3700, 40),
+        (3800, 60),
+        (3900, 75),
+        (4000, 85),
+        (4100, 95),
+        (4150, 100),
+    ];
+    let mut low = CURVE[0];
+    for high in CURVE {
+        if mv < high.0 {
+            if mv <= low.0 {
+                return low.1;
+            }
+            let span = u32::from(high.0 - low.0);
+            let gain = u32::from(high.1 - low.1) * u32::from(mv - low.0) / span;
+            #[allow(clippy::cast_possible_truncation)] // at most 100
+            return low.1 + gain as u8;
+        }
+        low = high;
+    }
+    100
+}
+
 /// Battery mV to the Switch 1 level (0-8, high nibble of byte 2).
 fn battery_level(mv: u16) -> u8 {
-    match mv {
-        3900.. => 8,
-        3750..3900 => 6,
-        3600..3750 => 4,
-        3450..3600 => 2,
-        _ => 0,
+    match battery_percent(mv) {
+        76.. => 8,
+        41..=75 => 6,
+        16..=40 => 4,
+        1..=15 => 2,
+        0 => 0,
     }
 }
 
@@ -709,6 +740,18 @@ impl Link {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn battery_percent_follows_the_curve() {
+        assert_eq!(super::battery_percent(0), 0);
+        assert_eq!(super::battery_percent(3249), 0);
+        assert_eq!(super::battery_percent(3400), 5);
+        assert_eq!(super::battery_percent(3750), 50);
+        assert_eq!(super::battery_percent(4200), 100);
+        assert_eq!(super::battery_level(3249), 0);
+        assert_eq!(super::battery_level(3378), 2);
+        assert_eq!(super::battery_level(4000), 8);
+    }
+
     use std::sync::mpsc;
 
     use super::*;
