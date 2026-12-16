@@ -49,7 +49,7 @@ Only boards with the CYW43439 radio and an RP2040/RP2350 meet all three cheaply.
 - **Seeed XIAO RP2350, plain Pico 2:** no radio at all.
 - **Linux PCs in each room:** viable, but needs a PC running in every room.
 
-The Pico Plus 2 W uses the same radio and processor family as the reference **Pico 2 W**, so code and community projects for the Pico 2 W apply. The firmware should build for both boards.
+The Pico Plus 2 W uses the same radio and processor family as the reference **Pico 2 W**, so code and community projects for the Pico 2 W apply. The firmware should build for both boards. Release builds also cover the **Pico 2 W** and the original **Pico W** (RP2040, updated by USB drive only); what each supports is in `boards.md`.
 
 ---
 
