@@ -75,6 +75,27 @@ function presentation(d, set, single) {
 
 const short = (address) => '…' + String(address).slice(-5);
 
+// The Player note: what the number does for this device (service/src/players.rs and each
+// profile's show_player), and which number it has now.
+function playerNote(st, d, set, kind) {
+  if (kind === 'none') return 'Keyboards, mice and other devices that aren’t game controllers get no player number.';
+  const slot = slotOf(st, d);
+  const pin = set.player && set.player !== 'auto';
+  const now = slot ? 'Player ' + slot + ' now. '
+    : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s away. ' : '';
+  const slots = st.players?.slots || 4;
+  const rule = pin && Number(set.player) > slots ? 'Pinned past the ' + slots + ' slots, so it plays as Auto. '
+    : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects. ';
+  const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
+  let lights;
+  if (set.presentation === 'passthrough') lights = 'Passed through, Roamba sets no lights.';
+  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual pad is attached in slot order, so XInput’s number usually matches; Windows has the last word, and its lights follow Windows’ number.';
+  else if (sony === 'DualShock 4') lights = 'Sets its light bar colour.';
+  else if (sony) lights = 'Sets its player dots and light bar colour.';
+  else lights = 'Sets its player lights.';
+  return now + rule + lights;
+}
+
 // "Pair with": automatic, or one of the other-side Joy-Cons the service knows (connected or
 // remembered); and who it's paired with now, through which node.
 function partnerBox(st, d, set) {
@@ -191,9 +212,9 @@ function detail(st, d, features, weakDbm) {
         h('p', { class: 'note' }, pres.note)),
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Player'),
-        group({ label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }),
+        group({ label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none',
           options: [['auto', 'Auto']].concat(Array.from({ length: slots }, (_, i) => [String(i + 1), String(i + 1)])) }),
-        h('p', { class: 'note' }, 'Auto takes the next free slot when it connects. Sets its player lights.'))),
+        h('p', { class: 'note' }, playerNote(st, d, set, pres.kind)))),
     joy ? h('div', { class: 'joybox' },
       h('div', { class: 'grow' },
         h('p', { class: 'lbl' }, 'Joy-Con'),

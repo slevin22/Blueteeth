@@ -42,12 +42,13 @@ export function createBackend() {
         room: { node: B, node_name: 'Bedroom', why: 'strongest signal', ago_s: 120,
           readings: [{ node: A, node_name: 'Living room', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
         room_events: [{ kind: 'handoff', node: A, node_name: 'Living room', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
-      dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0 }),
+      // Pinned to 4 and asleep: its slot is held for it.
+      dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
       dev('00:22:D7:7E:41:AA', 'Wii U Pro Controller', { connected: false, node: null, family: 'Wii U Pro Controller', reports_per_s: 0, latency_ms: null, settings: { name: null, presentation: 'xbox360', player: 'auto', joycon: 'pair' } }),
       dev('A4:11:62:09:3C:5D', 'DualShock 4', { connected: false, node: null, family: 'DualShock 4', reports_per_s: 0, latency_ms: null }),
       dev('98:B6:E9:3C:11:0F', 'Joy-Con (R)', { connected: false, node: null, family: 'Switch Pro Controller, from Joy-Con', reports_per_s: 0, latency_ms: null }),
     ],
-    players: { slots: 4, assigned: { 1: null, 2: null, 3: null, 4: null } },
+    players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
   };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: 'problems', check_updates: true },
@@ -110,23 +111,78 @@ export function createBackend() {
       d.joycon = { side: joySide(d), choices: joys.filter((x) => joySide(x) !== joySide(d)).map((x) => ({ address: x.address, name: x.settings.name || x.name, connected: x.connected })) };
     }
   }
+  // Player slots as the service gives them (service/src/players.rs): pinned devices own their
+  // slot; Auto ones keep theirs, or take the lowest free one in connect order; `close` moves Auto
+  // players down into gaps; `hold` keeps an away pinned device's slot empty, `lend` doesn't.
+  // A Joy-Con pair (one bus ID) is one player; keyboards and mice are none.
+  const table = { players: [], next: 0 };
+  function settlePlayers() {
+    const { slots, on_leave, pinned_away } = settings.players;
+    const byAddr = (a) => state.devices.find((x) => x.address === a);
+    const pinOf = (a) => { const n = Number(byAddr(a)?.settings.player); return n >= 1 && n <= slots ? n : null; };
+    const groups = [], bus = {};
+    for (const d of state.devices) {
+      if (!d.connected || isMouseKb(d)) continue;
+      if (d.busid && bus[d.busid] != null) groups[bus[d.busid]].push(d.address);
+      else { if (d.busid) bus[d.busid] = groups.length; groups.push([d.address]); }
+    }
+    const old = table.players, players = [];
+    for (const g of groups) {
+      const i = old.findIndex((p) => g.some((a) => p.members.includes(a)));
+      let p;
+      if (i >= 0) { p = old.splice(i, 1)[0]; p.members = p.members.filter((a) => g.includes(a)).concat(g.filter((a) => !p.members.includes(a))); }
+      else p = { members: g.slice(), order: table.next++, slot: null };
+      players.push(p);
+    }
+    players.sort((a, b) => a.order - b.order);
+    table.players = players;
+    const taken = [], pinned = new Set();
+    for (const p of players) {
+      const pins = p.members.map(pinOf).filter(Boolean);
+      const n = pins.length ? Math.min(...pins) : null;
+      if (n && !taken[n]) { taken[n] = true; p.slot = n; pinned.add(p); }
+    }
+    const live = new Set(players.flatMap((p) => p.members));
+    const away = {};
+    for (const d of state.devices) { const n = pinOf(d.address); if (n && !live.has(d.address)) away[n] = d.address; }
+    if (pinned_away !== 'lend') for (const n of Object.keys(away)) taken[n] = true;
+    const open = taken.slice();
+    for (const p of players) {
+      if (pinned.has(p)) continue;
+      if (p.slot && p.slot <= slots && !taken[p.slot]) taken[p.slot] = true; else p.slot = null;
+    }
+    for (const p of players) {
+      if (pinned.has(p) || p.slot) continue;
+      for (let n = 1; n <= slots; n++) if (!taken[n]) { taken[n] = true; p.slot = n; break; }
+    }
+    if (on_leave === 'close') {
+      const autos = players.filter((p) => !pinned.has(p) && p.slot).sort((a, b) => a.slot - b.slot);
+      const free = [];
+      for (let n = 1; n <= slots; n++) if (!open[n]) free.push(n);
+      autos.forEach((p, i) => { p.slot = free[i]; });
+    }
+    const label = (a) => { const d = byAddr(a); return d ? d.label || d.settings.name || d.name : a; };
+    const pl = { slots, on_leave, pinned_away, assigned: {}, names: {}, live: {}, unnumbered: [] };
+    for (let n = 1; n <= slots; n++) {
+      const pin = state.devices.find((d) => d.settings.player === String(n));
+      pl.assigned[n] = pin ? pin.address : null;
+      if (pin) pl.names[n] = pin.settings.name || pin.name;
+      const p = players.find((x) => x.slot === n);
+      if (p) {
+        const isPinned = p.members.some((a) => pinOf(a) === n);
+        pl.live[n] = { address: p.members[0], addresses: p.members.slice(), name: label(p.members[0]), connected: true, pinned: isPinned, held: false,
+          lent_by: !isPinned && pinned_away === 'lend' && away[n] ? away[n] : null };
+      } else if (away[n] && pinned_away !== 'lend') {
+        pl.live[n] = { address: away[n], addresses: [away[n]], name: label(away[n]), connected: false, pinned: true, held: true, lent_by: null };
+      } else pl.live[n] = null;
+    }
+    pl.unnumbered = players.filter((p) => !p.slot).map((p) => ({ address: p.members[0], name: label(p.members[0]), connected: true }));
+    state.players = pl;
+    for (const d of state.devices) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
+  }
   function recompute() {
     pairJoycons();
-    const slots = settings.players.slots;
-    state.players.slots = slots;
-    const as = {};
-    for (let i = 1; i <= slots; i++) as[i] = null;
-    const shown = state.devices.filter((d) => !(joySide(d) === 'left' && d.pair_with));
-    for (const d of shown) {
-      const p = Number(d.settings.player);
-      if (p >= 1 && p <= slots && !as[p]) as[p] = d.address;
-    }
-    for (const d of shown) {
-      if (d.settings.player !== 'auto' || !d.connected || isMouseKb(d)) continue;
-      const free = Object.keys(as).find((k) => !as[k]);
-      if (free) as[free] = d.address;
-    }
-    state.players.assigned = as;
+    settlePlayers();
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
     // "Reconnect Bluetooth" needs the device's node on firmware 0.11.1 (DEV_DROP, tunnel §16).
     for (const d of state.devices) {
@@ -375,6 +431,8 @@ export function createBackend() {
           if (!(k in d.settings)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
           d.settings[k] = v;
         }
+        // A player number taken by another device moves to this one (settings.rs).
+        if (body.player && body.player !== 'auto') for (const x of state.devices) if (x !== d && x.settings.player === body.player) x.settings.player = 'auto';
         if (body.joycon_partner && (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(body.joycon_partner) || body.joycon_partner.toUpperCase() === d.address)) {
           throw Object.assign(new Error('joycon_partner: must be empty (automatic) or the address of another Joy-Con'), { status: 400 });
         }

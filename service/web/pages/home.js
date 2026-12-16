@@ -1,5 +1,5 @@
 import { store } from '../api.js';
-import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, weakPct, nodeName } from '../dom.js';
+import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName } from '../dom.js';
 
 function disc(n, kind) {
   return h('span', { class: 'disc ' + kind, 'aria-hidden': 'true' }, n || '');
@@ -58,8 +58,9 @@ export default function home({ chip }) {
   const known = new Set(st.nodes.map((n) => n.serial));
   const strays = connected.filter((d) => !d.node || !known.has(d.node));
   const slots = st.players?.slots || 4;
-  const assigned = st.players?.assigned || {};
-  const taken = Object.values(assigned).filter(Boolean).length;
+  const live = liveSlots(st);
+  const taken = live.filter(Boolean).length;
+  const unnumbered = st.players?.unnumbered || [];
   const lines = store.log.slice(-4).reverse();
 
   const header = h('header', { class: 'panel head' },
@@ -93,16 +94,21 @@ export default function home({ chip }) {
     h('h2', { id: 'pl-h', class: 'h2' }, 'Players'),
     ring(taken, slots),
     h('div', { class: 'stack2' },
-      Array.from({ length: slots }, (_, i) => i + 1).map((n) => {
-        const addr = assigned[n];
-        const d = addr && st.devices.find((x) => x.address === addr);
+      live.map((p, i) => {
+        const n = i + 1;
+        const d = p && st.devices.find((x) => x.address === p.address);
+        // A slot held for a pinned device that's away isn't Free.
+        const name = p ? (d ? devLabel(d) : p.name || 'Device …' + p.address.slice(-5)) : 'Free';
+        const how = !p ? '' : p.held ? 'pinned · away' : (p.pinned ? 'pinned' : p.lent_by ? 'auto · borrowing' : 'auto') + (p.connected ? '' : ' · away');
         return h('a', { class: 'prow', href: '#/players' },
-          h('span', { class: 'disc sm22 ' + (d ? 'on' : addr ? 'off' : 'free'), 'aria-hidden': 'true' }, n),
-          // Pinned to a device that hasn't connected since the service started:
-          // the slot is kept for it, so it isn't Free.
-          h('span', { class: 'ell' }, d ? devLabel(d) : addr ? (st.players?.names?.[n] || 'Device …' + addr.slice(-5)) : 'Free'),
-          h('span', { class: 'sm muted' }, d ? (d.settings.player === 'auto' ? 'auto' : 'pinned') : addr ? 'pinned · away' : ''));
-      })));
+          h('span', { class: 'disc sm22 ' + (!p ? 'free' : p.connected ? 'on' : 'off'), 'aria-hidden': 'true' }, n),
+          h('span', { class: 'ell' }, name),
+          h('span', { class: 'sm muted' }, how));
+      }),
+      unnumbered.length ? h('a', { class: 'prow', href: '#/players' },
+        h('span', { class: 'disc sm22 ring', 'aria-hidden': 'true' }, '+'),
+        h('span', { class: 'ell' }, unnumbered.map((p) => p.name).join(', ')),
+        h('span', { class: 'sm muted' }, 'no number: slots full')) : null));
 
   const recent = h('section', { class: 'panel', 'aria-labelledby': 'ev-h' },
     h('h2', { id: 'ev-h', class: 'h3' }, 'Recently'),

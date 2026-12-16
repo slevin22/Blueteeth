@@ -188,10 +188,34 @@ export function visibleDevices(st) {
     return !(mate && /^Joy-Con (2 )?\(R\)/i.test(mate.name || '') && mate.settings?.joycon === 'pair');
   });
 }
+// Whether a device can be a player: it has a gamepad profile (the service says so in xbox360);
+// keyboards and mice never get a number.
+export function isPlayer(d) {
+  if (d.xbox360 === 'available' || d.xbox360 === 'native') return true;
+  if (d.xbox360 === 'none') return false;
+  return isPad(d);
+}
+// The player slot a device has now (0: none). A Joy-Con pair's halves share one.
 export function slotOf(st, d) {
+  if ('player_slot' in d) return d.player_slot || 0;
   for (const [k, v] of Object.entries(st.players?.assigned || {})) {
     if (v && (v === d.address || (d.settings?.joycon === 'pair' && v === d.pair_with))) return Number(k);
   }
   return 0;
+}
+// Who has each slot now, 1..slots: {address, addresses, name, connected, pinned, held, lent_by} or null.
+// From the service's live table; an older service only knows the pinned devices.
+export function liveSlots(st) {
+  const slots = st.players?.slots || 4;
+  const live = st.players?.live;
+  const assigned = st.players?.assigned || {};
+  return Array.from({ length: slots }, (_, i) => {
+    const n = i + 1;
+    if (live) return live[n] || null;
+    const a = assigned[n];
+    if (!a) return null;
+    const d = st.devices.find((x) => x.address === a);
+    return { address: a, addresses: [a], name: d ? devLabel(d) : st.players?.names?.[n] || null, connected: !!d?.connected, pinned: true, held: !d?.connected, lent_by: null };
+  });
 }
 export function weakPct(dbmv) { return Math.max(0, Math.min(100, ((dbmv + 100) / 70) * 100)); }

@@ -107,14 +107,45 @@ Pro Controller" / "Keep". Undo for 30 s restores the bond if the device hasn't p
 Built 2026-12-16 without the undo (§6.4).
 
 ### 4.4 Assign players
-- Players page: eight slots. Click a slot, then a device (or drag). Each device can be
-  **pinned** to a slot (always player 2) or **auto** (next free when it connects).
-- What a player number does depends on the presentation and is said under the slot:
-  - Xbox 360 presentation: Roamba sets the device's own lights and the order the virtual pads are
-    attached, so XInput's slot order follows it. (XInput assigns slots itself; Roamba can only
-    influence it by attach order, so the page says "best effort" there.)
-  - Switch Pro, DualSense, DS4: player lights / light bar colour set from the slot.
-- **Reorder when a player leaves:** keep numbers (default) or close gaps.
+Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of truth).
+- Players page: 4 or 8 slots. Click a slot, then a device: that pins it there (the device that
+  had the number goes back to Auto). "Unpin" frees a pinned slot. Each device can be **pinned**
+  to a slot (always player 2) or **auto**.
+- **The rules, as built:**
+  - A player is one gamepad, or a Joy-Con pair (one virtual controller, its halves maybe on two
+    nodes). Keyboards, mice and devices without a gamepad profile never get a number.
+  - A pinned device owns its slot whenever it's connected. A pin beyond the slot count (pinned to
+    6 with 4 slots) plays as Auto. If the halves of a pair are pinned differently, the lower wins.
+  - Auto devices take the lowest free slot when they connect, in connect order, and keep it.
+  - **When a player leaves** (`players.on_leave`): `keep` (default) leaves the gap for the next
+    to connect; `close` moves the Auto players above it down. Pinned players never move.
+  - **A pinned device's slot while it's away** (`players.pinned_away`): `hold` (default) keeps it
+    empty; `lend` lets an Auto player use it, and when the pinned device is back that player
+    moves to the lowest free slot.
+  - More players than slots: the extra ones get no number (the window lists them) and take a
+    slot, in connect order, when one frees up.
+  - A device away for its grace period (`roaming.grace_s`) keeps its slot, so a
+    handoff between nodes doesn't renumber anyone.
+- **What a number does**, by presentation (sent once when a device connects or its number
+  changes; a game that sets the lights afterwards wins):
+  - Switch Pro Controller, Joy-Con (each half of a pair, and singles), Switch 2 controllers:
+    player lights (1-4 light the first n; 5-8 the Switch's own patterns 1001, 1010, 1011, 0110).
+  - DualSense: player LEDs (a PS5's patterns for 1-4; then all five, the outer two, the inner
+    three, the left four) and the light bar colour. DualShock 4: the light bar colour. Colours:
+    1 blue, 2 red, 3 green, 4 pink, 5 yellow, 6 cyan, 7 purple, 8 white. Rumble is untouched.
+  - Xbox 360 presentation (Xbox, Wii U Pro, Steam and generic gamepads always; PlayStation and
+    Switch controllers when set to it): the service attaches virtual devices exported around the
+    same time (service start, a node coming up) in slot order, after a 300 ms quiet moment (1 s at
+    most), so XInput's numbers usually match. XInput numbers controllers itself, so this is best
+    effort. Switch and Wii U player lights follow the number Windows gives (its LED ring
+    command); PlayStation light bars stay as the pad sets them.
+  - Keyboards, mice: no number.
+- State: `GET /api/v1/state` gives `players` = `{slots, on_leave, pinned_away, assigned, names,
+  live, unnumbered}`: `assigned`/`names` are the pinned devices by slot; `live` is who has each
+  slot now (`{address, addresses, name, connected, pinned, held, lent_by}` or null; `held` for a
+  slot kept for an away pinned device, `lent_by` the away pinned device whose slot an Auto player
+  borrows); `unnumbered` lists players without a slot. Each device has `player_slot` (n or null;
+  a pair's halves share one). Player settings apply at once.
 
 ### 4.5 Joy-Con: single or pair
 - Per Joy-Con setting: **Pair with the other half** (default) or **Single, sideways**.
@@ -265,8 +296,9 @@ is treated as native. The service says which applies per device in `GET /api/v1/
 |---|---|---|
 | Slots | 4 · 8 | 4 |
 | When a player leaves | keep numbers · close gaps | keep numbers |
-| Light colours per slot (PlayStation) | colour per slot | blue, red, green, pink |
-| Attach order follows slots (Xbox 360) | on · off | on |
+| A pinned device's slot while it's away | hold · lend | hold |
+| Light colours per slot (PlayStation) | colour per slot (not a setting yet: fixed, §4.4) | blue, red, green, pink, yellow, cyan, purple, white |
+| Attach order follows slots (Xbox 360) | on · off (not a setting yet: always on) | on |
 
 ### 5.3 Pairing (global)
 

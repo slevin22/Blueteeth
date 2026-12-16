@@ -1,70 +1,89 @@
 import { store, patchDevice, patchSettings, emit } from '../api.js';
-import { h, group, savedBadge, devLabel, nodeName, visibleDevices, isPad, mark } from '../dom.js';
+import { h, group, savedBadge, devLabel, nodeName, visibleDevices, isPlayer, liveSlots, mark, notice } from '../dom.js';
 
+// The service's player slots (service/src/players.rs): pinned devices own their slot, Auto ones
+// take the lowest free one when they connect. Choosing a slot then a device pins it there.
 export default function players({ chip }) {
   const st = store.state;
   const set = store.settings;
   const slots = st.players?.slots || 4;
   const assigned = st.players?.assigned || {};
+  const live = liveSlots(st);
+  const unnumbered = st.players?.unnumbered || [];
   const devs = visibleDevices(st);
-  // An away pinned slot: the device's name, else its address tail.
-  const awayName = (n) => st.players?.names?.[n] || 'Device …' + assigned[n].slice(-5);
   const byAddr = (a) => (a ? st.devices.find((d) => d.address === a) : null);
+  // A device's name: its label if the service knows it, else the name the slot gives.
+  const nameOf = (p) => { const d = byAddr(p.address); return d ? devLabel(d) : p.name || 'Device …' + p.address.slice(-5); };
+  const pinnedName = (n) => { const d = byAddr(assigned[n]); return d ? devLabel(d) : st.players?.names?.[n] || 'Device …' + assigned[n].slice(-5); };
   let sel = store.ui.slot;
-  if (sel > slots) sel = store.ui.slot = 1;
-  const occupant = byAddr(assigned[sel]);
+  if (!(sel >= 1 && sel <= slots)) sel = store.ui.slot = 1;
+  const here = live[sel - 1];
+  const pinnedHere = assigned[sel] || null;
+  const inSlot = (d, p) => !!p && (p.addresses || [p.address]).some((a) => a === d.address || a === d.pair_with);
   const usedElsewhere = new Set(Object.entries(assigned).filter(([k, v]) => v && Number(k) !== sel).map(([, v]) => v));
 
-  const put = async (d) => {
-    const before = occupant;
-    await patchDevice(d.address, { player: String(sel) });
-    if (before && before.address !== d.address) await patchDevice(before.address, { player: 'auto' });
-  };
-  const pool = devs.filter((d) => isPad(d) && !usedElsewhere.has(d.address));
+  // Pinning moves the number: the service makes the device that had it Auto.
+  const put = (d) => patchDevice(d.address, { player: String(sel) });
+  const pool = devs.filter((d) => isPlayer(d) && !usedElsewhere.has(d.address));
 
-  const slotEls = Array.from({ length: slots }, (_, i) => i + 1).map((n) => {
-    const d = byAddr(assigned[n]);
+  const slotEls = live.map((p, i) => {
+    const n = i + 1;
     const chosen = n === sel;
+    let body, aria;
+    if (p && p.held) {
+      // Pinned to a device that's away: the slot is kept for it.
+      aria = 'kept for ' + nameOf(p) + ', away';
+      body = [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, nameOf(p)), h('span', { class: 'sm muted' }, 'pinned · away, kept')];
+    } else if (p) {
+      const how = (p.pinned ? 'pinned' : p.lent_by ? 'auto, borrowing' : 'auto') + ' · ' + (p.connected ? 'playing' : 'away a moment');
+      aria = nameOf(p) + ', ' + how + (p.lent_by ? ', lent by ' + pinnedName(n) : '');
+      body = [h('span', { class: 'bigdisc' + (p.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
+        h('span', { class: 'strong center' }, nameOf(p)),
+        h('span', { class: 'sm muted' }, how)];
+    } else {
+      aria = 'free' + (assigned[n] ? ', lent out while ' + pinnedName(n) + ' is away' : '');
+      body = [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'),
+        h('span', { class: 'sm muted' }, assigned[n] ? 'lent out while ' + pinnedName(n) + ' is away' : 'next device to connect')];
+    }
     return h('button', {
       type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen,
-      'aria-label': 'Player ' + n + (d ? ': ' + devLabel(d) : assigned[n] ? ': kept for ' + (st.players?.names?.[n] || 'device ' + assigned[n]) + ', away' : ': free'), onclick: () => { store.ui.slot = n; emit(); },
-    },
-      h('span', { class: 'bignum' }, n),
-      d ? [h('span', { class: 'bigdisc' + (d.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
-        h('span', { class: 'strong center' }, devLabel(d)),
-        h('span', { class: 'sm muted' }, (d.settings.player === 'auto' ? 'auto' : 'pinned') + ' · ' + (d.connected ? 'connected' : 'asleep'))]
-        : assigned[n]
-          // Pinned to a device not seen since the service started: kept for it.
-          ? [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, awayName(n)), h('span', { class: 'sm muted' }, 'pinned · away')]
-          : [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'), h('span', { class: 'sm muted' }, 'next device to connect')]);
+      'aria-label': 'Player ' + n + ': ' + aria, onclick: () => { store.ui.slot = n; emit(); },
+    }, h('span', { class: 'bignum' }, n), body);
   });
 
+  const hereAuto = here && !here.pinned && !here.held;
+  const freeLabel = pinnedHere ? 'Unpin ' + pinnedName(sel) : 'Leave it free';
   const top = h('section', { class: 'panel c-tl pl-top', 'aria-labelledby': 'p-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 'p-h', class: 'h1' }, 'Players'), chip(), h('span', { class: 'muted' }, 'Choose a slot, then the device that should be that player.'),
       h('span', { class: 'push' }, savedBadge(store, Object.keys(store.saved).filter((k) => k.startsWith('device:')).sort((a, b) => store.saved[b].at - store.saved[a].at)[0] || 'none'))),
     h('div', { class: 'slots', style: { '--cols': slots } }, slotEls),
     h('div', { class: 'baseline', 'aria-hidden': 'true' }),
+    unnumbered.length ? notice('More players than slots: ' + unnumbered.map((p) => p.name).join(', ') + (unnumbered.length === 1 ? ' has' : ' have') + ' no number until a slot frees up' + (slots < 8 ? ', or choose 8 slots under Rules.' : '.'), 'warn') : null,
     h('div', { class: 'putbox' },
-      h('p', { class: 'lbl' }, 'Put a device in slot ' + sel),
+      h('p', { class: 'lbl' }, 'Pin a device to slot ' + sel),
       h('div', { class: 'wrap gap6' },
-        pool.map((d) => h('button', { type: 'button', class: 'chipbtn', onclick: () => put(d), 'aria-pressed': occupant && occupant.address === d.address },
+        pool.map((d) => h('button', { type: 'button', class: 'chipbtn', onclick: () => put(d), 'aria-pressed': d.address === pinnedHere || (!!here && inSlot(d, here) && !hereAuto) },
           mark(d.connected ? 'live' : 'asleep'), devLabel(d), h('span', { class: 'sm muted' }, d.connected ? nodeName(st, d.node) : 'asleep'))),
-        h('button', { type: 'button', class: 'chipbtn dashedbtn', disabled: !occupant, onclick: () => occupant && patchDevice(occupant.address, { player: 'auto' }) }, 'Leave it free')),
-      !pool.length ? h('p', { class: 'sm muted' }, 'No controllers to place.') : null));
+        h('button', { type: 'button', class: 'chipbtn dashedbtn', disabled: !pinnedHere, onclick: () => pinnedHere && patchDevice(pinnedHere, { player: 'auto' }) }, freeLabel)),
+      !pool.length ? h('p', { class: 'sm muted' }, 'No controllers to place.') : null,
+      hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s away' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.') : null));
 
   const dis = !set;
   const rules = h('section', { class: 'panel col2', 'aria-labelledby': 'r-h' },
     h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Rules'), savedBadge(store, 'players')),
     h('div', null, h('p', { class: 'lbl' }, 'Slots'), group({ label: 'Slots', disabled: dis, value: set?.players.slots, onPick: (v) => patchSettings({ players: { slots: v } }, 'players'), options: [[4, '4'], [8, '8']] })),
-    h('div', null, h('p', { class: 'lbl' }, 'When a player disconnects'), group({ label: 'When a player disconnects', disabled: dis, value: set?.players.on_leave, onPick: (v) => patchSettings({ players: { on_leave: v } }, 'players'), options: [['keep', 'Keep the numbers'], ['close', 'Close the gap']] })),
-    h('div', null, h('p', { class: 'lbl' }, "A pinned device's slot, while it's away"), group({ label: 'Pinned slot while away', disabled: dis, value: set?.players.pinned_away, onPick: (v) => patchSettings({ players: { pinned_away: v } }, 'players'), options: [['hold', 'Hold it'], ['lend', 'Lend it out']] })));
+    h('div', null, h('p', { class: 'lbl' }, 'When a player disconnects'), group({ label: 'When a player disconnects', disabled: dis, value: set?.players.on_leave, onPick: (v) => patchSettings({ players: { on_leave: v } }, 'players'), options: [['keep', 'Keep the numbers'], ['close', 'Close the gap']] }),
+      h('p', { class: 'note' }, set?.players.on_leave === 'close' ? 'Auto players above the gap move down. Pinned players never move.' : 'Everyone keeps their number; the next to connect fills the gap.')),
+    h('div', null, h('p', { class: 'lbl' }, "A pinned device's slot, while it's away"), group({ label: 'Pinned slot while away', disabled: dis, value: set?.players.pinned_away, onPick: (v) => patchSettings({ players: { pinned_away: v } }, 'players'), options: [['hold', 'Hold it'], ['lend', 'Lend it out']] }),
+      h('p', { class: 'note' }, set?.players.pinned_away === 'lend' ? 'An Auto player may use it. When the pinned device is back, that player moves to the lowest free slot.' : 'Nobody else gets it, so the number is waiting when the device is back.')));
 
   const what = h('section', { class: 'panel c-br col2', 'aria-labelledby': 'w-h' },
     h('h2', { id: 'w-h', class: 'h2' }, 'What a number does'),
     h('div', { class: 'kv' },
-      h('span', { class: 'muted' }, 'Switch, Wii U'), h('span', null, 'Player lights show the number.'),
-      h('span', { class: 'muted' }, 'PlayStation'), h('span', null, 'Light bar colour per slot: blue, red, green, pink. Player dots too.'),
-      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'The ring light, and Roamba attaches the virtual pads in slot order so XInput numbers usually match. Windows has the last word, so this is best effort.'),
+      h('span', { class: 'muted' }, 'Switch'), h('span', null, 'Pro Controller, Joy-Con (each half of a pair) and Switch 2 controllers: the player lights show the number. 1-4 light the first lights; 5-8 use the Switch’s own patterns.'),
+      h('span', { class: 'muted' }, 'PlayStation'), h('span', null, 'DualSense: the player dots and the light bar. DualShock 4: the light bar. Colours: 1 blue, 2 red, 3 green, 4 pink, 5 yellow, 6 cyan, 7 purple, 8 white.'),
+      h('span', { class: 'muted' }, 'When it’s set'), h('span', null, 'When a controller connects and whenever its number changes. A game that sets the lights afterwards wins.'),
+      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other gamepads, and anything set to Xbox 360: Roamba attaches the virtual pads in slot order when several start together, so XInput numbers usually match. Windows has the last word, so this is best effort. Switch and Wii U player lights follow the number Windows gives; PlayStation light bars stay as the pad sets them.'),
       h('span', { class: 'muted' }, 'Keyboards, mice'), h('span', null, 'No player number.')));
 
   return h('main', { class: 'main' }, top, h('div', { class: 'row grow' }, rules, what));
