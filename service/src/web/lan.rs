@@ -485,11 +485,7 @@ impl Lan {
         wall: SystemTime,
     ) -> Value {
         let status = self.status();
-        let urls: Vec<String> = status
-            .names
-            .iter()
-            .map(|n| format!("https://{n}:{}", self.port))
-            .collect();
+        let urls = self.urls();
         let mut out = json!({
             "on": on,
             "running": status.running,
@@ -520,6 +516,37 @@ impl Lan {
             out["session"] = json!(session);
         }
         out
+    }
+
+    /// The addresses other devices open the window at: one per name the
+    /// certificate holds.
+    #[must_use]
+    pub fn urls(&self) -> Vec<String> {
+        self.inner()
+            .status
+            .names
+            .iter()
+            .map(|n| format!("https://{n}:{}", self.port))
+            .collect()
+    }
+
+    /// A QR code for `url`, as SVG, if it is one of [`Self::urls`] (never
+    /// for other text).
+    #[must_use]
+    pub fn qr_svg(&self, url: &str) -> Option<String> {
+        if !self.urls().iter().any(|u| u == url) {
+            return None;
+        }
+        let code =
+            qrcode::QrCode::with_error_correction_level(url.as_bytes(), qrcode::EcLevel::M).ok()?;
+        Some(
+            code.render::<qrcode::render::svg::Color<'_>>()
+                .min_dimensions(160, 160)
+                .quiet_zone(true)
+                .dark_color(qrcode::render::svg::Color("#000000"))
+                .light_color(qrcode::render::svg::Color("#ffffff"))
+                .build(),
+        )
     }
 
     // ---------- helpers ----------
@@ -603,6 +630,7 @@ pub fn local_only(path: &str) -> bool {
         "/api/v1/computers",
         "/api/v1/lan/code",
         "/api/v1/lan/sessions",
+        "/api/v1/lan/qr",
     ];
     let lower = path.to_ascii_lowercase();
     PREFIXES.iter().any(|p| lower.starts_with(p))
@@ -1087,6 +1115,7 @@ mod tests {
             "/api/v1/computers/join-code",
             "/api/v1/lan/code",
             "/api/v1/lan/sessions/0123456789abcdef",
+            "/api/v1/lan/qr.svg",
             "/api/v1/firmware/signing-key",
             "/api/v1/keys",
         ] {
@@ -1102,6 +1131,35 @@ mod tests {
         assert!(lan_allowed("GET", "/index.html"));
         // Unknown: refused.
         assert!(!lan_allowed("POST", "/api/v1/something-new"));
+    }
+
+    #[test]
+    fn qr_codes_are_only_for_the_listed_addresses() {
+        let lan = running();
+        assert_eq!(
+            lan.urls(),
+            vec![
+                "https://gaming-pc:47801",
+                "https://gaming-pc.local:47801",
+                "https://192.168.1.20:47801"
+            ]
+        );
+        let svg = lan.qr_svg("https://192.168.1.20:47801").unwrap();
+        assert!(svg.contains("<svg"), "{svg}");
+        assert!(svg.contains("viewBox"));
+        assert!(!svg.contains("script"));
+        for other in [
+            "https://evil.example:47801",
+            "https://192.168.1.20:47801/x",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert_eq!(lan.qr_svg(other), None, "{other}");
+        }
+        assert_eq!(
+            Lan::new(None, 47_801).qr_svg("https://192.168.1.20:47801"),
+            None
+        );
     }
 
     #[test]

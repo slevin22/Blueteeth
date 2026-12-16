@@ -472,7 +472,7 @@ impl Window {
         if request.body_too_large {
             return Reply::Answer(error(413, "request too large"));
         }
-        if let Some(answer) = self.lan_answer(&request.method, path, asker) {
+        if let Some(answer) = self.lan_answer(&request.method, &request.url, asker) {
             return Reply::Answer(answer);
         }
         if let Some(answer) = tools::answer(&self.shared, &request.method, path, &request.body) {
@@ -628,10 +628,11 @@ impl Window {
         state
     }
 
-    /// `/api/v1/lan/…` other than signing in: the code and the signed-in
-    /// devices (this PC), signing out (another device). `None` for other
-    /// paths.
-    fn lan_answer(&self, method: &str, path: &str, asker: &Asker) -> Option<Answer> {
+    /// `/api/v1/lan/…` other than signing in: the code, the signed-in
+    /// devices and the addresses' QR codes (this PC), signing out (another
+    /// device). `None` for other paths.
+    fn lan_answer(&self, method: &str, url: &str, asker: &Asker) -> Option<Answer> {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let rest = path.strip_prefix("/api/v1/lan/")?;
         let now = Instant::now();
         let wall = SystemTime::now();
@@ -640,6 +641,21 @@ impl Window {
                 Ok((code, expires_s)) => ok(&json!({ "code": code, "expires_s": expires_s })),
                 Err(refused) => error(refused.status, &refused.text),
             },
+            (Asker::Pc, "GET", "qr.svg") => {
+                let svg = query_param(query, "u")
+                    .and_then(percent_decode)
+                    .and_then(|u| self.lan.qr_svg(&u));
+                match svg {
+                    Some(svg) => Answer {
+                        status: 200,
+                        content_type: Some("image/svg+xml"),
+                        headers: Vec::new(),
+                        body: svg.into_bytes(),
+                    },
+                    None => error(404, "not one of the addresses phones and tablets use"),
+                }
+            }
+            (Asker::Pc, _, "qr.svg") => error(405, "method not allowed"),
             (Asker::Pc, "DELETE", "code") => {
                 self.lan.cancel_code();
                 ok(&json!({}))
@@ -1159,6 +1175,25 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// `%XX`-decoded `text` (as `encodeURIComponent` makes it), if it is
+/// valid UTF-8 with valid escapes.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// A node serial as the URL gives it: 1 to 32 ASCII letters and digits.
 fn valid_serial(text: &str) -> bool {
     (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -1503,6 +1538,45 @@ mod tests {
             .find(|(n, _)| *n == "Set-Cookie")
             .unwrap();
         cookie.split(';').next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn the_phone_address_has_a_qr_code_on_this_pc_only() {
+        let w = lan_window();
+        let url = "/api/v1/lan/qr.svg?u=https%3A%2F%2F192.168.1.20%3A47801";
+        // The token is needed, like the rest of the API.
+        assert_eq!(answer(w.handle(&request("GET", url, &[], ""))).status, 401);
+        let svg = answer(w.handle(&request("GET", url, &[AUTH], "")));
+        assert_eq!(svg.status, 200);
+        assert_eq!(svg.content_type, Some("image/svg+xml"));
+        assert!(String::from_utf8(svg.body).unwrap().contains("<svg"));
+        // Only the addresses the service lists: never other text.
+        for other in [
+            "/api/v1/lan/qr.svg?u=https%3A%2F%2Fevil.example%3A47801",
+            "/api/v1/lan/qr.svg?u=hello",
+            "/api/v1/lan/qr.svg?u=%zz",
+            "/api/v1/lan/qr.svg",
+        ] {
+            assert_eq!(
+                answer(w.handle(&request("GET", other, &[AUTH], ""))).status,
+                404,
+                "{other}"
+            );
+        }
+        assert_eq!(
+            answer(w.handle(&request("POST", url, &[AUTH], ""))).status,
+            405
+        );
+        // A signed-in phone is refused.
+        let cookie = signed_in(&w);
+        let phone = answer(w.handle_lan(
+            &lan_request("GET", url, &[("Cookie", &cookie)], ""),
+            PHONE.parse().unwrap(),
+        ));
+        assert_eq!(phone.status, 403);
+        // Images from this server are allowed by the page's rules.
+        let csp = SECURITY_HEADERS[0].1;
+        assert!(csp.contains("img-src 'self' data:"), "{csp}");
     }
 
     #[test]

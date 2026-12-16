@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { h, mark, group, field, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText } from '../wifi.js';
 
@@ -110,8 +110,12 @@ function lanPanel(st) {
   const where = l.running
     ? h('div', { class: 'stack6' },
       h('p', { class: 'sm' }, 'On a phone or tablet on the same network, open:'),
-      h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => h('div', { class: 'urlrow' },
-        h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i)))),
+      h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => {
+        const qr = l.here === 'pc' ? lanQrImage(u) : null;
+        return h('div', { class: 'urlrow' },
+          h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i),
+          qr ? h('img', { src: qr, width: 120, height: 120, alt: 'QR code for ' + u + ': point the phone\u2019s camera at it to open this address', style: { background: '#fff', borderRadius: '4px', flex: 'none' } }) : null);
+      })),
       h('p', { class: 'note' }, 'The first time, the browser warns that the connection isn\u2019t private: the certificate is made by this PC, not by a company browsers know. Check that the fingerprint the warning page shows (under the certificate\u2019s details) is the one below, then choose to go on. It asks again only if this PC\u2019s address changes.'),
       h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
     : notice(l.error ? 'Can\u2019t open to phones and tablets: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');

@@ -59,6 +59,10 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std
 # secret outlives its connection. Approved by the owner 2026-12-16.
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "static_secrets", "precomputed-tables"] }
 zeroize = "1.9.2"
+# The QR code for the phone address on the Network page, drawn as SVG on
+# this PC (only for addresses the service lists). Approved by the owner
+# 2026-12-16.
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 
 [profile.release]
 opt-level = 3

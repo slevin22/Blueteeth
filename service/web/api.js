@@ -720,3 +720,20 @@ export async function removeLanSession(id) {
     setSaved('lan:' + id, { state: 'error', msg: failed(e) });
   }
 }
+
+// ---------- the phone address's QR code ----------
+// Drawn by the service as SVG (only for the addresses it lists), fetched with the token like the rest of the
+// API and shown as a data: image, which the page's rules allow. Kept per address; none in the demo or over
+// the network (only this PC shows it). Values: a data: URL, 'loading', or 'failed'.
+const lanQr = {};
+export function lanQrImage(url) {
+  if (DEMO || LAN) return null;
+  const have = lanQr[url];
+  if (have) return have === 'loading' || have === 'failed' ? null : have;
+  lanQr[url] = 'loading';
+  fetch('/api/v1/lan/qr.svg?u=' + encodeURIComponent(url), { credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'image/svg+xml' }) })
+    .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('svg') ? r.text() : Promise.reject(new Error('HTTP ' + r.status))))
+    .then((svg) => { lanQr[url] = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); emit(); })
+    .catch(() => { lanQr[url] = 'failed'; });
+  return null;
+}
