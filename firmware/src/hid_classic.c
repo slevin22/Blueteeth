@@ -44,6 +44,10 @@ enum { HID_CLASSIC_PAGE_SCAN_R1 = 0x01 };
 
 // Legacy (pre-2.1) devices that ask for a PIN almost always expect this one.
 static const char HID_CLASSIC_LEGACY_PIN[] = "0000";
+// Wii-family controllers (Wii Remote, Wii U Pro) name themselves so, and
+// pair with a 6-byte binary PIN: the host's address, least significant byte
+// first, when their sync button is used (research §8).
+static const char HID_CLASSIC_WII_NAME[] = "Nintendo RVL-CNT-01";
 
 // Every report on the interrupt channel starts with this DATA | INPUT header
 // (HID profile 1.1.1, 3.1.1), which BTstack leaves in.
@@ -80,6 +84,7 @@ typedef struct {
     bool                                    ids_done;
     bool                                    name_wanted; // name request not sent yet
     bool                                    name_done;
+    bool                                    pin_pending; // PIN asked for before the name came
     bool                                    announced;
     tunnel_node_ids_t                       ids;
     char                                    name[HID_CLASSIC_NAME_MAX + 1];
@@ -151,6 +156,7 @@ static void hid_classic_link_add(hci_con_handle_t handle, const bd_addr_t addres
             link->ids_done         = false;
             link->name_wanted      = true;
             link->name_done        = false;
+            link->pin_pending      = false;
             link->announced        = false;
             memset(&link->ids, 0, sizeof link->ids);
             link->name[0] = '\0';
@@ -179,6 +185,24 @@ static void hid_classic_maybe_announce(hid_classic_link_t *link)
                           hid_descriptor_storage_get_descriptor_len(cid));
 }
 
+// Answers a PIN request from `address`, whose name is `name` ("" if unknown).
+static void hid_classic_answer_pin(const bd_addr_t address, const char *name)
+{
+    if (strncmp(name, HID_CLASSIC_WII_NAME, sizeof HID_CLASSIC_WII_NAME - 1) == 0) {
+        bd_addr_t local;
+        gap_local_bd_addr(local);
+        uint8_t pin[BD_ADDR_LEN];
+        reverse_bd_addr(local, pin);
+        printf("[classic] %s (%s) asked for a PIN; answering with our address (Wii pairing)\n",
+               bd_addr_to_str(address), name);
+        gap_pin_code_response_binary(address, pin, sizeof pin);
+        return;
+    }
+    printf("[classic] %s asked for a legacy PIN; answering %s\n", bd_addr_to_str(address),
+           HID_CLASSIC_LEGACY_PIN);
+    gap_pin_code_response(address, HID_CLASSIC_LEGACY_PIN);
+}
+
 // Sends the next waiting remote name request. BTstack runs one at a time, so
 // this is called again whenever one completes.
 static void hid_classic_request_names(void)
@@ -203,6 +227,10 @@ static void hid_classic_on_name_timeout(btstack_timer_source_t *timer)
                bd_addr_to_str(link->address));
         link->name_wanted = false;
         link->name_done   = true;
+        if (link->pin_pending) {
+            link->pin_pending = false;
+            hid_classic_answer_pin(link->address, "");
+        }
         hid_classic_maybe_announce(link);
     }
 }
@@ -220,6 +248,10 @@ static void hid_classic_on_name(const uint8_t *packet)
             link->name[length] = '\0';
         }
         link->name_done = true;
+        if (link->pin_pending) {
+            link->pin_pending = false;
+            hid_classic_answer_pin(link->address, link->name);
+        }
         hid_classic_maybe_announce(link);
     }
     hid_classic_request_names();
@@ -392,13 +424,19 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         hid_classic_on_name(packet);
         break;
 
-    case HCI_EVENT_PIN_CODE_REQUEST:
+    case HCI_EVENT_PIN_CODE_REQUEST: {
         hci_event_pin_code_request_get_bd_addr(packet, address);
         hid_classic_mark_pairing(address);
-        printf("[classic] %s asked for a legacy PIN; answering %s\n", bd_addr_to_str(address),
-               HID_CLASSIC_LEGACY_PIN);
-        gap_pin_code_response(address, HID_CLASSIC_LEGACY_PIN);
+        // The PIN depends on what the device is: wait for its name if the
+        // request for it (sent at connection) hasn't come back yet.
+        hid_classic_link_t *link = hid_classic_link_by_address(address);
+        if (link != NULL && !link->name_done) {
+            link->pin_pending = true;
+        } else {
+            hid_classic_answer_pin(address, link != NULL ? link->name : "");
+        }
         break;
+    }
 
     case HCI_EVENT_USER_CONFIRMATION_REQUEST:
         // Accepted automatically (gap_ssp_set_auto_accept); just note it.

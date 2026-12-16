@@ -15,6 +15,8 @@
 //!   wired Pro Controller.
 //! - [`steam`]: Steam Controllers (2015 BLE, 2026), presented as an Xbox
 //!   360 controller.
+//! - [`wii`]: the Wii U Pro Controller, presented as an Xbox 360
+//!   controller.
 //! - [`generic`]: other standard gamepads, also presented as an Xbox 360
 //!   controller.
 //!
@@ -26,6 +28,7 @@ mod pad;
 pub mod playstation;
 pub mod steam;
 pub mod switch;
+pub mod wii;
 pub mod xbox;
 
 // =============================================================================
@@ -61,6 +64,8 @@ pub enum Converter {
     Switch(Box<switch::Converter>),
     /// A Steam Controller's reports become Xbox 360 reports.
     Steam(Box<steam::Converter>),
+    /// A Wii U Pro Controller's reports become Xbox 360 reports.
+    Wii(Box<wii::Converter>),
 }
 
 /// The owner's choices about how devices are presented.
@@ -96,6 +101,7 @@ impl Converter {
             Self::DualSense(converter) => converter.input(&report),
             Self::Switch(converter) => converter.input(&report),
             Self::Steam(converter) => converter.input(&report),
+            Self::Wii(converter) => converter.input(&report),
         }
     }
 
@@ -104,6 +110,7 @@ impl Converter {
         match self {
             Self::Switch(converter) => converter.tick(now),
             Self::Steam(converter) => converter.tick(now),
+            Self::Wii(converter) => converter.tick(now),
             _ => {}
         }
     }
@@ -113,6 +120,7 @@ impl Converter {
         match self {
             Self::Switch(converter) => converter.wake_at(),
             Self::Steam(converter) => converter.wake_at(),
+            Self::Wii(converter) => converter.wake_at(),
             _ => None,
         }
     }
@@ -142,7 +150,8 @@ impl Converter {
             | Self::Xbox(_)
             | Self::Generic(_)
             | Self::Switch(_)
-            | Self::Steam(_) => Vec::new(),
+            | Self::Steam(_)
+            | Self::Wii(_) => Vec::new(),
             Self::Ds4(converter) => converter.wanted_reports(),
             Self::DualSense(converter) => converter.wanted_reports(),
         }
@@ -162,7 +171,8 @@ impl Converter {
             | Self::Xbox(_)
             | Self::Generic(_)
             | Self::Switch(_)
-            | Self::Steam(_) => {
+            | Self::Steam(_)
+            | Self::Wii(_) => {
                 let _ = (report_type, report_id, status, report);
             }
             Self::Ds4(converter) => {
@@ -188,6 +198,7 @@ impl Converter {
             Self::DualSense(_) => "DualSense",
             Self::Switch(converter) => converter.family(),
             Self::Steam(converter) => converter.family(),
+            Self::Wii(converter) => converter.family(),
         }
     }
 }
@@ -237,6 +248,13 @@ pub fn build(
             return Ok(Presented {
                 device,
                 converter: Converter::Steam(Box::new(converter)),
+            });
+        }
+        if wii::matches(dev) {
+            let (device, converter) = wii::build(dev, outputs)?;
+            return Ok(Presented {
+                device,
+                converter: Converter::Wii(Box::new(converter)),
             });
         }
         if let Some(converter) = generic::Converter::for_device(dev) {
