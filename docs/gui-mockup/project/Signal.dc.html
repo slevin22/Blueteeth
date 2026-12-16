@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Signal</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.lbl{font-size:12px;color:var(--muted);margin:0 0 4px}
+input[type=range]{accent-color:var(--live);width:100%}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="signal" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start">
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<section aria-labelledby="s-h" style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 22px 26px 18px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 0 0 12px 12px">
+<h1 id="s-h" style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Signal</h1>
+<div class="grp"><sc-for list="{{devs}}" as="d" hint-placeholder-count="4"><button onClick="{{d.pick}}" aria-pressed="{{d.on}}">{{d.name}}</button></sc-for></div>
+</div>
+<svg viewBox="0 0 640 260" width="100%" role="img" aria-label="{{chartLabel}}" style="display: block">
+<g font-family="Inter, sans-serif" font-size="11" fill="var(--muted)">
+<text x="0" y="24">−40</text><text x="0" y="84">−60</text><text x="0" y="144">−80</text><text x="0" y="204">−100</text>
+<text x="40" y="252">10 min ago</text><text x="340" y="252" text-anchor="middle">5 min</text><text x="636" y="252" text-anchor="end">now</text>
+</g>
+<g stroke="var(--line)"><path d="M40 20H636M40 80H636M40 200H636"></path></g>
+<rect x="40" y="140" width="596" height="60" fill="var(--failed)" opacity=".08"></rect>
+<path d="M40 140H636" stroke="var(--failed)" stroke-width="1.5" stroke-dasharray="6 4"></path>
+<text x="632" y="156" text-anchor="end" font-family="Inter, sans-serif" font-size="11" fill="var(--failed)">weak-link limit −80</text>
+<polyline points="{{lineA}}" fill="none" stroke="var(--live)" stroke-width="2.5"></polyline>
+<polyline points="{{lineB}}" fill="none" stroke="var(--brand)" stroke-width="2.5" stroke-dasharray="7 4"></polyline>
+<sc-for list="{{marks}}" as="m" hint-placeholder-count="2">
+<path d="{{m.d}}" stroke="var(--text)" stroke-width="1.5"></path>
+<text x="{{m.x}}" y="14" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" fill="var(--text)">{{m.t}}</text>
+</sc-for>
+</svg>
+<div style="display: flex; flex-wrap: wrap; gap: 18px; margin: 8px 0 0 40px; font-size: 12px; color: var(--muted)">
+<span style="display: flex; align-items: center; gap: 6px"><svg width="22" height="6" aria-hidden="true"><path d="M0 3h22" stroke="var(--live)" stroke-width="2.5"></path></svg>heard by Living room</span>
+<span style="display: flex; align-items: center; gap: 6px"><svg width="22" height="6" aria-hidden="true"><path d="M0 3h22" stroke="var(--brand)" stroke-width="2.5" stroke-dasharray="7 4"></path></svg>heard by Bedroom</span>
+<span>Only the node a device is connected to hears a Classic device; others show its last advert.</span>
+</div>
+</section>
+
+<section aria-labelledby="dec-h" style="background: var(--panel); border-radius: 12px; padding: 18px 24px">
+<h2 id="dec-h" style="margin: 0 0 8px; font-size: 18px; line-height: 24px; font-weight: 600">Why it connected where it did</h2>
+<sc-for list="{{decisions}}" as="e" hint-placeholder-count="4">
+<div style="display: grid; grid-template-columns: 48px 18px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 26px; border-top: 1px solid var(--line); font-size: 13px">
+<span class="mono" style="font-size: 12px; color: var(--muted)">{{e.t}}</span>
+<svg width="14" height="14" aria-hidden="true"><path d="{{e.icon}}" fill="{{e.fill}}" stroke="{{e.stroke}}" stroke-width="2"></path></svg>
+<span>{{e.x}}</span>
+</div>
+</sc-for>
+</section>
+</div>
+
+<section aria-labelledby="r-h" style="flex: 1 1 300px; min-width: 0; background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 22px 24px; display: flex; flex-direction: column; gap: 16px">
+<h2 id="r-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Choosing a room</h2>
+<div><p class="lbl">When a device wakes near two nodes (BLE)</p><div class="grp"><button aria-pressed="true">Strongest signal</button><button aria-pressed="false">First to answer</button></div></div>
+<sc-for list="{{knobs}}" as="k" hint-placeholder-count="5">
+<div>
+<div style="display: flex; justify-content: space-between"><label for="{{k.id}}" class="lbl">{{k.label}}</label><span class="mono" style="font-size: 12px; font-weight: 600">{{k.v}}</span></div>
+<input id="{{k.id}}" type="range" min="{{k.min}}" max="{{k.max}}" value="{{k.val}}">
+<p style="margin: 2px 0 0; font-size: 12px; color: var(--muted)">{{k.help}}</p>
+</div>
+</sc-for>
+<div><p class="lbl">Prefer the room it used last</p><div class="grp"><button aria-pressed="true">Yes</button><button aria-pressed="false">No</button></div></div>
+<div><p class="lbl">Move a connected device with a weak link (later)</p><div class="grp"><button aria-pressed="true">Off</button><button aria-pressed="false">On</button></div></div>
+<p style="margin: 0; font-size: 12px; color: var(--ok)">✓ Saved · applies to the next connection</p>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { dev: 'xb' }; }
+  renderVals() {
+    const st = this.state;
+    const y = (dbm) => (20 + (-40 - dbm) * 3).toFixed(1);
+    let seed = st.dev === 'xb' ? 7 : st.dev === 'ds' ? 3 : 11;
+    const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+    const line = (from, to, n0, n1) => Array.from({ length: 61 }, (_, i) => i).filter((i) => i >= n0 && i <= n1)
+      .map((i) => (40 + i * 596 / 60).toFixed(1) + ',' + y(from + (to - from) * ((i - n0) / Math.max(1, n1 - n0)) + r() * 6)).join(' ');
+    const sets = {
+      xb: { a: line(-58, -84, 0, 30), b: line(-64, -60, 31, 60), marks: [[30, 'dropped'], [31, 'Bedroom']], label: 'Xbox controller: Living room signal falls below the limit at 5 minutes, then Bedroom takes it' },
+      ds: { a: line(-50, -54, 0, 60), b: line(-86, -84, 0, 0), marks: [], label: 'DualSense: steady around −52 in Living room' },
+      joy: { a: line(-60, -64, 0, 60), b: '', marks: [], label: 'Joy-Con pair: steady around −62 in Living room' },
+      ms: { a: '', b: line(-62, -60, 0, 60), marks: [], label: 'Mouse: steady around −61 in Bedroom' },
+    };
+    const s = sets[st.dev];
+    const names = { xb: 'Xbox controller', ds: 'DualSense', joy: 'Joy-Con', ms: 'MX Master' };
+    const ok = 'M2 7l3 3 7-7', tri = 'M7 1l6 11H1z';
+    return {
+      theme: this.props.theme ?? 'dark',
+      devs: Object.keys(names).map((k) => ({ name: names[k], on: String(k === st.dev), pick: () => this.setState({ dev: k }) })),
+      lineA: s.a, lineB: s.b, chartLabel: s.label,
+      marks: s.marks.map(([i, t], j) => { const x = (40 + i * 596 / 60).toFixed(0); return { d: 'M' + x + ' 20V200', x: j ? Number(x) + 30 : Number(x) - 30, t }; }),
+      decisions: [
+        { t: '21:14', x: 'Xbox controller → Bedroom. Bedroom −62, Living room −71: better by 9 dB, over the 6 dB margin.', icon: ok, fill: 'none', stroke: 'var(--ok)' },
+        { t: '21:13', x: 'Xbox controller dropped by Living room: −83 for 1.5 s. Denied there for 10 s.', icon: tri, fill: 'var(--changed)', stroke: 'none' },
+        { t: '20:58', x: 'Joy-Con (L) → Living room. Only Living room heard it.', icon: ok, fill: 'none', stroke: 'var(--ok)' },
+        { t: '20:31', x: 'MX Master → Bedroom, the room it used last. Living room −63 vs −66: within the margin.', icon: ok, fill: 'none', stroke: 'var(--ok)' },
+      ],
+      knobs: [
+        { id: 'win', label: 'Listening window', v: '150 ms', min: 50, max: 500, val: 150, help: 'How long to compare nodes before connecting. Longer is surer and slower.' },
+        { id: 'mar', label: 'Better by at least', v: '6 dB', min: 0, max: 20, val: 6, help: 'A new room must beat the last one by this much.' },
+        { id: 'thr', label: 'Weak-link limit (Classic)', v: '−80 dBm', min: -95, max: -50, val: -80, help: 'Below this, a node lets the device go so another can take it.' },
+        { id: 'chk', label: 'Check for', v: '1.5 s', min: 5, max: 50, val: 15, help: 'How long the link is measured after connecting.' },
+        { id: 'deny', label: 'Then refuse it for', v: '10 s', min: 2, max: 60, val: 10, help: 'So its next attempt reaches another room. Never locks it out.' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

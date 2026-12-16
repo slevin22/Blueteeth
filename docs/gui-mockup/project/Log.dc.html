@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Log</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.ln{display:grid;grid-template-columns:68px 16px 110px minmax(0,1fr);gap:10px;align-items:start;padding:2px 8px;font:12px/20px ui-monospace,Consolas,monospace;border-radius:4px}
+.ln:hover{background:var(--raised)}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="log" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 18px 22px 26px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px">
+<h1 style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Log</h1>
+<div class="grp"><sc-for list="{{filters}}" as="f" hint-placeholder-count="4"><button onClick="{{f.pick}}" aria-pressed="{{f.on}}">{{f.label}}</button></sc-for></div>
+<input aria-label="Search the log" placeholder="Search, or a device or room" style="flex: 1 1 200px; height: 30px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; background: none; color: var(--text); font: inherit">
+<button style="height: 30px; padding: 0 12px; border-radius: 8px; background: var(--raised)">Save diagnostics…</button>
+</div>
+<div role="log" style="display: flex; flex-direction: column">
+<sc-for list="{{lines}}" as="l" hint-placeholder-count="16">
+<div class="ln"><span style="color: var(--muted)">{{l.t}}</span><svg width="14" height="14" viewBox="0 0 14 14" style="margin-top: 3px" aria-label="{{l.kind}}"><path d="{{l.icon}}" fill="{{l.fill}}" stroke="{{l.stroke}}" stroke-width="2"></path></svg><span style="color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{l.src}}</span><span style="overflow-wrap: anywhere">{{l.x}}</span></div>
+</sc-for>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { f: 'all' }; }
+  renderVals() {
+    const f = this.state.f;
+    const K = {
+      ok: { icon: 'M2 7l3 3 7-7', fill: 'none', stroke: 'var(--ok)', kind: 'done' },
+      info: { icon: 'M7 3v1M7 6v5', fill: 'none', stroke: 'var(--muted)', kind: 'information' },
+      warn: { icon: 'M7 1l6 11H1z', fill: 'var(--changed)', stroke: 'none', kind: 'warning' },
+      err: { icon: 'M3 3l8 8M11 3l-8 8', fill: 'none', stroke: 'var(--failed)', kind: 'problem' },
+      set: { icon: 'M2 4h10M2 10h10M5 2v4M9 8v4', fill: 'none', stroke: 'var(--live)', kind: 'setting changed' },
+    };
+    const raw = [
+      ['21:14:07', 'ok', 'Bedroom', 'Xbox Wireless Controller connected (−62 dBm; Living room −71). Presented as Xbox controller, player 3.'],
+      ['21:13:58', 'warn', 'Living room', 'Xbox Wireless Controller: link −83 dBm for 1.5 s, let go. Refusing it here for 10 s.'],
+      ['21:13:56', 'ok', 'Living room', 'Xbox Wireless Controller connected.'],
+      ['21:09:31', 'ok', 'Service', 'Joy-Con (L) and Joy-Con (R) merged as one Pro Controller, player 2.'],
+      ['21:09:30', 'ok', 'Living room', 'Joy-Con (R) connected.'],
+      ['21:09:12', 'ok', 'Living room', 'Joy-Con (L) connected.'],
+      ['21:02:44', 'set', 'Settings', 'Joy-Con (L) + (R): rumble strength 100 % → 120 %. (Undo)'],
+      ['20:51:03', 'err', 'Office', 'Node C unplugged. Its devices: none connected.'],
+      ['20:40:19', 'info', 'Living room', 'DualSense battery 20 %, charging.'],
+      ['20:31:50', 'ok', 'Bedroom', 'MX Master 3S connected (the room it used last; Living room within 6 dB).'],
+      ['20:31:02', 'ok', 'Living room', 'TH80 keyboard connected.'],
+      ['20:30:41', 'ok', 'Living room', 'DualSense connected. Presented as DualSense, player 1 (pinned).'],
+      ['20:30:12', 'info', 'Service', 'usbip-win2 found. Listening on 127.0.0.1:3240 and :47800.'],
+      ['20:30:10', 'ok', 'Bedroom', 'Node B ready: firmware 0.5.1, shared identity, 8 pairings.'],
+      ['20:30:10', 'ok', 'Living room', 'Node A ready: firmware 0.7.0, shared identity, 8 pairings.'],
+      ['20:30:09', 'info', 'Service', 'Roamba service started.'],
+    ];
+    const pass = (k) => f === 'all' || (f === 'problems' && (k === 'warn' || k === 'err')) || (f === 'changes' && k === 'set') || (f === 'conn' && k === 'ok');
+    return {
+      theme: this.props.theme ?? 'dark',
+      filters: [['all', 'Everything'], ['conn', 'Connections'], ['problems', 'Problems'], ['changes', 'Setting changes']].map(([id, label]) => ({ label, on: String(id === f), pick: () => this.setState({ f: id }) })),
+      lines: raw.filter(([, k]) => pass(k)).map(([t, k, src, x]) => ({ t, src, x, ...K[k] })),
+    };
+  }
+}
+</script>
+</body>
+</html>

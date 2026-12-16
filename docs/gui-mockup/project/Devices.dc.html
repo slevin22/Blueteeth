@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Devices</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.lrow:hover{background:var(--raised)}
+.lbl{font-size:12px;color:var(--muted);margin:0 0 6px}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="devices" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
+
+<section aria-labelledby="list-h" style="flex: 1 1 300px; min-width: 0; background: var(--panel); border-radius: 12px; padding: 16px 12px; min-height: 752px; box-sizing: border-box">
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 0 8px 10px">
+<h1 id="list-h" style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Devices</h1>
+<a href="Add.dc.html" aria-label="Add device" style="width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--brand); color: var(--page)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></a>
+</div>
+<div class="grp" style="padding: 0 8px 12px"><button aria-pressed="true">All 8</button><button aria-pressed="false">Connected 5</button><button aria-pressed="false">Asleep 3</button></div>
+<sc-for list="{{devices}}" as="d" hint-placeholder-count="8">
+<button class="lrow" onClick="{{d.pick}}" aria-pressed="{{d.selected}}" style="{{d.rowStyle}}">
+<span aria-hidden="true" style="{{d.mark}}"></span>
+<span style="min-width: 0"><span style="display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{d.name}}</span><span style="display: block; font-size: 12px; color: var(--muted)">{{d.where}}</span></span>
+<span style="font-size: 12px; color: var(--muted); white-space: nowrap">{{d.pl}}</span>
+</button>
+</sc-for>
+</section>
+
+<section aria-labelledby="det-h" style="flex: 999 1 520px; min-width: 0; background: var(--panel); border-radius: 12px 56px 12px 12px; padding: 22px 28px; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px">
+<div style="flex: 1 1 300px; min-width: 0">
+<label for="nm" class="lbl" style="display: block">Name</label>
+<input id="nm" value="{{cur.name}}" style="width: 100%; max-width: 380px; box-sizing: border-box; height: 36px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; background: none; color: var(--text); font: 600 18px Inter, sans-serif">
+<h2 id="det-h" style="margin: 8px 0 0; font-size: 14px; font-weight: 400; color: var(--muted)">{{cur.status}}</h2>
+</div>
+<span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok)"><svg width="14" height="12" aria-hidden="true"><path d="M1 6l4 4 8-8" fill="none" stroke="currentColor" stroke-width="2"></path></svg>Saved · applies now</span>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 24px">
+<div style="flex: 1 1 280px">
+<p class="lbl">How Windows sees it</p>
+<div class="grp"><sc-for list="{{presents}}" as="p" hint-placeholder-count="3"><button onClick="{{p.pick}}" aria-pressed="{{p.on}}">{{p.label}}</button></sc-for></div>
+<p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">{{presentNote}}</p>
+</div>
+<div style="flex: 1 1 280px">
+<p class="lbl">Player</p>
+<div class="grp"><sc-for list="{{slots}}" as="s" hint-placeholder-count="5"><button onClick="{{s.pick}}" aria-pressed="{{s.on}}">{{s.label}}</button></sc-for></div>
+<p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">Auto takes the next free slot when it connects. Sets its player lights.</p>
+</div>
+</div>
+
+<sc-if value="{{isJoy}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: center; padding: 16px 18px; border-radius: 12px; background: var(--raised)">
+<div style="flex: 1 1 280px">
+<p class="lbl">Joy-Con</p>
+<div class="grp"><button onClick="{{joyPair}}" aria-pressed="{{pairOn}}">One controller (pair)</button><button onClick="{{joySingle}}" aria-pressed="{{singleOn}}">Two controllers (single)</button></div>
+<p style="margin: 8px 0 0; font-size: 12px; color: var(--muted)">{{joyNote}}</p>
+</div>
+<svg width="220" height="96" viewBox="0 0 220 96" role="img" aria-label="{{joyPic}}">
+<sc-if value="{{pairOn}}" hint-placeholder-val="{{ true }}">
+<rect x="62" y="10" width="44" height="76" rx="18" fill="none" stroke="var(--live)" stroke-width="3"></rect>
+<rect x="114" y="10" width="44" height="76" rx="18" fill="none" stroke="var(--live)" stroke-width="3"></rect>
+<path d="M106 48h8" stroke="var(--live)" stroke-width="3"></path>
+<circle cx="84" cy="34" r="7" fill="var(--live)"></circle><circle cx="136" cy="56" r="7" fill="var(--live)"></circle>
+</sc-if>
+<sc-if value="{{singleOn}}" hint-placeholder-val="{{ false }}">
+<rect x="8" y="26" width="88" height="44" rx="18" fill="none" stroke="var(--live)" stroke-width="3"></rect>
+<rect x="124" y="26" width="88" height="44" rx="18" fill="none" stroke="var(--brand)" stroke-width="3"></rect>
+<circle cx="30" cy="48" r="7" fill="var(--live)"></circle><circle cx="190" cy="48" r="7" fill="var(--brand)"></circle>
+<text x="52" y="90" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="Inter">player 2</text><text x="168" y="90" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="Inter">player 4</text>
+</sc-if>
+</svg>
+</div>
+</sc-if>
+
+<div style="display: flex; flex-wrap: wrap; gap: 24px">
+<div style="flex: 1 1 300px; min-width: 0">
+<p class="lbl">Tuning</p>
+<sc-for list="{{tuning}}" as="t" hint-placeholder-count="6">
+<div style="display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; height: 28px; border-bottom: 1px solid var(--line)">
+<span>{{t.k}}</span><span style="font-weight: 600">{{t.v}}</span><span style="font-size: 12px; color: var(--muted); width: 84px; text-align: right">{{t.d}}</span>
+</div>
+</sc-for>
+</div>
+<div style="flex: 1 1 260px; min-width: 0">
+<p class="lbl">Right now</p>
+<div style="padding: 10px 12px; border-radius: 12px; background: var(--page); margin-bottom: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--muted)"><span>Signal, last 5 min</span><span class="mono" style="color: var(--text)">{{cur.rssi}}</span></div>
+<svg viewBox="0 0 240 48" width="100%" height="48" aria-hidden="true"><path d="M0 34.3H240" stroke="var(--edge)" stroke-dasharray="3 3"></path><polyline points="{{spark}}" fill="none" stroke="var(--live)" stroke-width="2"></polyline></svg>
+</div>
+<sc-for list="{{stats}}" as="s" hint-placeholder-count="6">
+<div style="display: flex; justify-content: space-between; height: 24px; font-size: 12px"><span style="color: var(--muted)">{{s.k}}</span><span class="mono">{{s.v}}</span></div>
+</sc-for>
+</div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line)">
+<button style="height: 34px; padding: 0 16px; border-radius: 8px; background: var(--raised)">Reconnect</button>
+<button style="height: 34px; padding: 0 16px; border-radius: 8px; background: var(--raised)">Identify (rumble)</button>
+<button style="height: 34px; padding: 0 16px; border-radius: 8px; background: var(--raised)">Diagnose</button>
+<button style="margin-left: auto; height: 34px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--failed); color: var(--failed); display: flex; align-items: center; gap: 6px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>Forget device…</button>
+</div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { sel: 'joy', joy: 'pair', pres: {}, slot: {} }; }
+  renderVals() {
+    const st = this.state;
+    const list = [
+      { id: 'ds', name: 'DualSense', where: 'Living room · −52 dBm', p: 1, s: 'on', kind: 'PlayStation', native: 'DualSense', rssi: -52 },
+      { id: 'joy', name: 'Joy-Con (L) + (R)', where: 'Living room · −63 dBm', p: 2, s: 'on', kind: 'Nintendo', native: 'Pro Controller', rssi: -63 },
+      { id: 'xb', name: 'Xbox Wireless Controller', where: 'Bedroom · −77 dBm, weak', p: 3, s: 'weak', kind: 'Xbox', native: 'Xbox controller', rssi: -77 },
+      { id: 'kb', name: 'TH80 keyboard', where: 'Living room · −58 dBm', p: 0, s: 'on', kind: 'Keyboard', native: 'Keyboard', rssi: -58 },
+      { id: 'ms', name: 'MX Master 3S', where: 'Bedroom · −61 dBm', p: 0, s: 'on', kind: 'Mouse', native: 'Mouse', rssi: -61 },
+      { id: 's2', name: 'Switch 2 Pro Controller', where: 'Asleep · last in Living room', p: 0, s: 'off', kind: 'Nintendo', native: 'Pro Controller', rssi: null },
+      { id: 'wu', name: 'Wii U Pro Controller', where: 'Asleep · last in Bedroom', p: 0, s: 'off', kind: 'Nintendo', native: 'Xbox 360', rssi: null },
+      { id: 'd4', name: 'DualShock 4', where: 'Asleep · last in Office', p: 0, s: 'off', kind: 'PlayStation', native: 'DualShock 4', rssi: null },
+    ];
+    const mk = (s) => 'width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; ' + (s === 'on' ? 'background: var(--live)' : s === 'weak' ? 'background: var(--changed); border-radius: 2px; transform: rotate(45deg)' : 'border: 2px solid var(--skipped)');
+    const cur = list.find((d) => d.id === st.sel) || list[1];
+    const slot = st.slot[cur.id] ?? (cur.p ? String(cur.p) : 'Auto');
+    const pres = st.pres[cur.id] ?? 'Native';
+    const isJoy = cur.id === 'joy';
+    const single = isJoy && st.joy === 'single';
+    let rs = 12345;
+    const rnd = () => ((rs = (rs * 16807) % 2147483647) / 2147483647);
+    const base = cur.rssi ?? -70;
+    const pts = Array.from({ length: 25 }, (_, i) => { const v = base + (rnd() - 0.5) * 10; return (i * 10) + ',' + (48 - ((v + 100) / 70) * 48).toFixed(1); }).join(' ');
+    return {
+      theme: this.props.theme ?? 'dark',
+      devices: list.map((d) => ({
+        ...d, pl: d.p ? 'P' + d.p : '', mark: mk(d.s), selected: String(d.id === cur.id),
+        rowStyle: 'width: 100%; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 10px; border-radius: 8px; text-align: left; ' + (d.id === cur.id ? 'background: var(--raised); box-shadow: inset 3px 0 0 var(--text)' : ''),
+        pick: () => this.setState({ sel: d.id }),
+      })),
+      cur: { name: cur.name, rssi: cur.rssi ? '−' + Math.abs(cur.rssi) + ' dBm' : 'asleep', status: cur.s === 'off' ? cur.where : 'Connected to ' + cur.where.split(' · ')[0] + ' · ' + cur.kind + ' · Classic Bluetooth' },
+      presents: ['Native', 'Xbox 360', 'Passthrough'].map((k) => ({ label: k === 'Native' ? 'As ' + (single ? 'Joy-Con (sideways)' : cur.native) : k, on: String(pres === k), pick: () => this.setState({ pres: { ...st.pres, [cur.id]: k } }) })),
+      presentNote: pres === 'Native' ? 'Wired form of the same controller, so Steam and games use their own support for it.' : pres === 'Xbox 360' ? 'Works in every game that takes an Xbox controller. Gyro and touchpad are lost.' : 'The raw Bluetooth device, unchanged. For testing and tools that read it directly.',
+      slots: ['Auto', '1', '2', '3', '4'].map((k) => ({ label: k, on: String(slot === k), pick: () => this.setState({ slot: { ...st.slot, [cur.id]: k } }) })),
+      isJoy, pairOn: !single, singleOn: single,
+      joyPair: () => this.setState({ joy: 'pair' }), joySingle: () => this.setState({ joy: 'single' }),
+      joyNote: single ? 'Each half is its own controller, held sideways: SL and SR become shoulder buttons. Right half takes the next free player (4).' : 'Both halves act as one Pro Controller. Both must be on the same node for now.',
+      joyPic: single ? 'Two Joy-Cons held sideways, players 2 and 4' : 'Two Joy-Cons joined as one controller',
+      tuning: [
+        { k: 'Stick dead zone', v: '0 %', d: 'default' },
+        { k: 'Rumble strength', v: '120 %', d: 'changed here' },
+        { k: 'Face buttons', v: 'by position', d: 'default' },
+        { k: 'Gyro', v: 'on', d: 'default' },
+        { k: 'Player lights', v: 'from slot', d: 'default' },
+        { k: 'Sleep after idle', v: '15 min', d: 'default' },
+        { k: 'Allowed nodes', v: 'all', d: 'default' },
+      ],
+      spark: pts,
+      stats: [
+        { k: 'Reports', v: '66 /s' }, { k: 'Dropped, last minute', v: '0' }, { k: 'Through the tunnel', v: '4.1 ms' },
+        { k: 'Battery', v: '60 % · 55 %' }, { k: 'Address', v: '98:B6:E9:xx:xx:41' }, { k: 'Paired', v: '15 Dec, Living room' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

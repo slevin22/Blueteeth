@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba slim bar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>body{margin:0}</style>
+</helmet>
+<nav aria-label="Roamba" style="width: 72px; min-height: 776px; box-sizing: border-box; background: var(--panel, #090b16); color: var(--muted, #abb0c5); border-radius: 32px 12px 12px 12px; padding: 14px 6px; display: flex; flex-direction: column; gap: 4px; font-family: Inter, system-ui, sans-serif">
+<a href="Main.dc.html" aria-label="Roamba home" style="display: grid; place-items: center; height: 56px; margin-bottom: 6px">
+<svg width="40" height="40" viewBox="0 0 26 26" aria-hidden="true"><path fill="none" stroke="var(--muted, #abb0c5)" stroke-width="1.4" stroke-linecap="round" d="M2.2 19.6a10 10 0 0 1 -0.9 -3.4M5.6 22.4a10 10 0 0 1 -1.8 -1.3"></path><circle cx="13" cy="12" r="7.6" fill="none" stroke="var(--brand, #fca76c)" stroke-width="2.2"></circle><circle cx="16.1" cy="8.9" r="2.1" fill="var(--brand, #fca76c)"></circle><path fill="none" stroke="var(--brand, #fca76c)" stroke-width="1.5" stroke-linecap="round" d="M19.6 5.4 22.4 2.6"></path></svg>
+</a>
+<sc-for list="{{items}}" as="item" hint-placeholder-count="10">
+<a href="{{item.href}}" aria-current="{{item.cur}}" style="{{item.style}}">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{item.d}}"></path></svg>
+<span>{{item.label}}</span>
+</a>
+</sc-for>
+</nav>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"current":{"editor":"enum","options":["home","devices","players","add","nodes","firmware","signal","network","settings","log"],"default":"home"},"$preview":{"width":72,"height":776}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const cur = this.props.current ?? 'home';
+    const list = [
+      ['home', 'Home', 'Main.dc.html', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z'],
+      ['devices', 'Devices', 'Devices.dc.html', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01'],
+      ['players', 'Players', 'Players.dc.html', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6'],
+      ['add', 'Add', 'Add.dc.html', 'M12 5v14M5 12h14'],
+      ['nodes', 'Nodes', 'Nodes.dc.html', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6'],
+      ['firmware', 'Firmware', 'Firmware.dc.html', 'M12 3v12M7 10l5 5 5-5M5 19h14'],
+      ['signal', 'Signal', 'Signal.dc.html', 'M4 20v-3M9 20v-7M14 20V9M19 20V5'],
+      ['network', 'Network', 'Network.dc.html', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01'],
+      ['settings', 'Settings', 'Settings.dc.html', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4'],
+      ['log', 'Log', 'Log.dc.html', 'M5 5h14M5 10h14M5 15h10M5 20h7'],
+    ];
+    const base = 'text-decoration: none; height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 12px; border-radius: 10px; ';
+    return {
+      items: list.map(([id, label, href, d]) => ({
+        label, href, d,
+        cur: id === cur ? 'page' : undefined,
+        style: base + (id === cur ? 'background: var(--text, #f0f1f9); color: var(--page, #04050c); font-weight: 600' : 'color: var(--muted, #abb0c5)'),
+      })),
+    };
+  }
+}
+</script>
+</body>
+</html>

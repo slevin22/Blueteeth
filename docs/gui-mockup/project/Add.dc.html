@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Add device</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.lbl{font-size:12px;color:var(--muted);margin:0 0 6px}
+.res:hover{background:var(--line)}
+.orbit{transform-origin:20px 20px;animation:orbit 1.6s linear infinite}
+@keyframes orbit{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.orbit{animation:none}}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="add" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+
+<header style="background: var(--panel); border-radius: 12px; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 18px">
+<h1 style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Add a device</h1>
+<ol style="display: flex; flex-wrap: wrap; gap: 3px; list-style: none; margin: 0 0 0 auto; padding: 0">
+<sc-for list="{{steps}}" as="s" hint-placeholder-count="4">
+<li aria-current="{{s.cur}}" style="{{s.style}}"><span style="{{s.num}}">{{s.mark}}</span>{{s.label}}</li>
+</sc-for>
+</ol>
+</header>
+
+<sc-if value="{{onFind}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start">
+<section aria-labelledby="ready-h" style="flex: 1 1 300px; background: var(--panel); border-radius: 12px; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px">
+<h2 id="ready-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Put it in pairing mode</h2>
+<div style="display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; font-size: 13px">
+<span style="color: var(--muted)">PlayStation</span><span>Hold Create (Share) and PS until the light flashes</span>
+<span style="color: var(--muted)">Xbox</span><span>Hold the pair button on top until the logo flashes fast</span>
+<span style="color: var(--muted)">Joy-Con</span><span>Hold the small sync button on the rail</span>
+<span style="color: var(--muted)">Switch 2</span><span>Hold the sync button; then choose it below</span>
+<span style="color: var(--muted)">Wii U Pro</span><span>Press the red sync button by the charging port</span>
+<span style="color: var(--muted)">Keyboard, mouse</span><span>See its manual; often a long press on a Bluetooth key</span>
+</div>
+<div><p class="lbl">Which nodes look</p><div class="grp"><button aria-pressed="true">All nodes</button><button aria-pressed="false">Living room</button><button aria-pressed="false">Bedroom</button></div>
+<p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">With all nodes, the one that hears it best pairs it. It works in every room afterwards.</p></div>
+<label style="display: flex; align-items: center; gap: 10px"><input type="checkbox" checked style="width: 18px; height: 18px; accent-color: var(--live)">Show keyboards, mice and other devices</label>
+</section>
+
+<section aria-labelledby="found-h" style="flex: 999 1 520px; min-width: 0; background: var(--panel); border-radius: 12px 56px 12px 12px; padding: 20px 26px 24px">
+<div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px">
+<svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="14" fill="none" stroke="var(--line)" stroke-width="3"></circle><g class="orbit"><circle cx="20" cy="6" r="4" fill="var(--live)"></circle></g></svg>
+<div><h2 id="found-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Looking… 14 s left</h2><span style="font-size: 12px; color: var(--muted)">Found 4. Pick yours. Signal is shown for each node that hears it.</span></div>
+<button style="margin-left: auto; height: 32px; padding: 0 14px; border-radius: 8px; background: var(--raised)">Stop</button>
+</div>
+<div role="list" style="display: flex; flex-direction: column; gap: 6px">
+<sc-for list="{{found}}" as="f" hint-placeholder-count="4">
+<button class="res" role="listitem" onClick="{{f.pick}}" style="display: grid; grid-template-columns: 28px minmax(0, 1fr) 210px 70px; gap: 14px; align-items: center; padding: 10px 14px; border-radius: 10px; background: var(--raised); text-align: left">
+<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--text)" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="{{f.icon}}"></path></svg>
+<span style="min-width: 0"><span style="display: block; font-weight: 600">{{f.name}}</span><span style="display: block; font-size: 12px; color: var(--muted)">{{f.sub}}</span></span>
+<span style="display: flex; flex-direction: column; gap: 4px">
+<sc-for list="{{f.sig}}" as="g" hint-placeholder-count="2">
+<span style="display: grid; grid-template-columns: 78px 1fr 52px; gap: 6px; align-items: center; font-size: 12px; color: var(--muted)"><span>{{g.node}}</span><span style="height: 5px; border-radius: 3px; background: var(--line); position: relative"><span style="{{g.bar}}"></span></span><span class="mono" style="text-align: right">{{g.v}}</span></span>
+</sc-for>
+</span>
+<span style="height: 30px; display: grid; place-items: center; border-radius: 15px 6px 6px 6px; background: var(--brand); color: var(--page); font-weight: 600">Pair</span>
+</button>
+</sc-for>
+</div>
+<p style="margin: 14px 0 0; font-size: 12px; color: var(--muted)">Pairing with Roamba replaces the device's pairing with this PC's own Bluetooth: most devices remember one host.</p>
+</section>
+</div>
+</sc-if>
+
+<sc-if value="{{onPair}}" hint-placeholder-val="{{ false }}">
+<section style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 40px 48px; display: flex; flex-wrap: wrap; gap: 40px; align-items: center">
+<div style="flex: 1 1 360px">
+<p class="lbl">Pairing {{pickedName}} through Living room</p>
+<h2 style="margin: 0 0 12px; font-size: 28px; line-height: 36px; font-weight: 600">Type this on the keyboard, then press Enter</h2>
+<div class="mono" aria-label="Passkey 4 8 2 9 1 3" style="font-size: 64px; line-height: 80px; font-weight: 700; letter-spacing: 10px; color: var(--live)">482 913</div>
+<p style="color: var(--muted)">The keyboard doesn't show what you type. Waiting 52 s more.</p>
+<div style="display: flex; gap: 8px; margin-top: 18px"><button onClick="{{next}}" style="height: 36px; padding: 0 18px; border-radius: 20px 8px 8px 8px; background: var(--brand); color: var(--page); font-weight: 600">Skip ahead (mockup)</button><button onClick="{{back}}" style="height: 36px; padding: 0 18px; border-radius: 8px; background: var(--raised)">Cancel</button></div>
+</div>
+<ol style="flex: 1 1 260px; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px">
+<li style="display: flex; gap: 10px; align-items: center"><svg width="16" height="14" aria-hidden="true"><path d="M1 7l4 4 9-9" fill="none" stroke="var(--ok)" stroke-width="2"></path></svg>Connected</li>
+<li style="display: flex; gap: 10px; align-items: center; font-weight: 600"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="var(--live)"></circle></svg>Pairing: waiting for the passkey</li>
+<li style="display: flex; gap: 10px; align-items: center; color: var(--muted)"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="var(--edge)" stroke-width="1.5"></circle></svg>Reading the device</li>
+<li style="display: flex; gap: 10px; align-items: center; color: var(--muted)"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="var(--edge)" stroke-width="1.5"></circle></svg>Copying to the other nodes</li>
+<li style="display: flex; gap: 10px; align-items: center; color: var(--muted)"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="var(--edge)" stroke-width="1.5"></circle></svg>Showing it to Windows</li>
+</ol>
+</section>
+</sc-if>
+
+<sc-if value="{{onSetup}}" hint-placeholder-val="{{ false }}">
+<section style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 32px 44px; display: flex; flex-direction: column; gap: 22px; max-width: 760px">
+<div><p class="lbl" style="color: var(--ok)">Paired, and copied to 2 nodes</p><h2 style="margin: 0; font-size: 28px; line-height: 36px; font-weight: 600">Set up Joy-Con (R)</h2></div>
+<div style="padding: 16px 18px; border-radius: 12px; background: var(--raised)">
+<p style="margin: 0 0 10px; font-weight: 600">Joy-Con (L) is already paired on this node. Use them together?</p>
+<div class="grp"><button aria-pressed="true">Yes, one controller</button><button aria-pressed="false">No, each on its own</button></div>
+</div>
+<div><label for="nm2" class="lbl" style="display: block">Name</label><input id="nm2" value="Joy-Con (L) + (R)" style="width: 340px; height: 34px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; background: none; color: var(--text); font: inherit"></div>
+<div><p class="lbl">Player</p><div class="grp"><button aria-pressed="true">Auto (with Joy-Con (L): 2)</button><button aria-pressed="false">1</button><button aria-pressed="false">2</button><button aria-pressed="false">3</button><button aria-pressed="false">4</button></div></div>
+<div><p class="lbl">How Windows sees it</p><div class="grp"><button aria-pressed="true">As Pro Controller</button><button aria-pressed="false">Xbox 360</button><button aria-pressed="false">Passthrough</button></div></div>
+<div style="display: flex; gap: 8px"><a href="Devices.dc.html" style="height: 36px; display: grid; place-items: center; padding: 0 18px; border-radius: 20px 8px 8px 8px; background: var(--brand); color: var(--page); font-weight: 600">Done</a><button onClick="{{back}}" style="height: 36px; padding: 0 18px; border-radius: 8px; background: var(--raised)">Add another</button></div>
+</section>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { step: 2, picked: '' }; }
+  renderVals() {
+    const st = this.state;
+    const labels = ['Get ready', 'Find', 'Pair', 'Set up'];
+    const steps = labels.map((l, i) => {
+      const n = i + 1, done = n < st.step, cur = n === st.step;
+      return {
+        label: l, mark: done ? '✓' : String(n), cur: cur ? 'step' : undefined,
+        style: 'display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 6px; border-radius: ' + (i === 0 ? '16px 6px 6px 16px' : i === 3 ? '6px 16px 16px 6px' : '6px') + '; ' + (cur ? 'background: var(--text); color: var(--page); font-weight: 600' : 'background: var(--raised); color: ' + (done ? 'var(--text)' : 'var(--muted)')),
+        num: 'width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; ' + (cur ? 'background: var(--page); color: var(--text)' : done ? 'background: var(--ok); color: var(--page)' : 'border: 1.5px solid var(--edge)'),
+      };
+    });
+    const bar = (v) => 'position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--live); width: ' + Math.round(((v + 100) / 70) * 100) + '%';
+    const sig = (pairs) => pairs.map(([node, v]) => ({ node, v: '−' + Math.abs(v), bar: bar(v) }));
+    const pad = 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4z';
+    const found = [
+      { name: 'Joy-Con (R)', sub: 'Nintendo · Classic · 98:B6:E9:xx:xx:7C', icon: 'M9 3h6a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H9zM14 8h.01', sig: sig([['Living room', -48], ['Bedroom', -81]]), next: 4 },
+      { name: 'Keychron K3', sub: 'Keyboard · LE · needs a passkey', icon: 'M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8', sig: sig([['Living room', -55]]), next: 3 },
+      { name: 'Xbox Wireless Controller', sub: 'Xbox · LE · paired here already: re-pair', icon: pad, sig: sig([['Bedroom', -60], ['Living room', -74]]), next: 4 },
+      { name: 'Unknown (5C:F3:xx:xx:xx:02)', sub: 'Audio device · Classic · shown because the box is ticked', icon: 'M12 3v18M7 8l10 8-5 4V4l5 4-10 8', sig: sig([['Bedroom', -88]]), next: 3 },
+    ].map((f) => ({ ...f, pick: () => this.setState({ step: f.next, picked: f.name }) }));
+    return {
+      theme: this.props.theme ?? 'dark',
+      steps, found,
+      onFind: st.step <= 2, onPair: st.step === 3, onSetup: st.step === 4,
+      pickedName: st.picked || 'Keychron K3',
+      next: () => this.setState({ step: 4 }), back: () => this.setState({ step: 2 }),
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Firmware</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.lbl{font-size:12px;color:var(--muted);margin:0 0 6px}
+.act{height:32px;padding:0 14px;border-radius:8px;background:var(--raised)}
+.pri{height:36px;padding:0 18px;border-radius:20px 8px 8px 8px;background:var(--brand);color:var(--page);font-weight:600}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="firmware" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<header style="background: var(--panel); border-radius: 12px; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px">
+<h1 style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Firmware</h1>
+<span style="color: var(--muted)">This copy of Roamba carries node firmware <b class="mono" style="color: var(--text)">0.7.0</b> for the Pimoroni Pico Plus 2 W.</span>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start">
+<section aria-labelledby="new-h" style="flex: 999 1 540px; min-width: 0; background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 24px 30px">
+<h2 id="new-h" style="margin: 0 0 4px 14px; font-size: 18px; line-height: 24px; font-weight: 600">Set up a new node</h2>
+<p style="margin: 0 0 18px 14px; font-size: 12px; color: var(--muted)">About two minutes. You need the board and a USB cable that carries data (some charging cables don't).</p>
+<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">
+<sc-for list="{{steps}}" as="s" hint-placeholder-count="5">
+<li style="display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 14px; padding-bottom: 16px">
+<span style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="{{s.num}}">{{s.mark}}</span><span aria-hidden="true" style="{{s.rail}}"></span></span>
+<span style="min-width: 0; padding-top: 4px">
+<span style="{{s.titleStyle}}">{{s.title}}</span>
+<span style="display: block; margin-top: 2px; font-size: 13px; color: var(--muted)">{{s.body}}</span>
+<sc-if value="{{s.showBoard}}" hint-placeholder-val="{{ false }}">
+<span style="display: flex; align-items: center; gap: 16px; margin-top: 10px">
+<svg width="190" height="76" viewBox="0 0 190 76" role="img" aria-label="Pico board: the BOOTSEL button is the small white button near the USB port">
+<rect x="22" y="8" width="160" height="60" rx="6" fill="var(--raised)" stroke="var(--edge)" stroke-width="2"></rect>
+<rect x="4" y="27" width="22" height="22" rx="3" fill="none" stroke="var(--edge)" stroke-width="2"></rect>
+<rect x="88" y="24" width="30" height="28" rx="2" fill="var(--line)"></rect>
+<circle cx="52" cy="54" r="7" fill="var(--text)"></circle><circle cx="52" cy="54" r="12" fill="none" stroke="var(--brand)" stroke-width="2.5"></circle>
+<text x="52" y="22" text-anchor="middle" font-size="11" font-family="Inter" fill="var(--brand)" font-weight="600">BOOTSEL</text>
+<text x="15" y="66" text-anchor="middle" font-size="10" font-family="Inter" fill="var(--muted)">USB</text>
+</svg>
+<span style="font-size: 12px; color: var(--muted)">Hold it, plug in, then let go.<br>The board's light stays off: that's normal.</span>
+</span>
+</sc-if>
+<sc-if value="{{s.showFound}}" hint-placeholder-val="{{ false }}">
+<span style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--raised)">
+<svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="var(--live)"></circle></svg>
+<span style="flex: 1 1 220px"><b>Blank board found</b><span style="display: block; font-size: 12px; color: var(--muted)">RP2350 in boot mode · 16 MB flash · serial …8A21</span></span>
+<button class="pri" onClick="{{flash}}">Flash Roamba 0.7.0</button>
+</span>
+</sc-if>
+<sc-if value="{{s.showProgress}}" hint-placeholder-val="{{ false }}">
+<span style="display: block; margin-top: 10px">
+<span style="display: block; height: 10px; border-radius: 5px; background: var(--line); position: relative"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 64%; border-radius: 5px; background: var(--live); box-shadow: var(--halo)"></span></span>
+<span style="display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted)"><span>Writing · 64 % · don't unplug it</span><button onClick="{{finish}}" style="color: var(--live)">Skip ahead (mockup)</button></span>
+</span>
+</sc-if>
+<sc-if value="{{s.showDone}}" hint-placeholder-val="{{ false }}">
+<a href="Nodes.dc.html" class="pri" style="display: inline-flex; align-items: center; margin-top: 10px">Set it up on the Nodes page</a>
+</sc-if>
+</span>
+</li>
+</sc-for>
+</ol>
+<details style="margin-top: 4px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line)">
+<summary style="cursor: pointer; font-weight: 500">Doing it by hand, or Roamba doesn't see the board</summary>
+<ol style="margin: 10px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px">
+<li>With BOOTSEL held as above, the board shows up as a drive named <b class="mono" style="color: var(--text)">RP2350</b>.</li>
+<li><button style="color: var(--live)">Save roamba-node-0.7.0.uf2</button>, then drag it onto that drive.</li>
+<li>The drive disappears by itself when the copy is done; the node restarts.</li>
+<li>No drive at all? Try another cable or USB port, and hold BOOTSEL until it's fully plugged in.</li>
+</ol>
+</details>
+</section>
+
+<section aria-labelledby="up-h" style="flex: 1 1 340px; min-width: 0; background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px">
+<h2 id="up-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Your nodes</h2>
+<sc-for list="{{nodes}}" as="n" hint-placeholder-count="3">
+<div style="display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 10px; background: var(--raised)">
+<span aria-hidden="true" style="{{n.mark}}"></span>
+<span style="min-width: 0"><span style="display: block; font-weight: 600">{{n.room}}</span><span class="mono" style="{{n.verStyle}}">{{n.ver}}</span></span>
+<sc-if value="{{n.can}}" hint-placeholder-val="{{ true }}"><button class="act" style="background: var(--text); color: var(--page); font-weight: 600">Update</button></sc-if>
+<sc-if value="{{n.cant}}" hint-placeholder-val="{{ false }}"><span style="font-size: 12px; color: var(--muted)">{{n.why}}</span></sc-if>
+</div>
+</sc-for>
+<p style="margin: 0; font-size: 12px; color: var(--muted)">An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.</p>
+<div><p class="lbl">When Roamba brings newer node firmware</p><div class="grp"><button aria-pressed="true">Ask me</button><button aria-pressed="false">Update when idle</button><button aria-pressed="false">Never</button></div><p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">"When idle" waits until the node has no devices connected.</p></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><button class="act">Flash a file… (.uf2)</button><button class="act">Restart a node into boot mode</button></div>
+<p style="margin: 0; font-size: 12px; color: var(--muted)">A file is checked first: it must be built for this board and say it's Roamba firmware.</p>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { at: 3 }; }
+  renderVals() {
+    const at = this.state.at;
+    const list = [
+      ['Check the board', 'A Pimoroni Pico Plus 2 W. Other boards aren’t supported yet.'],
+      ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
+      ['Flash it', 'Roamba notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
+      ['Wait for it to restart', 'About 20 seconds. It comes back as a Roamba node with its own, temporary Bluetooth address.'],
+      ['Give it the shared identity', 'On the Nodes page, Set up copies the shared address and every pairing to it. Then put it in its room.'],
+    ];
+    const steps = list.map(([title, body], i) => {
+      const n = i + 1, done = n < at, cur = n === at;
+      return {
+        title, body, mark: done ? '✓' : String(n),
+        num: 'width: 30px; height: 30px; flex: none; border-radius: 50%; display: grid; place-items: center; font-weight: 700; box-sizing: border-box; ' + (cur ? 'background: var(--text); color: var(--page)' : done ? 'background: var(--ok); color: var(--page)' : 'border: 2px solid var(--edge); color: var(--muted)'),
+        rail: n === 5 ? 'display: none' : 'flex: 1; width: 3px; min-height: 14px; border-radius: 2px; background: ' + (done ? 'var(--ok)' : 'var(--line)'),
+        titleStyle: 'display: block; font-weight: 600; ' + (n > at ? 'color: var(--muted)' : ''),
+        showBoard: n === 2 && at <= 3, showFound: n === 3 && at === 3, showProgress: n === 4 && at === 4, showDone: n === 5 && at === 5,
+      };
+    });
+    const mk = (s) => 'width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; ' + (s ? 'background: var(--ok)' : 'border: 2px dashed var(--unreach)');
+    return {
+      theme: this.props.theme ?? 'dark',
+      steps,
+      flash: () => this.setState({ at: 4 }), finish: () => this.setState({ at: 5 }),
+      nodes: [
+        { room: 'Living room', ver: '0.7.0 · current', verStyle: 'display: block; font-size: 12px; color: var(--muted)', mark: mk(true), can: false, cant: true, why: 'Up to date' },
+        { room: 'Bedroom', ver: '0.5.1 ▲ 0.7.0 available', verStyle: 'display: block; font-size: 12px; color: var(--changed)', mark: mk(true), can: true, cant: false },
+        { room: 'Office', ver: '0.7.0 · not plugged in', verStyle: 'display: block; font-size: 12px; color: var(--muted)', mark: mk(false), can: false, cant: true, why: 'Unreachable' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

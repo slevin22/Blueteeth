@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Nodes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.lbl{font-size:12px;color:var(--muted);margin:0 0 6px}
+.act{height:32px;padding:0 14px;border-radius:8px;background:var(--raised)}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="nodes" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<header style="background: var(--panel); border-radius: 12px; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px">
+<h1 style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Nodes</h1>
+<span style="color: var(--muted)">The Picos that listen in each room. All share one Bluetooth identity, so a device can't tell them apart.</span>
+</header>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px">
+<sc-for list="{{nodes}}" as="n" hint-placeholder-count="3">
+<button onClick="{{n.pick}}" aria-pressed="{{n.on}}" style="{{n.card}}">
+<span style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="{{n.mark}}"></span><span style="font-size: 18px; line-height: 24px; font-weight: 600">{{n.room}}</span></span>
+<span style="font-size: 12px; color: var(--muted)">{{n.sub}}</span>
+<span style="display: flex; gap: 4px; margin: 8px 0 2px" aria-label="{{n.slotText}}"><sc-for list="{{n.slots}}" as="s" hint-placeholder-count="5"><span style="{{s}}"></span></sc-for></span>
+<span style="font-size: 12px; color: var(--muted)">{{n.slotText}}</span>
+<span style="display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin-top: 8px; font-size: 12px">
+<sc-for list="{{n.kv}}" as="k" hint-placeholder-count="4"><span style="color: var(--muted)">{{k.k}}</span><span class="mono" style="{{k.style}}">{{k.v}}</span></sc-for>
+</span>
+</button>
+</sc-for>
+<div style="padding: 16px; border-radius: 12px; border: 2px dashed var(--edge); display: flex; flex-direction: column; gap: 8px; justify-content: center; min-height: 220px; box-sizing: border-box">
+<span style="font-size: 18px; line-height: 24px; font-weight: 600">New node plugged in</span>
+<span style="font-size: 12px; color: var(--muted)">Serial …8A21 · firmware 0.7.0 · its own address, not set up</span>
+<button style="align-self: flex-start; height: 34px; padding: 0 16px; border-radius: 20px 8px 8px 8px; background: var(--brand); color: var(--page); font-weight: 600">Set up</button>
+<span style="font-size: 12px; color: var(--muted)">Copies the shared identity and all pairings to it, then restarts it.</span>
+</div>
+</div>
+
+<section aria-labelledby="ns-h" style="background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 22px 28px; display: flex; flex-wrap: wrap; gap: 28px">
+<div style="flex: 1 1 360px; display: flex; flex-direction: column; gap: 16px">
+<h2 id="ns-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">{{cur.room}} settings</h2>
+<div><label for="room" class="lbl" style="display: block">Room name</label><input id="room" value="{{cur.room}}" style="width: 260px; height: 32px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; background: none; color: var(--text); font: inherit"></div>
+<div><p class="lbl">Connected to the PC by</p><div class="grp"><button aria-pressed="true">USB</button><a href="Network.dc.html" style="height: 30px; display: flex; align-items: center; padding: 0 12px; background: var(--raised); border-radius: 6px 12px 12px 6px">Wi-Fi…</a></div></div>
+<div><p class="lbl">Most devices at once</p><div class="grp"><button aria-pressed="false">1</button><button aria-pressed="false">2</button><button aria-pressed="false">3</button><button aria-pressed="false">4</button><button aria-pressed="true">5</button></div></div>
+<div><p class="lbl">Bluetooth transmit power · applies after a restart</p><div class="grp"><button aria-pressed="false">Low</button><button aria-pressed="true">Normal</button><button aria-pressed="false">High</button></div></div>
+</div>
+<div style="flex: 1 1 360px; display: flex; flex-direction: column; gap: 16px">
+<div><p class="lbl">Keyboard and mouse when the service isn't running</p><div class="grp"><button aria-pressed="true">On</button><button aria-pressed="false">Off</button></div><p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">For the BIOS and the sign-in screen. Controllers need the service.</p></div>
+<div><p class="lbl">Status light</p><div class="grp"><button aria-pressed="true">On</button><button aria-pressed="false">Dim</button><button aria-pressed="false">Off</button></div></div>
+<div><p class="lbl">Signal correction for this spot</p><div style="display: flex; align-items: center; gap: 10px"><input type="range" min="-20" max="20" value="0" aria-label="Signal correction in dB" style="width: 220px; accent-color: var(--live)"><span class="mono">0 dB</span></div><p style="margin: 6px 0 0; font-size: 12px; color: var(--muted)">Raise it if this node sits in a cabinet or behind the TV.</p></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto">
+<button class="act">Identify (blink)</button><button class="act">Restart</button><button class="act">{{cur.update}}</button>
+<button class="act" style="background: none; border: 1px solid var(--failed); color: var(--failed)">Retire node…</button>
+</div>
+</div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { sel: 'B' }; }
+  renderVals() {
+    const st = this.state;
+    const list = [
+      { id: 'A', room: 'Living room', sub: 'Node A · …0000 6681 · USB · up 3 h 12 m', used: 3, s: 'ok', fw: '0.7.0', fps: '212 /s', drops: '0', lat: '1.2 ms' },
+      { id: 'B', room: 'Bedroom', sub: 'Node B · …44F0 19C2 · USB · up 3 h 12 m', used: 2, s: 'ok', fw: '0.5.1', fps: '139 /s', drops: '2', lat: '1.4 ms' },
+      { id: 'C', room: 'Office', sub: 'Node C · …0B7E 5D10 · not plugged in since 14:02', used: 0, s: 'off', fw: '0.7.0', fps: '—', drops: '—', lat: '—' },
+    ];
+    const cur = list.find((n) => n.id === st.sel) || list[0];
+    return {
+      theme: this.props.theme ?? 'dark',
+      nodes: list.map((n) => {
+        const on = n.id === cur.id;
+        const old = n.fw !== '0.7.0';
+        return {
+          ...n, on: String(on), pick: () => this.setState({ sel: n.id }),
+          card: 'display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 2px; padding: 16px; border-radius: 12px; min-height: 220px; box-sizing: border-box; background: ' + (on ? 'var(--raised); box-shadow: inset 0 3px 0 var(--text)' : 'var(--panel)'),
+          mark: 'width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box; ' + (n.s === 'ok' ? 'background: var(--ok)' : 'border: 2px dashed var(--unreach)'),
+          slots: [0, 1, 2, 3, 4].map((i) => 'flex: 1; height: 10px; border-radius: 3px; ' + (i < n.used ? 'background: var(--live)' : 'background: var(--line)')),
+          slotText: n.s === 'ok' ? n.used + ' of 5 device slots in use' : 'unreachable',
+          kv: [
+            { k: 'Firmware', v: old ? n.fw + ' ▲ update' : n.fw, style: old ? 'color: var(--changed)' : '' },
+            { k: 'Frames', v: n.fps, style: '' }, { k: 'Dropped, last hour', v: n.drops, style: '' }, { k: 'USB round trip', v: n.lat, style: '' },
+            { k: 'Identity', v: 'shared ✓', style: 'color: var(--ok)' },
+          ],
+        };
+      }),
+      cur: { room: cur.room, update: cur.fw !== '0.7.0' ? 'Update firmware to 0.7.0' : 'Firmware is current' },
+    };
+  }
+}
+</script>
+</body>
+</html>

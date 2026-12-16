@@ -1,0 +1,352 @@
+# Roamba settings window: configuration plan
+
+Version 0.1 — 2026-12-15. A plan for review; nothing here is built yet. Look and behavior follow
+`3 Resources/Claude Standards/GUI standards.md` v1.6 (the Antsible look). The mockup is
+`docs/gui-mockup/project/*.dc.html` (published as the canvas "Roamba window mockup"; mockup data).
+
+---
+
+## 1. What it is
+
+| Surface | What it does |
+|---|---|
+| **Tray icon, left or right click** | The quick menu (`tray/`: status line, devices, nodes, Open Roamba, Add device…, start with Windows, quit). Today a left click opens the page; it changes to show the menu, as Windows does for most tray apps. |
+| **Tray icon, double click** | Opens the **Roamba window**. If it's open, brings it to the front. "Open Roamba" in the menu does the same. |
+| **Roamba window** | A local web page served by the service on `127.0.0.1:47800` (the tray's existing default), opened in an app-style browser window (Edge or Chrome `--app=`, so there is no address bar or tabs). If neither exists, the default browser. |
+| **Node console (COM port)** | Stays, for development and recovery. Everything in it that a person needs gets a place in the window. |
+
+Why a web page (plan §4.2 already chose it):
+- One UI for Windows and Linux; the service is the single owner of state, so there's nothing to
+  keep in sync between two programs.
+- Live data (signal, report rates) streams easily (server-sent events).
+- The same page could later be opened from a phone on the LAN, once network access is secured
+  (§7). **Off by default.**
+
+Security, since a local web page is reachable by every local program and by web pages through
+DNS rebinding:
+- Listens on `127.0.0.1` only. Checks the `Host` and `Origin` headers on every request.
+- The tray opens the window with a one-time token in the URL, which becomes a session cookie
+  (`HttpOnly`, `SameSite=Strict`). Without it the page shows "Open Roamba from the tray icon".
+- Strict CSP (`default-src 'self'`), no CDN, fonts served locally. Device names are shown
+  through `textContent` only.
+- Bluetooth keys are never sent to the page. Bond export is a file written by the service,
+  encrypted (§6.7).
+
+## 2. How settings are stored and applied
+
+- **One owner:** the service. It keeps `config.toml` (human-readable, commented) under
+  `%ProgramData%\Roamba\` (Linux: `/etc/roamba/`), and secrets (bond keys, Wi-Fi passwords,
+  node pre-shared keys) in a separate store: DPAPI on Windows, a root-only file on Linux.
+- **Scopes:** each setting is **global**, **per node** or **per device**. A per-device setting
+  can override a global default (for example the stick dead zone); the page shows "default" or
+  "changed here" with a way back.
+- **Saved at once.** Every control saves when changed (no Save button), and says when it takes
+  effect: **now**, **next connect** (the device reconnects; offered as a button), or **node
+  restart**. Changes are logged with old and new value, and the last 20 can be undone from the
+  Log page.
+- **Devices are keyed by Bluetooth address** (identity address for LE), so settings follow a
+  device across nodes and rooms.
+- The page talks to the service through a small JSON API (`/api/...`) plus one event stream
+  (`/api/events`) for live data. The tray quick menu uses the same API.
+
+## 3. Window layout and sections
+
+Desktop, following the standards: a 72 px **slim bar** on the left, panels floating with 12 px
+gaps, three to five large curved corners per screen. Phone width (later, for LAN access) turns
+the slim bar into a bottom row.
+
+| Slim bar | Answers | Dominant form |
+|---|---|---|
+| **Home** | Is everything working, and where is each device? | **Room map**: one column per node, devices as discs inside, signal as rings; players marked |
+| **Devices** | What's paired, how is each presented, and its settings | Device list (left) with detail (right) |
+| **Players** | Who is player 1-8? | Eight slots on a baseline, device discs standing on them |
+| **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
+| **Nodes** | The Picos: where, how connected, firmware, health | One card per node with its link and load |
+| **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version |
+| **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in |
+| **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
+| **Settings** | Everything global: startup, look, presentation defaults, advanced | One-column form groups |
+| **Log** | What happened | Event log, filterable, linked to devices and nodes |
+
+Order on the bar follows use: Home, Devices, Players, Add (most used) first; Nodes, Firmware,
+Signal, Network next; Settings and Log last. Home is the default page.
+
+## 4. Workflows
+
+### 4.1 First run
+1. Service installed and started; tray icon appears.
+2. Double-click → window opens on Home, which shows a setup checklist instead of the map until
+   each step is done:
+   - **usbip-win2 driver** found (or a link to install it, with the reason).
+   - **At least one node** connected (with "plug a node in by USB").
+   - **Shared identity** set: the first node's address becomes the identity; later nodes are
+     offered "Use the shared identity" (§4.6).
+   - **Add your first device** → Add.
+3. The checklist folds away once done, and can be reopened from Settings.
+
+### 4.2 Add a device
+1. **Add** → choose **which node scans** (default: all nodes at once; the one hearing it best
+   pairs it). Toggle "Show non-controller devices".
+2. "Put the device in pairing mode" with drawn hints for known families (hold Share + PS,
+   Xbox's pair button, Joy-Con sync, Wii U Pro red button…).
+3. Results appear live: name, kind icon, transport (Classic / LE), signal per node, "paired
+   elsewhere?" hint. Unknown names show the address and class.
+4. Pick one → **Pair**. Passkey devices show the code large, with "type this on the keyboard,
+   then Enter". Progress shows each step (connecting, pairing, reading the device, presenting).
+5. **Set up** (only what the family needs, all skippable):
+   - name (prefilled), player slot (next free), presentation (default for the family);
+   - Joy-Con: **single or pair** (if the other half is already paired, "Pair with Joy-Con (R)
+     on this node?" is the default);
+   - keyboards and mice: nothing.
+6. Done screen: what was paired, how it's presented, "synced to 2 nodes", **Add another**.
+
+### 4.3 Forget (unpair) a device
+Devices → device → **Forget device…** → confirm dialog naming the device and the consequence
+("It will need pairing mode to connect again. Removed from all 2 nodes."), buttons "Forget
+Pro Controller" / "Keep". Undo for 30 s restores the bond if the device hasn't paired elsewhere.
+
+### 4.4 Assign players
+- Players page: eight slots. Click a slot, then a device (or drag). Each device can be
+  **pinned** to a slot (always player 2) or **auto** (next free when it connects).
+- What a player number does depends on the presentation and is said under the slot:
+  - Xbox 360 presentation: Roamba sets the device's own lights and the order the virtual pads are
+    attached, so XInput's slot order follows it. (XInput assigns slots itself; Roamba can only
+    influence it by attach order, so the page says "best effort" there.)
+  - Switch Pro, DualSense, DS4: player lights / light bar colour set from the slot.
+- **Reorder when a player leaves:** keep numbers (default) or close gaps.
+
+### 4.5 Joy-Con: single or pair
+- Per Joy-Con setting: **Pair with the other half** (default) or **Single, sideways**.
+- In the pair setting, choose **which half** pairs with which when there are several (by default
+  the first L and R on the same node). Pairing across nodes is offered once the network plan
+  allows it; for now it says "both halves must be on one node".
+- Single sideways: SL/SR become shoulders, the stick turns 90°, presented as a Pro Controller
+  (Steam: "Joy-Con (L)" layout) or Xbox 360, chosen in the presentation setting.
+- Same for Joy-Con 2.
+- Changing it takes effect **now**: the virtual device(s) are replaced.
+
+### 4.6 Add a node
+A blank board is flashed first (§4.7). Plug it in → Nodes shows "New node, not set up" → **Set up**: name/room, use the shared
+identity (copies address, LE root keys and all bonds; takes a restart of the node) → done.
+Removing a node: **Retire node…** wipes the identity and bonds from it.
+
+### 4.7 Flash a new node (Firmware page)
+The service carries the node firmware (`roamba-node-<version>.uf2`, built for the Pimoroni Pico
+Plus 2 W) inside its install.
+1. **Check the board**: Pimoroni Pico Plus 2 W; others aren't supported yet.
+2. **Hold BOOTSEL and plug it into this PC** by a data USB cable (a drawing shows where the
+   button is). The board appears in boot mode.
+3. **Flash it**: the service sees an RP2350 in boot mode (USB 2E8A:000F), shows its serial and
+   flash size, and offers "Flash Roamba 0.7.0". Nothing is written until the user says so.
+   Flashing uses picotool-style loading over USB (or copies the UF2 to the boot drive).
+4. **Wait for it to restart** (~20 s), with a progress bar and "don't unplug it".
+5. **Give it the shared identity**: hands over to Nodes → Set up (§4.6).
+
+By hand, as a fallback: save the `.uf2` from the page and drag it onto the `RP2350` drive.
+Troubleshooting lines for "no drive appears" (cable, port, hold BOOTSEL until fully plugged).
+
+**Updating existing nodes:** each node shows its version against the bundled one, with
+**Update**. The service sends `REBOOT_BOOTLOADER`, so nobody touches BOOTSEL; the node's devices
+drop for ~10 s and may reconnect in another room meanwhile. A setting chooses **Ask me** (default),
+**Update when idle** (no devices connected) or **Never**. **Flash a file… (.uf2)** for development
+builds checks the file is built for this board and is Roamba firmware first.
+
+### 4.8 Move a node to Wi-Fi (next work, §7)
+Nodes → node → **Connection: USB → Wi-Fi** → network name and password (sent over USB once,
+stored on the node) → the node joins, the service finds it (mDNS) and they verify each other
+with the pre-shared key made at this step → "Unplug from the PC; power it from any USB
+charger".
+
+### 4.9 Something doesn't work
+- Every device row and node card has a status line in words ("Connected to Living room, 3
+  reports dropped in the last minute") and a **Diagnose** button: runs checks (node reachable,
+  driver attached, last error), shows the result inline with a fix.
+- Log page filters to that device. **Save diagnostics** writes a zip (log, config without
+  secrets, node status) for a bug report.
+
+## 5. Settings catalog
+
+Scope: G global, N node, D device (D* = device, with a global default in Settings).
+Applies: now, conn (next connect), restart (node restart).
+
+### 5.1 Devices (per device)
+
+| Setting | Scope | Values | Default | Applies |
+|---|---|---|---|---|
+| Name | D | text | the device's own | now |
+| Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | now (re-presents) |
+| Player slot | D | auto · 1-8 pinned | auto | now |
+| Joy-Con mode | D | pair · single | pair | now |
+| Face button layout (Nintendo → Xbox) | D* | by position · by label | by position | now |
+| Stick dead zone | D* | 0-30 % | 0 (the host's own) | now |
+| Trigger as button threshold | D | 0-100 % | 50 % | now |
+| Rumble strength | D* | 0-150 % | 100 % | now |
+| Gyro | D | on · off | on | now |
+| Lights / light bar | D | from player slot · colour · off | from slot | now |
+| Battery warning | D* | off · 10 % · 20 % | 20 % | now |
+| Allowed nodes | D | all · chosen nodes | all | now |
+| Preferred node | D | none · a node | none | conn |
+| Disconnect after idle | D* | never · 5-60 min | 15 min (controllers), never (keyboards) | now |
+| Wake PC from sleep | D | on · off | off | restart |
+
+Actions: **Reconnect**, **Identify** (rumble or blink), **Diagnose**, **Forget device…**.
+
+Read-only detail: address, transport, IDs (VID:PID), firmware family, node now, signal now and
+history, report rate, dropped reports, latency through the tunnel, battery, virtual device
+(bus id, presented as), paired on (date, node).
+
+### 5.2 Players (global)
+
+| Setting | Values | Default |
+|---|---|---|
+| Slots | 4 · 8 | 4 |
+| When a player leaves | keep numbers · close gaps | keep numbers |
+| Light colours per slot (PlayStation) | colour per slot | blue, red, green, pink |
+| Attach order follows slots (Xbox 360) | on · off | on |
+
+### 5.3 Pairing (global)
+
+| Setting | Values | Default |
+|---|---|---|
+| Scan time | 10-60 s | 20 s |
+| Which nodes scan | all · this node | all |
+| Show non-controllers in scan | on · off | on |
+| Standalone pairing (BOOTSEL on a node) | on · off | on |
+| Accept unknown devices reconnecting | on · off | off |
+
+### 5.4 Roaming and signal (global, with per-node overrides)
+
+From plan §3.4.
+
+| Setting | Scope | Values | Default |
+|---|---|---|---|
+| Choose the node by signal (BLE) | G | on · off (first come) | on |
+| Decision window | G | 50-500 ms | 150 ms |
+| Better-by margin | G | 0-20 dB | 6 dB |
+| Prefer the last node | G | on · off | on |
+| Weak link (Classic) threshold | G / N | -95 to -50 dBm | -80 dBm |
+| Weak link check time | G | 0.5-5 s | 1.5 s |
+| Deny after weak drop | G | 2-60 s | 10 s |
+| RSSI offset (placement correction) | N | -20 to +20 dB | 0 |
+| Weak-link handoff while connected | G | off · on (with hold time and cooldown) | off |
+
+The Signal page draws each threshold on the chart it changes, so the effect is visible.
+
+### 5.5 Nodes (per node)
+
+| Setting | Values | Default | Applies |
+|---|---|---|---|
+| Name / room | text | "Node" + serial end | now |
+| Connection | USB · Wi-Fi | USB | restart |
+| Max devices | 1-5 | 5 | now |
+| Fallback keyboard and mouse (no service) | on · off | on | restart |
+| Status light | on · dim · off | on | now |
+| Bluetooth transmit power | low · normal · high | normal | restart |
+| Scan duty (LE) | power-saving · normal · fast | normal | now |
+| Firmware updates (global) | ask me · when idle · never | ask me | — |
+
+Actions: **Identify** (blink), **Restart**, **Update firmware** (opens the Firmware page), **Use shared identity**, **Retire node…**.
+
+Read-only: serial, firmware, protocol, uptime, devices, frames/s and drops, USB or Wi-Fi link
+quality, temperature if available.
+
+### 5.6 Network (next work; settings to have)
+
+| Setting | Scope | Values | Default |
+|---|---|---|---|
+| Allow nodes over Wi-Fi | G | on · off | off |
+| Network name and password | N | text, secret | — (entered per node, stored on the node) |
+| Find nodes by | G | mDNS · fixed addresses | mDNS |
+| Fixed node addresses | N | IP:port | — |
+| Service port for nodes | G | 1024-65535 | 47130 (to choose) |
+| Node security | G | pre-shared key per node (made at setup) · TLS (later) | pre-shared key |
+| Wi-Fi power saving on nodes | N | off · on | off (latency) |
+| Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
+| Latency alarm | G | 5-50 ms | 15 ms |
+| On network loss | G | keep devices for N seconds · drop at once | keep 5 s |
+| Settings page from other devices on the LAN | G | off · on (with sign-in) | off |
+
+### 5.7 General
+
+| Setting | Values | Default |
+|---|---|---|
+| Start with Windows (tray) | on · off | on |
+| Open the window on start | never · first run | first run |
+| Theme | dark · light · system | system (dark if unknown) |
+| Notifications | device connected · low battery · problems only · off | problems only |
+| Window opens in | app window · default browser | app window |
+| Log level | normal · detailed | normal |
+| Keep logs for | 1-30 days | 7 days |
+| Check for updates | on · off | on |
+| Language | English (more later) | English |
+
+Advanced (behind "Show advanced", in the same page):
+
+| Setting | Values | Default |
+|---|---|---|
+| USB/IP port | 1024-65535 | 3240 |
+| Read reports at connect (GET_REPORT) | on · off | on |
+| Passthrough these devices | VID:PID list | — (today's `--passthrough`) |
+| Rumble refresh rates per family | ms | family defaults |
+| Export / import bonds | file, encrypted with a passphrase | — |
+| Reset to defaults | per section | — |
+
+## 6. Data the page needs from the service
+
+### 6.1 API (JSON over HTTP on 127.0.0.1)
+
+| Endpoint | Gives / does |
+|---|---|
+| `GET /api/state` | nodes, devices, players, setup checklist: everything for Home in one call |
+| `GET/PATCH /api/devices/{addr}` | device detail and its settings |
+| `POST /api/devices/{addr}/forget`, `/reconnect`, `/identify` | actions |
+| `POST /api/scan`, `DELETE /api/scan` | start / stop a scan on chosen nodes |
+| `POST /api/pair` | pair a scan result; progress and passkeys come as events |
+| `GET/PATCH /api/players` | slots |
+| `GET/PATCH /api/nodes/{serial}` | node detail and settings; `/restart`, `/identify`, `/update` |
+| `GET/PATCH /api/settings` | global settings |
+| `GET /api/log?device=&node=&level=` | log lines |
+| `GET /api/events` | server-sent events: device up/down, signal samples, scan results, pairing progress, stats every second |
+
+### 6.2 New tunnel messages this needs (plan §4.3 lists most)
+
+| Need | Message |
+|---|---|
+| Scan from the page | `SCAN_START` / `SCAN_STOP`, `SCAN_RESULT` (with RSSI) |
+| Pair from the page | `PAIR(addr)`, `PAIR_PROMPT`, `PAIR_INPUT`, `PAIR_RESULT` |
+| Forget | `BOND_DELETE` |
+| Signal of connected devices | `LINK_QUALITY` every second |
+| Node settings | `NODE_CONFIG` (name, power, light, max devices) |
+| Identify | `IDENTIFY` (node LED) |
+
+Until those exist, the page shows the parts it can and says what's missing ("Scanning from the
+window needs node firmware 0.8").
+
+## 7. Network implementation (next)
+
+Plan §4.1's later option, now next. Needs, in order:
+1. **Measure** Wi-Fi/Bluetooth coexistence on the CYW43439: M3a capacity and M3b latency with
+   Wi-Fi on, idle and busy. This decides whether Wi-Fi is viable at all.
+2. **Transport:** the tunnel frames over TCP (they already carry length and CRC). One TCP
+   connection per node; the service listens on the node port; nodes connect out (simpler through
+   firewalls).
+3. **Discovery:** nodes announce `_roamba._tcp` over mDNS; fixed addresses as a fallback.
+4. **Trust:** a per-node pre-shared key made while the node is on USB, used for a
+   challenge-response and to encrypt the link (AES-CCM or ChaCha20-Poly1305 on the node; TLS
+   later if mbedTLS fits). The tunnel is never open on the LAN without it.
+5. **Provisioning** Wi-Fi credentials over USB (a new tunnel message), stored on the node.
+6. **Behaviour on loss:** devices stay presented for a grace period so a short Wi-Fi drop
+   doesn't unplug controllers mid-game.
+
+The Network page and node "Connection" setting above are its UI.
+
+## 8. Building it (later, after review)
+
+- Service side: an HTTP server and the tray icon need crates. Candidates to **discuss first**
+  (project rule): `tiny_http` or `axum` (HTTP), `serde`/`serde_json`/`toml` (data),
+  `tray-icon` (tray, Windows and Linux). The page itself is plain HTML, CSS and JavaScript
+  modules served from the binary, no build step.
+- Font: Inter, served locally; license to check (the Antsible handoff notes it isn't checked).
+- Phases: (1) read-only Home, Devices, Nodes, Firmware from today's data; (2) settings that exist now
+  (presentation, passthrough, Joy-Con mode, players); (3) pairing and forget (needs firmware
+  messages); (4) Signal (needs `LINK_QUALITY`); (5) Network with the Wi-Fi work.

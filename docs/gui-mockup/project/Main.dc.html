@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Home</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.dev:hover{background:var(--line)}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="home" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: var(--panel); border-radius: 12px; padding: 12px 18px">
+<h1 style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600"><span style="color: var(--brand)">Roam</span>ba</h1>
+<span style="display: flex; align-items: center; gap: 6px; color: var(--muted)"><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="var(--live)"></circle></svg>Service running</span>
+<span style="color: var(--muted)">·</span>
+<span style="color: var(--muted)">2 of 3 nodes</span>
+<span style="color: var(--muted)">·</span>
+<span style="color: var(--muted)">5 devices connected</span>
+<span style="color: var(--muted)">·</span>
+<span style="display: flex; align-items: center; gap: 6px; color: var(--muted)"><svg width="14" height="12" aria-hidden="true"><path d="M1 6l4 4 8-8" fill="none" stroke="var(--ok)" stroke-width="2"></path></svg>usbip-win2 driver</span>
+<a href="Add.dc.html" style="margin-left: auto; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 18px; border-radius: 20px 8px 8px 8px; background: var(--brand); color: var(--page); font-weight: 600">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add device</a>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
+
+<section aria-labelledby="map-h" style="flex: 999 1 640px; min-width: 0; background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 22px 22px 18px">
+<div style="display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px 18px">
+<h2 id="map-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Rooms</h2>
+<span style="font-size: 12px; color: var(--muted)">Where each device is connected now. Signal bars show −100 to −30 dBm; the tick is the weak-link limit (−80).</span>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+<sc-for list="{{nodes}}" as="n" hint-placeholder-count="3">
+<div style="{{n.colStyle}}">
+<div style="display: flex; align-items: center; gap: 8px; padding: 4px 6px 10px; border-bottom: 1px solid var(--line); margin-bottom: 8px">
+<span aria-hidden="true" style="{{n.markStyle}}"></span>
+<div style="min-width: 0">
+<div style="font-weight: 600">{{n.room}}</div>
+<div style="font-size: 12px; color: var(--muted)">{{n.sub}}</div>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<sc-for list="{{n.devs}}" as="d" hint-placeholder-count="2">
+<a class="dev" href="Devices.dc.html" style="display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--raised)">
+<span aria-hidden="true" style="{{d.disc}}">{{d.player}}</span>
+<span style="min-width: 0">
+<span style="display: flex; justify-content: space-between; gap: 8px"><span style="font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{d.name}}</span><span class="mono" style="font-size: 12px; color: var(--muted); white-space: nowrap">{{d.rssiText}}</span></span>
+<span style="display: block; position: relative; height: 6px; margin: 6px 0 4px; border-radius: 3px; background: var(--line)">
+<span style="{{d.bar}}"></span>
+<span style="position: absolute; left: 28.6%; top: -3px; width: 2px; height: 12px; background: var(--text)"></span>
+</span>
+<span style="display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted)"><span>{{d.state}}</span><span>{{d.extra}}</span></span>
+</span>
+</a>
+</sc-for>
+<sc-if value="{{n.empty}}" hint-placeholder-val="{{ false }}">
+<div style="padding: 14px 10px; font-size: 12px; color: var(--muted); border: 1px dashed var(--edge); border-radius: 10px">Not plugged in since 14:02. Its devices connect to the other nodes.</div>
+</sc-if>
+</div>
+</div>
+</sc-for>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 6px 0; border-top: 1px solid var(--line)">
+<span style="font-size: 12px; color: var(--muted)">Paired, asleep:</span>
+<sc-for list="{{asleep}}" as="a" hint-placeholder-count="2">
+<a href="Devices.dc.html" style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; background: var(--raised); font-size: 12px"><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="none" stroke="var(--skipped)" stroke-width="1.5"></circle></svg>{{a}}</a>
+</sc-for>
+</div>
+</section>
+
+<aside style="flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<section aria-labelledby="pl-h" style="background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 18px 20px 22px">
+<h2 id="pl-h" style="margin: 0 0 6px; font-size: 18px; line-height: 24px; font-weight: 600">Players</h2>
+<svg viewBox="0 0 200 110" width="100%" role="img" aria-label="3 of 4 player slots taken">
+<path d="M20 100a80 80 0 0 1 160 0" fill="none" stroke="var(--line)" stroke-width="14" stroke-linecap="round"></path>
+<path d="M20 100a80 80 0 0 1 136.6-56.6" fill="none" stroke="var(--live)" stroke-width="14" stroke-linecap="round"></path>
+<text x="100" y="84" text-anchor="middle" font-size="30" font-weight="700" fill="var(--text)" font-family="Inter, sans-serif">3 of 4</text>
+<text x="100" y="104" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="Inter, sans-serif">player slots taken</text>
+</svg>
+<div style="display: flex; flex-direction: column; gap: 2px; margin-top: 8px">
+<sc-for list="{{players}}" as="p" hint-placeholder-count="4">
+<a href="Players.dc.html" style="display: grid; grid-template-columns: 24px 1fr auto; gap: 10px; align-items: center; height: 28px; padding: 0 6px; border-radius: 6px">
+<span style="{{p.disc}}">{{p.n}}</span><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{p.name}}</span><span style="font-size: 12px; color: var(--muted)">{{p.how}}</span>
+</a>
+</sc-for>
+</div>
+</section>
+<section aria-labelledby="ev-h" style="background: var(--panel); border-radius: 12px; padding: 16px 20px">
+<h2 id="ev-h" style="margin: 0 0 8px; font-size: 14px; font-weight: 600">Recently</h2>
+<sc-for list="{{events}}" as="e" hint-placeholder-count="4">
+<div style="display: grid; grid-template-columns: 44px 1fr; gap: 8px; font-size: 12px; line-height: 18px; padding: 3px 0">
+<span class="mono" style="color: var(--muted)">{{e.t}}</span><span>{{e.x}}</span>
+</div>
+</sc-for>
+<a href="Log.dc.html" style="display: inline-block; margin-top: 8px; font-size: 12px; color: var(--live)">Open the log →</a>
+</section>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const disc = (p, state) => {
+      const base = 'width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; box-sizing: border-box; ';
+      if (state === 'weak') return base + 'background: var(--changed); color: var(--page)';
+      if (!p) return base + 'border: 2px solid var(--live); color: var(--live)';
+      return base + 'background: var(--live); color: var(--page); box-shadow: var(--halo)';
+    };
+    const dev = (name, player, rssi, state, extra) => {
+      const pct = Math.max(0, Math.min(100, ((rssi + 100) / 70) * 100));
+      const col = state === 'weak' ? 'var(--changed)' : 'var(--live)';
+      return {
+        name, player: player || '', extra,
+        rssiText: '−' + Math.abs(rssi) + ' dBm',
+        state: state === 'weak' ? '▲ Weak, watching' : 'Connected',
+        disc: disc(player, state),
+        bar: 'position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; width: ' + pct + '%; background: ' + col,
+      };
+    };
+    const col = 'background: var(--page); border-radius: 12px; padding: 10px; min-width: 0';
+    const mark = (c, dashed) => 'width: 14px; height: 14px; border-radius: 50%; flex: none; box-sizing: border-box; ' + (dashed ? 'border: 2px dashed ' + c : 'background: ' + c);
+    const nodes = [
+      { room: 'Living room', sub: 'Node A · USB · 3 of 5', markStyle: mark('var(--ok)'), devs: [
+        dev('DualSense', 1, -52, 'ok', 'battery 80%'),
+        dev('Joy-Con (L) + (R)', 2, -63, 'ok', 'pair · 60%'),
+        dev('TH80 keyboard', 0, -58, 'ok', 'no player'),
+      ] },
+      { room: 'Bedroom', sub: 'Node B · USB · 2 of 5', markStyle: mark('var(--ok)'), devs: [
+        dev('Xbox Wireless Controller', 3, -77, 'weak', 'battery 45%'),
+        dev('MX Master 3S', 0, -61, 'ok', 'no player'),
+      ] },
+      { room: 'Office', sub: 'Node C · not plugged in', markStyle: mark('var(--unreach)', true), devs: [], empty: true },
+    ].map((n) => ({ ...n, colStyle: col }));
+    const pd = (on) => 'width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; box-sizing: border-box; ' + (on ? 'background: var(--live); color: var(--page)' : 'border: 1.5px dashed var(--edge); color: var(--muted)');
+    return {
+      theme: this.props.theme ?? 'dark',
+      nodes,
+      asleep: ['Switch 2 Pro Controller', 'Wii U Pro Controller', 'DualShock 4'],
+      players: [
+        { n: 1, name: 'DualSense', how: 'pinned', disc: pd(true) },
+        { n: 2, name: 'Joy-Con (L) + (R)', how: 'auto', disc: pd(true) },
+        { n: 3, name: 'Xbox Wireless Controller', how: 'auto', disc: pd(true) },
+        { n: 4, name: 'Free', how: '', disc: pd(false) },
+      ],
+      events: [
+        { t: '21:14', x: 'Xbox Wireless Controller joined Bedroom (−62 vs −71 in Living room)' },
+        { t: '21:09', x: 'Joy-Con (L) and (R) merged as player 2' },
+        { t: '20:51', x: 'Office node unplugged' },
+        { t: '20:40', x: 'DualSense battery 20% warning cleared (charging)' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,134 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-15T23:30:00Z"
+ },
+ "title": "Roamba window mockup",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Home",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Devices.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Devices",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Players.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Players",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Add.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Add device",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Nodes.dc.html": {
+   "x": 0,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Nodes",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Signal.dc.html": {
+   "x": 1360,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Signal",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Network.dc.html": {
+   "x": 2720,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Network (next work)",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Settings.dc.html": {
+   "x": 4080,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Settings",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Log.dc.html": {
+   "x": 0,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Log",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Nav.dc.html": {
+   "x": 2720,
+   "y": 1840,
+   "w": 72,
+   "h": 776,
+   "title": "Slim bar (shared)"
+  },
+  "Firmware.dc.html": {
+   "x": 1360,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Firmware (flash and update nodes)",
+   "expand": "fill",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Devices.dc.html",
+  "Players.dc.html",
+  "Add.dc.html",
+  "Nodes.dc.html",
+  "Firmware.dc.html",
+  "Signal.dc.html",
+  "Network.dc.html",
+  "Settings.dc.html",
+  "Log.dc.html",
+  "Nav.dc.html"
+ ],
+ "notes": {
+  "about": {
+   "x": 0,
+   "y": -300,
+   "text": "Roamba window — opens on a double click of the tray icon. Antsible look (GUI standards v1.6). Mockup data.",
+   "kind": "title1",
+   "maxW": 5360
+  }
+ },
+ "designSystems": []
+}

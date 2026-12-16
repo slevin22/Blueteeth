@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Roamba: Players</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#04050c}
+.dark{--page:#04050c;--panel:#090b16;--raised:#131627;--line:#24283a;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--brand:#fca76c;--live:#60ecf3;--ok:#50a394;--changed:#cbbd96;--failed:#f85452;--unreach:#f385d1;--skipped:#9a9eab;--halo:0 0 16px rgba(96,236,243,.45)}
+.light{--page:#dddfe9;--panel:#edeff5;--raised:#fbfcff;--line:#cacddb;--edge:#797f99;--text:#15192d;--muted:#4e546c;--brand:#984b16;--live:#056070;--ok:#136d5b;--changed:#73613a;--failed:#b31319;--unreach:#97176e;--skipped:#585d6f;--halo:none}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.grp{display:flex;flex-wrap:wrap;gap:3px}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px}
+.grp>button:first-child{border-radius:12px 6px 6px 12px}.grp>button:last-child{border-radius:6px 12px 12px 6px}
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+.lbl{font-size:12px;color:var(--muted);margin:0 0 6px}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<dc-import name="Nav" current="players" hint-size="72px,776px"></dc-import>
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+
+<section aria-labelledby="p-h" style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 26px 32px 30px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px; margin-bottom: 22px">
+<h1 id="p-h" style="margin: 0; font-size: 24px; line-height: 32px; font-weight: 600">Players</h1>
+<span style="color: var(--muted)">{{hint}}</span>
+</div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: end">
+<sc-for list="{{slots}}" as="s" hint-placeholder-count="4">
+<button onClick="{{s.pick}}" aria-pressed="{{s.chosen}}" aria-label="{{s.aria}}" style="{{s.style}}">
+<span style="font-size: 56px; line-height: 56px; font-weight: 700; color: var(--muted)">{{s.n}}</span>
+<sc-if value="{{s.has}}" hint-placeholder-val="{{ true }}">
+<span style="{{s.disc}}"></span>
+<span style="font-weight: 600; text-align: center">{{s.name}}</span>
+<span style="font-size: 12px; color: var(--muted)">{{s.how}}</span>
+</sc-if>
+<sc-if value="{{s.free}}" hint-placeholder-val="{{ false }}">
+<span style="width: 56px; height: 56px; border-radius: 50%; border: 2px dashed var(--edge); box-sizing: border-box"></span>
+<span style="color: var(--muted)">Free</span>
+<span style="font-size: 12px; color: var(--muted)">next device to connect</span>
+</sc-if>
+</button>
+</sc-for>
+</div>
+<div aria-hidden="true" style="height: 3px; background: var(--edge); margin-top: 0; box-shadow: 0 6px 0 var(--line)"></div>
+
+<div style="margin-top: 28px">
+<p class="lbl">Put a device in {{target}}</p>
+<div style="display: flex; flex-wrap: wrap; gap: 6px">
+<sc-for list="{{pool}}" as="d" hint-placeholder-count="5">
+<button onClick="{{d.put}}" style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 8px; background: var(--raised)"><span style="{{d.mark}}"></span>{{d.name}}<span style="font-size: 12px; color: var(--muted)">{{d.now}}</span></button>
+</sc-for>
+<button onClick="{{clear}}" style="height: 32px; padding: 0 12px; border-radius: 8px; border: 1px dashed var(--edge); color: var(--muted)">Leave it free</button>
+</div>
+</div>
+</section>
+
+<div style="display: flex; flex-wrap: wrap; gap: 12px">
+<section aria-labelledby="r-h" style="flex: 1 1 380px; background: var(--panel); border-radius: 12px; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px">
+<h2 id="r-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Rules</h2>
+<div><p class="lbl">Slots</p><div class="grp"><button aria-pressed="true">4</button><button aria-pressed="false">8</button></div></div>
+<div><p class="lbl">When a player disconnects</p><div class="grp"><button aria-pressed="true">Keep the numbers</button><button aria-pressed="false">Close the gap</button></div></div>
+<div><p class="lbl">A pinned device's slot, while it's away</p><div class="grp"><button aria-pressed="true">Hold it</button><button aria-pressed="false">Lend it out</button></div></div>
+</section>
+<section aria-labelledby="w-h" style="flex: 1 1 380px; background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 20px 24px">
+<h2 id="w-h" style="margin: 0 0 10px; font-size: 18px; line-height: 24px; font-weight: 600">What a number does</h2>
+<div style="display: grid; grid-template-columns: 140px 1fr; gap: 8px 14px; font-size: 13px">
+<span style="color: var(--muted)">Switch, Wii U</span><span>Player lights show the number.</span>
+<span style="color: var(--muted)">PlayStation</span><span>Light bar colour per slot: blue, red, green, pink. Player dots too.</span>
+<span style="color: var(--muted)">Xbox 360 mode</span><span>The ring light, and Roamba attaches the virtual pads in slot order so XInput numbers usually match. Windows has the last word, so this is best effort.</span>
+<span style="color: var(--muted)">Keyboards, mice</span><span>No player number.</span>
+</div>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { chosen: 4, map: { 1: 'ds', 2: 'joy', 3: 'xb', 4: null }, pinned: { ds: true } }; }
+  renderVals() {
+    const st = this.state;
+    const devs = {
+      ds: { name: 'DualSense', now: 'Living room' }, joy: { name: 'Joy-Con (L) + (R)', now: 'Living room' },
+      xb: { name: 'Xbox Wireless Controller', now: 'Bedroom' }, s2: { name: 'Switch 2 Pro Controller', now: 'asleep' }, wu: { name: 'Wii U Pro Controller', now: 'asleep' },
+    };
+    const on = { ds: true, joy: true, xb: true };
+    const disc = (id) => 'width: 56px; height: 56px; border-radius: 50%; box-sizing: border-box; ' + (on[id] ? 'background: var(--live); box-shadow: var(--halo)' : 'border: 3px solid var(--skipped)');
+    const slots = [1, 2, 3, 4].map((n) => {
+      const id = st.map[n];
+      const chosen = st.chosen === n;
+      return {
+        n, has: !!id, free: !id, name: id ? devs[id].name : '', disc: id ? disc(id) : '',
+        how: id ? (st.pinned[id] ? 'pinned · ' : 'auto · ') + (on[id] ? 'connected' : 'asleep') : '',
+        chosen: String(chosen), aria: 'Player ' + n + (id ? ': ' + devs[id].name : ': free'),
+        style: 'height: 230px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 16px 10px 22px; border-radius: 28px 28px 0 0; ' + (chosen ? 'background: var(--raised); box-shadow: inset 0 3px 0 var(--text)' : 'background: var(--page)'),
+        pick: () => this.setState({ chosen: n }),
+      };
+    });
+    const used = Object.values(st.map);
+    return {
+      theme: this.props.theme ?? 'dark',
+      slots,
+      hint: 'Choose a slot, then the device that should be that player.',
+      target: 'slot ' + st.chosen,
+      pool: Object.entries(devs).filter(([id]) => !used.includes(id) || st.map[st.chosen] === id).map(([id, d]) => ({
+        name: d.name, now: d.now,
+        mark: 'width: 10px; height: 10px; border-radius: 50%; box-sizing: border-box; ' + (on[id] ? 'background: var(--live)' : 'border: 2px solid var(--skipped)'),
+        put: () => { const m = { ...st.map }; for (const k in m) if (m[k] === id) m[k] = null; m[st.chosen] = id; this.setState({ map: m, pinned: { ...st.pinned, [id]: true } }); },
+      })),
+      clear: () => this.setState({ map: { ...st.map, [st.chosen]: null } }),
+    };
+  }
+}
+</script>
+</body>
+</html>
