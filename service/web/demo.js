@@ -736,7 +736,7 @@ export function createBackend() {
       }
       if (path === '/computers/join-code' && method === 'POST') {
         const join = state.computers.join;
-        if (join.locked_s) throw err(409, 'Joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute(s) after three wrong codes');
+        if (join.locked_s) throw err(409, 'Joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute(s) after too many wrong codes');
         const A32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
         const raw = Array.from({ length: 20 }, () => A32[Math.floor(Math.random() * 32)]).join('');
         join.open_s = 600;

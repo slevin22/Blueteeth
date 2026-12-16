@@ -24,11 +24,12 @@
 // Imports
 // =============================================================================
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -70,6 +71,11 @@ pub const MAX_PLAINTEXT: usize = OVERHEAD + MAX_PAYLOAD;
 pub const MAX_RECORD: usize = MAX_PLAINTEXT + TAG_LEN;
 /// How long a node has to send its hello.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a new connection has to send its first bytes (a node's 37-byte
+/// hello, or a join's first step): it sends them as soon as it connects.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a whole join exchange (§19.1) may take, all steps together.
+pub const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The labels the two session keys are made with.
 const LABEL_NODE_TO_SERVICE: &[u8] = b"roamba n2s";
@@ -82,7 +88,14 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the listener checks whether it should stop.
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 /// Connections still in their handshake at once; more are closed at once.
-const MAX_HANDSHAKES: usize = 8;
+const MAX_HANDSHAKES: usize = 32;
+/// ...and from any one address.
+const MAX_HANDSHAKES_PER_ADDRESS: usize = 2;
+/// A refused connection is logged at most this often per address; the
+/// others are counted and the count logged with the next.
+const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
+/// Addresses whose refusals are kept track of; others share one count.
+const REFUSAL_SOURCES: usize = 256;
 
 // =============================================================================
 // Types
@@ -587,6 +600,19 @@ pub fn read_hello(stream: &mut TcpStream) -> Result<NodeHello, NetError> {
     parse_hello(&hello)
 }
 
+/// Reads exactly `buffer.len()` bytes by `deadline` (for the join
+/// exchange, §19, which has one deadline for all its steps).
+///
+/// # Errors
+/// An I/O error, or `TimedOut`.
+pub fn read_exact_until(
+    stream: &mut TcpStream,
+    buffer: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    read_exact_by(stream, buffer, deadline)
+}
+
 /// Reads exactly `buffer.len()` bytes within [`HANDSHAKE_TIMEOUT`] of now
 /// (for the join exchange, §19).
 ///
@@ -683,6 +709,101 @@ impl fmt::Debug for Incoming {
     }
 }
 
+/// Connections in their handshake: how many, and from each address.
+#[derive(Debug, Default)]
+struct Greeting {
+    total: usize,
+    by_address: HashMap<IpAddr, usize>,
+}
+
+impl Greeting {
+    /// A connection from `from` starts its handshake. False: too many (all
+    /// told, or from that address); it's to be closed.
+    fn start(&mut self, from: IpAddr) -> bool {
+        let mine = self.by_address.get(&from).copied().unwrap_or(0);
+        if self.total >= MAX_HANDSHAKES || mine >= MAX_HANDSHAKES_PER_ADDRESS {
+            return false;
+        }
+        self.total += 1;
+        self.by_address.insert(from, mine + 1);
+        true
+    }
+
+    /// A handshake from `from` ended (handed on, or failed).
+    fn end(&mut self, from: IpAddr) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(count) = self.by_address.get_mut(&from) {
+            *count -= 1;
+            if *count == 0 {
+                self.by_address.remove(&from);
+            }
+        }
+    }
+}
+
+fn lock_greeting(greeting: &Mutex<Greeting>) -> std::sync::MutexGuard<'_, Greeting> {
+    greeting.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which refused connections are logged: the first from an address, then
+/// at most one a [`REFUSAL_LOG_EVERY`], with how many weren't.
+#[derive(Debug, Default)]
+pub struct RefusalLog {
+    /// When each address was last logged, and its refusals since.
+    by_address: HashMap<IpAddr, (Instant, u32)>,
+}
+
+impl RefusalLog {
+    /// A connection from `from` was refused at `now`. `Some(n)`: log it,
+    /// saying `n` more were refused since the last line; `None`: counted.
+    pub fn note(&mut self, from: IpAddr, now: Instant) -> Option<u32> {
+        if !self.by_address.contains_key(&from) && self.by_address.len() >= REFUSAL_SOURCES {
+            self.by_address.retain(|_, (logged, _)| {
+                now.saturating_duration_since(*logged) < REFUSAL_LOG_EVERY
+            });
+        }
+        // Too many addresses at once: they share one count.
+        let key = if self.by_address.contains_key(&from) || self.by_address.len() < REFUSAL_SOURCES
+        {
+            from
+        } else {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        };
+        match self.by_address.get_mut(&key) {
+            Some((logged, quiet)) if now.saturating_duration_since(*logged) < REFUSAL_LOG_EVERY => {
+                *quiet += 1;
+                None
+            }
+            Some((logged, quiet)) => {
+                let skipped = *quiet;
+                *logged = now;
+                *quiet = 0;
+                Some(skipped)
+            }
+            None => {
+                self.by_address.insert(key, (now, 0));
+                Some(0)
+            }
+        }
+    }
+}
+
+/// Logs a refused connection from `from` as a warning, at most once a
+/// minute per address (anyone on the LAN can make many).
+pub fn warn_refused(from: IpAddr, text: &str) {
+    static LOG: OnceLock<Mutex<RefusalLog>> = OnceLock::new();
+    let noted = LOG
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .note(from, Instant::now());
+    match noted {
+        Some(0) => warn!("{text}"),
+        Some(skipped) => warn!("{text} ({skipped} more refused from {from} in the last minute)"),
+        None => debug!("{text}"),
+    }
+}
+
 /// One connection: reads the hello and finds the key, then hands it on;
 /// or, if it starts with [`JOIN_MAGIC`] and there's a join handler, hands
 /// it to that.
@@ -693,19 +814,25 @@ fn greet(
     handler: &(dyn Fn(Incoming) + Send + Sync),
     join: Option<&JoinHandler>,
 ) {
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let deadline = Instant::now() + HELLO_TIMEOUT;
     let mut bytes = [0; HELLO_LEN];
     let read = stream
         .set_nonblocking(false)
         .and_then(|()| read_exact_by(&mut stream, &mut bytes[..4], deadline));
     if let Err(e) = read {
-        warn!("Wi-Fi connection from {peer}: {e}; closed");
+        warn_refused(
+            peer.ip(),
+            &format!("Wi-Fi connection from {peer}: {e}; closed"),
+        );
         return;
     }
     if bytes[..4] == JOIN_MAGIC {
         match join {
             Some(join) => join(stream, peer),
-            None => warn!("Wi-Fi connection from {peer}: a computer asked to join; not taken here"),
+            None => warn_refused(
+                peer.ip(),
+                &format!("Wi-Fi connection from {peer}: a computer asked to join; not taken here"),
+            ),
         }
         return;
     }
@@ -715,17 +842,23 @@ fn greet(
     {
         Ok(hello) => hello,
         Err(e) => {
-            warn!("Wi-Fi connection from {peer}: {e}; closed");
+            warn_refused(
+                peer.ip(),
+                &format!("Wi-Fi connection from {peer}: {e}; closed"),
+            );
             return;
         }
     };
     let key = match keys.key(&hello.serial) {
         Ok(Some(key)) => key,
         Ok(None) => {
-            warn!(
-                "Wi-Fi connection from {peer} as node {}: no key for it here; \
-                 plug it in by USB once with Wi-Fi nodes on to set it up",
-                hello.serial
+            warn_refused(
+                peer.ip(),
+                &format!(
+                    "Wi-Fi connection from {peer} as node {}: no key for it here; \
+                     plug it in by USB once with Wi-Fi nodes on to set it up",
+                    hello.serial
+                ),
             );
             return;
         }
@@ -774,7 +907,7 @@ impl Listener {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = thread::spawn(move || {
-            let greeting = Arc::new(AtomicUsize::new(0));
+            let greeting = Arc::new(Mutex::new(Greeting::default()));
             while !stopping.load(Ordering::Relaxed) {
                 let (stream, peer) = match listener.accept() {
                     Ok(accepted) => accepted,
@@ -788,9 +921,11 @@ impl Listener {
                         continue;
                     }
                 };
-                if greeting.fetch_add(1, Ordering::Relaxed) >= MAX_HANDSHAKES {
-                    greeting.fetch_sub(1, Ordering::Relaxed);
-                    warn!("Wi-Fi connection from {peer}: too many at once; closed");
+                if !lock_greeting(&greeting).start(peer.ip()) {
+                    warn_refused(
+                        peer.ip(),
+                        &format!("Wi-Fi connection from {peer}: too many at once; closed"),
+                    );
                     continue;
                 }
                 let (keys, handler, greeting) = (keys.clone(), handler.clone(), greeting.clone());
@@ -802,7 +937,7 @@ impl Listener {
                         let (counted, greeting) = (counted.clone(), greeting.clone());
                         move || {
                             if counted.swap(false, Ordering::Relaxed) {
-                                greeting.fetch_sub(1, Ordering::Relaxed);
+                                lock_greeting(&greeting).end(peer.ip());
                             }
                         }
                     };
@@ -1087,6 +1222,59 @@ mod tests {
         assert_eq!(format!("{key:?}"), "NodeKey(..)");
         let keys = SessionKeys::derive(&key, &[0; 16], &[0; 16]);
         assert_eq!(format!("{keys:?}"), "SessionKeys(..)");
+    }
+
+    #[test]
+    fn handshakes_are_limited_per_address_and_in_all() {
+        let mut greeting = Greeting::default();
+        let a = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+        assert!(greeting.start(a));
+        assert!(greeting.start(a));
+        assert!(!greeting.start(a), "a third from one address");
+        greeting.end(a);
+        assert!(greeting.start(a), "room again once one ends");
+        // Others aren't kept out by one address's handshakes...
+        let mut started = 2;
+        for i in 0..=u8::MAX {
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, i));
+            if greeting.start(other) {
+                started += 1;
+            }
+        }
+        // ...until all of them are in use.
+        assert_eq!(started, MAX_HANDSHAKES);
+        assert!(!greeting.start(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 1))));
+        greeting.end(a);
+        greeting.end(a);
+        assert_eq!(greeting.total, MAX_HANDSHAKES - 2);
+        assert!(!greeting.by_address.contains_key(&a));
+    }
+
+    #[test]
+    fn refusals_are_logged_once_a_minute_per_address() {
+        let mut log = RefusalLog::default();
+        let now = Instant::now();
+        let a = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+        let b = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11));
+        assert_eq!(log.note(a, now), Some(0));
+        assert_eq!(log.note(a, now + Duration::from_secs(1)), None);
+        assert_eq!(log.note(a, now + Duration::from_secs(2)), None);
+        assert_eq!(
+            log.note(b, now + Duration::from_secs(2)),
+            Some(0),
+            "another address"
+        );
+        assert_eq!(
+            log.note(a, now + REFUSAL_LOG_EVERY),
+            Some(2),
+            "with the count"
+        );
+        assert_eq!(log.note(a, now + REFUSAL_LOG_EVERY), None);
+        // Many addresses at once share one count.
+        for i in 0..=u8::MAX {
+            let _ = log.note(IpAddr::V4(Ipv4Addr::new(10, 0, 0, i)), now);
+        }
+        assert!(log.by_address.len() <= REFUSAL_SOURCES + 1);
     }
 
     #[test]

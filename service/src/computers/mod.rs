@@ -116,6 +116,9 @@ pub(crate) enum Out {
     Stop,
 }
 
+/// Why a join is refused when the joined computer is joined already.
+const ALREADY_JOINED: &str = "That computer is already joined; remove it first";
+
 /// A device routed to a joined computer, as the node thread holds it.
 #[derive(Debug, Clone)]
 pub struct Route {
@@ -622,7 +625,8 @@ impl Computers {
     }
 
     /// A routed device left (or moves): `DEV_DISCONNECTED` with `reason`
-    /// goes to its computer, and its outputs are no longer taken. Nothing
+    /// goes to its computer, its outputs are no longer taken, and the
+    /// epoch moves on (see [`Self::epoch`]). Nothing
     /// if the route was replaced already (the device announced through
     /// another node first; [`Self::route`] said `DEV_DISCONNECTED` then).
     pub fn unroute(&self, route: &Route, reason: u8) {
@@ -640,6 +644,9 @@ impl Computers {
         peer.devices.remove(&route.vdev);
         drop(inner);
         self.send_routed(route, Message::DevDisconnected { dev: 0, reason });
+        // Room on that computer again: devices left waiting because it was
+        // full are placed again (node threads compare the epoch).
+        self.bump();
     }
 
     /// Sends a message of a routed device's stream from its node (input
@@ -715,13 +722,19 @@ impl Computers {
         if accepted.id == id {
             return Err("That is this PC".into());
         }
+        // An answer with the id of a computer joined already would replace
+        // it (its key, its address) unseen: refused, whoever answered.
+        let mut inner = self.inner();
+        if inner.joined.contains_key(&accepted.id) {
+            drop(inner);
+            warn!(
+                "computers: {address} answered as {}, which is already joined; refused",
+                accepted.id
+            );
+            return Err(ALREADY_JOINED.into());
+        }
         keys.set_computer_key(&accepted.id, &key)
             .map_err(|e| format!("can't keep the link key: {e}"))?;
-        let mut inner = self.inner();
-        if let Some(old) = inner.joined.remove(&accepted.id) {
-            old.stop.store(true, Ordering::Relaxed);
-            let _ = old.tx.send(Out::Stop);
-        }
         inner.joined.insert(
             accepted.id.clone(),
             Self::new_peer(accepted.name.clone(), address),
@@ -804,8 +817,14 @@ impl Computers {
                 drop(inner);
                 self.bump();
             }
-            Err(JoinError::WrongCode) => warn!("computers: a wrong join code from {from}"),
-            Err(e) => warn!("computers: join from {from} failed: {e}"),
+            Err(JoinError::WrongCode) => crate::tunnel::net::warn_refused(
+                from.ip(),
+                &format!("computers: a wrong join code from {from}"),
+            ),
+            Err(e) => crate::tunnel::net::warn_refused(
+                from.ip(),
+                &format!("computers: join from {from} failed: {e}"),
+            ),
         }
     }
 }
@@ -1281,6 +1300,72 @@ mod tests {
         );
         assert!(matches!(&got[2], Message::DevConnected(d) if d.dev == second.vdev));
         assert_eq!(hub.inner().joined[DESK].devices.len(), 1);
+    }
+
+    #[test]
+    fn a_late_unroute_from_the_old_node_leaves_the_new_route_alone() {
+        let hub = hub();
+        let (outputs, _sent) = mpsc::channel();
+        let via_a = hub.route(DESK, "A", &pad(3), &outputs).unwrap();
+        assert_eq!(via_a.vdev, 0);
+        // The device roams: node B announces it before A notices it left.
+        let mut moved = pad(3);
+        moved.dev = 7;
+        let via_b = hub.route(DESK, "B", &moved, &outputs).unwrap();
+        assert_eq!(via_b.vdev, 0, "the number just freed");
+        let _ = drain(&hub);
+        // A's late report and its DEV_DISCONNECTED change nothing.
+        hub.forward(
+            &via_a,
+            Message::InputReport {
+                dev: 3,
+                report: vec![1],
+            },
+        );
+        hub.unroute(&via_a, 0x08);
+        assert_eq!(drain(&hub), vec![], "nothing sent for the old route");
+        assert_eq!(
+            hub.inner().joined[DESK].devices[&0].dev,
+            7,
+            "B's entry stays"
+        );
+        hub.forward(
+            &via_b,
+            Message::InputReport {
+                dev: 7,
+                report: vec![2],
+            },
+        );
+        assert_eq!(
+            drain(&hub),
+            vec![Message::InputReport {
+                dev: 0,
+                report: vec![2]
+            }]
+        );
+        hub.unroute(&via_b, 0x13);
+        assert!(hub.inner().joined[DESK].devices.is_empty());
+    }
+
+    #[test]
+    fn a_device_leaving_a_full_computer_moves_the_epoch_on() {
+        let hub = hub();
+        let (outputs, _sent) = mpsc::channel();
+        let routes: Vec<Route> = (0..MAX_ROUTED)
+            .map(|i| {
+                let mut dev = pad(0);
+                dev.dev = u8::try_from(i).unwrap();
+                dev.address[4] = u8::try_from(i).unwrap();
+                hub.route(DESK, "N1", &dev, &outputs).unwrap()
+            })
+            .collect();
+        let mut extra = pad(0);
+        extra.address[4] = 0xEE;
+        assert!(hub.route(DESK, "N1", &extra, &outputs).is_none(), "full");
+        let before = hub.epoch();
+        hub.unroute(&routes[0], 0x13);
+        assert!(hub.epoch() > before, "the waiting device is placed again");
+        assert!(hub.route(DESK, "N1", &extra, &outputs).is_some());
     }
 
     #[test]

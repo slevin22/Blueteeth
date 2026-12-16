@@ -153,7 +153,7 @@ function computers(st, set) {
   const port = join.port && join.port !== 47130 ? ':' + join.port : '';
   const offer = h('div', { class: 'raisedbox' },
     h('h3', { class: 'h3' }, 'Let another Roamba computer use this PC'),
-    join.locked_s ? notice('Three wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
+    join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
       : code ? h('div', { class: 'stack6' },
         h('p', { class: 'sm' }, 'On the main PC, open Roamba, then Network → Add a computer, and type:'),
         h('div', { class: 'wrap gap12 endalign' },

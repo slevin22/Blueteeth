@@ -293,3 +293,31 @@ fn unknown_nodes_and_bad_hellos_are_closed() {
     drop(listener);
     let _ = std::fs::remove_dir_all(keys.dir());
 }
+
+#[test]
+fn one_address_gets_two_handshakes_at_once_and_a_second_for_its_hello() {
+    let keys = temporary_keys("per-address");
+    let (listener, _results) = service(keys.clone());
+    let started = Instant::now();
+    let quiet: Vec<TcpStream> = (0..2)
+        .map(|_| TcpStream::connect(listener.local_addr()).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(200));
+    // A third from the same address is closed at once.
+    let third = TcpStream::connect(listener.local_addr()).unwrap();
+    closed_without_nonce(third);
+    assert!(
+        started.elapsed() < Duration::from_millis(900),
+        "closed at once"
+    );
+    // The two that say nothing are closed after the 1 s hello time.
+    for stream in quiet {
+        closed_without_nonce(stream);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "within the hello time"
+    );
+    drop(listener);
+    let _ = std::fs::remove_dir_all(keys.dir());
+}

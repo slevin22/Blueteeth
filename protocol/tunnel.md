@@ -311,7 +311,10 @@ The same frames can run over an encrypted TCP connection instead of USB (gui-pla
 **Setup, over USB only.** The service sends `NET_SETUP` (0x70): a 32-byte key made for this
 node, the service's IPv4 address (4 bytes, in order a.b.c.d) and its port (u16 LE): 38 bytes.
 The node stores it in flash and answers `NET_SETUP_DONE` (0x71) with one status byte (0 =
-stored, 1 = refused). A `NET_SETUP` arriving over the network is dropped.
+stored, 1 = refused). A `NET_SETUP` arriving over the network is dropped. The service makes a
+fresh key for every `NET_SETUP` (it never sends a key it already holds, so a USB device giving
+another node's serial learns nothing), and never sets up a USB device whose serial is a computer
+id (`RC…`, §19).
 
 **Connecting.** The node connects to the stored address whenever it has Wi-Fi and the service
 hasn't sent it a frame over USB for 3 s (USB always wins). It sends a 37-byte hello:
@@ -326,6 +329,13 @@ hasn't sent it a frame over USB for 3 s (USB always wins). It sends a 37-byte he
 The service looks up that node's key and answers with its own 16-byte random nonce. Both then
 make two keys, each HMAC-SHA256(node key, label ‖ node nonce ‖ service nonce), with labels
 `roamba n2s` (node to service) and `roamba s2n` (service to node).
+
+The service closes a connection that doesn't send its first 37 bytes (or a join's first step,
+§19.1) within 1 s of connecting, takes at most 2 connections in this handshake at once from one
+address and 32 in all (more are closed at once), and logs refused connections at most once a
+minute per address, with a count. A hello is only a claim: the connection is taken as that node
+(and the node shown as connected) only once it has answered the first `PING` over the sealed
+link, which needs the node's key, so a hello with a real node's serial can't keep the node out.
 
 **Records.** After that, each direction is a stream of records: a u16 LE length, then that many
 bytes of ChaCha20-Poly1305 ciphertext with its 16-byte tag at the end. The plaintext is tunnel
@@ -865,8 +875,8 @@ one use; opening a new one voids the old one. Typed codes ignore dashes, spaces 
 read `O` as `0` and `I`/`L` as `1`. In what follows `code` is the 20 characters in capitals
 without dashes, used as the HMAC key.
 
-Main connects to the joined computer's listener and the two exchange, each step within the
-5 s handshake time of §8:
+Main connects to the joined computer's listener and the two exchange, main's steps within 5 s
+each, and the whole exchange within 10 s on the joined computer's side:
 
 | Step | Way | Bytes | Content |
 |---|---|---|---|
@@ -881,9 +891,14 @@ Main connects to the joined computer's listener and the two exchange, each step 
 - Status in step 2: 0 go on, 1 no join code is open (none, used or expired), 2 joining is
   locked; anything but 0 and the joined computer closes the connection.
 - Status in step 4: 0 the code is right (the code is used up at once), 1 wrong, 2 locked. Both
-  proofs are checked in constant time. **Three wrong codes** lock joining for **10 minutes**
-  and void the code (a new code can be made after the lock). Main sends nothing secret until
-  it has checked the joined proof.
+  proofs are checked in constant time. **Three wrong codes from one address** lock joining for
+  that address for **10 minutes**; the code stays open for others. **Twenty wrong codes** from
+  all addresses while a code is open lock joining for everyone for 10 minutes and void the code
+  (a new code can be made after the lock). An address locked stays locked when a new code is
+  made. Main sends nothing secret until it has checked the joined proof.
+- Main refuses a join whose step 6 gives the id of a computer it has joined already ("That
+  computer is already joined; remove it first"), keeping the one it has; it would otherwise
+  replace that computer's key and address unseen.
 - Steps 5 and 6 are records as in §8 (u16 LE length, ChaCha20-Poly1305 ciphertext and tag,
   nonce = record count 0 as u64 LE and four zero bytes, no associated data), with
   K_m2j = HMAC-SHA256(code, `roamba join m2j` ‖ Nm ‖ Nj) and

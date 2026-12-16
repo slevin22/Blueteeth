@@ -241,12 +241,13 @@ impl<H: Clone> Partners<H> {
     /// The Joy-Con paired with the one at `address` now, if any.
     #[must_use]
     pub fn partner(&self, address: &Address) -> Option<Address> {
+        // The same Joy-Con can have more than one entry (an old one on
+        // another node, not in a pair): the one in a pair counts.
         let (pair, _) = self
             .entries
             .iter()
-            .find(|e| e.member.address == *address)?
-            .pair
-            .as_ref()?;
+            .filter(|e| e.member.address == *address)
+            .find_map(|e| e.pair.as_ref())?;
         self.entries
             .iter()
             .find(|e| {
@@ -426,6 +427,19 @@ mod tests {
         book.connected(addr(3));
         // Left 2 connected more recently, but right 3 was with left 1.
         assert_eq!(present(&mut book, &member("B", 3, Role::Right, None)), 1);
+    }
+
+    #[test]
+    fn the_partner_is_found_past_an_old_entry_out_of_its_pair() {
+        let mut book = Partners::default();
+        // Right 2 on node B, alone, then split: an entry with no pair, first.
+        present(&mut book, &member("B", 2, Role::Right, None));
+        assert!(book.split("B", 2).is_empty());
+        // Then it pairs with left 1 through node A.
+        assert_eq!(present(&mut book, &member("A", 1, Role::Left, None)), 1);
+        assert_eq!(present(&mut book, &member("A", 2, Role::Right, None)), 1);
+        assert_eq!(book.partner(&addr(2)), Some(addr(1)));
+        assert_eq!(book.partner(&addr(1)), Some(addr(2)));
     }
 
     #[test]

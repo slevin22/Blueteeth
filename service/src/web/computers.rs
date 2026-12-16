@@ -155,7 +155,7 @@ impl Shared {
             Err(left) => Err(refused(
                 409,
                 format!(
-                    "Joining is locked for {} more minute(s) after three wrong codes",
+                    "Joining is locked for {} more minute(s) after too many wrong codes",
                     left.as_secs().div_ceil(60)
                 ),
             )),

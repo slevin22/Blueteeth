@@ -67,7 +67,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
@@ -96,7 +96,7 @@ use roamba::tunnel::identity::IDENTITY_FILE;
 use roamba::tunnel::keys::KeyStore;
 use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
-use roamba::tunnel::net::{self, Incoming, Listener};
+use roamba::tunnel::net::{self, Incoming, Listener, NodeKey};
 use roamba::web::devtools::IDENTIFY_FOR;
 use roamba::web::logs::{Capture, LogRing};
 use roamba::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
@@ -119,6 +119,9 @@ const READ_WAIT: Duration = Duration::from_secs(1);
 const NET_SETUP_CHECK: Duration = Duration::from_secs(2);
 /// How often the node's clock is checked, for latency (M3b).
 const PING_INTERVAL: Duration = Duration::from_millis(200);
+
+/// `DEV_DISCONNECTED` reason: the link was lost (supervision timeout).
+const LINK_LOST: u8 = 0x08;
 
 /// How often `--stats` prints.
 const STATS_INTERVAL: Duration = Duration::from_secs(10);
@@ -155,6 +158,31 @@ struct Attach {
     /// Virtual devices waiting to be attached, in slot order
     /// ([`run_attacher`]).
     queue: Arc<Mutex<AttachQueue>>,
+    /// Bus IDs whose `usbip attach` is running, and whether a detach came
+    /// meanwhile (then it's detached as soon as the attach ends).
+    attaching: Arc<Mutex<Attaching>>,
+}
+
+/// Attaches in progress (see [`Attach::attaching`]).
+#[derive(Default)]
+struct Attaching(HashMap<String, bool>);
+
+impl Attaching {
+    /// `busid`'s attach starts.
+    fn begin(&mut self, busid: &str) {
+        self.0.insert(busid.to_owned(), false);
+    }
+
+    /// A detach of `busid`: noted if its attach is running. Returns
+    /// whether it was.
+    fn detach(&mut self, busid: &str) -> bool {
+        self.0.get_mut(busid).map(|asked| *asked = true).is_some()
+    }
+
+    /// `busid`'s attach ended. Returns whether it must be detached now.
+    fn end(&mut self, busid: &str) -> bool {
+        self.0.remove(busid).unwrap_or(false)
+    }
 }
 
 /// Command-line options.
@@ -275,6 +303,18 @@ fn show_summary(node: &str, dev: u8, what: &str, summary: Option<Summary>) {
     }
 }
 
+/// Logs `text` as a warning the first time only.
+fn warn_once(text: &str) {
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if seen.len() < 64 && seen.insert(text.to_owned()) {
+        warn!("{text}");
+    }
+}
+
 fn address(bytes: &[u8; 6]) -> String {
     bytes
         .iter()
@@ -285,6 +325,13 @@ fn address(bytes: &[u8; 6]) -> String {
 
 fn lock_queue(attach: &Attach) -> MutexGuard<'_, AttachQueue> {
     attach.queue.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_attaching(attach: &Attach) -> MutexGuard<'_, Attaching> {
+    attach
+        .attaching
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Attach {
@@ -304,6 +351,9 @@ impl Attach {
         let Some(usbip) = &self.usbip else {
             return;
         };
+        // A detach while usbip runs can't find the port yet: it's noted,
+        // and done once the attach ends.
+        lock_attaching(self).begin(busid);
         // --once: don't keep trying if the first attempt fails.
         // --terse: print just the port, needed to detach.
         let result = Command::new(usbip)
@@ -337,6 +387,10 @@ impl Attach {
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
             Err(e) => warn!("{busid}: can't run {}: {e}", usbip.display()),
+        }
+        if lock_attaching(self).end(busid) {
+            info!("{busid}: removed while it was being attached; detaching it");
+            self.detach(busid);
         }
     }
 }
@@ -372,6 +426,9 @@ impl Attach {
         };
         if lock_queue(self).remove(busid) {
             debug!("{busid}: removed before it was attached");
+        }
+        if lock_attaching(self).detach(busid) {
+            debug!("{busid}: removed while being attached; detached when that ends");
         }
         let port = self
             .ports
@@ -471,7 +528,20 @@ fn depart(
 ) {
     let grace = options.shared.grace_period();
     let Some(held) = held.filter(|h| {
-        device.1.pair().is_none()
+        // Announced through another node before this one noticed it left:
+        // it's there already, so keeping this copy would make two.
+        let elsewhere = options
+            .shared
+            .model()
+            .connected_elsewhere(&self::address(&h.address), node);
+        if elsewhere {
+            info!(
+                "node {node} dev {dev}: {} is on another node already; not kept",
+                self::address(&h.address)
+            );
+        }
+        !elsewhere
+            && device.1.pair().is_none()
             && grace::should_park(
                 grace,
                 device.1.can_hold(),
@@ -699,11 +769,19 @@ impl Presenting {
         }
     }
 
-    /// Releases every device: the node is gone.
+    /// Releases every device: the node is gone. A main computer's link
+    /// (protocol/tunnel.md §19) ending is a link lost, not each device
+    /// leaving: its devices leave as on a lost link (`0x08`), so they're
+    /// kept for the grace period and taken back when main sends them again.
     fn release_all(&mut self, server: &Server, options: &Options, node: &str) {
         let devs: Vec<u8> = self.devices.keys().copied().collect();
+        let computer = options.shared.is_computer_link(node);
         for dev in devs {
-            self.release(server, options, node, dev);
+            if computer {
+                self.disconnected(server, options, node, dev, LINK_LOST);
+            } else {
+                self.release(server, options, node, dev);
+            }
         }
         lock_joycons(&options.joycons).take_asks(node);
     }
@@ -1166,7 +1244,7 @@ fn run_writer(
 /// already set up for this address and port. Logs why not when it can't.
 fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4)> {
     let network = options.shared.config().settings.network.clone();
-    if !network.wifi_nodes {
+    if !network.wifi_nodes || computers::is_computer_id(node) {
         return None;
     }
     let keys = options.keys.as_ref()?;
@@ -1179,20 +1257,29 @@ fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4
         trace!("node {node}: Wi-Fi link already set up for {target}");
         return None;
     }
-    match keys.key_or_new(node) {
-        Ok(key) => Some((
-            Message::NetSetup {
-                key,
-                address,
-                port: network.port,
-            },
-            target,
-        )),
+    // A fresh key every time, never the one kept: a USB device giving a
+    // real node's serial must not be handed that node's key. Kept before
+    // it's sent, so the service has it whenever the node does; if the node
+    // doesn't take it, it's set up again (no setup is noted).
+    let key = match NodeKey::generate() {
+        Ok(key) => key,
         Err(e) => {
-            warn!("node {node}: no key for its Wi-Fi link: {e}");
-            None
+            warn!("node {node}: can't make a key for its Wi-Fi link: {e}");
+            return None;
         }
+    };
+    if let Err(e) = keys.set_key(node, &key) {
+        warn!("node {node}: can't keep a key for its Wi-Fi link: {e}");
+        return None;
     }
+    Some((
+        Message::NetSetup {
+            key,
+            address,
+            port: network.port,
+        },
+        target,
+    ))
 }
 
 /// Carries out what a node's firmware update asks: sends its messages and
@@ -1239,8 +1326,21 @@ fn run_node(
     options: &Options,
     stop: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
-    let wifi = reader.is_net();
     let stats = link::fence(&mut reader, &mut writer)?;
+    run_fenced(node, (reader, writer), stats, server, options, stop)
+}
+
+/// [`run_node`] once [`link::fence`] has passed (for Wi-Fi, that proves
+/// the node has its key).
+fn run_fenced(
+    node: &str,
+    (reader, writer): (LinkReader, LinkWriter),
+    stats: link::FenceStats,
+    server: &Server,
+    options: &Options,
+    stop: &AtomicBool,
+) -> Result<(), Box<dyn Error>> {
+    let wifi = reader.is_net();
     info!(
         "node {node}: tunnel open{} ({} old frame(s), {} junk byte(s) dropped)",
         if wifi { " over Wi-Fi" } else { "" },
@@ -1902,6 +2002,13 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
         let Some(serial) = info.serial_number().map(str::to_owned) else {
             continue;
         };
+        // Computer ids are only ever main computers over the network.
+        if computers::is_computer_id(&serial) {
+            warn_once(&format!(
+                "a USB device gives the computer id {serial} as its serial; ignored"
+            ));
+            continue;
+        }
         let Some(stop) = claim(active, &serial, Link::Usb) else {
             continue;
         };
@@ -1976,25 +2083,49 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         return;
     }
     let link = if computer { Link::Computer } else { Link::Wifi };
+    if is_active(active, &serial) {
+        warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
+        return;
+    }
+    // Anyone can send a hello with a real node's serial: the connection is
+    // only taken as that node, and the node only marked found, once it has
+    // answered the fence over the sealed link, which needs the node's key.
+    // Until then it can't keep the real node out.
+    let (mut reader, mut writer) = match incoming.accept() {
+        Ok(tunnel) => tunnel,
+        Err(e) => {
+            warn!("node {serial}: Wi-Fi connection from {peer} failed: {e}");
+            return;
+        }
+    };
+    let stats = match link::fence(&mut reader, &mut writer) {
+        Ok(stats) => stats,
+        Err(e) => {
+            warn!("node {serial}: Wi-Fi connection from {peer} didn't prove its key ({e}); closed");
+            return;
+        }
+    };
     let Some(stop) = claim(active, &serial, link) else {
         warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
         return;
     };
-    info!("node {serial}: connecting over Wi-Fi from {peer}");
-    let result = incoming
-        .accept()
-        .map_err(Box::<dyn Error>::from)
-        .and_then(|tunnel| {
-            options.shared.model().node_found(&serial, link);
-            let result = run_node(&serial, tunnel, server, options, &stop);
-            options.shared.model().node_stopped(&serial);
-            result
-        });
+    info!("node {serial}: connected over Wi-Fi from {peer}");
+    options.shared.model().node_found(&serial, link);
+    let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+    options.shared.model().node_stopped(&serial);
     match result {
         Ok(()) => info!("node {serial}: Wi-Fi link closed"),
         Err(e) => warn!("node {serial}: Wi-Fi link closed: {e}"),
     }
     release_node(active, &serial, &stop);
+}
+
+/// Whether `serial` has a running session.
+fn is_active(active: &ActiveNodes, serial: &str) -> bool {
+    active
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(serial)
 }
 
 /// Starts, stops or moves the Wi-Fi listener to match the settings. When
@@ -2122,6 +2253,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
             usbip,
             ports: Arc::default(),
             queue: Arc::default(),
+            attaching: Arc::default(),
         },
         stats,
         read_reports,
@@ -2236,6 +2368,7 @@ mod tests {
                 usbip: None,
                 ports: Arc::default(),
                 queue: Arc::default(),
+                attaching: Arc::default(),
             },
             stats: false,
             read_reports: false,
@@ -2803,6 +2936,52 @@ mod tests {
     }
 
     #[test]
+    fn a_device_already_on_another_node_isnt_kept_by_the_old_one() {
+        let (server, options) = (Server::new(), options());
+        let mut a = TestNode::new("A");
+        let mut b = TestNode::new("B");
+        let dev = ds4();
+
+        // The ordinary roam: A notices first, keeps it, B takes it back.
+        a.connect(&server, &options, &dev);
+        a.presenting
+            .disconnected(&server, &options, "A", dev.dev, 0x08);
+        assert_eq!(lock_grace(&options.grace).len(), 1, "kept");
+        let _ = lock_grace(&options.grace).take(&dev.address);
+
+        // B announces it before A notices it left: A's copy goes at once,
+        // or Windows would see two controllers for the grace period.
+        a.connect(&server, &options, &dev);
+        b.connect(&server, &options, &dev);
+        a.presenting
+            .disconnected(&server, &options, "A", dev.dev, 0x08);
+        assert!(lock_grace(&options.grace).is_empty(), "not kept");
+        assert!(b.presenting.devices.contains_key(&dev.dev));
+        let device = options
+            .shared
+            .model()
+            .devices
+            .iter()
+            .find(|d| d.address == roamba::web::model::address_text(&dev.address))
+            .cloned()
+            .unwrap();
+        assert!(device.connected);
+        assert_eq!(device.node.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn a_detach_while_attaching_is_done_when_the_attach_ends() {
+        let mut attaching = Attaching::default();
+        assert!(!attaching.detach("1-1"), "not attaching");
+        attaching.begin("1-1");
+        assert!(!attaching.end("1-1"), "no detach came");
+        attaching.begin("1-2");
+        assert!(attaching.detach("1-2"));
+        assert!(attaching.end("1-2"), "detached once attached");
+        assert!(!attaching.end("1-2"));
+    }
+
+    #[test]
     fn a_joycon_pair_is_never_held_even_after_reconnect_bluetooth() {
         let (server, options) = (Server::new(), options());
         let (outputs, _sent) = mpsc::channel();
@@ -3152,17 +3331,105 @@ mod tests {
         }
         let error = hub.add(address, &code).unwrap_err();
         assert!(error.contains("locked"), "{error}");
+        // Only that address is locked: someone else's wrong codes don't
+        // keep the owner from joining from another computer.
         assert!(
-            desk.shared().computers().open_code().is_err(),
-            "no new code while locked"
+            desk.shared().computers().open_code().is_ok(),
+            "a new code can be made"
         );
         assert!(!desk.shared().computers().is_joined("x"));
         let json = desk
             .shared()
             .computers()
             .json(&|_| false, 0, Instant::now());
-        assert!(json["join"]["locked_s"].as_u64().unwrap() > 500);
+        assert!(json["join"]["locked_s"].is_null(), "not locked for all");
         assert!(json["used_by"].as_array().unwrap().is_empty());
+        main.close();
+        desk.close();
+    }
+
+    #[test]
+    fn a_computer_already_joined_cant_be_joined_again() {
+        let main = Computer::new("again-main", false);
+        let desk = Computer::new("again-desk", false);
+        let address = desk.listener.local_addr();
+        let hub = main.shared().computers().clone();
+        let (code, _) = desk.shared().computers().open_code().unwrap();
+        let (desk_id, _) = hub.add(address, &code).unwrap();
+        let key = main.keys.computer_key(&desk_id).unwrap().unwrap();
+        let (code, _) = desk.shared().computers().open_code().unwrap();
+        let error = hub.add(address, &code).unwrap_err();
+        assert_eq!(error, "That computer is already joined; remove it first");
+        assert!(hub.is_joined(&desk_id));
+        assert_eq!(
+            main.keys
+                .computer_key(&desk_id)
+                .unwrap()
+                .unwrap()
+                .as_bytes(),
+            key.as_bytes(),
+            "its key isn't replaced"
+        );
+        main.close();
+        desk.close();
+    }
+
+    #[test]
+    fn an_unproven_hello_with_a_real_serial_cant_keep_the_node_out() {
+        let main = Computer::new("unproven", true);
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        // Someone without the key sends the node's hello first: it gets a
+        // nonce, but can't answer the fence.
+        let impostor = net::connect_as_node(
+            main.listener.local_addr(),
+            NODE_SERIAL,
+            &NodeKey::generate().unwrap(),
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let node = FakeNode::connect(main.listener.local_addr(), &key);
+        wait_until("the real node's tunnel", || {
+            main.shared()
+                .model()
+                .node_link(NODE_SERIAL)
+                .is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        drop((impostor, node));
+        main.close();
+    }
+
+    #[test]
+    fn main_going_away_keeps_its_devices_for_the_grace_period() {
+        let main = Computer::new("grace-main", false);
+        let desk = Computer::new("grace-desk", false);
+        let (code, _) = desk.shared().computers().open_code().unwrap();
+        main.shared()
+            .computers()
+            .add(desk.listener.local_addr(), &code)
+            .unwrap();
+        let (main_id, _) = main.shared().computers().this();
+        assert!(desk.shared().is_computer_link(&main_id));
+
+        // On the desk, main is a node: its link ends with a device on it.
+        let (server, options) = (Server::new(), &desk.options);
+        let (outputs, _sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let dev = ds4();
+        connect_on(&mut presenting, &server, options, &main_id, &dev, &outputs);
+        presenting.release_all(&server, options, &main_id);
+        assert!(presenting.devices.is_empty());
+        assert_eq!(
+            lock_grace(&options.grace).len(),
+            1,
+            "kept, to be taken back"
+        );
+
+        // A real node's devices still go at once when it's gone.
+        let mut presenting = Presenting::default();
+        let other = pad(3, 0x09CC, "Wireless Controller");
+        connect(&mut presenting, &server, options, &other, &outputs);
+        presenting.release_all(&server, options, NODE);
+        assert_eq!(lock_grace(&options.grace).len(), 1, "not kept");
         main.close();
         desk.close();
     }

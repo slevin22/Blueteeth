@@ -133,8 +133,9 @@ What differs from the design above, and the decisions made while building it:
 
 Security notes (for the review): codes are 100 bits from the OS random source, compared with
 HMAC verify (constant time), expire after 10 minutes, are single use, and three wrong proofs
-lock joining for 10 minutes. Neither codes nor keys are logged or returned by the API after the
-code is first shown. Residual risks: anyone on the LAN can lock joining for 10 minutes with
-three bad tries, or learn whether a code is open; key files are protected like node keys (the
+from one address lock joining for that address for 10 minutes (twenty from all addresses lock
+it for everyone and void the code). Neither codes nor keys are logged or returned by the API after the
+code is first shown. Residual risks: anyone on the LAN with many addresses can lock joining
+for 10 minutes with twenty bad tries, or learn whether a code is open; key files are protected like node keys (the
 secrets folder's permissions); a joined computer can send any number of outputs for the
 devices routed to it (as a node's own PC could).

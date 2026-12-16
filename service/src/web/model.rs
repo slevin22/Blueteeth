@@ -708,6 +708,15 @@ impl Model {
         true
     }
 
+    /// Whether the device at `address` is connected through a node other
+    /// than `serial` now (it was announced there since).
+    #[must_use]
+    pub fn connected_elsewhere(&self, address: &str, serial: &str) -> bool {
+        self.devices.iter().any(|d| {
+            d.address == address && d.connected && d.node.as_deref().is_some_and(|n| n != serial)
+        })
+    }
+
     /// A device left its node.
     pub fn device_disconnected(&mut self, serial: &str, dev: u8) {
         self.mark_disconnected(serial, dev);

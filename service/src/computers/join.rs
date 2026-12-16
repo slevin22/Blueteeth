@@ -11,7 +11,9 @@
 //! with its own id and name, sealed the other way. From then on main
 //! connects as a node does (§8) with that key.
 //!
-//! Three wrong codes lock joining for 10 minutes and void the code. Codes
+//! Three wrong codes from one address lock joining for that address for 10
+//! minutes; twenty from all addresses lock it for everyone and void the
+//! code. Codes
 //! and keys are never logged; [`JoinCode`] doesn't show itself in `Debug`
 //! and is overwritten when dropped.
 
@@ -19,9 +21,10 @@
 // Imports
 // =============================================================================
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,7 +33,8 @@ use sha2::Sha256;
 use thiserror::Error;
 
 use crate::tunnel::net::{
-    self, NetError, NodeKey, Opener, Sealer, HANDSHAKE_TIMEOUT, JOIN_MAGIC, KEY_LEN, NONCE_LEN,
+    self, NetError, NodeKey, Opener, Sealer, HANDSHAKE_TIMEOUT, JOIN_MAGIC, JOIN_TIMEOUT, KEY_LEN,
+    NONCE_LEN,
 };
 
 // =============================================================================
@@ -43,10 +47,16 @@ pub const JOIN_VERSION: u8 = 1;
 pub const CODE_LEN: usize = 20;
 /// How long a join code can be used.
 pub const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
-/// Wrong codes before joining is locked.
+/// Wrong codes from one address before joining is locked for it.
 pub const MAX_WRONG: u32 = 3;
-/// How long joining stays locked after [`MAX_WRONG`] wrong codes.
+/// Wrong codes from all addresses, while a code is open, before joining is
+/// locked for everyone and the code voided.
+pub const MAX_WRONG_ALL: u32 = 20;
+/// How long joining stays locked after too many wrong codes.
 pub const LOCKOUT: Duration = Duration::from_secs(10 * 60);
+/// Addresses whose wrong codes are kept track of (more count only towards
+/// [`MAX_WRONG_ALL`]).
+const MAX_SOURCES: usize = 256;
 /// The longest computer name sent, in bytes (cut at a character).
 pub const MAX_NAME: usize = 64;
 /// A computer's id: `RC` and 14 hex digits, the "serial" main uses as a node.
@@ -95,7 +105,7 @@ pub enum JoinError {
     #[error("the join code is wrong")]
     WrongCode,
     /// Joining is locked there after too many wrong codes.
-    #[error("joining is locked on that computer for a while after three wrong codes")]
+    #[error("joining is locked on that computer for a while after too many wrong codes")]
     Locked,
     /// The other side's proof or sealed answer was wrong: it doesn't know
     /// the code.
@@ -129,10 +139,21 @@ pub struct Accepted {
     pub name: String,
 }
 
-/// The joined computer's side: the open code, wrong tries and the lock.
+/// The joined computer's side: the open code, wrong tries and the locks.
 #[derive(Debug, Default)]
 pub struct JoinDesk {
     open: Option<(JoinCode, Instant)>,
+    /// Wrong codes from all addresses since the code was opened.
+    wrong: u32,
+    /// Locked for everyone until then.
+    locked_until: Option<Instant>,
+    /// Wrong codes, and the lock, per address.
+    sources: HashMap<IpAddr, Source>,
+}
+
+/// One address's wrong codes and lock.
+#[derive(Debug, Default)]
+struct Source {
     wrong: u32,
     locked_until: Option<Instant>,
 }
@@ -264,13 +285,17 @@ fn push_id_and_name(out: &mut Vec<u8>, id: &str, name: &str) -> Result<(), JoinE
     Ok(())
 }
 
-/// Reads one record (§8 layout) and opens it.
-fn read_record(stream: &mut TcpStream, opener: &mut Opener) -> Result<Vec<u8>, JoinError> {
+/// Reads one record (§8 layout) by `deadline` and opens it.
+fn read_record(
+    stream: &mut TcpStream,
+    opener: &mut Opener,
+    deadline: Instant,
+) -> Result<Vec<u8>, JoinError> {
     let mut length = [0; 2];
-    net::read_exact_soon(stream, &mut length)?;
+    net::read_exact_until(stream, &mut length, deadline)?;
     let length = net::record_length(length).map_err(|_| JoinError::Malformed)?;
     let mut sealed = vec![0; length];
-    net::read_exact_soon(stream, &mut sealed)?;
+    net::read_exact_until(stream, &mut sealed, deadline)?;
     opener.open(&sealed).map_err(|_| JoinError::BadProof)
 }
 
@@ -453,6 +478,9 @@ impl JoinDesk {
         let code = JoinCode::generate().map_err(|_| Duration::ZERO)?;
         self.open = Some((code.clone(), now + CODE_LIFETIME));
         self.wrong = 0;
+        // An address locked stays locked; other counts start again.
+        self.sources
+            .retain(|_, s| s.locked_until.is_some_and(|until| until > now));
         Ok(code)
     }
 
@@ -478,10 +506,18 @@ impl JoinDesk {
             .map(|(_, until)| *until - now)
     }
 
-    /// Step 2: whether a join can go on now.
+    /// Whether joining is locked for `from` alone.
+    fn source_locked(&self, from: IpAddr, now: Instant) -> bool {
+        self.sources
+            .get(&from)
+            .and_then(|s| s.locked_until)
+            .is_some_and(|until| until > now)
+    }
+
+    /// Step 2: whether a join from `from` can go on now.
     #[must_use]
-    pub fn ready(&self, now: Instant) -> u8 {
-        if self.locked_for(now).is_some() {
+    pub fn ready(&self, from: IpAddr, now: Instant) -> u8 {
+        if self.locked_for(now).is_some() || self.source_locked(from, now) {
             status::LOCKED
         } else if self.open_for(now).is_some() {
             status::OK
@@ -490,16 +526,19 @@ impl JoinDesk {
         }
     }
 
-    /// Step 3: checks main's proof. Right uses the code up; the third
-    /// wrong one locks joining for [`LOCKOUT`] and voids the code.
+    /// Step 3: checks main's proof, from `from`. Right uses the code up.
+    /// The [`MAX_WRONG`]th wrong one from an address locks joining for that
+    /// address for [`LOCKOUT`] (the code stays open for others); the
+    /// [`MAX_WRONG_ALL`]th from all locks it for everyone and voids the code.
     pub fn check(
         &mut self,
         main_nonce: &[u8; NONCE_LEN],
         joined_nonce: &[u8; NONCE_LEN],
         proof: &[u8; 32],
+        from: IpAddr,
         now: Instant,
     ) -> Verdict {
-        if self.locked_for(now).is_some() {
+        if self.locked_for(now).is_some() || self.source_locked(from, now) {
             return Verdict::Locked;
         }
         if self.open_for(now).is_none() {
@@ -516,10 +555,22 @@ impl JoinDesk {
             return Verdict::Right(code);
         }
         self.wrong += 1;
-        if self.wrong >= MAX_WRONG {
+        if self.wrong >= MAX_WRONG_ALL {
             self.wrong = 0;
             self.open = None;
             self.locked_until = Some(now + LOCKOUT);
+        }
+        if !self.sources.contains_key(&from) && self.sources.len() >= MAX_SOURCES {
+            self.sources
+                .retain(|_, s| s.locked_until.is_some_and(|until| until > now) || s.wrong > 0);
+        }
+        if self.sources.contains_key(&from) || self.sources.len() < MAX_SOURCES {
+            let source = self.sources.entry(from).or_default();
+            source.wrong += 1;
+            if source.wrong >= MAX_WRONG {
+                source.wrong = 0;
+                source.locked_until = Some(now + LOCKOUT);
+            }
         }
         Verdict::Wrong
     }
@@ -580,7 +631,11 @@ pub fn join(address: SocketAddr, code: &JoinCode, offer: &Offer) -> Result<Accep
     }
     // Only now, with the other side proven, does the key go out.
     stream.write_all(&seal_offer(&seal_m2j, offer)?)?;
-    let plain = read_record(&mut stream, &mut Opener::new(&seal_j2m))?;
+    let plain = read_record(
+        &mut stream,
+        &mut Opener::new(&seal_j2m),
+        Instant::now() + HANDSHAKE_TIMEOUT,
+    )?;
     parse_accepted(&plain)
 }
 
@@ -597,16 +652,20 @@ pub fn serve(
     accept: impl FnOnce(&Offer) -> Result<Accepted, JoinError>,
 ) -> Result<(String, String), JoinError> {
     let lock = || desk.lock().unwrap_or_else(PoisonError::into_inner);
+    let from = stream.peer_addr()?.ip();
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let mut open = [0; 1 + NONCE_LEN];
-    net::read_exact_soon(&mut stream, &mut open)?;
+    // One deadline for the whole exchange: someone without the code can't
+    // keep the listener busy with a slow step after step.
+    let deadline = Instant::now() + JOIN_TIMEOUT;
+    net::read_exact_until(&mut stream, &mut open, deadline)?;
     if open[0] != JOIN_VERSION {
         return Err(JoinError::Malformed);
     }
     let main_nonce: [u8; NONCE_LEN] = open[1..].try_into().map_err(|_| JoinError::Malformed)?;
     let joined_nonce: [u8; NONCE_LEN] = random()?;
-    let ready = lock().ready(Instant::now());
+    let ready = lock().ready(from, Instant::now());
     let mut answer = vec![ready];
     answer.extend_from_slice(&joined_nonce);
     stream.write_all(&answer)?;
@@ -617,8 +676,8 @@ pub fn serve(
     }
 
     let mut proof = [0; 32];
-    net::read_exact_soon(&mut stream, &mut proof)?;
-    let verdict = lock().check(&main_nonce, &joined_nonce, &proof, Instant::now());
+    net::read_exact_until(&mut stream, &mut proof, deadline)?;
+    let verdict = lock().check(&main_nonce, &joined_nonce, &proof, from, Instant::now());
     let code = match verdict {
         Verdict::Right(code) => code,
         Verdict::Wrong => {
@@ -639,7 +698,7 @@ pub fn serve(
     verdict.extend_from_slice(&joined_proof);
     stream.write_all(&verdict)?;
 
-    let mut plain = read_record(&mut stream, &mut Opener::new(&seal_m2j))?;
+    let mut plain = read_record(&mut stream, &mut Opener::new(&seal_m2j), deadline)?;
     let offer = parse_offer(&plain);
     plain.fill(0);
     let offer = offer?;
@@ -832,60 +891,101 @@ mod tests {
         }
     }
 
+    const HOST_A: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 10));
+    const HOST_B: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 11));
+
     #[test]
     fn the_desk_counts_wrong_codes_locks_and_expires() {
         let start = Instant::now();
         let mut desk = JoinDesk::default();
-        assert_eq!(desk.ready(start), status::NO_CODE_OR_WRONG);
+        assert_eq!(desk.ready(HOST_A, start), status::NO_CODE_OR_WRONG);
         let code = desk.open(start).unwrap();
-        assert_eq!(desk.ready(start), status::OK);
+        assert_eq!(desk.ready(HOST_A, start), status::OK);
         let wrong = [0; 32];
+        for _ in 0..2 {
+            assert_eq!(
+                desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, HOST_A, start),
+                Verdict::Wrong
+            );
+        }
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, start),
-            Verdict::Wrong
+            desk.ready(HOST_A, start),
+            status::OK,
+            "two wrong: still open"
         );
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, start),
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, HOST_A, start),
             Verdict::Wrong
         );
-        assert_eq!(desk.ready(start), status::OK, "two wrong: still open");
-        assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, start),
-            Verdict::Wrong
-        );
-        assert_eq!(desk.ready(start), status::LOCKED);
+        assert_eq!(desk.ready(HOST_A, start), status::LOCKED);
         let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, start),
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, start),
             Verdict::Locked,
-            "even the right code, while locked"
+            "even the right code, from the locked address"
         );
-        assert!(desk.open(start).is_err(), "no new code while locked");
-        let later = start + LOCKOUT + Duration::from_secs(1);
+        // Someone else's wrong codes neither lock out nor void the code.
+        assert_eq!(desk.ready(HOST_B, start), status::OK);
         assert_eq!(
-            desk.ready(later),
-            status::NO_CODE_OR_WRONG,
-            "the old code was voided"
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_B, start),
+            Verdict::Right(code.clone())
         );
+        let later = start + LOCKOUT + Duration::from_secs(1);
+        let _ = desk.open(start).unwrap();
+        assert_eq!(
+            desk.ready(HOST_A, start),
+            status::LOCKED,
+            "a new code keeps the lock"
+        );
+        let code = desk.open(later).unwrap();
+        assert_eq!(desk.ready(HOST_A, later), status::OK, "until it ends");
 
         // Single use, and expiry.
-        let code = desk.open(later).unwrap();
         let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, later),
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, later),
             Verdict::Right(code.clone())
         );
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, later),
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, later),
             Verdict::NoCode
         );
         let code = desk.open(later).unwrap();
         let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
         let expired = later + CODE_LIFETIME + Duration::from_secs(1);
-        assert_eq!(desk.ready(expired), status::NO_CODE_OR_WRONG);
+        assert_eq!(desk.ready(HOST_A, expired), status::NO_CODE_OR_WRONG);
         assert_eq!(
-            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, expired),
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_A, expired),
             Verdict::NoCode
+        );
+    }
+
+    #[test]
+    fn many_addresses_lock_joining_for_everyone_and_void_the_code() {
+        let now = Instant::now();
+        let mut desk = JoinDesk::default();
+        let code = desk.open(now).unwrap();
+        let wrong = [0; 32];
+        for i in 0..MAX_WRONG_ALL {
+            let from = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, u8::try_from(i).unwrap()));
+            assert_eq!(desk.ready(from, now), status::OK, "try {i}");
+            assert_eq!(
+                desk.check(&MAIN_NONCE, &JOINED_NONCE, &wrong, from, now),
+                Verdict::Wrong
+            );
+        }
+        assert_eq!(desk.ready(HOST_B, now), status::LOCKED);
+        let right = proofs(&code, &MAIN_NONCE, &JOINED_NONCE)[0];
+        assert_eq!(
+            desk.check(&MAIN_NONCE, &JOINED_NONCE, &right, HOST_B, now),
+            Verdict::Locked
+        );
+        assert!(desk.open(now).is_err(), "no new code while locked");
+        let later = now + LOCKOUT + Duration::from_secs(1);
+        assert_eq!(
+            desk.ready(HOST_B, later),
+            status::NO_CODE_OR_WRONG,
+            "the old code was voided"
         );
     }
 
