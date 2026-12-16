@@ -24,7 +24,7 @@ before the rename moves. `bt-roaming-plan.md` (the superseded first plan) and th
 | Linux data folders | `~/.config/roamba`, `~/.local/share/roamba`, `/etc/roamba` | `~/.config/roambt`, `~/.local/share/roambt`, `/etc/roambt` (moved, below) |
 | Installer | `Roamba-<version>-setup.exe`, Start menu "Roamba" | `RoamBT-<version>-setup.exe`, Start menu "Roam BT" (same AppId, so it upgrades the old install) |
 | Tray sign-in entry | Run value "Roamba tray", `roamba-tray.desktop` | "Roam BT tray", `roambt-tray.desktop` (moved, below) |
-| Tray notifications | app ID `Roamba.Tray` | `RoamBT.Tray` |
+| Tray notifications | app ID `Roamba.Tray` | `RoamBT.Tray`; the tray removes the old key (after 0.1.0) |
 | Linux package and files | `roamba`, `roamba*.service`, `50-roamba-usbip.rules`, `70-roamba.rules` | `roambt`, `roambt*.service`, `50-roambt-usbip.rules`, `70-roambt.rules` |
 | MQTT base topic default | `roamba` | `roambt`, for new setups only (below) |
 | Window token header | `X-Roamba-Token` | `X-RoamBT-Token` (the old one is still accepted) |

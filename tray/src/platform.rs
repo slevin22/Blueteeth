@@ -52,6 +52,11 @@ const APP_ID: &str = "RoamBT.Tray";
 #[cfg(target_os = "windows")]
 const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\RoamBT.Tray";
 
+/// The app ID's key from before the rename (docs/rename.md), removed at
+/// start by [`remove_old_app_id`].
+#[cfg(target_os = "windows")]
+const OLD_APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Roamba.Tray";
+
 /// Starts a console program without a console window flashing up.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -311,6 +316,26 @@ pub fn open_url(url: &str) -> io::Result<()> {
     // explorer.exe returns an error code even when it worked, so only a
     // failure to start counts.
     command.arg(url).spawn().map(drop)
+}
+
+/// Removes the notification app ID the tray had before the rename, if this
+/// user has it. Returns whether there was one.
+#[must_use]
+pub fn remove_old_app_id() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("reg.exe")
+            .args(["delete", OLD_APP_ID_KEY, "/f"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }
 
 /// Names the tray's app ID for Windows (once per run), so its toasts show

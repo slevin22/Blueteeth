@@ -96,7 +96,7 @@ pub fn move_data_dir(base: &Path) -> Moved {
 }
 
 /// Moves this user's data folder and sign-in entry from before the rename,
-/// logging what happened.
+/// and removes the old notification name, logging what happened.
 pub fn run() {
     if let Some(base) = crate::platform::data_base() {
         match move_data_dir(&base) {
@@ -121,6 +121,9 @@ pub fn run() {
         Ok(true) => log::info!("rename: moved the sign-in entry to its new name"),
         Ok(false) => {}
         Err(e) => log::warn!("rename: can't move the sign-in entry to its new name: {e}"),
+    }
+    if crate::platform::remove_old_app_id() {
+        log::info!("rename: removed the old notification name (Roamba.Tray)");
     }
 }
 
