@@ -1,17 +1,25 @@
 //! The few operating-system calls the tray makes, behind `cfg` (standards
-//! §2.3). They run Windows' own programs rather than calling Windows
-//! directly, so no unsafe code is needed. Notifications are Windows toasts
-//! shown by Windows PowerShell (part of Windows), which reaches the toast
-//! API with no extra crate.
+//! §2.3). They run the system's own programs rather than calling it
+//! directly, so no unsafe code is needed.
+//!
+//! - Windows: notifications are toasts shown by Windows PowerShell (part of
+//!   Windows), which reaches the toast API with no extra crate; start at
+//!   sign-in is this user's `Run` key; the app window is Edge's `--app`.
+//! - Linux (docs/packaging.md): notifications through `notify-send`; start
+//!   at sign-in is an XDG autostart entry (the package's one in
+//!   `/etc/xdg/autostart`, overridden per user in `~/.config/autostart`);
+//!   the app window is a Chromium-family browser's `--app` when one is
+//!   installed, otherwise `xdg-open`.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
+use std::ffi::{OsStr, OsString};
 use std::io;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(target_os = "windows")]
 use std::sync::OnceLock;
@@ -41,6 +49,25 @@ const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Roamba.Tray";
 /// Starts a console program without a console window flashing up.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The XDG autostart entry's file name, the same in the package's system
+/// folder and the user's.
+pub const AUTOSTART_FILE: &str = "roamba-tray.desktop";
+
+/// Where the package puts the autostart entry for every user.
+pub const SYSTEM_AUTOSTART_DIR: &str = "/etc/xdg/autostart";
+
+/// Browsers that open an app-style window with `--app=<url>`, in the order
+/// tried (Linux).
+pub const APP_BROWSERS: [&str; 7] = [
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "brave-browser",
+];
 
 /// Shows one toast whose two lines come from the environment, so nothing
 /// the service sent is ever part of the script itself. `{APP_ID}` is
@@ -110,7 +137,156 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
             }
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let browser = APP_BROWSERS
+            .iter()
+            .find_map(|name| find_on_path(name, &path));
+        if let Some(browser) = browser {
+            if Command::new(browser)
+                .arg(format!("--app={url}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
     open_url(url)
+}
+
+/// The installed service beside the tray program `tray_exe`
+/// (`roamba-service.exe` in the same folder, as the installer lays them
+/// out).
+#[must_use]
+pub fn service_beside(tray_exe: &Path) -> PathBuf {
+    tray_exe.with_file_name(if cfg!(target_os = "windows") {
+        "roamba-service.exe"
+    } else {
+        "roamba-service"
+    })
+}
+
+/// Starts the service installed beside the tray ([`service_beside`]), with
+/// no console window, and leaves it running. `Ok(false)` if there's none
+/// there (a development build) or outside Windows, where systemd starts it.
+///
+/// # Errors
+///
+/// If it is there but couldn't be started.
+pub fn start_service() -> io::Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        let service = service_beside(&std::env::current_exe()?);
+        if !service.is_file() {
+            return Ok(false);
+        }
+        let mut command = Command::new(&service);
+        if let Some(dir) = service.parent() {
+            command.current_dir(dir);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
+/// The first `name` in the folders of a `PATH` value that is a file.
+#[must_use]
+pub fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The folder the service keeps its window token in and the tray its
+/// first-run file: `%LOCALAPPDATA%\Roamba` on Windows,
+/// `~/.local/share/roamba` elsewhere (as the service). `None` without that
+/// variable.
+#[must_use]
+pub fn data_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+        Some(PathBuf::from(base).join("Roamba"))
+    } else {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        Some(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("roamba"),
+        )
+    }
+}
+
+/// This user's autostart folder: `$XDG_CONFIG_HOME/autostart` (when it is
+/// an absolute path, as the spec asks), else `~/.config/autostart`.
+#[must_use]
+pub fn user_autostart_dir(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(config) = xdg_config_home.filter(|v| Path::new(v).is_absolute()) {
+        return Some(PathBuf::from(config).join("autostart"));
+    }
+    let home = home.filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(home).join(".config").join("autostart"))
+}
+
+/// The tray's XDG autostart entry: starts `exe` at sign-in, or (`enabled`
+/// false) hides the package's entry for this user.
+#[must_use]
+pub fn autostart_entry(exe: &Path, enabled: bool) -> String {
+    let quoted = exe
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let mut text = format!(
+        "[Desktop Entry]\nType=Application\nName=Roamba tray\n\
+         Comment=Roamba status in the notification area\nExec=\"{quoted}\"\n\
+         Icon=roamba\nTerminal=false\nNoDisplay=true\n\
+         X-GNOME-Autostart-enabled={enabled}\n"
+    );
+    if !enabled {
+        text.push_str("Hidden=true\n");
+    }
+    text
+}
+
+/// Whether an autostart entry's text starts the program: not `Hidden`, and
+/// not turned off for GNOME.
+#[must_use]
+pub fn autostart_entry_enabled(text: &str) -> bool {
+    !text.lines().map(str::trim).any(|line| {
+        line.eq_ignore_ascii_case("Hidden=true")
+            || line.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+    })
+}
+
+/// Whether the tray starts at sign-in by XDG autostart, given the text of
+/// this user's entry and the package's: the user's decides when there is
+/// one.
+#[must_use]
+pub fn xdg_autostart_enabled(user: Option<&str>, system: Option<&str>) -> bool {
+    match (user, system) {
+        (Some(user), _) => autostart_entry_enabled(user),
+        (None, Some(system)) => autostart_entry_enabled(system),
+        (None, None) => false,
+    }
 }
 
 /// Opens a web address in the default browser.
@@ -159,7 +335,7 @@ fn register_app_id() -> bool {
 ///
 /// # Errors
 ///
-/// If it couldn't be handed on, or (outside Windows) isn't supported.
+/// If it couldn't be handed on.
 pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
@@ -192,11 +368,13 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (title, body);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "only on Windows for now",
-        ))
+        Command::new("notify-send")
+            .args(["--app-name=Roamba", "--icon=roamba", "--", title, body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
     }
 }
 
@@ -214,7 +392,14 @@ pub fn autostart_enabled() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        let user = user_autostart_dir(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
+        .and_then(|dir| std::fs::read_to_string(dir.join(AUTOSTART_FILE)).ok());
+        let system =
+            std::fs::read_to_string(Path::new(SYSTEM_AUTOSTART_DIR).join(AUTOSTART_FILE)).ok();
+        xdg_autostart_enabled(user.as_deref(), system.as_deref())
     }
 }
 
@@ -223,7 +408,7 @@ pub fn autostart_enabled() -> bool {
 ///
 /// # Errors
 ///
-/// If the setting couldn't be changed, or (outside Windows) isn't supported.
+/// If the setting couldn't be changed.
 pub fn set_autostart(enabled: bool) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
@@ -249,11 +434,14 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = enabled;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "only on Windows for now",
-        ))
+        let dir = user_autostart_dir(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
+        .ok_or_else(|| io::Error::other("no home folder for the autostart entry"))?;
+        std::fs::create_dir_all(&dir)?;
+        let exe = std::env::current_exe()?;
+        std::fs::write(dir.join(AUTOSTART_FILE), autostart_entry(&exe, enabled))
     }
 }
 
@@ -273,5 +461,68 @@ mod tests {
         assert!(found[1].starts_with("pf"));
         assert!(found[0].ends_with("msedge.exe"));
         assert_eq!(edge_candidates(None, Some("")), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn the_service_is_looked_for_beside_the_tray() {
+        let service = service_beside(Path::new("app").join("roamba-tray.exe").as_path());
+        let name = if cfg!(target_os = "windows") {
+            "roamba-service.exe"
+        } else {
+            "roamba-service"
+        };
+        assert_eq!(service, Path::new("app").join(name));
+    }
+
+    #[test]
+    fn autostart_entries_start_or_hide() {
+        let on = autostart_entry(Path::new("/usr/bin/roamba-tray"), true);
+        assert!(on.starts_with("[Desktop Entry]\n"));
+        assert!(on.contains("Exec=\"/usr/bin/roamba-tray\"\n"));
+        assert!(autostart_entry_enabled(&on));
+        let off = autostart_entry(Path::new("/usr/bin/roamba-tray"), false);
+        assert!(off.contains("Hidden=true\n"));
+        assert!(!autostart_entry_enabled(&off));
+        let odd = autostart_entry(Path::new("/opt/a \"b\""), true);
+        assert!(odd.contains(r#"Exec="/opt/a \"b\"""#));
+    }
+
+    #[test]
+    fn the_users_autostart_entry_wins_over_the_packages() {
+        let on = "[Desktop Entry]\nExec=roamba-tray\n";
+        let off = "[Desktop Entry]\nHidden=true\n";
+        assert!(xdg_autostart_enabled(None, Some(on)));
+        assert!(!xdg_autostart_enabled(Some(off), Some(on)));
+        assert!(xdg_autostart_enabled(Some(on), None));
+        assert!(!xdg_autostart_enabled(None, None));
+        assert!(!xdg_autostart_enabled(
+            Some("X-GNOME-Autostart-enabled=false"),
+            Some(on)
+        ));
+    }
+
+    #[test]
+    fn the_autostart_folder_follows_xdg_config_home() {
+        let absolute = if cfg!(windows) { "C:\\cfg" } else { "/cfg" };
+        let dir = user_autostart_dir(Some(absolute.into()), Some("home".into()));
+        assert_eq!(dir, Some(PathBuf::from(absolute).join("autostart")));
+        let relative = user_autostart_dir(Some("cfg".into()), Some("home".into()));
+        assert_eq!(
+            relative,
+            Some(PathBuf::from("home").join(".config").join("autostart"))
+        );
+        assert_eq!(user_autostart_dir(None, None), None);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)] // tests fail loudly by design
+    fn programs_are_found_on_the_path() {
+        let dir = std::env::temp_dir().join(format!("roamba-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("chromium"), "").unwrap();
+        let path = std::env::join_paths([PathBuf::from("nowhere"), dir.clone()]).unwrap();
+        assert_eq!(find_on_path("chromium", &path), Some(dir.join("chromium")));
+        assert_eq!(find_on_path("google-chrome", &path), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

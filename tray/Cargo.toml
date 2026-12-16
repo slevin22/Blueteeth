@@ -23,7 +23,10 @@ path = "src/main.rs"
 env_logger = { version = "0.11.13", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
-tray-icon = "0.28.0"
+# On Linux the StatusNotifierItem backend (`ksni`, D-Bus, pure Rust) rather than
+# GTK + libappindicator: no GTK to build against or ship (docs/packaging.md).
+# Agreed with the owner 2026-12-16 (packaging).
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 ureq = { version = "3.6.0", default-features = false, features = ["json"] }
 winit = "0.30.13"
 

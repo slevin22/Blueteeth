@@ -1,7 +1,9 @@
 //! Roamba tray icon. See the library docs (`lib.rs`) and `README.md`.
 //!
-//! Usage: `roamba-tray [--demo] [--port N]`. `--demo` shows made-up status
-//! (labelled as such) instead of asking the service. Set `RUST_LOG=debug`
+//! Usage: `roamba-tray [--demo] [--port N] [--open]`. `--demo` shows
+//! made-up status (labelled as such) instead of asking the service.
+//! `--open` only opens the Roamba window and exits (the Start menu's and
+//! the Linux app menu's "Roamba" launcher; docs/packaging.md). Set `RUST_LOG=debug`
 //! for more detail.
 
 #![forbid(unsafe_code)]
@@ -39,7 +41,7 @@ use winit::window::WindowId;
 // Constants
 // =============================================================================
 
-const USAGE: &str = "usage: roamba-tray [--demo] [--port N]";
+const USAGE: &str = "usage: roamba-tray [--demo] [--port N] [--open]";
 
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -57,6 +59,8 @@ const ADD_DEVICE_ROUTE: &str = "/add";
 struct Options {
     demo: bool,
     port: u16,
+    /// Open the window and exit, with no tray icon.
+    open: bool,
 }
 
 /// Everything that wakes the event loop.
@@ -97,11 +101,13 @@ fn parse_options() -> Result<Options, String> {
     let mut options = Options {
         demo: false,
         port: DEFAULT_PORT,
+        open: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--demo" => options.demo = true,
+            "--open" => options.open = true,
             "--port" => {
                 options.port = args
                     .next()
@@ -171,6 +177,26 @@ fn show(notices: Vec<roamba_tray::notify::Notice>) {
     }
 }
 
+/// Starts the installed service (Windows; docs/packaging.md) when it
+/// doesn't answer twice, `POLL_INTERVAL` apart, as the tray starts: at
+/// sign-in the tray is what Windows starts. Linux has a systemd user
+/// service for that, and a development build has no service beside the
+/// tray, so nothing happens there.
+fn start_service_if_down(client: &Client) {
+    if !cfg!(target_os = "windows") || matches!(client.fetch(), ServiceState::Running(_)) {
+        return;
+    }
+    thread::sleep(POLL_INTERVAL);
+    if matches!(client.fetch(), ServiceState::Running(_)) {
+        return;
+    }
+    match platform::start_service() {
+        Ok(true) => info!("started the Roamba service"),
+        Ok(false) => debug!("no service beside the tray to start"),
+        Err(e) => warn!("couldn't start the Roamba service: {e}"),
+    }
+}
+
 /// Asks the service for its status every `POLL_INTERVAL`, until the event
 /// loop has gone, with the window's settings while it answers; the full
 /// state too while notifications are on. In demo mode, sends the demo
@@ -181,6 +207,7 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
         return;
     }
     thread::spawn(move || {
+        start_service_if_down(&client);
         let mut notifier = Notifier::new();
         // The service's defaults, until its settings are read.
         let mut rules = Rules {
@@ -382,6 +409,13 @@ impl ApplicationHandler<UserEvent> for App {
                 button: MouseButton::Left,
                 ..
             }) => self.open_page(None),
+            // Linux trays (StatusNotifierItem) say "activate" for a left
+            // click and have no double click.
+            #[cfg(target_os = "linux")]
+            UserEvent::Tray(TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
+            }) => self.open_page(None),
             UserEvent::Tray(_) => {}
             UserEvent::Menu(event) => match Action::from_id(&event.id.0) {
                 Some(action) => self.on_action(event_loop, action),
@@ -407,6 +441,14 @@ impl ApplicationHandler<UserEvent> for App {
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
     let options = parse_options()?;
+    if options.open {
+        // The address holds the token, so it is never logged.
+        let url = Client::new(options.port)
+            .page(None)
+            .ok_or("Roamba isn't running: start the Roamba service first")?;
+        platform::open_app_window(&url)?;
+        return Ok(());
+    }
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);

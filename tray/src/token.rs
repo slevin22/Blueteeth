@@ -1,5 +1,6 @@
 //! The service's window token: a random line the service writes at start to
-//! `%LOCALAPPDATA%\Roamba\window-token`. The tray sends it with its status
+//! `%LOCALAPPDATA%\Roamba\window-token` (`~/.local/share/roamba/window-token`
+//! on Linux). The tray sends it with its status
 //! requests and puts it in the page address it opens. It is never logged.
 
 // =============================================================================
@@ -46,7 +47,19 @@ pub fn read_from(path: &Path) -> Option<String> {
 /// Reads the current token from the usual place.
 #[must_use]
 pub fn read() -> Option<String> {
-    read_from(&path_from(std::env::var_os("LOCALAPPDATA"))?)
+    read_from(&default_path()?)
+}
+
+/// Where the service writes the token: [`path_from`] `%LOCALAPPDATA%` on
+/// Windows, `~/.local/share/roamba/window-token` elsewhere
+/// ([`crate::platform::data_dir`]).
+#[must_use]
+pub fn default_path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        path_from(std::env::var_os("LOCALAPPDATA"))
+    } else {
+        Some(crate::platform::data_dir()?.join(TOKEN_FILE[1]))
+    }
 }
 
 /// `token` made safe to put in a query string (anything but letters, digits

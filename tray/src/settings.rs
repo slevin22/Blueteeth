@@ -232,7 +232,17 @@ pub fn first_run_path(local_app_data: Option<OsString>) -> Option<PathBuf> {
 /// isn't opened at every start for want of somewhere to note it.
 #[must_use]
 pub fn started_before() -> bool {
-    first_run_path(std::env::var_os("LOCALAPPDATA")).is_none_or(|path| path.exists())
+    first_run_file().is_none_or(|path| path.exists())
+}
+
+/// The first-run file: [`first_run_path`] `%LOCALAPPDATA%` on Windows,
+/// beside the token in [`crate::platform::data_dir`] elsewhere.
+fn first_run_file() -> Option<PathBuf> {
+    if cfg!(windows) {
+        first_run_path(std::env::var_os("LOCALAPPDATA"))
+    } else {
+        Some(crate::platform::data_dir()?.join(FIRST_RUN_FILE[1]))
+    }
 }
 
 /// Notes that the tray has started, so "first run only" doesn't open the
@@ -242,7 +252,7 @@ pub fn started_before() -> bool {
 ///
 /// If the file couldn't be written.
 pub fn note_started() -> std::io::Result<()> {
-    let Some(path) = first_run_path(std::env::var_os("LOCALAPPDATA")) else {
+    let Some(path) = first_run_file() else {
         return Ok(());
     };
     if let Some(dir) = path.parent() {
