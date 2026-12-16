@@ -143,6 +143,7 @@ function body(id) {
         ['A paired device that isn’t connected is ', b('asleep'), '. Press a button on it (often the home button) and it connects in whichever room hears it.'],
         ['Bluetooth LE devices, such as newer Xbox controllers, go to the room with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the room they call.'],
         [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back in any room in time, Windows and games see a pause, not an unplug.'],
+        [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer room takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
         ['These live in ', b('Settings → Choosing a room'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.']),
     ];
     case 'players': return [

@@ -29,6 +29,8 @@ function roomRows(r, p) {
       row({ label: 'When signal stays below', forId: 'r-hdb', control: sl('r-hdb', 'When signal stays below', -100, -50, r.handoff_dbm, (v) => minus(v) + ' dBm', 'handoff_dbm') }),
       row({ label: 'For', forId: 'r-hs', control: sl('r-hs', 'For', 1, 30, r.handoff_s, (v) => v + ' s', 'handoff_s') }),
       row({ label: 'Not again for', forId: 'r-hc', control: sl('r-hc', 'Not again for', 5, 120, r.handoff_cooldown_s, (v) => v + ' s', 'handoff_cooldown_s', 5) }),
+      // Which kinds move (node key 0x0E); all On, so turning moving on moves every device.
+      ['handoff_mice', 'handoff_keyboards', 'handoff_controllers', 'handoff_other'].map((k) => choice(k, r[k] !== false, (v) => p({ [k]: v }))),
     ] : null,
     choice('grace_s', r.grace_s, (v) => p({ grace_s: v }), [[0, 'Off'], [2, '2 s'], [5, '5 s'], [10, '10 s']]),
   ];

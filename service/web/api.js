@@ -570,7 +570,7 @@ export async function deviceAction(address, action) {
 
 // ---------- node settings (service: tunnel §13) ----------
 // partial: { name, signal_offset_db } kept by the service (the name also goes to 0.11.15 nodes for their own page);
-// { max_devices, status_light, tx_power_dbm, status_page } sent to the node,
+// { max_devices, status_light ('on' | 'quiet' | 'off'), tx_power_dbm, status_page } sent to the node,
 // which answers with its full list (in the node's `settings` in the state).
 export async function setNodeSettings(serial, partial) {
   const key = 'node:' + serial;

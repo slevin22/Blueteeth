@@ -1,5 +1,6 @@
 import { store, patchDevice, forgetDevice, deviceAction, watchDiagnose, stopDiagnose, emit, LAN } from '../api.js';
 import { roomLine, roomEvents } from './signal.js';
+import { KIND, ROOM } from '../rooms.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
 function listRow(st, d, cur, weakDbm) {
@@ -227,6 +228,30 @@ function diagnosePanel(d) {
       : h('p', { class: 'sm muted nomar' }, 'Passed through unchanged: Roam BT doesn’t read its controls.'));
 }
 
+// "Move mid-session": its type, its own choice (Default follows its type's switch in Settings), and why it
+// does or doesn't move. The main switch still rules; nodes before 0.11.18 move every device whatever this says.
+function moveBox(d, set) {
+  const r = store.settings?.roaming || {};
+  const kind = KIND[d.kind];
+  const choice = set.handoff || 'default';
+  const typeOn = kind ? r[kind.key] !== false : false;
+  const plural = kind ? ROOM[kind.key].label : '';
+  let why;
+  if (!r.handoff) why = 'No device moves now: “' + ROOM.handoff.label + '” is off in Settings → Choosing a room.';
+  else if (choice === 'never') why = 'Never: it stays in its room even when its signal stays weak.';
+  else if (!kind) why = 'It doesn’t move until its type is known: that shows once it connects.';
+  else if (choice === 'always') why = 'Always: it moves to a nearer room when its signal stays weak' + (typeOn ? '.' : ', though ' + plural.toLowerCase() + ' don’t.');
+  else why = 'Default: ' + plural + (typeOn ? ' move, so it moves to a nearer room when its signal stays weak.' : ' stay put (Settings → Choosing a room), so it does too.');
+  const older = d.moving?.older_nodes || [];
+  return h('div', { class: 'colc' },
+    h('p', { class: 'lbl' }, 'Move mid-session'),
+    group({ label: 'Move mid-session', value: choice, onPick: (v) => patchDevice(d.address, { handoff: v }),
+      options: [['default', 'Default'], ['always', 'Always'], ['never', 'Never']] }),
+    h('p', { class: 'sm nomar' }, 'Type: ' + (kind ? kind.word : 'Not known yet')),
+    h('p', { class: 'note' }, why),
+    r.handoff && older.length ? h('p', { class: 'note' }, older.join(' and ') + (older.length === 1 ? ' has' : ' have') + ' older node firmware that moves every device whatever this says. Update to 0.11.18 from the Firmware page.') : null);
+}
+
 const IDENTIFY_HINT = 'Rumbles it for a moment and flashes its lights where it has them.';
 
 const RECONNECT_HINT = 'Unplugs and plugs it back in, in Windows. Bluetooth stays connected.';
@@ -332,7 +357,9 @@ function detail(st, d, features, weakDbm) {
           : 'Both halves act as one Pro Controller, connected in the same room or two.'),
         single ? null : partnerBox(st, d, set)),
       joyPic(single)) : null,
-    features.computers && st.computers && st.computers.joined.length ? h('div', { class: 'cols' }, computerBox(st, d, set)) : null,
+    h('div', { class: 'cols' },
+      moveBox(d, set),
+      features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),

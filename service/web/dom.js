@@ -128,9 +128,10 @@ export function updateNotice(st) {
 }
 
 // view: the choice only changes what the page shows (a filter, a tab), so it stays usable while offline.
+// options: [value, label] or [value, label, why it can't be picked] (that one is greyed out, the reason as its title).
 export function group({ label, options, value, onPick, disabled, view }) {
   return h('div', { class: 'grp', role: 'group', 'aria-label': label, 'data-view': view ? '' : null },
-    options.map(([v, l]) => h('button', { type: 'button', 'aria-pressed': v === value, disabled: !!disabled, onclick: () => onPick(v) }, l)));
+    options.map(([v, l, why]) => h('button', { type: 'button', 'aria-pressed': v === value, disabled: !!disabled || !!why, title: why || null, onclick: () => onPick(v) }, l)));
 }
 
 export function slider({ id, label, min, max, step, value, fmt, onCommit, disabled }) {

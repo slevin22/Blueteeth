@@ -336,6 +336,20 @@ function wifiSection(st, n) {
 // The first node firmware with NODE_SETTINGS (most devices, status light, transmit power, identify, restart).
 const SETTINGS_FIRMWARE = '0.10';
 
+// The first node firmware whose status light can be Quiet (tunnel §13 key 0x02 = 2).
+const QUIET_FIRMWARE = '0.11.18';
+const QUIET_HINT = 'Quiet: off, with a short blink every few seconds. It still blinks fast while pairing, for Identify and on errors.';
+
+// Status light On · Quiet · Off. Older nodes skip Quiet, so it's greyed out with the reason.
+function statusLight(ns, save) {
+  const value = ns.status_light === true ? 'on' : ns.status_light === false ? 'off' : ns.status_light || 'on';
+  const why = ns.quiet_light ? null : 'Needs node firmware ' + QUIET_FIRMWARE;
+  return h('div', null, h('p', { class: 'lbl' }, 'Status light'),
+    group({ label: 'Status light', value, onPick: (v) => save({ status_light: v }), options: [['on', 'On'], ['quiet', 'Quiet', why], ['off', 'Off']] }),
+    h('p', { class: 'note' }, QUIET_HINT),
+    why ? h('p', { class: 'sm muted' }, 'Quiet needs node firmware ' + QUIET_FIRMWARE + ' — update it from the Firmware page.') : null);
+}
+
 // The first node firmware with its own status page and room name (tunnel §13 keys 0x0C, 0x0D).
 const STATUS_PAGE_FIRMWARE = '0.11.15';
 const STATUS_PAGE_KEY = 12;
@@ -389,8 +403,7 @@ function settingsSection(st, n, f) {
         h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null),
     h('div', { class: 'colc stackg' },
       nodeNote,
-      on && has(2) ? h('div', null, h('p', { class: 'lbl' }, 'Status light'),
-        group({ label: 'Status light', value: ns.status_light ? 'on' : 'off', onPick: (v) => save({ status_light: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] })) : null,
+      on && has(2) ? statusLight(ns, save) : null,
       on && has(3) ? h('div', null, h('p', { class: 'lbl' }, 'Bluetooth transmit power · applies after a restart'),
         slider({ id: 'txp-' + n.serial, label: 'Transmit power in dBm', min: -20, max: 20, value: ns.tx_power_dbm ?? 0,
           fmt: (v) => (v < 0 ? '−' : '') + Math.abs(v) + ' dBm', onCommit: (v) => save({ tx_power_dbm: v }) }),

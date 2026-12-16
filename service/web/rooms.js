@@ -9,6 +9,18 @@ export const ROOM = {
   weak_dbm: { label: 'Weak means below', hint: 'Below this, a newly connected Classic Bluetooth device is let go.' },
   deny_s: { label: 'Then refuse it for', hint: 'Also how long a room that couldn’t connect it is skipped. Never locks a device out.' },
   handoff: { label: 'Move devices mid-session (experimental)', hint: 'A node lets go of a connected device whose signal stays weak, so a nearer room can take it. Expect a short pause.' },
+  handoff_mice: { label: 'Mice', hint: 'Mice, trackpads and other pointers.' },
+  handoff_keyboards: { label: 'Keyboards', hint: 'Keyboards and keypads, also with a touchpad.' },
+  handoff_controllers: { label: 'Controllers', hint: 'Including Switch and Steam controllers.' },
+  handoff_other: { label: 'Other devices', hint: 'Remotes and anything else. Each device’s page can choose Always or Never for that device. Nodes before firmware 0.11.18 move every device.' },
   grace_s: { label: 'Keep a dropped controller for', hint: 'If it comes back in any room in time, Windows and games see a pause, not an unplug. Joy-Cons used together and passthrough devices are always unplugged.' },
 };
 export const ON_OFF = [[true, 'On'], [false, 'Off']];
+
+// A device's kind as the nodes judge it (service hid_kind.rs): the word on its page, and the switch that moves it.
+export const KIND = {
+  mouse: { word: 'Mouse', key: 'handoff_mice' },
+  keyboard: { word: 'Keyboard', key: 'handoff_keyboards' },
+  controller: { word: 'Controller', key: 'handoff_controllers' },
+  other: { word: 'Other device', key: 'handoff_other' },
+};
