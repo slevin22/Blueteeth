@@ -8,7 +8,7 @@ function dev(address, name, o) {
   return Object.assign({
     address, name, label: name, family: name, connected: true, node: A, transport: 'classic', vendor_id: 0, product_id: 0,
     busid: null, pair_with: null, reports_per_s: 66, latency_ms: 0.6, rssi: null, battery: null, paired: { on: 1, of: 1 },
-    reconnect_bluetooth: false, bluetooth_reconnect: null,
+    reconnect_bluetooth: false, bluetooth_reconnect: null, identify: true,
     settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '' },
   }, o);
 }
@@ -24,7 +24,7 @@ export function createBackend() {
     pairing: { scan: null, pair: null },
     nodes: [
       { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
-      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
+      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 16.4 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
       { serial: E, name: 'Garage', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1 },
     ],
@@ -33,12 +33,12 @@ export function createBackend() {
       dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55 }),
       // The right half dropped and came back through the Bedroom node: still one pair.
       dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60 }),
-      dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' } }),
+      dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', identify: false, transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' } }),
       dev('7C:BB:8A:44:90:13', 'Xbox Wireless Controller', { node: B, family: 'Xbox controller', transport: 'le', rssi: -77, battery: 45, reports_per_s: 125, latency_ms: 1.1, busid: '2-1', settings: { name: null, presentation: 'native', player: '3', joycon: 'pair' },
         room: { node: B, node_name: 'Bedroom', why: 'the room it used last; Living room wasn\'t better by the margin', ago_s: 340,
           readings: [{ node: A, node_name: 'Living room', dbm: -74, corrected: -74, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -77, corrected: -77, skipped: null }, { node: E, node_name: 'Garage', dbm: -90, corrected: -90, skipped: 'full' }] },
         room_events: [{ kind: 'connect_failed', node: E, node_name: 'Garage', rssi: null, seconds: null, status: 'the node is full', ago_s: 900 }] }),
-      dev('D3:55:6E:0A:C2:77', 'MX Master 3S', { node: B, family: 'Mouse', transport: 'le', rssi: -61, reports_per_s: 90,
+      dev('D3:55:6E:0A:C2:77', 'MX Master 3S', { node: B, family: 'Mouse', identify: false, transport: 'le', rssi: -61, reports_per_s: 90,
         room: { node: B, node_name: 'Bedroom', why: 'strongest signal', ago_s: 120,
           readings: [{ node: A, node_name: 'Living room', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
         room_events: [{ kind: 'handoff', node: A, node_name: 'Living room', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
@@ -181,6 +181,8 @@ export function createBackend() {
     for (const d of state.devices) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
   }
   function recompute() {
+    // Over Settings' latency warning (devtools.rs latency_warning).
+    for (const n of state.nodes) n.latency_warning = n.round_trip_ms != null && n.round_trip_ms > settings.network.latency_warn_ms;
     pairJoycons();
     settlePlayers();
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
@@ -419,6 +421,22 @@ export function createBackend() {
         return { device: q.get('device'), window_s: 600, nodes };
       }
       if (p === '/log') { const a = Number(q.get('after') || 0); return { lines: log.filter((l) => l.seq > a) }; }
+      const dg = p.match(/^\/devices\/([^/]+)\/diagnose$/);
+      if (dg) {
+        const d = state.devices.find((x) => x.address === dg[1]);
+        if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
+        const n = state.nodes.find((x) => x.serial === d.node);
+        // A pad being played: the left stick circles, A and RT pulse. Keyboards and mice aren't read.
+        const t = Date.now() / 1000;
+        const pad = d.identify;
+        const held = Math.sin(t * 3) > 0.3;
+        return Object.assign(clone(d), {
+          node_name: n ? n.name : null, link: n ? n.link : null, round_trip_ms: n ? n.round_trip_ms : null,
+          last_input_s: pad ? (held ? 0 : 0.4) : 12,
+          controls: pad ? { buttons: held ? ['A'] : [], left_x: Math.round(Math.cos(t) * 24000), left_y: Math.round(Math.sin(t) * 24000), right_x: 0, right_y: 0,
+            left_trigger: 0, right_trigger: Math.round((Math.sin(t * 2) + 1) * 127) } : null,
+        });
+      }
       throw Object.assign(new Error('Not found'), { status: 404 });
     },
     async send(method, path, body) {
@@ -427,7 +445,14 @@ export function createBackend() {
       if (method === 'PATCH' && m) {
         const d = state.devices.find((x) => x.address === m[1]);
         if (!d) throw Object.assign(new Error('No such device'), { status: 404 });
+        const tune = { deadzone: 30, rumble: 100, idle_minutes: 120 };
         for (const [k, v] of Object.entries(body)) {
+          if (k in tune) {
+            // Per-device tuning: unset (null) follows Settings, as the service leaves it out.
+            if (v !== null && !(Number.isInteger(v) && v >= 0 && v <= tune[k])) throw Object.assign(new Error(k + ': must be 0 to ' + tune[k]), { status: 400 });
+            if (v === null) delete d.settings[k]; else d.settings[k] = v;
+            continue;
+          }
           if (!(k in d.settings)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
           d.settings[k] = v;
         }
@@ -445,9 +470,16 @@ export function createBackend() {
       if (method === 'PATCH' && path === '/settings') {
         const walk = (dst, src) => { for (const [k, v] of Object.entries(src)) { if (!(k in dst)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 }); if (v && typeof v === 'object' && !Array.isArray(v)) walk(dst[k], v); else dst[k] = v; } };
         walk(settings, body);
-        if (body.players) recompute();
+        if (body.players || body.network) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
+      }
+      const id = path.match(/^\/devices\/([^/]+)\/identify$/);
+      if (id && method === 'POST') {
+        const d = state.devices.find((x) => x.address === id[1]);
+        if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
+        if (!d.identify) throw Object.assign(new Error("This device can't rumble through Roamba"), { status: 409 });
+        return { identifying: true, ms: 300 };
       }
       const rc = path.match(/^\/devices\/([^/]+)\/(reconnect|reconnect-bluetooth)$/);
       if (rc && method === 'POST') {

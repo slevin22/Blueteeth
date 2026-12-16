@@ -237,21 +237,55 @@ Applies: now, conn (next connect), restart (node restart).
 | Player slot | D | auto · 1-8 pinned | auto | now |
 | Joy-Con mode | D | pair · single | pair | now |
 | Joy-Con partner (pair mode) | D | automatic · a Joy-Con of the other side (address) | automatic | now |
-| Face button layout (Nintendo → Xbox) | D* | by position · by label | by position | now |
-| Stick dead zone | D* | 0-30 % | 0 (the host's own) | now |
+| Face button layout (Nintendo → Xbox) | G | by position · by label | by position | now (built 2026-12-16; one setting for all) |
+| Stick dead zone | D* | 0-30 % | 0 (the host's own) | now (built 2026-12-16) |
 | Trigger as button threshold | D | 0-100 % | 50 % | now |
-| Rumble strength | D* | 0-150 % | 100 % | now |
+| Rumble strength | D* | 0-100 % | 100 % | now (built 2026-12-16) |
 | Gyro | D | on · off | on | now |
 | Lights / light bar | D | from player slot · colour · off | from slot | now |
 | Battery warning | D* | off · 10 % · 20 % | 20 % | now |
 | Allowed nodes | D | all · chosen nodes | all | now |
 | Preferred node | D | none · a node | none | conn |
-| Disconnect after idle | D* | never · 5-60 min | 15 min (controllers), never (keyboards) | now |
+| Disconnect after idle | D* | never · 5-120 min | 15 min (controllers), never (keyboards) | now (built 2026-12-16) |
 | Wake PC from sleep | D | on · off | off | restart |
 
 Actions: **Reconnect**, **Reconnect Bluetooth**, **Identify** (rumble or blink), **Diagnose**,
-**Forget device…**. Built 2026-12-16 (`service/src/web/reconnect.rs`); Identify and Diagnose are
-shown disabled, "Not built yet."
+**Forget device…**. Built 2026-12-16 (`service/src/web/reconnect.rs`, `service/src/web/devtools.rs`).
+
+Controller tuning, as built (2026-12-16, `service/src/profile/tuning.rs`): one shared cell per
+device address, set from the settings at every change, so each applies at once (no rebuild)
+and survives the grace period. The device's own `deadzone`, `rumble` and `idle_minutes` (the
+Devices page's Tuning list; unset follows `controllers.*`, and isn't written to the file)
+override the defaults; face buttons are only global.
+- **Dead zone:** radial, rescaled so full deflection still reaches full. On the Xbox 360
+  presentations it's applied to the converted report; on a native DualShock 4 or DualSense to
+  the wired report's sticks; on a native Switch controller inside the Pro Controller with each
+  stick's calibration. Never in passthrough (or the native Xbox, Steam and generic pads, which
+  already present as Xbox 360 and get it on the converted report).
+- **Rumble strength:** scales what the host asks for before it reaches the controller: the
+  Xbox report's motors, DS4/DualSense motor bytes, each Switch HD rumble frame (both bands'
+  amplitudes, frequencies kept), Steam's motor speeds; Wii U's on/off motor is off at 0 %.
+  Identify ignores it.
+- **Face buttons:** Switch and Wii U pads shown as Xbox 360 only. By position (the default, as
+  before): the right button (Nintendo A) is Xbox B. By label: A↔B and X↔Y are swapped back.
+- **Disconnect after idle:** only devices whose controls Roamba reads (converted gamepads);
+  keyboards, mice and passthrough never. A control counts when a button changes, a stick moves
+  more than 1/16 of its travel or a trigger 16/255; repeated reports and battery don't. After
+  N minutes the service sends `DEV_DROP` once per connection (node firmware 0.11.1; older nodes
+  are logged once); the disconnect is released normally, not held for the grace period.
+
+- **Identify (rumble):** `POST /api/v1/devices/{addr}/identify` → 202 `{"identifying": true,
+  "ms": 300}`, 404 if not connected, 409 if Roamba can't rumble it (passthrough, generic
+  gamepads; the device's `identify` in the state). The node's thread rumbles it for 300 ms at
+  a fixed strength (200/255) through its own output path, native or Xbox 360, and lights what
+  it can: a PlayStation light bar white (DualSense: also all five player LEDs), a native
+  Switch controller's four player lights, a Wii U pad's four LEDs; then shows the player number
+  again.
+- **Diagnose:** `GET /api/v1/devices/{addr}/diagnose` (404 if not connected), polled four times
+  a second while its panel is open: the device's state entry plus `node_name`, `link`,
+  `round_trip_ms`, `last_input_s` (since a control last changed) and `controls` (buttons held by
+  Xbox name, sticks, triggers, as Windows gets them after the dead zone and face buttons;
+  `null` for passthrough). Read-only.
 
 - **Reconnect** ("Unplugs and plugs it back in, in Windows. Bluetooth stays connected."):
   `POST /api/v1/devices/{addr}/reconnect` → 202 `{"reconnecting": true}`, 404 if it isn't
@@ -368,8 +402,8 @@ quality, temperature if available.
 | Node security | G | pre-shared key per node (made at setup) · TLS (later) | pre-shared key |
 | Wi-Fi power saving on nodes | N | off · on | off (latency) |
 | Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
-| Latency alarm | G | 5-50 ms | 15 ms |
-| On network loss | G | keep devices for N seconds · drop at once | keep 5 s |
+| Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home) |
+| On network loss | G | keep devices for N seconds · drop at once | keep 5 s (the Network page points to Choosing a room's grace setting, which does this) |
 | Settings page from other devices on the LAN | G | off · on (with sign-in) | off |
 
 ### 5.7 General
@@ -399,8 +433,8 @@ battery is below" (0/10/20 %), which notifications use.
 | Theme | dark · light · system | system (dark if unknown) |
 | Notifications | connections · low battery · problems only · off | problems only |
 | Window opens in | app window · default browser | app window |
-| Log level | normal · detailed | normal |
-| Keep logs for | 1-30 days | 7 days |
+| Log level | normal · detailed | normal (built 2026-12-16, Advanced: detailed adds the service's debug lines at once; keys, passwords and the window token are never in any line) |
+| Keep logs for | no files · 1-30 days | 7 days (built 2026-12-16, Advanced: a file a day, `roamba-YYYY-MM-DD.log` in UTC dates, under `%ProgramData%\Roamba\logs\`; older deleted; the 500-line ring stays) |
 | Check for updates | on · off | on |
 | Language | English (more later) | English |
 
@@ -408,7 +442,7 @@ Advanced (behind "Show advanced", in the same page):
 
 | Setting | Values | Default |
 |---|---|---|
-| USB/IP port | 1024-65535 | 3240 |
+| USB/IP port | 1024-65535 | 3240 (shown, fixed at 3240/47800 for now: the USB/IP server and the tray would have to follow) |
 | Read reports at connect (GET_REPORT) | on · off | on |
 | Passthrough these devices | VID:PID list | — (today's `--passthrough`) |
 | Rumble refresh rates per family | ms | family defaults |

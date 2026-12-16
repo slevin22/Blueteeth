@@ -29,7 +29,9 @@ function nodeColumn(st, n, devs, weakDbm) {
     h('div', { class: 'roomhead' },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
-        h('div', { class: 'sm muted' }, n.plugged_in ? 'USB · ' + n.devices + ' of ' + n.max_devices : 'Not plugged in'))),
+        h('div', { class: 'sm muted' }, n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : 'Not plugged in',
+          // Over Settings' latency warning (network.latency_warn_ms).
+          n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null))),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),
       !n.plugged_in ? h('div', { class: 'dashed' }, 'Not plugged in. Its devices connect to the other nodes.') : null,

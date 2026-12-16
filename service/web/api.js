@@ -4,6 +4,7 @@ export const store = {
   settings: null,
   log: [],
   history: {},        // address -> [{t, v, node}]
+  diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
   ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
   demo: false,
@@ -217,6 +218,36 @@ export async function fetchSignal(address) {
     if (e.status === 401) { store.unauthorized = true; emit(); }
     return false;
   }
+}
+
+// ---------- Diagnose ----------
+// A device's live facts and controls, polled four times a second while its panel is open on the
+// Devices page; stopped when the panel closes or the page shows another device.
+let diagTimer = null;
+export async function fetchDiagnose(address) {
+  try {
+    store.diagnose[address] = await backend.get('/devices/' + address + '/diagnose');
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.diagnose[address] = { error: e.status === 404 ? 'Not connected.' : failed(e) };
+  }
+  emit();
+}
+export function watchDiagnose(address) {
+  stopDiagnose();
+  store.ui.diagnose = address;
+  const tick = () => {
+    if (store.ui.diagnose !== address || !location.hash.startsWith('#/devices') || (location.hash.split('/')[2] && location.hash.split('/')[2] !== address)) { stopDiagnose(); emit(); return; }
+    fetchDiagnose(address);
+  };
+  tick();
+  diagTimer = setInterval(tick, 250);
+  emit();
+}
+export function stopDiagnose() {
+  if (diagTimer) clearInterval(diagTimer);
+  diagTimer = null;
+  store.ui.diagnose = null;
 }
 
 // ---------- node Wi-Fi ----------

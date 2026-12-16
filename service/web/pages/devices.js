@@ -1,4 +1,4 @@
-import { store, patchDevice, forgetDevice, deviceAction, emit } from '../api.js';
+import { store, patchDevice, forgetDevice, deviceAction, watchDiagnose, stopDiagnose, emit } from '../api.js';
 import { roomLine, roomEvents } from './signal.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
@@ -124,6 +124,78 @@ function partnerBox(st, d, set) {
     now ? h('p', { class: 'sm nomar', role: 'status' }, now) : null);
 }
 
+// Per-device tuning (service: DeviceSettings deadzone, rumble, idle_minutes; unset follows Settings).
+const TUNE = [
+  ['deadzone', 'Stick dead zone', [0, 5, 10, 15, 20, 30], (v) => v + ' %'],
+  ['rumble', 'Rumble strength', [0, 25, 50, 75, 100], (v) => (v ? v + ' %' : 'off')],
+  ['idle_minutes', 'Disconnect after idle', [0, 5, 15, 30, 60], (v) => (v ? v + ' min' : 'never')],
+];
+
+function tuneSelect(d, set, ctl, [key, label, values, fmt]) {
+  const own = set[key] ?? null;
+  const opts = own == null || values.includes(own) ? values : values.concat([own]).sort((a, b) => a - b);
+  return h('select', { class: 'fld tsel', 'aria-label': label + ' for ' + devLabel(d),
+    onchange: (e) => patchDevice(d.address, { [key]: e.target.value === '' ? null : Number(e.target.value) }) },
+  h('option', { value: '', selected: own == null }, 'Default (' + fmt(ctl[key]) + ')'),
+  opts.map((v) => h('option', { value: String(v), selected: own === v }, fmt(v))));
+}
+
+function tuningBox(d, set, pres) {
+  const ctl = store.settings?.controllers;
+  if (!ctl) return [h('p', { class: 'note' }, 'The service didn’t send its settings.')];
+  if (pres.kind === 'none') return [h('p', { class: 'note' }, 'Keyboards, mice and other devices that aren’t game controllers are passed on as they are: no dead zone, rumble or idle disconnect.')];
+  const through = set.presentation === 'passthrough';
+  const nintendo = /Switch|Joy-Con|Wii U/i.test((d.family || '') + ' ' + (d.name || ''));
+  return [
+    TUNE.map((t) => h('div', { class: 'trow' }, h('span', null, t[1]), tuneSelect(d, set, ctl, t))),
+    nintendo ? h('div', { class: 'trow muted' }, h('span', null, 'Face buttons as Xbox 360'), h('span', null, ctl.nintendo_layout === 'label' ? 'by label' : 'by position')) : null,
+    h('div', { class: 'trow muted' }, h('span', null, 'Warn at battery'), h('span', null, ctl.battery_warning ? ctl.battery_warning + ' %' : 'off')),
+    through
+      ? h('p', { class: 'note' }, 'Passed through unchanged, so none of these apply to it now.')
+      : h('p', { class: 'note' }, 'Each applies at once. Default follows ', h('a', { class: 'link', href: '#/settings' }, 'Settings'),
+        nintendo ? ', where face buttons and the battery warning are set for every controller.' : ', where the battery warning is set for every controller.'),
+  ];
+}
+
+// The Diagnose panel: live facts and the controls as Windows gets them (after the dead zone and face buttons).
+function stick(x, y, label) {
+  const px = 28 + (x / 32768) * 24, py = 28 - (y / 32768) * 24;
+  return s('svg', { width: 56, height: 56, viewBox: '0 0 56 56', role: 'img', 'aria-label': label + ' ' + x + ', ' + y },
+    s('circle', { cx: 28, cy: 28, r: 25, fill: 'none', stroke: 'var(--edge)', 'stroke-width': 2 }),
+    s('path', { d: 'M28 6v44M6 28h44', stroke: 'var(--line)' }),
+    s('circle', { cx: px.toFixed(1), cy: py.toFixed(1), r: 5, fill: 'var(--live)' }));
+}
+
+function trigger(v, label) {
+  return h('div', { class: 'dtrig', role: 'img', 'aria-label': label + ' ' + v + ' of 255' },
+    h('span', { class: 'sm muted' }, label), h('span', { class: 'dbar' }, h('span', { style: { width: Math.round((v / 255) * 100) + '%' } })));
+}
+
+function diagnosePanel(d) {
+  const r = store.diagnose[d.address];
+  const close = h('button', { type: 'button', class: 'act', onclick: () => { stopDiagnose(); emit(); } }, 'Close');
+  if (!r || r.error) return h('div', { class: 'diag', role: 'region', 'aria-label': 'Diagnose' }, h('div', { class: 'between' }, h('p', { class: 'sm nomar' }, r ? r.error : 'Reading…'), close));
+  const ago = r.last_input_s == null ? '—' : r.last_input_s < 1 ? 'just now' : num(r.last_input_s, 's ago', 0);
+  const facts = [
+    ['Reports', num(r.reports_per_s, '/s', 0)], ['Last input', ago],
+    ['Node', r.node_name || '—'], ['Link', r.link === 'wifi' ? 'Wi-Fi' : r.link === 'usb' ? 'USB' : '—'],
+    ['Node round trip', num(r.round_trip_ms, 'ms')], ['Through the tunnel', num(r.latency_ms, 'ms')],
+    ['Signal', dbm(r.rssi)], ['Battery', r.battery == null ? '—' : pct(r.battery)],
+  ];
+  const c = r.controls;
+  return h('div', { class: 'diag', role: 'region', 'aria-label': 'Diagnose ' + devLabel(d) },
+    h('div', { class: 'between' }, h('p', { class: 'lbl nomar' }, 'Diagnose · live'), close),
+    h('div', { class: 'dgrid' }, facts.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))),
+    c ? h('div', { class: 'dctl' },
+      stick(c.left_x, c.left_y, 'Left stick'), stick(c.right_x, c.right_y, 'Right stick'),
+      h('div', { class: 'dtrigs' }, trigger(c.left_trigger, 'LT'), trigger(c.right_trigger, 'RT')),
+      h('div', { class: 'dbtns', 'aria-label': 'Buttons held' },
+        c.buttons.length ? c.buttons.map((b) => h('span', { class: 'dbtn' }, b)) : h('span', { class: 'sm muted' }, 'No buttons held')))
+      : h('p', { class: 'sm muted nomar' }, 'Passed through unchanged: Roamba doesn’t read its controls.'));
+}
+
+const IDENTIFY_HINT = 'Rumbles it for a moment and flashes its lights where it has them.';
+
 const RECONNECT_HINT = 'Unplugs and plugs it back in, in Windows. Bluetooth stays connected.';
 const RECONNECT_BT_HINT = 'Drops the Bluetooth link so it connects again. Some controllers switch off instead; press their home button.';
 const BT_PHASE = {
@@ -162,13 +234,6 @@ function detail(st, d, features, weakDbm) {
     ? 'Connected to ' + (nodeN || 'a node') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Low Energy' : 'Classic') + ' Bluetooth'
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
-  const ctl = store.settings?.controllers;
-  const tuning = ctl ? [
-    ['Stick dead zone', ctl.deadzone + ' %'], ['Rumble strength', ctl.rumble + ' %'],
-    ['Face buttons', ctl.nintendo_layout === 'label' ? 'by label' : 'by position'],
-    ['Warn at battery', ctl.battery_warning ? ctl.battery_warning + ' %' : 'off'],
-    ['Disconnect after idle', ctl.idle_minutes ? ctl.idle_minutes + ' min' : 'never'],
-  ] : [];
   const stats = [
     ['Reports', num(d.reports_per_s, '/s', 0)], ['Through the tunnel', num(d.latency_ms, 'ms')],
     ['Battery', d.battery == null ? '—' : pct(d.battery)], ['Signal', dbm(d.rssi)],
@@ -184,6 +249,10 @@ function detail(st, d, features, weakDbm) {
   const canRb = canRc && !!d.reconnect_bluetooth;
   const rcWhy = !features.reconnect ? 'Needs a newer Roamba service' : 'Connect it first';
   const rbWhy = !canRc ? rcWhy : 'Needs node firmware 0.11.1';
+  const canId = d.connected && !!d.identify;
+  const idWhy = !d.connected ? 'Connect it first' : 'Roamba can’t rumble this device';
+  const idBusy = store.saved['identify:' + d.address]?.state === 'saving';
+  const diagOpen = store.ui.diagnose === d.address;
   const canForget = features.forget;
   const askForget = store.ui.confirmForget === d.address;
   const nNodes = d.paired ? d.paired.of : st.nodes.length;
@@ -227,9 +296,8 @@ function detail(st, d, features, weakDbm) {
       joyPic(single)) : null,
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
-        h('p', { class: 'lbl' }, 'Tuning (controller defaults)'),
-        tuning.map(([k, v]) => h('div', { class: 'trow muted' }, h('span', null, k), h('span', null, v), h('span', { class: 'sm muted r84' }, 'not built yet'))),
-        h('p', { class: 'note' }, 'Not built yet: none of these change a controller today. They are set for every controller in ', h('a', { class: 'link', href: '#/settings' }, 'Settings'), '; per-device overrides will follow.')),
+        h('p', { class: 'lbl' }, 'Tuning'),
+        tuningBox(d, set, pres)),
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Right now'),
         h('div', { class: 'sparkbox' },
@@ -242,7 +310,10 @@ function detail(st, d, features, weakDbm) {
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Reconnect'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
-      ['Identify (rumble)', 'Diagnose'].map((t) => h('button', { type: 'button', class: 'act', disabled: true, title: 'Not built yet.' }, t)),
+      h('button', { type: 'button', class: 'act', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
+        onclick: () => deviceAction(d.address, 'identify') }, 'Identify (rumble)'),
+      h('button', { type: 'button', class: 'act', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
+        onclick: () => { if (diagOpen) { stopDiagnose(); emit(); } else watchDiagnose(d.address); } }, 'Diagnose'),
       askForget
         ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
           h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '.'),
@@ -255,7 +326,8 @@ function detail(st, d, features, weakDbm) {
         reconnectStatus(d),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
-        h('p', { class: 'note nomar' }, 'Identify and Diagnose: not built yet.'))));
+        h('p', { class: 'note nomar' }, h('b', null, 'Identify: '), canId || !d.connected ? IDENTIFY_HINT : IDENTIFY_HINT + ' ' + idWhy + '.')),
+      diagOpen && d.connected ? diagnosePanel(d) : null));
 }
 
 export default function devices({ route, chip }) {

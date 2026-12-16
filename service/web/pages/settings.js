@@ -51,12 +51,12 @@ function sectionBody(sec, set) {
     const c = set.controllers, p = P('controllers');
     return [
       row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other gamepads already appear as one; keyboards and mice never change. Connected controllers it changes are plugged back in, in Windows, at once.' }),
-      row({ label: 'Nintendo buttons on an Xbox layout', control: group({ disabled: true, label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['position', 'By position'], ['label', 'By label']] }), hint: 'Not built yet. Today they go by position. By position: the right button is always Xbox B. By label: A stays A.' }),
+      row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['position', 'By position'], ['label', 'By label']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By position: the right button is always Xbox B. By label: A stays A. Changes at once.' }),
       row({ label: 'New Joy-Cons', control: group({ label: 'New Joy-Cons', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Pair the halves'], ['single', 'Each on its own']] }), hint: 'Connected Joy-Cons it changes are plugged back in, in Windows, at once.' }),
-      row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ disabled: true, id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'Not built yet. 0 leaves it to the game.' }),
-      row({ label: 'Rumble strength', forId: 's-rm', control: slider({ disabled: true, id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Not built yet. Rumble is passed on at the strength the game asks for.' }),
+      row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
+      row({ label: 'Rumble strength', forId: 's-rm', control: slider({ id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Of the strength the game asks for. 0 turns rumble off. Not for devices passed through unchanged.' }),
       row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'A notification from the tray icon, when Notifications is Connections or Low battery (which uses 15 % if this is off).' }),
-      row({ label: 'Disconnect idle controllers after', control: group({ disabled: true, label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'Not built yet. Saves their battery. Keyboards and mice are never disconnected.' }),
+      row({ label: 'Disconnect idle controllers after', control: group({ label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'With no button, stick or trigger moved for that long, the node disconnects it, to save its battery. Keyboards, mice and devices passed through are never disconnected. Nodes on firmware 0.11.1.' }),
     ];
   }
   if (sec === 'pairing') {
@@ -70,16 +70,17 @@ function sectionBody(sec, set) {
   }
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
   const a = set.advanced, p = P('advanced');
-  // Both ports are fixed in the service for now (3240, 47800): shown, not editable.
+  // Both ports are fixed in the service for now (3240, 47800): shown, not
+  // editable. Changing them needs the USB/IP server and the tray to follow.
   const port = (key, id, label, hint) => row({ label, forId: id, hint, control: field({ id, disabled: true, mono: true, type: 'number', min: 1024, max: 65535, value: a[key], label, width: 100, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) p({ [key]: x }); else emit(); } }) });
   return [
-    port('usbip_port', 'a-usbip', 'USB/IP port', 'Not built yet. Always 3240. usbip-win2 attaches devices from here, on this PC only.'),
-    port('window_port', 'a-win', 'Window port', 'Not built yet. Always 47800. Only reachable from this PC.'),
+    port('usbip_port', 'a-usbip', 'USB/IP port', 'Fixed at 3240/47800 for now. usbip-win2 attaches devices from here, on this PC only.'),
+    port('window_port', 'a-win', 'Window port', 'Fixed at 3240/47800 for now. Only reachable from this PC.'),
     row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated. Same as --passthrough today.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),
-    row({ label: 'Log detail', control: group({ disabled: true, label: 'Log detail', value: a.log_detail, onPick: (v) => p({ log_detail: v }), options: [['normal', 'Normal'], ['detailed', 'Detailed']] }), hint: 'Not built yet. Never records pairing keys.' }),
-    row({ label: 'Keep logs for', control: group({ disabled: true, label: 'Keep logs for', value: a.keep_logs_days, onPick: (v) => p({ keep_logs_days: v }), options: [[1, '1 day'], [7, '7 days'], [30, '30 days']] }), hint: 'Not built yet. The log is kept in memory, the last 500 lines.' }),
+    row({ label: 'Log detail', control: group({ label: 'Log detail', value: a.log_detail, onPick: (v) => p({ log_detail: v }), options: [['normal', 'Normal'], ['detailed', 'Detailed']] }), hint: 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.' }),
+    row({ label: 'Keep logs for', control: group({ label: 'Keep logs for', value: a.keep_logs_days, onPick: (v) => p({ keep_logs_days: v }), options: [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']] }), hint: 'A file a day in %ProgramData%\\Roamba\\logs; older ones are deleted. The Log page always shows the last 500 lines.' }),
     diagnosticsRow(),
     resetRow(),
   ];

@@ -1,4 +1,4 @@
-import { store, patchSettings } from '../api.js';
+import { store, patchSettings, emit } from '../api.js';
 import { h, triIcon, mark, group, field, savedBadge, notice, num, dbm } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
@@ -15,11 +15,14 @@ export default function network({ chip }) {
     h('span', { class: 'muted' }, 'Nodes can join Wi-Fi instead of a USB cable to this PC. They still need power from any USB charger.'));
 
   const wifiOn = (nd) => nd.link === 'wifi';
+  // Over the latency warning (network.latency_warn_ms): the service says so for each node.
+  const rt = (nd) => h('span', { class: nd.latency_warning ? 'warnv' : null, title: nd.latency_warning ? 'Over the latency warning (' + (n?.latency_warn_ms ?? '—') + ' ms)' : null },
+    num(nd.round_trip_ms, 'ms'), nd.latency_warning ? ', slow' : '');
   const links = h('div', { class: 'links' }, st.nodes.map((nd) => [
     h('span', { class: 'pcbox' }, 'This PC'),
     h('span', { class: 'wirecell' }, h('span', { class: 'wire ' + (!nd.plugged_in ? 'off' : wifiOn(nd) ? 'wifi' : 'usb'), 'aria-hidden': 'true' }),
       h('span', { class: 'wirelbl' }, !nd.plugged_in ? linkName(nd) + ' · not reachable' : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
-    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? num(nd.round_trip_ms, 'ms') + ' round trip' : 'unreachable'))),
+    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), ' round trip'] : 'unreachable'))),
   ]));
 
   const table = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
@@ -30,7 +33,7 @@ export default function network({ chip }) {
         h('td', { class: nd.wifi && nd.wifi.ssid ? '' : 'muted' }, nd.wifi && nd.wifi.ssid ? nd.wifi.ssid : '—'),
         h('td', { class: info.kind === 'bad' ? 'bad' : 'muted' }, info.short),
         h('td', { class: nd.wifi && nd.wifi.rssi != null ? 'mono' : 'muted' }, nd.wifi && nd.wifi.rssi != null ? dbm(nd.wifi.rssi) : '—'),
-        h('td', { class: 'mono' }, nd.plugged_in ? num(nd.round_trip_ms, 'ms') : 'not plugged in'));
+        h('td', { class: 'mono' }, nd.plugged_in ? rt(nd) : 'not plugged in'));
     }))));
 
   const move = st.features?.wifi_setup ? h('div', { class: 'raisedbox' },
@@ -53,11 +56,12 @@ export default function network({ chip }) {
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
     h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Settings'), savedBadge(store, 'network', live ? 'All saved' : 'Not available yet')),
     h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, nothing listens on the network.')),
-    h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: true, value: n?.discovery, onPick: (v) => P({ discovery: v }), options: [['mdns', 'Automatically (mDNS)'], ['manual', 'Fixed addresses']] }), h('p', { class: 'note' }, 'Not built yet. Nodes connect to this PC at the address they were given by USB.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: true, value: n?.discovery, onPick: (v) => P({ discovery: v }), options: [['mdns', 'Automatically (mDNS)'], ['manual', 'Fixed addresses']] }), h('p', { class: 'note' }, 'Needs node firmware; coming later. Nodes connect to this PC at the address they were given by USB.')),
     h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: n?.port, label: 'Port nodes connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) P({ port: x }); } })),
-    h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops, keep its devices for"), group({ label: 'Keep devices after a drop', disabled: true, value: n?.keep_devices_s, onPick: (v) => P({ keep_devices_s: v }), options: [[0, '0 s'], [5, '5 s'], [15, '15 s'], [30, '30 s']] }), h('p', { class: 'note' }, "Not built yet. Settings → Choosing a room → \u201cKeep a dropped controller for\u201d does this for controllers.")),
-    h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Latency warning', disabled: true, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'Not built yet.')),
-    h('div', null, h('p', { class: 'lbl' }, 'Open this window from other devices on the network'), group({ label: 'Open from the LAN', disabled: true, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }), h('p', { class: 'note' }, 'Not built yet. Only this PC can open the window.')));
+    h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
+      h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'), '.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Latency warning', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Open this window from other devices on the network'), group({ label: 'Open from the LAN', disabled: true, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }), h('p', { class: 'note' }, 'Not built yet: needs a sign-in for other devices. Only this PC can open the window.')));
 
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, left, right));
 }
