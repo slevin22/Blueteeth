@@ -9,6 +9,7 @@ say what is answered locally, forwarded or kept back; the research is
 
 | Date | Controller | Result |
 |---|---|---|
+| 2026-12-16 | firmware 0.7.1, service (this commit) | **Partly passed** (Joy-Con pair, node A). Both Joy-Cons pair (after the 0.7.1 fix: `pair` drops an old link key, which a Joy-Con forgets when its sync button is held, otherwise the HID channel is refused with L2CAP 0x66) and merge into one Pro Controller. Steam shows the buttons and sticks. Rumble reaches both Joy-Cons from a browser's Gamepad API (each side gets its own actuator), but Steam's own rumble button sends nothing to the controller, so that is on Steam's side. HOME light: Steam's commands are answered; whether the ring lit is not yet confirmed. Gyro and the right-Joy-Con off/rejoin case still to check. Found and fixed on the way: the service stopped reading a node 10 s after opening unless `--stats` was on (a stats deadline in the past), and when it opened a node whose send queue was full of old reports, the node's answers (PONG, device list) were dropped; it now reads off the backlog first |
 | 2026-12-15 | — | **Pending owner test** (Joy-Con pair). Unit tests cover the Bluetooth init and flash cache, retries, rumble spacing, the USB handshake, local and relayed subcommand replies, kept-back subcommands, the Joy-Con merge (buttons, sticks, calibration, rumble split, HOME light) and half a pair |
 
 ## Owner test: Joy-Con pair (about 2 minutes)

@@ -25,6 +25,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use log::debug;
+
 use super::link::{spi_args, Event, Purpose, FULL_LEN, SPI_MAX};
 use super::{ack, report, sub, Backend, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
@@ -234,6 +236,11 @@ impl Pad {
 
     /// An output report from the host.
     pub fn host_output(&mut self, usb: &[u8], now: Instant) {
+        match usb.first() {
+            Some(&report::USB_COMMAND) => debug!("host: USB command {:02x?}", usb.get(1)),
+            Some(&report::RUMBLE_AND_SUB) => debug!("host: subcommand {:02x?}", usb.get(10..14)),
+            _ => {}
+        }
         match usb.first() {
             Some(&report::USB_COMMAND) => self.usb_command(usb.get(1).copied().unwrap_or(0)),
             Some(&report::RUMBLE) if usb.len() >= 10 => self.set_rumble(&usb[2..10], true),

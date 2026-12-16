@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use log::{debug, info, warn};
+use log::{debug, info, trace, warn};
 
 use super::{ack, report, sub, NEUTRAL_RUMBLE};
 use crate::tunnel::message::Message;
@@ -176,6 +176,9 @@ impl Link {
     /// Sets the rumble to send (8 bytes: left, then right actuator):
     /// always if `always`, otherwise only if it changed.
     pub fn set_rumble(&mut self, rumble: [u8; 8], always: bool) {
+        if rumble != self.rumble {
+            trace!("dev {}: rumble {:02x?}", self.dev, rumble);
+        }
         if always || rumble != self.rumble {
             self.rumble = rumble;
             self.rumble_due = true;
@@ -237,6 +240,7 @@ impl Link {
             self.send_next(now);
         } else if self.rumble_due {
             self.rumble_due = false;
+            trace!("dev {}: sending rumble", self.dev);
             let mut bt = vec![report::RUMBLE, self.next_counter()];
             bt.extend_from_slice(&self.rumble);
             self.send(bt, now);
@@ -295,6 +299,10 @@ impl Link {
             return;
         };
         request.tries += 1;
+        debug!(
+            "dev {}: sending subcommand 0x{:02x} (try {})",
+            self.dev, request.sub, request.tries
+        );
         let mut bt = vec![report::RUMBLE_AND_SUB, self.next_counter()];
         bt.extend_from_slice(&self.rumble);
         bt.push(request.sub);
@@ -318,6 +326,10 @@ impl Link {
         if let (Some(full), Some(state)) = (&mut self.full, state(bt)) {
             full[1..STATE_LEN].copy_from_slice(state);
         }
+        debug!(
+            "dev {}: reply to subcommand 0x{:02x}",
+            self.dev, bt[REPLY_SUB_AT]
+        );
         let Some(waiting) = &self.waiting else {
             return Event::Nothing;
         };
