@@ -1048,6 +1048,52 @@ mod tests {
     }
 
     #[test]
+    fn a_join_code_is_shown_once_and_never_in_the_state() {
+        let w = window();
+        let open = answer(w.handle(&request("POST", "/api/v1/computers/join-code", &[AUTH], "")));
+        assert_eq!(open.status, 200);
+        let code = body(&open)["code"].as_str().unwrap().to_owned();
+        assert_eq!(code.len(), 24, "{code}");
+        let state = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
+        let text = String::from_utf8(state.body.clone()).unwrap();
+        assert!(!text.contains(&code) && !text.contains(&code.replace('-', "")));
+        let state = body(&state);
+        assert!(state["computers"]["join"]["open_s"].as_u64().unwrap() > 590);
+        assert_eq!(state["features"]["computers"], true);
+        assert_eq!(state["computers"]["this"]["role"], "alone");
+
+        // Bad requests, and no access without the window's token.
+        let bad = request(
+            "POST",
+            "/api/v1/computers",
+            &[AUTH],
+            r#"{"code":"nope","address":"10.0.0.1"}"#,
+        );
+        assert_eq!(answer(w.handle(&bad)).status, 400);
+        let host = request(
+            "POST",
+            "/api/v1/computers",
+            &[AUTH],
+            r#"{"code":"KQ7M-2XPA-9RTV-HC4D-W8NB","address":"pc.example"}"#,
+        );
+        assert_eq!(answer(w.handle(&host)).status, 400);
+        let gone = request("DELETE", "/api/v1/computers/RC00112233445566", &[AUTH], "");
+        assert_eq!(answer(w.handle(&gone)).status, 404);
+        let stranger = request("POST", "/api/v1/computers/join-code", &[], "");
+        assert_eq!(answer(w.handle(&stranger)).status, 401);
+
+        let close = request("DELETE", "/api/v1/computers/join-code", &[AUTH], "");
+        assert_eq!(answer(w.handle(&close)).status, 200);
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert!(state["computers"]["join"]["open_s"].is_null());
+    }
+
+    #[test]
     fn cookies_are_parsed() {
         assert_eq!(
             cookie_value("a=1; roamba_session=xyz; b=2", COOKIE),

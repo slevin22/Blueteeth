@@ -1,5 +1,5 @@
 import { store } from '../api.js';
-import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName } from '../dom.js';
+import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName, realNodes } from '../dom.js';
 
 function disc(n, kind) {
   return h('span', { class: 'disc ' + kind, 'aria-hidden': 'true' }, n || '');
@@ -11,7 +11,7 @@ function deviceRow(st, d, weakDbm) {
   const extra = [];
   if (d.settings?.joycon === 'pair' && d.pair_with) extra.push('pair');
   if (d.battery != null) extra.push((extra.length ? '' : 'battery ') + Math.round(d.battery) + '%');
-  if (!extra.length && !slot) extra.push('no player');
+  if (!extra.length && !slot && !d.plays_on) extra.push('no player');
   const bar = h('span', { class: 'bar' },
     d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
     h('span', { class: 'tick', style: { left: weakPct(weakDbm) + '%' } }));
@@ -20,7 +20,13 @@ function deviceRow(st, d, weakDbm) {
     h('span', { class: 'devbody' },
       h('span', { class: 'between' }, h('span', { class: 'devname' }, devLabel(d)), h('span', { class: 'mono muted sm' }, dbm(d.rssi))),
       bar,
-      h('span', { class: 'between sm muted' }, h('span', null, weak ? '▲ Weak, watching' : 'Connected'), h('span', null, extra.join(' · ')))));
+      h('span', { class: 'between sm muted' }, h('span', null, weak ? '▲ Weak, watching' : where(d)), h('span', null, extra.join(' · ')))));
+}
+
+// Where a connected device plays: here, or on another Roamba computer.
+function where(d) {
+  if (!d.plays_on) return 'Connected';
+  return (d.waiting ? 'Waiting for ' : 'Plays on ') + (d.plays_on_name || 'another PC');
 }
 
 function nodeColumn(st, n, devs, weakDbm) {
@@ -29,13 +35,14 @@ function nodeColumn(st, n, devs, weakDbm) {
     h('div', { class: 'roomhead' },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
-        h('div', { class: 'sm muted' }, n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : 'Not plugged in',
+        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Roamba computer · ' + n.devices + ' playing here' : 'Roamba computer · not connected')
+          : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : 'Not plugged in',
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null))),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),
-      !n.plugged_in ? h('div', { class: 'dashed' }, 'Not plugged in. Its devices connect to the other nodes.') : null,
-      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, 'No devices connected here.') : null));
+      !n.plugged_in ? h('div', { class: 'dashed' }, n.computer ? 'Not connected. It sends the devices it plays here when it is.' : 'Not plugged in. Its devices connect to the other nodes.') : null,
+      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, n.computer ? 'It sends no devices to this PC now.' : 'No devices connected here.') : null));
 }
 
 function ring(taken, total) {
@@ -55,7 +62,8 @@ export default function home({ chip }) {
   const weakSet = store.settings?.roaming?.weak_dbm;
   const weakDbm = weakSet < 0 ? weakSet : -80; // 0: never dropped; still shown as weak below −80
   const connected = devs.filter((d) => d.connected);
-  const plugged = st.nodes.filter((n) => n.plugged_in).length;
+  const boards = realNodes(st); // without main computers' links
+  const plugged = boards.filter((n) => n.plugged_in).length;
   const asleep = devs.filter((d) => !d.connected);
   const known = new Set(st.nodes.map((n) => n.serial));
   const strays = connected.filter((d) => !d.node || !known.has(d.node));
@@ -72,7 +80,7 @@ export default function home({ chip }) {
       ? h('span', { class: 'inl muted' }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 5, fill: 'var(--live)' })), 'Service running')
       : h('span', { class: 'inl warnt' }, triIcon(12), 'Not connected to the service'),
     h('span', { class: 'muted' }, '·'),
-    h('span', { class: 'muted' }, plugged + ' of ' + st.nodes.length + ' nodes'),
+    h('span', { class: 'muted' }, plugged + ' of ' + boards.length + ' nodes'),
     h('span', { class: 'muted' }, '·'),
     h('span', { class: 'muted' }, connected.length + ' device' + (connected.length === 1 ? '' : 's') + ' connected'),
     h('span', { class: 'muted' }, '·'),
@@ -84,7 +92,7 @@ export default function home({ chip }) {
   const rooms = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),
       h('span', { class: 'sm muted' }, 'Where each device is connected now. Signal bars show −100 to −30 dBm; the tick is the weak-link limit (' + weakDbm + ').')),
-    st.nodes.length === 0
+    boards.length === 0 && st.nodes.length === 0
       ? notice('No nodes yet. Plug a node in by USB. The Firmware page shows how to set up a new board.', 'info')
       : h('div', { class: 'rooms' },
         st.nodes.map((n) => nodeColumn(st, n, devs, weakDbm)),

@@ -1,5 +1,5 @@
 import { store, emit, startScan, stopScan, pairDevice, pairInput, dismissPair } from '../api.js';
-import { h, group, notice, nodeName, weakPct } from '../dom.js';
+import { h, group, notice, nodeName, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -171,7 +171,7 @@ function pairPanel(st, job) {
 }
 
 export default function pair({ chip }) {
-  const st = store.state;
+  const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
   const ui = store.ui;
   const p = st.pairing || { scan: null, pair: null };

@@ -1105,6 +1105,7 @@ impl Model {
                 "signal": true,
                 "network": false,
                 "flashing": true,
+                "computers": true,
                 "wifi_setup": true,
                 "wifi_scan": true,
                 "ota": true,

@@ -173,6 +173,8 @@ export function num(v, unit, digits = 1) { return v == null ? '—' : (Number.is
 // ---------- data helpers ----------
 export function devLabel(d) { return d.label || d.settings?.name || d.name || d.address; }
 export function nodeBySerial(st, serial) { return st.nodes.find((n) => n.serial === serial); }
+// The nodes, without the links of main Roamba computers that use this PC (they're no boards: no node actions).
+export function realNodes(st) { return st.nodes.filter((n) => !n.computer); }
 export function nodeName(st, serial) {
   if (!serial) return null;
   const n = nodeBySerial(st, serial);

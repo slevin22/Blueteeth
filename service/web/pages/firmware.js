@@ -1,5 +1,5 @@
 import { store, post, updateNode, flashBoard } from '../api.js';
-import { h, s, mark, notice, checkIcon, nodeName } from '../dom.js';
+import { h, s, mark, notice, checkIcon, nodeName, realNodes } from '../dom.js';
 import { newestFirmware, isOlder, updateInfo } from './nodes.js';
 
 const STEPS = [
@@ -76,7 +76,7 @@ function flashArea(st) {
 }
 
 export default function firmware({ chip }) {
-  const st = store.state;
+  const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const flashing = !!st.features?.flashing;
   const ota = !!st.features?.ota;
   const newest = newestFirmware(st);

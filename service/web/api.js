@@ -6,7 +6,7 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, computer: null, joinCode: null, joinError: null, confirmComputer: null },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -500,4 +500,59 @@ export async function useSharedIdentity(serial) {
     setSaved(key, { state: 'error', msg: failed(e) });
     return false;
   }
+}
+
+// ---------- several Roamba computers (protocol/tunnel.md §19) ----------
+// The join code is only ever a function argument (main) or held in memory while it's shown (the joined PC): it is
+// never stored, logged, or sent back by the service after it's first shown.
+export async function addComputer(code, address) {
+  store.ui.computer = { state: 'adding' };
+  emit();
+  try {
+    const r = await backend.send('POST', '/computers', { code, address });
+    store.ui.computer = { state: 'added', name: r.name, at: Date.now() };
+    setTimeout(emit, 10200);
+    await refreshState();
+    return true;
+  } catch (e) {
+    store.ui.computer = { state: 'error', msg: failed(e) };
+    emit();
+    return false;
+  }
+}
+
+export async function removeComputer(id) {
+  store.ui.confirmComputer = null;
+  setSaved('computer:' + id, { state: 'saving' });
+  try {
+    await backend.send('DELETE', '/computers/' + encodeURIComponent(id));
+    store.saved['computer:' + id] = undefined;
+    await refreshState();
+    await refreshSettings(); // devices that played there follow the default again
+    return true;
+  } catch (e) {
+    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+
+export async function openJoinCode() {
+  store.ui.joinError = null;
+  try {
+    store.ui.joinCode = await backend.send('POST', '/computers/join-code');
+    await refreshState();
+    return true;
+  } catch (e) {
+    store.ui.joinCode = null;
+    store.ui.joinError = failed(e);
+    emit();
+    return false;
+  }
+}
+
+export async function cancelJoinCode() {
+  store.ui.joinCode = null;
+  store.ui.joinError = null;
+  try { await backend.send('DELETE', '/computers/join-code'); } catch (e) { store.ui.joinError = failed(e); }
+  await refreshState();
 }

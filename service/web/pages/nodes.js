@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity } from '../api.js';
-import { h, mark, notice, num, group, field, slider, dbm, savedBadge } from '../dom.js';
+import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -344,7 +344,7 @@ function settingsSection(st, n, f) {
 }
 
 export default function nodes({ chip }) {
-  const st = store.state;
+  const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
   const newest = newestFirmware(st);
   const sel = st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];

@@ -4,12 +4,37 @@ import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, n
 
 function listRow(st, d, cur, weakDbm) {
   const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
-  const where = d.connected ? (nodeName(st, d.node) || 'Connected') + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') : 'Asleep';
+  const where = d.connected ? (nodeName(st, d.node) || 'Connected') + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
   const slot = slotOf(st, d);
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
     h('span', { class: 'grow0' }, h('span', { class: 'block strong500 ell' }, devLabel(d)), h('span', { class: 'block sm muted' }, where)),
     h('span', { class: 'sm muted nowrap' }, slot ? 'P' + slot : ''));
+}
+
+// Where a connected device plays, when it isn't this PC (several Roamba computers).
+function playsOn(d) {
+  if (!d.plays_on) return '';
+  const name = d.plays_on_name || 'another PC';
+  return d.waiting ? ' · waiting for ' + name : ' · plays on ' + name;
+}
+
+// "Plays on": the default, this PC, or one of the computers this one is main for.
+function computerBox(st, d, set) {
+  const c = st.computers;
+  const value = set.computer || 'default';
+  const def = store.settings?.computers?.default || 'this';
+  const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed computer');
+  const now = !d.connected ? null
+    : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its computer') + ', which is away: connected, but playing nowhere.'
+      : d.plays_on ? 'Plays on ' + (d.plays_on_name || 'another PC') + ' now.' : 'Plays on this PC now.';
+  return h('div', { class: 'colc' },
+    h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
+    h('select', { id: 'pc', class: 'fld', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
+      h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
+      h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
+      c.joined.map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
+    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'A Joy-Con pair plays where its right half’s setting says. ' : '') + 'Changes apply at once. Computers are added on the Network page.'));
 }
 
 function spark(st, d, weakDbm) {
@@ -231,7 +256,7 @@ function detail(st, d, features, weakDbm) {
   const nm = set.name == null ? own : set.name;
   const nodeN = nodeName(st, d.node);
   const status = d.connected
-    ? 'Connected to ' + (nodeN || 'a node') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Low Energy' : 'Classic') + ' Bluetooth'
+    ? 'Connected to ' + (nodeN || 'a node') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Low Energy' : 'Classic') + ' Bluetooth' + playsOn(d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   const stats = [
@@ -294,6 +319,7 @@ function detail(st, d, features, weakDbm) {
           : 'Both halves act as one Pro Controller, through the same node or two.'),
         single ? null : partnerBox(st, d, set)),
       joyPic(single)) : null,
+    features.computers && st.computers && st.computers.joined.length ? h('div', { class: 'cols' }, computerBox(st, d, set)) : null,
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),

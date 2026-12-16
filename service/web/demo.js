@@ -1,6 +1,7 @@
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
 const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18';
 const SHARED = '28:CD:C1:00:00:A1';
+const DESK = 'RC8A41F0C2D97E15'; // the other Roamba computer
 // A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
 const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
@@ -17,7 +18,14 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true },
+    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true },
+    // Several Roamba computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
+    computers: {
+      this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', role: 'main' },
+      joined: [{ id: DESK, name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0 }],
+      used_by: [],
+      join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
+    },
     shared_identity: SHARED,
     boot_boards: [],
     firmware_available: '0.11.2',
@@ -33,7 +41,8 @@ export function createBackend() {
       dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55 }),
       // The right half dropped and came back through the Bedroom node: still one pair.
       dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60 }),
-      dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', identify: false, transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' } }),
+      // Plays on the desk PC (several Roamba computers).
+      dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', identify: false, transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: DESK } }),
       dev('7C:BB:8A:44:90:13', 'Xbox Wireless Controller', { node: B, family: 'Xbox controller', transport: 'le', rssi: -77, battery: 45, reports_per_s: 125, latency_ms: 1.1, busid: '2-1', settings: { name: null, presentation: 'native', player: '3', joycon: 'pair' },
         room: { node: B, node_name: 'Bedroom', why: 'the room it used last; Living room wasn\'t better by the margin', ago_s: 340,
           readings: [{ node: A, node_name: 'Living room', dbm: -74, corrected: -74, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -77, corrected: -77, skipped: null }, { node: E, node_name: 'Garage', dbm: -90, corrected: -90, skipped: 'full' }] },
@@ -56,6 +65,7 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse' },
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, grace_s: 5 },
+    computers: { default: 'this', when_away: 'fallback' },
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '' },
   };
@@ -122,7 +132,7 @@ export function createBackend() {
     const pinOf = (a) => { const n = Number(byAddr(a)?.settings.player); return n >= 1 && n <= slots ? n : null; };
     const groups = [], bus = {};
     for (const d of state.devices) {
-      if (!d.connected || isMouseKb(d)) continue;
+      if (!d.connected || isMouseKb(d) || d.plays_on) continue;
       if (d.busid && bus[d.busid] != null) groups[bus[d.busid]].push(d.address);
       else { if (d.busid) bus[d.busid] = groups.length; groups.push([d.address]); }
     }
@@ -180,10 +190,28 @@ export function createBackend() {
     state.players = pl;
     for (const d of state.devices) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
   }
+  // Where each connected device plays (service/src/computers): its own `computer` setting, else the default;
+  // a computer that's away has its devices play here (fallback) or nowhere (wait).
+  function routeDevices() {
+    const c = state.computers;
+    for (const d of state.devices) {
+      if (!('computer' in d.settings)) d.settings.computer = 'default';
+      const want = d.settings.computer === 'default' ? settings.computers.default : d.settings.computer;
+      const peer = want !== 'this' && c.joined.find((x) => x.id === want);
+      d.plays_on = null; d.waiting = false; d.plays_on_name = null;
+      if (!d.connected || !peer) continue;
+      if (peer.state === 'connected') d.plays_on = peer.id;
+      else if (settings.computers.when_away === 'wait') { d.plays_on = peer.id; d.waiting = true; }
+      if (d.plays_on) { d.plays_on_name = peer.name; d.busid = null; }
+    }
+    for (const p of c.joined) p.devices = state.devices.filter((d) => d.plays_on === p.id && !d.waiting).length;
+    c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
+  }
   function recompute() {
     // Over Settings' latency warning (devtools.rs latency_warning).
     for (const n of state.nodes) n.latency_warning = n.round_trip_ms != null && n.round_trip_ms > settings.network.latency_warn_ms;
     pairJoycons();
+    routeDevices();
     settlePlayers();
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
     // "Reconnect Bluetooth" needs the device's node on firmware 0.11.1 (DEV_DROP, tunnel §16).
@@ -242,6 +270,15 @@ export function createBackend() {
     readSignal();
     scanTick();
     for (const n of state.nodes) if (n.plugged_in) n.frames_per_s = Math.round((n.frames_per_s + (Math.random() - 0.5) * 8) * 10) / 10;
+    const join = state.computers.join;
+    if (join.open_s) join.open_s -= 1;
+    if (join.open_s === 0) join.open_s = null;
+    if (join.locked_s) join.locked_s = join.locked_s > 1 ? join.locked_s - 1 : null;
+    for (const p of state.computers.joined) {
+      p.since_s += 1;
+      if (p.state === 'connecting' && p.since_s >= 2) { p.state = 'connected'; p.since_s = 0; recompute(); }
+      if (p.state === 'connected') p.round_trip_ms = Math.round((2.8 + (Math.random() - 0.5)) * 10) / 10;
+    }
     subs.state.forEach((f) => f(clone(state)));
   }
 
@@ -470,7 +507,7 @@ export function createBackend() {
       if (method === 'PATCH' && path === '/settings') {
         const walk = (dst, src) => { for (const [k, v] of Object.entries(src)) { if (!(k in dst)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 }); if (v && typeof v === 'object' && !Array.isArray(v)) walk(dst[k], v); else dst[k] = v; } };
         walk(settings, body);
-        if (body.players || body.network) recompute();
+        if (body.players || body.network || body.computers) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
       }
@@ -683,6 +720,41 @@ export function createBackend() {
         }
         recompute();
         return { settings: clone(settings), restart };
+      }
+      if (path === '/computers' && method === 'POST') {
+        // Any well-formed code joins (the demo has no other PC to ask); "WRONG…" codes are refused as wrong.
+        const code = String(body.code || '').toUpperCase().replace(/[\s-]/g, '');
+        if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(code)) throw err(400, 'A join code is 20 letters and digits, such as KQ7M-2XPA-9RTV-HC4D-W8NB');
+        if (!/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(String(body.address || '').trim())) throw err(400, "Type the other PC's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130");
+        if (code.startsWith('WR0NG')) throw err(409, 'That code is wrong, or has expired: check it on the other PC');
+        const id = 'RC' + Array.from({ length: 14 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('');
+        const address = String(body.address).trim();
+        const name = 'LAPTOP-' + id.slice(-3);
+        state.computers.joined.push({ id, name, address: address.includes(':') ? address : address + ':' + settings.network.port, state: 'connecting', since_s: 0, round_trip_ms: null, devices: 0 });
+        recompute();
+        return { id, name };
+      }
+      if (path === '/computers/join-code' && method === 'POST') {
+        const join = state.computers.join;
+        if (join.locked_s) throw err(409, 'Joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute(s) after three wrong codes');
+        const A32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+        const raw = Array.from({ length: 20 }, () => A32[Math.floor(Math.random() * 32)]).join('');
+        join.open_s = 600;
+        return { code: raw.match(/.{4}/g).join('-'), address: join.address, port: settings.network.port, expires_s: 600 };
+      }
+      if (path === '/computers/join-code' && method === 'DELETE') { state.computers.join.open_s = null; return {}; }
+      const cm = path.match(/^\/computers\/(RC[0-9A-F]{14})$/);
+      if (cm && method === 'DELETE') {
+        const c = state.computers;
+        const id = cm[1];
+        if (!c.joined.some((x) => x.id === id) && !c.used_by.some((x) => x.id === id)) throw err(404, 'No such computer');
+        c.joined = c.joined.filter((x) => x.id !== id);
+        c.used_by = c.used_by.filter((x) => x.id !== id);
+        // The devices that played there follow the default again (settings.rs forget_computer).
+        for (const d of state.devices) if (d.settings.computer === id) d.settings.computer = 'default';
+        if (settings.computers.default === id) settings.computers.default = 'this';
+        recompute();
+        return { removed: id };
       }
       throw Object.assign(new Error('Not available in demo'), { status: 501 });
     },
