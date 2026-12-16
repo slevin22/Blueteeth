@@ -50,7 +50,7 @@ use crate::tunnel::message::{
 pub const PAIRING_FIRMWARE: [u8; 3] = [0, 10, 0];
 
 /// What the window says for a node too old for these.
-pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it from the Firmware box";
+pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it from the Firmware page";
 
 /// A scan with no `SCAN_DONE` this long after its time is over.
 const SCAN_GRACE: Duration = Duration::from_secs(5);

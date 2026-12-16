@@ -1,4 +1,4 @@
-import { store, patchDevice, forgetDevice, deviceAction, watchDiagnose, stopDiagnose, emit } from '../api.js';
+import { store, patchDevice, forgetDevice, deviceAction, watchDiagnose, stopDiagnose, emit, LAN } from '../api.js';
 import { roomLine, roomEvents } from './signal.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
@@ -9,7 +9,7 @@ function listRow(st, d, cur, weakDbm) {
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
     h('span', { class: 'grow0' }, h('span', { class: 'block strong500 ell' }, devLabel(d)), h('span', { class: 'block sm muted' }, where)),
-    h('span', { class: 'sm muted nowrap' }, slot ? 'P' + slot : ''));
+    h('span', { class: 'sm muted nowrap' }, slot ? 'Player ' + slot : ''));
 }
 
 // Where a connected device plays, when it isn't this PC (several Roamba computers).
@@ -114,7 +114,7 @@ function playerNote(st, d, set, kind) {
   const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
   let lights;
   if (set.presentation === 'passthrough') lights = 'Passed through, Roamba sets no lights.';
-  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual pad is attached in slot order, so XInput’s number usually matches; Windows has the last word, and its lights follow Windows’ number.';
+  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual pad is attached in slot order, so the player number games see usually matches; Windows has the last word, and its lights follow Windows’ number.';
   else if (sony === 'DualShock 4') lights = 'Sets its light bar colour.';
   else if (sony) lights = 'Sets its player dots and light bar colour.';
   else lights = 'Sets its player lights.';
@@ -165,6 +165,14 @@ function tuneSelect(d, set, ctl, [key, label, values, fmt]) {
   opts.map((v) => h('option', { value: String(v), selected: own === v }, fmt(v))));
 }
 
+// The tray's battery warning, as the tray works it out (tray/src/settings.rs battery_threshold).
+function batteryWarning(ctl) {
+  const level = store.settings?.general?.notifications;
+  if (level === 'problems' || level === 'off') return 'off (Notifications)';
+  if (ctl.battery_warning) return ctl.battery_warning + ' %';
+  return level === 'battery' ? '15 %' : 'off';
+}
+
 function tuningBox(d, set, pres) {
   const ctl = store.settings?.controllers;
   if (!ctl) return [h('p', { class: 'note' }, 'The service didn’t send its settings.')];
@@ -174,7 +182,7 @@ function tuningBox(d, set, pres) {
   return [
     TUNE.map((t) => h('div', { class: 'trow' }, h('span', null, t[1]), tuneSelect(d, set, ctl, t))),
     nintendo ? h('div', { class: 'trow muted' }, h('span', null, 'Face buttons as Xbox 360'), h('span', null, ctl.nintendo_layout === 'label' ? 'by label' : 'by position')) : null,
-    h('div', { class: 'trow muted' }, h('span', null, 'Warn at battery'), h('span', null, ctl.battery_warning ? ctl.battery_warning + ' %' : 'off')),
+    h('div', { class: 'trow muted' }, h('span', null, 'Warn at battery'), h('span', null, batteryWarning(ctl))),
     through
       ? h('p', { class: 'note' }, 'Passed through unchanged, so none of these apply to it now.')
       : h('p', { class: 'note' }, 'Each applies at once. Default follows ', h('a', { class: 'link', href: '#/settings' }, 'Settings'),
@@ -260,9 +268,12 @@ function detail(st, d, features, weakDbm) {
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   const stats = [
-    ['Reports', num(d.reports_per_s, '/s', 0)], ['Through the tunnel', num(d.latency_ms, 'ms')],
     ['Battery', d.battery == null ? '—' : pct(d.battery)], ['Signal', dbm(d.rssi)],
-    ['Address', d.address], ['Transport', d.transport || '—'],
+    ['Reports', num(d.reports_per_s, '/s', 0)], ['Through the tunnel', num(d.latency_ms, 'ms')],
+  ];
+  // The technical facts, for a bug report or a curious owner: folded away.
+  const tech = [
+    ['Address', d.address], ['Transport', d.transport === 'le' ? 'Low Energy' : d.transport ? 'Classic' : '—'],
     ['USB/IP bus id', d.busid || '—'],
     ['Paired on', d.paired ? d.paired.on + ' of ' + d.paired.of + (d.paired.of === 1 ? ' node' : ' nodes') : '—'],
     ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
@@ -331,9 +342,12 @@ function detail(st, d, features, weakDbm) {
         h('div', { class: 'sparkbox' },
           h('div', { class: 'between sm muted' }, h('span', null, 'Signal, last minutes'), h('span', { class: 'mono text' }, dbm(d.rssi))),
           sp || h('p', { class: 'sm muted nomar' }, d.connected ? 'No signal readings yet. They need node firmware 0.9.5.' : 'Asleep.')),
-        stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))))),
+        stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))),
+        h('details', { class: 'techbox' }, h('summary', null, 'Details'),
+          tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
     h('div', { class: 'actions' },
-      h('a', { class: 'act', href: '#/test' }, 'Test'),
+      // Test shows the controllers of the browser it runs in: on another device, that device's, not the PC's.
+      LAN ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Reconnect'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
@@ -352,7 +366,10 @@ function detail(st, d, features, weakDbm) {
           icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…'),
       h('div', { class: 'rchints' },
         reconnectStatus(d),
-        h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT),
+        !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Reconnect, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
+        !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Roamba service.') : null,
+        LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Roamba on the PC: there it shows what games on the PC see.') : null,
+        h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Identify: '), canId || !d.connected ? IDENTIFY_HINT : IDENTIFY_HINT + ' ' + idWhy + '.')),
       diagOpen && d.connected ? diagnosePanel(d) : null));

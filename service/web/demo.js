@@ -338,8 +338,8 @@ export function createBackend() {
     const able = state.nodes.filter((n) => n.plugged_in && n.pairing);
     const wanted = body && body.nodes ? body.nodes : state.nodes.filter((n) => n.plugged_in).map((n) => n.serial);
     const sent = wanted.filter((s) => able.some((n) => n.serial === s));
-    const skipped = wanted.filter((s) => !sent.includes(s)).map((s) => ({ node: s, why: nodeOf(s)?.plugged_in ? 'Needs node firmware 0.10 — update it from the Firmware box' : "The node isn't connected" }));
-    if (!sent.length) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware box');
+    const skipped = wanted.filter((s) => !sent.includes(s)).map((s) => ({ node: s, why: nodeOf(s)?.plugged_in ? 'Needs node firmware 0.10 — update it from the Firmware page' : "The node isn't connected" }));
+    if (!sent.length) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
     const seconds = Math.min(60, settings.pairing.scan_seconds);
     scanAt = Date.now();
     state.pairing.scan = { running: true, seconds, elapsed_s: 0, nodes: sent.map((s) => ({ node: s, state: 'scanning' })), results: [] };
@@ -410,7 +410,7 @@ export function createBackend() {
     const toNode = keys.filter((k) => k in own);
     if (toNode.length) {
       if (!nd.plugged_in) throw err(409, "The node isn't connected");
-      if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware box');
+      if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
       if (toNode.some((k) => !nd.settings.keys.includes(own[k]))) throw err(409, "This node doesn't have that setting");
     }
     if ('name' in body) nd.name = body.name && body.name.trim() ? body.name.trim() : 'Node ' + nd.serial.slice(-4);
@@ -589,7 +589,7 @@ export function createBackend() {
         const nd = state.nodes.find((x) => x.serial === decodeURIComponent(bt[1]));
         if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
         if (typeof body.enabled !== 'boolean') throw Object.assign(new Error('send {"enabled": true} or {"enabled": false}'), { status: 400 });
-        if (!body.enabled && !nd.bluetooth.supported) throw Object.assign(new Error('Needs node firmware 0.9.2 — update it from the Firmware box'), { status: 409 });
+        if (!body.enabled && !nd.bluetooth.supported) throw Object.assign(new Error('Needs node firmware 0.9.2 — update it from the Firmware page'), { status: 409 });
         nd.bluetooth.wanted = body.enabled;
         const now = nd.plugged_in && nd.bluetooth.supported;
         if (now) {
@@ -667,7 +667,7 @@ export function createBackend() {
         const nd = nodeOf(decodeURIComponent(idm[1]));
         if (!nd) throw err(404, 'No such node');
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
-        if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it from the Firmware box');
+        if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it from the Firmware page');
         if (nd.identity.shared) throw err(409, 'This node already uses the shared identity');
         nd.identity.pushing = true;
         setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared identity' } }); }, 2500);
@@ -679,7 +679,7 @@ export function createBackend() {
         if (!nd) throw err(404, 'No such node');
         if (nsm[2] === 'settings') return nodeSettings(nd, body || {});
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
-        if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware box');
+        if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
         if (nsm[2] === 'restart') {
           const on = state.devices.filter((x) => x.connected && x.node === nd.serial);
           nd.plugged_in = false;

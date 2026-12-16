@@ -61,10 +61,7 @@ function card(st, n, sel, newest) {
   const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' device slots in use' : 'unreachable';
   const kv = [
     ['Firmware', n.firmware ? (old ? n.firmware + ' ▲ older' : n.firmware) : '—', old ? 'changed' : ''],
-    ['Frames', n.plugged_in ? num(n.frames_per_s, '/s', 0) : '—'],
-    ['Dropped', n.plugged_in ? String(n.dropped) : '—'],
     [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
-    ['Protocol', n.protocol != null ? String(n.protocol) : '—'],
   ];
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push(['Bluetooth', id.address, id.shared === false ? 'changed' : '']);
@@ -115,7 +112,7 @@ function identitySection(st, n) {
           h('button', { type: 'button', class: 'act', onclick: () => { ui.identityAsk = null; emit(); } }, 'Keep its own'))
         : h('div', { class: 'wrap gap8' },
           h('button', { type: 'button', class: 'act solid', disabled: !n.plugged_in || id.pushing, onclick: () => { ui.identityAsk = n.serial; emit(); } }, 'Use the shared identity'),
-          h('span', { class: 'sm muted' }, 'Devices paired only on this node will need pairing again.')),
+          h('span', { class: 'sm muted' }, n.plugged_in ? 'Devices paired only on this node will need pairing again.' : 'Connect the node first. Devices paired only on it will need pairing again.')),
     ];
   }
   return h('div', { class: 'wifibox', 'data-key': 'id-' + n.serial, 'aria-labelledby': 'id-h' },
@@ -213,7 +210,7 @@ function bluetoothSection(st, n) {
     group({ label: 'Bluetooth', disabled: bt.unsupported || sending, value: bt.wanted ? 'on' : 'off', onPick: pick, options: [['on', 'On'], ['off', 'Off']] }),
     confirm,
     h('p', { class: 'sm muted' }, 'Off: no controllers connect through this node. It stays off after restarts.' + drops),
-    bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware box.', 'info') : null,
+    bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware page.', 'info') : null,
     status);
 }
 
@@ -341,7 +338,7 @@ function settingsSection(st, n, f) {
   const act = store.saved['node-action:' + n.serial];
   const save = (partial) => setNodeSettings(n.serial, partial);
   let nodeNote = null;
-  if (ns.supported === false) nodeNote = notice('Needs node firmware ' + SETTINGS_FIRMWARE + ' — update it from the Firmware box.', 'info');
+  if (ns.supported === false) nodeNote = notice('Needs node firmware ' + SETTINGS_FIRMWARE + ' — update it from the Firmware page.', 'info');
   else if (!n.plugged_in) nodeNote = notice('Connect the node to change its own settings.', 'info');
   else if (ns.supported !== true) nodeNote = h('p', { class: 'sm muted', role: 'status' }, 'Waiting for the node to send its settings…');
   const askRestart = ui.restartAsk === n.serial;
@@ -352,7 +349,7 @@ function settingsSection(st, n, f) {
   return h('div', { class: 'cols' },
     h('div', { class: 'colc stackg' },
       h('div', null, h('label', { for: 'room', class: 'lbl block' }, 'Room name'),
-        field({ id: 'room', value: n.name || '', label: 'Room name', width: 260, placeholder: 'Node ' + n.serial.slice(-4),
+        field({ id: 'room', value: n.name || '', label: 'Room name', width: 260, placeholder: 'Such as Living room',
           onCommit: (v) => { const t = v.trim(); if (t !== (n.name || '')) save({ name: t || null }); } })),
       f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
         h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),
@@ -379,8 +376,14 @@ function settingsSection(st, n, f) {
             h('button', { type: 'button', class: 'act danger', onclick: () => { ui.restartAsk = null; nodeAction(n.serial, 'restart'); } }, 'Restart'),
             h('button', { type: 'button', class: 'act', onclick: () => { ui.restartAsk = null; emit(); } }, 'Keep running'))
           : h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart'),
-        f.ota ? null : h('a', { class: 'act', href: '#/firmware' }, 'Firmware…')),
-      actMsg));
+        !on ? h('span', { class: 'sm muted' }, !n.plugged_in ? 'Identify and Restart need the node connected.' : ns.supported === false ? 'Identify and Restart need node firmware ' + SETTINGS_FIRMWARE + '.' : 'Waiting for the node…') : null),
+      actMsg,
+      // The link's technical counters, for a bug report: folded away.
+      h('details', { class: 'techbox' }, h('summary', null, 'Link details'),
+        h('span', { class: 'kvs' },
+          h('span', { class: 'muted' }, 'Frames'), h('span', { class: 'mono' }, n.plugged_in ? num(n.frames_per_s, '/s', 0) : '—'),
+          h('span', { class: 'muted' }, 'Dropped'), h('span', { class: 'mono' }, n.plugged_in ? String(n.dropped) : '—'),
+          h('span', { class: 'muted' }, 'Protocol'), h('span', { class: 'mono' }, n.protocol != null ? String(n.protocol) : '—')))));
 }
 
 export default function nodes({ route, chip }) {

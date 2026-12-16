@@ -1,8 +1,10 @@
-import { store, emit } from '../api.js';
+import { store, emit, LAN } from '../api.js';
 import { h, s, notice, devLabel, visibleDevices } from '../dom.js';
 
 // Controller test: shows what the browser's Gamepad API sees, which is exactly what games see.
 let sel = null;          // index of the selected gamepad
+let argSeen = null;      // the #/test/<address> last acted on
+let wantFor = null;      // the device a Devices page Test link asked for (#/test/<address>), until it's found or picked
 let msg = null;          // last rumble result
 let looping = false;
 let wired = false;
@@ -31,7 +33,7 @@ function devicePresented(d) {
 // Only an unambiguous match: one gamepad of that type, one attached Roamba device of that type.
 function match(gp, list) {
   const type = presented(gp.id);
-  if (!type || !store.state) return null;
+  if (LAN || !type || !store.state) return null; // over the network these are the phone's own controllers
   if (list.filter((g) => presented(g.id) === type).length !== 1) return null;
   const c = visibleDevices(store.state).filter((d) => d.connected && d.busid && devicePresented(d) === type);
   return c.length === 1 ? c[0] : null;
@@ -186,19 +188,30 @@ function wire() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { emit(); } });
 }
 
-export default function test({ chip }) {
+export default function test({ route, chip }) {
   wire();
   const list = pads();
+  // From a device's Test button: pick its gamepad once the browser lists it and Roamba can tell which it is.
+  if (route.arg !== argSeen) { argSeen = route.arg; wantFor = route.arg; }
+  const want = wantFor && store.state ? store.state.devices.find((d) => d.address === wantFor) : null;
+  if (want) {
+    const g = list.find((x) => { const m = match(x, list); return m && (m.address === want.address || m.address === want.pair_with || m.pair_with === want.address); });
+    if (g) { sel = g.index; wantFor = null; }
+  }
   const gp = current(list);
   if (gp) sel = gp.index;
+  const waitingFor = want && wantFor ? devLabel(want) : null;
 
   const head = h('header', { class: 'panel c-tl phead2' },
     h('div', { class: 'phead' }, h('h1', { class: 'h1' }, 'Test'), chip(),
-      h('span', { class: 'muted' }, 'What the browser sees is what games see.')),
+      h('span', { class: 'muted' }, LAN
+        ? 'This shows the controllers connected to this phone or tablet, not the ones on the PC. To see what games on the PC see, open Test in Roamba on the PC.'
+        : 'What this browser sees is what games on this PC see.')),
+    waitingFor ? h('p', { class: 'sm', role: 'status' }, 'Looking for ' + waitingFor + ': press a button on it. If several controllers of its kind are connected, pick it below.') : null,
     list.length
       ? h('div', { class: 'wrap gap6', role: 'group', 'aria-label': 'Controllers the browser can see' }, list.map((g) => {
         const m = match(g, list);
-        return h('button', { type: 'button', class: 'chipbtn pd-pick', 'aria-pressed': gp && g.index === gp.index, onclick: () => { sel = g.index; msg = null; emit(); } },
+        return h('button', { type: 'button', class: 'chipbtn pd-pick', 'aria-pressed': gp && g.index === gp.index, onclick: () => { sel = g.index; wantFor = null; msg = null; emit(); } },
           h('span', { class: 'mono sm' }, '#' + g.index), h('span', { class: 'strong500 ell' }, g.id),
           h('span', { class: 'sm muted' }, g.mapping ? 'mapping ' + g.mapping : 'no mapping'),
           m ? h('span', { class: 'sm muted' }, '· probably ' + devLabel(m)) : null);
@@ -209,8 +222,10 @@ export default function test({ chip }) {
   if (!list.length) {
     body = h('section', { class: 'panel c-br grow pd-main', 'aria-labelledby': 'pd-h' },
       h('h2', { id: 'pd-h', class: 'h2' }, 'No controller seen yet'),
-      h('p', { class: 'muted' }, 'Browsers only list a controller after it has sent an input. Press any button on a controller that is connected to Roamba, and it will appear here.'),
-      h('p', { class: 'note' }, 'Roamba presents Bluetooth controllers to Windows as virtual USB pads, so this is the same view a game gets.'));
+      h('p', { class: 'muted' }, LAN
+        ? 'Browsers only list a controller after it has sent an input. Press any button on a controller connected to this phone or tablet.'
+        : 'Browsers only list a controller after it has sent an input. Press any button on a controller that is connected to Roamba, and it will appear here.'),
+      LAN ? null : h('p', { class: 'note' }, 'Roamba presents Bluetooth controllers to Windows as virtual USB pads, so this is the same view a game gets.'));
   } else {
     const std = gp.mapping === 'standard';
     const m = match(gp, list);

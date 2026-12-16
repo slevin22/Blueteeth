@@ -108,7 +108,7 @@ pub enum UseError {
     #[error("Roamba doesn't have the shared identity yet; connect a node that has it")]
     NoShared,
     /// The node never reported its identity (not connected, or older firmware).
-    #[error("Needs node firmware 0.10.1 — update it from the Firmware box")]
+    #[error("Needs node firmware 0.10.1 — update it from the Firmware page")]
     NotReported,
     /// It uses the shared identity already.
     #[error("This node already uses the shared identity")]

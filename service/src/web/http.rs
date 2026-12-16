@@ -816,7 +816,7 @@ impl Window {
         if !switch.enabled && self.shared.model().bluetooth_supported(serial) == Some(false) {
             return error(
                 409,
-                "Needs node firmware 0.9.2 — update it from the Firmware box",
+                "Needs node firmware 0.9.2 — update it from the Firmware page",
             );
         }
         {

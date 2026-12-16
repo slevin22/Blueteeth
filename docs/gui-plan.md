@@ -506,7 +506,7 @@ window needs node firmware 0.8").
 ### 6.4 Pairing, bonds, forget and node settings (built 2026-12-16)
 
 Tunnel `protocol/tunnel.md` §12–13, node firmware 0.10. Older nodes answer `ERROR`; the window
-says "Needs node firmware 0.10 — update it from the Firmware box".
+says "Needs node firmware 0.10 — update it from the Firmware page".
 
 - **Pair page** (`#/pair`, nav "Pair"; `#/add` redirects). Start looking sends `SCAN_START` to
   the chosen nodes (all by default). Results merge by address with each node's signal (127 = no
@@ -634,7 +634,7 @@ The Network page and node "Connection" setting above are its UI.
   - Window: node cards are buttons, so the On/Off switch is in the selected node's settings
     panel (a "Bluetooth" box above Firmware and Wi-Fi); the card shows a "Bluetooth off" badge
     and is dimmed. "Waiting for the node…" while the wish and the node differ; "Needs node
-    firmware 0.9.2 — update it from the Firmware box" for older nodes. Devices connected
+    firmware 0.9.2 — update it from the Firmware page" for older nodes. Devices connected
     through a node switched off disconnect (the node drops them). Demo mode supports it.
 - **Several Roamba computers (2026-12-16, done).** Built as designed in `docs/multi-computer.md`
   (its "As built" section lists the changes; wire format `protocol/tunnel.md` §19): the joined

@@ -148,19 +148,23 @@ export function row({ label, forId, control, hint }) {
     hint ? h('span', { class: 'hint' }, hint) : null);
 }
 
+// Nothing until something is changed (an "All saved" before any edit says nothing); idleText for a page
+// that needs to say something else, such as "Not available yet".
 export function savedBadge(store, key, idleText) {
   const st = store.saved[key];
-  const idle = idleText ?? 'All saved';
-  let kind = 'ok', text = idle, mark = checkIcon();
+  const idle = idleText ?? '';
+  let kind = 'ok', text = idle, mark = idle ? checkIcon() : null;
   if (st && st.state === 'saving') { kind = 'busy'; text = 'Saving…'; mark = h('span', { class: 'spin', 'aria-hidden': 'true' }); }
   else if (st && st.state === 'error') { kind = 'bad'; text = "Couldn't save: " + st.msg; mark = triIcon(14); }
   else if (st && st.state === 'saved' && Date.now() - st.at < 8000) {
+    mark = checkIcon();
     if (st.applies === 'stored') text = 'Saved · not used yet';
     else {
       const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
       text = 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
     }
   }
+  else if (st && st.state === 'saved') { text = 'All saved'; mark = checkIcon(); }
   return h('span', { class: 'saved ' + kind, role: 'status', 'aria-live': 'polite' }, mark, text);
 }
 

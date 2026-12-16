@@ -43,11 +43,12 @@ function chart(st, d, weak) {
   const chartEl = s('svg', { viewBox: '0 0 640 260', width: '100%', role: 'img', 'aria-label': label, class: 'chart' },
     s('g', { 'font-size': 11, fill: 'var(--muted)' },
       [[-40, 24], [-60, 84], [-80, 144], [-100, 204]].map(([t, yy]) => s('text', { x: 0, y: yy }, '−' + Math.abs(t))),
+      s('text', { x: 0, y: 10 }, 'dBm'),
       s('text', { x: 40, y: 252 }, '10 min ago'), s('text', { x: 340, y: 252, 'text-anchor': 'middle' }, '5 min'), s('text', { x: 636, y: 252, 'text-anchor': 'end' }, 'now')),
     s('path', { d: 'M40 20H636M40 80H636M40 200H636', stroke: 'var(--line)', fill: 'none' }),
     s('rect', { x: 40, y: y(weak), width: 596, height: 200 - y(weak), fill: 'var(--failed)', opacity: 0.08 }),
     s('path', { d: 'M40 ' + y(weak) + 'H636', stroke: 'var(--failed)', 'stroke-width': 1.5, 'stroke-dasharray': '6 4', fill: 'none' }),
-    s('text', { x: 632, y: y(weak) + 16, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--failed)' }, 'weak-link limit −' + Math.abs(weak)),
+    s('text', { x: 632, y: y(weak) + 16, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--failed)' }, 'weak-link limit −' + Math.abs(weak) + ' dBm'),
     lines);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
     s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
@@ -78,14 +79,23 @@ export function roomEvents(d) {
 
 const dbmText = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
 
+// The chosen device's own room decisions from the log (not every device's): lines that name it.
+function decisions(st, d) {
+  const mate = d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
+  const names = [devLabel(d), d.name, d.address, mate && mate.name, mate && mate.address].filter(Boolean).map((x) => x.toLowerCase());
+  const mine = store.log.filter((l) => /^rooms:|connected|let go|refus/i.test(l.text) && names.some((n) => l.text.toLowerCase().includes(n)));
+  if (!mine.length) return h('p', { class: 'sm muted' }, 'No recent log lines about ' + devLabel(d) + '.');
+  return mine.slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, new Date(l.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('span', null, l.text)));
+}
+
 export default function signal({ chip }) {
   const st = store.state;
   const f = st.features || {};
   const set = store.settings;
   const r = set?.roaming;
-  const devs = visibleDevices(st).filter((d) => d.connected && isPad(d));
+  // Every connected device can be picked, controllers first: keyboards and mice roam too.
   const all = visibleDevices(st).filter((d) => d.connected);
-  const list = devs.length ? devs : all;
+  const list = all.filter(isPad).concat(all.filter((d) => !isPad(d)));
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
   const weak = r?.weak_dbm < 0 ? r.weak_dbm : -80;
   const dis = !set;
@@ -114,7 +124,7 @@ export default function signal({ chip }) {
     h('h2', { id: 'dec-h', class: 'h2' }, 'Why it connected where it did'),
     room ? h('p', null, room) : h('p', { class: 'sm muted' }, 'Room choices need node firmware 0.11 on every node, and Low Energy devices. Each one is in the log.'),
     d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
-    store.log.filter((l) => /^rooms:|connected|let go|refus/i.test(l.text)).slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, new Date(l.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('span', null, l.text))),
+    d ? decisions(st, d) : null,
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
   const knob = (id, label, min, max, val, fmt, patch, help, step) => h('div', null,

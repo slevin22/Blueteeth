@@ -55,7 +55,7 @@ export default function players({ chip }) {
   const freeLabel = pinnedHere ? 'Unpin ' + pinnedName(sel) : 'Leave it free';
   const top = h('section', { class: 'panel c-tl pl-top', 'aria-labelledby': 'p-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 'p-h', class: 'h1' }, 'Players'), chip(), h('span', { class: 'muted' }, 'Choose a slot, then the device that should be that player.'),
-      h('span', { class: 'push' }, savedBadge(store, Object.keys(store.saved).filter((k) => k.startsWith('device:')).sort((a, b) => store.saved[b].at - store.saved[a].at)[0] || 'none'))),
+      h('span', { class: 'push' }, savedBadge(store, Object.keys(store.saved).filter((k) => k.startsWith('device:') && store.saved[k]).sort((a, b) => store.saved[b].at - store.saved[a].at)[0] || 'none'))),
     h('div', { class: 'slots', style: { '--cols': slots } }, slotEls),
     h('div', { class: 'baseline', 'aria-hidden': 'true' }),
     unnumbered.length ? notice('More players than slots: ' + unnumbered.map((p) => p.name).join(', ') + (unnumbered.length === 1 ? ' has' : ' have') + ' no number until a slot frees up' + (slots < 8 ? ', or choose 8 slots under Rules.' : '.'), 'warn') : null,
@@ -66,6 +66,7 @@ export default function players({ chip }) {
           mark(d.connected ? 'live' : 'asleep'), devLabel(d), h('span', { class: 'sm muted' }, d.connected ? nodeName(st, d.node) : 'asleep'))),
         h('button', { type: 'button', class: 'chipbtn dashedbtn', disabled: !pinnedHere, onclick: () => pinnedHere && patchDevice(pinnedHere, { player: 'auto' }) }, freeLabel)),
       !pool.length ? h('p', { class: 'sm muted' }, 'No controllers to place.') : null,
+      !pinnedHere ? h('p', { class: 'sm muted' }, 'Nothing is pinned to slot ' + sel + ', so it is already free for Auto players.') : null,
       hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s away' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.') : null));
 
   const dis = !set;
@@ -83,7 +84,7 @@ export default function players({ chip }) {
       h('span', { class: 'muted' }, 'Switch'), h('span', null, 'Pro Controller, Joy-Con (each half of a pair) and Switch 2 controllers: the player lights show the number. 1-4 light the first lights; 5-8 use the Switch’s own patterns.'),
       h('span', { class: 'muted' }, 'PlayStation'), h('span', null, 'DualSense: the player dots and the light bar. DualShock 4: the light bar. Colours: 1 blue, 2 red, 3 green, 4 pink, 5 yellow, 6 cyan, 7 purple, 8 white.'),
       h('span', { class: 'muted' }, 'When it’s set'), h('span', null, 'When a controller connects and whenever its number changes. A game that sets the lights afterwards wins.'),
-      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other gamepads, and anything set to Xbox 360: Roamba attaches the virtual pads in slot order when several start together, so XInput numbers usually match. Windows has the last word, so this is best effort. Switch and Wii U player lights follow the number Windows gives; PlayStation light bars stay as the pad sets them.'),
+      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other gamepads, and anything set to Xbox 360: Roamba attaches the virtual pads in slot order when several start together, so the player numbers games see usually match. Windows has the last word, so this is best effort. Switch and Wii U player lights follow the number Windows gives; PlayStation light bars stay as the pad sets them.'),
       h('span', { class: 'muted' }, 'Keyboards, mice'), h('span', null, 'No player number.')));
 
   return h('main', { class: 'main' }, top, h('div', { class: 'row grow' }, rules, what));

@@ -17,7 +17,7 @@ function roomRows(r, p) {
       hint: 'Low Energy devices, with every node on firmware 0.11. Classic devices go to the node they call.' }),
     row({ label: 'Listen for', forId: 'r-win', control: sl('r-win', 'Listen for', 50, 500, r.window_ms, (v) => v + ' ms', 'window_ms', 10), hint: 'How long to compare nodes before connecting. Longer is surer and slower.' }),
     row({ label: 'Better by at least', forId: 'r-mar', control: sl('r-mar', 'Better by at least', 0, 20, r.margin_db, (v) => v + ' dB', 'margin_db'), hint: 'Another room must beat the last one by this much.' }),
-    row({ label: 'Prefer the room it used last', control: group({ label: 'Prefer the room it used last', value: r.prefer_last, onPick: (v) => p({ prefer_last: v }), options: onOff }) }),
+    row({ label: 'Prefer the room it used last', control: group({ label: 'Prefer the room it used last', value: r.prefer_last, onPick: (v) => p({ prefer_last: v }), options: onOff }), hint: 'On: another room must beat the last one by “Better by at least” to take it.' }),
     row({ label: 'Drop a weak new Classic link', control: group({ label: 'Drop a weak new Classic link', value: weakOn, onPick: (v) => p({ weak_dbm: v ? -85 : 0 }), options: onOff }),
       hint: 'A node lets go of a Classic device whose new link is weak, so its next try reaches another room.' }),
     weakOn ? row({ label: 'Weak means below', forId: 'r-weak', control: sl('r-weak', 'Weak means below', -100, -50, r.weak_dbm, (v) => minus(v) + ' dBm', 'weak_dbm') }) : null,
@@ -42,9 +42,8 @@ function sectionBody(sec, set) {
       row({ label: 'Start with Windows', control: group({ label: 'Start with Windows', value: g.autostart, onPick: (v) => p({ autostart: v }), options: onOff }), hint: 'The service always runs; this is the tray icon.' }),
       row({ label: 'Open the window when it starts', control: group({ label: 'Open the window when it starts', value: g.open_on_start, onPick: (v) => p({ open_on_start: v }), options: [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']] }), hint: 'When the tray icon starts, as at sign-in.' }),
       row({ label: 'Window opens in', control: group({ label: 'Window opens in', value: g.window, onPick: (v) => p({ window: v }), options: [['app', 'Its own app window'], ['browser', 'My browser']] }), hint: 'From the tray icon. Its own app window needs Microsoft Edge; without it, your browser.' }),
-      row({ label: 'Look', control: group({ label: 'Look', value: g.theme, onPick: (v) => p({ theme: v }), options: [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']] }) }),
+      row({ label: 'Look', control: group({ label: 'Look', value: g.theme, onPick: (v) => p({ theme: v }), options: [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']] }), hint: 'Follow Windows: light or dark as Windows (or this device) is set. Changes at once.' }),
       row({ label: 'Notifications', control: group({ label: 'Notifications', value: g.notifications, onPick: (v) => p({ notifications: v }), options: [['connections', 'Connections'], ['battery', 'Low battery'], ['problems', 'Problems only'], ['off', 'Off']] }), hint: 'Shown by the tray icon. Each includes the ones after it. Problems: a node goes away, an update fails, the service stops.' }),
-      row({ label: 'Check for Roamba updates', control: group({ disabled: true, label: 'Check for Roamba updates', value: g.check_updates, onPick: (v) => p({ check_updates: v }), options: onOff }), hint: 'Not built yet.' }),
     ];
   }
   if (sec === 'controllers') {
@@ -55,14 +54,14 @@ function sectionBody(sec, set) {
       row({ label: 'New Joy-Cons', control: group({ label: 'New Joy-Cons', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Pair the halves'], ['single', 'Each on its own']] }), hint: 'Connected Joy-Cons it changes are plugged back in, in Windows, at once.' }),
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
       row({ label: 'Rumble strength', forId: 's-rm', control: slider({ id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Of the strength the game asks for. 0 turns rumble off. Not for devices passed through unchanged.' }),
-      row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'A notification from the tray icon, when Notifications is Connections or Low battery (which uses 15 % if this is off).' }),
+      row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'A notification from the tray icon when a controller’s battery drops below this. With Notifications on Connections, Off means no battery warnings; on Low battery, Off still warns below 15 %. Problems only and Off never warn.' }),
       row({ label: 'Disconnect idle controllers after', control: group({ label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'With no button, stick or trigger moved for that long, the node disconnects it, to save its battery. Keyboards, mice and devices passed through are never disconnected. Nodes on firmware 0.11.1.' }),
     ];
   }
   if (sec === 'pairing') {
     const c = set.pairing, p = P('pairing');
     return [
-      row({ label: 'Look for devices for', control: group({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }) }),
+      row({ label: 'Look for devices for', control: group({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long the Pair page looks each time you press Start looking.' }),
       row({ label: "Pair from a node's BOOTSEL button", control: group({ label: 'Pair from BOOTSEL', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
       row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'A device that isn’t paired is refused. With Ask me, every page shows it for 20 s with Allow and Refuse. Nodes on firmware 0.11.10.' }),
       pairingsRow(),
@@ -70,12 +69,12 @@ function sectionBody(sec, set) {
   }
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
   const a = set.advanced, p = P('advanced');
-  // Both ports are fixed in the service for now (3240, 47800): shown, not
-  // editable. Changing them needs the USB/IP server and the tray to follow.
+  // Both ports are fixed in the service for now (USB/IP 3240, window 47800, and 47801 for other devices):
+  // shown, not editable. Changing them needs the USB/IP server and the tray to follow.
   const port = (key, id, label, hint) => row({ label, forId: id, hint, control: field({ id, disabled: true, mono: true, type: 'number', min: 1024, max: 65535, value: a[key], label, width: 100, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) p({ [key]: x }); else emit(); } }) });
   return [
-    port('usbip_port', 'a-usbip', 'USB/IP port', 'Fixed at 3240/47800 for now. usbip-win2 attaches devices from here, on this PC only.'),
-    port('window_port', 'a-win', 'Window port', 'Fixed at 3240/47800 for now. Only reachable from this PC.'),
+    port('usbip_port', 'a-usbip', 'USB/IP port', 'Fixed at 3240 for now. usbip-win2 attaches devices from here, on this PC only.'),
+    port('window_port', 'a-win', 'Window port', 'Fixed at 47800 for now, reachable only from this PC. With “Open this window from other devices” on (Network), phones and tablets use 47801, over HTTPS.'),
     row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated. Same as --passthrough today.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),

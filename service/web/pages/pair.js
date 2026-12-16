@@ -29,16 +29,17 @@ const RESULT = {
 };
 const NEEDS = 'Needs node firmware 0.10 — update it from the Firmware page.';
 
+// Six digits in two groups of three, spaced by CSS: a typed-in space would be a wrong passkey.
 function passkeyText(n) {
   const t = String(n ?? 0).padStart(6, '0');
-  return t.slice(0, 3) + ' ' + t.slice(3);
+  return [h('span', { class: 'pkhalf' }, t.slice(0, 3)), h('span', null, t.slice(3))];
 }
 
 function signalRow(st, r, s) {
   return h('span', { class: 'sig' + (s.node === r.best && r.signals.length > 1 ? ' best' : '') },
     h('span', { class: 'sm muted ell' }, nodeName(st, s.node)),
     h('span', { class: 'bar thin' }, s.rssi == null ? null : h('span', { class: 'fill', style: { width: weakPct(s.rssi) + '%' } })),
-    h('span', { class: 'mono sm', title: s.rssi == null ? 'Heard, but no signal reading' : null }, s.rssi == null ? '—' : '−' + Math.abs(s.rssi)));
+    h('span', { class: 'mono sm', title: s.rssi == null ? 'Heard, but no signal reading' : null }, s.rssi == null ? '—' : '−' + Math.abs(s.rssi) + ' dBm'));
 }
 
 function resultRow(st, r, which, busy) {
@@ -53,7 +54,7 @@ function resultRow(st, r, which, busy) {
       onclick: () => { pairDevice(r.address, which === 'all' ? null : which); } }, 'Pair'));
 }
 
-function findPanel(st, scan, able, which) {
+function findPanel(st, scan, able, which, old) {
   const ui = store.ui;
   const running = !!(scan && scan.running);
   const left = scan ? Math.max(0, scan.seconds - scan.elapsed_s) : 0;
@@ -69,7 +70,10 @@ function findPanel(st, scan, able, which) {
 
   const nodes = scan && scan.nodes.length ? h('div', { class: 'wrap gap8 sm' }, scan.nodes.map((n) =>
     h('span', { class: 'pill' + (n.state === 'scanning' ? '' : ' quiet') }, nodeName(st, n.node) + ': ' + (NODE_STATE[n.state] || n.state)))) : null;
-  const skipped = ui.scanSkipped ? ui.scanSkipped.map((s) => notice(nodeName(st, s.node) + ' does not look: ' + s.why + '.', 'info')) : null;
+  // A node that can't look is said once: here unless the node list beside it already says why (old firmware).
+  const said = new Set(old.map((n) => n.serial));
+  const lower = (t) => String(t || '').replace(/^\p{Lu}(?!\p{Lu})/u, (c) => c.toLowerCase()).replace(/[.!?]$/, '');
+  const skipped = ui.scanSkipped ? ui.scanSkipped.filter((s) => !said.has(s.node)).map((s) => notice(nodeName(st, s.node) + ' does not look: ' + lower(s.why) + '.', 'info')) : null;
 
   let list;
   if (shown.length) list = h('div', { class: 'stack6', role: 'list', 'aria-label': 'Devices found, strongest first' }, shown.map((r) => resultRow(st, r, which, !able.length)));
@@ -87,7 +91,7 @@ function findPanel(st, scan, able, which) {
     ui.pairError ? notice(ui.pairError) : null,
     nodes, skipped, list,
     hidden ? h('p', { class: 'sm muted' }, hidden + ' other ' + (hidden === 1 ? 'device' : 'devices') + ' hidden. Tick "Show keyboards, mice and other devices" to see ' + (hidden === 1 ? 'it' : 'them') + '.') : null,
-    h('p', { class: 'note topgap' }, "Pairing with Roamba replaces the device's pairing with this PC's own Bluetooth: most devices remember one host."));
+    h('p', { class: 'note topgap' }, "Most devices remember only one host, so once paired with Roamba a device forgets its pairing with this PC's own Bluetooth."));
 }
 
 function promptBox(job) {
@@ -204,5 +208,5 @@ export default function pair({ chip }) {
 
   return h('main', { class: 'main' },
     h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Pair a device'), chip(), steps),
-    h('div', { class: 'row grow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which)));
+    h('div', { class: 'row grow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)));
 }

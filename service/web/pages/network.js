@@ -1,17 +1,15 @@
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession } from '../api.js';
-import { h, triIcon, mark, group, field, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
+import { h, mark, group, field, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
 export default function network({ chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // main computers' links are in Computers below
   const set = store.settings;
   const n = set?.network;
-  const live = !!(st.features?.network || st.features?.wifi_setup);
-  const dis = !live || !set;
+  const dis = !set;
   const P = (o) => patchSettings({ network: o }, 'network');
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Network'), chip(),
-    live ? null : h('span', { class: 'proposed' }, triIcon(12), 'Proposed: the next piece of work'),
     h('span', { class: 'muted' }, 'Nodes can join Wi-Fi instead of a USB cable to this PC. They still need power from any USB charger.'));
 
   const wifiOn = (nd) => nd.link === 'wifi';
@@ -36,31 +34,26 @@ export default function network({ chip }) {
         h('td', { class: 'mono' }, nd.plugged_in ? rt(nd) : 'not plugged in'));
     }))));
 
-  const move = st.features?.wifi_setup ? h('div', { class: 'raisedbox' },
+  // Every Roamba service with this window sets up Wi-Fi from the Nodes page (features.wifi_setup).
+  const move = h('div', { class: 'raisedbox' },
     h('h3', { class: 'h3' }, 'Move a node to Wi-Fi'),
     h('p', { class: 'sm muted' }, 'Do this while it\'s still plugged in by USB: the network name and password go over the cable to the node.'),
-    h('a', { class: 'pri self', href: '#/nodes' }, 'Set up on the Nodes page')) : h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Move a node to Wi-Fi'),
-    h('p', { class: 'sm muted' }, 'Do this while it\'s still plugged in by USB: the password and a key only the two of them know are handed over by cable, never over the air.'),
-    h('div', { class: 'wrap gap12 endalign' },
-      h('div', null, h('label', { for: 'nd', class: 'lbl block' }, 'Node'), h('select', { id: 'nd', class: 'fld', disabled: true }, st.nodes.map((x) => h('option', null, x.name || x.serial)))),
-      h('div', null, h('label', { for: 'ss', class: 'lbl block' }, 'Wi-Fi network'), field({ id: 'ss', value: '', label: 'Wi-Fi network', width: 160, disabled: true })),
-      h('div', null, h('label', { for: 'pw', class: 'lbl block' }, 'Password'), field({ id: 'pw', type: 'password', value: '', label: 'Password', width: 160, disabled: true })),
-      h('button', { type: 'button', class: 'pri', disabled: true }, 'Move to Wi-Fi')));
+    h('a', { class: 'pri self', href: '#/nodes' }, 'Set up on the Nodes page'));
 
   const left = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('h2', { id: 'map-h', class: 'h2 indent' }, 'How each node reaches this PC'),
     folderNotice(store.state),
-    notice(live ? 'Each node shows how it reaches this PC. Turn on "Allow nodes over Wi-Fi" so a node can connect over Wi-Fi once you unplug it from USB.' : 'Proposed: the next piece of work. Everything on this page is shown for planning; its settings are disabled until nodes can join Wi-Fi.'),
+    notice(n?.wifi_nodes ? 'Each node shows how it reaches this PC. A node set up for Wi-Fi connects over it once you unplug it from USB.'
+      : 'Each node shows how it reaches this PC. Turn on "Allow nodes over Wi-Fi" so a node can connect over Wi-Fi once you unplug it from USB.', 'info'),
     links, table, move);
 
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
-    h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Settings'), savedBadge(store, 'network', live ? 'All saved' : 'Not available yet')),
-    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, nothing listens on the network, unless another Roamba computer uses this PC or a join code is showing.')),
+    h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
+    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while another Roamba computer uses it, a join code is showing, or \u201cOpen this window from other devices\u201d is on.')),
     h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: n?.discovery, onPick: (v) => P({ discovery: v }), options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
     h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and computers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: n?.port, label: 'Port nodes and computers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) P({ port: x }); } })),
     h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
-      h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'), '.')),
+      h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'))),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Latency warning', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from other devices on the network'), group({ label: 'Open from the LAN', disabled: !set, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }),
       h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Roamba at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards and adding computers stay on this PC.')));
@@ -72,6 +65,38 @@ export default function network({ chip }) {
 // ---------- other devices on the network (docs/lan-window.md) ----------
 const mmssL = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+
+// Copies an address for pasting into a message to the phone. Without clipboard access (an unfocused window,
+// say) it tries the older copy command, and failing that selects the address so Ctrl+C copies it.
+const copied = {};
+function copyOld(text) {
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.setAttribute('readonly', '');
+  t.className = 'sr';
+  document.body.appendChild(t);
+  t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  t.remove();
+  return ok;
+}
+function copyButton(text, id) {
+  const st = copied[text];
+  const done = (v) => {
+    copied[text] = v;
+    emit();
+    if (v === 'sel') requestAnimationFrame(() => requestAnimationFrame(() => { const el = document.getElementById(id); if (el) window.getSelection().selectAllChildren(el); }));
+    setTimeout(() => { if (copied[text] === v) { copied[text] = null; emit(); } }, 4000);
+  };
+  const fallback = () => done(copyOld(text) ? 'ok' : 'sel');
+  return h('span', { class: 'wrap gap8' },
+    h('button', { type: 'button', class: 'act', 'data-view': '', 'aria-label': 'Copy ' + text, onclick: () => {
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done('ok'), fallback);
+      else fallback();
+    } }, 'Copy'),
+    st ? h('span', { class: 'sm ' + (st === 'ok' ? 'okline' : 'muted'), role: 'status' }, st === 'ok' ? 'Copied' : 'Selected: press Ctrl+C to copy it') : null);
+}
 
 function lanPanel(st) {
   const l = st.lan;
@@ -85,7 +110,8 @@ function lanPanel(st) {
   const where = l.running
     ? h('div', { class: 'stack6' },
       h('p', { class: 'sm' }, 'On a phone or tablet on the same network, open:'),
-      h('div', { class: 'stack6' }, (l.urls || []).map((u) => h('span', { class: 'mono strong wrapany' }, u))),
+      h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => h('div', { class: 'urlrow' },
+        h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i)))),
       h('p', { class: 'note' }, 'The first time, the browser warns that the connection isn\u2019t private: the certificate is made by this PC, not by a company browsers know. Check that the fingerprint the warning page shows (under the certificate\u2019s details) is the one below, then choose to go on. It asks again only if this PC\u2019s address changes.'),
       h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
     : notice(l.error ? 'Can\u2019t open to other devices: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
@@ -134,7 +160,7 @@ function lanPanel(st) {
     : h('p', { class: 'sm muted' }, 'No devices are signed in.');
 
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' },
-    h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan', 'All saved')),
+    h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan')),
     where,
     l.running ? signin : null,
     h('h3', { class: 'h3 topgap12' }, 'Signed-in devices'),
@@ -247,7 +273,7 @@ function computers(st, set) {
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'pc-h' },
     h('div', { class: 'between wrap gap12' },
       h('h2', { id: 'pc-h', class: 'h2' }, 'Roamba computers'),
-      savedBadge(store, 'computers', 'All saved')),
+      savedBadge(store, 'computers')),
     h('p', { class: 'sm' }, h('b', null, 'This PC: ' + c.this.name + '. '), ROLE[c.this.role] || ''),
     list,
     joined.length ? pick : null,
