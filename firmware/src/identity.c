@@ -63,17 +63,51 @@ static bool identity_stored_address(bd_addr_t out)
     return identity_get_tag(IDENTITY_TAG_ADDRESS, out, BD_ADDR_LEN);
 }
 
+
+// =============================================================================
+// Public API
+// =============================================================================
+
 // The address the SDK gives the radio: Wi-Fi MAC + 1, from the CYW43 OTP
 // (pico_cyw43_driver/btstack_hci_transport_cyw43.c).
-static void identity_factory_address(bd_addr_t out)
+void identity_factory_address(uint8_t out[BOND_TEXT_ADDRESS_LEN])
 {
     cyw43_hal_get_mac(0, out);
     out[BD_ADDR_LEN - 1]++;
 }
 
-// =============================================================================
-// Public API
-// =============================================================================
+bool identity_imported(void)
+{
+    bd_addr_t stored;
+    return identity_stored_address(stored);
+}
+
+void identity_address(uint8_t out[BOND_TEXT_ADDRESS_LEN])
+{
+    if (!identity_stored_address(out)) {
+        identity_factory_address(out);
+    }
+}
+
+bool identity_keys_ready(void)
+{
+    uint8_t key[BOND_TEXT_KEY_LEN];
+    bool    ready = identity_get_tag(IDENTITY_TAG_SM_IR, key, BOND_TEXT_KEY_LEN) &&
+                 identity_get_tag(IDENTITY_TAG_SM_ER, key, BOND_TEXT_KEY_LEN);
+    memset(key, 0, sizeof key);
+    return ready;
+}
+
+bool identity_current(bond_identity_t *out)
+{
+    identity_address(out->address);
+    bool ok = identity_get_tag(IDENTITY_TAG_SM_IR, out->ir, BOND_TEXT_KEY_LEN) &&
+              identity_get_tag(IDENTITY_TAG_SM_ER, out->er, BOND_TEXT_KEY_LEN);
+    if (!ok) {
+        memset(out, 0, sizeof *out);
+    }
+    return ok;
+}
 
 void identity_power_on(void)
 {

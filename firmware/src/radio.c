@@ -96,3 +96,69 @@ bool radio_enabled(void)
     radio_load();
     return radio_on;
 }
+
+// =============================================================================
+// Restarting Bluetooth (a new identity)
+// =============================================================================
+
+// Power off, wait for the stack to report it's off, then power on from a
+// timer (not inside the state event, which hci_power_control may still be
+// emitting).
+static bool                                   radio_restarting;
+static bool                                   radio_restart_registered;
+static btstack_packet_callback_registration_t radio_restart_events;
+static btstack_timer_source_t                 radio_restart_timer;
+
+static void radio_on_restart_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    if (!radio_restarting) {
+        return;
+    }
+    radio_restarting = false;
+    if (radio_on) {
+        identity_power_on();
+        printf("[radio] Bluetooth restarted\n");
+    }
+}
+
+static void radio_on_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (!radio_restarting || packet_type != HCI_EVENT_PACKET ||
+        hci_event_packet_get_type(packet) != BTSTACK_EVENT_STATE ||
+        btstack_event_state_get_state(packet) != HCI_STATE_OFF) {
+        return;
+    }
+    btstack_run_loop_set_timer_handler(&radio_restart_timer, &radio_on_restart_timer);
+    btstack_run_loop_set_timer(&radio_restart_timer, 0);
+    btstack_run_loop_add_timer(&radio_restart_timer);
+}
+
+bool radio_restart(void)
+{
+    radio_load();
+    if (!radio_started || !radio_on) {
+        return false;
+    }
+    if (!radio_restart_registered) {
+        radio_restart_registered     = true;
+        radio_restart_events.callback = &radio_on_event;
+        hci_add_event_handler(&radio_restart_events);
+    }
+    if (radio_restarting) {
+        return true; // already on its way: the power-on reads the newest identity
+    }
+    radio_restarting = true;
+    printf("[radio] restarting Bluetooth for a new identity\n");
+    if (hci_get_state() == HCI_STATE_OFF) {
+        // Already off (e.g. it failed to start): just power on.
+        btstack_run_loop_set_timer_handler(&radio_restart_timer, &radio_on_restart_timer);
+        btstack_run_loop_set_timer(&radio_restart_timer, 0);
+        btstack_run_loop_add_timer(&radio_restart_timer);
+    } else {
+        hci_power_control(HCI_POWER_OFF);
+    }
+    return true;
+}

@@ -58,6 +58,13 @@ enum {
     TUNNEL_TYPE_BONDS_END     = 0x3D, // node → service: count u8
     TUNNEL_TYPE_BOND_PUSH     = 0x3E, // service → node: a bond record (KEYS: never log)
     TUNNEL_TYPE_BOND_PUSHED   = 0x3F, // node → service: addr[6], status u8
+
+    // The shared identity (protocol/tunnel.md §15).
+    TUNNEL_TYPE_IDENTITY        = 0x46, // node → service: tunnel_identity_t (no keys)
+    TUNNEL_TYPE_IDENTITY_GET    = 0x47, // service → node: no payload
+    TUNNEL_TYPE_IDENTITY_RECORD = 0x48, // node → service: address, IR, ER (KEYS: never log)
+    TUNNEL_TYPE_IDENTITY_PUSH   = 0x49, // service → node: address, IR, ER (KEYS: never log)
+    TUNNEL_TYPE_IDENTITY_PUSHED = 0x4A, // node → service: status u8 (TUNNEL_IDENTITY_*)
     // Network link setup, over USB only (gui-plan §7.1).
     TUNNEL_TYPE_NET_SETUP        = 0x70, // service → node: key[32], IPv4[4], port u16
     TUNNEL_TYPE_NET_SETUP_DONE   = 0x71, // node → service: status u8 (0 = stored)
@@ -170,6 +177,20 @@ enum {
     TUNNEL_PAIR_PROMPT_LEN  = 11,
     TUNNEL_ADDRESS_STATUS_LEN = 7,
     TUNNEL_SCAN_RESULT_FIXED  = 16, // everything but the name
+};
+
+// §15 flags, statuses and sizes.
+enum {
+    TUNNEL_IDENTITY_FLAG_IMPORTED   = 0x01, // a shared identity is stored (not the factory one)
+    TUNNEL_IDENTITY_FLAG_KEYS_READY = 0x02, // IR and ER are stored
+
+    TUNNEL_IDENTITY_APPLIED    = 0, // IDENTITY_PUSHED: stored and in use
+    TUNNEL_IDENTITY_STORED     = 1, // stored; applies when Bluetooth is switched on
+    TUNNEL_IDENTITY_MALFORMED  = 2,
+    TUNNEL_IDENTITY_PAIRING    = 3, // busy pairing: nothing stored
+
+    TUNNEL_IDENTITY_LEN        = 14,
+    TUNNEL_IDENTITY_RECORD_LEN = 38,
 };
 
 // §13 setting keys.
@@ -290,6 +311,14 @@ typedef struct {
     uint32_t passkey;
 } tunnel_pair_prompt_t;
 
+// IDENTITY (§15).
+typedef struct {
+    uint8_t active[TUNNEL_ADDRESS_LEN];  // the address Bluetooth uses when on
+    uint8_t factory[TUNNEL_ADDRESS_LEN]; // the board's own address
+    uint8_t flags;                       // TUNNEL_IDENTITY_FLAG_*
+    uint8_t bonds;                       // Classic and LE bonds
+} tunnel_identity_t;
+
 // Reads a NODE_SETTINGS list (§13) one entry at a time.
 typedef struct {
     const uint8_t *payload;
@@ -351,6 +380,21 @@ size_t tunnel_bond_record_encode(const bond_record_t *record, uint8_t *out, size
  * from the network: every field is checked.
  */
 bool tunnel_bond_record_decode(const uint8_t *payload, size_t length, bond_record_t *record);
+
+// =============================================================================
+// Public API: the shared identity (§15)
+// =============================================================================
+
+size_t tunnel_identity_encode(const tunnel_identity_t *identity, uint8_t *out, size_t out_size);
+
+// IDENTITY_RECORD (and IDENTITY_PUSH's payload). The output holds keys: the
+// caller wipes it after use, and nobody logs it.
+size_t tunnel_identity_record_encode(const bond_identity_t *identity, uint8_t *out,
+                                     size_t out_size);
+
+// False for a short payload or an all-zero address.
+bool tunnel_identity_record_decode(const uint8_t *payload, size_t length,
+                                   bond_identity_t *identity);
 
 // =============================================================================
 // Public API: NODE_SETTINGS lists (§13)

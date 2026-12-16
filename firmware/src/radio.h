@@ -19,6 +19,11 @@ bool radio_set_enabled(bool enabled);
 
 bool radio_enabled(void);
 
+// Powers Bluetooth off and on again, so a newly stored identity takes
+// effect; every connection drops. Returns false, doing nothing, if Bluetooth
+// is switched off or not started yet (it starts with the stored identity).
+bool radio_restart(void);
+
 // What radio_start() read from flash (get_tag result and value), for diagnostics.
 void radio_start_report(int *read, int *value);
 

@@ -238,6 +238,11 @@ static int bonds_classic_count(void)
     return count;
 }
 
+int bonds_count(void)
+{
+    return bonds_classic_count() + le_device_db_count();
+}
+
 bool bonds_classic_record(const uint8_t address[BOND_TEXT_ADDRESS_LEN], bond_record_t *out)
 {
     bd_addr_t       target;

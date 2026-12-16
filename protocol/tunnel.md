@@ -503,3 +503,60 @@ says the node needs firmware 0.10.
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
 
+
+## 15. The shared identity (firmware 0.10.1)
+
+Copies the shared identity (plan §3.1: the public address every node uses, and the LE root
+keys IR and ER) from node to node through the service, replacing the console's
+`export`/`import` (docs/gui-plan.md §9, "Copy the shared identity automatically"). Older nodes
+answer these with `ERROR` (unknown type). Addresses are 6 bytes, most significant first.
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x46` | `IDENTITY` | node → service | active[6], factory[6], flags u8, bonds u8 (14 bytes). No keys. |
+| `0x47` | `IDENTITY_GET` | service → node | — |
+| `0x48` | `IDENTITY_RECORD` | node → service | address[6], ir[16], er[16] (38 bytes), or empty while the keys aren't ready. KEYS: never log. |
+| `0x49` | `IDENTITY_PUSH` | service → node | address[6], ir[16], er[16] (38 bytes). KEYS: never log. |
+| `0x4A` | `IDENTITY_PUSHED` | node → service | status u8: 0 stored and applied, 1 stored (applies when Bluetooth is switched on), 2 malformed, 3 busy pairing |
+
+- **`IDENTITY`** is sent after every SYNC (right after `NODE_SETTINGS`), after every
+  `IDENTITY_PUSH` (after `IDENTITY_PUSHED`), and whenever its content changes while the
+  service is connected: the keys becoming ready (checked once a second until they are), or
+  the bond count changing through the tunnel (sent within about 200 ms of a `BOND_PUSHED`,
+  `BOND_DELETED` or `BOND_RECORD`; changes made on the console show at the next SYNC).
+  - `active`: the address the node's Bluetooth uses when it's on: the imported shared
+    address, or the factory one if none was imported. Reported the same while Bluetooth is
+    switched off or restarting.
+  - `factory`: the board's own address (its Wi-Fi MAC + 1), which it uses with no identity
+    imported.
+  - `flags` bit 0: a shared identity is imported (stored on the node), even one equal to
+    the factory address. Bit 1: IR and ER are stored. A board that has never started
+    Bluetooth and had nothing imported has no keys yet (the stack makes random ones the
+    first time it starts); `IDENTITY` is then sent again once they are.
+  - `bonds`: Classic plus LE bonds stored on the node (the identity itself not counted),
+    at most 255.
+- **`IDENTITY_GET`** is answered with `IDENTITY_RECORD`: the identity this node would hand
+  on, i.e. `active` with the stored IR and ER (the factory address and the node's own keys
+  if nothing was imported). While flags bit 1 is clear the answer has an empty payload;
+  ask again after an `IDENTITY` with bit 1 set.
+- **`IDENTITY_PUSH`** stores the identity, as the console's `import` of an identity line
+  does, and makes it take effect:
+  - Bluetooth on: the node restarts Bluetooth (every connection drops; devices reconnect
+    under the new identity). Status 0.
+  - Bluetooth switched off (§10): stored only; it applies when switched on. Status 1.
+  - Bluetooth not started yet (a SYNC answered during start-up): stored, and start-up uses
+    it. Status 0.
+  - Pushing the identity the node already uses (same `active` address, IR and ER) changes
+    nothing: status 0, no restart.
+  - Status 2: shorter than 38 bytes, or an all-zero address; nothing stored. Also used if
+    flash refuses the write (a `LOG` error says so).
+  - Status 3: a `PAIR` is running; nothing stored. Push again after its `PAIR_RESULT`.
+  - The node's own bonds stay stored, but LE devices bonded under the old keys, and any
+    device bonded to the old address, need pairing again: the service asks before pushing
+    to a node that has bonds of its own (`bonds` > 0).
+- **Key bytes** are in the order BTstack stores them (as the console's `export` line prints
+  them), not reversed; the service stores and returns them as they are. Neither side logs
+  `IDENTITY_RECORD` or `IDENTITY_PUSH` payloads; the node wipes its send buffers after an
+  `IDENTITY_RECORD`.
+- `vectors.txt`: `identity`, `identity_get`, `identity_record`, `identity_push`,
+  `identity_pushed` (made-up keys).

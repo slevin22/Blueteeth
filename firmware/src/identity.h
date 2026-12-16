@@ -32,10 +32,33 @@ void identity_power_on(void);
 bool identity_export(bond_identity_t *out);
 
 /*
- * Stores `identity` as this node's identity. It takes effect on the next
- * boot, because the Security Manager only loads IR/ER at start-up.
+ * Stores `identity` as this node's identity. It takes effect the next time
+ * Bluetooth powers on (radio_restart(), or a reboot): identity_power_on()
+ * applies the address, and the Security Manager reloads IR/ER from flash
+ * each time the stack reaches the working state (BTstack src/ble/sm.c).
  */
 bool identity_import(const bond_identity_t *identity);
+
+// The board's own address (Wi-Fi MAC + 1).
+void identity_factory_address(uint8_t out[BOND_TEXT_ADDRESS_LEN]);
+
+// Whether a shared identity was imported (not the factory one).
+bool identity_imported(void);
+
+// The address Bluetooth uses when it's on: the imported one, else the
+// factory one. Unlike gap_local_bd_addr(), also right while Bluetooth is off.
+void identity_address(uint8_t out[BOND_TEXT_ADDRESS_LEN]);
+
+// Whether IR and ER are stored (the stack makes them the first time it
+// starts on a board, if none were imported).
+bool identity_keys_ready(void);
+
+/*
+ * The shared identity as this node would hand it on: identity_address() and
+ * the stored IR/ER. False (and `out` zeroed) until the keys are ready. The
+ * caller wipes `out` after use and never prints it.
+ */
+bool identity_current(bond_identity_t *out);
 
 /*
  * Prints the active, stored and factory addresses. Never prints keys.

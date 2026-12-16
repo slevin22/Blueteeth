@@ -12,10 +12,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bonds.h"
 #include "btstack.h"
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
 #include "hid_le.h"
+#include "identity.h"
 #include "node_settings.h"
 #include "pairing.h"
 #include "pico/time.h"
@@ -109,6 +111,8 @@ static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
     }
 }
 
+static void tunnel_node_identity_soon(void);
+
 void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length)
 {
     if (length > sizeof tunnel_node_payload) {
@@ -122,6 +126,11 @@ void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t lengt
         // Link keys: don't leave them lying in RAM (standards §1.2).
         memset(tunnel_node_payload, 0, length);
         memset(tunnel_node_frame, 0, sizeof tunnel_node_frame);
+    }
+    // A bond stored, forgotten or made: IDENTITY's bond count may change.
+    if (type == TUNNEL_TYPE_BOND_PUSHED || type == TUNNEL_TYPE_BOND_DELETED ||
+        type == TUNNEL_TYPE_BOND_RECORD) {
+        tunnel_node_identity_soon();
     }
 }
 
@@ -474,6 +483,130 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
     }
 }
 
+// =============================================================================
+// The shared identity (§15)
+// =============================================================================
+
+enum {
+    TUNNEL_NODE_IDENTITY_SOON_MS = 200,  // bond changes come in bursts (BONDS_GET)
+    TUNNEL_NODE_IDENTITY_POLL_MS = 1000, // while the keys aren't ready yet
+};
+static btstack_timer_source_t tunnel_node_identity_timer;
+static tunnel_identity_t      tunnel_node_identity_sent;
+static bool                   tunnel_node_identity_valid; // something sent since SYNC
+static bool                   tunnel_node_identity_bonds_known;
+static uint8_t                tunnel_node_identity_bonds;
+
+// Read afresh each time (SYNC can come before any start-up code has run).
+static void tunnel_node_identity_read(tunnel_identity_t *identity)
+{
+    if (!tunnel_node_identity_bonds_known) {
+        int bonds                        = bonds_count();
+        tunnel_node_identity_bonds       = (uint8_t)(bonds > 255 ? 255 : bonds);
+        tunnel_node_identity_bonds_known = true;
+    }
+    identity_address(identity->active);
+    identity_factory_address(identity->factory);
+    identity->flags = (uint8_t)((identity_imported() ? TUNNEL_IDENTITY_FLAG_IMPORTED : 0) |
+                                (identity_keys_ready() ? TUNNEL_IDENTITY_FLAG_KEYS_READY : 0));
+    identity->bonds = tunnel_node_identity_bonds;
+}
+
+static void tunnel_node_identity_arm(uint32_t ms)
+{
+    btstack_run_loop_remove_timer(&tunnel_node_identity_timer);
+    btstack_run_loop_set_timer(&tunnel_node_identity_timer, ms);
+    btstack_run_loop_add_timer(&tunnel_node_identity_timer);
+}
+
+// Sends IDENTITY if `always` or it changed since the last one; keeps looking
+// once a second until the keys are ready.
+static void tunnel_node_send_identity(bool always)
+{
+    tunnel_identity_t identity;
+    tunnel_node_identity_read(&identity);
+    if (always || !tunnel_node_identity_valid ||
+        memcmp(&identity, &tunnel_node_identity_sent, sizeof identity) != 0) {
+        size_t length =
+            tunnel_identity_encode(&identity, tunnel_node_payload, sizeof tunnel_node_payload);
+        tunnel_node_send(TUNNEL_TYPE_IDENTITY, length, time_us_32());
+        tunnel_node_identity_sent  = identity;
+        tunnel_node_identity_valid = true;
+    }
+    if ((identity.flags & TUNNEL_IDENTITY_FLAG_KEYS_READY) == 0) {
+        tunnel_node_identity_arm(TUNNEL_NODE_IDENTITY_POLL_MS);
+    }
+}
+
+static void tunnel_node_on_identity_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    tunnel_node_send_identity(false);
+}
+
+// Bonds changed: count them again shortly, and say so if it changed.
+static void tunnel_node_identity_soon(void)
+{
+    tunnel_node_identity_bonds_known = false;
+    if (tunnel_node_identity_valid) {
+        tunnel_node_identity_arm(TUNNEL_NODE_IDENTITY_SOON_MS);
+    }
+}
+
+// IDENTITY_RECORD: the identity with its keys, or an empty payload while the
+// keys aren't ready. Keys: wiped from every buffer once sent.
+static void tunnel_node_on_identity_get(void)
+{
+    bond_identity_t identity;
+    size_t          length = 0;
+    if (identity_current(&identity)) {
+        length = tunnel_identity_record_encode(&identity, tunnel_node_payload,
+                                               sizeof tunnel_node_payload);
+    }
+    memset(&identity, 0, sizeof identity);
+    tunnel_node_send(TUNNEL_TYPE_IDENTITY_RECORD, length, time_us_32());
+    memset(tunnel_node_payload, 0, TUNNEL_IDENTITY_RECORD_LEN);
+    memset(tunnel_node_frame, 0, sizeof tunnel_node_frame);
+}
+
+static uint8_t tunnel_node_identity_push(const tunnel_frame_t *frame)
+{
+    bond_identity_t pushed;
+    bond_identity_t current;
+    if (!tunnel_identity_record_decode(frame->payload, frame->length, &pushed)) {
+        return TUNNEL_IDENTITY_MALFORMED;
+    }
+    uint8_t status;
+    if (pairing_busy()) {
+        status = TUNNEL_IDENTITY_PAIRING;
+    } else if (identity_current(&current) && memcmp(&pushed, &current, sizeof pushed) == 0) {
+        status = TUNNEL_IDENTITY_APPLIED; // already in use: nothing to do
+    } else if (!identity_import(&pushed)) {
+        tunnel_node_send_log(TUNNEL_LOG_ERROR, "couldn't store the pushed identity");
+        status = TUNNEL_IDENTITY_MALFORMED;
+    } else {
+        // Not started yet counts as applied: start-up powers on with it.
+        status = !radio_enabled() ? TUNNEL_IDENTITY_STORED : TUNNEL_IDENTITY_APPLIED;
+        printf("[id] shared identity %s stored from the service%s\n",
+               bd_addr_to_str(pushed.address),
+               status == TUNNEL_IDENTITY_STORED ? "; applies when Bluetooth is switched on"
+                                                : "; restarting Bluetooth");
+        if (status == TUNNEL_IDENTITY_APPLIED) {
+            radio_restart();
+        }
+    }
+    memset(&pushed, 0, sizeof pushed);
+    memset(&current, 0, sizeof current);
+    return status;
+}
+
+static void tunnel_node_on_identity_push(const tunnel_frame_t *frame)
+{
+    tunnel_node_payload[0] = tunnel_node_identity_push(frame);
+    tunnel_node_send(TUNNEL_TYPE_IDENTITY_PUSHED, 1, time_us_32());
+    tunnel_node_send_identity(true);
+}
+
 void flash_bank_report(int *failures, int *last_error);
 
 static void tunnel_node_send_storage_report(void)
@@ -495,6 +628,9 @@ static void tunnel_node_on_sync(void)
     tunnel_node_send_hello();
     tunnel_node_send_radio();
     tunnel_node_send_settings();
+    btstack_run_loop_set_timer_handler(&tunnel_node_identity_timer, &tunnel_node_on_identity_timer);
+    tunnel_node_identity_bonds_known = false; // may have changed while nobody listened
+    tunnel_node_send_identity(true);
     tunnel_node_send_storage_report();
 #if ROAMBA_OTA
     ota_service_reached(); // a new image on trial is working: keep it
@@ -831,6 +967,12 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     }
     case TUNNEL_TYPE_NODE_SETTINGS:
         tunnel_node_on_settings(frame);
+        break;
+    case TUNNEL_TYPE_IDENTITY_GET:
+        tunnel_node_on_identity_get();
+        break;
+    case TUNNEL_TYPE_IDENTITY_PUSH:
+        tunnel_node_on_identity_push(frame);
         break;
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:

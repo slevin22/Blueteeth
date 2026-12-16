@@ -35,6 +35,10 @@ bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_AD
 // Number of LE bonds.
 int bonds_le_count(void);
 
+// Number of Classic and LE bonds (the identity not counted). Reads every
+// Classic link key's tag: not for hot paths.
+int bonds_count(void);
+
 // =============================================================================
 // Public API: bond sync (protocol/tunnel.md §12)
 // =============================================================================

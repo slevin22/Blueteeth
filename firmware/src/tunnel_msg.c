@@ -479,3 +479,40 @@ bool tunnel_settings_put(uint8_t *out, size_t out_size, size_t *used, uint8_t ke
     *used += (size_t)2 + value_length;
     return true;
 }
+
+// =============================================================================
+// Public API: the shared identity (§15)
+// =============================================================================
+
+size_t tunnel_identity_encode(const tunnel_identity_t *identity, uint8_t *out, size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_bytes(&writer, identity->active, TUNNEL_ADDRESS_LEN);
+    put_bytes(&writer, identity->factory, TUNNEL_ADDRESS_LEN);
+    put_u8(&writer, identity->flags);
+    put_u8(&writer, identity->bonds);
+    return writer_finish(&writer);
+}
+
+size_t tunnel_identity_record_encode(const bond_identity_t *identity, uint8_t *out,
+                                     size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_bytes(&writer, identity->address, TUNNEL_ADDRESS_LEN);
+    put_bytes(&writer, identity->ir, BOND_TEXT_KEY_LEN);
+    put_bytes(&writer, identity->er, BOND_TEXT_KEY_LEN);
+    return writer_finish(&writer);
+}
+
+bool tunnel_identity_record_decode(const uint8_t *payload, size_t length,
+                                   bond_identity_t *identity)
+{
+    static const uint8_t zero[TUNNEL_ADDRESS_LEN] = {0};
+    if (length < TUNNEL_IDENTITY_RECORD_LEN || memcmp(payload, zero, TUNNEL_ADDRESS_LEN) == 0) {
+        return false;
+    }
+    memcpy(identity->address, payload, TUNNEL_ADDRESS_LEN);
+    memcpy(identity->ir, payload + TUNNEL_ADDRESS_LEN, BOND_TEXT_KEY_LEN);
+    memcpy(identity->er, payload + TUNNEL_ADDRESS_LEN + BOND_TEXT_KEY_LEN, BOND_TEXT_KEY_LEN);
+    return true;
+}

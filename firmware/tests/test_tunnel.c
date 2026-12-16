@@ -23,7 +23,7 @@
 // =============================================================================
 
 enum {
-    MAX_FRAMES    = 32,
+    MAX_FRAMES    = 64,
     MAX_STREAMS   = 16,
     MAX_NAME      = 32,
     MAX_LINE      = 3 * TUNNEL_MAX_FRAME * 2, // generous: hex doubles the size
@@ -605,6 +605,43 @@ static void settings_lists_read_and_write(void)
     CHECK(used == 6);
 }
 
+static void identity_messages_match_the_vectors(void)
+{
+    uint8_t out[TUNNEL_MAX_PAYLOAD];
+
+    tunnel_identity_t identity = {.active  = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1},
+                                  .factory = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA9},
+                                  .flags   = TUNNEL_IDENTITY_FLAG_IMPORTED |
+                                           TUNNEL_IDENTITY_FLAG_KEYS_READY,
+                                  .bonds = 4};
+    size_t n = tunnel_identity_encode(&identity, out, sizeof out);
+    CHECK(n == TUNNEL_IDENTITY_LEN && payload_is(out, n, "identity"));
+    CHECK(tunnel_identity_encode(&identity, out, TUNNEL_IDENTITY_LEN - 1) == 0);
+
+    bond_identity_t keys = {.address = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1}};
+    for (int i = 0; i < 16; i++) {
+        keys.ir[i] = (uint8_t)i;
+        keys.er[i] = (uint8_t)(0x10 + i);
+    }
+    n = tunnel_identity_record_encode(&keys, out, sizeof out);
+    CHECK(n == TUNNEL_IDENTITY_RECORD_LEN && payload_is(out, n, "identity_record"));
+
+    // IDENTITY_PUSH carries IDENTITY_RECORD's layout.
+    const vector_frame_t *f = vector("identity_push");
+    bond_identity_t       pushed;
+    CHECK(tunnel_identity_record_decode(f->payload, f->payload_length, &pushed));
+    CHECK(memcmp(&pushed, &keys, sizeof keys) == 0);
+    CHECK(!tunnel_identity_record_decode(f->payload, TUNNEL_IDENTITY_RECORD_LEN - 1, &pushed));
+    uint8_t zero_address[TUNNEL_IDENTITY_RECORD_LEN];
+    memcpy(zero_address, f->payload, sizeof zero_address);
+    memset(zero_address, 0, TUNNEL_ADDRESS_LEN);
+    CHECK(!tunnel_identity_record_decode(zero_address, sizeof zero_address, &pushed));
+
+    CHECK(vector("identity_get")->payload_length == 0);
+    f = vector("identity_pushed");
+    CHECK(f->payload_length == 1 && f->payload[0] == TUNNEL_IDENTITY_STORED);
+}
+
 // =============================================================================
 // Entry point
 // =============================================================================
@@ -630,5 +667,6 @@ int main(void)
     RUN_TEST(bad_bond_records_are_refused);
     RUN_TEST(pairing_messages_match_the_vectors);
     RUN_TEST(settings_lists_read_and_write);
+    RUN_TEST(identity_messages_match_the_vectors);
     return test_harness_summary();
 }
