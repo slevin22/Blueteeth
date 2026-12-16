@@ -51,6 +51,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("pages/guide.js", JS),
     asset!("pages/home.js", JS),
     asset!("pages/log.js", JS),
+    asset!("pages/mqtt.js", JS),
     asset!("pages/network.js", JS),
     asset!("pages/nodes.js", JS),
     asset!("pages/pair.js", JS),

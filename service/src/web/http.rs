@@ -475,6 +475,11 @@ impl Window {
         if let Some(answer) = self.lan_answer(&request.method, &request.url, asker) {
             return Reply::Answer(answer);
         }
+        if let Some(answer) =
+            crate::mqtt::web::answer(&self.shared, &request.method, path, &request.body)
+        {
+            return Reply::Answer(answer);
+        }
         if let Some(answer) = tools::answer(&self.shared, &request.method, path, &request.body) {
             return Reply::Answer(answer);
         }

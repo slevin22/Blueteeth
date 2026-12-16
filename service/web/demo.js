@@ -68,6 +68,7 @@ export function createBackend() {
     computers: { default: 'this', when_away: 'fallback' },
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '' },
+    mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'roamba', base_topic: 'roamba', discovery: true, discovery_prefix: 'homeassistant' },
   };
   const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
   const log = [
@@ -429,8 +430,20 @@ export function createBackend() {
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, grace_s: 5 },
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '' },
+    mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'roamba', discovery: true, discovery_prefix: 'homeassistant' },
   });
   const files = { pairings: 0 };
+
+  // Settings → Home Assistant: connected while on with a broker; the password is only ever said to be set.
+  let mqttPassword = 'homeassistant.local:1883:roamba';
+  const mqttView = () => {
+    const m = settings.mqtt;
+    const broker = m.host ? m.host + ':' + m.port : null;
+    const state = !m.enabled ? 'off' : !m.host ? 'no_broker' : m.host === 'homeassistant.local' ? 'connected' : 'waiting';
+    const password = !mqttPassword ? 'none' : mqttPassword === m.host + ':' + m.port + ':' + m.username ? 'set' : 'other_broker';
+    return { state, broker, connected_since: state === 'connected' ? started : null, retry_s: state === 'waiting' ? 8 : null,
+      error: state === 'waiting' ? 'Can’t reach the broker: connection refused' : null, error_at: state === 'waiting' ? new Date().toISOString() : null, password };
+  };
 
   const route = (path) => {
     const [p, q] = path.split('?');
@@ -447,6 +460,7 @@ export function createBackend() {
       const { p, q } = route(path);
       if (p === '/state') return clone(state);
       if (p === '/settings') return clone(settings);
+      if (p === '/mqtt') return mqttView();
       if (p === '/signal') {
         const a = sig[(q.get('device') || '').toUpperCase()] || [];
         const nodes = [];
@@ -503,6 +517,11 @@ export function createBackend() {
         if ('joycon' in body || 'joycon_partner' in body) { const was = d.pair_with; d.pair_with = null; const m = was && state.devices.find((x) => x.address === was); if (m) { m.pair_with = null; m.busid = null; } d.busid = null; }
         recompute();
         return { device: clone(d), applies: 'now' };
+      }
+      if (path === '/mqtt/password' && (method === 'POST' || method === 'DELETE')) {
+        if (method === 'POST' && !settings.mqtt.host) throw Object.assign(new Error('Set the broker’s address first'), { status: 400 });
+        mqttPassword = method === 'POST' && body && body.password ? settings.mqtt.host + ':' + settings.mqtt.port + ':' + settings.mqtt.username : null;
+        return mqttView();
       }
       if (method === 'PATCH' && path === '/settings') {
         const walk = (dst, src) => { for (const [k, v] of Object.entries(src)) { if (!(k in dst)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 }); if (v && typeof v === 'object' && !Array.isArray(v)) walk(dst[k], v); else dst[k] = v; } };

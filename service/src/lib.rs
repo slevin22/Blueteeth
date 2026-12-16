@@ -9,6 +9,7 @@
 //! - [`demo_devices`]: the M2 spike's circle mouse and Xbox 360 pad.
 //! - [`tunnel`]: the protocol between the service and the nodes.
 //! - [`latency`]: report latency from Bluetooth to the host (M3b).
+//! - [`mqtt`]: MQTT control with Home Assistant discovery.
 //! - [`passthrough`]: a Bluetooth HID device presented as a USB HID device.
 //! - [`hid_report`]: finds the controls in a HID report descriptor.
 //! - [`xbox360`]: the wired Xbox 360 controller Windows knows (XInput).
@@ -42,6 +43,7 @@ pub mod firmware;
 pub mod grace;
 pub mod hid_report;
 pub mod latency;
+pub mod mqtt;
 pub mod ota;
 pub mod passthrough;
 pub mod players;

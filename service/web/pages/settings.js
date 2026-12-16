@@ -2,8 +2,9 @@ import { store, patchSettings, emit } from '../api.js';
 import { h, group, slider, field, row, savedBadge, notice, folderNotice } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
+import { mqttRows } from './mqtt.js';
 
-const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['advanced', 'Advanced']];
+const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['mqtt', 'Home Assistant'], ['advanced', 'Advanced']];
 const onOff = [[true, 'On'], [false, 'Off']];
 
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
@@ -67,6 +68,7 @@ function sectionBody(sec, set) {
     ];
   }
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
+  if (sec === 'mqtt') return mqttRows(set);
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
   // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.

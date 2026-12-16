@@ -2451,6 +2451,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ensure_signing_key(&shared);
     host_us(); // starts the clock
     start_window(&shared);
+    roamba::mqtt::start(shared.clone());
 
     let server = Server::new();
     // Loopback only: USB/IP has no authentication.

@@ -203,6 +203,8 @@ pub struct Settings {
     pub computers: Computers,
     /// Advanced.
     pub advanced: Advanced,
+    /// MQTT control and Home Assistant discovery (`crate::mqtt`).
+    pub mqtt: crate::mqtt::MqttSettings,
 }
 
 // =============================================================================
@@ -888,6 +890,7 @@ impl Settings {
             &["normal", "detailed"],
         )?;
         within("advanced.keep_logs_days", a.keep_logs_days, 0, 365)?;
+        self.mqtt.check()?;
         if a.firmware_file.len() > 1024 || a.firmware_file.contains('\0') {
             return Err(SettingsError::Value {
                 field: "advanced.firmware_file".into(),
@@ -982,7 +985,8 @@ fn settings_applies(patch: &Value) -> Applies {
                     | ("network", "latency_warn_ms")
                     | ("players", "slots" | "on_leave" | "pinned_away")
                     | ("pairing", "bootsel_pairing" | "unknown")
-                    | ("computers", "default" | "when_away") => {}
+                    | ("computers", "default" | "when_away")
+                    | ("mqtt", _) => {}
                     ("advanced", "read_reports") => used_at_connect = true,
                     ("advanced", "usbip_port" | "window_port") => at_restart = true,
                     _ => used_now = false,

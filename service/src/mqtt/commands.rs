@@ -1,0 +1,582 @@
+//! Commands over MQTT (docs/mqtt.md):
+//!
+//! | Topic | Payload | Does |
+//! |---|---|---|
+//! | `<base>/node/<serial>/bluetooth/set` | `ON` / `OFF` | the node's Bluetooth |
+//! | `<base>/node/<serial>/command` | `restart` | restarts the node |
+//! | | `identify` | blinks its light |
+//! | | `pair` | pairs the first device in pairing mode it finds |
+//! | `<base>/device/<id>/command` | `reconnect` | unplugs and plugs it in again, in Windows |
+//! | | `reconnect_bluetooth` | its node drops the Bluetooth link so it connects again |
+//! | | `forget` | unpairs it everywhere |
+//! | `<base>/pairing/command` | `start` / `stop` | pairs the first device in pairing mode any room finds / stops |
+//!
+//! Each runs through the same code and checks as the window's API
+//! (`crate::web::http`): the same [`Shared`] methods, the same refusals.
+//! Retained messages are never run (a retained "forget" would run again
+//! at every connect), and every command is logged with where it came from.
+//! Forget and Restart need their own word as payload, which only their
+//! Home Assistant buttons send.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use log::{info, warn};
+use serde_json::Value;
+
+use super::snapshot::Snapshot;
+use super::topics::{valid_id, Topics};
+use crate::tunnel::message::setting;
+use crate::web::pairing::{self, Refused};
+use crate::web::Shared;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// Longest command payload read.
+const MAX_PAYLOAD: usize = 64;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// A command, parsed from its topic and payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Turn a node's Bluetooth on or off.
+    NodeBluetooth {
+        /// The node.
+        serial: String,
+        /// On.
+        on: bool,
+    },
+    /// Restart a node.
+    NodeRestart(String),
+    /// Blink a node's light.
+    NodeIdentify(String),
+    /// Pair the first device in pairing mode this node finds.
+    NodePair(String),
+    /// "Reconnect" a device in Windows.
+    Reconnect(String),
+    /// "Reconnect Bluetooth".
+    ReconnectBluetooth(String),
+    /// Forget a device.
+    Forget(String),
+    /// Pair the first device in pairing mode any node finds.
+    PairStart,
+    /// Stop looking for devices.
+    PairStop,
+}
+
+/// Why a message isn't a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotCommand {
+    /// Not a command topic.
+    Topic,
+    /// Retained: never run.
+    Retained,
+    /// A command topic with a payload it doesn't take.
+    Payload(String),
+}
+
+/// What a command did, for the log and `<base>/result`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// Done (or started).
+    pub ok: bool,
+    /// What happened, in the window's words.
+    pub text: String,
+    /// Start pairing the first device found: `Some(None)` through any
+    /// node, `Some(Some(serial))` through that one.
+    pub auto_pair: Option<Option<String>>,
+    /// The device forgotten (its address), to clear from Home Assistant.
+    pub forgotten: Option<String>,
+}
+
+/// What commands act on: the service ([`Shared`]), or a fake in tests.
+/// Each returns the window's words for what happened, or its refusal.
+pub trait Actions {
+    /// `POST /api/v1/nodes/<serial>/bluetooth`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn node_bluetooth(&self, serial: &str, on: bool) -> Result<String, String>;
+    /// `POST /api/v1/nodes/<serial>/restart` and `/identify`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn node_action(&self, serial: &str, action: u8) -> Result<String, String>;
+    /// `POST /api/v1/devices/<address>/reconnect`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn reconnect(&self, address: &str) -> Result<String, String>;
+    /// `POST /api/v1/devices/<address>/reconnect-bluetooth`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn reconnect_bluetooth(&self, address: &str) -> Result<String, String>;
+    /// `POST /api/v1/devices/<address>/forget`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn forget(&self, address: &str) -> Result<String, String>;
+    /// `POST /api/v1/scan`, on one node or all.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn start_scan(&self, node: Option<&str>) -> Result<String, String>;
+    /// `DELETE /api/v1/scan`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn stop_scan(&self) -> Result<String, String>;
+    /// `POST /api/v1/pair`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String>;
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// The command in a message on `topic`.
+///
+/// # Errors
+/// [`NotCommand`] says why it isn't one.
+pub fn parse(
+    topics: &Topics,
+    topic: &str,
+    payload: &[u8],
+    retained: bool,
+) -> Result<Command, NotCommand> {
+    let rest = topic
+        .strip_prefix(topics.base())
+        .and_then(|r| r.strip_prefix('/'))
+        .ok_or(NotCommand::Topic)?;
+    let levels: Vec<&str> = rest.split('/').collect();
+    let kind = match levels.as_slice() {
+        ["node", serial, "bluetooth", "set"] if valid_id(serial) => Kind::Bluetooth(serial),
+        ["node", serial, "command"] if valid_id(serial) => Kind::Node(serial),
+        ["device", id, "command"] if valid_id(id) => Kind::Device(id),
+        ["pairing", "command"] => Kind::Pairing,
+        _ => return Err(NotCommand::Topic),
+    };
+    if retained {
+        return Err(NotCommand::Retained);
+    }
+    let word = std::str::from_utf8(payload)
+        .ok()
+        .filter(|_| payload.len() <= MAX_PAYLOAD)
+        .map(|w| w.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let bad = || {
+        NotCommand::Payload(
+            String::from_utf8_lossy(&payload[..payload.len().min(MAX_PAYLOAD)]).into_owned(),
+        )
+    };
+    Ok(match (kind, word.as_str()) {
+        (Kind::Bluetooth(serial), "on" | "off") => Command::NodeBluetooth {
+            serial: serial.to_owned(),
+            on: word == "on",
+        },
+        (Kind::Node(serial), "restart") => Command::NodeRestart(serial.to_owned()),
+        (Kind::Node(serial), "identify") => Command::NodeIdentify(serial.to_owned()),
+        (Kind::Node(serial), "pair") => Command::NodePair(serial.to_owned()),
+        (Kind::Device(id), "reconnect") => Command::Reconnect(id.to_owned()),
+        (Kind::Device(id), "reconnect_bluetooth") => Command::ReconnectBluetooth(id.to_owned()),
+        (Kind::Device(id), "forget") => Command::Forget(id.to_owned()),
+        (Kind::Pairing, "start") => Command::PairStart,
+        (Kind::Pairing, "stop") => Command::PairStop,
+        _ => return Err(bad()),
+    })
+}
+
+/// Runs `command` on `actions`, finding the node or device in `snap`, and
+/// logs it with `origin` (the topic and broker it came from).
+pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &str) -> Outcome {
+    let node = |serial: &str| {
+        snap.node(serial)
+            .map(|n| n.room.clone())
+            .ok_or_else(|| format!("No node {serial}"))
+    };
+    let device = |id: &str| {
+        snap.device(id)
+            .map(|d| (d.address.clone(), d.name.clone()))
+            .ok_or_else(|| "No such device".to_owned())
+    };
+    let mut auto_pair = None;
+    let mut forgotten = None;
+    let (what, result): (String, Result<String, String>) = match command {
+        Command::NodeBluetooth { serial, on } => {
+            let state = if *on { "on" } else { "off" };
+            match node(serial) {
+                Ok(room) => (
+                    format!("Bluetooth {state} on the {room} node"),
+                    actions.node_bluetooth(serial, *on),
+                ),
+                Err(e) => (format!("Bluetooth {state} on node {serial}"), Err(e)),
+            }
+        }
+        Command::NodeRestart(serial) | Command::NodeIdentify(serial) => {
+            let (verb, action) = if matches!(command, Command::NodeRestart(_)) {
+                ("restart", setting::RESTART)
+            } else {
+                ("identify", setting::IDENTIFY)
+            };
+            match node(serial) {
+                Ok(room) => (
+                    format!("{verb} the {room} node"),
+                    actions.node_action(serial, action),
+                ),
+                Err(e) => (format!("{verb} node {serial}"), Err(e)),
+            }
+        }
+        Command::NodePair(serial) => match node(serial) {
+            Ok(room) => {
+                let result = actions.start_scan(Some(serial));
+                if result.is_ok() {
+                    auto_pair = Some(Some(serial.clone()));
+                }
+                (format!("pair a device in the {room} room"), result)
+            }
+            Err(e) => (format!("pair a device on node {serial}"), Err(e)),
+        },
+        Command::Reconnect(id) | Command::ReconnectBluetooth(id) | Command::Forget(id) => {
+            let verb = match command {
+                Command::Reconnect(_) => "reconnect",
+                Command::ReconnectBluetooth(_) => "reconnect Bluetooth of",
+                _ => "forget",
+            };
+            match device(id) {
+                Ok((address, name)) => {
+                    let result = match command {
+                        Command::Reconnect(_) => actions.reconnect(&address),
+                        Command::ReconnectBluetooth(_) => actions.reconnect_bluetooth(&address),
+                        _ => {
+                            let result = actions.forget(&address);
+                            if result.is_ok() {
+                                forgotten = Some(address.clone());
+                            }
+                            result
+                        }
+                    };
+                    (format!("{verb} {name}"), result)
+                }
+                Err(e) => (format!("{verb} device {id}"), Err(e)),
+            }
+        }
+        Command::PairStart => {
+            let result = actions.start_scan(None);
+            if result.is_ok() {
+                auto_pair = Some(None);
+            }
+            ("pair a device in any room".into(), result)
+        }
+        Command::PairStop => ("stop pairing".into(), actions.stop_scan()),
+    };
+    match &result {
+        Ok(_) => info!("mqtt: {what}, asked by {origin}"),
+        Err(why) => warn!("mqtt: didn't {what}, asked by {origin}: {why}"),
+    }
+    let ok = result.is_ok();
+    Outcome {
+        ok,
+        text: result.unwrap_or_else(|e| e),
+        auto_pair,
+        forgotten,
+    }
+}
+
+// =============================================================================
+// The service's actions
+// =============================================================================
+
+impl Actions for Shared {
+    fn node_bluetooth(&self, serial: &str, on: bool) -> Result<String, String> {
+        // As `Window::set_node_bluetooth`: refused for a node that can't
+        // turn it off; the wish is saved, then sent now or at connect.
+        if !on && self.model().bluetooth_supported(serial) == Some(false) {
+            return Err("Needs node firmware 0.9.2 — update it from the Firmware page".into());
+        }
+        {
+            let mut config = self.config();
+            let mut next = config.clone();
+            next.set_node_bluetooth(serial, on);
+            if let Some(path) = &self.config_path {
+                next.save(path)
+                    .map_err(|e| format!("couldn't save the settings: {e}"))?;
+            }
+            *config = next;
+        }
+        let sent = self.send_bluetooth(serial, on);
+        Ok(format!(
+            "Bluetooth {}{}",
+            if on { "on" } else { "off" },
+            if sent { "" } else { " when the node connects" }
+        ))
+    }
+
+    fn node_action(&self, serial: &str, action: u8) -> Result<String, String> {
+        Shared::node_action(self, serial, action, None).map_err(refusal)?;
+        Ok(if action == setting::RESTART {
+            "Restarting".into()
+        } else {
+            "Blinking".into()
+        })
+    }
+
+    fn reconnect(&self, address: &str) -> Result<String, String> {
+        Shared::reconnect(self, address).map_err(refusal)?;
+        Ok("Reconnecting".into())
+    }
+
+    fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
+        Shared::reconnect_bluetooth(self, address).map_err(refusal)?;
+        Ok("Reconnecting".into())
+    }
+
+    fn forget(&self, address: &str) -> Result<String, String> {
+        let bytes = pairing::parse(Some(address)).ok_or("No such device")?;
+        let done = self.forget_device(bytes);
+        Ok(format!(
+            "Forgotten: removed from {} node(s) now, {} when they connect",
+            done["nodes_now"], done["nodes_later"]
+        ))
+    }
+
+    fn start_scan(&self, node: Option<&str>) -> Result<String, String> {
+        let nodes = node.map(|n| vec![n.to_owned()]);
+        let started = Shared::start_scan(self, nodes, None).map_err(refusal)?;
+        Ok(format!(
+            "Looking for devices for {} s; the first in pairing mode is paired",
+            started["seconds"]
+        ))
+    }
+
+    fn stop_scan(&self) -> Result<String, String> {
+        let stopped: Value = Shared::stop_scan(self);
+        let _ = stopped;
+        Ok("Stopped looking".into())
+    }
+
+    fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
+        let bytes = pairing::parse(Some(address)).ok_or("Not a Bluetooth address")?;
+        let started = Shared::start_pair(self, bytes, node).map_err(refusal)?;
+        Ok(format!(
+            "Pairing through node {}",
+            started["node"].as_str().unwrap_or("?")
+        ))
+    }
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+enum Kind<'a> {
+    Bluetooth(&'a str),
+    Node(&'a str),
+    Device(&'a str),
+    Pairing,
+}
+
+fn refusal(refused: Refused) -> String {
+    refused.text
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+pub(crate) mod tests {
+    use std::sync::Mutex;
+
+    use super::super::settings::MqttSettings;
+    use super::super::snapshot::tests::{key, state};
+    use super::*;
+
+    /// Records each call; refuses what's in `refuse`.
+    #[derive(Default)]
+    pub(crate) struct Fake {
+        pub calls: Mutex<Vec<String>>,
+        pub refuse: Vec<&'static str>,
+    }
+
+    impl Fake {
+        fn call(&self, what: String) -> Result<String, String> {
+            let refused = self.refuse.iter().any(|r| what.starts_with(r));
+            self.calls.lock().unwrap().push(what);
+            if refused {
+                Err("refused".into())
+            } else {
+                Ok("done".into())
+            }
+        }
+
+        pub(crate) fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Actions for Fake {
+        fn node_bluetooth(&self, serial: &str, on: bool) -> Result<String, String> {
+            self.call(format!("bluetooth {serial} {on}"))
+        }
+        fn node_action(&self, serial: &str, action: u8) -> Result<String, String> {
+            self.call(format!("action {serial} {action:#x}"))
+        }
+        fn reconnect(&self, address: &str) -> Result<String, String> {
+            self.call(format!("reconnect {address}"))
+        }
+        fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
+            self.call(format!("reconnect_bluetooth {address}"))
+        }
+        fn forget(&self, address: &str) -> Result<String, String> {
+            self.call(format!("forget {address}"))
+        }
+        fn start_scan(&self, node: Option<&str>) -> Result<String, String> {
+            self.call(format!("scan {node:?}"))
+        }
+        fn stop_scan(&self) -> Result<String, String> {
+            self.call("stop".into())
+        }
+        fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
+            self.call(format!("pair {address} {node:?}"))
+        }
+    }
+
+    fn topics() -> Topics {
+        Topics::new(&MqttSettings::default())
+    }
+
+    #[test]
+    fn commands_are_parsed_from_topic_and_payload() {
+        let t = topics();
+        let id = key().device_id("4C:B9:9B:11:2A:01");
+        let p = |topic: &str, payload: &str| parse(&t, topic, payload.as_bytes(), false);
+        assert_eq!(
+            p("roamba/node/N1/bluetooth/set", "ON"),
+            Ok(Command::NodeBluetooth {
+                serial: "N1".into(),
+                on: true
+            })
+        );
+        assert_eq!(
+            p("roamba/node/N1/bluetooth/set", " off\n"),
+            Ok(Command::NodeBluetooth {
+                serial: "N1".into(),
+                on: false
+            })
+        );
+        assert_eq!(
+            p("roamba/node/N1/command", "restart"),
+            Ok(Command::NodeRestart("N1".into()))
+        );
+        assert_eq!(
+            p("roamba/node/N1/command", "identify"),
+            Ok(Command::NodeIdentify("N1".into()))
+        );
+        assert_eq!(
+            p("roamba/node/N1/command", "pair"),
+            Ok(Command::NodePair("N1".into()))
+        );
+        let dev = format!("roamba/device/{id}/command");
+        assert_eq!(p(&dev, "reconnect"), Ok(Command::Reconnect(id.clone())));
+        assert_eq!(
+            p(&dev, "reconnect_bluetooth"),
+            Ok(Command::ReconnectBluetooth(id.clone()))
+        );
+        assert_eq!(p(&dev, "FORGET"), Ok(Command::Forget(id.clone())));
+        assert_eq!(p("roamba/pairing/command", "start"), Ok(Command::PairStart));
+        assert_eq!(p("roamba/pairing/command", "stop"), Ok(Command::PairStop));
+
+        // Not commands.
+        assert_eq!(p("roamba/node/N1/state", "x"), Err(NotCommand::Topic));
+        assert_eq!(p("other/pairing/command", "start"), Err(NotCommand::Topic));
+        assert_eq!(
+            p("roamba/node/../command", "restart"),
+            Err(NotCommand::Topic)
+        );
+        // A switch's ON can't forget or restart: those need their own word.
+        assert!(matches!(p(&dev, "ON"), Err(NotCommand::Payload(_))));
+        assert!(matches!(
+            p("roamba/node/N1/command", "ON"),
+            Err(NotCommand::Payload(_))
+        ));
+        assert!(matches!(
+            p("roamba/node/N1/command", &"restart".repeat(20)),
+            Err(NotCommand::Payload(_))
+        ));
+        // Retained commands never run.
+        assert_eq!(parse(&t, &dev, b"forget", true), Err(NotCommand::Retained));
+    }
+
+    #[test]
+    fn commands_go_to_the_right_handler_with_the_address() {
+        let snap = Snapshot::from_state(&state(), &key());
+        let id = key().device_id("4C:B9:9B:11:2A:01");
+        let fake = Fake::default();
+        let go = |c: Command| run(&c, &snap, &fake, "test");
+        assert!(
+            go(Command::NodeBluetooth {
+                serial: "N1".into(),
+                on: false
+            })
+            .ok
+        );
+        assert!(go(Command::NodeRestart("N1".into())).ok);
+        assert!(go(Command::NodeIdentify("N2".into())).ok);
+        let pair_here = go(Command::NodePair("N1".into()));
+        assert_eq!(pair_here.auto_pair, Some(Some("N1".into())));
+        assert!(go(Command::Reconnect(id.clone())).ok);
+        assert!(go(Command::ReconnectBluetooth(id.clone())).ok);
+        let forgot = go(Command::Forget(id.clone()));
+        assert_eq!(forgot.forgotten.as_deref(), Some("4C:B9:9B:11:2A:01"));
+        assert_eq!(go(Command::PairStart).auto_pair, Some(None));
+        assert!(go(Command::PairStop).ok);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                "bluetooth N1 false",
+                "action N1 0x81",
+                "action N2 0x80",
+                "scan Some(\"N1\")",
+                "reconnect 4C:B9:9B:11:2A:01",
+                "reconnect_bluetooth 4C:B9:9B:11:2A:01",
+                "forget 4C:B9:9B:11:2A:01",
+                "scan None",
+                "stop",
+            ]
+        );
+        // Unknown nodes and devices reach no handler.
+        let unknown = go(Command::NodeRestart("NOPE".into()));
+        assert!(!unknown.ok);
+        assert_eq!(unknown.text, "No node NOPE");
+        assert!(!go(Command::Forget("0000".into())).ok);
+        // Another computer's link isn't a node to restart.
+        assert!(!go(Command::NodeRestart("RC0011223344556677".into())).ok);
+        assert_eq!(fake.calls().len(), 9);
+    }
+
+    #[test]
+    fn refusals_are_passed_on_and_start_nothing() {
+        let snap = Snapshot::from_state(&state(), &key());
+        let fake = Fake {
+            refuse: vec!["scan", "forget"],
+            ..Fake::default()
+        };
+        let started = run(&Command::PairStart, &snap, &fake, "test");
+        assert!(!started.ok && started.auto_pair.is_none());
+        assert_eq!(started.text, "refused");
+        let id = key().device_id("4C:B9:9B:11:2A:01");
+        let forgot = run(&Command::Forget(id), &snap, &fake, "test");
+        assert!(!forgot.ok && forgot.forgotten.is_none());
+    }
+}

@@ -59,6 +59,11 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std
 # secret outlives its connection. Approved by the owner 2026-12-16.
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "static_secrets", "precomputed-tables"] }
 zeroize = "1.9.2"
+# MQTT control with Home Assistant discovery (docs/mqtt.md): the client,
+# over TLS with this crate's rustls (`aws-lc-rs`, no second provider) and
+# the system's trusted certificates. Approved by the owner 2026-12-16.
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+rustls-native-certs = "0.8.3"
 # The QR code for the phone address on the Network page, drawn as SVG on
 # this PC (only for addresses the service lists). Approved by the owner
 # 2026-12-16.

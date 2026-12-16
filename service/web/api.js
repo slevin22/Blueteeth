@@ -737,3 +737,7 @@ export function lanQrImage(url) {
     .catch(() => { lanQr[url] = 'failed'; });
   return null;
 }
+
+// ---------- MQTT (Settings → Home Assistant, pages/mqtt.js) ----------
+export function mqttGet() { return backend.get('/mqtt'); }
+export function mqttSend(method, path, body) { return backend.send(method, path, body); }

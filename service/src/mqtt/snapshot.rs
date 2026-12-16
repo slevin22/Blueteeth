@@ -1,0 +1,362 @@
+//! What MQTT publishes, read from the same state the window shows
+//! (`GET /api/v1/state`), so both always agree. Only the fields below are
+//! taken: never Wi-Fi network names, keys, tokens or join codes.
+//!
+//! Words follow the window's glossary (gui-plan §3.1): a node's room is its
+//! name; a node that can't be reached is "Offline: not plugged in" or
+//! "Offline: no Wi-Fi"; a paired device that isn't connected is asleep;
+//! "Classic Bluetooth" and "Bluetooth LE"; a device plays on **This PC** or
+//! another computer.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::time::Instant;
+
+use serde_json::{json, Value};
+
+use super::secrets::IdKey;
+use crate::web::Shared;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// What this computer is called when it has no name of its own.
+pub const THIS_PC: &str = "This PC";
+
+/// Device kinds a "Pair a device" from MQTT may pair, as the BOOTSEL button
+/// does (`protocol/tunnel.md` §17): input devices only.
+const PAIRABLE: &[&str] = &["gamepad", "keyboard", "mouse"];
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// One node (a board; not another computer's link).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeView {
+    /// Its serial number: its id in topics.
+    pub serial: String,
+    /// Its room: the node's name.
+    pub room: String,
+    /// Reachable now.
+    pub online: bool,
+    /// `usb` or `wifi`.
+    pub link: String,
+    /// Its firmware, such as `0.11.1`.
+    pub firmware: Option<String>,
+    /// Devices connected through it.
+    pub devices: u64,
+    /// Its Bluetooth, as it last said (`None`: not known, or it can't say).
+    pub bluetooth: Option<bool>,
+    /// Whether it can pair (firmware 0.10).
+    pub pairing: bool,
+}
+
+/// One paired or connected device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceView {
+    /// Its Bluetooth address: only for running commands, never published.
+    pub address: String,
+    /// Its id in topics and Home Assistant ([`IdKey::device_id`]).
+    pub id: String,
+    /// The name the window shows.
+    pub name: String,
+    /// What it is, such as "DualSense Wireless Controller".
+    pub model: String,
+    /// "Classic Bluetooth" or "Bluetooth LE".
+    pub bluetooth: Option<&'static str>,
+    /// Connected now (else asleep).
+    pub connected: bool,
+    /// The room it's connected in.
+    pub room: Option<String>,
+    /// Its signal at that node, dBm.
+    pub signal: Option<i64>,
+    /// Its battery, percent.
+    pub battery: Option<u64>,
+    /// Its player number.
+    pub player: Option<u64>,
+    /// The computer it plays on: "This PC" or another computer's name.
+    pub plays_on: Option<String>,
+}
+
+/// Everything published, at one moment.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Snapshot {
+    /// This computer's name.
+    pub computer: String,
+    /// The nodes.
+    pub nodes: Vec<NodeView>,
+    /// The devices.
+    pub devices: Vec<DeviceView>,
+    /// A scan for devices to pair is running.
+    pub looking: bool,
+    /// A pairing is under way.
+    pub pairing: bool,
+    /// Devices the scan found that "Pair a device" may pair: in pairing
+    /// mode, not paired yet, input devices; strongest first. Addresses.
+    pub candidates: Vec<String>,
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// The state as the window has it (`GET /api/v1/state`, less the parts
+/// only the window needs). Takes the locks the window takes, in the same
+/// order, briefly.
+#[must_use]
+pub fn read_state(shared: &Shared) -> Value {
+    let config = shared.config();
+    let now = Instant::now();
+    let mut state = shared.model().state_json(&config, &json!({}), now);
+    shared.decorate_state(&mut state, &config, now);
+    shared.decorate_computers(&mut state, &config, now);
+    state
+}
+
+impl Snapshot {
+    /// The parts of `state` MQTT publishes.
+    #[must_use]
+    pub fn from_state(state: &Value, ids: &IdKey) -> Self {
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        let all_nodes = state["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let room_of = |serial: &str| {
+            all_nodes
+                .iter()
+                .find(|n| n["serial"] == serial)
+                .and_then(|n| text(&n["name"]))
+        };
+        let nodes = all_nodes
+            .iter()
+            .filter(|n| !n["computer"].as_bool().unwrap_or(false))
+            .filter_map(|n| {
+                let serial = text(&n["serial"])?;
+                Some(NodeView {
+                    room: text(&n["name"]).unwrap_or_else(|| serial.clone()),
+                    online: n["plugged_in"].as_bool().unwrap_or(false),
+                    link: text(&n["link"]).unwrap_or_else(|| "usb".into()),
+                    firmware: text(&n["firmware"]),
+                    devices: n["devices"].as_u64().unwrap_or(0),
+                    bluetooth: n["bluetooth"]["enabled"].as_bool(),
+                    pairing: n["pairing"].as_bool().unwrap_or(false),
+                    serial,
+                })
+            })
+            .collect();
+        let devices = state["devices"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|d| {
+                let address = text(&d["address"])?;
+                let connected = d["connected"].as_bool().unwrap_or(false);
+                let node = text(&d["node"]).filter(|_| connected);
+                let name = text(&d["label"])
+                    .or_else(|| text(&d["name"]))
+                    .unwrap_or_else(|| "Device".into());
+                let plays_on = connected.then(|| match d["plays_on"].as_str() {
+                    None => THIS_PC.to_owned(),
+                    Some(_) => {
+                        text(&d["plays_on_name"]).unwrap_or_else(|| "another computer".into())
+                    }
+                });
+                Some(DeviceView {
+                    id: ids.device_id(&address),
+                    model: text(&d["family"])
+                        .filter(|f| !f.is_empty())
+                        .or_else(|| text(&d["name"]))
+                        .unwrap_or_default(),
+                    bluetooth: match d["transport"].as_str() {
+                        Some("classic") => Some("Classic Bluetooth"),
+                        Some("le") => Some("Bluetooth LE"),
+                        _ => None,
+                    },
+                    room: node.as_deref().and_then(room_of),
+                    signal: d["rssi"].as_i64().filter(|_| connected),
+                    battery: d["battery"].as_u64().filter(|_| connected),
+                    player: d["player_slot"].as_u64().filter(|&s| s > 0),
+                    plays_on,
+                    connected,
+                    name,
+                    address,
+                })
+            })
+            .collect();
+        let scan = &state["pairing"]["scan"];
+        let looking = scan["running"].as_bool().unwrap_or(false);
+        let pair = &state["pairing"]["pair"];
+        let pairing = !pair.is_null() && pair["result"].is_null();
+        let candidates = scan["results"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|r| {
+                r["pairing_mode"].as_bool().unwrap_or(false)
+                    && !r["known"].as_bool().unwrap_or(true)
+                    && r["kind"].as_str().is_some_and(|k| PAIRABLE.contains(&k))
+            })
+            .filter_map(|r| text(&r["address"]))
+            .collect();
+        let computer = state["computers"]["this"]["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(THIS_PC)
+            .to_owned();
+        Self {
+            computer,
+            nodes,
+            devices,
+            looking,
+            pairing,
+            candidates,
+        }
+    }
+
+    /// The node with this serial.
+    #[must_use]
+    pub fn node(&self, serial: &str) -> Option<&NodeView> {
+        self.nodes.iter().find(|n| n.serial == serial)
+    }
+
+    /// The device with this id.
+    #[must_use]
+    pub fn device(&self, id: &str) -> Option<&DeviceView> {
+        self.devices.iter().find(|d| d.id == id)
+    }
+}
+
+impl NodeView {
+    /// Why it's offline, as the window says it after "Offline: ".
+    #[must_use]
+    pub fn offline_reason(&self) -> Option<&'static str> {
+        (!self.online).then(|| {
+            if self.link == "wifi" {
+                "no Wi-Fi"
+            } else {
+                "not plugged in"
+            }
+        })
+    }
+
+    /// "Online", or "Offline: <reason>".
+    #[must_use]
+    pub fn status(&self) -> String {
+        match self.offline_reason() {
+            None => "Online".into(),
+            Some(why) => format!("Offline: {why}"),
+        }
+    }
+
+    /// "USB" or "Wi-Fi".
+    #[must_use]
+    pub fn link_text(&self) -> &'static str {
+        if self.link == "wifi" {
+            "Wi-Fi"
+        } else {
+            "USB"
+        }
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+pub(crate) mod tests {
+    use super::*;
+
+    /// A state as the window gets it: two nodes (one offline over Wi-Fi),
+    /// another computer's link, a connected pad, an asleep keyboard, and a
+    /// scan that found a pad in pairing mode.
+    pub(crate) fn state() -> Value {
+        json!({
+            "computers": { "this": { "name": "GAMING-PC" }, "join": { "code": "SECRET-JOIN" } },
+            "nodes": [
+                { "serial": "N1", "name": "Living room", "plugged_in": true, "link": "usb",
+                  "firmware": "0.11.1", "devices": 1, "pairing": true,
+                  "wifi": { "ssid": "HomeNet" },
+                  "bluetooth": { "enabled": true, "wanted": true, "supported": true } },
+                { "serial": "N2", "name": "Bedroom", "plugged_in": false, "link": "wifi",
+                  "firmware": "0.9.2", "devices": 0, "pairing": false,
+                  "bluetooth": { "enabled": null, "wanted": true, "supported": true } },
+                { "serial": "RC0011223344556677", "name": "DESK-PC", "plugged_in": true,
+                  "link": "computer", "computer": true, "devices": 0 }
+            ],
+            "devices": [
+                { "address": "4C:B9:9B:11:2A:01", "name": "DualSense Wireless Controller",
+                  "label": "Ana's DualSense", "family": "DualSense", "transport": "classic",
+                  "connected": true, "node": "N1", "rssi": -52, "battery": 80,
+                  "player_slot": 1, "plays_on": null },
+                { "address": "AA:BB:CC:DD:EE:02", "name": "Keyboard", "label": "Keyboard",
+                  "family": "", "transport": "le", "connected": false, "node": "N1",
+                  "rssi": null, "battery": 40, "player_slot": null }
+            ],
+            "pairing": {
+                "scan": { "running": true, "results": [
+                    { "address": "11:22:33:44:55:66", "kind": "gamepad", "pairing_mode": true, "known": false },
+                    { "address": "11:22:33:44:55:77", "kind": "audio", "pairing_mode": true, "known": false },
+                    { "address": "11:22:33:44:55:88", "kind": "gamepad", "pairing_mode": true, "known": true },
+                    { "address": "11:22:33:44:55:99", "kind": "mouse", "pairing_mode": false, "known": false }
+                ] },
+                "pair": null
+            }
+        })
+    }
+
+    pub(crate) fn key() -> IdKey {
+        IdKey::from_bytes([1; 32])
+    }
+
+    #[test]
+    fn the_state_becomes_nodes_and_devices_in_the_glossary_words() {
+        let snap = Snapshot::from_state(&state(), &key());
+        assert_eq!(snap.computer, "GAMING-PC");
+        assert_eq!(snap.nodes.len(), 2, "another computer's link isn't a node");
+        let living = snap.node("N1").unwrap();
+        assert_eq!(
+            (living.status(), living.link_text()),
+            ("Online".into(), "USB")
+        );
+        assert_eq!(living.bluetooth, Some(true));
+        let bedroom = snap.node("N2").unwrap();
+        assert_eq!(bedroom.status(), "Offline: no Wi-Fi");
+        assert_eq!(bedroom.bluetooth, None);
+
+        let pad = &snap.devices[0];
+        assert_eq!(pad.name, "Ana's DualSense");
+        assert_eq!(pad.id, key().device_id("4C:B9:9B:11:2A:01"));
+        assert_eq!(pad.room.as_deref(), Some("Living room"));
+        assert_eq!(pad.bluetooth, Some("Classic Bluetooth"));
+        assert_eq!(
+            (pad.signal, pad.battery, pad.player),
+            (Some(-52), Some(80), Some(1))
+        );
+        assert_eq!(pad.plays_on.as_deref(), Some(THIS_PC));
+
+        let keyboard = &snap.devices[1];
+        assert!(!keyboard.connected);
+        assert_eq!(keyboard.model, "Keyboard");
+        assert_eq!(keyboard.bluetooth, Some("Bluetooth LE"));
+        assert_eq!((keyboard.room.as_deref(), keyboard.battery), (None, None));
+        assert_eq!(keyboard.plays_on, None);
+
+        assert!(snap.looking && !snap.pairing);
+        assert_eq!(snap.candidates, vec!["11:22:33:44:55:66".to_owned()]);
+    }
+
+    #[test]
+    fn a_device_on_another_computer_plays_there() {
+        let mut s = state();
+        s["devices"][0]["plays_on"] = json!("RC0011223344556677");
+        s["devices"][0]["plays_on_name"] = json!("DESK-PC");
+        let snap = Snapshot::from_state(&s, &key());
+        assert_eq!(snap.devices[0].plays_on.as_deref(), Some("DESK-PC"));
+    }
+}
