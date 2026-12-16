@@ -36,6 +36,10 @@ enum {
 
 // Our TLV tag for the stored network ("Roamba WiFi").
 #define WIFI_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'I' << 8) | 'F')
+// The security mode that last joined the stored network ("Roamba WiFi Auth
+// Mode"), one byte: tried first, so a restart doesn't spend 10 s or more on
+// each wrong mode (an update on trial must reach the service in time).
+#define WIFI_MODE_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'A' << 8) | 'M')
 
 // =============================================================================
 // Types
@@ -67,7 +71,9 @@ static const uint32_t WIFI_AUTH_MODES[] = {
 };
 static const char *const WIFI_AUTH_NAMES[] = {"WPA2", "WPA2/WPA3", "WPA3"};
 enum { WIFI_AUTH_COUNT = sizeof WIFI_AUTH_MODES / sizeof WIFI_AUTH_MODES[0] };
-static int wifi_auth_try;
+static int  wifi_auth_try;   // attempts in this round, from wifi_auth_first
+static int  wifi_auth_first; // the mode that last worked (index)
+static bool wifi_auth_loaded;
 static btstack_timer_source_t wifi_timer;
 static bool                   wifi_scanning;
 static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
@@ -76,6 +82,55 @@ static int                    wifi_seen_count;
 // =============================================================================
 // Helpers
 // =============================================================================
+
+// Index into WIFI_AUTH_MODES of this round's attempt.
+static int wifi_auth_index(int attempt)
+{
+    return (wifi_auth_first + attempt) % WIFI_AUTH_COUNT;
+}
+
+static void wifi_mode_load(void)
+{
+    if (wifi_auth_loaded) {
+        return;
+    }
+    wifi_auth_loaded         = true;
+    const btstack_tlv_t *tlv = NULL;
+    void *context            = NULL;
+    uint8_t mode             = 0;
+    btstack_tlv_get_instance(&tlv, &context);
+    if (tlv != NULL && tlv->get_tag(context, WIFI_MODE_TAG, &mode, 1) == 1 && mode < WIFI_AUTH_COUNT) {
+        wifi_auth_first = mode;
+    }
+}
+
+// Remembers the mode that worked (written only when it changes).
+static void wifi_mode_store(int index)
+{
+    if (index == wifi_auth_first) {
+        return;
+    }
+    wifi_auth_first          = index;
+    const btstack_tlv_t *tlv = NULL;
+    void *context            = NULL;
+    uint8_t mode             = (uint8_t)index;
+    btstack_tlv_get_instance(&tlv, &context);
+    if (tlv != NULL) {
+        tlv->store_tag(context, WIFI_MODE_TAG, &mode, 1);
+    }
+}
+
+static void wifi_mode_forget(void)
+{
+    wifi_auth_first          = 0;
+    wifi_auth_loaded         = true;
+    const btstack_tlv_t *tlv = NULL;
+    void *context            = NULL;
+    btstack_tlv_get_instance(&tlv, &context);
+    if (tlv != NULL) {
+        tlv->delete_tag(context, WIFI_MODE_TAG);
+    }
+}
 
 static bool wifi_load(wifi_network_t *network)
 {
@@ -127,7 +182,8 @@ static void wifi_join(void)
     memcpy(password, network.password, network.password_length);
     password[network.password_length] = '\0';
     bool     secured = network.password_length > 0;
-    uint32_t auth    = secured ? WIFI_AUTH_MODES[wifi_auth_try] : CYW43_AUTH_OPEN;
+    wifi_mode_load();
+    uint32_t auth    = secured ? WIFI_AUTH_MODES[wifi_auth_index(wifi_auth_try)] : CYW43_AUTH_OPEN;
 
     memcpy(wifi_ssid, ssid, sizeof ssid);
     wifi_configured = true;
@@ -138,7 +194,7 @@ static void wifi_join(void)
     if (result != 0) {
         printf("[wifi] can't start joining \"%s\" (error %d)\n", wifi_ssid, result);
     } else {
-        printf("[wifi] joining \"%s\" (%s)\n", wifi_ssid, secured ? WIFI_AUTH_NAMES[wifi_auth_try] : "open");
+        printf("[wifi] joining \"%s\" (%s)\n", wifi_ssid, secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open");
     }
 }
 
@@ -212,15 +268,18 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 // Try the next security mode at once; report only the last
                 // mode's failure.
                 printf("[wifi] %s with %s; trying %s\n", wifi_status_text(status),
-                       WIFI_AUTH_NAMES[wifi_auth_try], WIFI_AUTH_NAMES[wifi_auth_try + 1]);
+                       WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)],
+                       WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try + 1)]);
                 wifi_auth_try++;
                 wifi_retry_at_ms = now;
                 goto rejoin;
             }
             if (status < 0) {
-                wifi_auth_try = 0; // after a pause, start over from WPA2
+                wifi_auth_try = 0; // after a pause, start over from the remembered mode
             }
             if (status == CYW43_LINK_UP) {
+                wifi_mode_store(wifi_auth_index(wifi_auth_try));
+                wifi_auth_try = 0; // the next join starts with this mode
                 // Joining can bring back the driver's default power saving
                 // (PM2, up to 200 ms sleeps); latency needs it off.
                 cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
@@ -302,6 +361,7 @@ bool wifi_set(const char *ssid, const char *password)
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_auth_try    = 0;
+    wifi_mode_forget(); // a new network: start from WPA2 again
     wifi_join();
     tunnel_node_wifi_changed();
     return true;
@@ -315,6 +375,7 @@ void wifi_forget(void)
     if (tlv != NULL) {
         tlv->delete_tag(context, WIFI_TAG);
     }
+    wifi_mode_forget();
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_configured  = false;
     wifi_last_status = CYW43_LINK_DOWN;

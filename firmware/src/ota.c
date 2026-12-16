@@ -37,8 +37,10 @@ static uint8_t  ota_page[FLASH_PAGE_SIZE];
 
 // While on trial the bootrom's watchdog restarts into the old image after
 // 16.7 s. Reaching the service over Wi-Fi can take longer than that, so the
-// trial is stretched (by reloading the watchdog) for up to a minute.
-enum { OTA_TRIAL_MS = 60 * 1000, OTA_TRIAL_TICK_MS = 4000 };
+// trial is stretched (by reloading the watchdog) for up to three minutes: a
+// Wi-Fi join can need several tries after a restart (one minute was too
+// short for node B on 0.11.5, which rolled back).
+enum { OTA_TRIAL_MS = 180 * 1000, OTA_TRIAL_TICK_MS = 4000 };
 static btstack_timer_source_t ota_trial_timer;
 static uint32_t               ota_trial_left_ms;
 static void                   ota_trial_tick(btstack_timer_source_t *timer);
