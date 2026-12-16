@@ -1,6 +1,6 @@
 # Roam BT: Bluetooth input roaming for a stationary Windows or Linux PC
 
-**Status:** Design agreed, hardware ordered, nothing built yet.
+**Status (2026-12-16):** built and released as Roam BT 0.1.0 (node firmware 0.11.19 on the owner's two nodes). This plan is kept as the design record; what was built, and what changed on the way, is in `HANDOFF.md`, the `docs/` notes and the progress page (`docs/progress.html`).
 **Coding standards:** see `docs/CODING_STANDARDS.md`; all code must follow it.
 **Purpose of this document:** a handoff for the agent that will build the project. It records what we decided, why, what is still unverified, and the order to build in.
 

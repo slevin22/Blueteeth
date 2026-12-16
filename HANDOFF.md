@@ -2,6 +2,13 @@
 
 Read this first, then `docs/plan.md`, which holds the full design.
 
+## Current state (2026-12-16)
+- **Released:** Roam BT 0.1.0, tag `v0.1.0` on the private repo `slevin22/Roam-BT`: Windows installer (with usbip-win2), `.deb`, `.rpm`, firmware for three boards, signed release manifest. Packaging and release steps: `docs/packaging.md`, `docs/releases.md`.
+- **Renamed** from Roamba on 2026-12-16 (`docs/rename.md` lists what kept the old name for compatibility).
+- **The owner's PC:** the service and tray run from development builds; data in `%ProgramData%\RoamBT` and `%LOCALAPPDATA%\RoamBT`. Both nodes run firmware 0.11.19 over USB.
+- **Open:** the hardware tests on the progress page (`docs/progress.html`); the copyright line in `packaging/LICENSE.txt`; an app icon; an installer signing certificate (optional).
+- The sections below are the build log in order, kept for the reasoning behind decisions.
+
 ## What the project is
 A Bluetooth "roaming" system for a stationary PC. Each room has a USB extender to the PC, with a **Pimoroni Pico Plus 2 W** ("node") plugged into it. All nodes share one Bluetooth identity, so a keyboard, mouse or controller paired once connects in either room. Nodes tunnel raw HID data over USB to a service on the PC, which creates one virtual device per Bluetooth device.
 
