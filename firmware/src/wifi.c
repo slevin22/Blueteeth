@@ -28,6 +28,10 @@ enum {
     WIFI_MAX_PASSWORD = 63,
     WIFI_CHECK_MS     = 1000,  // how often the link state is looked at
     WIFI_RETRY_MS     = 10000, // wait after a failed join before trying again
+    // A join that hasn't finished (joined and got an address) by then is
+    // given up and started again: the driver can sit in "joining" for ever,
+    // seen after an update restart (0.11.1), and only failures were retried.
+    WIFI_JOIN_TIMEOUT_MS = 30000,
 };
 
 // Our TLV tag for the stored network ("Roamba WiFi").
@@ -53,6 +57,7 @@ static bool                   wifi_configured;
 static char                   wifi_ssid[WIFI_MAX_SSID + 1];
 static int                    wifi_last_status = CYW43_LINK_DOWN;
 static uint32_t               wifi_retry_at_ms;
+static uint32_t               wifi_join_started_ms;
 // Scans can't tell WPA2 from WPA3 (the driver reports both as RSN), so a
 // secured network is tried in each mode in turn; the one that works stays.
 static const uint32_t WIFI_AUTH_MODES[] = {
@@ -129,6 +134,7 @@ static void wifi_join(void)
     int result      = cyw43_arch_wifi_connect_async(ssid, network.password_length > 0 ? password : NULL, auth);
     memset(password, 0, sizeof password);
     memset(&network, 0, sizeof network);
+    wifi_join_started_ms = btstack_run_loop_get_time_ms();
     if (result != 0) {
         printf("[wifi] can't start joining \"%s\" (error %d)\n", wifi_ssid, result);
     } else {
@@ -232,6 +238,15 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             if (status < 0 || status == CYW43_LINK_DOWN) {
                 wifi_retry_at_ms = now + WIFI_RETRY_MS;
             }
+        }
+        bool joining = status == CYW43_LINK_JOIN || status == CYW43_LINK_NOIP;
+        if (joining &&
+            (int32_t)(btstack_run_loop_get_time_ms() - wifi_join_started_ms) >= WIFI_JOIN_TIMEOUT_MS) {
+            printf("[wifi] still %s after %d s; starting again\n",
+                   status == CYW43_LINK_JOIN ? "joining" : "waiting for an address",
+                   WIFI_JOIN_TIMEOUT_MS / 1000);
+            cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+            wifi_join(); // restarts the clock
         }
     rejoin:;
         bool failed = status < 0 || status == CYW43_LINK_DOWN;
