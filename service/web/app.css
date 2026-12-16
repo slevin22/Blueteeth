@@ -241,7 +241,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .ncard{display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:16px;border-radius:12px;min-height:220px;background:var(--panel);text-align:left}
 .ncard.sel{background:var(--raised);box-shadow:inset 0 3px 0 var(--text)}
 .ncard.btoff>:not(:first-child){opacity:.55}
-.btbadge{margin-left:auto;height:22px;border:1px solid var(--muted);background:transparent;white-space:nowrap}
+.btbadge{margin-left:auto;height:22px;border:1.5px solid var(--failed);color:var(--failed);background:color-mix(in srgb,var(--failed) 14%,transparent);font-weight:700;white-space:nowrap}
 .dashedcard{border:2px dashed var(--edge);background:none;justify-content:center;gap:8px}
 .slotbar{display:flex;gap:4px;margin:8px 0 2px}
 .slotbar span{flex:1;height:10px;border-radius:3px;background:var(--line)}

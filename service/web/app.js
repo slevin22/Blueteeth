@@ -159,7 +159,9 @@ function helpLink(main) {
 function build() {
   let main;
   if (store.unauthorized && LAN) main = signInPage();
-  else if (store.unauthorized) main = message('Open Roam BT from the tray icon', 'This page can only be opened from the Roam BT tray icon. Double-click the tray icon, or choose Open Roam BT from its menu.');
+  else if (store.unauthorized) main = message('Open Roam BT from the tray icon', 'This page can only be opened from the Roam BT tray icon. Double-click the tray icon, or choose Open Roam BT from its menu.',
+    h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', onclick: () => location.reload() }, 'Refresh')),
+    h('p', { class: 'sm muted' }, 'Refresh helps if the service was busy for a moment. After the service restarts, open the window again from the tray icon.'));
   else if (store.fatal) main = message('Roam BT could not start this page', store.fatal);
   else if (store.down) main = downPage();
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Roam BT service for its state.');
