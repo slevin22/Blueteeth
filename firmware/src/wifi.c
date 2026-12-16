@@ -215,6 +215,13 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 wifi_auth_try = 0; // after a pause, start over from WPA2
             }
             if (status == CYW43_LINK_UP) {
+                // Joining can bring back the driver's default power saving
+                // (PM2, up to 200 ms sleeps); latency needs it off.
+                cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);
+                uint32_t pm = 0;
+                cyw43_wifi_get_pm(&cyw43_state, &pm);
+                printf("[wifi] power saving %s (0x%08lx)\n", pm == CYW43_NO_POWERSAVE_MODE ? "off" : "ON",
+                       (unsigned long)pm);
                 printf("[wifi] connected to \"%s\" as %s\n", wifi_ssid,
                        ip4addr_ntoa(netif_ip4_addr(&cyw43_state.netif[CYW43_ITF_STA])));
             } else {
