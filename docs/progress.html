@@ -33,9 +33,9 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Controllers: 7 of 8 steps done</h1>
-<p class="lede">Step 7 (Switch 2 controllers, node firmware 0.6) is committed. Joy-Con tests are parked for later, as you asked. Now: <b>step 8, Wii U Pro</b>. Updated <b id="upd">2026-12-15, after step 7</b>.</p>
-<div class="meter" aria-hidden="true"><span style="width:87.5%"></span><i style="width:3%"></i></div>
+<h1>Controllers: all 8 steps done</h1>
+<p class="lede">Steps 7 and 8 are committed; node firmware is now <b>0.7.0</b> (built, not flashed). The controller plan is code-complete; <b>hardware tests are parked for you</b>. Updated <b id="upd">2026-12-15, after step 8</b>.</p>
+<div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
 <thead><tr><th>#</th><th>Step</th><th>Status</th><th>Notes</th></tr></thead>
@@ -43,7 +43,7 @@ small{color:var(--muted);font-size:13px}
 </table>
 
 <div class="cols">
-<section><h2>Step 7 tasks (done)</h2><ul id="tasks"></ul></section>
+<section><h2>Steps 7 and 8 tasks (done)</h2><ul id="tasks"></ul></section>
 <section><h2>Tests waiting for you</h2><ul id="tests"></ul></section>
 </div>
 
@@ -62,19 +62,22 @@ const steps=[
 [5,'Switch Pro and Joy-Con pair','done','Presented as a wired Pro Controller; a Joy-Con pair merges into one. Firmware 0.5.1 fixes the Joy-Con connection failure; your test is parked.'],
 [6,'Steam controllers','done','2015 (BLE firmware) and 2026 controllers presented as Xbox 360; lizard mode turned off. Unit-tested only.'],
 [7,'Joy-Con 2, Switch 2 Pro, GameCube','done','Node firmware 0.6 connects them without pairing; presented as a wired Pro Controller, a Joy-Con 2 pair merged. Unit-tested only; your test is parked.'],
-[8,'Wii U Pro as Xbox 360','now','In progress.']];
+[8,'Wii U Pro as Xbox 360','done','Firmware 0.7 answers the Wii binary PIN; Wii Remote protocol run in the service. Unit-tested only (no controller to hand).']];
 const tasks=[
 ['done','Firmware 0.5.1: Joy-Con connect without SET_PROTOCOL'],
 ['done','Firmware 0.6: Switch 2 GATT client (no SMP), relayed as vendor reports'],
 ['done','Service: Switch 2 init, state and rumble conversion, made-up flash'],
 ['done','Joy-Con 2 pairs merge like the original Joy-Con'],
-['done','Tests, lint, docs, commit']];
+['done','Firmware 0.7: Wii binary PIN pairing'],
+['done','Service: Wii U Pro as Xbox 360 (extension init, mode, rumble, lights)'],
+['done','Tests, lint, docs, commits']];
 const tests=[
 ['Joy-Con pair (parked)','docs/tests/switch.md, on firmware 0.5.1 or later (step 5)'],
 ['Joy-Con 2 pair (parked)','docs/tests/switch2.md: flash 0.6, pair L then R, check sticks, gyro, rumble in Steam (step 7)'],
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['632b277','Wii U Pro Controller works as an Xbox 360 controller'],
 ['a4213f2','Switch 2 controllers work as a wired Pro Controller'],
 ['51d8a25','Node connects to Classic HID devices in plain report mode (Joy-Con fix)'],
 ['0baa24b','Steam Controllers work as Xbox 360 controllers'],
