@@ -60,6 +60,34 @@ pub mod kind {
     pub const UPDATE_DONE: u8 = 0x7C;
     pub const BLUETOOTH_SET: u8 = 0x7D;
     pub const BLUETOOTH_STATE: u8 = 0x7E;
+    pub const SCAN_START: u8 = 0x30;
+    pub const SCAN_STOP: u8 = 0x31;
+    pub const SCAN_RESULT: u8 = 0x32;
+    pub const SCAN_DONE: u8 = 0x33;
+    pub const PAIR: u8 = 0x34;
+    pub const PAIR_PROGRESS: u8 = 0x35;
+    pub const PAIR_PROMPT: u8 = 0x36;
+    pub const PAIR_INPUT: u8 = 0x37;
+    pub const PAIR_RESULT: u8 = 0x38;
+    pub const BOND_DELETE: u8 = 0x39;
+    pub const BOND_DELETED: u8 = 0x3A;
+    pub const BONDS_GET: u8 = 0x3B;
+    pub const BOND_RECORD: u8 = 0x3C;
+    pub const BONDS_END: u8 = 0x3D;
+    pub const BOND_PUSH: u8 = 0x3E;
+    pub const BOND_PUSHED: u8 = 0x3F;
+    pub const NODE_SETTINGS: u8 = 0x7F;
+}
+
+/// `NODE_SETTINGS` keys (`protocol/tunnel.md` §13). `0x80` and up are
+/// actions: the node does them and doesn't list them.
+#[allow(missing_docs)] // the names are the documentation
+pub mod setting {
+    pub const MAX_DEVICES: u8 = 0x01;
+    pub const STATUS_LIGHT: u8 = 0x02;
+    pub const TX_POWER: u8 = 0x03;
+    pub const IDENTIFY: u8 = 0x80;
+    pub const RESTART: u8 = 0x81;
 }
 
 /// Longest Wi-Fi network name (SSID), bytes.
@@ -70,6 +98,13 @@ pub const MAX_WIFI_PASSWORD: usize = 63;
 pub const MAX_SCAN_NETWORKS: usize = 24;
 /// `LINK_QUALITY` rssi meaning the node has no reading (§11).
 pub const RSSI_NOT_AVAILABLE: i8 = 127;
+/// The fixed start of a `BOND_RECORD`: transport, address type, address (§12).
+pub const BOND_PREFIX: usize = 8;
+/// Largest `BOND_RECORD` accepted. The firmware's are well under this (an
+/// LE bond is about 54 bytes); the limit only bounds what's kept.
+pub const MAX_BOND_RECORD: usize = 256;
+/// Largest value in one `NODE_SETTINGS` entry (its length is a u8).
+pub const MAX_SETTING_VALUE: usize = 255;
 
 // =============================================================================
 // Types
@@ -218,6 +253,45 @@ pub struct WifiNetwork {
     pub secured: bool,
     /// The 2.4 GHz channel.
     pub channel: u8,
+}
+
+/// One device heard by a node's scan (`SCAN_RESULT`, §12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanResult {
+    /// Classic or LE.
+    pub transport: Transport,
+    /// LE address type (0 for Classic).
+    pub address_type: u8,
+    /// Bluetooth address, most significant byte first.
+    pub address: [u8; 6],
+    /// Signal, dBm.
+    pub rssi: i8,
+    /// Classic class of device (24 bits); 0 for LE.
+    pub class_of_device: u32,
+    /// LE appearance; 0 if none.
+    pub appearance: u16,
+    /// Bit 0: already paired on this node; bit 1: in pairing mode.
+    pub flags: u8,
+    /// The device's name, if heard yet (may be empty).
+    pub name: String,
+}
+
+/// One bond as a node keeps it (`BOND_RECORD`, §12): link keys and all.
+///
+/// The service never reads the key fields, only the fixed prefix
+/// (transport, address type, address), so the bytes are kept as they came.
+/// `Debug` shows only the transport and address, and the bytes are
+/// overwritten with zeros when it's dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BondRecord(Vec<u8>);
+
+/// One entry of a `NODE_SETTINGS` (§13): a key and its value bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSetting {
+    /// The setting (see [`setting`]).
+    pub key: u8,
+    /// Its value, at most [`MAX_SETTING_VALUE`] bytes.
+    pub value: Vec<u8>,
 }
 
 /// A message (§4).
@@ -403,6 +477,98 @@ pub enum Message {
         /// when it has none (see [`Message::link_quality_dbm`]).
         rssi: i8,
     },
+    /// Service → node: look for devices to pair for `seconds` (1–60; 0 is
+    /// the node's default, 20) (firmware 0.10, §12).
+    ScanStart {
+        /// How long.
+        seconds: u8,
+    },
+    /// Service → node: stop looking.
+    ScanStop,
+    /// Node → service: a device heard while looking.
+    ScanResult(ScanResult),
+    /// Node → service: the scan ended.
+    ScanDone {
+        /// 0 time up, 1 stopped, 2 Bluetooth off, 3 busy pairing.
+        status: u8,
+    },
+    /// Service → node: pair this device.
+    Pair {
+        /// Classic or LE.
+        transport: Transport,
+        /// LE address type (0 for Classic).
+        address_type: u8,
+        /// The device's address.
+        address: [u8; 6],
+    },
+    /// Node → service: how a pairing is going.
+    PairProgress {
+        /// The device's address.
+        address: [u8; 6],
+        /// 1 connecting, 2 pairing, 3 reading the device, 4 connected.
+        step: u8,
+    },
+    /// Node → service: the pairing needs the owner.
+    PairPrompt {
+        /// The device's address.
+        address: [u8; 6],
+        /// 1 type this passkey on the device, 2 confirm this number,
+        /// 3 enter the device's passkey.
+        kind: u8,
+        /// The number to show (0 for kind 3).
+        passkey: u32,
+    },
+    /// Service → node: the owner's answer to a `PAIR_PROMPT`.
+    PairInput {
+        /// The device's address.
+        address: [u8; 6],
+        /// 1 accept, 2 reject, 3 passkey.
+        kind: u8,
+        /// The passkey typed (kind 3), else 0.
+        passkey: u32,
+    },
+    /// Node → service: how a pairing ended.
+    PairResult {
+        /// The device's address.
+        address: [u8; 6],
+        /// 0 paired, 1 not found, 2 timed out, 3 refused or wrong passkey,
+        /// 4 busy, 5 Bluetooth off, 6 cancelled, 7 table full.
+        status: u8,
+    },
+    /// Service → node: forget this device (and disconnect it).
+    BondDelete {
+        /// The device's address.
+        address: [u8; 6],
+    },
+    /// Node → service: the answer to `BOND_DELETE`.
+    BondDeleted {
+        /// The device's address.
+        address: [u8; 6],
+        /// 0 forgotten, 1 wasn't paired.
+        status: u8,
+    },
+    /// Service → node: send every bond.
+    BondsGet,
+    /// Node → service: one bond (after `BONDS_GET`, or after a pairing).
+    BondRecord(BondRecord),
+    /// Node → service: every bond was sent.
+    BondsEnd {
+        /// Records sent.
+        count: u8,
+    },
+    /// Service → node: store this bond (replacing one for the same address).
+    BondPush(BondRecord),
+    /// Node → service: the answer to `BOND_PUSH`.
+    BondPushed {
+        /// The device's address.
+        address: [u8; 6],
+        /// 0 stored, 1 table full, 2 malformed.
+        status: u8,
+    },
+    /// Either way (firmware 0.10, §13): node → service, every setting it
+    /// has with its value; service → node, the settings to change and
+    /// actions to do.
+    NodeSettings(Vec<NodeSetting>),
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -422,6 +588,15 @@ pub enum MessageError {
         kind: u8,
         /// The payload's length.
         got: usize,
+    },
+    /// A received payload breaks a limit of its layout (other than being
+    /// short).
+    #[error("type 0x{kind:02X} payload isn't valid: {reason}")]
+    Malformed {
+        /// The frame's type.
+        kind: u8,
+        /// Which limit.
+        reason: &'static str,
     },
     /// A message to send breaks a limit of the protocol.
     #[error("can't send type 0x{kind:02X}: {reason}")]
@@ -560,6 +735,104 @@ impl Drop for WifiPassword {
     }
 }
 
+impl BondRecord {
+    /// A record from its bytes (taken, not copied): `None` unless it has
+    /// the prefix and some key data, and is at most [`MAX_BOND_RECORD`]
+    /// bytes. The bytes are zeroed if refused.
+    #[must_use]
+    pub fn new(mut bytes: Vec<u8>) -> Option<Self> {
+        if bytes.len() > BOND_PREFIX && bytes.len() <= MAX_BOND_RECORD {
+            Some(Self(bytes))
+        } else {
+            bytes.fill(0);
+            std::hint::black_box(&mut bytes);
+            None
+        }
+    }
+
+    /// Classic or LE.
+    #[must_use]
+    pub fn transport(&self) -> Transport {
+        Transport::from_byte(self.0[0])
+    }
+
+    /// LE address type (0 for Classic).
+    #[must_use]
+    pub fn address_type(&self) -> u8 {
+        self.0[1]
+    }
+
+    /// The device's address, most significant byte first.
+    #[must_use]
+    pub fn address(&self) -> [u8; 6] {
+        let mut address = [0; 6];
+        address.copy_from_slice(&self.0[2..BOND_PREFIX]);
+        address
+    }
+
+    /// The whole record, keys included: only for sending it on or storing
+    /// it in the secrets folder.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Its length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Always false (a record has at least its prefix); for clippy.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for BondRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let a = self.address();
+        write!(
+            f,
+            "BondRecord({:?} {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}, ..)",
+            self.transport(),
+            a[0],
+            a[1],
+            a[2],
+            a[3],
+            a[4],
+            a[5]
+        )
+    }
+}
+
+impl Drop for BondRecord {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
+impl Transport {
+    /// The transport byte (`TUNNEL_TRANSPORT_*`).
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        self.to_byte()
+    }
+}
+
+impl NodeSetting {
+    /// A setting with a one-byte value.
+    #[must_use]
+    pub fn byte(key: u8, value: u8) -> Self {
+        Self {
+            key,
+            value: vec![value],
+        }
+    }
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -597,6 +870,23 @@ impl Message {
             Self::BluetoothSet { .. } => kind::BLUETOOTH_SET,
             Self::BluetoothState { .. } => kind::BLUETOOTH_STATE,
             Self::LinkQuality { .. } => kind::LINK_QUALITY,
+            Self::ScanStart { .. } => kind::SCAN_START,
+            Self::ScanStop => kind::SCAN_STOP,
+            Self::ScanResult(_) => kind::SCAN_RESULT,
+            Self::ScanDone { .. } => kind::SCAN_DONE,
+            Self::Pair { .. } => kind::PAIR,
+            Self::PairProgress { .. } => kind::PAIR_PROGRESS,
+            Self::PairPrompt { .. } => kind::PAIR_PROMPT,
+            Self::PairInput { .. } => kind::PAIR_INPUT,
+            Self::PairResult { .. } => kind::PAIR_RESULT,
+            Self::BondDelete { .. } => kind::BOND_DELETE,
+            Self::BondDeleted { .. } => kind::BOND_DELETED,
+            Self::BondsGet => kind::BONDS_GET,
+            Self::BondRecord(_) => kind::BOND_RECORD,
+            Self::BondsEnd { .. } => kind::BONDS_END,
+            Self::BondPush(_) => kind::BOND_PUSH,
+            Self::BondPushed { .. } => kind::BOND_PUSHED,
+            Self::NodeSettings(_) => kind::NODE_SETTINGS,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -781,6 +1071,93 @@ impl Message {
                 dev: c.u8()?,
                 rssi: i8::from_le_bytes([c.u8()?]),
             },
+            kind::SCAN_START => Self::ScanStart { seconds: c.u8()? },
+            kind::SCAN_STOP => Self::ScanStop,
+            kind::SCAN_RESULT => {
+                let transport = Transport::from_byte(c.u8()?);
+                let address_type = c.u8()?;
+                let address = c.array()?;
+                let rssi = i8::from_le_bytes([c.u8()?]);
+                let [a, b, d] = c.array::<3>()?;
+                let class_of_device = u32::from_le_bytes([a, b, d, 0]);
+                let appearance = c.u16()?;
+                let flags = c.u8()?;
+                let name_length = usize::from(c.u8()?);
+                let name = String::from_utf8_lossy(c.take(name_length)?).into_owned();
+                Self::ScanResult(ScanResult {
+                    transport,
+                    address_type,
+                    address,
+                    rssi,
+                    class_of_device,
+                    appearance,
+                    flags,
+                    name,
+                })
+            }
+            kind::SCAN_DONE => Self::ScanDone { status: c.u8()? },
+            kind::PAIR => Self::Pair {
+                transport: Transport::from_byte(c.u8()?),
+                address_type: c.u8()?,
+                address: c.array()?,
+            },
+            kind::PAIR_PROGRESS => Self::PairProgress {
+                address: c.array()?,
+                step: c.u8()?,
+            },
+            kind::PAIR_PROMPT => Self::PairPrompt {
+                address: c.array()?,
+                kind: c.u8()?,
+                passkey: c.u32()?,
+            },
+            kind::PAIR_INPUT => Self::PairInput {
+                address: c.array()?,
+                kind: c.u8()?,
+                passkey: c.u32()?,
+            },
+            kind::PAIR_RESULT => Self::PairResult {
+                address: c.array()?,
+                status: c.u8()?,
+            },
+            kind::BOND_DELETE => Self::BondDelete {
+                address: c.array()?,
+            },
+            kind::BOND_DELETED => Self::BondDeleted {
+                address: c.array()?,
+                status: c.u8()?,
+            },
+            kind::BONDS_GET => Self::BondsGet,
+            kind::BOND_RECORD | kind::BOND_PUSH => {
+                // Opaque: the whole payload is the record, so a longer one
+                // from later firmware is kept as it is.
+                if payload.len() <= BOND_PREFIX {
+                    return Err(c.too_short());
+                }
+                let record = BondRecord::new(payload.to_vec()).ok_or(MessageError::Malformed {
+                    kind,
+                    reason: "bond record over 256 bytes",
+                })?;
+                if kind == kind::BOND_RECORD {
+                    Self::BondRecord(record)
+                } else {
+                    Self::BondPush(record)
+                }
+            }
+            kind::BONDS_END => Self::BondsEnd { count: c.u8()? },
+            kind::BOND_PUSHED => Self::BondPushed {
+                address: c.array()?,
+                status: c.u8()?,
+            },
+            kind::NODE_SETTINGS => {
+                let mut settings = Vec::new();
+                while !c.bytes.is_empty() {
+                    let key = c.u8()?;
+                    let length = usize::from(c.u8()?);
+                    let value = c.take(length)?.to_vec();
+                    settings.push(NodeSetting { key, value });
+                }
+                Self::NodeSettings(settings)
+            }
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -978,6 +1355,79 @@ impl Message {
             Self::LinkQuality { dev, rssi } => {
                 out.push(*dev);
                 out.extend_from_slice(&rssi.to_le_bytes());
+            }
+            Self::ScanStart { seconds } => out.push(*seconds),
+            Self::ScanStop | Self::BondsGet => {}
+            Self::ScanResult(result) => {
+                let name_length = u8::try_from(result.name.len())
+                    .map_err(|_| invalid(kind, "name over 255 bytes"))?;
+                if result.class_of_device > 0x00FF_FFFF {
+                    return Err(invalid(kind, "class of device over 24 bits"));
+                }
+                out.extend_from_slice(&[result.transport.to_byte(), result.address_type]);
+                out.extend_from_slice(&result.address);
+                out.extend_from_slice(&result.rssi.to_le_bytes());
+                out.extend_from_slice(&result.class_of_device.to_le_bytes()[..3]);
+                out.extend_from_slice(&result.appearance.to_le_bytes());
+                out.push(result.flags);
+                out.push(name_length);
+                out.extend_from_slice(result.name.as_bytes());
+            }
+            Self::ScanDone { status } => out.push(*status),
+            Self::Pair {
+                transport,
+                address_type,
+                address,
+            } => {
+                out.extend_from_slice(&[transport.to_byte(), *address_type]);
+                out.extend_from_slice(address);
+            }
+            Self::PairProgress {
+                address,
+                step: value,
+            }
+            | Self::PairResult {
+                address,
+                status: value,
+            }
+            | Self::BondDeleted {
+                address,
+                status: value,
+            }
+            | Self::BondPushed {
+                address,
+                status: value,
+            } => {
+                out.extend_from_slice(address);
+                out.push(*value);
+            }
+            Self::PairPrompt {
+                address,
+                kind: prompt,
+                passkey,
+            }
+            | Self::PairInput {
+                address,
+                kind: prompt,
+                passkey,
+            } => {
+                out.extend_from_slice(address);
+                out.push(*prompt);
+                out.extend_from_slice(&passkey.to_le_bytes());
+            }
+            Self::BondDelete { address } => out.extend_from_slice(address),
+            Self::BondRecord(record) | Self::BondPush(record) => {
+                out.extend_from_slice(record.as_bytes());
+            }
+            Self::BondsEnd { count } => out.push(*count),
+            Self::NodeSettings(settings) => {
+                for setting in settings {
+                    let length = u8::try_from(setting.value.len())
+                        .map_err(|_| invalid(kind, "setting value over 255 bytes"))?;
+                    out.push(setting.key);
+                    out.push(length);
+                    out.extend_from_slice(&setting.value);
+                }
             }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
@@ -1200,5 +1650,224 @@ mod tests {
             ],
         };
         assert!(too_many.encode().is_err());
+    }
+
+    const ADDRESS: [u8; 6] = [0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C];
+
+    #[test]
+    fn scan_messages_match_the_layout() {
+        let start = Message::ScanStart { seconds: 20 };
+        assert_eq!(start.kind(), 0x30);
+        assert_eq!(start.encode().unwrap(), [20]);
+        assert_eq!(Message::decode(kind::SCAN_START, &[20]).unwrap(), start);
+        assert_eq!(Message::ScanStop.kind(), 0x31);
+        assert!(Message::ScanStop.encode().unwrap().is_empty());
+
+        // Classic, public, -60 dBm, class 0x002508 (gamepad), no appearance,
+        // flags 0b10 (pairing mode), name "Pro".
+        let payload = [
+            1, 0, 0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C, 0xC4, 0x08, 0x25, 0x00, 0x00, 0x00, 0x02, 3,
+            b'P', b'r', b'o',
+        ];
+        let result = Message::decode(kind::SCAN_RESULT, &payload).unwrap();
+        assert_eq!(
+            result,
+            Message::ScanResult(ScanResult {
+                transport: Transport::Classic,
+                address_type: 0,
+                address: ADDRESS,
+                rssi: -60,
+                class_of_device: 0x00_2508,
+                appearance: 0,
+                flags: 2,
+                name: "Pro".into(),
+            })
+        );
+        assert_eq!(result.kind(), 0x32);
+        assert_eq!(result.encode().unwrap(), payload);
+        // LE with an appearance (0x03C4 gamepad), no name yet.
+        let le = [2, 1, 1, 2, 3, 4, 5, 6, 0xB0, 0, 0, 0, 0xC4, 0x03, 0x03, 0];
+        let Message::ScanResult(le) = Message::decode(kind::SCAN_RESULT, &le).unwrap() else {
+            panic!("not a scan result");
+        };
+        assert_eq!(
+            (
+                le.transport,
+                le.address_type,
+                le.rssi,
+                le.appearance,
+                le.flags
+            ),
+            (Transport::Le, 1, -80, 0x03C4, 3)
+        );
+        assert!(le.name.is_empty());
+        assert!(
+            Message::decode(kind::SCAN_RESULT, &payload[..18]).is_err(),
+            "name cut short"
+        );
+        assert!(Message::decode(kind::SCAN_RESULT, &payload[..14]).is_err());
+
+        assert_eq!(
+            Message::decode(kind::SCAN_DONE, &[3]).unwrap(),
+            Message::ScanDone { status: 3 }
+        );
+        assert!(Message::decode(kind::SCAN_DONE, &[]).is_err());
+    }
+
+    #[test]
+    fn pairing_messages_match_the_layout() {
+        let pair = Message::Pair {
+            transport: Transport::Le,
+            address_type: 1,
+            address: ADDRESS,
+        };
+        assert_eq!(pair.kind(), 0x34);
+        let payload = pair.encode().unwrap();
+        assert_eq!(payload, [2, 1, 0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C]);
+        assert_eq!(Message::decode(kind::PAIR, &payload).unwrap(), pair);
+
+        let mut progress = ADDRESS.to_vec();
+        progress.push(3);
+        assert_eq!(
+            Message::decode(kind::PAIR_PROGRESS, &progress).unwrap(),
+            Message::PairProgress {
+                address: ADDRESS,
+                step: 3
+            }
+        );
+        // Kind 2 (confirm), passkey 123456 = 0x0001E240.
+        let mut prompt = ADDRESS.to_vec();
+        prompt.extend_from_slice(&[2, 0x40, 0xE2, 0x01, 0x00]);
+        let decoded = Message::decode(kind::PAIR_PROMPT, &prompt).unwrap();
+        assert_eq!(
+            decoded,
+            Message::PairPrompt {
+                address: ADDRESS,
+                kind: 2,
+                passkey: 123_456
+            }
+        );
+        assert_eq!(decoded.encode().unwrap(), prompt);
+        assert!(Message::decode(kind::PAIR_PROMPT, &prompt[..10]).is_err());
+
+        let input = Message::PairInput {
+            address: ADDRESS,
+            kind: 3,
+            passkey: 999_999,
+        };
+        assert_eq!(input.kind(), 0x37);
+        let mut expected = ADDRESS.to_vec();
+        expected.extend_from_slice(&[3, 0x3F, 0x42, 0x0F, 0x00]);
+        assert_eq!(input.encode().unwrap(), expected);
+
+        let mut result = ADDRESS.to_vec();
+        result.push(0);
+        assert_eq!(
+            Message::decode(kind::PAIR_RESULT, &result).unwrap(),
+            Message::PairResult {
+                address: ADDRESS,
+                status: 0
+            }
+        );
+        assert!(Message::decode(kind::PAIR_RESULT, &ADDRESS).is_err());
+    }
+
+    #[test]
+    fn bond_messages_match_the_layout_and_hide_keys() {
+        let delete = Message::BondDelete { address: ADDRESS };
+        assert_eq!(delete.kind(), 0x39);
+        assert_eq!(delete.encode().unwrap(), ADDRESS);
+        let mut deleted = ADDRESS.to_vec();
+        deleted.push(1);
+        assert_eq!(
+            Message::decode(kind::BOND_DELETED, &deleted).unwrap(),
+            Message::BondDeleted {
+                address: ADDRESS,
+                status: 1
+            }
+        );
+        assert_eq!(Message::BondsGet.kind(), 0x3B);
+        assert!(Message::BondsGet.encode().unwrap().is_empty());
+        assert_eq!(
+            Message::decode(kind::BONDS_END, &[4]).unwrap(),
+            Message::BondsEnd { count: 4 }
+        );
+        let mut pushed = ADDRESS.to_vec();
+        pushed.push(2);
+        assert_eq!(
+            Message::decode(kind::BOND_PUSHED, &pushed).unwrap(),
+            Message::BondPushed {
+                address: ADDRESS,
+                status: 2
+            }
+        );
+
+        // A Classic record: prefix, then key type and a 16-byte link key.
+        let mut bytes = vec![1, 0];
+        bytes.extend_from_slice(&ADDRESS);
+        bytes.push(4);
+        bytes.extend_from_slice(&[0x5A; 16]);
+        let Message::BondRecord(record) = Message::decode(kind::BOND_RECORD, &bytes).unwrap()
+        else {
+            panic!("not a bond record");
+        };
+        assert_eq!(record.transport(), Transport::Classic);
+        assert_eq!(record.address_type(), 0);
+        assert_eq!(record.address(), ADDRESS);
+        assert_eq!(record.as_bytes(), bytes.as_slice());
+        let debug = format!("{:?}", Message::BondRecord(record.clone()));
+        assert!(debug.contains("98:B6:E9:01:02:7C"), "{debug}");
+        assert!(
+            !debug.contains("90") && !debug.contains("5A"),
+            "no key in Debug: {debug}"
+        );
+        let push = Message::BondPush(record);
+        assert_eq!(push.kind(), 0x3E);
+        assert_eq!(push.encode().unwrap(), bytes);
+        assert_eq!(Message::decode(kind::BOND_PUSH, &bytes).unwrap(), push);
+
+        // Just the prefix, or nothing, is too short; over 256 bytes isn't kept.
+        assert!(matches!(
+            Message::decode(kind::BOND_RECORD, &bytes[..8]),
+            Err(MessageError::TooShort { .. })
+        ));
+        assert!(matches!(
+            Message::decode(kind::BOND_RECORD, &[0; 257]),
+            Err(MessageError::Malformed { .. })
+        ));
+        assert!(Message::decode(kind::BOND_RECORD, &[0; 256]).is_ok());
+        assert!(BondRecord::new(vec![1; 8]).is_none());
+    }
+
+    #[test]
+    fn node_settings_match_the_layout() {
+        // Most devices 4, light on, transmit power -4 dBm.
+        let payload = [0x01, 1, 4, 0x02, 1, 1, 0x03, 1, 0xFC];
+        let decoded = Message::decode(kind::NODE_SETTINGS, &payload).unwrap();
+        assert_eq!(
+            decoded,
+            Message::NodeSettings(vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 4),
+                NodeSetting::byte(setting::STATUS_LIGHT, 1),
+                NodeSetting::byte(setting::TX_POWER, 0xFC),
+            ])
+        );
+        assert_eq!(decoded.kind(), 0x7F);
+        assert_eq!(decoded.encode().unwrap(), payload);
+        // Actions: identify 5 s; restart has no value.
+        let actions = Message::NodeSettings(vec![
+            NodeSetting::byte(setting::IDENTIFY, 5),
+            NodeSetting {
+                key: setting::RESTART,
+                value: Vec::new(),
+            },
+        ]);
+        assert_eq!(actions.encode().unwrap(), [0x80, 1, 5, 0x81, 0]);
+        assert_eq!(
+            Message::decode(kind::NODE_SETTINGS, &[]).unwrap(),
+            Message::NodeSettings(Vec::new())
+        );
+        assert!(Message::decode(kind::NODE_SETTINGS, &[0x01, 2, 4]).is_err());
+        assert!(Message::decode(kind::NODE_SETTINGS, &[0x01]).is_err());
     }
 }

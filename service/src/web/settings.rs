@@ -193,6 +193,11 @@ pub struct NodeSettings {
     /// §10). Only written to the file when off.
     #[serde(skip_serializing_if = "is_true")]
     pub bluetooth: bool,
+    /// Signal correction for where the node sits, dB (-20 to 20), added to
+    /// what it hears when choosing the node that pairs a device (gui-plan
+    /// §5.4 "RSSI offset"). Only written when not 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub signal_offset_db: i8,
 }
 
 /// The whole settings file.
@@ -340,6 +345,7 @@ impl Default for NodeSettings {
         Self {
             name: None,
             bluetooth: true,
+            signal_offset_db: 0,
         }
     }
 }
@@ -497,6 +503,28 @@ impl Config {
         }
     }
 
+    /// Sets a node's room name; `None` or blank goes back to the default.
+    pub fn set_node_name(&mut self, serial: &str, name: Option<&str>) {
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        self.nodes.entry(serial.to_owned()).or_default().name = name.map(str::to_owned);
+        self.drop_default_node(serial);
+    }
+
+    /// Sets a node's signal correction, dB.
+    pub fn set_node_signal_offset(&mut self, serial: &str, offset: i8) {
+        self.nodes
+            .entry(serial.to_owned())
+            .or_default()
+            .signal_offset_db = offset;
+        self.drop_default_node(serial);
+    }
+
+    fn drop_default_node(&mut self, serial: &str) {
+        if self.nodes.get(serial) == Some(&NodeSettings::default()) {
+            self.nodes.remove(serial);
+        }
+    }
+
     /// Devices to pass through as they are: `VID:PID` pairs from the
     /// advanced settings. Entries that don't parse are skipped (they were
     /// checked on the way in).
@@ -543,6 +571,11 @@ fn merged<T: Serialize + for<'de> Deserialize<'de>>(
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if takes a reference
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if takes a reference
+fn is_zero(value: &i8) -> bool {
+    *value == 0
 }
 
 fn merge(target: &mut Value, patch: &Value) {
@@ -744,6 +777,7 @@ mod tests {
             NodeSettings {
                 name: Some("Living room".into()),
                 bluetooth: true,
+                signal_offset_db: -6,
             },
         );
         config.nodes.insert(
@@ -751,6 +785,7 @@ mod tests {
             NodeSettings {
                 name: None,
                 bluetooth: false,
+                signal_offset_db: 0,
             },
         );
         let text = toml::to_string_pretty(&config).unwrap();
@@ -784,6 +819,21 @@ mod tests {
         assert_eq!(config.node_name("N2").as_deref(), Some("Hall"), "name kept");
         let old = Config::from_toml("[nodes.N3]\nname = \"Den\"\n").unwrap();
         assert!(old.node_bluetooth("N3"), "files from before default to on");
+    }
+
+    #[test]
+    fn node_names_and_corrections_are_kept_and_dropped_when_default() {
+        let mut config = Config::default();
+        config.set_node_name("N1", Some("  Kitchen "));
+        config.set_node_signal_offset("N1", 4);
+        assert_eq!(config.node_name("N1").as_deref(), Some("Kitchen"));
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("signal_offset_db = 4"), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        config.set_node_name("N1", Some(" "));
+        assert_eq!(config.node_name("N1"), None);
+        config.set_node_signal_offset("N1", 0);
+        assert!(config.nodes.is_empty(), "nothing left to keep");
     }
 
     #[test]

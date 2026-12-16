@@ -27,12 +27,13 @@ use serde_json::{json, Value};
 use super::assets;
 use super::boards;
 use super::logs::line_json;
+use super::pairing::{self, NodeChange, Refused};
 use super::settings::Config;
 use super::time::rfc3339;
 use super::token;
 use super::Shared;
 use crate::firmware::version_text;
-use crate::tunnel::message::{Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
+use crate::tunnel::message::{setting, Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
 
 // =============================================================================
 // Constants
@@ -147,8 +148,25 @@ pub enum Route {
     /// `POST /api/v1/boards/<drive>/flash`: install Roamba on a board in
     /// boot mode (the drive ID in capitals).
     FlashBoard(String),
-    /// An API action that isn't built yet.
-    NotYet,
+    /// `POST /api/v1/devices/<address>/forget`: unpair it everywhere.
+    ForgetDevice(String),
+    /// `POST /api/v1/scan`: look for devices to pair.
+    StartScan,
+    /// `DELETE /api/v1/scan`: stop looking.
+    StopScan,
+    /// `POST /api/v1/pair`: pair a device the scan found.
+    Pair,
+    /// `DELETE /api/v1/pair`: clear a finished pairing, or reject a prompt.
+    DismissPair,
+    /// `POST /api/v1/pair/input`: answer a passkey prompt.
+    PairInput,
+    /// `POST /api/v1/nodes/<serial>/settings`: room name, signal
+    /// correction and the node's own settings.
+    NodeSettings(String),
+    /// `POST /api/v1/nodes/<serial>/identify`: blink its light.
+    IdentifyNode(String),
+    /// `POST /api/v1/nodes/<serial>/restart`.
+    RestartNode(String),
     /// A known path with the wrong method.
     WrongMethod,
     /// Nothing here.
@@ -287,7 +305,34 @@ impl Window {
                 ),
                 Err(e) => error(409, &e.to_string()),
             },
-            Route::NotYet => error(501, "not available yet"),
+            Route::ForgetDevice(address) => match pairing::parse(Some(&address)) {
+                Some(bytes) => ok(&self.shared.forget_device(bytes)),
+                None => error(404, "not found"),
+            },
+            Route::StartScan => self.start_scan(&request.body),
+            Route::StopScan => ok(&self.shared.stop_scan()),
+            Route::Pair => self.pair(&request.body),
+            Route::DismissPair => refusable(self.shared.dismiss_pair(), 200),
+            Route::PairInput => self.pair_input(&request.body),
+            Route::NodeSettings(serial) => self.node_settings(&serial, &request.body),
+            Route::IdentifyNode(serial) => {
+                #[derive(serde::Deserialize, Default)]
+                struct Identify {
+                    seconds: Option<u8>,
+                }
+                let Ok(body) = optional_body::<Identify>(&request.body) else {
+                    return Reply::Answer(error(400, "send {\"seconds\": 1 to 30} or nothing"));
+                };
+                refusable(
+                    self.shared
+                        .node_action(&serial, setting::IDENTIFY, body.seconds),
+                    202,
+                )
+            }
+            Route::RestartNode(serial) => refusable(
+                self.shared.node_action(&serial, setting::RESTART, None),
+                202,
+            ),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
         })
@@ -304,8 +349,10 @@ impl Window {
         let available = self.shared.firmware().ok().map(|f| f.version_text());
         let config = self.shared.config();
         let model = self.shared.model();
-        let mut state = model.state_json(&config, &service, Instant::now());
+        let now = Instant::now();
+        let mut state = model.state_json(&config, &service, now);
         drop(model);
+        self.shared.decorate_state(&mut state, &config, now);
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state
@@ -446,6 +493,80 @@ impl Window {
         }))
     }
 
+    fn start_scan(&self, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(deny_unknown_fields)]
+        struct Scan {
+            nodes: Option<Vec<String>>,
+            seconds: Option<u8>,
+        }
+        let Ok(scan) = optional_body::<Scan>(body) else {
+            return error(
+                400,
+                "send {\"nodes\": [serials] or null, \"seconds\": 1 to 60}",
+            );
+        };
+        if let Some(nodes) = &scan.nodes {
+            if nodes.is_empty() || nodes.len() > 16 || !nodes.iter().all(|n| valid_serial(n)) {
+                return error(400, "nodes: 1 to 16 node serials, or null for all");
+            }
+        }
+        refusable(self.shared.start_scan(scan.nodes, scan.seconds), 202)
+    }
+
+    fn pair(&self, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pair {
+            address: String,
+            node: Option<String>,
+        }
+        let Ok(pair) = serde_json::from_slice::<Pair>(body) else {
+            return error(
+                400,
+                "send {\"address\": \"AA:BB:CC:DD:EE:FF\", \"node\": serial or null}",
+            );
+        };
+        let Some(address) = parse_address(&pair.address).and_then(|a| pairing::parse(Some(&a)))
+        else {
+            return error(400, "address: AA:BB:CC:DD:EE:FF");
+        };
+        if pair.node.as_deref().is_some_and(|n| !valid_serial(n)) {
+            return error(
+                400,
+                "node: a node serial, or null for the one that hears it best",
+            );
+        }
+        refusable(self.shared.start_pair(address, pair.node.as_deref()), 202)
+    }
+
+    fn pair_input(&self, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            answer: String,
+            passkey: Option<u32>,
+        }
+        let Ok(input) = serde_json::from_slice::<Input>(body) else {
+            return error(
+                400,
+                "send {\"answer\": \"accept\" | \"reject\" | \"passkey\", \"passkey\": 123456}",
+            );
+        };
+        refusable(self.shared.pair_input(&input.answer, input.passkey), 202)
+    }
+
+    fn node_settings(&self, serial: &str, body: &[u8]) -> Answer {
+        let change: NodeChange = match serde_json::from_slice(body) {
+            Ok(change) => change,
+            Err(e) => return error(400, &format!("not a valid change: {e}")),
+        };
+        if change == NodeChange::default() {
+            return error(400, "nothing to change");
+        }
+        refusable(self.shared.change_node(serial, &change), 200)
+    }
+
     fn send_wifi(&self, serial: &str, message: Message, what: &str) -> Answer {
         match self.shared.send_wifi_setup(serial, message) {
             Ok(()) => {
@@ -504,14 +625,30 @@ pub fn route(method: &str, url: &str) -> Route {
                 Some(address) => only("PATCH", Route::PatchDevice(address)),
                 None => Route::NotFound,
             },
-            ["devices", address, "forget"] if parse_address(address).is_some() => {
-                only("POST", Route::NotYet)
-            }
+            ["devices", address, "forget"] => match parse_address(address) {
+                Some(address) => only("POST", Route::ForgetDevice(address)),
+                None => Route::NotFound,
+            },
             ["scan"] => match method {
-                "POST" | "DELETE" => Route::NotYet,
+                "POST" => Route::StartScan,
+                "DELETE" => Route::StopScan,
                 _ => Route::WrongMethod,
             },
-            ["pair"] => only("POST", Route::NotYet),
+            ["pair"] => match method {
+                "POST" => Route::Pair,
+                "DELETE" => Route::DismissPair,
+                _ => Route::WrongMethod,
+            },
+            ["pair", "input"] => only("POST", Route::PairInput),
+            ["nodes", serial, "settings"] if valid_serial(serial) => {
+                only("POST", Route::NodeSettings((*serial).to_owned()))
+            }
+            ["nodes", serial, "identify"] if valid_serial(serial) => {
+                only("POST", Route::IdentifyNode((*serial).to_owned()))
+            }
+            ["nodes", serial, "restart"] if valid_serial(serial) => {
+                only("POST", Route::RestartNode((*serial).to_owned()))
+            }
             ["boards", drive, "flash"] if boards::valid_drive(drive) => {
                 only("POST", Route::FlashBoard(drive.to_ascii_uppercase()))
             }
@@ -639,6 +776,22 @@ fn json_answer(status: u16, value: &Value) -> Answer {
         content_type: Some(JSON),
         headers: Vec::new(),
         body: value.to_string().into_bytes(),
+    }
+}
+
+/// A JSON body that may be left out (empty means the defaults).
+fn optional_body<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, ()> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(body).map_err(|_| ())
+}
+
+/// A pairing or node answer: `status` with the value, or the refusal.
+fn refusable(result: Result<Value, Refused>, status: u16) -> Answer {
+    match result {
+        Ok(value) => json_answer(status, &value),
+        Err(refused) => error(refused.status, &refused.text),
     }
 }
 
@@ -898,11 +1051,32 @@ mod tests {
         );
         assert_eq!(route("PATCH", "/api/v1/devices/nope"), Route::NotFound);
         assert_eq!(
-            route("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/forget"),
-            Route::NotYet
+            route("POST", "/api/v1/devices/aa:BB:CC:DD:EE:FF/forget"),
+            Route::ForgetDevice("AA:BB:CC:DD:EE:FF".into())
         );
-        assert_eq!(route("POST", "/api/v1/scan"), Route::NotYet);
-        assert_eq!(route("POST", "/api/v1/pair"), Route::NotYet);
+        assert_eq!(
+            route("POST", "/api/v1/devices/nope/forget"),
+            Route::NotFound
+        );
+        assert_eq!(route("POST", "/api/v1/scan"), Route::StartScan);
+        assert_eq!(route("DELETE", "/api/v1/scan"), Route::StopScan);
+        assert_eq!(route("POST", "/api/v1/pair"), Route::Pair);
+        assert_eq!(route("DELETE", "/api/v1/pair"), Route::DismissPair);
+        assert_eq!(route("POST", "/api/v1/pair/input"), Route::PairInput);
+        assert_eq!(route("GET", "/api/v1/pair/input"), Route::WrongMethod);
+        assert_eq!(
+            route("POST", "/api/v1/nodes/N1/settings"),
+            Route::NodeSettings("N1".into())
+        );
+        assert_eq!(
+            route("POST", "/api/v1/nodes/N1/identify"),
+            Route::IdentifyNode("N1".into())
+        );
+        assert_eq!(
+            route("POST", "/api/v1/nodes/N1/restart"),
+            Route::RestartNode("N1".into())
+        );
+        assert_eq!(route("POST", "/api/v1/nodes/a.b/restart"), Route::NotFound);
         assert_eq!(
             route("POST", "/api/v1/nodes/2307/update"),
             Route::UpdateNode("2307".into())
@@ -1271,6 +1445,278 @@ mod tests {
     }
 
     #[test]
+    fn pairing_bond_sync_forget_and_node_settings_end_to_end() {
+        use crate::tunnel::message::{kind as msg, BondRecord, NodeSetting, ScanResult, Transport};
+        use crate::web::model::Link;
+        use std::sync::mpsc::{channel, Receiver};
+
+        let dir = std::env::temp_dir().join(format!("roamba-pair-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        shared.load_bonds(Some(dir.join("bonds.bin")));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let call = |method: &str, url: &str, body: &str| {
+            let a = answer(w.handle(&request(method, url, &[AUTH], body)));
+            (a.status, body_or_null(&a))
+        };
+        fn body_or_null(a: &Answer) -> Value {
+            serde_json::from_slice(&a.body).unwrap_or(Value::Null)
+        }
+        let drain = |rx: &Receiver<Message>| -> Vec<Message> { rx.try_iter().collect() };
+        let connect = |serial: &str, firmware: [u8; 3]| {
+            let (tx, rx) = channel();
+            shared.node_attached(serial, tx);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, firmware, 1, 5);
+            shared.radio_hello(serial, firmware);
+            rx
+        };
+        const PAD: [u8; 6] = [0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C];
+        let mut key_bytes = vec![1, 0];
+        key_bytes.extend_from_slice(&PAD);
+        key_bytes.push(4);
+        key_bytes.extend_from_slice(&[0xA7; 16]);
+        let record = BondRecord::new(key_bytes.clone()).unwrap();
+
+        // An old node is skipped; two new ones sync (nothing to sync yet).
+        let old = connect("OLD", [0, 9, 5]);
+        assert!(drain(&old).is_empty());
+        let a = connect("A", [0, 10, 0]);
+        let b = connect("B", [0, 10, 0]);
+        assert_eq!(drain(&a), vec![Message::BondsGet]);
+        assert_eq!(drain(&b), vec![Message::BondsGet]);
+        for node in ["A", "B"] {
+            assert!(shared
+                .radio_message(node, Message::BondsEnd { count: 0 })
+                .is_none());
+        }
+
+        // Scan on all nodes: the old one is skipped.
+        let (status, scan) = call("POST", "/api/v1/scan", "");
+        assert_eq!(status, 202, "{scan}");
+        assert_eq!(scan["nodes"], json!(["A", "B"]));
+        assert_eq!(scan["skipped"][0]["node"], "OLD");
+        assert_eq!(drain(&a), vec![Message::ScanStart { seconds: 20 }]);
+        assert_eq!(call("POST", "/api/v1/scan", r#"{"nodes": []}"#).0, 400);
+        assert_eq!(call("POST", "/api/v1/scan", r#"{"nodes": ["OLD"]}"#).0, 409);
+        drain(&b);
+        let heard = |rssi: i8| {
+            Message::ScanResult(ScanResult {
+                transport: Transport::Classic,
+                address_type: 0,
+                address: PAD,
+                rssi,
+                class_of_device: 0x00_2508,
+                appearance: 0,
+                flags: 2,
+                name: "Joy-Con (R)".into(),
+            })
+        };
+        shared.radio_message("A", heard(-70));
+        shared.radio_message("B", heard(-55));
+        let state = w.state_json();
+        assert_eq!(state["features"]["pairing"], true);
+        let result = &state["pairing"]["scan"]["results"][0];
+        assert_eq!(result["best"], "B");
+        assert_eq!(result["name"], "Joy-Con (R)");
+
+        // Pair: B hears it best.
+        assert_eq!(
+            call("POST", "/api/v1/pair", r#"{"address": "nope"}"#).0,
+            400
+        );
+        let (status, pair) = call(
+            "POST",
+            "/api/v1/pair",
+            r#"{"address": "98:b6:e9:01:02:7c"}"#,
+        );
+        assert_eq!((status, &pair["node"]), (202, &json!("B")));
+        assert_eq!(
+            drain(&b),
+            vec![Message::Pair {
+                transport: Transport::Classic,
+                address_type: 0,
+                address: PAD
+            }]
+        );
+        assert_eq!(
+            drain(&a),
+            vec![Message::ScanStop],
+            "the other node stops looking"
+        );
+        shared.radio_message(
+            "B",
+            Message::PairPrompt {
+                address: PAD,
+                kind: 2,
+                passkey: 42,
+            },
+        );
+        assert_eq!(w.state_json()["pairing"]["pair"]["prompt"]["passkey"], 42);
+        assert_eq!(
+            call("POST", "/api/v1/pair/input", r#"{"answer": "accept"}"#).0,
+            202
+        );
+        assert_eq!(
+            drain(&b),
+            vec![Message::PairInput {
+                address: PAD,
+                kind: 1,
+                passkey: 0
+            }]
+        );
+        shared.radio_message(
+            "B",
+            Message::PairResult {
+                address: PAD,
+                status: 0,
+            },
+        );
+        shared.radio_message("B", Message::BondRecord(record.clone()));
+        assert_eq!(
+            drain(&a),
+            vec![Message::BondPush(record.clone())],
+            "copied to A"
+        );
+        shared.radio_message(
+            "A",
+            Message::BondPushed {
+                address: PAD,
+                status: 0,
+            },
+        );
+        let state = w.state_json();
+        assert_eq!(state["pairing"]["pair"]["result"], "paired");
+        assert_eq!(state["pairing"]["pair"]["copied_to"], 1);
+        let device = &state["devices"][0];
+        assert_eq!(device["address"], "98:B6:E9:01:02:7C");
+        assert_eq!(device["name"], "Joy-Con (R)", "known from its bond");
+        assert_eq!(device["paired"], json!({"on": 2, "of": 2}));
+        // No key material anywhere the window sees, nor in the log.
+        let text = state.to_string();
+        assert!(
+            !text.contains("a7") && !text.contains("A7") && !text.contains("167"),
+            "{text}"
+        );
+        assert!(shared
+            .logs
+            .after(0)
+            .iter()
+            .all(|l| !l.text.contains("a7a7")));
+        assert_eq!(call("DELETE", "/api/v1/pair", "").0, 200);
+        assert_eq!(w.state_json()["pairing"]["pair"], Value::Null);
+
+        // The master copy is on disk, and a restart reads it back.
+        let reread = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        reread.load_bonds(Some(dir.join("bonds.bin")));
+        assert_eq!(reread.bonds().entry(&PAD).unwrap().record, record);
+
+        // Forget: A is told now; B is offline and told when it's back, and
+        // its listing doesn't bring the bond back.
+        shared.node_detached("B");
+        let (status, forgot) = call("POST", "/api/v1/devices/98:B6:E9:01:02:7C/forget", "");
+        assert_eq!(status, 200);
+        assert_eq!(
+            forgot,
+            json!({"forgotten": true, "nodes_now": 1, "nodes_later": 1})
+        );
+        assert_eq!(drain(&a), vec![Message::BondDelete { address: PAD }]);
+        assert_eq!(w.state_json()["devices"], json!([]), "hidden");
+        let b = connect("B", [0, 10, 0]);
+        assert_eq!(
+            drain(&b),
+            vec![Message::BondDelete { address: PAD }, Message::BondsGet]
+        );
+        shared.radio_message("B", Message::BondRecord(record));
+        assert_eq!(drain(&b), vec![Message::BondDelete { address: PAD }]);
+        shared.radio_message("B", Message::BondsEnd { count: 1 });
+        shared.radio_message(
+            "A",
+            Message::BondDeleted {
+                address: PAD,
+                status: 0,
+            },
+        );
+        shared.radio_message(
+            "B",
+            Message::BondDeleted {
+                address: PAD,
+                status: 0,
+            },
+        );
+        assert!(!shared.bonds().forgetting(&PAD));
+        assert!(shared.bonds().entry(&PAD).is_none());
+
+        // Node settings: only once the node has listed them.
+        let url = "/api/v1/nodes/A/settings";
+        let (status, refusal) = call("POST", url, r#"{"max_devices": 3}"#);
+        assert_eq!(status, 409);
+        assert_eq!(refusal["error"], pairing::NEEDS_FIRMWARE);
+        shared.radio_message(
+            "A",
+            Message::NodeSettings(vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 4),
+                NodeSetting::byte(setting::STATUS_LIGHT, 1),
+            ]),
+        );
+        let node = w.state_json()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["serial"] == "A")
+            .cloned()
+            .unwrap();
+        assert_eq!(node["settings"]["max_devices"], 4);
+        assert_eq!(node["max_devices"], 4);
+        assert_eq!(node["settings"]["tx_power_dbm"], Value::Null);
+        assert_eq!(call("POST", url, r#"{"max_devices": 9}"#).0, 400);
+        assert_eq!(
+            call("POST", url, r#"{"tx_power_dbm": 4}"#).0,
+            409,
+            "not listed"
+        );
+        assert_eq!(call("POST", url, r#"{"colour": 4}"#).0, 400);
+        assert_eq!(call("POST", url, "{}").0, 400);
+        let (status, changed) = call(
+            "POST",
+            url,
+            r#"{"max_devices": 3, "status_light": false, "name": "Kitchen", "signal_offset_db": -4}"#,
+        );
+        assert_eq!((status, &changed["applies"]), (200, &json!("now")));
+        assert_eq!(
+            drain(&a),
+            vec![Message::NodeSettings(vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 3),
+                NodeSetting::byte(setting::STATUS_LIGHT, 0),
+            ])]
+        );
+        assert_eq!(shared.config().node_name("A").as_deref(), Some("Kitchen"));
+        assert_eq!(shared.config().nodes["A"].signal_offset_db, -4);
+        assert_eq!(call("POST", url, r#"{"name": null}"#).0, 200);
+        assert_eq!(shared.config().node_name("A"), None);
+        assert_eq!(call("POST", "/api/v1/nodes/A/identify", "").0, 202);
+        assert_eq!(
+            drain(&a),
+            vec![Message::NodeSettings(vec![NodeSetting::byte(
+                setting::IDENTIFY,
+                10
+            )])]
+        );
+        assert_eq!(call("POST", "/api/v1/nodes/A/restart", "").0, 202);
+        assert_eq!(drain(&a)[0].encode().unwrap(), vec![0x81, 0]);
+        assert_eq!(call("POST", "/api/v1/nodes/OLD/restart", "").0, 409);
+        shared.radio_refused("A", msg::NODE_SETTINGS);
+        assert_eq!(call("POST", "/api/v1/nodes/A/identify", "").0, 409);
+        let unauthorised = answer(w.handle(&request("POST", "/api/v1/scan", &[], "")));
+        assert_eq!(unauthorised.status, 401);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn flashing_a_board_needs_the_token_and_a_board() {
         let w = window();
         let url = "/api/v1/boards/E/flash";
@@ -1293,11 +1739,12 @@ mod tests {
     #[test]
     fn other_answers() {
         let w = window();
-        let not_yet = answer(w.handle(&request("POST", "/api/v1/scan", &[AUTH], "")));
-        assert_eq!(
-            (not_yet.status, body(&not_yet)),
-            (501, json!({"error": "not available yet"}))
-        );
+        let no_nodes = answer(w.handle(&request("POST", "/api/v1/scan", &[AUTH], "")));
+        assert_eq!(no_nodes.status, 409);
+        assert!(body(&no_nodes)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("No node is connected"));
         let mut big = request("PATCH", "/api/v1/settings", &[AUTH], "");
         big.body_too_large = true;
         assert_eq!(answer(w.handle(&big)).status, 413);

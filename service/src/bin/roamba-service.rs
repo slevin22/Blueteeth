@@ -24,6 +24,10 @@
 //! service's address (`NET_SETUP`). A node on Wi-Fi runs exactly as on USB.
 //! USB always wins: a Wi-Fi connection from a node already connected is
 //! refused, and a node found on USB while on Wi-Fi has its Wi-Fi link closed.
+//!
+//! Nodes on firmware 0.10 or later also pair from the window, keep their
+//! bonds in step with the master copy in the secrets folder, and take
+//! settings (protocol/tunnel.md §12-13, `roamba::web::pairing`).
 
 #![forbid(unsafe_code)]
 
@@ -50,6 +54,7 @@ use roamba::profile::switch::Pair;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
+use roamba::tunnel::bonds::BOND_FILE;
 use roamba::tunnel::keys::KeyStore;
 use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
@@ -667,6 +672,12 @@ fn run_session(
             let actions = updater.on_message(message, Instant::now());
             apply_update(node, &mut update, actions, &outputs, &options.shared);
         }
+        // Pairing, bonds and node settings (protocol/tunnel.md §12-13).
+        let message = match message.map(|m| options.shared.radio_message(node, m)) {
+            Ok(Some(message)) => Ok(message),
+            Ok(None) => continue,
+            Err(e) => Err(e),
+        };
         match message {
             Ok(Message::Hello(hello)) => {
                 let event = options.shared.model().node_hello(
@@ -697,6 +708,7 @@ fn run_session(
                 }
                 can_net_setup = !wifi && hello.firmware >= NET_SETUP_FIRMWARE;
                 next_net_setup = Instant::now();
+                options.shared.radio_hello(node, hello.firmware);
             }
             Ok(Message::NetSetupDone { status }) => {
                 if status == 0 {
@@ -752,6 +764,7 @@ fn run_session(
                     release(server, attach, node, dev.dev, &old, &mut pairs); // announced again
                 }
                 requests.forget(dev.dev);
+                options.shared.bond_name(dev.address, &dev.name);
                 let choices = options.shared.choices_for(&options.choices, &dev);
                 if let Some(joined) = join_pair(node, &dev, &outputs, &choices, &pairs) {
                     show_connected(options, node, &dev, &joined);
@@ -856,6 +869,11 @@ fn run_session(
                 );
                 if frame_type == kind::BLUETOOTH_SET {
                     options.shared.model().node_bluetooth_refused(node);
+                }
+                if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type)
+                    || frame_type == kind::NODE_SETTINGS
+                {
+                    options.shared.radio_refused(node, frame_type);
                 }
             }
             Ok(Message::LinkQuality { dev, rssi }) => {
@@ -1130,6 +1148,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Capture::install(logs.clone())?;
     let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
     let options = parse_options(shared.clone())?;
+    shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
     host_us(); // starts the clock
     start_window(&shared);
 

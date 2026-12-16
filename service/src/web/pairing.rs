@@ -1,0 +1,1623 @@
+//! Pairing from the window, forgetting, bond sync and node settings
+//! (`protocol/tunnel.md` §12–13, docs/gui-plan.md §4.2–4.3, §5.5).
+//!
+//! - **Scan:** `SCAN_START` to the chosen nodes; their `SCAN_RESULT`s merge
+//!   per address, with the signal each node hears.
+//! - **Pair:** `PAIR` to the node that hears the device best (its signal
+//!   plus the node's signal correction), or the one chosen; its progress,
+//!   passkey prompts and result are kept for the window.
+//! - **Bonds:** the master copy ([`BondBook`]) is synced with each node at
+//!   its `HELLO`, and after each pairing; Forget sends `BOND_DELETE` to every
+//!   node, now or when it connects. Records never leave the service except
+//!   to a node.
+//! - **Node settings:** each node's last `NODE_SETTINGS`, and changes and
+//!   actions (identify, restart) sent to it.
+//!
+//! Everything here is in [`Radio`] (no I/O, tested directly) plus methods on
+//! [`Shared`] that send the frames and keep the bond file.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
+
+use log::{debug, info, warn};
+use serde_json::{json, Value};
+
+use super::model::address_text;
+use super::settings::Config;
+use super::Shared;
+use crate::tunnel::bonds::{Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK};
+use crate::tunnel::message::{kind, setting, Message, NodeSetting, ScanResult, Transport};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// The first firmware that pairs, syncs bonds and has node settings.
+pub const PAIRING_FIRMWARE: [u8; 3] = [0, 10, 0];
+
+/// What the window says for a node too old for these.
+pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it from the Firmware box";
+
+/// A scan with no `SCAN_DONE` this long after its time is over.
+const SCAN_GRACE: Duration = Duration::from_secs(5);
+
+/// A pairing with no `PAIR_RESULT` this long is given up on (the node's own
+/// limit is 30 s, 60 s while a prompt waits).
+const PAIR_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// A signal older than this doesn't count for choosing the node that pairs.
+const SIGNAL_FRESH: Duration = Duration::from_secs(30);
+
+/// Most devices kept from one scan.
+const MAX_FOUND: usize = 64;
+
+/// Longest a node may blink for Identify, s.
+const MAX_IDENTIFY_S: u8 = 30;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// One node's signal for a device heard while scanning.
+#[derive(Debug, Clone)]
+struct Heard {
+    rssi: i8,
+    at: Instant,
+    paired_here: bool,
+}
+
+/// A device heard while scanning, merged across nodes.
+#[derive(Debug, Clone)]
+struct Found {
+    transport: Transport,
+    address_type: u8,
+    name: String,
+    class_of_device: u32,
+    appearance: u16,
+    pairing_mode: bool,
+    heard: BTreeMap<String, Heard>,
+}
+
+/// The scan the owner started.
+#[derive(Debug, Clone)]
+struct Scan {
+    started: Instant,
+    seconds: u8,
+    /// The nodes asked, and how each ended (`None` while it looks).
+    nodes: BTreeMap<String, Option<&'static str>>,
+    found: BTreeMap<Address, Found>,
+}
+
+/// A pairing the owner started.
+#[derive(Debug, Clone)]
+struct PairJob {
+    address: Address,
+    node: String,
+    name: String,
+    kind: &'static str,
+    started: Instant,
+    step: u8,
+    /// The prompt waiting: kind and passkey.
+    prompt: Option<(u8, u32)>,
+    /// How it ended.
+    result: Option<&'static str>,
+}
+
+/// What each node can do and its last settings.
+#[derive(Debug, Clone, Default)]
+struct NodeRadio {
+    /// Takes pairing and bond messages: `None` until its firmware is known.
+    pairing: Option<bool>,
+    /// Its last `NODE_SETTINGS` (`None`: it never sent one).
+    settings: Option<Vec<NodeSetting>>,
+    /// It answered `NODE_SETTINGS` with `ERROR`.
+    settings_refused: bool,
+}
+
+/// The scan, the pairing and each node's pairing support and settings.
+#[derive(Debug, Default)]
+pub struct Radio {
+    scan: Option<Scan>,
+    pair: Option<PairJob>,
+    nodes: BTreeMap<String, NodeRadio>,
+}
+
+/// A change to a node's settings, from the window.
+#[derive(Debug, Default, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeChange {
+    /// Room name (kept by the service); `null` or empty for the default.
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    pub name: Option<Option<String>>,
+    /// Signal correction for where the node sits, dB (kept by the service).
+    pub signal_offset_db: Option<i8>,
+    /// Most devices at once (sent to the node).
+    pub max_devices: Option<u8>,
+    /// Status light on or off (sent to the node).
+    pub status_light: Option<bool>,
+    /// Bluetooth transmit power, dBm (sent to the node; after a restart).
+    pub tx_power_dbm: Option<i8>,
+}
+
+/// `Option<Option<T>>` that tells a missing field from `null`.
+mod double_option {
+    use serde::{Deserialize, Deserializer};
+
+    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        Option::<T>::deserialize(deserializer).map(Some)
+    }
+}
+
+/// Why a window request about pairing or a node wasn't done: an HTTP status
+/// and the words the window shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// HTTP status.
+    pub status: u16,
+    /// The words.
+    pub text: String,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn refused(status: u16, text: impl Into<String>) -> Refused {
+    Refused {
+        status,
+        text: text.into(),
+    }
+}
+
+/// What kind of device a scan result is, from its class of device (Classic),
+/// appearance (LE) or name: `gamepad`, `keyboard`, `mouse`, `audio` or
+/// `other`.
+#[must_use]
+pub fn device_kind(class_of_device: u32, appearance: u16, name: &str) -> &'static str {
+    let major = (class_of_device >> 8) & 0x1F;
+    if major == 0x05 {
+        // Peripheral: bits 7-6 of the minor class say keyboard or pointer,
+        // bits 5-2 joystick or gamepad.
+        let minor = (class_of_device >> 2) & 0x3F;
+        match minor & 0x0F {
+            1 | 2 => return "gamepad",
+            _ => {}
+        }
+        match minor >> 4 {
+            1 | 3 => return "keyboard",
+            2 => return "mouse",
+            _ => {}
+        }
+    } else if major == 0x04 {
+        return "audio";
+    }
+    match appearance {
+        0x03C1 => return "keyboard",
+        0x03C2 => return "mouse",
+        0x03C3 | 0x03C4 => return "gamepad",
+        0x0940..=0x097F | 0x0840..=0x087F => return "audio",
+        _ => {}
+    }
+    let lower = name.to_ascii_lowercase();
+    if [
+        "controller",
+        "joy-con",
+        "gamepad",
+        "dualsense",
+        "dualshock",
+        "joystick",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+    {
+        "gamepad"
+    } else if lower.contains("keyboard") {
+        "keyboard"
+    } else if lower.contains("mouse") || lower.contains("mx master") {
+        "mouse"
+    } else {
+        "other"
+    }
+}
+
+fn transport_text(transport: Transport) -> &'static str {
+    match transport {
+        Transport::Classic => "classic",
+        Transport::Le => "le",
+        Transport::Other(_) => "other",
+    }
+}
+
+fn scan_done_text(status: u8) -> &'static str {
+    match status {
+        0 => "done",
+        1 => "stopped",
+        2 => "bluetooth_off",
+        3 => "busy",
+        _ => "failed",
+    }
+}
+
+fn pair_result_text(status: u8) -> &'static str {
+    match status {
+        0 => "paired",
+        1 => "not_found",
+        2 => "timed_out",
+        3 => "refused",
+        4 => "busy",
+        5 => "bluetooth_off",
+        6 => "cancelled",
+        7 => "table_full",
+        _ => "failed",
+    }
+}
+
+fn prompt_text(kind: u8) -> &'static str {
+    match kind {
+        1 => "display",
+        2 => "confirm",
+        _ => "enter",
+    }
+}
+
+fn age_s(at: Instant, now: Instant) -> u64 {
+    now.saturating_duration_since(at).as_secs()
+}
+
+fn setting_u8(settings: &[NodeSetting], key: u8) -> Option<u8> {
+    settings
+        .iter()
+        .find(|s| s.key == key)
+        .and_then(|s| s.value.first().copied())
+}
+
+/// A `NODE_SETTINGS` list as the window shows it: only what the node lists.
+fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
+    let list = node.and_then(|n| n.settings.as_deref());
+    let refused = node.is_some_and(|n| n.settings_refused);
+    let supported = match (list, firmware) {
+        (Some(_), _) => Some(true),
+        _ if refused => Some(false),
+        (None, Some(f)) if f < PAIRING_FIRMWARE => Some(false),
+        _ => None,
+    };
+    let list = list.unwrap_or_default();
+    json!({
+        "supported": supported,
+        "keys": list.iter().map(|s| s.key).collect::<Vec<_>>(),
+        "max_devices": setting_u8(list, setting::MAX_DEVICES),
+        "status_light": setting_u8(list, setting::STATUS_LIGHT).map(|v| v != 0),
+        "tx_power_dbm": setting_u8(list, setting::TX_POWER).map(|v| i8::from_le_bytes([v])),
+    })
+}
+
+impl Found {
+    fn from_result(result: &ScanResult) -> Self {
+        Self {
+            transport: result.transport,
+            address_type: result.address_type,
+            name: String::new(),
+            class_of_device: 0,
+            appearance: 0,
+            pairing_mode: false,
+            heard: BTreeMap::new(),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        device_kind(self.class_of_device, self.appearance, &self.name)
+    }
+
+    /// The node that hears it best, with each node's correction added, among
+    /// `usable` nodes and fresh readings.
+    fn best(
+        &self,
+        now: Instant,
+        offset: &dyn Fn(&str) -> i8,
+        usable: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        self.heard
+            .iter()
+            .filter(|(node, h)| now.saturating_duration_since(h.at) <= SIGNAL_FRESH && usable(node))
+            .max_by_key(|(node, h)| i16::from(h.rssi) + i16::from(offset(node)))
+            .map(|(node, _)| node.clone())
+    }
+}
+
+// =============================================================================
+// Public API: the radio state
+// =============================================================================
+
+impl Radio {
+    fn node(&mut self, serial: &str) -> &mut NodeRadio {
+        self.nodes.entry(serial.to_owned()).or_default()
+    }
+
+    /// A node said `HELLO`: whether it can pair is known now.
+    pub fn hello(&mut self, serial: &str, firmware: [u8; 3]) {
+        let node = self.node(serial);
+        node.pairing = Some(firmware >= PAIRING_FIRMWARE);
+        if firmware < PAIRING_FIRMWARE {
+            node.settings = None;
+        }
+        node.settings_refused = false;
+    }
+
+    /// Whether a node takes pairing messages: `None` until known.
+    #[must_use]
+    pub fn pairing_supported(&self, serial: &str) -> Option<bool> {
+        self.nodes.get(serial).and_then(|n| n.pairing)
+    }
+
+    /// A node answered one of ours with `ERROR` (unknown type): it's older
+    /// than its version said, or built without these.
+    pub fn refused(&mut self, serial: &str, frame_type: u8) {
+        let node = self.node(serial);
+        if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type) {
+            node.pairing = Some(false);
+            if let Some(scan) = &mut self.scan {
+                if let Some(state) = scan.nodes.get_mut(serial) {
+                    *state = Some("old_firmware");
+                }
+            }
+        } else if frame_type == kind::NODE_SETTINGS {
+            node.settings_refused = true;
+            node.settings = None;
+        }
+    }
+
+    /// A node's session ended: its scan and pairing end with it.
+    pub fn gone(&mut self, serial: &str) {
+        if let Some(scan) = &mut self.scan {
+            if let Some(state) = scan.nodes.get_mut(serial) {
+                state.get_or_insert("gone");
+            }
+        }
+        if let Some(job) = &mut self.pair {
+            if job.node == serial && job.result.is_none() {
+                job.result = Some("node_gone");
+                job.prompt = None;
+            }
+        }
+    }
+
+    /// A scan was sent to `nodes`.
+    pub fn scan_started(&mut self, nodes: &[String], seconds: u8, now: Instant) {
+        self.scan = Some(Scan {
+            started: now,
+            seconds,
+            nodes: nodes.iter().map(|n| (n.clone(), None)).collect(),
+            found: BTreeMap::new(),
+        });
+    }
+
+    /// Whether a scan is running.
+    #[must_use]
+    pub fn scanning(&self, now: Instant) -> bool {
+        self.scan.as_ref().is_some_and(|s| scan_running(s, now))
+    }
+
+    /// The nodes still looking.
+    #[must_use]
+    pub fn scanning_nodes(&self) -> Vec<String> {
+        self.scan.as_ref().map_or_else(Vec::new, |s| {
+            s.nodes
+                .iter()
+                .filter(|(_, state)| state.is_none())
+                .map(|(n, _)| n.clone())
+                .collect()
+        })
+    }
+
+    /// A node heard a device. Returns its name if it has one now.
+    pub fn scan_result(
+        &mut self,
+        serial: &str,
+        result: &ScanResult,
+        now: Instant,
+    ) -> Option<String> {
+        let scan = self.scan.as_mut()?;
+        if !scan.found.contains_key(&result.address) && scan.found.len() >= MAX_FOUND {
+            return None;
+        }
+        let found = scan
+            .found
+            .entry(result.address)
+            .or_insert_with(|| Found::from_result(result));
+        found.transport = result.transport;
+        found.address_type = result.address_type;
+        if !result.name.is_empty() {
+            found.name.clone_from(&result.name);
+        }
+        if result.class_of_device != 0 {
+            found.class_of_device = result.class_of_device;
+        }
+        if result.appearance != 0 {
+            found.appearance = result.appearance;
+        }
+        found.pairing_mode |= result.flags & 0x02 != 0;
+        found.heard.insert(
+            serial.to_owned(),
+            Heard {
+                rssi: result.rssi,
+                at: now,
+                paired_here: result.flags & 0x01 != 0,
+            },
+        );
+        (!found.name.is_empty()).then(|| found.name.clone())
+    }
+
+    /// A node's scan ended.
+    pub fn scan_done(&mut self, serial: &str, status: u8) {
+        if let Some(scan) = &mut self.scan {
+            if let Some(state) = scan.nodes.get_mut(serial) {
+                *state = Some(scan_done_text(status));
+            }
+        }
+    }
+
+    /// Whether a pairing is under way (no result yet, not given up on).
+    #[must_use]
+    pub fn pairing(&self, now: Instant) -> bool {
+        self.pair.as_ref().is_some_and(|j| {
+            j.result.is_none() && now.saturating_duration_since(j.started) < PAIR_TIMEOUT
+        })
+    }
+
+    /// What `PAIR` to send for a device the scan found, and to which node:
+    /// `node` if given (it must be `usable`), else the one that hears it
+    /// best (signal plus `offset`). Notes the pairing as started.
+    ///
+    /// # Errors
+    /// [`Refused`] with the window's words.
+    pub fn start_pair(
+        &mut self,
+        address: Address,
+        node: Option<&str>,
+        offset: &dyn Fn(&str) -> i8,
+        usable: &dyn Fn(&str) -> bool,
+        now: Instant,
+    ) -> Result<(String, Message), Refused> {
+        if self.pairing(now) {
+            let name = self.pair.as_ref().map_or("a device", |j| j.name.as_str());
+            return Err(refused(
+                409,
+                format!("Already pairing {name}; wait for it to finish"),
+            ));
+        }
+        let Some(found) = self.scan.as_ref().and_then(|s| s.found.get(&address)) else {
+            return Err(refused(
+                409,
+                "No node has heard this device. Start looking again",
+            ));
+        };
+        let node = match node {
+            Some(node) if usable(node) => node.to_owned(),
+            Some(_) => return Err(refused(409, "That node can't pair now. Pick another, or All nodes")),
+            None => found.best(now, offset, usable).ok_or_else(|| {
+                refused(409, "No connected node has heard this device lately. Put it in pairing mode and look again")
+            })?,
+        };
+        let message = Message::Pair {
+            transport: found.transport,
+            address_type: found.address_type,
+            address,
+        };
+        self.pair = Some(PairJob {
+            address,
+            node: node.clone(),
+            name: if found.name.is_empty() {
+                address_text(&address)
+            } else {
+                found.name.clone()
+            },
+            kind: found.kind(),
+            started: now,
+            step: 0,
+            prompt: None,
+            result: None,
+        });
+        Ok((node, message))
+    }
+
+    fn job_for(&mut self, serial: &str, address: &Address) -> Option<&mut PairJob> {
+        self.pair
+            .as_mut()
+            .filter(|j| j.node == serial && j.address == *address && j.result.is_none())
+    }
+
+    /// `PAIR_PROGRESS`.
+    pub fn pair_progress(&mut self, serial: &str, address: &Address, step: u8) {
+        if let Some(job) = self.job_for(serial, address) {
+            job.step = step;
+            if step >= 3 {
+                job.prompt = None;
+            }
+        }
+    }
+
+    /// `PAIR_PROMPT`.
+    pub fn pair_prompt(&mut self, serial: &str, address: &Address, kind: u8, passkey: u32) {
+        if let Some(job) = self.job_for(serial, address) {
+            job.prompt = Some((kind, passkey));
+        }
+    }
+
+    /// `PAIR_RESULT`. Returns the device's name if it paired.
+    pub fn pair_result(&mut self, serial: &str, address: &Address, status: u8) -> Option<String> {
+        let job = self.job_for(serial, address)?;
+        job.result = Some(pair_result_text(status));
+        job.prompt = None;
+        if status == 0 {
+            job.step = 4;
+        }
+        (status == 0).then(|| job.name.clone())
+    }
+
+    /// The owner's answer to the prompt: the `PAIR_INPUT` and its node.
+    ///
+    /// # Errors
+    /// [`Refused`] if nothing is waiting for it, or the passkey isn't 0 to
+    /// 999999.
+    pub fn pair_input(
+        &mut self,
+        answer: &str,
+        passkey: Option<u32>,
+    ) -> Result<(String, Message), Refused> {
+        let Some(job) = self.pair.as_mut().filter(|j| j.result.is_none()) else {
+            return Err(refused(409, "No pairing is waiting for an answer"));
+        };
+        let Some((prompt, _)) = job.prompt else {
+            return Err(refused(409, "The device isn't asking for anything now"));
+        };
+        let (kind, passkey) = match answer {
+            "accept" if prompt != 3 => (1, 0),
+            "reject" => (2, 0),
+            "passkey" if prompt == 3 => match passkey {
+                Some(p) if p <= 999_999 => (3, p),
+                _ => return Err(refused(400, "The passkey is 6 digits")),
+            },
+            _ => {
+                return Err(refused(
+                    400,
+                    "Answer accept, reject, or passkey with the number",
+                ))
+            }
+        };
+        job.prompt = None;
+        Ok((
+            job.node.clone(),
+            Message::PairInput {
+                address: job.address,
+                kind,
+                passkey,
+            },
+        ))
+    }
+
+    /// Clears a finished pairing (for Pair another). A pairing waiting on a
+    /// prompt is rejected instead: returns that `PAIR_INPUT`.
+    ///
+    /// # Errors
+    /// [`Refused`] for a pairing that can't be stopped now.
+    pub fn dismiss_pair(&mut self, now: Instant) -> Result<Option<(String, Message)>, Refused> {
+        if !self.pairing(now) {
+            self.pair = None;
+            return Ok(None);
+        }
+        if self.pair.as_ref().is_some_and(|j| j.prompt.is_some()) {
+            return self.pair_input("reject", None).map(Some);
+        }
+        Err(refused(
+            409,
+            "The node is pairing now; it finishes within 30 seconds",
+        ))
+    }
+
+    /// A device's name as the pairing or the scan heard it, if any.
+    #[must_use]
+    pub fn name_for(&self, address: &Address) -> Option<String> {
+        let paired = self
+            .pair
+            .as_ref()
+            .filter(|j| j.address == *address)
+            .map(|j| j.name.clone());
+        let heard = self
+            .scan
+            .as_ref()
+            .and_then(|s| s.found.get(address))
+            .map(|f| f.name.clone());
+        paired
+            .or(heard)
+            .filter(|n| !n.is_empty() && *n != address_text(address))
+    }
+
+    /// A node sent its settings.
+    pub fn node_settings(&mut self, serial: &str, settings: Vec<NodeSetting>) {
+        let node = self.node(serial);
+        node.settings = Some(settings);
+        node.settings_refused = false;
+    }
+
+    /// The keys a node listed (`None` if it never sent its settings).
+    #[must_use]
+    pub fn setting_keys(&self, serial: &str) -> Option<Vec<u8>> {
+        self.nodes
+            .get(serial)
+            .and_then(|n| n.settings.as_ref())
+            .map(|s| s.iter().map(|s| s.key).collect())
+    }
+
+    /// A node's `settings` object for the state.
+    #[must_use]
+    pub fn settings_json(&self, serial: &str, firmware: Option<[u8; 3]>) -> Value {
+        settings_json(self.nodes.get(serial), firmware)
+    }
+
+    /// The `pairing` object of the state. `book` gives each result's "paired
+    /// already" and the pairing's copies; `offset` the nodes' corrections.
+    #[must_use]
+    pub fn json(&self, book: &BondBook, offset: &dyn Fn(&str) -> i8, now: Instant) -> Value {
+        let scan = self.scan.as_ref().map(|scan| {
+            let mut results: Vec<(i16, Value)> = scan
+                .found
+                .iter()
+                .map(|(address, f)| {
+                    let best = f.best(now, offset, &|_| true);
+                    let strongest = f
+                        .heard
+                        .iter()
+                        .map(|(n, h)| i16::from(h.rssi) + i16::from(offset(n)))
+                        .max()
+                        .unwrap_or(i16::MIN);
+                    let signals: Vec<Value> = f
+                        .heard
+                        .iter()
+                        .map(|(node, h)| {
+                            json!({
+                                "node": node,
+                                "rssi": h.rssi,
+                                "age_s": age_s(h.at, now),
+                                "paired_here": h.paired_here,
+                            })
+                        })
+                        .collect();
+                    let kind = f.kind();
+                    (
+                        strongest,
+                        json!({
+                            "address": address_text(address),
+                            "name": f.name,
+                            "transport": transport_text(f.transport),
+                            "kind": kind,
+                            "controller": kind == "gamepad",
+                            "class_of_device": f.class_of_device,
+                            "appearance": f.appearance,
+                            "pairing_mode": f.pairing_mode,
+                            "known": book.entry(address).is_some(),
+                            "best": best,
+                            "signals": signals,
+                        }),
+                    )
+                })
+                .collect();
+            results.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let nodes: Vec<Value> = scan
+                .nodes
+                .iter()
+                .map(|(node, state)| json!({ "node": node, "state": state.unwrap_or("scanning") }))
+                .collect();
+            json!({
+                "running": scan_running(scan, now),
+                "seconds": scan.seconds,
+                "elapsed_s": age_s(scan.started, now),
+                "nodes": nodes,
+                "results": results.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+            })
+        });
+        let pair = self.pair.as_ref().map(|job| {
+            let timed_out =
+                job.result.is_none() && now.saturating_duration_since(job.started) >= PAIR_TIMEOUT;
+            let entry = book.entry(&job.address);
+            let on = entry.map_or(0, |e| e.on.len());
+            let here = entry.is_some_and(|e| e.on.contains(&job.node));
+            json!({
+                "address": address_text(&job.address),
+                "name": job.name,
+                "kind": job.kind,
+                "node": job.node,
+                "step": job.step,
+                "prompt": job.prompt.map(|(kind, passkey)| json!({
+                    "kind": prompt_text(kind),
+                    "passkey": (kind != 3).then_some(passkey),
+                })),
+                "result": if timed_out { Some("timed_out") } else { job.result },
+                "elapsed_s": age_s(job.started, now),
+                "stored": entry.is_some(),
+                "copied_to": on.saturating_sub(usize::from(here)),
+                "copying": book.copying(&job.address),
+                "full_on": book.full_on(&job.address),
+                "nodes_total": book.nodes().len(),
+            })
+        });
+        json!({ "scan": scan, "pair": pair })
+    }
+}
+
+fn scan_running(scan: &Scan, now: Instant) -> bool {
+    let limit = Duration::from_secs(u64::from(scan.seconds)) + SCAN_GRACE;
+    scan.nodes.values().any(Option::is_none) && now.saturating_duration_since(scan.started) < limit
+}
+
+// =============================================================================
+// Public API: on the shared state
+// =============================================================================
+
+impl Shared {
+    /// The pairing and node-settings state, locked.
+    pub fn radio(&self) -> MutexGuard<'_, Radio> {
+        self.radio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The master copy of the bonds, locked.
+    pub fn bonds(&self) -> MutexGuard<'_, BondBook> {
+        self.bonds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reads the master copy of the bonds from `path` and keeps it there. A
+    /// file that can't be read is set aside (`bonds.bin.bad`) and the copy
+    /// starts empty: the nodes still hold their bonds and give them back at
+    /// their next sync. `None` keeps the bonds in memory only.
+    pub fn load_bonds(&self, path: Option<PathBuf>) {
+        let Some(path) = path else {
+            warn!("bonds: no secrets folder; the master copy lasts until the service stops");
+            return;
+        };
+        let book = match BondBook::load(&path) {
+            Ok(book) => book,
+            Err(e @ BondFileError::Corrupt(_)) => {
+                let aside = path.with_extension("bin.bad");
+                warn!(
+                    "bonds: {e}; moved to {} and starting empty",
+                    aside.display()
+                );
+                let _ = std::fs::rename(&path, aside);
+                BondBook::default()
+            }
+            Err(e) => {
+                warn!(
+                    "bonds: can't read {}: {e}; keeping them in memory only",
+                    path.display()
+                );
+                *self.bonds() = BondBook::default();
+                return;
+            }
+        };
+        info!(
+            "bonds: {} in the master copy ({})",
+            book.entries().count(),
+            path.display()
+        );
+        *self.bonds() = book;
+        *self
+            .bond_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
+    }
+
+    /// Sends what a bond change asks and writes the file if it changed.
+    fn apply_bonds(&self, book: &BondBook, outcome: crate::tunnel::bonds::Outcome) {
+        if outcome.changed {
+            let path = self
+                .bond_file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(path) = path {
+                if let Err(e) = book.save(&path) {
+                    warn!("bonds: can't write {}: {e}", path.display());
+                }
+            }
+        }
+        let outputs = self.outputs();
+        for (node, message) in outcome.sends {
+            if let Some(out) = outputs.get(&node) {
+                let _ = out.send(message);
+            }
+        }
+    }
+
+    /// A node said `HELLO`: notes whether it pairs; one that does gets the
+    /// forgets it missed, then `BONDS_GET`.
+    pub fn radio_hello(&self, serial: &str, firmware: [u8; 3]) {
+        self.radio().hello(serial, firmware);
+        if firmware < PAIRING_FIRMWARE {
+            return;
+        }
+        let mut book = self.bonds();
+        let outcome = book.node_connected(serial);
+        debug!("node {serial}: syncing bonds");
+        self.apply_bonds(&book, outcome);
+    }
+
+    /// A node's session ended.
+    pub fn radio_gone(&self, serial: &str) {
+        self.radio().gone(serial);
+        self.bonds().node_gone(serial);
+    }
+
+    /// A node refused one of our frames as unknown.
+    pub fn radio_refused(&self, serial: &str, frame_type: u8) {
+        if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type) {
+            warn!("node {serial}: its firmware can't pair from the window");
+            self.bonds().node_gone(serial);
+        }
+        self.radio().refused(serial, frame_type);
+    }
+
+    /// A device connected: its name goes with its bond.
+    pub fn bond_name(&self, address: Address, name: &str) {
+        let mut book = self.bonds();
+        if book.set_name(address, name) {
+            let outcome = crate::tunnel::bonds::Outcome {
+                sends: Vec::new(),
+                changed: true,
+            };
+            self.apply_bonds(&book, outcome);
+        }
+    }
+
+    /// Handles a pairing, bond or settings message from a node; gives back
+    /// any other message.
+    pub fn radio_message(&self, serial: &str, message: Message) -> Option<Message> {
+        let now = Instant::now();
+        match message {
+            Message::ScanResult(result) => {
+                let name = self.radio().scan_result(serial, &result, now);
+                if let Some(name) = name {
+                    self.bond_name(result.address, &name);
+                }
+            }
+            Message::ScanDone { status } => {
+                debug!("node {serial}: scan ended ({})", scan_done_text(status));
+                self.radio().scan_done(serial, status);
+            }
+            Message::PairProgress { address, step } => {
+                debug!(
+                    "node {serial}: pairing {}: step {step}",
+                    address_text(&address)
+                );
+                self.radio().pair_progress(serial, &address, step);
+            }
+            Message::PairPrompt {
+                address,
+                kind,
+                passkey,
+            } => {
+                info!(
+                    "node {serial}: pairing {} asks the owner ({})",
+                    address_text(&address),
+                    prompt_text(kind)
+                );
+                self.radio().pair_prompt(serial, &address, kind, passkey);
+            }
+            Message::PairResult { address, status } => {
+                info!(
+                    "node {serial}: pairing {}: {}",
+                    address_text(&address),
+                    pair_result_text(status)
+                );
+                if let Some(name) = self.radio().pair_result(serial, &address, status) {
+                    self.bond_name(address, &name);
+                }
+            }
+            Message::BondRecord(record) => {
+                let address = record.address();
+                let mut book = self.bonds();
+                let had = book.entry(&address).is_some();
+                let mut outcome = book.record(serial, record);
+                if let Some(name) = self.radio().name_for(&address) {
+                    outcome.changed |= book.set_name(address, &name);
+                }
+                if outcome.changed && !had {
+                    info!(
+                        "node {serial}: bond for {} kept in the master copy",
+                        address_text(&address)
+                    );
+                }
+                let copies = outcome
+                    .sends
+                    .iter()
+                    .filter(|(_, m)| matches!(m, Message::BondPush(_)))
+                    .count();
+                if copies > 0 {
+                    info!(
+                        "bonds: copying {} to {copies} node(s)",
+                        address_text(&address)
+                    );
+                }
+                self.apply_bonds(&book, outcome);
+            }
+            Message::BondsEnd { count } => {
+                let mut book = self.bonds();
+                let outcome = book.end(serial);
+                debug!(
+                    "node {serial}: has {count} bond(s); pushing {}",
+                    outcome.sends.len()
+                );
+                self.apply_bonds(&book, outcome);
+            }
+            Message::BondPushed { address, status } => {
+                match status {
+                    PUSHED_OK => debug!(
+                        "node {serial}: stored the bond for {}",
+                        address_text(&address)
+                    ),
+                    PUSHED_FULL => warn!(
+                        "node {serial}: no room for the bond for {}",
+                        address_text(&address)
+                    ),
+                    _ => warn!(
+                        "node {serial}: refused the bond for {} (status {status})",
+                        address_text(&address)
+                    ),
+                }
+                let mut book = self.bonds();
+                if book.pushed(serial, address, status) {
+                    let outcome = crate::tunnel::bonds::Outcome {
+                        sends: Vec::new(),
+                        changed: true,
+                    };
+                    self.apply_bonds(&book, outcome);
+                }
+            }
+            Message::BondDeleted { address, status } => {
+                info!(
+                    "node {serial}: {} {}",
+                    address_text(&address),
+                    if status == 0 {
+                        "forgotten"
+                    } else {
+                        "wasn't paired"
+                    }
+                );
+                let mut book = self.bonds();
+                if book.deleted(serial, address) {
+                    let outcome = crate::tunnel::bonds::Outcome {
+                        sends: Vec::new(),
+                        changed: true,
+                    };
+                    self.apply_bonds(&book, outcome);
+                }
+            }
+            Message::NodeSettings(settings) => {
+                debug!("node {serial}: {} setting(s)", settings.len());
+                self.radio().node_settings(serial, settings);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Connected nodes that pair, by serial.
+    fn pairing_nodes(&self) -> Vec<String> {
+        let connected: Vec<String> = self.outputs().keys().cloned().collect();
+        let radio = self.radio();
+        connected
+            .into_iter()
+            .filter(|n| radio.pairing_supported(n) == Some(true))
+            .collect()
+    }
+
+    fn send_to_node(&self, serial: &str, message: Message) -> bool {
+        self.outputs()
+            .get(serial)
+            .is_some_and(|o| o.send(message).is_ok())
+    }
+
+    /// `POST /api/v1/scan`: starts looking on `nodes` (all that can, by
+    /// default) for `seconds` (the setting, by default).
+    ///
+    /// # Errors
+    /// [`Refused`] if no chosen node can look.
+    pub fn start_scan(
+        &self,
+        nodes: Option<Vec<String>>,
+        seconds: Option<u8>,
+    ) -> Result<Value, Refused> {
+        let seconds = seconds
+            .unwrap_or(self.config().settings.pairing.scan_seconds)
+            .clamp(1, 60);
+        let able = self.pairing_nodes();
+        let wanted = nodes.unwrap_or_else(|| self.outputs().keys().cloned().collect());
+        let mut sent = Vec::new();
+        let mut skipped = Vec::new();
+        for node in wanted {
+            if able.contains(&node) && self.send_to_node(&node, Message::ScanStart { seconds }) {
+                sent.push(node);
+            } else {
+                let why = if self.outputs().contains_key(&node) {
+                    NEEDS_FIRMWARE
+                } else {
+                    "The node isn't connected"
+                };
+                skipped.push(json!({ "node": node, "why": why }));
+            }
+        }
+        if sent.is_empty() {
+            let text = if self.outputs().is_empty() {
+                "No node is connected. Plug one in by USB or connect it over Wi-Fi"
+            } else {
+                NEEDS_FIRMWARE
+            };
+            return Err(refused(409, text));
+        }
+        sent.sort();
+        info!(
+            "window: looking for devices on {} node(s) for {seconds} s",
+            sent.len()
+        );
+        self.radio().scan_started(&sent, seconds, Instant::now());
+        Ok(json!({ "scanning": true, "seconds": seconds, "nodes": sent, "skipped": skipped }))
+    }
+
+    /// `DELETE /api/v1/scan`: stops looking.
+    pub fn stop_scan(&self) -> Value {
+        let nodes = self.radio().scanning_nodes();
+        for node in &nodes {
+            self.send_to_node(node, Message::ScanStop);
+        }
+        json!({ "stopping": nodes.len() })
+    }
+
+    /// `POST /api/v1/pair`: pairs a device the scan found.
+    ///
+    /// # Errors
+    /// [`Refused`] with the window's words.
+    pub fn start_pair(&self, address: Address, node: Option<&str>) -> Result<Value, Refused> {
+        let able = self.pairing_nodes();
+        let offsets = self.signal_offsets();
+        let offset = |n: &str| offsets.get(n).copied().unwrap_or(0);
+        let usable = |n: &str| able.iter().any(|a| a == n);
+        let (node, message) =
+            self.radio()
+                .start_pair(address, node, &offset, &usable, Instant::now())?;
+        if !self.send_to_node(&node, message) {
+            self.radio().gone(&node);
+            return Err(refused(409, "The node has just gone; try again"));
+        }
+        // The pairing node stops its own scan; the others stop too, so the
+        // radio is quiet and the list holds still.
+        for other in self.radio().scanning_nodes() {
+            if other != node {
+                self.send_to_node(&other, Message::ScanStop);
+            }
+        }
+        info!(
+            "window: pairing {} through node {node}",
+            address_text(&address)
+        );
+        Ok(json!({ "pairing": true, "node": node }))
+    }
+
+    /// `POST /api/v1/pair/input`: the owner's answer to a passkey prompt.
+    ///
+    /// # Errors
+    /// [`Refused`] with the window's words.
+    pub fn pair_input(&self, answer: &str, passkey: Option<u32>) -> Result<Value, Refused> {
+        let (node, message) = self.radio().pair_input(answer, passkey)?;
+        if !self.send_to_node(&node, message) {
+            return Err(refused(409, "The node has just gone"));
+        }
+        Ok(json!({ "sent": true }))
+    }
+
+    /// `DELETE /api/v1/pair`: clears a finished pairing, or rejects one
+    /// waiting on a prompt.
+    ///
+    /// # Errors
+    /// [`Refused`] for one that can't be stopped now.
+    pub fn dismiss_pair(&self) -> Result<Value, Refused> {
+        let reject = self.radio().dismiss_pair(Instant::now())?;
+        if let Some((node, message)) = reject {
+            self.send_to_node(&node, message);
+            return Ok(json!({ "rejected": true }));
+        }
+        Ok(json!({ "cleared": true }))
+    }
+
+    /// `POST /api/v1/devices/<address>/forget`: drops the device's bond from
+    /// the master copy and every node (now, or when each next connects), and
+    /// its settings.
+    pub fn forget_device(&self, address: Address) -> Value {
+        let text = address_text(&address);
+        let (now, later) = {
+            let mut book = self.bonds();
+            let (outcome, later) = book.forget(address);
+            let now = outcome.sends.len();
+            self.apply_bonds(&book, outcome);
+            (now, later)
+        };
+        {
+            let mut config = self.config();
+            if config.devices.contains_key(&text) {
+                let mut next = config.clone();
+                next.devices.remove(&text);
+                let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
+                match saved {
+                    Ok(()) => *config = next,
+                    Err(e) => warn!("window: can't save the settings: {e}"),
+                }
+            }
+        }
+        info!("window: forgot {text}: told {now} node(s) now, {later} when they connect");
+        json!({ "forgotten": true, "nodes_now": now, "nodes_later": later })
+    }
+
+    /// Each node's signal correction, dB.
+    fn signal_offsets(&self) -> BTreeMap<String, i8> {
+        self.config()
+            .nodes
+            .iter()
+            .map(|(serial, n)| (serial.clone(), n.signal_offset_db))
+            .collect()
+    }
+
+    /// `POST /api/v1/nodes/<serial>/settings`.
+    ///
+    /// # Errors
+    /// [`Refused`] if a value is out of range, or the node can't take a
+    /// setting meant for it; nothing changes then.
+    pub fn change_node(&self, serial: &str, change: &NodeChange) -> Result<Value, Refused> {
+        if let Some(Some(name)) = &change.name {
+            if name.chars().count() > 64 || name.chars().any(char::is_control) {
+                return Err(refused(400, "A room name is at most 64 characters"));
+            }
+        }
+        if change
+            .signal_offset_db
+            .is_some_and(|v| !(-20..=20).contains(&v))
+        {
+            return Err(refused(400, "Signal correction is -20 to 20 dB"));
+        }
+        if change.max_devices.is_some_and(|v| !(1..=7).contains(&v)) {
+            return Err(refused(400, "Most devices at once is 1 to 7"));
+        }
+        if change
+            .tx_power_dbm
+            .is_some_and(|v| !(-30..=20).contains(&v))
+        {
+            return Err(refused(400, "Transmit power is -30 to 20 dBm"));
+        }
+        let mut send = Vec::new();
+        if let Some(v) = change.max_devices {
+            send.push(NodeSetting::byte(setting::MAX_DEVICES, v));
+        }
+        if let Some(v) = change.status_light {
+            send.push(NodeSetting::byte(setting::STATUS_LIGHT, u8::from(v)));
+        }
+        if let Some(v) = change.tx_power_dbm {
+            send.push(NodeSetting::byte(setting::TX_POWER, v.to_le_bytes()[0]));
+        }
+        if !send.is_empty() {
+            self.node_can_take(serial, &send)?;
+        }
+        if change.name.is_some() || change.signal_offset_db.is_some() {
+            let mut config = self.config();
+            let mut next = config.clone();
+            if let Some(name) = &change.name {
+                next.set_node_name(serial, name.as_deref());
+            }
+            if let Some(offset) = change.signal_offset_db {
+                next.set_node_signal_offset(serial, offset);
+            }
+            if let Some(path) = &self.config_path {
+                next.save(path)
+                    .map_err(|e| refused(500, format!("couldn't save the settings: {e}")))?;
+            }
+            *config = next;
+        }
+        let restart = change.tx_power_dbm.is_some();
+        if !send.is_empty() && !self.send_to_node(serial, Message::NodeSettings(send)) {
+            return Err(refused(409, "The node has just gone"));
+        }
+        info!("window: node {serial}: settings changed");
+        Ok(json!({ "applies": if restart { "restart" } else { "now" } }))
+    }
+
+    /// Checks a node is connected and lists every setting in `send` (or,
+    /// for actions, has sent its settings at all).
+    fn node_can_take(&self, serial: &str, send: &[NodeSetting]) -> Result<(), Refused> {
+        if !self.outputs().contains_key(serial) {
+            return Err(refused(409, "The node isn't connected"));
+        }
+        let Some(keys) = self.radio().setting_keys(serial) else {
+            return Err(refused(409, NEEDS_FIRMWARE));
+        };
+        if send.iter().any(|s| s.key < 0x80 && !keys.contains(&s.key)) {
+            return Err(refused(409, "This node doesn't have that setting"));
+        }
+        Ok(())
+    }
+
+    /// `POST /api/v1/nodes/<serial>/identify` and `/restart`.
+    ///
+    /// # Errors
+    /// [`Refused`] if the node isn't connected or can't.
+    pub fn node_action(
+        &self,
+        serial: &str,
+        action: u8,
+        seconds: Option<u8>,
+    ) -> Result<Value, Refused> {
+        let value = if action == setting::IDENTIFY {
+            vec![seconds.unwrap_or(10).clamp(1, MAX_IDENTIFY_S)]
+        } else {
+            Vec::new()
+        };
+        let send = vec![NodeSetting { key: action, value }];
+        self.node_can_take(serial, &send)?;
+        if !self.send_to_node(serial, Message::NodeSettings(send)) {
+            return Err(refused(409, "The node has just gone"));
+        }
+        let what = if action == setting::IDENTIFY {
+            "blink"
+        } else {
+            "restart"
+        };
+        info!("window: asked node {serial} to {what}");
+        Ok(json!({ "sent": true }))
+    }
+
+    /// Adds pairing, bonds and node settings to the state: `pairing`, each
+    /// node's `settings`, `signal_offset_db` and `pairing` support, each
+    /// device's `paired` (on N of M nodes), devices known only from their
+    /// bond, and hides forgotten devices that aren't connected.
+    pub fn decorate_state(&self, state: &mut Value, config: &Config, now: Instant) {
+        let offsets: BTreeMap<String, i8> = config
+            .nodes
+            .iter()
+            .map(|(s, n)| (s.clone(), n.signal_offset_db))
+            .collect();
+        let offset = |n: &str| offsets.get(n).copied().unwrap_or(0);
+        let firmware: BTreeMap<String, Option<[u8; 3]>> = {
+            let model = self.model();
+            model
+                .nodes
+                .iter()
+                .map(|n| (n.serial.clone(), n.firmware))
+                .collect()
+        };
+        let book = self.bonds();
+        {
+            let radio = self.radio();
+            state["pairing"] = radio.json(&book, &offset, now);
+            if let Some(nodes) = state["nodes"].as_array_mut() {
+                for node in nodes {
+                    let serial = node["serial"].as_str().unwrap_or_default().to_owned();
+                    let fw = firmware.get(&serial).copied().flatten();
+                    let settings = radio.settings_json(&serial, fw);
+                    if let Some(max) = settings["max_devices"].as_u64() {
+                        node["max_devices"] = json!(max);
+                    }
+                    node["settings"] = settings;
+                    node["signal_offset_db"] = json!(offset(&serial));
+                    node["pairing"] = json!(match radio.pairing_supported(&serial) {
+                        Some(s) => Some(s),
+                        None => fw.map(|f| f >= PAIRING_FIRMWARE),
+                    });
+                }
+            }
+        }
+        let total = book.nodes().len();
+        let devices = state["devices"].as_array_mut();
+        let Some(devices) = devices else {
+            return;
+        };
+        devices.retain(|d| {
+            let connected = d["connected"].as_bool().unwrap_or(false);
+            let forgotten = parse(d["address"].as_str()).is_some_and(|a| book.forgetting(&a));
+            connected || !forgotten
+        });
+        for device in devices.iter_mut() {
+            let entry = parse(device["address"].as_str()).and_then(|a| book.entry(&a));
+            device["paired"] =
+                entry.map_or(Value::Null, |e| json!({ "on": e.on.len(), "of": total }));
+        }
+        let listed: Vec<String> = devices
+            .iter()
+            .filter_map(|d| d["address"].as_str().map(str::to_owned))
+            .collect();
+        for (address, entry) in book.entries() {
+            let text = address_text(address);
+            if listed.contains(&text) {
+                continue;
+            }
+            let mut device = self.model().device_json_by_address(&text, config, now);
+            if !entry.name.is_empty() {
+                device["name"] = json!(entry.name);
+                if config
+                    .devices
+                    .get(&text)
+                    .and_then(|s| s.name.clone())
+                    .is_none()
+                {
+                    device["label"] = json!(entry.name);
+                }
+            }
+            device["transport"] = json!(transport_text(entry.record.transport()));
+            device["paired"] = json!({ "on": entry.on.len(), "of": total });
+            devices.push(device);
+        }
+    }
+}
+
+/// `AA:BB:CC:DD:EE:FF` as bytes.
+#[must_use]
+pub fn parse(text: Option<&str>) -> Option<Address> {
+    let text = text?;
+    let mut out = [0; 6];
+    let mut parts = text.split(':');
+    for byte in &mut out {
+        *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    const PAD: Address = [0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C];
+
+    fn heard(rssi: i8, flags: u8, name: &str) -> ScanResult {
+        ScanResult {
+            transport: Transport::Classic,
+            address_type: 0,
+            address: PAD,
+            rssi,
+            class_of_device: 0x00_2508,
+            appearance: 0,
+            flags,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn kinds_come_from_class_appearance_or_name() {
+        assert_eq!(device_kind(0x00_2508, 0, ""), "gamepad"); // Joy-Con
+        assert_eq!(device_kind(0x00_2540, 0, ""), "keyboard");
+        assert_eq!(device_kind(0x00_2580, 0, ""), "mouse");
+        assert_eq!(device_kind(0x24_0404, 0, ""), "audio");
+        assert_eq!(device_kind(0, 0x03C4, ""), "gamepad");
+        assert_eq!(device_kind(0, 0x03C1, ""), "keyboard");
+        assert_eq!(device_kind(0, 0x03C2, ""), "mouse");
+        assert_eq!(device_kind(0, 0, "Xbox Wireless Controller"), "gamepad");
+        assert_eq!(device_kind(0, 0, "Toothbrush"), "other");
+    }
+
+    #[test]
+    fn results_merge_per_address_and_the_best_node_pairs() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        let nodes = vec!["A".to_owned(), "B".to_owned()];
+        assert!(
+            radio.scan_result("A", &heard(-50, 2, ""), now).is_none(),
+            "no scan"
+        );
+        radio.scan_started(&nodes, 20, now);
+        assert!(radio.scanning(now));
+        assert_eq!(radio.scan_result("A", &heard(-70, 2, ""), now), None);
+        assert_eq!(
+            radio
+                .scan_result("B", &heard(-60, 3, "Joy-Con (R)"), now)
+                .as_deref(),
+            Some("Joy-Con (R)")
+        );
+        let book = BondBook::default();
+        let none = |_: &str| 0;
+        let json = radio.json(&book, &none, now);
+        let result = &json["scan"]["results"][0];
+        assert_eq!(result["address"], "98:B6:E9:01:02:7C");
+        assert_eq!(result["kind"], "gamepad");
+        assert_eq!(result["controller"], true);
+        assert_eq!(result["pairing_mode"], true);
+        assert_eq!(result["best"], "B");
+        assert_eq!(result["signals"].as_array().unwrap().len(), 2);
+        assert_eq!(result["signals"][1]["paired_here"], true);
+
+        // A correction of +15 dB on A makes A the better one.
+        let a_up = |n: &str| if n == "A" { 15 } else { 0 };
+        let all = |_: &str| true;
+        let (node, message) = radio.start_pair(PAD, None, &a_up, &all, now).unwrap();
+        assert_eq!(node, "A");
+        assert_eq!(
+            message,
+            Message::Pair {
+                transport: Transport::Classic,
+                address_type: 0,
+                address: PAD
+            }
+        );
+        assert!(radio.pairing(now));
+        assert_eq!(
+            radio
+                .start_pair(PAD, None, &none, &all, now)
+                .unwrap_err()
+                .status,
+            409
+        );
+
+        radio.scan_done("A", 1);
+        radio.scan_done("B", 0);
+        assert!(!radio.scanning(now));
+    }
+
+    #[test]
+    fn a_pairing_shows_its_steps_prompt_and_result() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        radio.scan_started(&["A".to_owned()], 20, now);
+        radio.scan_result("A", &heard(-50, 2, "Keyboard K3"), now);
+        let none = |_: &str| 0;
+        let only_b = |n: &str| n == "B";
+        assert!(
+            radio
+                .start_pair(PAD, Some("A"), &none, &only_b, now)
+                .is_err(),
+            "A can't"
+        );
+        assert!(
+            radio
+                .start_pair([0; 6], None, &none, &|_| true, now)
+                .is_err(),
+            "not found"
+        );
+        radio
+            .start_pair(PAD, Some("A"), &none, &|_| true, now)
+            .unwrap();
+        assert!(radio.pair_input("accept", None).is_err(), "no prompt yet");
+
+        radio.pair_progress("A", &PAD, 2);
+        radio.pair_prompt("A", &PAD, 3, 0);
+        let book = BondBook::default();
+        let json = radio.json(&book, &none, now);
+        assert_eq!(json["pair"]["step"], 2);
+        assert_eq!(
+            json["pair"]["prompt"],
+            json!({"kind": "enter", "passkey": null})
+        );
+        assert_eq!(radio.pair_input("accept", None).unwrap_err().status, 400);
+        assert_eq!(
+            radio
+                .pair_input("passkey", Some(1_000_000))
+                .unwrap_err()
+                .status,
+            400
+        );
+        let (node, input) = radio.pair_input("passkey", Some(123_456)).unwrap();
+        assert_eq!(node, "A");
+        assert_eq!(
+            input,
+            Message::PairInput {
+                address: PAD,
+                kind: 3,
+                passkey: 123_456
+            }
+        );
+        radio.pair_prompt("A", &PAD, 2, 654_321);
+        let json = radio.json(&book, &none, now);
+        assert_eq!(
+            json["pair"]["prompt"],
+            json!({"kind": "confirm", "passkey": 654_321})
+        );
+        assert_eq!(
+            radio.dismiss_pair(now).unwrap().unwrap().1,
+            Message::PairInput {
+                address: PAD,
+                kind: 2,
+                passkey: 0
+            }
+        );
+        assert_eq!(
+            radio.dismiss_pair(now).unwrap_err().status,
+            409,
+            "can't stop mid-step"
+        );
+
+        radio.pair_result("B", &PAD, 0); // another node: ignored
+        assert!(radio.pairing(now));
+        assert_eq!(
+            radio.pair_result("A", &PAD, 0).as_deref(),
+            Some("Keyboard K3")
+        );
+        let json = radio.json(&book, &none, now);
+        assert_eq!(json["pair"]["result"], "paired");
+        assert_eq!(
+            json["pair"]["kind"], "gamepad",
+            "its class of device wins over the name"
+        );
+        assert!(!radio.pairing(now));
+        assert_eq!(radio.dismiss_pair(now).unwrap(), None);
+        assert_eq!(radio.json(&book, &none, now)["pair"], Value::Null);
+    }
+
+    #[test]
+    fn a_node_going_away_ends_its_scan_and_pairing() {
+        let mut radio = Radio::default();
+        let now = Instant::now();
+        radio.scan_started(&["A".to_owned()], 20, now);
+        radio.scan_result("A", &heard(-50, 2, ""), now);
+        radio.start_pair(PAD, None, &|_| 0, &|_| true, now).unwrap();
+        radio.gone("A");
+        let json = radio.json(&BondBook::default(), &|_| 0, now);
+        assert_eq!(json["pair"]["result"], "node_gone");
+        assert_eq!(json["scan"]["nodes"][0]["state"], "gone");
+        assert_eq!(json["scan"]["running"], false);
+    }
+
+    #[test]
+    fn node_settings_show_only_what_the_node_lists() {
+        let mut radio = Radio::default();
+        assert_eq!(radio.settings_json("A", None)["supported"], Value::Null);
+        radio.hello("A", [0, 9, 5]);
+        assert_eq!(
+            radio.settings_json("A", Some([0, 9, 5]))["supported"],
+            false
+        );
+        radio.hello("A", [0, 10, 0]);
+        assert_eq!(
+            radio.settings_json("A", Some([0, 10, 0]))["supported"],
+            Value::Null
+        );
+        radio.node_settings(
+            "A",
+            vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 4),
+                NodeSetting::byte(setting::STATUS_LIGHT, 0),
+            ],
+        );
+        let json = radio.settings_json("A", Some([0, 10, 0]));
+        assert_eq!(json["supported"], true);
+        assert_eq!(json["max_devices"], 4);
+        assert_eq!(json["status_light"], false);
+        assert_eq!(json["tx_power_dbm"], Value::Null, "not listed");
+        assert_eq!(radio.setting_keys("A"), Some(vec![1, 2]));
+        radio.node_settings("A", vec![NodeSetting::byte(setting::TX_POWER, 0xFC)]);
+        assert_eq!(radio.settings_json("A", None)["tx_power_dbm"], -4);
+        radio.refused("A", kind::NODE_SETTINGS);
+        assert_eq!(
+            radio.settings_json("A", Some([0, 10, 0]))["supported"],
+            false
+        );
+        radio.refused("A", kind::SCAN_START);
+        assert_eq!(radio.pairing_supported("A"), Some(false));
+    }
+
+    #[test]
+    fn addresses_parse() {
+        assert_eq!(parse(Some("98:B6:E9:01:02:7C")), Some(PAD));
+        assert_eq!(parse(Some("98:B6:E9:01:02")), None);
+        assert_eq!(parse(Some("98:B6:E9:01:02:7C:00")), None);
+        assert_eq!(parse(None), None);
+    }
+}

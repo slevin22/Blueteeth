@@ -13,6 +13,8 @@
 //! permissions, which let local users read it.
 //!
 //! Keys are never logged, and never go in `config.toml` or the window's JSON.
+//! The master copy of the Bluetooth bonds (`bonds.bin`, see [`super::bonds`])
+//! lives in the same folder, written the same way.
 
 // =============================================================================
 // Imports
@@ -67,7 +69,7 @@ fn check_serial(serial: &str) -> Result<(), KeyError> {
     }
 }
 
-fn create_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -76,7 +78,7 @@ fn create_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Writes through a temporary file, owner-only where the system allows.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension("new");
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

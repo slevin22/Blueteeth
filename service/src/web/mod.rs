@@ -10,6 +10,8 @@
 //! - [`assets`]: the page's files, built in.
 //! - [`boards`]: boards in boot mode, and flashing Roamba onto them.
 //! - [`signal`]: each device's signal over the last ten minutes.
+//! - [`pairing`]: pairing from the window, forgetting, bond sync and node
+//!   settings.
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -28,6 +30,7 @@ use log::{info, warn};
 use crate::firmware::{self, FirmwareImage};
 use crate::ota::OTA_FIRMWARE;
 use crate::profile::Choices;
+use crate::tunnel::bonds::BondBook;
 use crate::tunnel::message::{DevConnected, Message};
 
 pub mod assets;
@@ -35,6 +38,7 @@ pub mod boards;
 pub mod http;
 pub mod logs;
 pub mod model;
+pub mod pairing;
 pub mod settings;
 pub mod signal;
 pub mod time;
@@ -43,6 +47,7 @@ pub mod token;
 use boards::Boards;
 use logs::LogRing;
 use model::{address_text, Link, Model};
+use pairing::Radio;
 use settings::Config;
 
 // =============================================================================
@@ -119,6 +124,12 @@ pub struct Shared {
     firmware: Mutex<FirmwareCache>,
     /// Boards in boot mode and the flash of one.
     boards: Mutex<Boards>,
+    /// The scan, the pairing, and each node's pairing support and settings.
+    radio: Mutex<Radio>,
+    /// The master copy of the Bluetooth bonds.
+    bonds: Mutex<BondBook>,
+    /// Where the bonds are kept (`None`: in memory only).
+    bond_file: Mutex<Option<PathBuf>>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -142,6 +153,9 @@ impl Shared {
             update_requests: Mutex::new(HashMap::new()),
             firmware: Mutex::new(FirmwareCache::default()),
             boards: Mutex::new(Boards::default()),
+            radio: Mutex::new(Radio::default()),
+            bonds: Mutex::new(BondBook::default()),
+            bond_file: Mutex::new(None),
             config: Mutex::new(config),
             config_path,
             logs,
@@ -182,6 +196,7 @@ impl Shared {
     pub fn node_detached(&self, serial: &str) {
         self.outputs().remove(serial);
         self.requests().remove(serial);
+        self.radio_gone(serial);
     }
 
     fn requests(&self) -> MutexGuard<'_, HashMap<String, Arc<FirmwareImage>>> {

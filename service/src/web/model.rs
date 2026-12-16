@@ -805,8 +805,9 @@ impl Model {
             "service": service,
             "features": {
                 "settings": true,
-                "pairing": false,
-                "forget": false,
+                "pairing": true,
+                "forget": true,
+                "node_settings": true,
                 "signal": true,
                 "network": false,
                 "flashing": true,
