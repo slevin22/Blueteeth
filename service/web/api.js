@@ -6,7 +6,7 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
   demo: false,
   live: false,        // event stream connected
   offlineSince: null, // when the event stream dropped (null: up, or not started yet)
@@ -453,12 +453,13 @@ export async function setNodeBluetooth(serial, enabled) {
 }
 
 // ---------- flashing a new board ----------
-// Asks the service to install Roamba on a board in boot mode; progress arrives in `boot_boards` in the state.
-export async function flashBoard(drive) {
+// Asks the service to install Roamba on a board in boot mode, as `board` (an SDK name from its `boards`; null:
+// the default for its chip); progress arrives in `boot_boards` in the state.
+export async function flashBoard(drive, board) {
   store.ui.flash = { state: 'starting', drive };
   emit();
   try {
-    await backend.send('POST', '/boards/' + encodeURIComponent(drive) + '/flash');
+    await backend.send('POST', '/boards/' + encodeURIComponent(drive) + '/flash', board ? { board } : undefined);
     store.ui.flash = null;
     await refreshState();
     return true;

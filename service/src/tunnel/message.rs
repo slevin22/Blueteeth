@@ -43,6 +43,7 @@ pub mod kind {
     pub const LOG: u8 = 0x22;
     pub const ERROR: u8 = 0x23;
     pub const LINK_QUALITY: u8 = 0x24;
+    pub const NODE_BOARD: u8 = 0x25;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -126,6 +127,9 @@ pub const MAX_SSID: usize = 32;
 pub const MAX_WIFI_PASSWORD: usize = 63;
 /// Most networks in one `WIFI_SCAN_RESULT`.
 pub const MAX_SCAN_NETWORKS: usize = 24;
+/// `NODE_BOARD` feature: the node takes firmware updates over the tunnel.
+pub const NODE_BOARD_UPDATES: u8 = 0x01;
+
 /// `LINK_QUALITY` rssi meaning the node has no reading (§11).
 pub const RSSI_NOT_AVAILABLE: i8 = 127;
 /// The fixed start of a `BOND_RECORD`: transport, address type, address (§12).
@@ -547,6 +551,14 @@ pub enum Message {
     BluetoothState {
         /// On (1) or off (0).
         enabled: bool,
+    },
+    /// Node → service: which board the node is, after `HELLO` (firmware
+    /// 0.11.16, `protocol/tunnel.md` §4.1).
+    NodeBoard {
+        /// [`NODE_BOARD_UPDATES`] and later bits.
+        features: u8,
+        /// The Pico SDK's board name, such as `pico2_w`.
+        board: String,
     },
     /// Node → service: a connected device's signal (firmware 0.9.5,
     /// `protocol/tunnel.md` §11), once a second for each device.
@@ -1103,6 +1115,7 @@ impl Message {
             Self::BluetoothSet { .. } => kind::BLUETOOTH_SET,
             Self::BluetoothState { .. } => kind::BLUETOOTH_STATE,
             Self::LinkQuality { .. } => kind::LINK_QUALITY,
+            Self::NodeBoard { .. } => kind::NODE_BOARD,
             Self::ScanStart { .. } => kind::SCAN_START,
             Self::ScanStop => kind::SCAN_STOP,
             Self::ScanResult(_) => kind::SCAN_RESULT,
@@ -1320,6 +1333,15 @@ impl Message {
             kind::BLUETOOTH_STATE => Self::BluetoothState {
                 enabled: c.u8()? != 0,
             },
+            kind::NODE_BOARD => {
+                let features = c.u8()?;
+                let length = c.u8()?;
+                if usize::from(length) > MAX_NAME {
+                    return Err(invalid(kind, "board name over 64 bytes"));
+                }
+                let board = String::from_utf8_lossy(c.take(usize::from(length))?).into_owned();
+                Self::NodeBoard { features, board }
+            }
             kind::LINK_QUALITY => Self::LinkQuality {
                 dev: c.u8()?,
                 rssi: i8::from_le_bytes([c.u8()?]),
@@ -1717,6 +1739,14 @@ impl Message {
             Self::BluetoothSet { enabled } | Self::BluetoothState { enabled } => {
                 out.push(u8::from(*enabled));
             }
+            Self::NodeBoard { features, board } => {
+                let length = u8::try_from(board.len())
+                    .ok()
+                    .filter(|&n| usize::from(n) <= MAX_NAME)
+                    .ok_or(invalid(kind, "board name over 64 bytes"))?;
+                out.extend_from_slice(&[*features, length]);
+                out.extend_from_slice(board.as_bytes());
+            }
             Self::LinkQuality { dev, rssi } => {
                 out.push(*dev);
                 out.extend_from_slice(&rssi.to_le_bytes());
@@ -2036,6 +2066,25 @@ mod tests {
             Message::BluetoothState { enabled: false }
         );
         assert!(Message::decode(kind::BLUETOOTH_STATE, &[]).is_err());
+    }
+
+    #[test]
+    fn node_board_matches_the_node() {
+        // As firmware/tests/test_tunnel.c encodes it.
+        let mut payload = vec![0x01, 7];
+        payload.extend_from_slice(b"pico2_w");
+        let board = Message::NodeBoard {
+            features: NODE_BOARD_UPDATES,
+            board: "pico2_w".into(),
+        };
+        assert_eq!(board.kind(), 0x25);
+        assert_eq!(Message::decode(kind::NODE_BOARD, &payload).unwrap(), board);
+        assert_eq!(board.encode().unwrap(), payload);
+        // Longer payloads are fine (later fields); shorter ones aren't.
+        payload.push(9);
+        assert_eq!(Message::decode(kind::NODE_BOARD, &payload).unwrap(), board);
+        assert!(Message::decode(kind::NODE_BOARD, &[0, 6, b'p']).is_err());
+        assert!(Message::decode(kind::NODE_BOARD, &[0, 65]).is_err());
     }
 
     #[test]

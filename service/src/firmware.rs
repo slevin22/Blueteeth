@@ -3,7 +3,12 @@
 //! The build's `.uf2` is turned into the binary a node writes to its other
 //! partition: the blocks of family `rp2350-arm-s` (others, such as the
 //! `absolute` block picotool may put first, are skipped), in address order,
-//! gaps filled with 0xFF.
+//! gaps filled with 0xFF. A Pico W (RP2040) image has blocks of family
+//! `rp2040` instead: it is read the same way, to check it before it's
+//! copied onto a board's USB drive, but never sent as an update.
+//!
+//! [`BOARDS`] lists the boards Roamba builds for (docs/boards.md), and the
+//! image's binary info names the board it was built for (`pico_board`).
 //!
 //! The version and the check that it's a Roamba image come from the image's
 //! own binary info (what `picotool info` shows): the program name must
@@ -45,6 +50,9 @@ const MAX_BLOCK_DATA: usize = 476;
 /// The UF2 family of RP2350 Arm Secure images.
 pub const RP2350_ARM_S: u32 = 0xE48B_FF59;
 
+/// The UF2 family of RP2040 images (Pico W).
+pub const RP2040: u32 = 0xE48B_FF56;
+
 /// The UF2 family `absolute`: written at its own flash address, whatever
 /// the partitions (the partition table's family).
 pub const ABSOLUTE: u32 = 0xE48B_FF57;
@@ -69,6 +77,7 @@ const BI_TYPE_ID_AND_STRING: u16 = 6;
 const BI_TAG_RP: u16 = 0x5052;
 const BI_ID_PROGRAM_NAME: u32 = 0x0203_1C86;
 const BI_ID_PROGRAM_VERSION: u32 = 0x11A9_BC3A;
+const BI_ID_PICO_BOARD: u32 = 0xB63C_FFBB;
 /// Longest binary info string read.
 const BI_MAX_STRING: usize = 256;
 
@@ -87,6 +96,77 @@ pub struct FirmwareImage {
     pub version: [u8; 3],
     /// The program name from its binary info, such as `roamba_m4`.
     pub name: String,
+    /// The board it was built for (`pico_board` in its binary info, the
+    /// SDK's name such as `pico2_w`), if it says.
+    pub board: Option<String>,
+    /// Its UF2 family: [`RP2350_ARM_S`] or [`RP2040`].
+    pub family: u32,
+}
+
+/// A board Roamba builds for (docs/boards.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Board {
+    /// The Pico SDK's name (`PICO_BOARD`), as the node's `NODE_BOARD` and
+    /// the image's binary info give it.
+    pub sdk: &'static str,
+    /// As the window shows it.
+    pub name: &'static str,
+    /// The firmware build's folder (the CMake preset), and the installed
+    /// copy's: `firmware/<folder>/roamba_m4.uf2`.
+    pub folder: &'static str,
+    /// The chip's UF2 family.
+    pub family: u32,
+    /// Whether it takes updates over the tunnel (A/B partitions and trial
+    /// boot: RP2350 only).
+    pub updates: bool,
+    /// Whether its first flash writes a partition table first.
+    pub partition_table: bool,
+}
+
+/// The boards Roamba builds for; the first is the day-to-day one, and what
+/// a node that doesn't say (before firmware 0.11.16) is taken to be.
+pub const BOARDS: [Board; 3] = [
+    Board {
+        sdk: "pimoroni_pico_plus2_w_rp2350",
+        name: "Pimoroni Pico Plus 2 W",
+        folder: "pimoroni",
+        family: RP2350_ARM_S,
+        updates: true,
+        partition_table: true,
+    },
+    Board {
+        sdk: "pico2_w",
+        name: "Raspberry Pi Pico 2 W",
+        folder: "pico2_w",
+        family: RP2350_ARM_S,
+        updates: true,
+        partition_table: true,
+    },
+    Board {
+        sdk: "pico_w",
+        name: "Raspberry Pi Pico W",
+        folder: "pico_w",
+        family: RP2040,
+        updates: false,
+        partition_table: false,
+    },
+];
+
+/// Why a board takes no updates over the tunnel, for the window.
+pub const NO_UPDATES_WHY: &str = "The Pico W (RP2040) has no room for a second firmware \
+    and can't try one before keeping it, so it's updated by USB only: hold BOOTSEL, plug it \
+    into this PC and press Flash Roamba on the Firmware page. Its pairings and settings stay.";
+
+/// The board with this SDK name.
+#[must_use]
+pub fn board(sdk: &str) -> Option<&'static Board> {
+    BOARDS.iter().find(|b| b.sdk == sdk)
+}
+
+/// The day-to-day board (the Pimoroni Pico Plus 2 W).
+#[must_use]
+pub fn default_board() -> &'static Board {
+    &BOARDS[0]
 }
 
 /// Why a `.uf2` can't be sent as an update.
@@ -103,8 +183,8 @@ pub enum FirmwareError {
     /// It isn't a UF2 file, or one of its blocks is damaged.
     #[error("not a valid UF2 file: {0}")]
     NotUf2(&'static str),
-    /// No block is for the RP2350 (Arm Secure).
-    #[error("no rp2350-arm-s image in the file")]
+    /// No block is for the RP2350 (Arm Secure) or the RP2040.
+    #[error("no rp2350-arm-s or rp2040 image in the file")]
     NoImage,
     /// Two blocks are for the same address.
     #[error("two blocks for address 0x{0:08x}")]
@@ -132,6 +212,17 @@ impl FirmwareImage {
     #[must_use]
     pub fn version_text(&self) -> String {
         version_text(self.version)
+    }
+
+    /// The board it was built for: the one its binary info names, or the
+    /// day-to-day one if it names none. `None` for a board Roamba doesn't
+    /// know.
+    #[must_use]
+    pub fn built_for(&self) -> Option<&'static Board> {
+        match &self.board {
+            Some(sdk) => board(sdk),
+            None => Some(default_board()),
+        }
     }
 
     /// The image's size, bytes (at most [`MAX_IMAGE`], so it fits a `u32`).
@@ -169,7 +260,7 @@ pub fn load(path: &Path) -> Result<FirmwareImage, FirmwareError> {
 /// # Errors
 /// [`FirmwareError`] if it isn't.
 pub fn image_from_uf2(bytes: &[u8]) -> Result<FirmwareImage, FirmwareError> {
-    let (base, data) = binary_from_uf2(bytes)?;
+    let (base, data, family) = binary_from_uf2_family(bytes)?;
     let info = BinaryInfo::find(&data, base).ok_or(FirmwareError::NotRoamba)?;
     let name = info
         .string(BI_ID_PROGRAM_NAME)
@@ -179,12 +270,15 @@ pub fn image_from_uf2(bytes: &[u8]) -> Result<FirmwareImage, FirmwareError> {
         .string(BI_ID_PROGRAM_VERSION)
         .and_then(|v| parse_version(&v))
         .ok_or(FirmwareError::NoVersion)?;
+    let board = info.string(BI_ID_PICO_BOARD);
     let sha256: [u8; 32] = Sha256::digest(&data).into();
     Ok(FirmwareImage {
         data,
         sha256,
         version,
         name,
+        board,
+        family,
     })
 }
 
@@ -195,6 +289,24 @@ pub fn image_from_uf2(bytes: &[u8]) -> Result<FirmwareImage, FirmwareError> {
 /// [`FirmwareError`] if the file is damaged, has no such blocks, has two
 /// blocks for one address, or spans more than [`MAX_IMAGE`].
 pub fn binary_from_uf2(bytes: &[u8]) -> Result<(u32, Vec<u8>), FirmwareError> {
+    binary_from_family(bytes, RP2350_ARM_S)
+}
+
+/// As [`binary_from_uf2`], or the `rp2040` blocks if there are no
+/// `rp2350-arm-s` ones; with the family taken.
+///
+/// # Errors
+/// As [`binary_from_uf2`].
+pub fn binary_from_uf2_family(bytes: &[u8]) -> Result<(u32, Vec<u8>, u32), FirmwareError> {
+    match binary_from_family(bytes, RP2350_ARM_S) {
+        Err(FirmwareError::NoImage) => {
+            binary_from_family(bytes, RP2040).map(|(base, data)| (base, data, RP2040))
+        }
+        other => other.map(|(base, data)| (base, data, RP2350_ARM_S)),
+    }
+}
+
+fn binary_from_family(bytes: &[u8], family: u32) -> Result<(u32, Vec<u8>), FirmwareError> {
     if bytes.is_empty() || bytes.len() % BLOCK != 0 {
         return Err(FirmwareError::NotUf2(
             "its size isn't a whole number of blocks",
@@ -209,9 +321,7 @@ pub fn binary_from_uf2(bytes: &[u8]) -> Result<(u32, Vec<u8>), FirmwareError> {
             return Err(FirmwareError::NotUf2("a block has the wrong magic numbers"));
         }
         let flags = word(block, 8);
-        if flags & FLAG_NOT_MAIN_FLASH != 0
-            || flags & FLAG_FAMILY == 0
-            || word(block, 28) != RP2350_ARM_S
+        if flags & FLAG_NOT_MAIN_FLASH != 0 || flags & FLAG_FAMILY == 0 || word(block, 28) != family
         {
             continue;
         }
@@ -397,6 +507,16 @@ pub(crate) mod tests {
     /// An image with binary info naming it `name`, version `version`, then
     /// `extra` bytes of filler, as the firmware build lays it out.
     pub(crate) fn image(name: &str, version: Option<&str>, extra: usize) -> Vec<u8> {
+        image_for(name, version, None, extra)
+    }
+
+    /// As [`image`], naming the board it was built for too.
+    pub(crate) fn image_for(
+        name: &str,
+        version: Option<&str>,
+        board: Option<&str>,
+        extra: usize,
+    ) -> Vec<u8> {
         let mut image = vec![0u8; 0x400];
         // Header at 0x40: entries at 0x100..0x108, mapping table at 0x180.
         let put = |image: &mut Vec<u8>, at: usize, value: u32| {
@@ -432,6 +552,16 @@ pub(crate) mod tests {
         if let Some(version) = version {
             image[0x340..0x340 + version.len()].copy_from_slice(version.as_bytes());
         }
+        if let Some(board) = board {
+            // A third entry, in flash.
+            put(&mut image, 0x48, BASE + 0x10C);
+            put(&mut image, 0x108, BASE + 0x230);
+            image[0x230..0x232].copy_from_slice(&BI_TYPE_ID_AND_STRING.to_le_bytes());
+            image[0x232..0x234].copy_from_slice(&BI_TAG_RP.to_le_bytes());
+            put(&mut image, 0x234, BI_ID_PICO_BOARD);
+            put(&mut image, 0x238, BASE + 0x380);
+            image[0x380..0x380 + board.len()].copy_from_slice(board.as_bytes());
+        }
         image.extend((0..extra).map(|i| (i % 251) as u8));
         image
     }
@@ -459,18 +589,54 @@ pub(crate) mod tests {
     /// A `.uf2` of `image` at [`BASE`] in 256-byte blocks, shuffled, with
     /// an `absolute` family block first, as picotool writes them.
     pub(crate) fn uf2(image: &[u8]) -> Vec<u8> {
+        uf2_family(image, RP2350_ARM_S)
+    }
+
+    /// As [`uf2`], with blocks of `family`.
+    pub(crate) fn uf2_family(image: &[u8], family: u32) -> Vec<u8> {
         let mut out = block(0x1000_0000, &[0xEE; 256], 0xE48B_FF57, FLAG_FAMILY);
         let mut chunks: Vec<(usize, &[u8])> = image.chunks(256).enumerate().collect();
         chunks.reverse();
         for (i, chunk) in chunks {
-            out.extend(block(
-                BASE + (i * 256) as u32,
-                chunk,
-                RP2350_ARM_S,
-                FLAG_FAMILY,
-            ));
+            out.extend(block(BASE + (i * 256) as u32, chunk, family, FLAG_FAMILY));
         }
         out
+    }
+
+    #[test]
+    fn images_name_their_board_and_rp2040_ones_are_read_too() {
+        let pico2 = image_for("roamba_m4", Some("0.11.16"), Some("pico2_w"), 500);
+        let firmware = image_from_uf2(&uf2(&pico2)).unwrap();
+        assert_eq!(firmware.board.as_deref(), Some("pico2_w"));
+        assert_eq!(firmware.family, RP2350_ARM_S);
+        assert_eq!(firmware.built_for().unwrap().name, "Raspberry Pi Pico 2 W");
+
+        let pico = image_for("roamba_m4", Some("0.11.16"), Some("pico_w"), 500);
+        let firmware = image_from_uf2(&uf2_family(&pico, RP2040)).unwrap();
+        assert_eq!(firmware.family, RP2040);
+        assert!(!firmware.built_for().unwrap().updates);
+        // Never as an update: that takes rp2350-arm-s blocks only.
+        assert!(matches!(
+            binary_from_uf2(&uf2_family(&pico, RP2040)),
+            Err(FirmwareError::NoImage)
+        ));
+
+        // No board named: the day-to-day one. An unknown one: none.
+        let old = image_from_uf2(&uf2(&image("roamba_m4", Some("0.11.15"), 10))).unwrap();
+        assert_eq!(old.built_for(), Some(default_board()));
+        let other = image_for("roamba_m4", Some("0.11.16"), Some("tiny2350"), 10);
+        assert_eq!(image_from_uf2(&uf2(&other)).unwrap().built_for(), None);
+    }
+
+    #[test]
+    fn boards_are_listed_once_each() {
+        for (i, b) in BOARDS.iter().enumerate() {
+            assert_eq!(board(b.sdk), Some(&BOARDS[i]));
+            assert_eq!(b.updates, b.family == RP2350_ARM_S);
+            assert_eq!(b.partition_table, b.family == RP2350_ARM_S);
+        }
+        assert_eq!(default_board().folder, "pimoroni");
+        assert_eq!(board("pico"), None);
     }
 
     #[test]
@@ -608,5 +774,27 @@ pub(crate) mod tests {
             firmware.version_text(),
             firmware.data.len()
         );
+        // The release boards' builds, where they exist, name their board.
+        for board in &BOARDS {
+            let path = PathBuf::from(
+                std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .unwrap(),
+            )
+            .join(".cache/roamba/firmware")
+            .join(board.folder)
+            .join("roamba_m4.uf2");
+            if path.is_file() {
+                let image = load(&path).unwrap();
+                assert_eq!(image.built_for(), Some(board), "{}", path.display());
+                assert_eq!(image.family, board.family);
+                println!(
+                    "{}: {} {} bytes",
+                    board.sdk,
+                    image.version_text(),
+                    image.data.len()
+                );
+            }
+        }
     }
 }

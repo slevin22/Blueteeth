@@ -8,6 +8,10 @@ export function newestFirmware(st) {
   for (const n of st.nodes) if (n.firmware && (!best || cmp(v(n.firmware), v(best)) > 0)) best = n.firmware;
   return best;
 }
+// The firmware the service would install on this node: its board's (the Pico 2 W and Pico W have their own builds).
+export function availFor(st, n) { return n.firmware_available !== undefined ? n.firmware_available : st.firmware_available; }
+// Whether the node's board takes updates over its link (not the Pico W: USB drive only).
+export function boardUpdates(n) { return !n.board || n.board.updates !== false; }
 export function cmp(a, b) { for (let i = 0; i < 3; i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; }
 export function isOlder(fw, newest) { if (!fw || !newest) return false; const v = (x) => x.split('.').map((n) => parseInt(n, 10) || 0); return cmp(v(fw), v(newest)) < 0; }
 
@@ -22,7 +26,7 @@ const BLUETOOTH_FIRMWARE = '0.9.2';
 export function updateInfo(st, n) {
   const local = store.ui.update[n.serial];
   const u = n.update || { state: 'idle', percent: 0 };
-  const to = u.version || st.firmware_available;
+  const to = u.version || availFor(st, n);
   if (local && local.state === 'starting') return { state: 'starting', percent: 0, text: 'Starting the update…', kind: 'busy' };
   if (local && local.state === 'error') return { state: 'error', percent: 0, text: local.msg, kind: 'bad' };
   switch (u.state) {
@@ -149,25 +153,28 @@ export function updateAsk(st, n) {
   if (wifi) why.push(WIFI_UPDATE_RISK);
   if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
   return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Update ' + name + (wifi ? ' over Wi-Fi' : '') + '?', 'aria-describedby': 'upd-why-' + n.serial },
-    h('span', { id: 'upd-why-' + n.serial }, h('b', null, 'Update ' + name + ' to ' + st.firmware_available + (wifi ? ' over Wi-Fi' : '') + '? '), why.join(' ')),
+    h('span', { id: 'upd-why-' + n.serial }, h('b', null, 'Update ' + name + ' to ' + availFor(st, n) + (wifi ? ' over Wi-Fi' : '') + '? '), why.join(' ')),
     h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.updateAsk = null; updateNode(n.serial); } }, wifi ? 'Update over Wi-Fi' : 'Update'),
     h('button', { type: 'button', class: 'act', onclick: () => { store.ui.updateAsk = null; emit(); } }, 'Not now'));
 }
 
 // Firmware: the version, the update button when the service has a newer one, progress and the result.
 function updateSection(st, n) {
-  const avail = st.firmware_available;
+  const avail = boardUpdates(n) ? availFor(st, n) : null;
   const u = updateInfo(st, n);
   const running = u.state === 'starting' || RUNNING.includes(u.state);
   const newer = !!avail && isOlder(n.firmware, avail);
   const tooOld = !!n.firmware && isOlder(n.firmware, OTA_FIRMWARE);
   let status = 'Firmware ' + (n.firmware || 'not known yet');
   if (avail && !newer && n.firmware) status += ' · up to date';
+  if (n.board) status += ' · ' + n.board.name;
   return h('div', { class: 'wifibox', 'data-key': 'fw-' + n.serial, 'aria-labelledby': 'fw-h' },
     h('h3', { id: 'fw-h', class: 'h3' }, 'Firmware'),
     h('div', { class: 'wifist' }, h('span', { class: newer ? 'strong' : 'muted' }, status),
       newer ? h('span', { class: 'mono sm changed' }, '▲ ' + avail + ' available') : null),
-    !avail ? h('p', { class: 'sm muted' }, 'No node firmware to install on this PC.') : null,
+    // A Pico W: no updates over the link, and why (greyed out rather than hidden).
+    !boardUpdates(n) ? h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', disabled: true, title: n.board.why }, 'Update'), h('span', { class: 'sm muted' }, n.board.why)) : null,
+    boardUpdates(n) && !avail ? h('p', { class: 'sm muted' }, 'No node firmware ' + (n.board ? 'for the ' + n.board.name + ' ' : '') + 'to install on this PC.') : null,
     newer && !n.plugged_in ? notice('Connect the node, by USB or Wi-Fi, to update it.', 'info') : null,
     newer && n.plugged_in && tooOld ? notice('This node\'s firmware can\'t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see the Firmware page); after that, updates come from here.', 'info') : null,
     // The Wi-Fi warning comes before the button, so it is next to it on a phone too.

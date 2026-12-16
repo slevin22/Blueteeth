@@ -163,6 +163,9 @@ pub struct NodeState {
     pub update: Option<NodeUpdate>,
     /// Firmware version from its `HELLO`.
     pub firmware: Option<[u8; 3]>,
+    /// Its board, from its `NODE_BOARD` (firmware 0.11.16; `None` before:
+    /// a Pimoroni Pico Plus 2 W).
+    pub board: Option<NodeBoard>,
     /// When it last said `HELLO`.
     pub hello_at: Option<Instant>,
     /// Protocol version from its `HELLO`.
@@ -184,6 +187,15 @@ pub struct NodeState {
     /// The `BLUETOOTH_SET` sent for the current disagreement, so it's sent
     /// once and not again for every `BLUETOOTH_STATE`.
     pub bluetooth_sent: Option<bool>,
+}
+
+/// A node's board, as its `NODE_BOARD` says (protocol/tunnel.md §4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeBoard {
+    /// The Pico SDK's board name, such as `pico_w`.
+    pub sdk: String,
+    /// It takes firmware updates over the tunnel.
+    pub updates: bool,
 }
 
 /// One device.
@@ -315,6 +327,7 @@ impl Model {
                     wifi_scan: None,
                     update: None,
                     firmware: None,
+                    board: None,
                     hello_at: None,
                     protocol: None,
                     max_devices: DEFAULT_MAX_DEVICES,
@@ -365,6 +378,7 @@ impl Model {
         let now = Instant::now();
         let node = self.node_mut(serial);
         node.firmware = Some(firmware);
+        node.board = None; // its NODE_BOARD follows, if it sends one
         node.hello_at = Some(now);
         node.protocol = Some(protocol);
         node.max_devices = max_devices;
@@ -566,6 +580,26 @@ impl Model {
     pub fn node_link(&self, serial: &str) -> Option<(Link, Option<[u8; 3]>)> {
         let node = self.nodes.iter().find(|n| n.serial == serial)?;
         node.plugged_in.then_some((node.link, node.firmware))
+    }
+
+    /// A node said which board it is (`NODE_BOARD`, after `HELLO`).
+    pub fn node_board(&mut self, serial: &str, board: NodeBoard) {
+        self.node_mut(serial).board = Some(board);
+    }
+
+    /// A node's board: its SDK name and whether it takes updates over the
+    /// tunnel. A node that hasn't said is the day-to-day board, which does.
+    #[must_use]
+    pub fn board_of(&self, serial: &str) -> (String, bool) {
+        let said = self
+            .nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .and_then(|n| n.board.clone());
+        match said {
+            Some(board) => (board.sdk, board.updates),
+            None => (crate::firmware::default_board().sdk.to_owned(), true),
+        }
     }
 
     /// A frame arrived from a node.
@@ -1095,6 +1129,7 @@ impl Model {
                     "wifi": n.wifi.as_ref().map(wifi_json),
                     "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
                     "update": update_json(n, now),
+                    "board": n.board.as_ref().map(board_json),
                     "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
                 })
             })
@@ -1223,6 +1258,18 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
             "networks": networks(&scan.networks),
         }),
     }
+}
+
+/// A node's `board`: `{sdk, name, updates, why}`; `why` says how it's
+/// updated when it takes no updates over the tunnel.
+fn board_json(board: &NodeBoard) -> Value {
+    let known = crate::firmware::board(&board.sdk);
+    json!({
+        "sdk": board.sdk,
+        "name": known.map_or(board.sdk.as_str(), |b| b.name),
+        "updates": board.updates,
+        "why": (!board.updates).then_some(crate::firmware::NO_UPDATES_WHY),
+    })
 }
 
 /// A node's `update` object in the state: `state` is `idle`, `sending`,

@@ -555,13 +555,15 @@ impl Window {
                 Err(e) => error(409, &e.to_string()),
             },
             Route::SetNodeBluetooth(serial) => self.set_node_bluetooth(&serial, &request.body),
-            Route::FlashBoard(drive) => match boards::start_flash(&self.shared, &drive) {
-                Ok(version) => json_answer(
-                    202,
-                    &json!({ "flashing": true, "drive": drive, "version": version_text(version) }),
-                ),
-                Err(e) => error(409, &e.to_string()),
-            },
+            Route::FlashBoard(drive) => {
+                match boards::start_flash_request(&self.shared, &drive, &request.body) {
+                    Ok(version) => json_answer(
+                        202,
+                        &json!({ "flashing": true, "drive": drive, "version": version_text(version) }),
+                    ),
+                    Err(e) => error(409, &e.to_string()),
+                }
+            }
             Route::ForgetDevice(address) => match pairing::parse(Some(&address)) {
                 Some(bytes) => ok(&self.shared.forget_device(bytes)),
                 None => error(404, "not found"),

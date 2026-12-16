@@ -127,6 +127,12 @@ pub enum NodeUpdateError {
     /// An update is already running for it.
     #[error("An update is already running for this node")]
     Running,
+    /// The node's board takes no updates over the link (the Pico W).
+    #[error("{0}")]
+    BoardNoUpdates(&'static str),
+    /// Roamba has no firmware for the node's board.
+    #[error("Roamba has no firmware for this node's board ({0})")]
+    UnknownBoard(String),
     /// The node takes only signed updates and there's no signing key.
     #[error("Make a signing key first: run `{command}` on this PC ({0})", command = signing::MAKE_COMMAND)]
     NoSigningKey(String),
@@ -302,12 +308,7 @@ impl Shared {
     /// `advanced.firmware_file` setting, else [`default_firmware_path`].
     #[must_use]
     pub fn firmware_path(&self) -> Option<PathBuf> {
-        let configured = self.config().settings.advanced.firmware_file.clone();
-        if configured.trim().is_empty() {
-            default_firmware_path()
-        } else {
-            Some(PathBuf::from(configured.trim()))
-        }
+        configured_firmware_path(&self.config())
     }
 
     /// The firmware the service would install, read again whenever the
@@ -316,7 +317,13 @@ impl Shared {
     /// # Errors
     /// Why there's none, as the window shows it.
     pub fn firmware(&self) -> Result<Arc<FirmwareImage>, String> {
-        let Some(path) = self.firmware_path() else {
+        self.firmware_at(self.firmware_path())
+    }
+
+    /// [`Shared::firmware`] from `path` (the configuration's, for callers
+    /// that already hold it locked).
+    fn firmware_at(&self, path: Option<PathBuf>) -> Result<Arc<FirmwareImage>, String> {
+        let Some(path) = path else {
             return Err("no home folder to find the firmware in".into());
         };
         let stamp = fs::metadata(&path)
@@ -337,7 +344,15 @@ impl Shared {
     /// # Errors
     /// [`NodeUpdateError`] says why it wasn't started.
     pub fn start_update(&self, serial: &str) -> Result<[u8; 3], NodeUpdateError> {
-        let image = self.firmware().map_err(NodeUpdateError::NoFirmware)?;
+        // Its board's firmware (docs/boards.md); the Pico W takes none.
+        let (sdk, updates) = self.model().board_of(serial);
+        let board = firmware::board(&sdk).ok_or(NodeUpdateError::UnknownBoard(sdk))?;
+        if !updates || !board.updates {
+            return Err(NodeUpdateError::BoardNoUpdates(firmware::NO_UPDATES_WHY));
+        }
+        let image = self
+            .firmware_for(board)
+            .map_err(NodeUpdateError::NoFirmware)?;
         let mut model = self.model();
         let firmware = match model.node_link(serial) {
             Some((Link::Computer, _)) | None => return Err(NodeUpdateError::NotConnected),
@@ -525,6 +540,17 @@ impl Shared {
     #[must_use]
     pub fn read_reports(&self) -> bool {
         self.config().settings.advanced.read_reports
+    }
+}
+
+/// The firmware file `config` gives: the `advanced.firmware_file` setting,
+/// else [`default_firmware_path`].
+fn configured_firmware_path(config: &Config) -> Option<PathBuf> {
+    let configured = config.settings.advanced.firmware_file.trim();
+    if configured.is_empty() {
+        default_firmware_path()
+    } else {
+        Some(PathBuf::from(configured))
     }
 }
 

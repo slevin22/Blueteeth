@@ -245,6 +245,7 @@ impl Updater {
                      is only possible by flashing by USB drive (BOOTSEL)",
                 )
             }
+            7 => return self.fail(crate::firmware::NO_UPDATES_WHY),
             other => return self.fail(&format!("The node refused the update (status {other})")),
         }
         // Whole pages, within a frame (the offset takes 4 bytes).
@@ -298,6 +299,7 @@ impl Updater {
             3 => "The node couldn't read back its flash; nothing changed",
             4 => "The node lost the update (did it restart?); try again",
             5 => NOT_SIGNED,
+            6 => "The image was built for another board; nothing changed",
             _ => "The node didn't accept the image; nothing changed",
         })
     }
@@ -319,6 +321,8 @@ mod tests {
                 sha256: [7; 32],
                 version: [0, 9, 1],
                 name: "roamba_m4".into(),
+                board: None,
+                family: crate::firmware::RP2350_ARM_S,
             }),
             signature: None,
         }

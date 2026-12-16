@@ -1,25 +1,30 @@
 //! Flashing a new board from the Firmware page (docs/gui-plan.md §9,
-//! docs/ota.md §6), through the RP2350's own USB drive: no picotool, no
-//! driver, nothing to install.
+//! docs/ota.md §6, docs/boards.md), through the board's own USB drive: no
+//! picotool, no driver, nothing to install. Also each board's firmware file
+//! ([`board_firmware_path`]) and the nodes' boards in the state.
 //!
 //! A board plugged in with BOOTSEL held shows up as a small removable drive
-//! (label `RP2350`) holding `INFO_UF2.TXT`, whose text names the chip
-//! ("Board-ID: RP2350"). [`watch`] looks for such drives every
-//! [`SCAN_INTERVAL`]: on Windows it checks `C:` to `Z:` for that one file;
-//! elsewhere the usual mount folders. RP2040 boards (a Pico 1) are listed
-//! too, as not supported. Nothing is written until the window asks
-//! ([`start_flash`]).
+//! (label `RP2350`, or `RPI-RP2` for an RP2040) holding `INFO_UF2.TXT`,
+//! whose text names the chip ("Board-ID: RP2350"). [`watch`] looks for such
+//! drives every [`SCAN_INTERVAL`]: on Windows it checks `C:` to `Z:` for
+//! that one file; elsewhere the usual mount folders. Nothing is written
+//! until the window asks ([`start_flash_request`]).
+//!
+//! The drive names the chip, not the board: an RP2040 is a Pico W, but an
+//! RP2350 may be a Pimoroni Pico Plus 2 W (the default) or a Pico 2 W, and
+//! the window asks which. Each gets its own build (their flash sizes, so
+//! their partition tables and storage, differ).
 //!
 //! A flash, in its own thread:
 //!
-//! 1. Copy `roamba_pt.uf2` (the partition table, family `absolute`) onto
+//! 1. RP2350 boards only: copy `roamba_pt.uf2` (the partition table, family `absolute`) onto
 //!    the drive. The bootrom writes it to the first flash sector and
 //!    restarts; with no app in the new partitions it comes back in BOOTSEL.
 //!    Seen here as the drive going away, or coming back without the file
 //!    (its FAT is made up afresh at each start). The firmware is written
 //!    only after that, so it can't land in flash without the table.
 //! 2. Copy `roamba_m4.uf2` onto the drive that came back. The bootrom puts
-//!    it in partition A and starts it on trial.
+//!    it in partition A and starts it on trial. (A Pico W just runs it.)
 //! 3. Wait for a node to say `HELLO`. The service's USB scan finds it and
 //!    sends `SYNC`, which makes the node keep the image; nothing here
 //!    delays that. If the board turns up in BOOTSEL again instead, it
@@ -44,7 +49,7 @@ use log::{debug, info, warn};
 use serde_json::{json, Value};
 
 use super::Shared;
-use crate::firmware::{self, version_text, MAX_TABLE_FILE};
+use crate::firmware::{self, version_text, Board, FirmwareImage, MAX_TABLE_FILE, RP2040};
 
 // =============================================================================
 // Constants
@@ -83,9 +88,9 @@ const KEEP_RESULT: Duration = Duration::from_secs(10 * 60);
 /// The chip a boot drive belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chip {
-    /// RP2350, as on the Pimoroni Pico Plus 2 W.
+    /// RP2350: the Pimoroni Pico Plus 2 W or the Pico 2 W.
     Rp2350,
-    /// RP2040 (Pico 1): not supported.
+    /// RP2040: the Pico W.
     Rp2040,
 }
 
@@ -122,6 +127,8 @@ pub struct FlashJob {
     pub drive: String,
     /// The board's chip.
     pub chip: Chip,
+    /// The board it's being flashed as.
+    pub target: &'static Board,
     /// Where it is.
     pub step: FlashStep,
     /// The firmware version written.
@@ -156,6 +163,19 @@ pub struct Boards {
     pub job: Option<FlashJob>,
     /// How long a flash waits.
     pub timing: Timing,
+    /// Each board's firmware file as last read, by SDK name.
+    firmware: HashMap<&'static str, BoardFirmware>,
+    /// Where the boards' builds are instead of [`board_firmware_path`]:
+    /// `<root>/<folder>/roamba_m4.uf2` (tests).
+    pub firmware_root: Option<PathBuf>,
+}
+
+/// A board's firmware file as last read: what it was (path, size,
+/// modified) and what it held, or why it held nothing.
+#[derive(Debug)]
+struct BoardFirmware {
+    seen: (PathBuf, Option<(u64, std::time::SystemTime)>),
+    image: Result<Arc<FirmwareImage>, String>,
 }
 
 /// Why a flash wasn't started.
@@ -169,9 +189,12 @@ pub enum FlashError {
         "There's no board in boot mode on drive {0} any more. Plug it in again with BOOTSEL held"
     )]
     NoBoard(String),
-    /// It's an RP2040.
-    #[error("The board on drive {0} is an RP2040 (such as a Pico 1). Roamba needs an RP2350 board: the Pimoroni Pico Plus 2 W")]
-    Unsupported(String),
+    /// The board asked for has another chip than the one on the drive.
+    #[error("The board on drive {0} is an {1}, so it can't be a {2}")]
+    WrongChip(String, &'static str, &'static str),
+    /// The board asked for isn't one Roamba builds for.
+    #[error("Roamba has no firmware for the board \"{0}\"")]
+    UnknownBoard(String),
     /// No firmware file, or not a Roamba image.
     #[error("No node firmware to install: {0}")]
     NoFirmware(String),
@@ -189,7 +212,8 @@ struct Plan {
     board: BootDrive,
     /// Other boot drives there then: other boards, never written to.
     others: Vec<String>,
-    table: Vec<u8>,
+    /// The partition table, for an RP2350 board.
+    table: Option<Vec<u8>>,
     firmware: Vec<u8>,
     timing: Timing,
 }
@@ -222,6 +246,201 @@ impl Chip {
         match self {
             Self::Rp2350 => "RP2350",
             Self::Rp2040 => "RP2040",
+        }
+    }
+}
+
+impl Chip {
+    /// The chip's UF2 family.
+    #[must_use]
+    pub fn family(self) -> u32 {
+        match self {
+            Self::Rp2350 => firmware::RP2350_ARM_S,
+            Self::Rp2040 => RP2040,
+        }
+    }
+
+    /// The boards with this chip, the default first.
+    pub fn boards(self) -> impl Iterator<Item = &'static Board> {
+        firmware::BOARDS
+            .iter()
+            .filter(move |b| b.family == self.family())
+    }
+}
+
+/// A chip's boards for the state: `[{sdk, name}]`.
+fn boards_json(chip: Chip) -> Value {
+    chip.boards()
+        .map(|b| json!({ "sdk": b.sdk, "name": b.name }))
+        .collect()
+}
+
+/// Where `board`'s firmware is when the `advanced.firmware_file` setting
+/// doesn't give it: the development build's,
+/// `~/.cache/roamba/firmware/<folder>/roamba_m4.uf2` (`%USERPROFILE%` on
+/// Windows), when there is one; otherwise the installed copy,
+/// `firmware/<folder>/` beside the service (see
+/// [`super::installed_firmware_path`]). For the Pimoroni this is
+/// [`super::default_firmware_path`].
+#[must_use]
+pub fn board_firmware_path(board: &Board) -> Option<PathBuf> {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+    } else {
+        std::env::var_os("HOME")
+    };
+    let development = home.filter(|h| !h.is_empty()).map(|home| {
+        PathBuf::from(home)
+            .join(".cache")
+            .join("roamba")
+            .join("firmware")
+            .join(board.folder)
+            .join(FIRMWARE_FILE)
+    });
+    if development.as_ref().is_some_and(|path| path.is_file()) {
+        return development;
+    }
+    let installed = std::env::current_exe().ok().and_then(|exe| {
+        let pimoroni = super::installed_firmware_path(exe.parent()?);
+        Some(
+            pimoroni
+                .parent()?
+                .parent()?
+                .join(board.folder)
+                .join(FIRMWARE_FILE),
+        )
+    });
+    installed.filter(|path| path.is_file()).or(development)
+}
+
+impl Shared {
+    /// [`board_firmware_path`], or under [`Boards::firmware_root`].
+    fn board_file(&self, board: &Board) -> Option<PathBuf> {
+        let root = self.boards().firmware_root.clone();
+        match root {
+            Some(root) => Some(root.join(board.folder).join(FIRMWARE_FILE)),
+            None => board_firmware_path(board),
+        }
+    }
+
+    /// The firmware file for `board`: [`Shared::firmware_path`] (the
+    /// setting, or the Pimoroni's build) for the day-to-day board, or if it
+    /// was built for `board`; else [`board_firmware_path`].
+    #[must_use]
+    pub fn firmware_file_for(&self, board: &'static Board) -> Option<PathBuf> {
+        if board == firmware::default_board()
+            || self
+                .firmware()
+                .is_ok_and(|image| image.built_for() == Some(board))
+        {
+            return self.firmware_path();
+        }
+        self.board_file(board)
+    }
+
+    /// The firmware to install on nodes of `board`, read again whenever
+    /// its file changes, checked to be built for that board.
+    ///
+    /// # Errors
+    /// Why there's none, as the window shows it.
+    pub fn firmware_for(&self, board: &'static Board) -> Result<Arc<FirmwareImage>, String> {
+        self.firmware_for_from(board, self.firmware_path())
+    }
+
+    /// [`Shared::firmware_for`], with the configured firmware file given
+    /// (the configuration may be locked by the caller).
+    fn firmware_for_from(
+        &self,
+        board: &'static Board,
+        configured: Option<PathBuf>,
+    ) -> Result<Arc<FirmwareImage>, String> {
+        // The configured file is the day-to-day board's (as before boards
+        // were told apart), and another board's if it was built for it.
+        let image = self.firmware_at(configured);
+        if board == firmware::default_board() {
+            let image = image?;
+            return match image.built_for() {
+                Some(built) if built == board => Ok(image),
+                _ => Err(format!(
+                    "the firmware file isn't for the {}: {}",
+                    board.name,
+                    image.board.as_deref().unwrap_or("?")
+                )),
+            };
+        }
+        if let Ok(image) = image {
+            if image.built_for() == Some(board) {
+                return Ok(image);
+            }
+        }
+        let path = self
+            .board_file(board)
+            .ok_or_else(|| "no home folder to find the firmware in".to_owned())?;
+        let stamp = fs::metadata(&path).ok().map(|m| {
+            (
+                m.len(),
+                m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+            )
+        });
+        let seen = (path.clone(), stamp);
+        let mut boards = self.boards();
+        if let Some(cached) = boards.firmware.get(board.sdk).filter(|c| c.seen == seen) {
+            return cached.image.clone();
+        }
+        let image = if stamp.is_none() {
+            Err(format!("no {} firmware at {}", board.name, path.display()))
+        } else {
+            firmware::load(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|image| {
+                    check_built_for(&image, board)
+                        .map(|()| Arc::new(image))
+                        .map_err(|e| format!("{}: {e}", path.display()))
+                })
+        };
+        boards.firmware.insert(
+            board.sdk,
+            BoardFirmware {
+                seen,
+                image: image.clone(),
+            },
+        );
+        image
+    }
+
+    /// A node said which board it is (`NODE_BOARD`).
+    pub fn node_board(&self, serial: &str, features: u8, sdk: String) {
+        let updates = features & crate::tunnel::message::NODE_BOARD_UPDATES != 0;
+        let name = firmware::board(&sdk).map_or(sdk.as_str(), |b| b.name);
+        debug!(
+            "node {serial}: {name}{}",
+            if updates {
+                ""
+            } else {
+                ", updated by USB drive only"
+            }
+        );
+        self.model()
+            .node_board(serial, super::model::NodeBoard { sdk, updates });
+    }
+
+    /// Adds each node's `firmware_available`: the version the service would
+    /// install on it, for its board (`null`: none, or a board Roamba has no
+    /// firmware for).
+    /// `config` is the caller's (locked) configuration.
+    pub fn decorate_boards(&self, state: &mut Value, config: &super::settings::Config) {
+        let configured = super::configured_firmware_path(config);
+        let Some(nodes) = state["nodes"].as_array_mut() else {
+            return;
+        };
+        for node in nodes {
+            let sdk = node["board"]["sdk"]
+                .as_str()
+                .unwrap_or(firmware::default_board().sdk);
+            let available = firmware::board(sdk)
+                .and_then(|b| self.firmware_for_from(b, configured.clone()).ok())
+                .map(|image| image.version_text());
+            node["firmware_available"] = json!(available);
         }
     }
 }
@@ -296,7 +515,9 @@ impl Boards {
 
     /// `boot_boards` in the state: the flash (while it runs, or its result
     /// for a while) and every board in boot mode. Each is `{drive, board,
-    /// state, error, serial, version}`; `state` is `ready`, `unsupported`,
+    /// target, boards, state, error, serial, version}`: `board` is the chip,
+    /// `boards` the boards it may be (`[{sdk, name}]`, the default first),
+    /// `target` the one being flashed; `state` is `ready`,
     /// `flashing_table`, `flashing_firmware`, `waiting_for_node`, `done` or
     /// `failed`. A board back in boot mode after a failed flash is `ready`
     /// again, with that flash's error.
@@ -313,6 +534,8 @@ impl Boards {
             out.push(json!({
                 "drive": j.drive,
                 "board": j.chip.text(),
+                "target": j.target.sdk,
+                "boards": boards_json(j.chip),
                 "state": j.step.text(),
                 "error": j.error,
                 "serial": j.serial,
@@ -326,14 +549,12 @@ impl Boards {
             let error = job
                 .filter(|j| j.drive == drive.id && j.step == FlashStep::Failed)
                 .and_then(|j| j.error.clone());
-            let state = match drive.chip {
-                Chip::Rp2350 => "ready",
-                Chip::Rp2040 => "unsupported",
-            };
             out.push(json!({
                 "drive": drive.id,
                 "board": drive.chip.text(),
-                "state": state,
+                "target": null,
+                "boards": boards_json(drive.chip),
+                "state": "ready",
                 "error": error,
                 "serial": null,
                 "version": null,
@@ -431,13 +652,55 @@ pub fn valid_drive(text: &str) -> bool {
     (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// Starts flashing the board on `drive` (its ID): checks the board, the
-/// firmware and the partition table, then runs the flash in its own
-/// thread. Returns the firmware version.
+/// `POST /api/v1/boards/<drive>/flash`: the body may name the board,
+/// `{"board": "pico2_w"}` (an SDK name); empty, the drive's chip decides
+/// (an RP2350 is taken to be the Pimoroni Pico Plus 2 W).
+///
+/// # Errors
+/// As [`start_flash_board`], and [`FlashError::UnknownBoard`] for a body
+/// that names no board Roamba knows.
+pub fn start_flash_request(
+    shared: &Arc<Shared>,
+    drive: &str,
+    body: &[u8],
+) -> Result<[u8; 3], FlashError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return start_flash_board(shared, drive, None);
+    }
+    let asked: Value =
+        serde_json::from_slice(body).map_err(|_| FlashError::UnknownBoard("?".into()))?;
+    match asked.get("board") {
+        None | Some(Value::Null) => start_flash_board(shared, drive, None),
+        Some(Value::String(sdk)) => {
+            let board =
+                firmware::board(sdk).ok_or_else(|| FlashError::UnknownBoard(sdk.clone()))?;
+            start_flash_board(shared, drive, Some(board))
+        }
+        Some(other) => Err(FlashError::UnknownBoard(other.to_string())),
+    }
+}
+
+/// Starts flashing the board on `drive` as the day-to-day board for its
+/// chip (see [`start_flash_board`]).
+///
+/// # Errors
+/// As [`start_flash_board`].
+pub fn start_flash(shared: &Arc<Shared>, drive: &str) -> Result<[u8; 3], FlashError> {
+    start_flash_board(shared, drive, None)
+}
+
+/// Starts flashing the board on `drive` (its ID) as `target` (`None`: the
+/// first of [`firmware::BOARDS`] with its chip): checks the board, the
+/// firmware and, for an RP2350, the partition table, then runs the flash
+/// in its own thread. Returns the firmware version.
 ///
 /// # Errors
 /// [`FlashError`] says why it wasn't started; nothing was written.
-pub fn start_flash(shared: &Arc<Shared>, drive: &str) -> Result<[u8; 3], FlashError> {
+pub fn start_flash_board(
+    shared: &Arc<Shared>,
+    drive: &str,
+    target: Option<&'static Board>,
+) -> Result<[u8; 3], FlashError> {
     let (board, others) = {
         let boards = shared.boards();
         if boards.running() {
@@ -457,11 +720,27 @@ pub fn start_flash(shared: &Arc<Shared>, drive: &str) -> Result<[u8; 3], FlashEr
             .collect();
         (board, others)
     };
-    if board.chip != Chip::Rp2350 {
-        return Err(FlashError::Unsupported(drive_text(drive)));
-    }
-    let (firmware, version) = read_firmware(shared)?;
-    let table = read_table(shared)?;
+    let target = match target {
+        Some(target) if target.family != board.chip.family() => {
+            return Err(FlashError::WrongChip(
+                drive_text(drive),
+                board.chip.text(),
+                target.name,
+            ));
+        }
+        Some(target) => target,
+        None => board
+            .chip
+            .boards()
+            .next()
+            .unwrap_or(firmware::default_board()),
+    };
+    let (path, firmware, version) = read_firmware(shared, target)?;
+    let table = if target.partition_table {
+        Some(read_table(&path)?)
+    } else {
+        None
+    };
     let timing = {
         let mut boards = shared.boards();
         if boards.running() {
@@ -470,7 +749,12 @@ pub fn start_flash(shared: &Arc<Shared>, drive: &str) -> Result<[u8; 3], FlashEr
         boards.job = Some(FlashJob {
             drive: board.id.clone(),
             chip: board.chip,
-            step: FlashStep::Table,
+            target,
+            step: if table.is_some() {
+                FlashStep::Table
+            } else {
+                FlashStep::Firmware
+            },
             version,
             error: None,
             serial: None,
@@ -479,9 +763,10 @@ pub fn start_flash(shared: &Arc<Shared>, drive: &str) -> Result<[u8; 3], FlashEr
         boards.timing.clone()
     };
     info!(
-        "flash: installing Roamba {} on the board on {}",
+        "flash: installing Roamba {} on the board on {} as a {}",
         version_text(version),
-        drive_text(&board.id)
+        drive_text(&board.id),
+        target.name
     );
     let worker = shared.clone();
     let spawned = thread::Builder::new().name("flash".into()).spawn(move || {
@@ -542,24 +827,41 @@ fn candidates() -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Reads the firmware file and checks it's a Roamba node image.
-fn read_firmware(shared: &Shared) -> Result<(Vec<u8>, [u8; 3]), FlashError> {
+/// Reads `target`'s firmware file ([`Shared::firmware_file_for`]) and
+/// checks it's a Roamba node image built for that board. Returns its path,
+/// bytes and version.
+fn read_firmware(
+    shared: &Shared,
+    target: &'static Board,
+) -> Result<(PathBuf, Vec<u8>, [u8; 3]), FlashError> {
     let path = shared
-        .firmware_path()
+        .firmware_file_for(target)
         .ok_or_else(|| FlashError::NoFirmware("no home folder to find the firmware in".into()))?;
     let bytes = read_limited(&path, MAX_FIRMWARE_FILE).map_err(FlashError::NoFirmware)?;
     let image = firmware::image_from_uf2(&bytes)
         .map_err(|e| FlashError::NoFirmware(format!("{}: {e}", path.display())))?;
-    Ok((bytes, image.version))
+    check_built_for(&image, target)
+        .map_err(|e| FlashError::NoFirmware(format!("{}: {e}", path.display())))?;
+    Ok((path, bytes, image.version))
+}
+
+/// Whether `image` was built for `target` (and its chip).
+fn check_built_for(image: &FirmwareImage, target: &Board) -> Result<(), String> {
+    match image.built_for() {
+        Some(board) if board == target && image.family == target.family => Ok(()),
+        Some(board) => Err(format!("built for a {}, not a {}", board.name, target.name)),
+        None => Err(format!(
+            "built for the board \"{}\", not a {}",
+            image.board.as_deref().unwrap_or("?"),
+            target.name
+        )),
+    }
 }
 
 /// Reads `roamba_pt.uf2` beside the firmware file and checks it's a
 /// partition table.
-fn read_table(shared: &Shared) -> Result<Vec<u8>, FlashError> {
-    let path = shared
-        .firmware_path()
-        .map(|p| p.with_file_name(TABLE_FILE))
-        .ok_or_else(|| FlashError::NoTable("no home folder to find it in".into()))?;
+fn read_table(firmware: &Path) -> Result<Vec<u8>, FlashError> {
+    let path = firmware.with_file_name(TABLE_FILE);
     let limit = u64::try_from(MAX_TABLE_FILE).unwrap_or(u64::MAX);
     let bytes = read_limited(&path, limit).map_err(FlashError::NoTable)?;
     firmware::check_partition_table_uf2(&bytes)
@@ -594,24 +896,29 @@ fn run(shared: &Shared, plan: &Plan) -> Result<String, String> {
     let shown = drive_text(&board.id);
     let again = "Unplug the board, hold BOOTSEL, plug it back in and try again";
 
-    copy_to(board, TABLE_FILE, table).map_err(|e| {
-        format!("Couldn't write the partition table to drive {shown} ({e}). {again}")
-    })?;
-    info!("flash: partition table written to {shown}; waiting for the board to restart");
-    if wait(timing, timing.restart, || {
-        restarted(board, TABLE_FILE).then_some(())
-    })
-    .is_none()
-    {
-        return Err(format!(
-            "The board didn't restart after taking the partition table, so the firmware wasn't written. {again}"
-        ));
-    }
-    let board = wait(timing, timing.back, || back_in_boot_mode(shared, plan)).ok_or_else(|| {
-        format!(
-            "The board restarted after taking the partition table but didn't come back in boot mode. {again}"
-        )
-    })?;
+    let board = match table {
+        Some(table) => {
+            copy_to(board, TABLE_FILE, table).map_err(|e| {
+                format!("Couldn't write the partition table to drive {shown} ({e}). {again}")
+            })?;
+            info!("flash: partition table written to {shown}; waiting for the board to restart");
+            if wait(timing, timing.restart, || {
+                restarted(board, TABLE_FILE).then_some(())
+            })
+            .is_none()
+            {
+                return Err(format!(
+                    "The board didn't restart after taking the partition table, so the firmware wasn't written. {again}"
+                ));
+            }
+            wait(timing, timing.back, || back_in_boot_mode(shared, plan)).ok_or_else(|| {
+                format!(
+                    "The board restarted after taking the partition table but didn't come back in boot mode. {again}"
+                )
+            })?
+        }
+        None => board.clone(), // a Pico W: no partitions
+    };
 
     shared.boards().step(FlashStep::Firmware);
     let since = Instant::now();
@@ -635,13 +942,16 @@ fn run(shared: &Shared, plan: &Plan) -> Result<String, String> {
         if let Some(serial) = new_node(shared, since) {
             return Ok(serial);
         }
-        if probe(&board.id, &board.root).is_some_and(|d| d.chip == Chip::Rp2350) {
-            return Err(
+        if probe(&board.id, &board.root).is_some_and(|d| d.chip == board.chip) {
+            return Err(if table.is_some() {
                 "The board went back to boot mode instead of starting Roamba: it didn't hear from \
                  Roamba within its trial window, or the firmware didn't start. Press Flash Roamba \
                  to try again"
-                    .into(),
-            );
+            } else {
+                "The board went back to boot mode instead of starting Roamba: the firmware didn't \
+                 start. Check it's a Pico W, then press Flash Roamba to try again"
+            }
+            .into());
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -730,7 +1040,7 @@ fn wait<T>(timing: &Timing, limit: Duration, mut check: impl FnMut() -> Option<T
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
-    use crate::firmware::tests::{image, table_uf2, uf2};
+    use crate::firmware::tests::{image, image_for, table_uf2, uf2, uf2_family};
     use crate::web::logs::LogRing;
     use crate::web::model::Link;
     use crate::web::settings::Config;
@@ -770,6 +1080,7 @@ mod tests {
             let patch = json!({"advanced": {"firmware_file": path.to_string_lossy()}});
             shared.config().patch_settings(&patch).unwrap();
             shared.boards().timing = quick();
+            shared.boards().firmware_root = Some(dir.join("boards"));
             Self { dir, shared }
         }
 
@@ -854,7 +1165,9 @@ mod tests {
         let state = bench.shared.boards().json(Instant::now());
         assert_eq!(
             state,
-            json!([{"drive": "E", "board": "RP2350", "state": "ready", "error": null, "serial": null, "version": null}])
+            json!([{"drive": "E", "board": "RP2350", "target": null, "state": "ready", "error": null, "serial": null, "version": null,
+                "boards": [{"sdk": "pimoroni_pico_plus2_w_rp2350", "name": "Pimoroni Pico Plus 2 W"},
+                           {"sdk": "pico2_w", "name": "Raspberry Pi Pico 2 W"}]}])
         );
 
         let table = table_uf2();
@@ -958,6 +1271,162 @@ mod tests {
         assert!(job.error.unwrap().contains("trial window"));
     }
 
+    /// Writes `board`'s build under the bench's firmware root.
+    fn board_files(bench: &Bench, folder: &str, firmware: &[u8], table: bool) {
+        let dir = bench.dir.join("boards").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FIRMWARE_FILE), firmware).unwrap();
+        if table {
+            fs::write(dir.join(TABLE_FILE), table_uf2()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_pico_w_gets_its_firmware_and_no_partition_table() {
+        let bench = Bench::new("picow");
+        let firmware = uf2_family(
+            &image_for("roamba_m4", Some("0.11.16"), Some("pico_w"), 2000),
+            RP2040,
+        );
+        board_files(&bench, "pico_w", &firmware, false);
+        let drive = bench.drive("J", RP2040_INFO);
+        let board = {
+            let shared = bench.shared.clone();
+            let root = drive.root.clone();
+            let size = firmware.len();
+            thread::spawn(move || {
+                let got = take(&root, FIRMWARE_FILE, size);
+                assert!(!root.join(TABLE_FILE).exists());
+                thread::sleep(Duration::from_millis(50));
+                shared.model().node_found("PICOW", Link::Usb);
+                shared.model().node_hello("PICOW", [0, 11, 16], 1, 8);
+                got
+            })
+        };
+        assert_eq!(start_flash(&bench.shared, "J"), Ok([0, 11, 16]));
+        assert_eq!(
+            bench.shared.boards().json(Instant::now())[0]["target"],
+            "pico_w"
+        );
+        let job = bench.finished();
+        assert_eq!(job.step, FlashStep::Done, "{:?}", job.error);
+        assert_eq!(board.join().unwrap(), firmware);
+    }
+
+    #[test]
+    fn a_pico_2_w_is_flashed_with_its_own_build_when_asked() {
+        let bench = Bench::new("pico2w");
+        bench.files(); // the Pimoroni's, from the setting
+        let pico2 = uf2(&image_for(
+            "roamba_m4",
+            Some("0.11.16"),
+            Some("pico2_w"),
+            2500,
+        ));
+        board_files(&bench, "pico2_w", &pico2, true);
+        let drive = bench.drive("K", RP2350_INFO);
+        let board = {
+            let shared = bench.shared.clone();
+            let root = drive.root.clone();
+            let (table_size, firmware_size) = (table_uf2().len(), pico2.len());
+            thread::spawn(move || {
+                take(&root, TABLE_FILE, table_size);
+                thread::sleep(Duration::from_millis(50));
+                fs::write(root.join(INFO_FILE), RP2350_INFO).unwrap();
+                let got = take(&root, FIRMWARE_FILE, firmware_size);
+                thread::sleep(Duration::from_millis(50));
+                shared.model().node_found("P2W", Link::Usb);
+                shared.model().node_hello("P2W", [0, 11, 16], 1, 8);
+                got
+            })
+        };
+        assert_eq!(
+            start_flash_request(&bench.shared, "K", br#"{"board": "pico2_w"}"#),
+            Ok([0, 11, 16])
+        );
+        let job = bench.finished();
+        assert_eq!(job.step, FlashStep::Done, "{:?}", job.error);
+        assert_eq!(board.join().unwrap(), pico2);
+
+        // A Pimoroni build where the Pico 2 W's should be is refused.
+        board_files(
+            &bench,
+            "pico2_w",
+            &fs::read(bench.dir.join("build/roamba_m4.uf2")).unwrap(),
+            true,
+        );
+        bench.shared.boards().job = None;
+        assert!(matches!(
+            start_flash_request(&bench.shared, "K", br#"{"board": "pico2_w"}"#),
+            Err(FlashError::NoFirmware(e)) if e.contains("built for a Pimoroni Pico Plus 2 W, not a Raspberry Pi Pico 2 W")
+        ));
+    }
+
+    #[test]
+    fn nodes_are_updated_with_their_boards_firmware() {
+        let bench = Bench::new("nodeboards");
+        bench.files(); // the Pimoroni's 0.9.1
+        let pico2 = uf2(&image_for(
+            "roamba_m4",
+            Some("0.11.16"),
+            Some("pico2_w"),
+            100,
+        ));
+        board_files(&bench, "pico2_w", &pico2, true);
+        let shared = &bench.shared;
+        for serial in ["PIM", "P2W", "PW", "OLD"] {
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, [0, 11, 16], 1, 8);
+        }
+        shared.node_board("PIM", 1, "pimoroni_pico_plus2_w_rp2350".into());
+        shared.node_board("P2W", 1, "pico2_w".into());
+        shared.node_board("PW", 0, "pico_w".into());
+        let mut state = json!({"nodes": [
+            {"serial": "PIM", "board": {"sdk": "pimoroni_pico_plus2_w_rp2350"}},
+            {"serial": "P2W", "board": {"sdk": "pico2_w"}},
+            {"serial": "PW", "board": {"sdk": "pico_w"}},
+            {"serial": "OLD", "board": null},
+        ]});
+        let config = shared.config().clone();
+        shared.decorate_boards(&mut state, &config);
+        let available: Vec<&Value> = (0..4)
+            .map(|i| &state["nodes"][i]["firmware_available"])
+            .collect();
+        assert_eq!(
+            available,
+            [
+                &json!("0.9.1"),
+                &json!("0.11.16"),
+                &Value::Null,
+                &json!("0.9.1")
+            ]
+        );
+        assert_eq!(
+            shared
+                .firmware_for(firmware::board("pico2_w").unwrap())
+                .unwrap()
+                .board
+                .as_deref(),
+            Some("pico2_w")
+        );
+        // The Pico W takes none over the link; it says why.
+        assert!(matches!(
+            shared.start_update("PW"),
+            Err(super::super::NodeUpdateError::BoardNoUpdates(why)) if why.contains("BOOTSEL")
+        ));
+        let model = shared.model();
+        let listed = model.state_json(&Config::default(), &json!({}), Instant::now());
+        let pw = listed["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["serial"] == "PW")
+            .unwrap();
+        assert_eq!(pw["board"]["name"], "Raspberry Pi Pico W");
+        assert_eq!(pw["board"]["updates"], false);
+        assert!(pw["board"]["why"].as_str().unwrap().contains("USB"));
+    }
+
     #[test]
     fn nothing_starts_without_a_good_board_and_files() {
         let bench = Bench::new("refused");
@@ -966,13 +1435,28 @@ mod tests {
             Err(FlashError::NoBoard("H:".into()))
         );
         let pico1 = bench.drive("H", RP2040_INFO);
+        let listed = bench.shared.boards().json(Instant::now());
+        assert_eq!(listed[0]["state"], "ready");
         assert_eq!(
-            bench.shared.boards().json(Instant::now())[0]["state"],
-            "unsupported"
+            listed[0]["boards"],
+            json!([{"sdk": "pico_w", "name": "Raspberry Pi Pico W"}])
+        );
+        // A Pico W needs its own build.
+        assert!(matches!(
+            start_flash(&bench.shared, "H"),
+            Err(FlashError::NoFirmware(e)) if e.starts_with("no file at")
+        ));
+        assert_eq!(
+            start_flash_request(&bench.shared, "H", br#"{"board": "pico2_w"}"#),
+            Err(FlashError::WrongChip(
+                "H:".into(),
+                "RP2040",
+                "Raspberry Pi Pico 2 W"
+            ))
         );
         assert_eq!(
-            start_flash(&bench.shared, "H"),
-            Err(FlashError::Unsupported("H:".into()))
+            start_flash_request(&bench.shared, "H", br#"{"board": "pico"}"#),
+            Err(FlashError::UnknownBoard("pico".into()))
         );
         let drive = bench.drive("I", RP2350_INFO);
         assert!(matches!(

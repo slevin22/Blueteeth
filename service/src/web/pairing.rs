@@ -1321,6 +1321,7 @@ impl Shared {
                     self.apply_bonds(&book, outcome);
                 }
             }
+            Message::NodeBoard { features, board } => self.node_board(serial, features, board),
             Message::NodeSettings(settings) => {
                 debug!("node {serial}: {} setting(s)", settings.len());
                 self.radio().node_settings(serial, settings);
@@ -1705,6 +1706,7 @@ impl Shared {
         self.decorate_identity(state);
         self.decorate_rooms(state, config);
         self.decorate_signing(state);
+        self.decorate_boards(state, config);
         let offsets: BTreeMap<String, i8> = config
             .nodes
             .iter()

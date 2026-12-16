@@ -1,10 +1,10 @@
-import { store, flashBoard, LAN, ONLY_HERE } from '../api.js';
+import { store, emit, flashBoard, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, triIcon, nodeName, realNodes } from '../dom.js';
-import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, WIFI_UPDATE_RISK } from './nodes.js';
+import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, availFor, boardUpdates, WIFI_UPDATE_RISK } from './nodes.js';
 import { offlineText } from '../wifi.js';
 
 const STEPS = [
-  ['Check the board', 'A Pimoroni Pico Plus 2 W. Other boards aren’t supported yet.'],
+  ['Check the board', 'A Pimoroni Pico Plus 2 W, a Raspberry Pi Pico 2 W or a Raspberry Pi Pico W. A Pico W takes updates by USB only.'],
   ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
   ['Flash it', 'Roamba notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
   ['Wait for it to restart', 'About 20 seconds. It comes back as a Roamba node with its own, temporary Bluetooth address.'],
@@ -34,8 +34,12 @@ const driveText = (d) => (/^[A-Za-z]$/.test(d) ? d + ':' : d);
 const sentence = (t) => t + (/[.!?]$/.test(t) ? '' : '.');
 
 function flashProgress(st, b) {
-  const at = FLASH_STEPS.findIndex(([k]) => k === b.state);
-  return h('ol', { class: 'flsteps', 'aria-label': 'Flashing progress' }, FLASH_STEPS.map(([k, t, sub], i) => {
+  // A Pico W (RP2040) has no partition table and no trial to pass.
+  const pico1 = b.board === 'RP2040';
+  const steps = FLASH_STEPS.filter(([k]) => !(pico1 && k === 'flashing_table'))
+    .map(([k, t, sub]) => [k, t, pico1 && k === 'waiting_for_node' ? 'Leave it plugged in.' : sub]);
+  const at = steps.findIndex(([k]) => k === b.state);
+  return h('ol', { class: 'flsteps', 'aria-label': 'Flashing progress' }, steps.map(([k, t, sub], i) => {
     const done = i < at || b.state === 'done';
     const cur = i === at && b.state !== 'done';
     const title = k === 'flashing_firmware' && b.version ? t + ' ' + b.version : k === 'done' && b.serial ? 'Done: ' + nodeName(st, b.serial) + ' is a Roamba node' : t;
@@ -53,22 +57,28 @@ function flashArea(st) {
   const job = boards.find((b) => BUSY.includes(b.state) || b.state === 'done' || b.state === 'failed');
   const busy = starting || (job && BUSY.includes(job.state));
   const ready = boards.filter((b) => b.state === 'ready');
-  const other = boards.filter((b) => b.state === 'unsupported');
   const out = [];
   if (job) {
     if (job.state !== 'failed') out.push(flashProgress(st, job));
     if (job.state === 'failed') out.push(h('span', { class: 'block sm bad topgap12', role: 'alert' }, 'Flashing failed. ' + sentence(job.error || 'Try again')));
   }
   for (const b of ready) {
-    out.push(h('span', { class: 'block sm topgap12' }, 'Found a board in boot mode on drive ', h('b', { class: 'mono' }, driveText(b.drive)), ' (' + b.board + ').'));
+    const kinds = b.boards || [];
+    // The drive names the chip only: an RP2350 may be a Pimoroni Pico Plus 2 W or a Pico 2 W, whose builds differ.
+    const as = store.ui.flashAs[b.drive] || (kinds[0] && kinds[0].sdk) || null;
+    const shown = kinds.length === 1 ? kinds[0].name : b.board;
+    out.push(h('span', { class: 'block sm topgap12' }, 'Found a board in boot mode on drive ', h('b', { class: 'mono' }, driveText(b.drive)), ' (' + shown + ').'));
+    if (kinds.length > 1) {
+      const id = 'flash-as-' + b.drive;
+      out.push(h('span', { class: 'block sm topgap12' }, h('label', { for: id }, 'Which board is it? '),
+        h('select', { id, class: 'fld', disabled: busy, onchange: (e) => { store.ui.flashAs[b.drive] = e.target.value; emit(); } },
+          kinds.map((k) => h('option', { value: k.sdk, selected: k.sdk === as }, k.name)))));
+    }
     if (b.error) out.push(h('span', { class: 'block sm bad', role: 'alert' }, 'The last try failed. ' + sentence(b.error)));
-    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashBoard(b.drive); } },
+    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashBoard(b.drive, as); } },
       busy && local?.drive === b.drive ? 'Starting…' : (b.error ? 'Flash Roamba again' : ready.length > 1 ? 'Flash Roamba onto ' + driveText(b.drive) : 'Flash Roamba')));
     // Over the network (docs/lan-window.md), flashing a board stays on this PC.
     if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roamba on the computer it is plugged into.'));
-  }
-  for (const b of other) {
-    out.push(h('span', { class: 'block sm topgap12' }, 'Drive ', h('b', { class: 'mono' }, driveText(b.drive)), ' is an ' + b.board + ' board (such as a Pico 1). It isn’t supported: Roamba needs an RP2350 board, the Pimoroni Pico Plus 2 W.'));
   }
   if (!ready.length && !busy) {
     if (!job || job.state === 'failed') out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: true, title: 'Waiting for a board in boot mode' }, 'Flash Roamba'));
@@ -93,7 +103,7 @@ export default function firmware({ chip }) {
   const newest = newestFirmware(st);
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Firmware'), chip(),
-    h('span', { class: 'muted' }, newest ? ['Newest node firmware seen: ', h('b', { class: 'mono text' }, newest), ' (for the Pimoroni Pico Plus 2 W).'] : 'Node firmware for the Pimoroni Pico Plus 2 W.'));
+    h('span', { class: 'muted' }, newest ? ['Newest node firmware seen: ', h('b', { class: 'mono text' }, newest), '.'] : 'Node firmware for the Pimoroni Pico Plus 2 W, the Pico 2 W and the Pico W.'));
 
   const guide = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'new-h' },
     h('h2', { id: 'new-h', class: 'h2 indent' }, 'Set up a new node'),
@@ -108,8 +118,8 @@ export default function firmware({ chip }) {
     h('details', { class: 'by-hand' },
       h('summary', null, 'Doing it by hand, or Roamba doesn’t see the board'),
       h('ol', { class: 'sm muted handlist' },
-        h('li', null, 'With BOOTSEL held as above, the board shows up as a drive named ', h('b', { class: 'mono text' }, 'RP2350'), '.'),
-        h('li', null, 'Copy ', h('code', { class: 'mono' }, 'roamba_pt.uf2'), ' (the partition table) onto that drive. The drive disappears and comes back by itself.'),
+        h('li', null, 'With BOOTSEL held as above, the board shows up as a drive named ', h('b', { class: 'mono text' }, 'RP2350'), ' (a Pico W: ', h('b', { class: 'mono text' }, 'RPI-RP2'), '). Take the files from the folder for your board: ', h('code', { class: 'mono' }, 'pimoroni'), ', ', h('code', { class: 'mono' }, 'pico2_w'), ' or ', h('code', { class: 'mono' }, 'pico_w'), '.'),
+        h('li', null, 'Copy ', h('code', { class: 'mono' }, 'roamba_pt.uf2'), ' (the partition table) onto that drive. The drive disappears and comes back by itself. (A Pico W has none: skip this.)'),
         h('li', null, 'Then copy ', h('code', { class: 'mono' }, 'roamba_m4.uf2'), ' onto it. The drive disappears again and the node starts, with Roamba running so it keeps the new firmware.'),
         h('li', null, 'No drive at all? Try another cable or USB port, and hold BOOTSEL until it’s fully plugged in.'))));
 
@@ -117,20 +127,21 @@ export default function firmware({ chip }) {
   const list = h('section', { class: 'panel c-br col3', 'aria-labelledby': 'up-h' },
     h('h2', { id: 'up-h', class: 'h2' }, 'Your nodes'),
     st.nodes.length ? st.nodes.map((n) => {
-      const old = isOlder(n.firmware, newest);
+      const avail = availFor(st, n);
+      const old = isOlder(n.firmware, avail || newest);
       const u = updateInfo(st, n);
-      const can = ota && old && n.plugged_in && st.firmware_available && !isOlder(n.firmware, '0.9.0');
+      const can = ota && old && n.plugged_in && avail && boardUpdates(n) && !isOlder(n.firmware, '0.9.0');
       const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
       const ask = can ? updateAsk(st, n) : null;
       return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
-          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
+          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
           // Next to the button, so it is seen before updating, on a phone too.
           can && n.link === 'wifi' ? h('span', { class: 'sm block warnt' }, triIcon(11), ' ' + WIFI_UPDATE_RISK) : null,
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Offline' : !old ? 'Up to date' : ota ? 'Flash by USB once' : 'Flash by hand'),
+          : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
         ask);
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,
