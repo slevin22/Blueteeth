@@ -1,0 +1,198 @@
+import { h, s } from '../dom.js';
+
+// A short user guide, one page with a section per topic (#/guide/<section>). Its flowcharts are SVG
+// built with DOM calls (CSP: no inline styles): a wide variant, and a tall one for phones (CSS picks).
+
+export const SECTIONS = [
+  ['how', 'How Roamba works'],
+  ['add', 'Add a controller'],
+  ['rooms', 'Moving between rooms'],
+  ['players', 'Players'],
+  ['nodes', 'Nodes'],
+  ['computers', 'Other computers and phones'],
+  ['trouble', 'When something’s wrong'],
+];
+
+// ---------- flowcharts ----------
+
+// Greedy word wrap by an estimate of the text's width (the boxes are sized for it, not measured).
+// Capitals and wide letters count more, narrow ones less (in font sizes).
+const em = (t) => Array.from(t).reduce((n, c) => n + (/[A-Z0-9mwMW→]/.test(c) ? 0.66 : /[iljtfrI.,:;'’() ]/.test(c) ? 0.3 : 0.53), 0);
+function wrap(text, width, fs) {
+  const lines = [];
+  let line = '';
+  for (const w of text.split(' ')) {
+    if (line && em(line + ' ' + w) * fs > width) { lines.push(line); line = w; } else line = line ? line + ' ' + w : w;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+const LH = 1.3; // line height, in font sizes
+const PAD = 12;
+const boxH = (lines, fs) => lines.length * fs * LH + PAD * 2;
+
+function box(x, y, w, hgt, lines, fs, kind) {
+  const top = y + (hgt - lines.length * fs * LH) / 2 + fs * 0.98;
+  return [
+    s('rect', { x, y, width: w, height: hgt, rx: 10, class: 'fbox' + (kind ? ' ' + kind : '') }),
+    s('text', { class: 'ftext', 'font-size': fs, 'text-anchor': 'middle' },
+      lines.map((l, i) => s('tspan', { x: x + w / 2, y: top + i * fs * LH }, l))),
+  ];
+}
+
+// An arrow from (x1,y1) to (x2,y2), straight across or down, with its head drawn as a path.
+function arrow(x1, y1, x2, y2, label, fs) {
+  const down = x1 === x2;
+  const hd = 7;
+  const tip = down ? `M${x2 - hd} ${y2 - hd}L${x2} ${y2}L${x2 + hd} ${y2 - hd}` : `M${x2 - hd} ${y2 - hd}L${x2} ${y2}L${x2 - hd} ${y2 + hd}`;
+  return [
+    s('path', { class: 'farrow', d: `M${x1} ${y1}L${x2} ${y2}` }),
+    s('path', { class: 'farrow', d: tip }),
+    label ? s('text', { class: 'flabel', 'font-size': fs - 2, x: down ? x1 + 8 : (x1 + x2) / 2, y: down ? (y1 + y2) / 2 + fs * 0.35 : y1 - 7, 'text-anchor': down ? 'start' : 'middle' }, label) : null,
+  ];
+}
+
+function svg(cls, w, hgt, title, kids) {
+  return s('svg', { class: 'flow ' + cls, viewBox: `0 0 ${w} ${hgt}`, width: w, height: hgt, role: 'img', 'aria-label': title, preserveAspectRatio: 'xMidYMin meet' },
+    s('title', null, title), kids);
+}
+
+// Steps in a line: across on a wide window, down on a phone. The first box is where it starts, the last the result.
+function flow(title, steps) {
+  const kind = (i) => (i === 0 ? 'start' : i === steps.length - 1 ? 'end' : '');
+  // Wide
+  const W = 760, gap = 30, fs = 14;
+  const bw = (W - gap * (steps.length - 1)) / steps.length;
+  const wl = steps.map((t) => wrap(t, bw - 16, fs));
+  const bh = Math.max(...wl.map((l) => boxH(l, fs)));
+  const wide = [];
+  wl.forEach((l, i) => {
+    const x = i * (bw + gap);
+    wide.push(box(x, 1, bw, bh, l, fs, kind(i)));
+    if (i) wide.push(arrow(x - gap + 3, 1 + bh / 2, x - 2, 1 + bh / 2, null, fs));
+  });
+  // Tall
+  const TW = 340, tg = 26, tfs = 15, tbw = 300, tx = 20;
+  const tl = steps.map((t) => wrap(t, tbw - 16, tfs));
+  const tall = [];
+  let y = 1;
+  tl.forEach((l, i) => {
+    const bh2 = boxH(l, tfs);
+    if (i) tall.push(arrow(TW / 2, y - tg + 3, TW / 2, y - 2, null, tfs));
+    tall.push(box(tx, y, tbw, bh2, l, tfs, kind(i)));
+    y += bh2 + tg;
+  });
+  return h('figure', { class: 'fig' },
+    svg('flow-h', W, bh + 2, title, wide),
+    svg('flow-v', TW, y - tg + 1, title, tall));
+}
+
+// Questions down the left (Yes goes down), what to do on the right (No goes across), then a last step.
+function ladder(title, rows, last) {
+  const draw = (W, qw, fw, gap, fs, vgap) => {
+    const out = [];
+    let y = 1;
+    rows.forEach(([q, fix], i) => {
+      const ql = wrap(q, qw - 16, fs), fl = wrap(fix, fw - 16, fs);
+      const bh = Math.max(boxH(ql, fs), boxH(fl, fs));
+      out.push(box(0, y, qw, bh, ql, fs, i === 0 ? 'start ask' : 'ask'));
+      out.push(arrow(qw + 2, y + bh / 2, qw + gap - 2, y + bh / 2, 'No', fs));
+      out.push(box(qw + gap, y, fw, bh, fl, fs, 'fix'));
+      out.push(arrow(qw / 2, y + bh + 2, qw / 2, y + bh + vgap - 2, 'Yes', fs));
+      y += bh + vgap;
+    });
+    const ll = wrap(last, qw - 16, fs);
+    const lh = boxH(ll, fs);
+    out.push(box(0, y, qw, lh, ll, fs, 'end'));
+    return [y + lh + 1, out];
+  };
+  const [wh, wide] = draw(760, 330, 330, 100, 14, 36);
+  const [th, tall] = draw(340, 168, 136, 36, 14, 34);
+  return h('figure', { class: 'fig' }, svg('flow-h', 760, wh, title, wide), svg('flow-v', 340, th, title, tall));
+}
+
+// ---------- the text ----------
+
+const p = (...kids) => h('p', null, ...kids);
+const b = (t) => h('b', null, t);
+const ul = (...items) => h('ul', null, items.map((i) => h('li', null, i)));
+const go = (href, t) => h('a', { class: 'glink', href }, t);
+
+function body(id) {
+  switch (id) {
+    case 'how': return [
+      flow('How Roamba works: your controller connects to the nearest node, in its room. The node passes it to this PC by USB cable or Wi-Fi. Roamba gives it to Windows, which sees a normal controller.',
+        ['Your controller', 'The nearest node, in its room', 'This PC, by USB cable or Wi-Fi', 'Roamba', 'Windows sees a normal controller']),
+      p('A ', b('node'), ' is a small board that listens for Bluetooth in one room. Your controller connects to the node nearest to it. The node sends everything on to Roamba on this PC, and Roamba hands it to Windows as if the controller were plugged in, so games need no setup. All nodes use one ', b('shared Bluetooth address'), ', so your controllers see them as one Bluetooth adapter: pair once, play in any room.'),
+      p(go('#/', 'Home'), ' shows each room and the devices connected there now.'),
+    ];
+    case 'add': return [
+      flow('Add a controller: put it in pairing mode. On the Pair page press Start looking, or briefly press a node’s BOOTSEL button. Roamba lists what it finds. Pick it and press Pair. It’s paired, and every node knows it.',
+        ['Put the controller in pairing mode', 'Pair page: Start looking (or briefly press a node’s BOOTSEL button)', 'Roamba lists what it finds, strongest first', 'Pick it, then press Pair', 'Paired: every node knows it']),
+      ul(
+        ['The ', go('#/pair', 'Pair'), ' page shows how to put common controllers in pairing mode. Many stop after a minute: start again if nothing shows up.'],
+        ['Without the window: briefly press the ', b('BOOTSEL'), ' button on a running node. It pairs the first controller, keyboard or mouse in pairing mode, and its light blinks fast meanwhile. Turn this on in ', b('Settings → Pairing'), '.'],
+        ['Joy-Con: the two halves play ', b('together'), ' as one controller. To use each ', b('on its own'), ', change it on the device’s page in ', go('#/devices', 'Devices'), '.'],
+        ['To remove a device, open it in Devices and choose ', b('Forget device…'), ' It then needs pairing mode to connect again.']),
+    ];
+    case 'rooms': return [
+      flow('Moving between rooms: a controller wakes near two rooms. The nodes listen for a moment and the strongest room wins. It connects there and stays connected while you move. If it drops, it has a while to come back in any room.',
+        ['A controller wakes near two rooms', 'The nodes listen for a moment', 'The strongest room wins (or the one it used last)', 'It connects there and stays while you move', 'If it drops, it can come back in any room in time']),
+      ul(
+        ['A paired device that isn’t connected is ', b('asleep'), '. Press a button on it (often the home button) and it connects in whichever room hears it.'],
+        ['Bluetooth LE devices, such as newer Xbox controllers, go to the room with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the room they call.'],
+        [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back in any room in time, Windows and games see a pause, not an unplug.'],
+        ['These live in ', b('Settings → Choosing a room'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.']),
+    ];
+    case 'players': return [
+      ul(
+        [b('Auto'), ': a controller takes the lowest free number when it connects, and keeps it.'],
+        [b('Pinned'), ': it always gets the same number. On the ', go('#/players', 'Players'), ' page choose a number, then the device.'],
+        ['While a pinned device is asleep, its number is held for it, or lent to another player (', b('Players → Rules'), '). You can have 4 or 8 numbers.'],
+        [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers Windows gives the numbers; Roamba keeps the order when it can.'],
+        ['Keyboards and mice get no number.']),
+    ];
+    case 'nodes': return [
+      flow('Set up a new node: hold BOOTSEL and plug it into this PC. On the Firmware page press Flash Roamba. It restarts in about 20 seconds. It gets the shared Bluetooth address and every pairing. Then name its room on the Nodes page.',
+        ['Hold BOOTSEL and plug it into this PC', 'Firmware page: Flash Roamba', 'It restarts (about 20 seconds)', 'It gets the shared Bluetooth address and every pairing', 'Name its room on the Nodes page']),
+      ul(
+        [b('New node'), ': a Pimoroni Pico Plus 2 W. The ', go('#/firmware', 'Firmware'), ' page walks you through it and shows where BOOTSEL is.'],
+        [b('Wi-Fi'), ': turn on ', b('Allow nodes over Wi-Fi'), ' on the ', go('#/network', 'Network'), ' page. Then, with the node plugged in, enter your Wi-Fi on its page in ', go('#/nodes', 'Nodes'), '. Unplug it and power it from any USB charger.'],
+        [b('Updates'), ': the Firmware page shows each node’s version and an ', b('Update'), ' button. Updates are signed by this PC, and nodes take no others. Updating over USB is safest.'],
+        [b('Offline: <reason>'), ' means Roamba can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: no Wi-Fi'), ': check it has power and your Wi-Fi works.']),
+    ];
+    case 'computers': return [
+      ul(
+        [b('Play on another computer'), ': run Roamba there too. On it, open ', b('Network → Let another Roamba computer use this PC'), ' to show a join code. On this PC (the one the nodes use), choose ', b('Network → Add a computer'), ' and type the code. Then pick where each device plays with ', b('Plays on'), ' in Devices.'],
+        [b('Use a phone or tablet'), ': on the Network page, turn on ', b('Open this window from phones and tablets'), ' under ', b('Phone access'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Sign in a phone or tablet'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days.'],
+        [b('Home Assistant'), ': to see Roamba in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
+    ];
+    case 'trouble': return [
+      ladder('When a device won’t connect: is its node online? If not, plug it in or fix its Wi-Fi on the Nodes page. Is the device paired? If not, pair it on the Pair page. Is it awake and charged? If not, press its home button or charge it. If all are yes, open the device in Devices, press Diagnose, then check the Log.',
+        [['Is the node in that room online?', 'Nodes page: plug it in, or fix its Wi-Fi'],
+          ['Is the device paired? (Devices page)', 'Pair it on the Pair page'],
+          ['Is it awake and charged?', 'Press its home button, or charge it']],
+        'Devices → the device → Diagnose, then the Log'),
+      ul(
+        [b('Diagnose'), ', on a device’s page in Devices, shows what Roamba knows about it and what Windows gets from it.'],
+        ['The ', go('#/test', 'Test'), ' page shows the buttons and sticks as Windows sees them.'],
+        ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics…'), ' there writes a text file to send with a bug report.'],
+        ['If Home says ', b('usbip-win2 driver not found'), ': Roamba needs that driver to hand controllers to Windows. Install it, then restart the PC.']),
+    ];
+    default: return [];
+  }
+}
+
+export default function guide({ route, chip }) {
+  const cur = SECTIONS.some(([id]) => id === route.arg) ? route.arg : null;
+  const toc = h('nav', { class: 'panel snav gtoc', 'aria-label': 'Guide sections', 'data-view': '' },
+    h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Guide'), chip()),
+    h('div', { class: 'stabs' }, SECTIONS.map(([id, t]) => h('a', { class: 'sbtn', href: '#/guide/' + id, 'aria-current': id === cur ? 'true' : null }, t))),
+    h('p', { class: 'sm muted pad10' }, 'Each page’s ? button opens the part about that page.'));
+  const text = h('div', { class: 'panel c-tr grow2 guide' },
+    SECTIONS.map(([id, t]) => h('section', { class: 'gsec', 'aria-labelledby': 'g-' + id },
+      h('h2', { id: 'g-' + id, class: 'h2', 'data-focus': id === cur ? '' : null, 'data-scroll': id === cur ? '' : null }, t),
+      body(id))));
+  return h('main', { class: 'main' }, h('div', { class: 'row grow' }, toc, text));
+}

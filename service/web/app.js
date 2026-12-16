@@ -14,7 +14,12 @@ const NAV = [
   ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01'],
   ['settings', 'Settings', '#/settings', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4'],
   ['log', 'Log', '#/log', 'M5 5h14M5 10h14M5 15h10M5 20h7'],
+  ['guide', 'Guide', '#/guide', 'M5 4h9a5 5 0 0 1 5 5v11H10a5 5 0 0 1-5-5zM9 9h6M9 13h6'],
 ];
+// Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
+const HELP = { home: ['how', 'How Roamba works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
+  pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between rooms'],
+  network: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between rooms'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.map((n) => [n[0], n[1]]));
 const loaders = Object.fromEntries(NAV.map((n) => [n[0], () => import('./pages/' + n[0] + '.js')]));
 const modules = {};
@@ -139,6 +144,18 @@ function signInPage() {
       h('p', { class: 'note' }, 'This phone or tablet then stays signed in for 30 days, until it signs out or the computer removes it.')));
 }
 
+// The page's ? link, beside its heading (on Home, whose heading is hidden, beside the name).
+function helpLink(main) {
+  const to = HELP[route.page];
+  const h1 = to && main.querySelector('h1');
+  if (!h1) return;
+  const a = h('a', { class: 'help', href: '#/guide/' + to[0], 'aria-label': 'Guide: ' + to[1], title: 'Guide: ' + to[1] }, '?');
+  if (h1.classList.contains('sr') && h1.nextElementSibling) { h1.nextElementSibling.after(a); return; }
+  const t = h('div', { class: 'htitle' });
+  h1.replaceWith(t);
+  t.append(h1, a);
+}
+
 function build() {
   let main;
   if (store.unauthorized && LAN) main = signInPage();
@@ -150,7 +167,7 @@ function build() {
     const mod = modules[route.page];
     if (!mod) main = message('Loading…', '');
     else {
-      try { main = mod.default({ route, chip }); main.setAttribute('data-key', route.page); }
+      try { main = mod.default({ route, chip }); main.setAttribute('data-key', route.page); helpLink(main); }
       catch (e) { console.error(e); main = message('This page hit a problem', String(e.message || e)); }
     }
     // An unknown device waiting for Allow or Refuse shows on every page.
@@ -180,6 +197,7 @@ function focusPage(preferMarked) {
   if (!m) return;
   const t = (preferMarked !== false && m.querySelector('[data-focus]')) || m.querySelector('h1') || m;
   t.focus({ preventScroll: true });
+  if (t.hasAttribute('data-scroll')) t.scrollIntoView({ block: 'start' });
 }
 
 // What identifies a control well enough to find it again after the page is rebuilt.
@@ -225,7 +243,8 @@ function render() {
     lastPage = route.page;
     // Picking another device or node on a wide window keeps the place; a new page, or a phone
     // (where the list gives way to the detail), starts at the top with focus on its heading.
-    if (samePage && !phone()) { keepFocus(before); return; }
+    // The guide's own links move to their section.
+    if (samePage && !phone() && route.page !== 'guide') { keepFocus(before); return; }
     window.scrollTo(0, 0);
     if (root.querySelector('main')) focusPage(!!route.arg);
     return;

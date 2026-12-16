@@ -48,6 +48,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("wifi.js", JS),
     asset!("pages/devices.js", JS),
     asset!("pages/firmware.js", JS),
+    asset!("pages/guide.js", JS),
     asset!("pages/home.js", JS),
     asset!("pages/log.js", JS),
     asset!("pages/network.js", JS),

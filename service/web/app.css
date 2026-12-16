@@ -469,3 +469,35 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .techbox{margin-top:6px}
 .techbox summary{cursor:pointer;font-size:12px;color:var(--muted);min-height:28px;display:list-item}
 .pkhalf{margin-right:.35em}
+
+/* The ? beside each page's heading, and the Guide page with its flowcharts */
+.htitle{display:inline-flex;align-items:center;gap:10px;min-width:0}
+.htitle~.chip,.help~.chip{white-space:nowrap}
+.help{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--edge);color:var(--muted);font-weight:600;font-size:15px;line-height:1}
+.help:hover{background:var(--raised);color:var(--text)}
+.gtoc{align-self:flex-start;position:sticky;top:12px;max-width:270px}
+.gtoc .sbtn{display:flex;align-items:center;height:auto;min-height:34px;padding:6px 12px;line-height:18px}
+.guide{display:flex;flex-direction:column;gap:32px}
+.gsec{max-width:780px;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:23px}
+.gsec>.h2{scroll-margin-top:12px}
+.gsec ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+.gsec b{font-weight:600}
+.glink{color:var(--live);text-decoration:underline}
+.fig{margin:4px 0 6px}
+.flow{display:block;width:100%;height:auto}
+.flow-v{display:none;max-width:420px}
+.fbox{fill:var(--raised);stroke:var(--edge);stroke-width:1.5}
+.fbox.start{stroke:var(--brand);stroke-width:2}
+.fbox.end{stroke:var(--live);stroke-width:2}
+.fbox.ask{fill:var(--panel)}
+.fbox.fix{stroke-dasharray:5 4}
+.ftext{fill:var(--text)}
+.flabel{fill:var(--muted);font-weight:600}
+.farrow{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+@media (max-width:640px){
+  .help{width:36px;height:36px}
+  .gtoc{position:static;align-self:stretch}
+  .guide{gap:24px}
+  .flow-h{display:none}
+  .flow-v{display:block}
+}
