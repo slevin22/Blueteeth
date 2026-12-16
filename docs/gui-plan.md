@@ -356,6 +356,10 @@ The Network page and node "Connection" setting above are its UI.
   fails to open closes the connection. Node side uses the Pico SDK's mbedTLS.
 - **Service crates needed (awaiting the owner's OK):** `chacha20poly1305`, `hmac`, `sha2`
   (RustCrypto) and `getrandom` for keys and nonces.
+- **To do (owner request, 2026-12-16): scan for networks.** The Wi-Fi form should offer the
+  networks the node can see (name, signal, secured or open) instead of only a typed name. The
+  node scans with `cyw43_wifi_scan` on request over USB (a new message pair) and the window
+  lists the results; typing a hidden network's name stays possible.
 - **Measurement (M3c):** Bluetooth report latency with Wi-Fi off, joined and idle, and joined
   and busy, before the tunnel moves to Wi-Fi for real.
 
