@@ -121,6 +121,10 @@ const REPORT_DESCRIPTOR: &[u8] = &[
 #[derive(Debug)]
 struct Half {
     role: Role,
+    /// Which joining this is ([`Pad::join`]), so a half replaced by another
+    /// (the same Joy-Con through another node, or a chosen partner taking
+    /// its place) can't leave or drive in the newcomer's name.
+    token: u64,
     address: [u8; 6],
     link: Backend,
     /// When the Xbox 360 rumble was last given to it.
@@ -136,6 +140,8 @@ pub struct Pad {
     /// One Joy-Con held sideways, presented on its own.
     single: bool,
     halves: Vec<Half>,
+    /// The token the next half to join gets.
+    next_token: u64,
     /// The host asked for input (USB command 0x80 0x04).
     streaming: bool,
     timer: u8,
@@ -199,6 +205,7 @@ impl Pad {
             pair,
             single: false,
             halves: Vec::new(),
+            next_token: 0,
             streaming: false,
             timer: 0,
             local: VecDeque::new(),
@@ -237,20 +244,33 @@ impl Pad {
         }
     }
 
-    /// Adds a controller and starts its init.
-    pub fn join(&mut self, role: Role, address: [u8; 6], mut link: Backend, now: Instant) {
+    /// Adds a controller and starts its init. A controller already in the
+    /// same role is replaced (it's the same Joy-Con back through another
+    /// node, or a half whose place a chosen partner takes). Returns the
+    /// token that [`Self::leave`] and [`Self::holds`] take.
+    pub fn join(&mut self, role: Role, address: [u8; 6], mut link: Backend, now: Instant) -> u64 {
         link.pump(now);
+        self.halves.retain(|h| h.role != role);
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
         self.halves.push(Half {
             role,
+            token,
             address,
             link,
             rumble_at: None,
         });
+        token
     }
 
-    /// Removes tunnel device `dev`.
-    pub fn leave(&mut self, dev: u8) {
-        self.halves.retain(|h| h.link.dev() != dev);
+    /// Removes the controller that joined with `token`, if it's still in.
+    pub fn leave(&mut self, token: u64) {
+        self.halves.retain(|h| h.token != token);
+    }
+
+    /// Whether the controller that joined with `token` is still in.
+    pub fn holds(&self, token: u64) -> bool {
+        self.halves.iter().any(|h| h.token == token)
     }
 
     /// The `role` controller's battery charge in percent, if known.

@@ -84,6 +84,10 @@ pub struct Choices {
     /// This device, if it's a Joy-Con, is used on its own, held sideways,
     /// instead of joining the other half (gui-plan §4.5).
     pub joycon_single: bool,
+    /// This device, if it's a Joy-Con in pair mode, pairs only with the
+    /// Joy-Con at this address; `None` pairs automatically
+    /// ([`switch::partners`]).
+    pub joycon_partner: Option<[u8; 6]>,
     /// This device, if it's a PlayStation or Switch controller, is
     /// presented as an Xbox 360 controller instead of its wired self.
     pub xbox360: bool,
@@ -399,7 +403,8 @@ pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role
 /// Whether `before` and `after` present `dev` the same way: only the
 /// choices that matter for it are compared (passthrough for a device with
 /// a profile, Xbox 360 for PlayStation and Switch controllers, single or
-/// pair for Joy-Con), so a change elsewhere doesn't rebuild it.
+/// pair and the chosen partner for Joy-Con), so a change elsewhere doesn't
+/// rebuild it.
 pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) -> bool {
     let option = xbox360_option(dev);
     if option == Xbox360Option::NotApplicable {
@@ -412,7 +417,9 @@ pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) 
     let joycon = switch::role(dev).is_some_and(|role| role != switch::Role::Whole);
     through
         || ((option != Xbox360Option::Available || before.xbox360 == after.xbox360)
-            && (!joycon || before.joycon_single == after.joycon_single))
+            && (!joycon
+                || (before.joycon_single == after.joycon_single
+                    && (after.joycon_single || before.joycon_partner == after.joycon_partner))))
 }
 
 /// Whether the owner chose to pass `dev` through as it is.
@@ -566,6 +573,23 @@ mod tests {
         let joycon = dev(0x057E, 0x2006, "Joy-Con (L)", &GAMEPAD);
         assert!(!same_presentation(&joycon, &plain, &single));
         assert!(!same_presentation(&joycon, &plain, &xbox));
+        let chosen = Choices {
+            joycon_partner: Some([1, 2, 3, 4, 5, 6]),
+            ..Choices::default()
+        };
+        assert!(
+            !same_presentation(&joycon, &plain, &chosen),
+            "a new partner"
+        );
+        let single_chosen = Choices {
+            joycon_single: true,
+            ..chosen.clone()
+        };
+        assert!(
+            same_presentation(&joycon, &single, &single_chosen),
+            "a single has no partner"
+        );
+        assert!(same_presentation(&ds4, &plain, &chosen), "not a Joy-Con");
         let pro = dev(0x057E, 0x2009, "Pro Controller", &GAMEPAD);
         assert!(same_presentation(&pro, &plain, &single), "not a Joy-Con");
         let wii = dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD);

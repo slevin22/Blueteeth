@@ -706,7 +706,7 @@ impl Model {
 
 impl Model {
     /// The other device exported on the same bus ID (a merged Joy-Con
-    /// pair), if any.
+    /// pair, whose halves may be on different nodes), if any.
     #[must_use]
     pub fn pair_with(&self, device: &DeviceState) -> Option<&DeviceState> {
         let busid = device.busid.as_deref().filter(|_| device.connected)?;
@@ -714,8 +714,44 @@ impl Model {
             other.address != device.address
                 && other.connected
                 && other.busid.as_deref() == Some(busid)
-                && other.node == device.node
         })
+    }
+
+    /// For a Joy-Con, what the window needs to choose its partner: its
+    /// side, and every Joy-Con of the other side the service knows
+    /// (connected or remembered), with the one chosen even if it's
+    /// unknown. `None` for anything else.
+    #[must_use]
+    pub fn joycon_json(&self, device: &DeviceState, config: &Config) -> Option<Value> {
+        let side = joycon_side(&device.name, device.vendor_id, device.product_id)?;
+        let other = if side == "left" { "right" } else { "left" };
+        let name = |address: &str, own: &str| {
+            config
+                .devices
+                .get(address)
+                .and_then(|s| s.name.clone())
+                .unwrap_or_else(|| own.to_owned())
+        };
+        let mut choices: Vec<Value> = self
+            .devices
+            .iter()
+            .filter(|d| joycon_side(&d.name, d.vendor_id, d.product_id) == Some(other))
+            .map(|d| json!({"address": d.address, "name": name(&d.address, &d.name), "connected": d.connected}))
+            .collect();
+        for (address, own) in &self.remembered {
+            if joycon_side(own, 0, 0) == Some(other)
+                && !self.devices.iter().any(|d| d.address == *address)
+            {
+                choices.push(
+                    json!({"address": address, "name": name(address, own), "connected": false}),
+                );
+            }
+        }
+        let chosen = config.device(&device.address).joycon_partner;
+        if !chosen.is_empty() && !choices.iter().any(|c| c["address"] == chosen.as_str()) {
+            choices.push(json!({"address": chosen, "name": chosen, "connected": false}));
+        }
+        Some(json!({"side": side, "choices": choices}))
     }
 
     /// The name shown for a device: the owner's, else a merged pair's, else
@@ -753,6 +789,7 @@ impl Model {
             "product_id": device.product_id,
             "busid": device.busid,
             "pair_with": self.pair_with(device).map(|d| d.address.clone()),
+            "joycon": self.joycon_json(device, config),
             "reports_per_s": device.reports.per_s(now),
             "latency_ms": device.latency_us.map(|us| (us / 100.0).round() / 10.0),
             "rssi": device
@@ -1072,6 +1109,25 @@ fn is_gen2(device: &DeviceState) -> bool {
             ))
 }
 
+/// Which Joy-Con a device is, `left` or `right`: by its USB IDs if known,
+/// else by the name it gives itself; `None` if it isn't a Joy-Con.
+fn joycon_side(name: &str, vendor_id: u16, product_id: u16) -> Option<&'static str> {
+    if vendor_id == NINTENDO_VENDOR_ID {
+        match product_id {
+            0x2006 | gen2::JOYCON2_L => return Some("left"),
+            0x2007 | gen2::JOYCON2_R => return Some("right"),
+            _ => {}
+        }
+    }
+    let name = name.strip_prefix("Joy-Con ")?;
+    let name = name.strip_prefix("2 ").unwrap_or(name);
+    match name {
+        "(L)" => Some("left"),
+        "(R)" => Some("right"),
+        _ => None,
+    }
+}
+
 /// Player slots and the device pinned to each, from the settings.
 ///
 /// `names` gives each assigned slot's device name: the owner's own name for
@@ -1172,6 +1228,79 @@ mod tests {
         assert_eq!(state["nodes"][0]["devices"], 3);
         assert_eq!(state["nodes"][0]["name"], "Node N1");
         assert_eq!(state["nodes"][0]["max_devices"], 5);
+    }
+
+    #[test]
+    fn a_pair_across_nodes_and_the_partners_a_joycon_can_choose() {
+        let mut model = Model::default();
+        model.node_found("N1", Link::Usb);
+        model.node_found("N2", Link::Usb);
+        let left = announced(0, 1, "Joy-Con (L)", 0x2006);
+        connect(&mut model, "N1", &left, "1-1");
+        connect(
+            &mut model,
+            "N2",
+            &announced(0, 2, "Joy-Con (R)", 0x2007),
+            "1-1",
+        );
+        connect(
+            &mut model,
+            "N2",
+            &announced(1, 3, "Joy-Con 2 (R)", 0),
+            "1-2",
+        );
+        model.device_disconnected("N2", 1);
+        model.remember_name("AA:BB:CC:DD:EE:04", "Joy-Con (R)");
+        model.remember_name("AA:BB:CC:DD:EE:05", "Joy-Con (L)");
+        let mut config = Config::default();
+        config
+            .patch_device("AA:BB:CC:DD:EE:04", &json!({"name": "Spare R"}))
+            .unwrap();
+        config
+            .patch_device(
+                "AA:BB:CC:DD:EE:01",
+                &json!({"joycon_partner": "AA:BB:CC:DD:EE:09"}),
+            )
+            .unwrap();
+        let state = model.state_json(&config, &service(), Instant::now());
+        let devices = state["devices"].as_array().unwrap();
+        assert_eq!(
+            devices[0]["pair_with"], "AA:BB:CC:DD:EE:02",
+            "through two nodes"
+        );
+        assert_eq!(devices[0]["label"], "Joy-Con (L) + (R)");
+        let joycon = &devices[0]["joycon"];
+        assert_eq!(joycon["side"], "left");
+        let choices: Vec<(&str, &str, bool)> = joycon["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["address"].as_str().unwrap(),
+                    c["name"].as_str().unwrap(),
+                    c["connected"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            choices,
+            vec![
+                ("AA:BB:CC:DD:EE:02", "Joy-Con (R)", true),
+                ("AA:BB:CC:DD:EE:03", "Joy-Con 2 (R)", false),
+                ("AA:BB:CC:DD:EE:04", "Spare R", false),
+                ("AA:BB:CC:DD:EE:09", "AA:BB:CC:DD:EE:09", false),
+            ]
+        );
+        assert_eq!(devices[1]["joycon"]["side"], "right");
+        assert_eq!(
+            devices[1]["joycon"]["choices"][0]["address"],
+            "AA:BB:CC:DD:EE:01"
+        );
+        assert_eq!(
+            devices[1]["joycon"]["choices"][1]["address"],
+            "AA:BB:CC:DD:EE:05"
+        );
     }
 
     #[test]

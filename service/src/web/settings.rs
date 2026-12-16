@@ -198,6 +198,12 @@ pub struct DeviceSettings {
     pub player: String,
     /// For a Joy-Con: `pair` or `single`.
     pub joycon: String,
+    /// For a Joy-Con in pair mode: the address of the other Joy-Con it
+    /// pairs with, or empty to pair automatically (with the most recently
+    /// connected; `roamba::profile::switch::partners`). Only written when
+    /// set.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub joycon_partner: String,
 }
 
 /// One node's settings, keyed by its serial number.
@@ -378,6 +384,7 @@ impl Default for DeviceSettings {
             presentation: "native".into(),
             player: "auto".into(),
             joycon: "pair".into(),
+            joycon_partner: String::new(),
         }
     }
 }
@@ -425,8 +432,8 @@ impl Config {
     pub fn from_toml(text: &str) -> Result<Self, SettingsError> {
         let config: Self = toml::from_str(text).map_err(|e| SettingsError::Parse(e.to_string()))?;
         config.settings.check()?;
-        for device in config.devices.values() {
-            device.check()?;
+        for (address, device) in &config.devices {
+            device.check(address)?;
         }
         Ok(config)
     }
@@ -477,7 +484,10 @@ impl Config {
         if next.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
             next.name = None;
         }
-        next.check()?;
+        if let Some(partner) = super::http::parse_address(&next.joycon_partner) {
+            next.joycon_partner = partner; // in capitals, as addresses are kept
+        }
+        next.check(address)?;
         if next.player != "auto" && next.player != current.player {
             for (other, settings) in &mut self.devices {
                 if other != address && settings.player == next.player {
@@ -720,7 +730,8 @@ impl Settings {
 }
 
 impl DeviceSettings {
-    fn check(&self) -> Result<(), SettingsError> {
+    /// Checks the settings of the device at `address`.
+    fn check(&self, address: &str) -> Result<(), SettingsError> {
         if let Some(name) = &self.name {
             if name.chars().count() > 64 || name.chars().any(char::is_control) {
                 return Err(SettingsError::Value {
@@ -731,12 +742,28 @@ impl DeviceSettings {
         }
         one_of("presentation", &self.presentation, PRESENTATIONS)?;
         one_of("player", &self.player, PLAYERS)?;
-        one_of("joycon", &self.joycon, &["pair", "single"])
+        one_of("joycon", &self.joycon, &["pair", "single"])?;
+        let partner = &self.joycon_partner;
+        if !partner.is_empty() && super::http::parse_address(partner).is_none() {
+            return Err(SettingsError::Value {
+                field: "joycon_partner".into(),
+                problem:
+                    "must be empty (automatic) or a Bluetooth address, such as 58:2F:40:00:00:D3"
+                        .into(),
+            });
+        }
+        if !partner.is_empty() && partner.eq_ignore_ascii_case(address) {
+            return Err(SettingsError::Value {
+                field: "joycon_partner".into(),
+                problem: "can't be the Joy-Con itself".into(),
+            });
+        }
+        Ok(())
     }
 }
 
-/// The name shows at once, and a connected device whose presentation or
-/// Joy-Con mode changes is unplugged and plugged in again at once, in
+/// The name shows at once, and a connected device whose presentation,
+/// Joy-Con mode or Joy-Con partner changes is unplugged and plugged in again at once, in
 /// Windows (`roamba::web::reconnect`); player numbers aren't used yet.
 fn device_applies(patch: &Value) -> Applies {
     let keys: Vec<&str> = patch
@@ -987,6 +1014,36 @@ mod tests {
             .patch_device("A", &json!({"name": "a\u{7}b"}))
             .is_err());
         assert!(config.patch_device("A", &json!({"colour": "red"})).is_err());
+    }
+
+    #[test]
+    fn a_joycon_partner_is_an_address_other_than_its_own() {
+        let mut config = Config::default();
+        let me = "58:2F:40:00:00:D3";
+        let (set, applies) = config
+            .patch_device(me, &json!({"joycon_partner": "98:b6:e9:00:00:02"}))
+            .unwrap();
+        assert_eq!(set.joycon_partner, "98:B6:E9:00:00:02", "kept in capitals");
+        assert_eq!(applies, Applies::Now, "re-paired at once");
+        let before = config.clone();
+        for bad in ["98:B6:E9:00:00", "nearest", "58:2f:40:00:00:d3", me] {
+            assert!(
+                config
+                    .patch_device(me, &json!({"joycon_partner": bad}))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(config, before);
+        let (auto, _) = config
+            .patch_device(me, &json!({"joycon_partner": ""}))
+            .unwrap();
+        assert_eq!(auto.joycon_partner, "", "automatic");
+        // A file naming the Joy-Con itself is refused too.
+        let text = format!("[devices.\"{me}\"]\njoycon_partner = \"{me}\"\n");
+        assert!(Config::from_toml(&text).is_err());
+        // Automatic isn't written.
+        assert!(!toml::to_string(&config).unwrap().contains("joycon_partner"));
     }
 
     #[test]

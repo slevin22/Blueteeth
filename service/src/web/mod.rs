@@ -500,6 +500,7 @@ pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choice
     let ids = (dev.vendor_id, dev.product_id);
     let settings = config.device(&address_text(&dev.address));
     choices.joycon_single = settings.joycon == "single";
+    choices.joycon_partner = address_bytes(&settings.joycon_partner);
     // Only PlayStation and Switch controllers act on it; profile::build
     // ignores it for everything else (keyboards and mice stay native).
     choices.xbox360 = settings.presentation == "xbox360";
@@ -507,6 +508,17 @@ pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choice
         choices.passthrough.push(ids);
     }
     choices
+}
+
+/// The bytes of an address written `AA:BB:CC:DD:EE:FF`, if it is one.
+fn address_bytes(text: &str) -> Option<[u8; 6]> {
+    let mut bytes = [0; 6];
+    let mut parts = text.split(':');
+    for byte in &mut bytes {
+        let part = parts.next().filter(|p| p.len() == 2)?;
+        *byte = u8::from_str_radix(part, 16).ok()?;
+    }
+    parts.next().is_none().then_some(bytes)
 }
 
 /// The name shown for a node: the owner's, else `Node` and the serial's

@@ -3,9 +3,10 @@
 //! (research `docs/research/controllers-nintendo.md`).
 //!
 //! - A Pro Controller is presented as itself, wired.
-//! - Joy-Con (L) and (R) on the same node become one Pro Controller: the
-//!   first to connect is exported at once, and the other joins it. Either
-//!   can leave and come back; the controller goes when both have.
+//! - Joy-Con (L) and (R) become one Pro Controller, through the same node
+//!   or two: the first to connect is exported at once, and the other joins
+//!   it. Either can leave and come back (through any node); the controller
+//!   goes when both have. Which Joy-Con joins which is [`partners`]' call.
 //! - Switch 2 controllers are presented the same way: a Pro Controller 2
 //!   or NSO GameCube controller as a Pro Controller, Joy-Con 2 as halves
 //!   of one.
@@ -22,6 +23,7 @@
 
 pub mod gen2;
 pub mod link;
+pub mod partners;
 pub mod pro;
 pub mod rumble;
 
@@ -134,7 +136,9 @@ pub struct Pair(Arc<Mutex<pro::Pad>>);
 pub struct Converter {
     pad: Arc<Mutex<pro::Pad>>,
     role: Role,
-    dev: u8,
+    /// This controller's place in the pad ([`pro::Pad::join`]): once
+    /// another took it, this one does nothing.
+    token: u64,
 }
 
 // =============================================================================
@@ -217,11 +221,11 @@ impl Pair {
     /// Adds `dev` as `role` and starts its init.
     pub fn join(&self, dev: &DevConnected, role: Role, outputs: Sender<Message>) -> Converter {
         let link = Backend::new(dev, outputs);
-        lock(&self.0).join(role, dev.address, link, Instant::now());
+        let token = lock(&self.0).join(role, dev.address, link, Instant::now());
         Converter {
             pad: self.0.clone(),
             role,
-            dev: dev.dev,
+            token,
         }
     }
 
@@ -270,27 +274,42 @@ impl Converter {
     /// (The Pro Controller and the Xbox 360 controller both send on
     /// endpoint 1.)
     pub fn input(&mut self, bt: &[u8]) -> Option<(u8, Vec<u8>)> {
-        lock(&self.pad)
-            .input(self.role, bt, Instant::now())
+        let mut pad = lock(&self.pad);
+        if !pad.holds(self.token) {
+            return None; // replaced: its place is another's now
+        }
+        pad.input(self.role, bt, Instant::now())
             .map(|usb| (pro::IN_ENDPOINT, usb))
     }
 
     /// Sends what is due to the controller.
     pub fn tick(&mut self, now: Instant) {
-        lock(&self.pad).pump(self.role, now);
+        let mut pad = lock(&self.pad);
+        if pad.holds(self.token) {
+            pad.pump(self.role, now);
+        }
     }
 
     /// When [`Self::tick`] next has something to do.
     pub fn wake_at(&self) -> Option<Instant> {
-        lock(&self.pad).wake_at(self.role)
+        let pad = lock(&self.pad);
+        pad.holds(self.token)
+            .then(|| pad.wake_at(self.role))
+            .flatten()
     }
 
     /// The controller is gone. Returns whether the presented controller has
     /// nothing left and should be removed.
     pub fn leave(&self) -> bool {
         let mut pad = lock(&self.pad);
-        pad.leave(self.dev);
+        pad.leave(self.token);
         pad.is_empty()
+    }
+
+    /// Whether this controller still has its place in the presented one
+    /// (another can take it: see [`pro::Pad::join`]).
+    pub fn is_in(&self) -> bool {
+        lock(&self.pad).holds(self.token)
     }
 
     /// The presented controller's neutral report (see
@@ -315,7 +334,10 @@ impl Converter {
     /// This controller's own battery charge in percent, if known. (The
     /// presented pair reports the lower of the two to the computer.)
     pub fn battery(&self) -> Option<u8> {
-        lock(&self.pad).battery(self.role)
+        let pad = lock(&self.pad);
+        pad.holds(self.token)
+            .then(|| pad.battery(self.role))
+            .flatten()
     }
 
     /// Short name of the presentation, for logs.
@@ -491,6 +513,79 @@ mod tests {
         assert!(pair.has_room(Role::Left));
         assert!(right.leave());
         assert!(pair.is_empty());
+    }
+
+    #[test]
+    fn halves_through_two_nodes_merge_inputs_and_get_their_own_outputs() {
+        use std::sync::mpsc::{channel, Receiver};
+        use std::time::Duration;
+        let (node_a, from_a) = channel();
+        let (node_b, from_b) = channel();
+        // The same device number, on two nodes.
+        let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
+        let mut right = switch_dev(1, JOYCON_R, "Joy-Con (R)");
+        right.address[5] = 2;
+        let (_device, mut l) = build(&left, Role::Left, false, false, node_a).unwrap();
+        let pair = l.pair().unwrap();
+        let mut r = pair.join(&right, Role::Right, node_b);
+        let drain = |rx: &Receiver<Message>| rx.try_iter().count();
+        assert!(drain(&from_a) > 0 && drain(&from_b) > 0, "each half's init");
+
+        // Inputs from both halves make one report.
+        let later = Instant::now() + Duration::from_secs(1);
+        lock(&pair.0).host_output(&[report::USB_COMMAND, 0x04], later);
+        let full = |at: usize, bits: u8| {
+            let mut f = vec![0u8; FULL_LEN];
+            f[0] = report::FULL;
+            f[2] = 0x80;
+            f[at] = bits;
+            f
+        };
+        l.input(&full(5, 0x01)).unwrap();
+        let (_, usb) = r.input(&full(3, 0x04)).unwrap();
+        assert_eq!((usb[3] & 0x04, usb[5] & 0x01), (0x04, 0x01), "both halves");
+
+        // The host's rumble goes to each half through its own node.
+        drain(&from_a);
+        drain(&from_b);
+        let motors = [0x28, 0x88, 0x60, 0x61, 0x28, 0x88, 0x60, 0x61];
+        let mut rumble = vec![report::RUMBLE, 0];
+        rumble.extend_from_slice(&motors);
+        lock(&pair.0).host_output(&rumble, later + Duration::from_secs(1));
+        for rx in [&from_a, &from_b] {
+            let sent: Vec<Message> = rx.try_iter().collect();
+            // Alone, or riding with the next subcommand of its init.
+            assert!(
+                sent.iter()
+                    .any(|m| matches!(m, Message::OutputReport { dev: 1, report, .. }
+                    if report.get(2..10) == Some(&motors[..]))),
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_half_neither_drives_nor_leaves() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
+        let (_device, old) = build(&left, Role::Left, false, false, tx.clone()).unwrap();
+        let pair = old.pair().unwrap();
+        let right = pair.join(
+            &switch_dev(2, JOYCON_R, "Joy-Con (R)"),
+            Role::Right,
+            tx.clone(),
+        );
+        // Another left half (or the same one through another node) takes
+        // the left place.
+        let new = pair.join(&switch_dev(3, JOYCON_L, "Joy-Con (L)"), Role::Left, tx);
+        assert!(!old.is_in() && new.is_in() && right.is_in());
+        assert!(!old.leave(), "the pair stays");
+        assert!(
+            new.is_in(),
+            "the old half's leaving doesn't take the new one"
+        );
+        assert!(!new.leave());
+        assert!(right.leave());
     }
 
     #[test]

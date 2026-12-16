@@ -66,7 +66,7 @@ use roamba::grace::{self, GraceBook, Relay};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::ota::{self, Updater};
-use roamba::profile::switch::Pair;
+use roamba::profile::switch::partners::{Member, Partners};
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
@@ -145,6 +145,9 @@ struct Options {
     keys: Option<Arc<KeyStore>>,
     /// Devices away for their grace period, on any node.
     grace: Grace,
+    /// Joy-Cons in pair mode on every node, and their pair devices: a
+    /// pair's halves may be connected through different nodes.
+    joycons: Joycons,
 }
 
 /// What's needed to keep a presented device through a gap.
@@ -166,6 +169,9 @@ struct Parked {
 
 /// Devices away for their grace period, by address.
 type Grace = Arc<Mutex<GraceBook<Parked>>>;
+
+/// Joy-Cons in pair mode and the device each pair is exported as.
+type Joycons = Arc<Mutex<Partners<DeviceHandle>>>;
 
 /// A node with a running thread.
 struct ActiveNode {
@@ -205,6 +211,10 @@ fn host_us() -> u64 {
 
 fn lock_grace(grace: &Grace) -> MutexGuard<'_, GraceBook<Parked>> {
     grace.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_joycons(joycons: &Joycons) -> MutexGuard<'_, Partners<DeviceHandle>> {
+    joycons.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn lock_sync(sync: &Mutex<ClockSync>) -> std::sync::MutexGuard<'_, ClockSync> {
@@ -376,7 +386,6 @@ impl Held {
 /// A device has gone: keeps its virtual device for the grace period if it
 /// was handed off, its link was lost, or the window asked for the drop
 /// (`asked`, "Reconnect Bluetooth"; `roamba::grace`), else releases it.
-#[allow(clippy::too_many_arguments)] // the session's pieces, as release takes
 fn depart(
     server: &Server,
     options: &Options,
@@ -385,7 +394,6 @@ fn depart(
     device: (DeviceHandle, Converter),
     held: Option<Held>,
     asked: bool,
-    pairs: &mut Pairs,
 ) {
     let grace = options.shared.grace_period();
     let Some(held) = held.filter(|h| {
@@ -397,7 +405,14 @@ fn depart(
                 reason,
             )
     }) else {
-        release(server, &options.attach, node, dev, &device, pairs);
+        release(
+            server,
+            &options.attach,
+            node,
+            dev,
+            &device,
+            &options.joycons,
+        );
         return;
     };
     let (handle, converter) = &device;
@@ -488,23 +503,22 @@ fn reap_grace(server: &Server, options: &Options) {
     }
 }
 
-/// Joy-Con pairs on a node and the device each is exported as.
-type Pairs = Vec<(Pair, DeviceHandle)>;
-
 /// A device has gone: removes its virtual device unless another device
-/// (the other Joy-Con of a pair) still uses it.
+/// (the other Joy-Con of a pair, on this node or another) still uses it.
 fn release(
     server: &Server,
     attach: &Attach,
     node: &str,
     dev: u8,
     (handle, converter): &(DeviceHandle, Converter),
-    pairs: &mut Pairs,
+    joycons: &Joycons,
 ) {
-    if converter.leave() {
-        if let Some(pair) = converter.pair() {
-            pairs.retain(|(p, _)| !p.same(&pair));
-        }
+    let empty = {
+        let mut book = lock_joycons(joycons);
+        book.left(node, dev);
+        converter.leave()
+    };
+    if empty {
         remove_device(server, attach, node, dev, handle);
     } else {
         info!(
@@ -514,33 +528,11 @@ fn release(
     }
 }
 
-/// Adds a Joy-Con to a pair on this node that has room for it, if any.
-fn join_pair(
-    node: &str,
-    dev: &DevConnected,
-    outputs: &Sender<Message>,
-    choices: &Choices,
-    pairs: &Pairs,
-) -> Option<(DeviceHandle, Converter)> {
-    let role = profile::joycon_role(dev, choices)?;
-    let (pair, handle) = pairs.iter().find(|(pair, _)| pair.has_room(role))?;
-    let converter = pair.join_as(dev, role, outputs.clone(), choices.xbox360);
-    info!(
-        "node {node} dev {}: {} \"{}\" joined {} ({})",
-        dev.dev,
-        address(&dev.address),
-        dev.name,
-        handle.busid(),
-        converter.family()
-    );
-    Some((handle.clone(), Converter::Switch(Box::new(converter))))
-}
-
 /// The devices a node presents, and what's needed to present them again.
+/// (Joy-Con pairs, which can span nodes, are kept in [`Options::joycons`].)
 #[derive(Default)]
 struct Presenting {
     devices: HashMap<u8, (DeviceHandle, Converter)>,
-    pairs: Pairs,
     /// What's needed to keep each device through a gap (not Joy-Con pairs).
     held: HashMap<u8, Held>,
     /// What each presented device announced, and the choices it was
@@ -550,8 +542,10 @@ struct Presenting {
 
 impl Presenting {
     /// Presents a device that has just connected (and isn't back from its
-    /// grace period): it joins a Joy-Con pair with room for it, or is
-    /// exported. Returns whether its reports should be read.
+    /// grace period): a Joy-Con in pair mode joins the pair device its
+    /// partner is in, on any node (`roamba::profile::switch::partners`),
+    /// else the device is exported. Returns whether its reports should be
+    /// read.
     fn present(
         &mut self,
         server: &Server,
@@ -561,20 +555,47 @@ impl Presenting {
         outputs: &Sender<Message>,
         choices: Choices,
     ) -> bool {
-        if let Some(joined) = join_pair(node, dev, outputs, &choices, &self.pairs) {
-            show_connected(options, node, dev, &joined);
-            self.devices.insert(dev.dev, joined);
-            self.announced.insert(dev.dev, (dev.clone(), choices));
-            return false;
+        let member = profile::joycon_role(dev, &choices).map(|side| Member {
+            node: node.to_owned(),
+            dev: dev.dev,
+            address: dev.address,
+            side,
+            chosen: choices.joycon_partner,
+        });
+        // Held through the export, so two halves connecting at once through
+        // two nodes can't each start a pair device of their own.
+        let mut book = lock_joycons(&options.joycons);
+        if let Some(member) = &member {
+            if let Some((pair, handle)) = book.plan(member) {
+                let converter = pair.join_as(dev, member.side, outputs.clone(), choices.xbox360);
+                book.add(member.clone(), pair, handle.clone());
+                let partner = book.partner(&dev.address);
+                drop(book);
+                info!(
+                    "node {node} dev {}: {} \"{}\" joined {} ({}){}",
+                    dev.dev,
+                    address(&dev.address),
+                    dev.name,
+                    handle.busid(),
+                    converter.family(),
+                    partner.map_or_else(String::new, |p| format!(" with {}", address(&p)))
+                );
+                let joined = (handle, Converter::Switch(Box::new(converter)));
+                show_connected(options, node, dev, &joined);
+                self.devices.insert(dev.dev, joined);
+                self.announced.insert(dev.dev, (dev.clone(), choices));
+                return false;
+            }
         }
         let relay = Relay::new(outputs.clone(), dev.dev);
         match add_device(server, &options.attach, node, dev, relay.sender(), &choices) {
             Ok(added) => {
+                if let (Some(member), Some(pair)) = (member, added.1.pair()) {
+                    book.add(member, pair, added.0.clone());
+                }
+                drop(book);
                 self.held.insert(dev.dev, Held::new(dev, relay));
                 show_connected(options, node, dev, &added);
-                if let Some(pair) = added.1.pair() {
-                    self.pairs.push((pair, added.0.clone()));
-                }
                 self.devices.insert(dev.dev, added);
                 self.announced.insert(dev.dev, (dev.clone(), choices));
                 true
@@ -588,11 +609,20 @@ impl Presenting {
 
     /// Takes a device out and releases its virtual device (unless the
     /// other Joy-Con of its pair keeps it).
-    fn release(&mut self, server: &Server, attach: &Attach, node: &str, dev: u8) {
+    fn release(&mut self, server: &Server, options: &Options, node: &str, dev: u8) {
         self.held.remove(&dev);
         if let Some(old) = self.devices.remove(&dev) {
-            release(server, attach, node, dev, &old, &mut self.pairs);
+            release(server, &options.attach, node, dev, &old, &options.joycons);
         }
+    }
+
+    /// Releases every device: the node is gone.
+    fn release_all(&mut self, server: &Server, options: &Options, node: &str) {
+        let devs: Vec<u8> = self.devices.keys().copied().collect();
+        for dev in devs {
+            self.release(server, options, node, dev);
+        }
+        lock_joycons(&options.joycons).take_asks(node);
     }
 
     /// A device disconnected: it leaves, kept for the grace period if it
@@ -613,16 +643,7 @@ impl Presenting {
         // Asked for from the window: held whatever the reason (§16).
         let asked =
             announced.is_some_and(|(d, _)| options.shared.bluetooth_drop_disconnected(&d.address));
-        depart(
-            server,
-            options,
-            node,
-            (dev, reason),
-            gone,
-            kept,
-            asked,
-            &mut self.pairs,
-        );
+        depart(server, options, node, (dev, reason), gone, kept, asked);
     }
 
     /// The device presented for `address`, if any.
@@ -655,8 +676,8 @@ impl Presenting {
 
     /// Unplugs the virtual devices of `devs` and plugs freshly built ones
     /// in, with the current settings, as if each had just connected; the
-    /// other Joy-Con of a pair among them too, so the pair is rebuilt (or
-    /// split, or joined). Bluetooth isn't touched. Returns the devices
+    /// other Joy-Con of a pair among them too (by its own node if it's on
+    /// another), so the pair is rebuilt (or split, or joined). Bluetooth isn't touched. Returns the devices
     /// whose reports should be read.
     fn rebuild(
         &mut self,
@@ -671,23 +692,33 @@ impl Presenting {
             .copied()
             .filter(|dev| self.devices.contains_key(dev) && self.announced.contains_key(dev))
             .collect();
-        let pairs: Vec<Pair> = chosen
-            .iter()
-            .filter_map(|dev| self.devices.get(dev)?.1.pair())
-            .collect();
-        for (dev, (_, converter)) in &self.devices {
-            if converter
-                .pair()
-                .is_some_and(|pair| pairs.iter().any(|p| p.same(&pair)))
-            {
-                chosen.insert(*dev);
+        // A Joy-Con's pair is split: its other half is presented again too,
+        // here or by its own node. Here, it goes first, so a half whose
+        // setting changed finds it waiting (and, on automatic, rejoins it).
+        let mut partners = BTreeSet::new();
+        {
+            let mut book = lock_joycons(&options.joycons);
+            for dev in chosen.clone() {
+                for (other_node, other) in book.split(node, dev) {
+                    match (other_node == node).then(|| self.dev_of(&other)).flatten() {
+                        Some(other) if !chosen.contains(&other) => {
+                            partners.insert(other);
+                        }
+                        Some(_) => {}
+                        None => book.ask(&other_node, other),
+                    }
+                }
             }
         }
+        chosen.extend(&partners);
         for &dev in &chosen {
-            self.release(server, &options.attach, node, dev);
+            self.release(server, options, node, dev);
         }
         let mut read = Vec::new();
-        for dev in chosen {
+        let order = partners
+            .iter()
+            .chain(chosen.iter().filter(|dev| !partners.contains(dev)));
+        for &dev in order {
             let Some((announced, _)) = self.announced.remove(&dev) else {
                 continue;
             };
@@ -962,6 +993,16 @@ fn run_session(
             .iter()
             .filter_map(|address| presenting.dev_of(address))
             .collect();
+        // Joy-Cons whose pair changed through another device (on any node).
+        let asked: Vec<u8> = lock_joycons(&options.joycons)
+            .take_asks(node)
+            .iter()
+            .filter_map(|address| presenting.dev_of(address))
+            .collect();
+        if !asked.is_empty() {
+            info!("node {node}: Joy-Con pairing changed for dev {asked:?}; plugging in again");
+            rebuild.extend(asked);
+        }
         let epoch = options.shared.presentation_epoch();
         if epoch != presentation_epoch {
             presentation_epoch = epoch;
@@ -1140,8 +1181,9 @@ fn run_session(
                 }
             }
             Ok(Message::DevConnected(dev)) => {
-                presenting.release(server, attach, node, dev.dev); // announced again
+                presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
+                lock_joycons(&options.joycons).connected(dev.address);
                 requests.forget(dev.dev);
                 options.shared.bond_name(dev.address, &dev.name);
                 options.shared.room_connected(node, dev.address);
@@ -1302,12 +1344,7 @@ fn run_session(
         }
     };
 
-    let Presenting {
-        devices, mut pairs, ..
-    } = presenting;
-    for (dev, gone) in &devices {
-        release(server, attach, node, *dev, gone, &mut pairs);
-    }
+    presenting.release_all(server, options, node);
     result
 }
 
@@ -1507,6 +1544,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
         shared,
         keys,
         grace: Grace::default(),
+        joycons: Joycons::default(),
     })
 }
 
@@ -1614,6 +1652,7 @@ mod tests {
             shared: Arc::new(shared),
             keys: None,
             grace: Grace::default(),
+            joycons: Joycons::default(),
         }
     }
 
@@ -1648,8 +1687,80 @@ mod tests {
         dev: &DevConnected,
         outputs: &Sender<Message>,
     ) {
+        connect_on(presenting, server, options, NODE, dev, outputs);
+    }
+
+    /// [`connect`] on `node`.
+    fn connect_on(
+        presenting: &mut Presenting,
+        server: &Server,
+        options: &Options,
+        node: &str,
+        dev: &DevConnected,
+        outputs: &Sender<Message>,
+    ) {
+        lock_joycons(&options.joycons).connected(dev.address);
         let choices = options.shared.choices_for(&options.choices, dev);
-        presenting.present(server, options, NODE, dev, outputs, choices);
+        presenting.present(server, options, node, dev, outputs, choices);
+    }
+
+    /// One node: what it presents, and what it sends to its node.
+    struct TestNode {
+        name: &'static str,
+        presenting: Presenting,
+        outputs: Sender<Message>,
+        sent: mpsc::Receiver<Message>,
+    }
+
+    impl TestNode {
+        fn new(name: &'static str) -> Self {
+            let (outputs, sent) = mpsc::channel();
+            Self {
+                name,
+                presenting: Presenting::default(),
+                outputs,
+                sent,
+            }
+        }
+
+        fn connect(&mut self, server: &Server, options: &Options, dev: &DevConnected) {
+            let (name, outputs) = (self.name, self.outputs.clone());
+            connect_on(&mut self.presenting, server, options, name, dev, &outputs);
+        }
+
+        fn busid(&self, dev: u8) -> String {
+            busid(&self.presenting, dev)
+        }
+
+        /// What the session loop does with the presentation check and the
+        /// Joy-Con book's asks.
+        fn settle(&mut self, server: &Server, options: &Options) {
+            let mut devs = self.presenting.changed(options);
+            devs.extend(
+                lock_joycons(&options.joycons)
+                    .take_asks(self.name)
+                    .iter()
+                    .filter_map(|a| self.presenting.dev_of(a)),
+            );
+            let outputs = self.outputs.clone();
+            self.presenting
+                .rebuild(server, options, self.name, &devs, &outputs);
+        }
+
+        /// The tunnel device numbers its output went to since last asked.
+        fn output_devs(&self) -> BTreeSet<u8> {
+            self.sent
+                .try_iter()
+                .filter_map(|m| match m {
+                    Message::OutputReport { dev, .. } => Some(dev),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn partner(options: &Options, dev: &DevConnected) -> Option<[u8; 6]> {
+        lock_joycons(&options.joycons).partner(&dev.address)
     }
 
     fn busid(presenting: &Presenting, dev: u8) -> String {
@@ -1752,14 +1863,14 @@ mod tests {
         connect(&mut presenting, &server, &options, &right, &outputs);
         let paired = busid(&presenting, 1);
         assert_eq!(busid(&presenting, 2), paired, "one pair device");
-        assert_eq!(presenting.pairs.len(), 1);
+        assert_eq!(partner(&options, &left), Some(right.address));
 
         // Reconnecting either half rebuilds the pair device.
         presenting.rebuild(&server, &options, NODE, &[2], &outputs);
         let rebuilt = busid(&presenting, 1);
         assert_ne!(rebuilt, paired);
         assert_eq!(busid(&presenting, 2), rebuilt);
-        assert_eq!(presenting.pairs.len(), 1);
+        assert_eq!(partner(&options, &right), Some(left.address));
 
         // Pair → single (the default): the pair goes, each half gets its own.
         options
@@ -1792,7 +1903,219 @@ mod tests {
         assert_eq!(changed, vec![2]);
         presenting.rebuild(&server, &options, NODE, &changed, &outputs);
         assert_eq!(busid(&presenting, 1), busid(&presenting, 2));
-        assert_eq!(presenting.pairs.len(), 1);
+        assert_eq!(partner(&options, &left), Some(right.address));
+    }
+
+    #[test]
+    fn a_pair_spans_two_nodes_and_a_half_moving_node_rejoins_it() {
+        let (server, options) = (Server::new(), options());
+        let (mut a, mut b) = (TestNode::new("A"), TestNode::new("B"));
+        let [left, right] = joycons();
+        a.connect(&server, &options, &left);
+        a.connect(&server, &options, &right);
+        let paired = a.busid(1);
+        assert_eq!(a.busid(2), paired);
+
+        // The right half drops, and comes back through the other node.
+        a.presenting.disconnected(&server, &options, "A", 2, 0x08);
+        assert_eq!(a.busid(1), paired, "the left keeps the pair device");
+        while a.sent.try_recv().is_ok() {}
+        let mut moved = right.clone();
+        moved.dev = 0;
+        b.connect(&server, &options, &moved);
+        assert_eq!(b.busid(0), paired, "rejoined through node B");
+        assert_eq!(partner(&options, &left), Some(right.address));
+        assert_eq!(b.output_devs(), BTreeSet::from([0]), "its init through B");
+        assert!(a.output_devs().is_empty(), "nothing for it through A");
+        {
+            let model = options.shared.model();
+            let shown = model
+                .devices
+                .iter()
+                .find(|d| d.name == "Joy-Con (L)")
+                .unwrap();
+            assert_eq!(
+                model.pair_with(shown).map(|d| d.node.as_deref()),
+                Some(Some("B"))
+            );
+        }
+
+        // Both halves' reports reach the one device, from either node.
+        let report = |b: u8| {
+            let mut full = vec![0u8; 49];
+            full[0] = 0x30;
+            full[5] = b;
+            full
+        };
+        a.presenting.devices.get_mut(&1).unwrap().1.input(report(1));
+        b.presenting.devices.get_mut(&0).unwrap().1.input(report(0));
+        let [l, r] = [&a.presenting.devices[&1].1, &b.presenting.devices[&0].1];
+        assert!(l.pair().unwrap().same(&r.pair().unwrap()));
+
+        // The left half leaves: the right keeps the device.
+        a.presenting.disconnected(&server, &options, "A", 1, 0x13);
+        assert_eq!(b.busid(0), paired);
+        assert!(lock_grace(&options.grace).is_empty(), "never held");
+        assert_eq!(partner(&options, &right), None);
+    }
+
+    #[test]
+    fn a_half_back_through_another_node_before_the_first_noticed_takes_its_place() {
+        let (server, options) = (Server::new(), options());
+        let (mut a, mut b) = (TestNode::new("A"), TestNode::new("B"));
+        let [left, right] = joycons();
+        a.connect(&server, &options, &left);
+        a.connect(&server, &options, &right);
+        let paired = a.busid(1);
+        let mut moved = right.clone();
+        moved.dev = 0;
+        b.connect(&server, &options, &moved);
+        assert_eq!(b.busid(0), paired);
+        // Node A notices only now: the pair and its new place stay.
+        a.presenting.disconnected(&server, &options, "A", 2, 0x08);
+        assert_eq!(a.busid(1), paired);
+        assert_eq!(b.busid(0), paired);
+        assert_eq!(partner(&options, &left), Some(right.address));
+        let converter = &b.presenting.devices[&0].1;
+        assert_eq!(converter.family(), "Switch Pro Controller, from Joy-Con");
+    }
+
+    #[test]
+    fn automatic_pairs_with_the_most_recently_connected_waiting_half() {
+        let (server, options) = (Server::new(), options());
+        let (mut a, mut b) = (TestNode::new("A"), TestNode::new("B"));
+        let older = pad(1, 0x2006, "Joy-Con (L)");
+        let newer = pad(3, 0x2006, "Joy-Con (L)");
+        let right = pad(2, 0x2007, "Joy-Con (R)");
+        a.connect(&server, &options, &older);
+        b.connect(&server, &options, &newer);
+        assert_ne!(a.busid(1), b.busid(3), "two waiting halves");
+        a.connect(&server, &options, &right);
+        assert_eq!(a.busid(2), b.busid(3), "joined the newer, on node B");
+        assert_ne!(a.busid(2), a.busid(1));
+        assert_eq!(partner(&options, &right), Some(newer.address));
+    }
+
+    #[test]
+    fn a_chosen_partner_beats_automatic_and_works_both_ways() {
+        let (server, options) = (Server::new(), options());
+        let (mut a, mut b) = (TestNode::new("A"), TestNode::new("B"));
+        let [left, right] = joycons();
+        a.connect(&server, &options, &left);
+        a.connect(&server, &options, &right);
+        let paired = a.busid(1);
+        assert_eq!(a.busid(2), paired, "an automatic pair");
+
+        // A right half that chose the left takes the automatic one's place.
+        let chooser = pad(3, 0x2007, "Joy-Con (R)");
+        patch_device(
+            &options,
+            &chooser,
+            &json!({"joycon_partner": roamba::web::model::address_text(&left.address)}),
+        );
+        b.connect(&server, &options, &chooser);
+        assert_eq!(b.busid(3), paired);
+        assert_eq!(partner(&options, &left), Some(chooser.address));
+        // The displaced half is plugged in again by its node, waiting alone.
+        a.settle(&server, &options);
+        assert_ne!(a.busid(2), paired);
+        assert_eq!(partner(&options, &right), None);
+
+        // A choice works both ways: a left half on automatic joins the
+        // right half that chose it, not the more recent waiting one.
+        let wanted = pad(4, 0x2006, "Joy-Con (L)");
+        let waiting = pad(5, 0x2007, "Joy-Con (R)");
+        let choosing = pad(6, 0x2007, "Joy-Con (R)");
+        patch_device(
+            &options,
+            &choosing,
+            &json!({"joycon_partner": roamba::web::model::address_text(&wanted.address)}),
+        );
+        a.connect(&server, &options, &choosing);
+        b.connect(&server, &options, &waiting);
+        assert_ne!(
+            b.busid(5),
+            a.busid(2),
+            "it didn't join the other waiting right half: both right"
+        );
+        b.connect(&server, &options, &wanted);
+        assert_eq!(b.busid(4), a.busid(6));
+        assert_eq!(partner(&options, &wanted), Some(choosing.address));
+    }
+
+    #[test]
+    fn a_partner_change_re_pairs_at_once_across_nodes() {
+        let (server, options) = (Server::new(), options());
+        let (mut a, mut b) = (TestNode::new("A"), TestNode::new("B"));
+        let [left, right] = joycons();
+        let other = pad(3, 0x2007, "Joy-Con (R)");
+        a.connect(&server, &options, &left);
+        b.connect(&server, &options, &right);
+        b.connect(&server, &options, &other);
+        let paired = a.busid(1);
+        assert_eq!(b.busid(2), paired, "a pair through two nodes");
+        assert_ne!(b.busid(3), paired, "waiting alone");
+        let waiting = b.busid(3);
+
+        patch_device(
+            &options,
+            &left,
+            &json!({"joycon_partner": roamba::web::model::address_text(&other.address)}),
+        );
+        assert_eq!(a.presenting.changed(&options), vec![1]);
+        a.settle(&server, &options);
+        assert_eq!(a.busid(1), waiting, "joined the one it chose");
+        b.settle(&server, &options);
+        assert_ne!(b.busid(2), paired, "its old partner: plugged in again");
+        assert_ne!(b.busid(2), waiting);
+        assert_eq!(partner(&options, &left), Some(other.address));
+        assert_eq!(partner(&options, &right), None);
+
+        // Back to automatic: both are plugged in again, and stay together
+        // (not the more recently connected right half that waits).
+        patch_device(&options, &left, &json!({"joycon_partner": ""}));
+        a.settle(&server, &options);
+        b.settle(&server, &options);
+        assert_eq!(partner(&options, &left), Some(other.address));
+        assert_eq!(a.busid(1), b.busid(3));
+        assert_ne!(a.busid(1), waiting, "a fresh device");
+    }
+
+    #[test]
+    fn single_and_pair_apply_at_once_across_nodes() {
+        let (server, options) = (Server::new(), options());
+        let (mut a, mut b) = (TestNode::new("A"), TestNode::new("B"));
+        let [left, right] = joycons();
+        let spare = pad(4, 0x2007, "Joy-Con (R)");
+        a.connect(&server, &options, &left);
+        b.connect(&server, &options, &right);
+        b.connect(&server, &options, &spare);
+        let paired = a.busid(1);
+        assert_eq!(b.busid(2), paired);
+
+        // Pair → single: the pair splits; the other half joins the waiting
+        // right half, by the automatic rule.
+        patch_device(&options, &right, &json!({"joycon": "single"}));
+        b.settle(&server, &options);
+        a.settle(&server, &options);
+        assert_ne!(b.busid(2), paired);
+        assert_eq!(a.busid(1), b.busid(4));
+        assert_eq!(partner(&options, &left), Some(spare.address));
+        assert_eq!(partner(&options, &right), None);
+
+        // Single → pair: no half is free, so it waits alone.
+        patch_device(&options, &right, &json!({"joycon": "pair"}));
+        let single = b.busid(2);
+        b.settle(&server, &options);
+        a.settle(&server, &options);
+        assert_ne!(b.busid(2), single);
+        assert_ne!(b.busid(2), a.busid(1));
+        // Its old partner, freed, joins it.
+        patch_device(&options, &spare, &json!({"joycon": "single"}));
+        b.settle(&server, &options);
+        a.settle(&server, &options);
+        assert_eq!(a.busid(1), b.busid(2));
+        assert_eq!(partner(&options, &left), Some(right.address));
     }
 
     #[test]
