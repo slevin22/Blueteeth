@@ -76,6 +76,15 @@ static mbedtls_chachapoly_context net_rx;
 static uint64_t               net_tx_counter;
 static uint64_t               net_rx_counter;
 static uint8_t                net_rx_buffer[NET_RX_SIZE];
+
+// Why the link last closed, kept until the service hears about it (LOG at
+// the next SYNC, over USB or Wi-Fi): a node that drops off Wi-Fi can't say
+// why at the time.
+static char     net_first_why[56];
+static char     net_last_why[56];
+static uint32_t net_first_why_ms;
+static uint32_t net_last_why_ms;
+static uint32_t net_unreported;
 static size_t                 net_rx_used;
 static uint8_t                net_plain[TUNNEL_MAX_FRAME];
 static uint8_t                net_record[2 + NET_RECORD_MAX];
@@ -120,6 +129,18 @@ static void net_wipe_keys(void)
     net_rx_counter = 0;
 }
 
+static void net_note(const char *why)
+{
+    uint32_t now = net_now_ms();
+    if (net_unreported == 0) {
+        snprintf(net_first_why, sizeof net_first_why, "%s", why);
+        net_first_why_ms = now;
+    }
+    snprintf(net_last_why, sizeof net_last_why, "%s", why);
+    net_last_why_ms = now;
+    net_unreported++;
+}
+
 // Closes the connection (if any) and waits before trying again.
 static void net_close(const char *why)
 {
@@ -136,6 +157,7 @@ static void net_close(const char *why)
     if (net_state != NET_IDLE && why != NULL) {
         printf("[net] closed: %s\n", why);
         net_failures++;
+        net_note(why);
     }
     net_wipe_keys();
     net_rx_used = 0;
@@ -292,17 +314,32 @@ static err_t net_on_receive(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_
         net_close("the service closed the connection");
         return ERR_ABRT;
     }
-    if (p->tot_len > sizeof net_rx_buffer - net_rx_used) {
-        pbuf_free(p);
-        net_close("receive buffer overflow");
-        return ERR_ABRT;
+    // lwIP can hand over up to a whole TCP window at once (8 segments, more
+    // than this buffer), for example after a lost segment is resent and the
+    // queued ones follow. Take it a piece at a time, opening each record as it
+    // completes; the buffer always has room for the largest record.
+    uint16_t total  = p->tot_len;
+    uint16_t offset = 0;
+    while (offset < total) {
+        size_t room = sizeof net_rx_buffer - net_rx_used;
+        if (room == 0) {
+            pbuf_free(p);
+            net_close("receive buffer overflow");
+            return ERR_ABRT;
+        }
+        uint16_t piece = (uint16_t)((size_t)(total - offset) < room ? (size_t)(total - offset) : room);
+        pbuf_copy_partial(p, &net_rx_buffer[net_rx_used], piece, offset);
+        net_rx_used += piece;
+        offset = (uint16_t)(offset + piece);
+        net_process();
+        if (net_pcb == NULL) {
+            pbuf_free(p);
+            return ERR_ABRT; // closed while opening a record
+        }
     }
-    pbuf_copy_partial(p, &net_rx_buffer[net_rx_used], p->tot_len, 0);
-    net_rx_used += p->tot_len;
-    tcp_recved(pcb, p->tot_len);
+    tcp_recved(pcb, total);
     pbuf_free(p);
-    net_process();
-    return net_pcb == NULL ? ERR_ABRT : ERR_OK;
+    return ERR_OK;
 }
 
 static void net_on_error(void *arg, err_t err)
@@ -310,6 +347,11 @@ static void net_on_error(void *arg, err_t err)
     (void)arg;
     net_pcb = NULL; // lwIP has freed it
     printf("[net] connection error %d\n", err);
+    char why[32];
+    snprintf(why, sizeof why, "connection error %d", err);
+    if (net_state != NET_IDLE) {
+        net_note(why);
+    }
     net_close(NULL);
     net_failures++;
 }
@@ -398,6 +440,25 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     net_configured = true;
     net_close(NULL); // a new key: any old connection is stale
     net_next_try_ms = net_now_ms();
+    return true;
+}
+
+bool net_link_take_report(char *text, size_t size)
+{
+    if (net_unreported == 0) {
+        return false;
+    }
+    if (net_unreported == 1) {
+        snprintf(text, size, "Wi-Fi link: closed %lu s after start: %s",
+                 (unsigned long)(net_last_why_ms / 1000), net_last_why);
+    } else {
+        snprintf(text, size,
+                 "Wi-Fi link: %lu failures since the last report; first %lu s after start: %s; "
+                 "last %lu s after start: %s",
+                 (unsigned long)net_unreported, (unsigned long)(net_first_why_ms / 1000), net_first_why,
+                 (unsigned long)(net_last_why_ms / 1000), net_last_why);
+    }
+    net_unreported = 0;
     return true;
 }
 

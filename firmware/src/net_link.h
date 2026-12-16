@@ -36,6 +36,10 @@ bool net_link_send(const uint8_t *frame, size_t length);
 // 0 idle, 1 connecting, 2 handshake, 3 connected (WIFI_STATUS's `net`).
 uint8_t net_link_state(void);
 
+// Fills `text` with why the Wi-Fi link closed since the last call, if it
+// did; for a LOG to the service once it's reachable again.
+bool net_link_take_report(char *text, size_t size);
+
 // Prints the link state (console `net`; never the key).
 void net_link_print_status(void);
 

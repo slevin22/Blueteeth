@@ -655,6 +655,10 @@ static void tunnel_node_on_sync(void)
     tunnel_node_identity_bonds_known = false; // may have changed while nobody listened
     tunnel_node_send_identity(true);
     tunnel_node_send_storage_report();
+    char net_report[200];
+    if (net_link_take_report(net_report, sizeof net_report)) {
+        tunnel_node_send_log(TUNNEL_LOG_WARNING, net_report);
+    }
 #if ROAMBA_OTA
     ota_service_reached(); // a new image on trial is working: keep it
 #endif
