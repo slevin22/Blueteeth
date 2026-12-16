@@ -504,6 +504,7 @@ says the node needs firmware 0.10.
 | `0x01` | Most devices at once | u8, 1–8 (default 8; firmware 0.10 allowed 1–7, default 4, and a node keeps a value it already stored). Over the limit, new connections are refused. Classic Bluetooth allows at most 7 active links per node; an 8th Classic device is refused by the controller (it can still be the 8th device if one of them is LE). |
 | `0x04`–`0x08` | Choosing a room | see §14 (firmware 0.11) |
 | `0x09`–`0x0A` | Pairing from the BOOTSEL button, unknown devices | see §17 (firmware 0.11.10) |
+| `0x0B` | Find the service by its beacon | see §18 (firmware 0.11.11) |
 | `0x02` | Status light | u8: 0 off, 1 on (default) |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
@@ -739,3 +740,91 @@ range is skipped like an unknown key):
     `0x0A` only to nodes that list them.
 - `vectors.txt`: `unknown_device`, `unknown_device_le`, `unknown_answer` and
   `node_settings_pairing`.
+
+## 18. Finding the service when its address changes (firmware 0.11.11)
+
+A node calls the address `NET_SETUP` gave it (§8). When the PC gets a new address (DHCP), the
+service's **beacon** tells its nodes the new one. Only a node that can't reach the service
+listens to it, and only a beacon made with that node's own key counts, so nobody else on the
+LAN can move a node or learn anything from one.
+
+**The beacon.** While discovery is on, every 2 s, the service sends one UDP datagram per node
+key it holds to `255.255.255.255`, port **47131**, from each IPv4 address it would reach the
+LAN from (the address goes in the beacon). Each is 39 bytes, integers little-endian:
+
+| Offset | Bytes | Field |
+|---|---|---|
+| 0 | 4 | `RMBB` |
+| 4 | 1 | beacon version, 1 |
+| 5 | 2 | the service's port (the TCP port of §8), u16 |
+| 7 | 4 | the service's IPv4 address, a.b.c.d: the address of the interface it was sent from |
+| 11 | 4 | timestamp, u32: seconds on the service's clock (Unix time) |
+| 15 | 8 | nonce, random for every beacon |
+| 23 | 16 | tag: the first 16 bytes of HMAC-SHA256(K_disc, serial ‖ bytes 0–22) |
+
+- `K_disc` = HMAC-SHA256(node key, `roamba discovery`), the node key being the 32 bytes of
+  `NET_SETUP`. A key used only for beacons: a beacon never reveals or uses the session keys.
+- `serial` is the node's 16-character serial as in the hello (§8, ASCII hex). It is part of
+  the tagged bytes but **not sent**: a beacon names no node. A node tells its beacons from
+  other nodes' by the tag alone (one HMAC per beacon; there are few nodes).
+- One beacon per node per address, so a node is sent its own every 2 s. A beacon for a node
+  that isn't listening is ignored.
+
+**Which beacons a node accepts.** A node with key `0x0B` on (the default), set up by
+`NET_SETUP`, on Wi-Fi and not on USB to the service, whose encrypted link has been down for at
+least **10 s** (since it was last connected, or since start-up), checks each datagram on port
+47131. Anything else it drops without checking. It accepts a beacon only if all of these hold:
+
+1. It is exactly 39 bytes, starts `RMBB`, has version 1, a port other than 0, and an address
+   that isn't `0.x.x.x`, `127.x.x.x`, or `224.0.0.0` and up (multicast, reserved, broadcast).
+2. Its tag matches the one the node works out with its own key and serial (compared in
+   constant time).
+3. It is fresh: its timestamp is at least that of the last beacon the node accepted, and, at
+   the same timestamp, its nonce is a different one. The node keeps the last accepted
+   timestamp and nonce in RAM, and in flash with every address it stores, so beacons from
+   before the last move are refused after a restart too. A `NET_SETUP` forgets them (the next
+   service's clock may be behind).
+4. The node checks at most 16 datagrams a second; the rest of that second are dropped.
+
+An accepted beacon whose address or port is what the node already has changes nothing. One
+with another address or port is **the service moved**: the node logs `[net] service moved to
+a.b.c.d:port`, stores the address and port in place of the old ones (the same flash record as
+`NET_SETUP`; the key is never changed by a beacon), and connects there at once. Flash is
+written at most once a minute: a second move within the minute is used at once and stored when
+the minute is up. The UDP source address is not used (it isn't authenticated).
+
+**Node setting** (§13):
+
+| Key | Setting | Value |
+|---|---|---|
+| `0x0B` | Find the service by its beacon | u8: 0 off, 1 on (default). Off, the node has no UDP socket open on 47131. |
+
+The node's console `net` line counts beacons accepted, beacons that moved it, and datagrams
+refused.
+
+**Security notes.**
+
+- A node that is connected ignores beacons entirely, so a beacon can't move a working node.
+- Without the node key, nobody can make a beacon the node accepts; a node's tag says nothing
+  about its key or serial. What a beacon shows anyone on the LAN is what any packet from the
+  service shows: its address and port, and how many nodes it has keys for (beacons per round).
+- A beacon recorded earlier and replayed is refused once the node has accepted a newer one
+  (rule 3). A node that has accepted none since its last `NET_SETUP` would accept an old
+  beacon replayed while its link is down. It would then call that old address, where no one
+  can finish the handshake without the key (§8), until the service's next beacon, which is
+  newer, moves it back: a delay, never a takeover.
+- The service's clock going backwards (more than the gap since the last accepted beacon)
+  makes its nodes refuse beacons until it catches up; a `NET_SETUP` over USB clears that.
+
+**Test vectors.** `discovery-vectors.txt`, read by the firmware's host test and the service's
+Rust test. All hex; numbers decimal:
+
+```text
+kdisc  <node key> <K_disc>
+beacon <name> <serial> <node key> <a.b.c.d> <port> <timestamp> <nonce> <beacon>
+reject <name> <serial> <node key> <beacon>
+```
+
+A `beacon` line must encode to exactly those bytes and be accepted by that node with those
+fields; a `reject` line must be refused by rules 1 and 2 (tampered, another node's, wrong size,
+wrong magic or version, port 0, or an address no service can have).

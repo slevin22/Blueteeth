@@ -39,6 +39,7 @@ are kept working but only built for releases.
 | `src/tunnel_frame.*`, `src/tunnel_msg.*` | Tunnel protocol (`../protocol/tunnel.md`): frames, stream reader, message payloads |
 | `src/usb_descriptors.*` | M4 USB identity: composite device and Microsoft OS 2.0 descriptors |
 | `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface's send queue and frame reader |
+| `src/net_link.*`, `src/beacon.*` | M4: the tunnel over Wi-Fi (`../protocol/tunnel.md` §8), and finding the service by its beacon when its address changes (§18) |
 | `src/tunnel_node.*` | M4: the node's end of the protocol: device table, `SYNC`/`PING`/`OUTPUT_REPORT` handling; `hid_classic` and `hid_le` feed it |
 | `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |
 | `tests/` | Host unit tests for pure modules (own CMake project, preset `host`) |

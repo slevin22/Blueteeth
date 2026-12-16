@@ -11,15 +11,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "beacon.h"
 #include "btstack.h"
 #include "btstack_tlv.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcp.h"
+#include "lwip/udp.h"
 #include "mbedtls/chachapoly.h"
 #include "mbedtls/md.h"
 #include "pico/cyw43_arch.h"
 #include "pico/rand.h"
 #include "pico/unique_id.h"
+#include "node_settings.h"
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 #include "tunnel_node.h"
@@ -42,12 +45,21 @@ enum {
     NET_RETRY_MS      = 3000, // wait between connection attempts
     NET_HANDSHAKE_MS  = 5000, // give up on a connection that doesn't finish
     NET_PROTOCOL      = 1,
+
+    // The service's beacon (protocol/tunnel.md §18).
+    NET_LOOK_AFTER_MS     = 10000, // link down this long: listen to beacons
+    NET_FLASH_GAP_MS      = 60000, // a moved address is stored at most this often
+    NET_BEACON_CHECKS     = 16,    // datagrams checked per second, at most
+    NET_REPLAY_SIZE       = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
 };
 
 static const uint8_t NET_MAGIC[4] = {'R', 'M', 'B', 'A'};
 
 // Our TLV tag for the key and the service's address ("Roamba NET").
 #define NET_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'E' << 8) | 'T')
+// The last beacon accepted when the address was stored ("Roamba Net Discovery
+// Beacon"): beacons older than it are refused after a restart too.
+#define NET_REPLAY_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'D' << 8) | 'B')
 
 // =============================================================================
 // Types
@@ -99,6 +111,21 @@ static uint32_t               net_connections;
 static uint32_t               net_failures;
 static btstack_timer_source_t net_timer;
 
+// The service's beacon (§18). The beacon key is made from the node key; like
+// it, it's never logged.
+static uint8_t          net_beacon_key[32];
+static struct udp_pcb  *net_beacon_pcb;
+static uint32_t         net_last_ready_ms; // when the link was last up (or start-up)
+static beacon_replay_t  net_replay;
+static bool             net_store_due;     // a moved address waits to be stored
+static bool             net_stored_once;   // since start-up
+static uint32_t         net_stored_ms;
+static uint32_t         net_check_second_ms;
+static uint32_t         net_checks;        // in the second from net_check_second_ms
+static uint32_t         net_beacons_accepted;
+static uint32_t         net_beacons_refused;
+static uint32_t         net_moves;
+
 // =============================================================================
 // Helpers
 // =============================================================================
@@ -111,6 +138,9 @@ static uint32_t net_now_ms(void)
 static void net_set_state(net_state_t state)
 {
     bool changed       = net_state != state;
+    if (net_state == NET_READY || state == NET_READY) {
+        net_last_ready_ms = net_now_ms();
+    }
     net_state          = state;
     net_state_since_ms = net_now_ms();
     if (changed) {
@@ -172,20 +202,43 @@ static void net_close(const char *why)
     net_next_try_ms = net_now_ms() + NET_RETRY_MS;
 }
 
-// HMAC-SHA256(key, label || node nonce || service nonce).
-static bool net_derive(const char *label, const uint8_t *service_nonce, uint8_t out[32])
+// HMAC-SHA256(key, a || b || c); b and c may be empty.
+static bool net_hmac(const uint8_t *key, size_t key_length, const uint8_t *a, size_t a_length,
+                     const uint8_t *b, size_t b_length, const uint8_t *c, size_t c_length,
+                     uint8_t out[32])
 {
     const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     mbedtls_md_context_t     md;
     mbedtls_md_init(&md);
     bool ok = mbedtls_md_setup(&md, sha256, 1) == 0 &&
-              mbedtls_md_hmac_starts(&md, net_setup, NET_KEY_SIZE) == 0 &&
-              mbedtls_md_hmac_update(&md, (const uint8_t *)label, strlen(label)) == 0 &&
-              mbedtls_md_hmac_update(&md, net_node_nonce, NET_NONCE_SIZE) == 0 &&
-              mbedtls_md_hmac_update(&md, service_nonce, NET_NONCE_SIZE) == 0 &&
+              mbedtls_md_hmac_starts(&md, key, key_length) == 0 &&
+              mbedtls_md_hmac_update(&md, a, a_length) == 0 &&
+              (b_length == 0 || mbedtls_md_hmac_update(&md, b, b_length) == 0) &&
+              (c_length == 0 || mbedtls_md_hmac_update(&md, c, c_length) == 0) &&
               mbedtls_md_hmac_finish(&md, out) == 0;
-    mbedtls_md_free(&md);
+    mbedtls_md_free(&md); // wipes its copy of the key
     return ok;
+}
+
+// HMAC-SHA256(key, label || node nonce || service nonce).
+static bool net_derive(const char *label, const uint8_t *service_nonce, uint8_t out[32])
+{
+    return net_hmac(net_setup, NET_KEY_SIZE, (const uint8_t *)label, strlen(label), net_node_nonce,
+                    NET_NONCE_SIZE, service_nonce, NET_NONCE_SIZE, out);
+}
+
+// The beacon key (§18): HMAC-SHA256(node key, "roamba discovery").
+static void net_make_beacon_key(void)
+{
+    if (!net_hmac(net_setup, NET_KEY_SIZE, (const uint8_t *)BEACON_KEY_LABEL,
+                  strlen(BEACON_KEY_LABEL), NULL, 0, NULL, 0, net_beacon_key)) {
+        // A key no beacon matches by chance: beacons are refused.
+        rng_128_t random;
+        get_rand_128(&random);
+        memcpy(net_beacon_key, &random, sizeof random);
+        get_rand_128(&random);
+        memcpy(&net_beacon_key[16], &random, sizeof random);
+    }
 }
 
 static bool net_start_session(const uint8_t *service_nonce)
@@ -431,6 +484,150 @@ static void net_connect(void)
     }
 }
 
+// =============================================================================
+// The service's beacon (protocol/tunnel.md §18)
+// =============================================================================
+
+// Whether a beacon could be acted on now: set up, listening, not on USB, and
+// the link down for NET_LOOK_AFTER_MS. Anything else is dropped unchecked,
+// so a working node does no work for beacons and can't be moved by one.
+static bool net_looking(void)
+{
+    return net_configured && net_state != NET_READY && node_settings_find_service() &&
+           !usb_link_service_present() && net_now_ms() - net_last_ready_ms >= NET_LOOK_AFTER_MS;
+}
+
+static void net_load_replay(void)
+{
+    const btstack_tlv_t *tlv     = NULL;
+    void                *context = NULL;
+    uint8_t              stored[NET_REPLAY_SIZE];
+    memset(&net_replay, 0, sizeof net_replay);
+    btstack_tlv_get_instance(&tlv, &context);
+    if (tlv != NULL && tlv->get_tag(context, NET_REPLAY_TAG, stored, sizeof stored) ==
+                           (int)sizeof stored) {
+        net_replay.any       = true;
+        net_replay.timestamp = (uint32_t)stored[0] | ((uint32_t)stored[1] << 8) |
+                               ((uint32_t)stored[2] << 16) | ((uint32_t)stored[3] << 24);
+        memcpy(net_replay.nonce, &stored[4], BEACON_NONCE_SIZE);
+    }
+}
+
+// Stores a moved address, and the beacon that moved it, once the last such
+// write is NET_FLASH_GAP_MS old (flash wears; a move is used at once anyway).
+static void net_store_move(void)
+{
+    uint32_t now = net_now_ms();
+    if (!net_store_due || (net_stored_once && now - net_stored_ms < NET_FLASH_GAP_MS)) {
+        return;
+    }
+    net_store_due   = false;
+    net_stored_once = true;
+    net_stored_ms   = now;
+    uint8_t replay[NET_REPLAY_SIZE];
+    for (int i = 0; i < 4; i++) {
+        replay[i] = (uint8_t)(net_replay.timestamp >> (8 * i));
+    }
+    memcpy(&replay[4], net_replay.nonce, BEACON_NONCE_SIZE);
+    const btstack_tlv_t *tlv     = NULL;
+    void                *context = NULL;
+    btstack_tlv_get_instance(&tlv, &context);
+    if (tlv == NULL || tlv->store_tag(context, NET_TAG, net_setup, sizeof net_setup) != 0 ||
+        tlv->store_tag(context, NET_REPLAY_TAG, replay, sizeof replay) != 0) {
+        printf("[net] can't store the service's new address (used until restart)\n");
+    }
+}
+
+// Checks a beacon's tag against our key and serial (§18 rule 2).
+static bool net_beacon_verified(const uint8_t *data, const beacon_t *beacon)
+{
+    char serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
+    pico_get_unique_board_id_string(serial, sizeof serial);
+    uint8_t input[BEACON_MAC_INPUT_SIZE];
+    uint8_t mac[32];
+    beacon_mac_input(serial, data, input);
+    bool ok = net_hmac(net_beacon_key, sizeof net_beacon_key, input, sizeof input, NULL, 0, NULL,
+                       0, mac) &&
+              beacon_tag_matches(beacon, mac);
+    memset(mac, 0, sizeof mac);
+    return ok;
+}
+
+// The service is at another address: use it now, store it when allowed.
+static void net_move(const beacon_t *beacon)
+{
+    memcpy(&net_setup[NET_KEY_SIZE], beacon->address, 4);
+    net_setup[NET_KEY_SIZE + 4] = (uint8_t)beacon->port;
+    net_setup[NET_KEY_SIZE + 5] = (uint8_t)(beacon->port >> 8);
+    printf("[net] service moved to %u.%u.%u.%u:%u\n", beacon->address[0], beacon->address[1],
+           beacon->address[2], beacon->address[3], (unsigned)beacon->port);
+    net_moves++;
+    net_store_due = true;
+    net_store_move();
+    net_close(NULL); // a connection attempt to the old address, if any
+    net_next_try_ms = net_now_ms();
+}
+
+static void net_on_beacon(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *from,
+                          u16_t from_port)
+{
+    (void)arg;
+    (void)pcb;
+    (void)from; // not authenticated: only the beacon's own fields count
+    (void)from_port;
+    uint8_t data[BEACON_SIZE];
+    size_t  length = p->tot_len;
+    if (length == sizeof data) {
+        pbuf_copy_partial(p, data, sizeof data, 0);
+    }
+    pbuf_free(p);
+    if (!net_looking()) {
+        return;
+    }
+    uint32_t now = net_now_ms();
+    if (now - net_check_second_ms >= 1000) {
+        net_check_second_ms = now;
+        net_checks          = 0;
+    }
+    if (++net_checks > NET_BEACON_CHECKS) {
+        return; // a flood: the rest of this second is dropped unchecked
+    }
+    beacon_t beacon;
+    if (length != sizeof data || !beacon_parse(data, length, &beacon) ||
+        !net_beacon_verified(data, &beacon) || !beacon_fresh(&net_replay, &beacon)) {
+        net_beacons_refused++;
+        return;
+    }
+    beacon_accept(&net_replay, &beacon);
+    net_beacons_accepted++;
+    uint16_t port = (uint16_t)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8));
+    if (memcmp(&net_setup[NET_KEY_SIZE], beacon.address, 4) != 0 || port != beacon.port) {
+        net_move(&beacon);
+    }
+}
+
+// Opens or closes the UDP socket to match key 0x0B (from the timer: lwIP's
+// context).
+static void net_beacon_listen(void)
+{
+    bool want = net_configured && node_settings_find_service();
+    if (want && net_beacon_pcb == NULL) {
+        struct udp_pcb *pcb = udp_new_ip_type(IPADDR_TYPE_V4);
+        if (pcb == NULL) {
+            return; // tried again next tick
+        }
+        if (udp_bind(pcb, IP4_ADDR_ANY, BEACON_PORT) != ERR_OK) {
+            udp_remove(pcb);
+            return;
+        }
+        udp_recv(pcb, net_on_beacon, NULL);
+        net_beacon_pcb = pcb;
+    } else if (!want && net_beacon_pcb != NULL) {
+        udp_remove(net_beacon_pcb);
+        net_beacon_pcb = NULL;
+    }
+}
+
 static void net_on_timer(btstack_timer_source_t *timer)
 {
     bool wifi_up = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_UP;
@@ -451,6 +648,8 @@ static void net_on_timer(btstack_timer_source_t *timer)
     } else if (net_configured && wifi_up && !on_usb && (int32_t)(now - net_next_try_ms) >= 0) {
         net_connect();
     }
+    net_beacon_listen();
+    net_store_move();
     btstack_run_loop_set_timer(timer, NET_CHECK_MS);
     btstack_run_loop_add_timer(timer);
 }
@@ -462,7 +661,12 @@ static void net_on_timer(btstack_timer_source_t *timer)
 void net_link_init(void)
 {
     net_configured = net_load();
+    if (net_configured) {
+        net_make_beacon_key();
+        net_load_replay();
+    }
     net_set_state(NET_IDLE);
+    net_last_ready_ms = net_now_ms(); // down since start-up
     btstack_run_loop_set_timer_handler(&net_timer, &net_on_timer);
     btstack_run_loop_set_timer(&net_timer, NET_CHECK_MS);
     btstack_run_loop_add_timer(&net_timer);
@@ -481,6 +685,11 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     }
     memcpy(net_setup, payload, NET_SETUP_SIZE);
     net_configured = true;
+    net_make_beacon_key();
+    // A new setup forgets beacons: the next service's clock may be behind.
+    tlv->delete_tag(context, NET_REPLAY_TAG);
+    memset(&net_replay, 0, sizeof net_replay);
+    net_store_due = false;
     net_close(NULL); // a new key: any old connection is stale
     net_next_try_ms = net_now_ms();
     return true;
@@ -562,4 +771,9 @@ void net_link_print_status(void)
            net_setup[NET_KEY_SIZE + 3],
            (unsigned)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8)),
            names[net_state], (unsigned long)net_connections, (unsigned long)net_failures);
+    printf("net: beacons %s%s; %lu accepted, %lu moved it, %lu refused\n",
+           node_settings_find_service() ? "on" : "off",
+           net_looking() ? " (listening: the link is down)" : "",
+           (unsigned long)net_beacons_accepted, (unsigned long)net_moves,
+           (unsigned long)net_beacons_refused);
 }

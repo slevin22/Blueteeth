@@ -259,6 +259,8 @@ enum {
     // Pairing (§17).
     TUNNEL_SETTING_BOOTSEL_PAIRING = 0x09, // u8, 0 off, 1 on (default)
     TUNNEL_SETTING_UNKNOWN_DEVICES = 0x0A, // u8, TUNNEL_UNKNOWN_DEVICES_* (default refuse)
+    // Finding the service by its beacon (§18).
+    TUNNEL_SETTING_FIND_SERVICE = 0x0B, // u8, 0 off, 1 on (default)
     TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30
     TUNNEL_ACTION_RESTART      = 0x81, // no value

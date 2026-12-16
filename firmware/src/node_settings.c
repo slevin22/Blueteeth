@@ -35,6 +35,9 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
     (((uint32_t)'R' << 24) | ((uint32_t)'B' << 16) | ((uint32_t)'S' << 8) | 'P')
 #define NODE_SETTINGS_UNKNOWN_TAG                                                                  \
     (((uint32_t)'R' << 24) | ((uint32_t)'U' << 16) | ((uint32_t)'N' << 8) | 'K')
+// "Roamba DiSCovery" (§18).
+#define NODE_SETTINGS_FIND_TAG                                                                     \
+    (((uint32_t)'R' << 24) | ((uint32_t)'D' << 16) | ((uint32_t)'S' << 8) | 'C')
 
 // =============================================================================
 // State
@@ -44,6 +47,7 @@ static bool     node_settings_loaded;
 static uint8_t  node_settings_devices = NODE_SETTINGS_DEFAULT_DEVICES;
 static bool     node_settings_light_on = true;
 static bool     node_settings_bootsel_on = true;
+static bool     node_settings_find_on = true;
 static uint8_t  node_settings_unknown_mode = TUNNEL_UNKNOWN_DEVICES_REFUSE;
 static uint32_t node_settings_identify_until_ms;
 static bool     node_settings_identify_on;
@@ -126,6 +130,9 @@ static void node_settings_load(void)
     if (tlv->get_tag(context, NODE_SETTINGS_BOOTSEL_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_bootsel_on = value == 1;
     }
+    if (tlv->get_tag(context, NODE_SETTINGS_FIND_TAG, &value, 1) == 1 && value <= 1) {
+        node_settings_find_on = value == 1;
+    }
     if (tlv->get_tag(context, NODE_SETTINGS_UNKNOWN_TAG, &value, 1) == 1 &&
         value <= TUNNEL_UNKNOWN_DEVICES_ASK) {
         node_settings_unknown_mode = value;
@@ -201,6 +208,22 @@ void node_settings_set_bootsel_pairing(bool on)
         node_settings_bootsel_on = on;
         node_settings_store(NODE_SETTINGS_BOOTSEL_TAG, on ? 1 : 0);
         printf("[settings] pairing from the BOOTSEL button %s\n", on ? "on" : "off");
+    }
+}
+
+bool node_settings_find_service(void)
+{
+    node_settings_load();
+    return node_settings_find_on;
+}
+
+void node_settings_set_find_service(bool on)
+{
+    node_settings_load();
+    if (on != node_settings_find_on) {
+        node_settings_find_on = on;
+        node_settings_store(NODE_SETTINGS_FIND_TAG, on ? 1 : 0);
+        printf("[settings] finding the service by its beacon %s\n", on ? "on" : "off");
     }
 }
 

@@ -45,3 +45,13 @@ target_compile_definitions(test_tunnel PRIVATE
     _CRT_SECURE_NO_WARNINGS # fopen, sscanf and strtok are fine in a test
 )
 add_test(NAME tunnel COMMAND test_tunnel)
+
+add_executable(test_beacon test_beacon.c ${FIRMWARE_SRC}/beacon.c)
+target_include_directories(test_beacon PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_beacon PRIVATE ${TEST_WARNINGS})
+# The shared beacon vectors, also read by the service's Rust tests.
+target_compile_definitions(test_beacon PRIVATE
+    BEACON_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/discovery-vectors.txt"
+    _CRT_SECURE_NO_WARNINGS # fopen and sscanf are fine in a test
+)
+add_test(NAME beacon COMMAND test_beacon)

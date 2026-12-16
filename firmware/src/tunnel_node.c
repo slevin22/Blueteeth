@@ -435,6 +435,7 @@ static void tunnel_node_send_settings(void)
         {TUNNEL_SETTING_HANDOFF_COOL, room->cooldown_s},
         {TUNNEL_SETTING_BOOTSEL_PAIRING, node_settings_bootsel_pairing() ? 1 : 0},
         {TUNNEL_SETTING_UNKNOWN_DEVICES, node_settings_unknown_devices()},
+        {TUNNEL_SETTING_FIND_SERVICE, node_settings_find_service() ? 1 : 0},
     };
     size_t used = 0;
     for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
@@ -493,6 +494,11 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
         case TUNNEL_SETTING_UNKNOWN_DEVICES:
             if (length == 1) {
                 node_settings_set_unknown_devices(value[0]); // out of range: skipped
+            }
+            break;
+        case TUNNEL_SETTING_FIND_SERVICE:
+            if (length == 1 && value[0] <= 1) {
+                node_settings_set_find_service(value[0] == 1);
             }
             break;
         case TUNNEL_ACTION_IDENTIFY:
