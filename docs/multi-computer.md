@@ -1,4 +1,9 @@
-# Several Roamba computers — design (2026-12-16)
+# Several Roamba computers — design (2026-12-16), built 2026-12-16
+
+**Status: built** (service: `service/src/computers/`, `service/src/web/computers.rs`, routing in
+`service/src/bin/roamba-service.rs`; window: Network → Roamba computers, Devices → Plays on, Home;
+wire format: `protocol/tunnel.md` §19). The design below is kept as written; what changed while
+building it is in [As built](#as-built) at the end.
 
 Goal (gui-plan to-do): a second PC running Roamba can join, and each device is routed to a
 chosen computer — one controller to the living-room PC, another to the desk PC — through the
@@ -78,3 +83,58 @@ mDNS (address typed or remembered; `network.discovery` stays manual).
 3. Routing setting + rebuild; outputs back to the real node; away handling.
 4. Window: Computers panel, device "Plays on", demo mode.
 5. Tests: two services in one test process over loopback.
+
+## As built
+
+What differs from the design above, and the decisions made while building it:
+
+- **Join wire format** (`protocol/tunnel.md` §19.1): main opens a TCP connection to the joined
+  computer's node port and sends magic `RMBJ` (not the nodes' `RMBA`), so one listener serves
+  both. Both sides send a 16-byte nonce and prove the code with HMAC-SHA256(code, label ‖ main
+  nonce ‖ joined nonce), main first (labels `roamba join main` / `roamba join joined`); the
+  joined side checks main's proof in constant time before answering. Main's offer (its id, a
+  fresh 32-byte link key, its name) and the joined side's answer (its id and name) then go as
+  one ChaCha20-Poly1305 record each, under keys HMAC(code, "roamba join m2j"/"j2m" ‖ nonces).
+  Test vectors are in §19.3 and in `computers/join.rs`'s tests.
+- **The code is spent** as soon as main's proof checks out, so it's single use even if the rest
+  fails. A wrong proof counts; the third locks joining for 10 minutes and cancels any open code.
+  Before proofs, the joined side says only "no code" or "locked" (a status byte).
+- **Keys**: the joined computer keeps the link key as an ordinary node key for main's id
+  (`node-RC….key`), so main is exactly a node to it. Main keeps it as `computer-RC….key`, never
+  as a node key, so a joined computer can't connect back to main as a node. The list of joined
+  computers and mains is `computers.json` in the same secrets folder.
+- **Ids**: each computer makes one id (`RC` + 14 hex) the first time and keeps it.
+- **Main as a node** (§19.2): it says firmware 0.11.11 and 32 devices; answers PING and SYNC
+  (re-sending `DEV_CONNECTED` for every device there after the fence); measures the round trip
+  with its own PINGs. From the joined computer it accepts only `OUTPUT_REPORT` / `GET_REPORT` for
+  devices routed there, and `DEV_DROP` for their addresses; anything else gets `ERROR`
+  (refused) and is never sent to a node. Device data never comes back from a joined computer.
+- **The joined side treats main as a node**, with these limits: no pairing, bonds, node settings
+  or firmware updates are offered to or asked of it, and its devices are never routed on again
+  (no chains). `NET_SETUP` and `WIFI_SETUP` are sent only over USB links (checked:
+  `net_setup_for` needs a USB node, and the Wi-Fi setup route refuses non-USB nodes), so a
+  computer link never gets them.
+- **Listener**: a computer used by a main, or showing a join code, listens on the node port even
+  with "Allow nodes over Wi-Fi" off; Wi-Fi *nodes* are still refused then. No discovery beacons
+  unless Wi-Fi nodes are on.
+- **Routing**: the setting is checked whenever a device connects and whenever settings or a
+  computer's link change (the presentation epoch and the hub's own epoch). A device that moves
+  is told gone on its old computer (`DEV_DISCONNECTED` reason 0x16 when it leaves a joined
+  computer, 0x08 when the node itself lost it) and presented on the new one. Within the grace
+  period a joined computer's devices stay routed to it (its link coming back re-sends them).
+- **Joy-Con pairs**: a Joy-Con (L) in pair mode plays where its chosen partner says, else where
+  the right half it's paired with says, else where the right Joy-Con that connected last says.
+- **Window**: the join code shows only in the page that asked for it, once, with a countdown; the
+  state shows only that a code is open and for how long. Main's link shows on the joined
+  computer's Home as a room named after main ("Roamba computer"), and nowhere among nodes
+  (Nodes, Firmware, Pair, Network's node list).
+- **Address**: typed as an IP address (port optional); no discovery of computers in v1.
+- **Joining runs in the window's request** (a few seconds at most: 5 s per step).
+
+Security notes (for the review): codes are 100 bits from the OS random source, compared with
+HMAC verify (constant time), expire after 10 minutes, are single use, and three wrong proofs
+lock joining for 10 minutes. Neither codes nor keys are logged or returned by the API after the
+code is first shown. Residual risks: anyone on the LAN can lock joining for 10 minutes with
+three bad tries, or learn whether a code is open; key files are protected like node keys (the
+secrets folder's permissions); a joined computer can send any number of outputs for the
+devices routed to it (as a node's own PC could).

@@ -633,9 +633,12 @@ The Network page and node "Connection" setting above are its UI.
     and is dimmed. "Waiting for the node…" while the wish and the node differ; "Needs node
     firmware 0.9.2 — update it from the Firmware box" for older nodes. Devices connected
     through a node switched off disconnect (the node drops them). Demo mode supports it.
-- **Several Roamba computers (2026-12-16).** Another Roamba instance (a second PC running the
-  service) can join, and each device can be routed to a chosen computer: e.g. one controller
-  to the living-room PC and another to the desk PC, through the same nodes. To design:
+- **Several Roamba computers (2026-12-16, done).** Built as designed in `docs/multi-computer.md`
+  (its "As built" section lists the changes; wire format `protocol/tunnel.md` §19): the joined
+  PC shows a join code (Network → "Let another Roamba computer use this PC"), main adds it
+  (Network → Add a computer), then connects to it as a node and plays the devices routed there.
+  Devices → "Plays on" picks the computer per device, Network sets the default and what happens
+  when a computer is away; Home shows where each device plays. The questions it answered:
   - How a second instance finds and joins: pairing between services, and trust (each node's
     key is per service today, `protocol/tunnel.md` §8).
   - Who owns a node's link: one service talks to the node and forwards devices to the
