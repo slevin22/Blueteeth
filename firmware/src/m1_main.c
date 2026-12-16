@@ -10,6 +10,8 @@
  * `import` (secure sync between nodes comes in M6).
  *
  * LED: slow blink = idle, fast blink = scanning, solid = a device connected;
+ * three flashes every 2 s while Bluetooth is switched off (Quiet: three short
+ * blips every 4 s);
  * off if the Nodes page turned the status light off, or Quiet: solid while a
  * device is connected, otherwise off with an 80 ms blink every 4 s. A fast blink while it asks the node to identify
  * itself, or while pairing from the BOOTSEL button looks for a device and
@@ -69,6 +71,12 @@ enum {
     M1_LED_CHECK_MS       = 100,  // how often a solid LED re-checks the state
     M1_LED_QUIET_ON_MS    = 80,   // Quiet: one short blink...
     M1_LED_QUIET_EVERY_MS = 4000, // ...this often
+    // Bluetooth switched off (Nodes page): three flashes, then a pause.
+    M1_LED_TRIPLE_ON_MS        = 150,
+    M1_LED_TRIPLE_GAP_MS       = 150,
+    M1_LED_TRIPLE_EVERY_MS     = 2000,
+    M1_LED_TRIPLE_QUIET_ON_MS  = 60, // Quiet: three short blips...
+    M1_LED_TRIPLE_QUIET_GAP_MS = 140,
 #if ROAMBT_USB_LINK
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
@@ -108,6 +116,27 @@ static uint32_t m1_quiet(void)
     return wait < M1_LED_CHECK_MS ? (uint32_t)wait : M1_LED_CHECK_MS;
 }
 
+// Bluetooth off: three flashes every M1_LED_TRIPLE_EVERY_MS (Quiet: three
+// short blips every M1_LED_QUIET_EVERY_MS), from the run loop's clock. Sets
+// m1_led_on; returns when to look again (at most M1_LED_CHECK_MS).
+static uint32_t m1_triple(bool quiet)
+{
+    uint32_t on     = quiet ? M1_LED_TRIPLE_QUIET_ON_MS : M1_LED_TRIPLE_ON_MS;
+    uint32_t step   = on + (quiet ? M1_LED_TRIPLE_QUIET_GAP_MS : M1_LED_TRIPLE_GAP_MS);
+    uint32_t every  = quiet ? M1_LED_QUIET_EVERY_MS : M1_LED_TRIPLE_EVERY_MS;
+    uint32_t phase  = btstack_run_loop_get_time_ms() % every;
+    uint32_t next;
+    if (phase < 3 * step) {
+        uint32_t in_step = phase % step;
+        m1_led_on        = in_step < on;
+        next             = m1_led_on ? on - in_step : step - in_step;
+    } else {
+        m1_led_on = false;
+        next      = every - phase;
+    }
+    return next < M1_LED_CHECK_MS ? next : M1_LED_CHECK_MS;
+}
+
 static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
@@ -131,6 +160,8 @@ static void m1_on_led(btstack_timer_source_t *timer)
     } else if (light == TUNNEL_LIGHT_OFF) {
         m1_led_on = false;
         next_ms   = M1_LED_CHECK_MS;
+    } else if (!radio_enabled()) {
+        next_ms = m1_triple(light == TUNNEL_LIGHT_QUIET);
     } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
         m1_led_on = true; // solid, in Quiet too
         next_ms   = M1_LED_CHECK_MS;
