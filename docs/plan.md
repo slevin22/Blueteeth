@@ -289,6 +289,8 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
 
 | 8 | **Wii U Pro Controller** (owner wants it, 2026-12-15) → Xbox 360: it has no wired form to present. Needs Wii-style binary-PIN pairing in the node firmware (PIN = host address bytes) and the Wiimote extension protocol. | firmware + service | no |
 
+**Later (owner, 2026-12-15):** Joy-Con can be used as **single controllers or as a pair**, chosen in a GUI that opens from the tray icon. Today an L and R on one node always merge (step 5). The GUI and its configuration options are to be worked out with the owner later; check the branding side chat before GUI decisions.
+
 Not planned: Wii Remote, DualShock 3.
 
 **Required for v1 (owner, 2026-12-15): all common controllers must work as intended** — Xbox and PlayStation for certain, ideally the Steam Controller, plus generic gamepads. Nintendo Switch controllers are wanted but **low priority**. "As intended" means every control (triggers included), the input path games and Steam expect (XInput for Xbox; native DualSense/DS4 and Switch Pro support in Steam), and extras such as rumble. Each family is checked control by control in Windows before it counts as supported.
