@@ -769,25 +769,77 @@ The Network page and node "Connection" setting above are its UI.
     {status: applied|stored|refused|busy, text}}`, null for nodes before 0.10.1;
     `features.identity`. The Nodes page shows the address on the card ("Own address" when it isn't the shared one) and a
     "Bluetooth address" box; the Firmware page's step 5 is now "It joins automatically".
-- **Small setup and status page on each node (2026-12-16).** Not the full window (its data
-  lives in the service), but a page the node serves itself, about 10–20 KB:
-  - First-time Wi-Fi setup without a PC: the node offers its own access point and a phone
-    picks the network.
-  - Read-only status when the PC or service is off: the node's controllers, signal, firmware,
-    Wi-Fi.
-  - To design: plain HTTP on the local network, so no settings changes without a login and
-    request-forgery protection; keep its radio use small (no live streaming).
+- **Small setup and status page on each node (2026-12-16). Built in firmware 0.11.15**, not
+  yet tried on hardware (`src/node_page.c`, `src/web_text.c`, `src/setup_net.c`). Not the full
+  window (its data lives in the service), but a page the node serves itself:
+  - **Status page, read-only.** `http://<node's Wi-Fi address>/` (port 80, lwIP's raw TCP API:
+    smaller than the SDK's httpd, which needs a generated file system). Shows the room (key
+    `0x0D`, sent by the service; until then "Roamba node <last 4 of the serial>"), firmware,
+    how long it has run, the Wi-Fi network and its signal, the link to the Roamba computer
+    ("USB", "Wi-Fi", or "Offline: not linked yet…" / "Offline: can't reach the Roamba
+    computer"), Bluetooth On/Off, and the devices connected there: name, "Bluetooth LE" or
+    "Classic Bluetooth", signal. No addresses, keys or passwords; no forms, no settings; no
+    script; a meta refresh every 30 s and nothing live. At most 2 connections, one request
+    each, closed once answered, after 5 s without a whole request, or 10 s unacknowledged.
+    Headers: `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';
+    form-action 'self'; frame-ancestors 'none'`, `no-store`, `nosniff`, `no-referrer`. Node
+    setting `0x0C` (default on) turns it off, which closes the port (`protocol/tunnel.md`
+    §13). The service doesn't send `0x0C`/`0x0D` yet: a Nodes-page switch "Status page on
+    the node" and sending each node's room name are service work still to do.
+  - **First-time Wi-Fi setup without a computer.** Hold BOOTSEL 5 s (a short press still pairs,
+    2 s still cancels) when no network is stored, or the stored one hasn't been joined for
+    3 minutes (otherwise the console says why not; console `wifi setup` skips that rule, for
+    testing). The node stops joining, scans, then opens the access point
+    **Roamba-setup-<last 4 of the serial>** for 10 minutes: open, its own DHCP (one lease,
+    192.168.4.2, to the first client only) and a DNS that answers every name with the node,
+    so a phone shows the page as a sign-in page (or open `http://192.168.4.1/`). The light
+    blinks fast meanwhile. The page lists the networks found (strongest first) and takes a
+    typed name and the password; Join stores it like `WIFI_SETUP` (`wifi_set`), shows "Saved
+    … Plug the node into the Roamba computer by USB once to link it", closes the access
+    point 1.5 s later and joins. The node still needs its service key from a USB setup
+    (`NET_SETUP`) before it can reach the service; the page says so.
+  - **Protections.** The form carries a 128-bit random token made when the access point opens
+    (`get_rand_128`), compared in constant time; a POST is taken only from the access
+    point's own address and subnet (local 192.168.4.1, remote 192.168.4.0/24) while it's
+    open, so nothing on the home network can post at all. The password is never shown,
+    printed or logged; the request buffer, the page buffer and the password are wiped after
+    use. Names from the air (devices, networks) and the room name are HTML-escaped.
+  - **Threat model** (someone within Wi-Fi range during the 10 minutes after the owner held
+    the button). The access point is open, so they can: (1) join first and take the one DHCP
+    lease (the owner then can't get an address: hold the button again later); (2) read the
+    setup page: the networks the node sees (public anyway) and the token; (3) submit their
+    own network, so the node joins it: it still can't reach the service without the key
+    given over USB, and the Wi-Fi tunnel is authenticated and encrypted with that key, so
+    the worst is a node that's offline until the owner sets it up again; (4) passively
+    capture the home Wi-Fi password as the phone sends it (plain HTTP on an open network).
+    (4) is the real cost. Proportionate because it needs physical access to start (the
+    button), someone listening in that window, and it closes as soon as the password is
+    sent. A WPA2 password made from the serial would be no better (the serial is in the
+    network name and on the board), and a code blinked by the light was judged too fiddly.
+    The page says the setup network is open and that setting up Wi-Fi from the window over
+    USB is safer; that stays the recommended way. CSRF from another site is covered by the
+    token (and the phone has no other network meanwhile).
+  - **Cost** (0.11.15 against 0.11.14, with the reset report): flash +24.3 KB (the pages and
+    their text ~11 KB, the server, DHCP/DNS and the reset report), RAM +12.3 KB (two 2 KB
+    request buffers, a 6 KB page buffer, the device list, lwIP pools: 8 TCP and 6 UDP pcbs);
+    232 KB of 512 KB used before the heap. The page is sent from its buffer without a copy,
+    so lwIP's heap (shared with the Wi-Fi tunnel) isn't used for it; a second connection
+    waits (≤1 s) until the first is acknowledged. Pages: status ~2.5 KB (≤4.8 KB with 8
+    devices whose names are all escapes), setup ~2.2 KB plus ~130 bytes a network; with
+    names that are all escapes it shows fewer networks until it fits.
+  - Host tests: `firmware/tests/test_web_text.c` (escaping, request and form parsing, token,
+    password rules, that both pages escape what they show and fit).
 - **Start + Select shows as the Xbox button on the test page (2026-12-16),** but Windows
   doesn't see a Guide press. Capture the controller's raw input to tell a controller quirk
   from a conversion bug.
-- **MQTT control, with Home Assistant discovery (2026-12-16).** The service connects to an MQTT
-  broker (Settings: address, port, user, password in the secrets store, TLS on/off, topic
-  prefix `roamba/`) and publishes state: each node (online, link, Wi-Fi signal, firmware,
-  Bluetooth on/off, device count) and each device (connected, node and room, signal, battery,
-  player slot). Commands come back on `…/set` topics: node Bluetooth on/off, identify,
-  restart; device reconnect (Windows or Bluetooth), forget; pairing start/stop. Home Assistant
-  device declaration: retained discovery messages under `homeassistant/` so every node and
-  controller appears as an HA device with sensors (signal, battery, room), binary sensors
-  (connected), switches (node Bluetooth) and buttons (reconnect, identify), with
-  `availability` from a last-will topic. Needs an MQTT client crate (to discuss first; e.g.
-  `rumqttc`), and never publishes keys, Wi-Fi passwords or the window token.
+- **MQTT control, with Home Assistant discovery (2026-12-16) — built 2026-12-16.** `service/src/mqtt/`,
+  `rumqttc` 0.25 (owner-approved) over the service's own rustls (`aws-lc-rs`). Settings →
+  **Home Assistant**: on/off, broker address and port, TLS (system certificates or a CA file),
+  user name, password (secrets folder only, kept for that broker; the window only says whether
+  one is set), base topic `roamba`, discovery prefix `homeassistant`, with the connection state and
+  last error. Publishes `<base>/status` (last will), this computer, each node (status with
+  "Offline: <reason>", room, firmware, link, devices, Bluetooth) and each device (connected or
+  asleep, room, signal rate-limited to 3 dB / 5 s, battery, player, plays on); commands for node
+  Bluetooth, restart, identify and pairing, device reconnect, reconnect Bluetooth and forget, through
+  the window's own code paths. Devices appear by a keyed hash of their address, never the address.
+  See docs/mqtt.md.

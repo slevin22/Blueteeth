@@ -157,6 +157,9 @@ rpi-connect OTA code, Sming, the RP2350 datasheet §5.1.17 and the bootrom sourc
   on trial, and it disturbs the trial's bookkeeping. Updates are refused while on trial.
 - **The trial is 16.7 s** (the bootrom's watchdog). Reaching the service over Wi-Fi can take
   longer, so a node on trial reloads the watchdog every 4 s for up to a minute while it waits.
+- **Never add a BTstack timer that may already be listed** (0.11.15): Release builds skip
+  the assert and the list can loop on itself, hanging the run loop. Remove it first, or start
+  it once. And handle no tunnel frame before start-up is done (`usb_link_start()` last).
 - **Trial or not** comes from `boot_info.tbyb_and_update_info & BUY_PENDING`.
 - **Reads outside the running partition** go through `XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE`:
   the image hash check and BTstack's storage (`src/flash_bank.c`).
@@ -196,6 +199,70 @@ settings toggled: no reset). Not yet ruled out: the bootrom's trial/TBYB handlin
 across the update restart (the console only reopens ~1.5 s in) or read the reset reason
 (`watchdog_hw->reason`, POWMAN chip reset) at boot and send it as a LOG. Also seen: 20 s
 after one restart, A's Wi-Fi was "join failed" before it retried.
+
+**Found (2026-12-16, from the code; fixed in 0.11.15, to confirm on hardware).** The 8 s
+watchdog's feed timer was added to BTstack's timer list twice:
+
+1. After `rom_reboot`, the new image waits up to 3 s for the console with TinyUSB running, so
+   the device enumerates and the service (waiting for the node) sends `SYNC` into the
+   vendor endpoint's FIFO.
+2. `usb_link_start()` ran straight after `cyw43_arch_init()`. With
+   `pico_cyw43_arch_lwip_threadsafe_background` the USB worker runs from a low-priority
+   interrupt as soon as it's pending, so that `SYNC` was handled at once, while `main()` was
+   still initialising BTstack, before `ota_init()`.
+3. On a trial boot, `SYNC` → `ota_service_reached()` → `rom_explicit_buy()` (confirmed) →
+   `ota_watchdog_start()`: watchdog armed for 8 s, feed timer added.
+4. Then `main()` reached `ota_init()`: "trial and confirmed" took the `else` branch and called
+   `ota_watchdog_start()` again, adding the same timer a second time.
+5. `btstack_run_loop_base_add_timer()` only asserts on a timer that is already listed
+   (asserts are off in the Release build) and links it in again. With the new timeout a few
+   ms later than the old one, the timer ends up pointing at itself. The next `add_timer`
+   (the feed itself, 1 s later, or the light's timer) walks that loop for ever: the run loop,
+   USB, the console and the tunnel all stop ("endpoint stalled", "no answer to the opening
+   PING"), and the watchdog restarts the node 8 s later, about 9 s after boot.
+6. That boot is a normal one (the image is already bought), the `SYNC` race is harmless
+   without a trial, and the node settles on the new firmware, confirmed. It also sent
+   "restarted by the watchdog: the node had stopped responding" at its first `SYNC`: look for
+   it in the service log of those updates.
+
+This matches every report: only after an update restart (only a trial boot starts the
+watchdog in `ota_service_reached()`), only over USB (Wi-Fi isn't up that early), sometimes
+not (when `SYNC` came after `ota_init()`, as on 0.11.8), a second HELLO 8–11 s after the
+first, and settling on the new image. The suspected TBYB/watchdog interaction doesn't fit:
+`rom_reboot` reprograms the watchdog itself, and a reset before the confirmation would have
+gone back to the old firmware (the bootrom only runs an unconfirmed image on a flash-update
+boot), not settled on the new one.
+
+Fix (0.11.15): `ota_watchdog_start()` runs once (`ota_watchdog_running`); `usb_link_start()`
+moved to the end of `main()`'s set-up, so no tunnel frame is handled before everything is
+initialised; the Nodes page's and the console's restart timers are removed before being
+added again (a second Restart would have hit the same BTstack trap).
+
+**Reset report (0.11.15).** To confirm the fix and catch anything else, each boot records why
+it started (`src/resets.c`, `src/reset_report.c`): the watchdog's REASON (timer or forced)
+and whether scratch[4] holds `watchdog_enable()`'s mark, POWMAN `CHIP_RESET` (power on,
+brown-out, RUN pin, debugger, rescue, glitch, SYSRESETREQ), the bootrom's boot type
+(normal, flash update, ...), partition and trial flag, and what the previous boot left
+behind: its uptime (updated every second), the restart it asked for (update, console, Nodes
+page) and how far it got (on trial, confirmed, watchdog armed, service reached). The last 4
+boots and a counter live in `.uninitialized_data` (104 bytes, magic and checksum), which a
+watchdog or software reset keeps and a power cycle loses ("no history from before"). Printed
+at boot and by the console's `resets` (with the raw registers); sent once per boot as a LOG
+at the first `SYNC`, WARNING when the reset wasn't expected (anything but power on or a
+restart the node chose), else INFO, e.g. "boot 7 (0.11.15, partition 1, normal boot):
+watchdog: the node stopped for 8 s after 9 s; before: restart into new firmware after 1820
+s; power on. Unexpected resets: 1".
+
+What it shows for each explanation, after an update to 0.11.15 or later:
+
+| If the extra reset is ... | the LOG says |
+|---|---|
+| gone (the fix works) | one line, INFO: "boot N (…, flash update boot, on trial): restart into new firmware after … s", and no second line within seconds |
+| our 8 s watchdog again (another hang) | WARNING "watchdog: the node stopped for 8 s after X s", the previous boot reached trial + confirmed + watchdog (`resets`: `reached 0x07`/`0x0f`); X is the last second it ticked, so ~8 s before the reset |
+| the trial running out (bootrom) | "trial ran out (bootrom watchdog): back to the previous firmware", partition back to the old one, the old version |
+| a reboot by the bootrom, picotool or a USB reset request | "forced restart (bootrom, picotool or a USB reset request)" (forced, nothing planned) |
+| the supply dipping on plug-in / re-enumeration | "brown-out: the supply dipped", or "power on" with no history |
+| only USB re-enumerating (no chip reset at all) | no new line: the boot number and uptime (`resets`, the window's uptime) carry on |
 
 ## 9. Signed updates and anti-rollback (firmware 0.11.13)
 

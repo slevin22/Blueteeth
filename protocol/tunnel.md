@@ -272,6 +272,11 @@ node time `n`, knows the node's clock read `n` at about `(t0 + t1) / 2`.
 
 Never secrets: no keys, as with the node's serial console.
 
+From firmware 0.11.15 the first `SYNC` after each boot also brings one `LOG` saying why the node
+started (docs/ota.md, "Reset report"): warning (2) when the reset wasn't expected (a watchdog
+timeout, brown-out, RUN pin, ...), info (3) for power on or a restart the node chose. It starts
+"boot N (version, partition P, <type> boot[, on trial]): <cause>".
+
 **`ERROR`** (either way): a received frame couldn't be acted on.
 
 ```text
@@ -587,6 +592,8 @@ says the node needs firmware 0.10.
 | `0x04`–`0x08` | Choosing a room | see §14 (firmware 0.11) |
 | `0x09`–`0x0A` | Pairing from the BOOTSEL button, unknown devices | see §17 (firmware 0.11.10) |
 | `0x0B` | Find the service by its beacon | see §18 (firmware 0.11.11) |
+| `0x0C` | The node's own status page | u8: 0 off, 1 on (default). Firmware 0.11.15, Wi-Fi nodes. A read-only page on port 80 of the node's Wi-Fi address (docs/gui-plan.md, "Small setup and status page on each node"). Off closes the port; Wi-Fi setup from the BOOTSEL button (held 5 s) works either way. |
+| `0x0D` | Room name for the node's own page | UTF-8, 0–32 bytes, no NUL (default empty: the page says "Roamba node <last 4 of the serial>"). Firmware 0.11.15. Stored in flash only when it changes. The service should send the node's name (its room) when it differs from what the node lists. Too long or containing a NUL: skipped. |
 | `0x02` | Status light | u8: 0 off, 1 on (default) |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
@@ -788,7 +795,10 @@ range is skipped like an unknown key):
   Peripheral major class (keyboards, mice, gamepads) that answers the inquiry, or an LE device
   advertising connectable and discoverable (limited or general) with the HID service (`0x1812`)
   or a HID appearance (`0x03C0`–`0x03FF`). A press held 2 s stops the looking, or the pairing the
-  button started (`PAIR_RESULT` 6); it leaves a `PAIR` from the window alone. The light blinks fast
+  button started (`PAIR_RESULT` 6); it leaves a `PAIR` from the window alone. Held 5 s (firmware
+  0.11.15, Wi-Fi nodes) it also opens the Wi-Fi setup network, if no network is stored or the
+  stored one hasn't been joined for 3 minutes (docs/gui-plan.md, "Small setup and status page on
+  each node"); that part doesn't depend on key `0x09`. The light blinks fast
   while it looks and pairs, even when the status light is off. A press does nothing with key
   `0x09` off, with Bluetooth off, at the device limit, or while a pairing runs. A scan the service
   started stops (`SCAN_DONE` 1), and a `PAIR` arriving while the button looks stops the looking
