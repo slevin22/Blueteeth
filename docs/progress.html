@@ -112,19 +112,17 @@ const tasks=[
 ['done','Node 0.11.16: Pico 2 W and Pico W builds; board check on updates'],
 ['done','Room name and Status page switch per node'],
 ['done','Packaging: Windows installer, .deb, .rpm; container tests pass'],
-['done','Renamed to Roam BT; data moved; repo renamed to Roam-BT'],
 ['done','Installer includes usbip-win2 (one admin prompt when missing)'],
 ['done','Moving mid-session by device type and per device; Quiet status light (node 0.11.18)'],
 ['done','Side bar stays put on long pages; guide panel lines up'],
 ['done','Release v0.1.0 published on GitHub'],
 ['wait','Node reset report after an update: check why node B called it unexpected'],
-['done','Renamed to Roam BT; data folders move on first start; node 0.11.17']];
+['done','Renamed to Roam BT; data moved on this PC; repo renamed to Roam-BT']];
 const tests=[
 ['Moving mid-session by type','Turn moving on, switch Keyboards off: a weak keyboard stays; check each device shows the right Type'],
 ['Quiet status light','Short blink every 4 s; fast blink for Identify and pairing'],
 ['Installer on a clean PC','Run RoamBT-0.1.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
-['After the rename','Restart the service and tray: settings, pairings and both nodes should be as before; update the nodes to 0.11.17'],
-['Paired controllers on 0.11.16','Check each still reconnects on both nodes (unknown devices are now refused)'],
+['Paired controllers on 0.11.18','Check each still reconnects on both nodes (unknown devices are now refused)'],
 ['Node status page','Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone'],
 ['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join RoamBT-setup-XXXX from a phone'],
 ['Home Assistant','Point Settings → Home Assistant at your broker; check nodes and devices appear'],
