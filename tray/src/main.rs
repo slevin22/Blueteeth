@@ -170,6 +170,9 @@ impl App {
             .with_icon(make_icon(IconKind::for_state(&self.state))?)
             .with_tooltip(menu_model::summary(&self.state, self.options.demo))
             .with_menu(Box::new(make_menu(&entries)?))
+            // The menu on right click only: a left double click opens the
+            // window, and each of its clicks would otherwise open the menu.
+            .with_menu_on_left_click(false)
             .build()?;
         self.tray = Some(tray);
         start_polling(&self.options, Arc::clone(&self.client), self.proxy.clone());
@@ -244,7 +247,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            // Left and right clicks show the menu (tray-icon does that itself).
+            // Right click shows the menu (tray-icon does that itself).
             UserEvent::Tray(TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
