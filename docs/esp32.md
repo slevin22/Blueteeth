@@ -1,0 +1,79 @@
+# ESP32 as a Wi-Fi-only node: test plan (started 2026-12-16)
+
+Can an ESP32 do a node's job, joined to the PC over Wi-Fi only? Before porting anything, a small
+test firmware (`firmware/esp32-test/`) answers the questions that decide it. Not a node yet: no
+tunnel, no rooms, no updates.
+
+## Which ESP32
+
+Only the **original ESP32** (no letter after it) has Classic Bluetooth. PlayStation (DualShock 4,
+DualSense) and Switch (Pro Controller, Joy-Con) controllers use Classic, and every common
+controller has to work, so the newer chips are out:
+
+| Chip | Classic Bluetooth | Bluetooth LE | Usable |
+|---|---|---|---|
+| ESP32 (WROOM-32, WROOM-32E, WROVER) | yes | yes | yes |
+| ESP32-S2 | no | no | no |
+| ESP32-S3, C3, C5, C6, C61, H2 | no | yes | no (no PlayStation or Switch) |
+
+What to look for: a board with an **ESP32-WROOM-32E** (or 32D/32UE) module, such as Espressif's
+ESP32-DevKitC V4 or the many "ESP32 DevKit V1" boards. 4 MB flash is enough for the test; 8 MB
+leaves more room later. The "U" modules (32UE) take an external antenna, which helps range. The
+USB-to-serial chip (CP2102 or CH340) only matters for the console; Windows has drivers for both.
+
+## What the test answers
+
+1. **Classic HID.** A DualSense and a Switch Pro Controller (or Joy-Con) pair, connect, send
+   reports, and reconnect by themselves after being switched off and on. BTstack, the same
+   version the Pico nodes run (v1.6.2, from the Pico SDK), on the ESP32's own controller.
+2. **Shared address.** All nodes present one Bluetooth address, so a controller paired with one
+   node reconnects to another. The Pico node sets it with an HCI command; the ESP32's controller
+   has none, so the test sets the Bluetooth MAC (`esp_iface_mac_addr_set`) before the controller
+   starts, kept in NVS: `addr set <address>`, then `addr` shows what the controller uses. The
+   full check, a controller paired with node A reconnecting to the ESP32, also needs node A's
+   link key copied across; that comes next, once the address works.
+3. **Coexistence.** Wi-Fi and Bluetooth share the ESP32's radio, as on the Pico 2 W. With a
+   controller connected, the test prints its report rate and the gaps between reports every
+   5 s. Compare: Wi-Fi off, Wi-Fi joined and idle, and Wi-Fi busy (`load <pc ip> 9 1000`, about
+   a busy tunnel). Ping the ESP32 from the PC meanwhile (`ping -n 200 <its ip>`) for Wi-Fi's
+   round trip. ESP-IDF may refuse to turn Wi-Fi power saving off while Bluetooth is on
+   (`ps none`); if so, the round trip shows what modem sleep costs.
+
+## Pass
+
+- 1: both controllers connect and reconnect; reports at their usual rate (DualSense about 250/s
+  once in full mode, ~60/s in its first simple mode; Switch Pro ~60/s).
+- 2: `addr` shows the stored address after the restart.
+- 3: with Wi-Fi busy, at most a few gaps over 20 ms a minute and none over 50 ms; ping round
+  trip mostly under 10 ms. The Pico 2 W is the bar: measure a Pico node the same way if needed.
+
+If 1–3 pass, the port is worth doing. If 3 fails only with power saving forced on, look at
+ESP-IDF's coexistence settings before giving up.
+
+## Running it
+
+1. Install ESP-IDF v5 (Espressif's Windows installer, or `git clone` plus `install.ps1 esp32`).
+2. In its PowerShell, from `firmware/esp32-test` (the build goes outside this synced folder):
+   `idf.py -B $env:USERPROFILE\.cache\roambt\esp32-test set-target esp32` (once), then
+   `idf.py -B $env:USERPROFILE\.cache\roambt\esp32-test build`. The build copies BTstack from
+   the Pico SDK (`PICO_SDK_PATH`) into the build folder.
+3. `idf.py -B $env:USERPROFILE\.cache\roambt\esp32-test -p COMn flash monitor`. Commands: `help`.
+4. `wifi <ssid> <password>` stores the network (type it yourself; it isn't printed back).
+
+## If it passes: the port
+
+The node's own code is C on BTstack and lwIP, so most of it moves across; the Pico-specific parts
+need ESP32 versions:
+
+| Part | Pico 2 W | ESP32 |
+|---|---|---|
+| Bluetooth controller, address | CYW43, HCI command | ESP32 controller (VHCI), MAC set at start (needs a restart to change) |
+| Wi-Fi | cyw43 + lwIP | esp_wifi + lwIP: `net_link.c` mostly as is |
+| Storage (bonds, settings, identity) | BTstack TLV in flash | BTstack TLV on NVS (the port has it) |
+| Updates | two partitions, RP2350 trial (TBYB) | ESP-IDF OTA slots with app rollback; same signing (mbedtls) |
+| Image the service sends | `.uf2` with binary info | `.bin` with the app description: the service needs a second image type |
+| First setup (node key) | USB link (TinyUSB) | serial over the board's USB-to-serial chip, or the setup network |
+| Status light, BOOTSEL button | CYW43 GPIO, BOOTSEL | a GPIO LED and the BOOT button |
+
+Build scope stays as it is (Pimoroni day to day); the ESP32 would be a release board like the
+Pico 2 W and Pico W.
