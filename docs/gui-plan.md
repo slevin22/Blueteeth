@@ -25,8 +25,10 @@ Why a web page (plan §4.2 already chose it):
 Security, since a local web page is reachable by every local program and by web pages through
 DNS rebinding:
 - Listens on `127.0.0.1` only. Checks the `Host` and `Origin` headers on every request.
-- The tray opens the window with a one-time token in the URL, which becomes a session cookie
-  (`HttpOnly`, `SameSite=Strict`). Without it the page shows "Open Roamba from the tray icon".
+- The tray opens the window with the token after the `#` (`/#t=<token>`, never sent to the
+  server); the page moves it to `sessionStorage`, takes it out of the address, and sends it in
+  `X-Roamba-Token` on every call (no cookie: cookies ignore ports, so every server on
+  `127.0.0.1` would be sent it). Without it the page shows "Open Roamba from the tray icon".
 - Strict CSP (`default-src 'self'`), no CDN, fonts served locally. Device names are shown
   through `textContent` only.
 - Bluetooth keys are never sent to the page. Bond export is a file written by the service,

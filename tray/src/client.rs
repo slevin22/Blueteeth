@@ -91,13 +91,11 @@ impl Client {
     }
 
     /// The web page's address with the window token, and `route` (such as
-    /// `/add`, for the page's `#/add`) after the `#`. `None` when there is
-    /// no token: the service isn't running.
+    /// `/add`, for the page's `#/add`): see [`page_address`]. `None` when
+    /// there is no token: the service isn't running.
     #[must_use]
     pub fn page(&self, route: Option<&str>) -> Option<String> {
-        let token = token::url_encode(&self.token()?);
-        let hash = route.map_or_else(String::new, |r| format!("#{r}"));
-        Some(format!("{}?token={token}{hash}", self.page_url))
+        Some(page_address(&self.page_url, &self.token()?, route))
     }
 
     /// The window's settings the tray acts on, if the service answers.
@@ -198,5 +196,44 @@ impl Client {
             }
         }
         ServiceState::Unreachable
+    }
+}
+
+/// The page at `page_url` with `token` after the `#`, never in the path
+/// or query (so it isn't sent to the server, nor kept in its logs): `#t=<token>`,
+/// then `&r=<route>` for a page such as `/add`. The page moves the token
+/// into its session storage and takes it out of the address at once.
+#[must_use]
+pub fn page_address(page_url: &str, token: &str, route: Option<&str>) -> String {
+    let token = token::url_encode(token);
+    let route = route.map_or_else(String::new, |r| format!("&r={r}"));
+    format!("{page_url}#t={token}{route}")
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_goes_after_the_hash() {
+        let page = "http://127.0.0.1:47800/";
+        assert_eq!(
+            page_address(page, "ab12", None),
+            "http://127.0.0.1:47800/#t=ab12"
+        );
+        assert_eq!(
+            page_address(page, "ab12", Some("/add")),
+            "http://127.0.0.1:47800/#t=ab12&r=/add"
+        );
+        assert_eq!(
+            page_address(page, "a&b", None),
+            "http://127.0.0.1:47800/#t=a%26b",
+            "encoded"
+        );
+        assert!(!page_address(page, "ab12", None).contains('?'));
     }
 }

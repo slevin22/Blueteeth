@@ -83,6 +83,12 @@ pub fn edge_candidates(
 /// Opens a web address in an app-style window (Edge with `--app`) when
 /// Edge is installed, otherwise in the default browser.
 ///
+/// The window's address carries its token after the `#`
+/// ([`crate::client::page_address`]), so it is on this browser process's
+/// command line, which this user's other programs (and administrators) can
+/// read; no other way to hand Edge an address exists. The page takes it out
+/// of the address at once, and the service makes a new token each start.
+///
 /// # Errors
 ///
 /// If neither could be started.

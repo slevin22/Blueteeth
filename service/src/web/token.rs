@@ -1,7 +1,8 @@
 //! The window token (gui-plan §1): a random secret made at each start and
 //! written to `%LOCALAPPDATA%\Roamba\window-token`, where the tray reads it.
-//! The tray opens the page with it once, and the page then holds it in a
-//! cookie; API calls without it are refused. It is never logged.
+//! The tray opens the page with it after the `#`, and the page then holds
+//! it in its session storage and sends it in a header; API calls without it
+//! are refused. It is never logged.
 
 // =============================================================================
 // Imports

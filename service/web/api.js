@@ -23,11 +23,47 @@ export function emit() {
   requestAnimationFrame(() => { queued = false; subs.forEach((f) => f()); });
 }
 
+// ---------- the window token ----------
+// The tray opens this page as /#t=<token> (then &r=<route>, such as /add). The token is never in a cookie (cookies
+// ignore ports, so every server on 127.0.0.1 would get it) nor sent as part of an address: it moves to this
+// window's sessionStorage and out of the address at once, and every API call sends it in X-Roamba-Token.
+const TOKEN_KEY = 'roamba-token';
+let heldToken = null;
+function takeToken() {
+  const m = location.hash.match(/^#t=([^&]*)(?:&r=(.*))?$/);
+  if (!m) return;
+  let t = m[1];
+  try { t = decodeURIComponent(t); } catch (e) { /* keep as is */ }
+  heldToken = t;
+  try { sessionStorage.setItem(TOKEN_KEY, t); } catch (e) { /* storage may be blocked: held in memory */ }
+  history.replaceState(null, '', location.pathname + location.search + (m[2] ? '#' + m[2] : ''));
+}
+takeToken();
+function token() {
+  try { return sessionStorage.getItem(TOKEN_KEY) || heldToken; } catch (e) { return heldToken; }
+}
+function authHeaders(more) {
+  const t = token();
+  return t ? Object.assign({ 'X-Roamba-Token': t }, more) : more;
+}
+
+// One server-sent event frame ("event: x" and "data: ..." lines) to its handler.
+function dispatch(frame, handlers) {
+  let event = 'message';
+  const data = [];
+  for (const line of frame.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+  }
+  const f = handlers[event];
+  if (f && data.length) { try { f(JSON.parse(data.join('\n'))); } catch (err) { /* ignore a bad frame */ } }
+}
+
 class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' + status); this.status = status; } }
 
 const real = {
   async request(method, path, body) {
-    const opt = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    const opt = { method, credentials: 'omit', cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch('/api/v1' + path, opt);
     if (r.status === 401) throw new HttpError(401, 'Unauthorized');
@@ -43,13 +79,44 @@ const real = {
   },
   get(path) { return this.request('GET', path); },
   send(method, path, body) { return this.request(method, path, body); },
+  // The live stream, read with fetch so it can send the token header (EventSource can't). Reconnects after
+  // 1 s, doubling to 15 s while it keeps failing; stops for good on 401 (a new token is needed).
   events(onState, onLog, onStatus) {
-    const es = new EventSource('/api/v1/events');
-    es.addEventListener('state', (e) => { try { onState(JSON.parse(e.data)); } catch (err) { /* ignore bad frame */ } });
-    es.addEventListener('log', (e) => { try { onLog(JSON.parse(e.data)); } catch (err) { /* ignore */ } });
-    es.onopen = () => onStatus(true);
-    es.onerror = () => onStatus(false);
-    return () => es.close();
+    const handlers = { state: onState, log: onLog };
+    let stopped = false;
+    let ctrl = null;
+    let timer = null;
+    let delay = 1000;
+    const connect = async () => {
+      ctrl = new AbortController();
+      try {
+        const r = await fetch('/api/v1/events', { credentials: 'omit', cache: 'no-store', headers: authHeaders({ Accept: 'text/event-stream' }), signal: ctrl.signal });
+        if (r.status === 401) { stopped = true; store.unauthorized = true; onStatus(false); return; }
+        if (!r.ok || !r.body) throw new HttpError(r.status);
+        onStatus(true);
+        delay = 1000;
+        const reader = r.body.getReader();
+        const text = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += text.decode(value, { stream: true });
+          let end;
+          while ((end = buf.indexOf('\n\n')) >= 0) {
+            dispatch(buf.slice(0, end), handlers);
+            buf = buf.slice(end + 2);
+          }
+          if (buf.length > 4 * 1024 * 1024) break; // not the Roamba service
+        }
+      } catch (e) { /* dropped, refused or stopped */ }
+      if (stopped) return;
+      onStatus(false);
+      timer = setTimeout(connect, delay);
+      delay = Math.min(delay * 2, 15000);
+    };
+    connect();
+    return () => { stopped = true; clearTimeout(timer); if (ctrl) ctrl.abort(); };
   },
 };
 

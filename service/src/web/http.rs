@@ -4,19 +4,28 @@
 //! Every request is checked first: its `Host` must be this server by
 //! loopback address or `localhost` (which stops DNS rebinding), and an
 //! `Origin`, if sent, must be this server too. The page's files need nothing
-//! more (they hold no data). The API needs the window token, from the
-//! session cookie the page gets when the tray opens it with `?token=`, or
-//! from the `X-Roamba-Token` header (the tray's status requests).
+//! more (they hold no data). The API needs the window token in the
+//! `X-Roamba-Token` header: the tray sends it, and the page sends the one
+//! the tray put after the `#` of its address (`/#t=<token>`; never a
+//! cookie, which every server on `127.0.0.1` would be sent). These checks
+//! come before any request body is read.
 //!
 //! Requests are answered by [`Window::handle`], which doesn't touch the
 //! network (so it's tested directly); [`start`] connects it to `tiny_http`,
-//! one short-lived thread per request so an event stream blocks nothing.
+//! one short-lived thread per request so an event stream blocks nothing:
+//! at most [`MAX_HANDLERS`] requests and [`MAX_STREAMS`] event streams at
+//! once, others are answered 503.
+//!
+//! `tiny_http` has no time limits: a client that sends its request (or a
+//! body) very slowly keeps a handler busy until it closes. That is left to
+//! the cap above.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -47,11 +56,19 @@ pub const DEFAULT_PORT: u16 = 47_800;
 /// Largest request body read.
 pub const MAX_BODY: usize = 64 * 1024;
 
-/// The session cookie's name.
-pub const COOKIE: &str = "roamba_session";
-
-/// The header the tray sends the token in.
+/// The header the tray and the page send the token in.
 pub const TOKEN_HEADER: &str = "X-Roamba-Token";
+
+/// Requests handled at once; more are answered 503.
+pub const MAX_HANDLERS: usize = 32;
+
+/// Event streams open at once; more are answered 503.
+pub const MAX_STREAMS: usize = 8;
+
+/// A body `tiny_http` is never left to skip: dropping a request skips the
+/// rest of its body into one buffer that size, so a huge `Content-Length`
+/// would exhaust memory. Such requests are never answered (see [`start`]).
+const MAX_DRAIN: usize = 16 * 1024 * 1024;
 
 /// How often the event stream sends the state.
 const STATE_INTERVAL: Duration = Duration::from_secs(1);
@@ -193,7 +210,13 @@ pub struct Window {
     shared: Arc<Shared>,
     token: String,
     port: u16,
+    /// Event streams open now.
+    streams: Arc<AtomicUsize>,
 }
+
+/// One of at most so many places, given back when dropped.
+#[derive(Debug)]
+pub struct Slot(Arc<AtomicUsize>);
 
 // =============================================================================
 // Public API
@@ -212,17 +235,64 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     thread::Builder::new()
         .name("window".into())
         .spawn(move || {
+            let handlers = Arc::new(AtomicUsize::new(0));
+            let mut never_answered = 0u64;
             for request in server.incoming_requests() {
+                if request.body_length().is_some_and(|n| n > MAX_DRAIN) {
+                    // Dropping it would skip the body into a buffer this big.
+                    never_answered += 1;
+                    if never_answered.is_power_of_two() {
+                        warn!(
+                            "window: {never_answered} request(s) with a body over {MAX_DRAIN} \
+                             bytes left unanswered"
+                        );
+                    }
+                    std::mem::forget(request);
+                    continue;
+                }
+                let slot = match Slot::take(&handlers, MAX_HANDLERS) {
+                    Some(slot) => slot,
+                    // Answering now would wait here for the body to be skipped.
+                    None if streams_body(&request) => wait_for_slot(&handlers),
+                    None => {
+                        respond(request, error(503, "the Roamba window is busy; try again"));
+                        continue;
+                    }
+                };
                 let window = window.clone();
                 let spawned = thread::Builder::new()
                     .name("window request".into())
-                    .spawn(move || serve(&window, request));
+                    .spawn(move || serve(&window, request, slot));
                 if let Err(e) = spawned {
                     warn!("window: can't start a request thread: {e}");
                 }
             }
         })?;
     Ok(())
+}
+
+impl Slot {
+    /// A place if fewer than `max` are taken.
+    #[must_use]
+    pub fn take(count: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        let mut taken = count.load(Ordering::Acquire);
+        loop {
+            if taken >= max {
+                return None;
+            }
+            match count.compare_exchange_weak(taken, taken + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(Self(count.clone())),
+                Err(now) => taken = now,
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Window {
@@ -233,28 +303,46 @@ impl Window {
             shared,
             token,
             port,
+            streams: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// The checks made before a request's body is read: `Host`, `Origin`
+    /// and, for the API, the token. `None` if it passes.
+    #[must_use]
+    pub fn screen(&self, request: &Incoming) -> Option<Answer> {
+        let header = |name: &str| header(&request.headers, name);
+        if !host_ok(header("Host"), self.port) || !origin_ok(header("Origin"), self.port) {
+            return Some(error(403, "not allowed from here"));
+        }
+        let path = request
+            .url
+            .split_once('?')
+            .map_or(&*request.url, |(p, _)| p);
+        if path.starts_with("/api/") && !self.authorized(&request.headers) {
+            return Some(error(401, "open Roamba from the tray icon"));
+        }
+        None
+    }
+
+    /// A place for one more event stream, if fewer than [`MAX_STREAMS`]
+    /// are open.
+    #[must_use]
+    pub fn stream_slot(&self) -> Option<Slot> {
+        Slot::take(&self.streams, MAX_STREAMS)
     }
 
     /// Answers one request.
     #[must_use]
     pub fn handle(&self, request: &Incoming) -> Reply {
-        let header = |name: &str| header(&request.headers, name);
-        if !host_ok(header("Host"), self.port) || !origin_ok(header("Origin"), self.port) {
-            return Reply::Answer(error(403, "not allowed from here"));
+        if let Some(answer) = self.screen(request) {
+            return Reply::Answer(answer);
         }
-        let (path, query) = request.url.split_once('?').unwrap_or((&request.url, ""));
-        if request.method == "GET" && path == "/" {
-            if let Some(given) = query_param(query, "token") {
-                if token::matches(given, &self.token) {
-                    return Reply::Answer(self.login());
-                }
-            }
-        }
+        let path = request
+            .url
+            .split_once('?')
+            .map_or(&*request.url, |(p, _)| p);
         let route = route(&request.method, &request.url);
-        if path.starts_with("/api/") && !self.authorized(&request.headers) {
-            return Reply::Answer(error(401, "open Roamba from the tray icon"));
-        }
         if request.body_too_large {
             return Reply::Answer(error(413, "request too large"));
         }
@@ -387,31 +475,12 @@ impl Window {
         self.shared.decorate_computers(&mut state, &config, now);
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
+        state["security"] = json!({ "folder_protected": crate::private_files::folder_protected() });
         state
     }
 
     fn authorized(&self, headers: &[(String, String)]) -> bool {
-        let by_header =
-            header(headers, TOKEN_HEADER).is_some_and(|t| token::matches(t, &self.token));
-        let by_cookie = header(headers, "Cookie")
-            .and_then(|c| cookie_value(c, COOKIE))
-            .is_some_and(|t| token::matches(t, &self.token));
-        by_header | by_cookie
-    }
-
-    fn login(&self) -> Answer {
-        Answer {
-            status: 303,
-            content_type: None,
-            headers: vec![
-                (
-                    "Set-Cookie",
-                    format!("{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/", self.token),
-                ),
-                ("Location", "/".into()),
-            ],
-            body: Vec::new(),
-        }
+        header(headers, TOKEN_HEADER).is_some_and(|t| token::matches(t, &self.token))
     }
 
     fn patch_device(&self, address: &str, body: &[u8]) -> Answer {
@@ -756,15 +825,6 @@ pub fn origin_ok(origin: Option<&str>, port: u16) -> bool {
     })
 }
 
-/// The value of cookie `name` in a `Cookie` header.
-#[must_use]
-pub fn cookie_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
-    header.split(';').find_map(|pair| {
-        let (key, value) = pair.trim().split_once('=')?;
-        (key.trim() == name).then(|| value.trim().trim_matches('"'))
-    })
-}
-
 /// A Bluetooth address, `AA:BB:CC:DD:EE:FF` (either case), in capitals.
 #[must_use]
 pub fn parse_address(text: &str) -> Option<String> {
@@ -874,8 +934,45 @@ fn keys(patch: &Value) -> String {
     names.join(", ")
 }
 
-/// Reads one request, answers it, and streams events if asked.
-fn serve(window: &Window, mut request: tiny_http::Request) {
+/// Whether `tiny_http` reads `request`'s body only as it's asked for (and
+/// so skips the rest of it when the request is dropped): bodies over 1 KiB,
+/// chunked ones, and ones sent after `100 Continue`.
+fn streams_body(request: &tiny_http::Request) -> bool {
+    request.body_length().is_some_and(|n| n > 1024)
+        || request
+            .headers()
+            .iter()
+            .any(|h| h.field.equiv("Transfer-Encoding") || h.field.equiv("Expect"))
+}
+
+/// Waits for a handler place.
+fn wait_for_slot(handlers: &Arc<AtomicUsize>) -> Slot {
+    loop {
+        if let Some(slot) = Slot::take(handlers, MAX_HANDLERS) {
+            return slot;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Sends `answer`, with the security headers.
+fn respond(request: tiny_http::Request, answer: Answer) {
+    let mut response = tiny_http::Response::from_data(answer.body)
+        .with_status_code(tiny_http::StatusCode(answer.status));
+    let content_type = answer.content_type.map(|t| ("Content-Type", t.to_owned()));
+    let extra = answer.headers.into_iter().chain(content_type);
+    let security = SECURITY_HEADERS.iter().map(|(n, v)| (*n, (*v).to_owned()));
+    for (name, value) in extra.chain(security) {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
+    }
+    let _ = request.respond(response); // the client may have gone
+}
+
+/// Checks one request, reads its body, answers it, and streams events if
+/// asked. `slot` is held until the answer is sent, or the stream starts.
+fn serve(window: &Window, mut request: tiny_http::Request, slot: Slot) {
     let mut incoming = Incoming {
         method: request.method().as_str().to_owned(),
         url: request.url().to_owned(),
@@ -891,6 +988,10 @@ fn serve(window: &Window, mut request: tiny_http::Request) {
             .collect(),
         ..Incoming::default()
     };
+    if let Some(answer) = window.screen(&incoming) {
+        respond(request, answer);
+        return;
+    }
     let max_body = tools::body_limit(&incoming.url);
     let limit = u64::try_from(max_body).unwrap_or(u64::MAX) + 1;
     if request
@@ -906,21 +1007,15 @@ fn serve(window: &Window, mut request: tiny_http::Request) {
         incoming.body.clear();
     }
     match handle_and_wipe(window, &mut incoming) {
-        Reply::Answer(answer) => {
-            let mut response = tiny_http::Response::from_data(answer.body)
-                .with_status_code(tiny_http::StatusCode(answer.status));
-            let content_type = answer.content_type.map(|t| ("Content-Type", t.to_owned()));
-            let extra = answer.headers.into_iter().chain(content_type);
-            let security = SECURITY_HEADERS.iter().map(|(n, v)| (*n, (*v).to_owned()));
-            for (name, value) in extra.chain(security) {
-                if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes())
-                {
-                    response.add_header(header);
-                }
+        Reply::Answer(answer) => respond(request, answer),
+        Reply::Events => match window.stream_slot() {
+            Some(stream) => {
+                drop(slot);
+                stream_events(window, request.into_writer());
+                drop(stream);
             }
-            let _ = request.respond(response); // the client may have gone
-        }
-        Reply::Events => stream_events(window, request.into_writer()),
+            None => respond(request, error(503, "too many Roamba windows are open")),
+        },
     }
 }
 
@@ -1094,17 +1189,6 @@ mod tests {
     }
 
     #[test]
-    fn cookies_are_parsed() {
-        assert_eq!(
-            cookie_value("a=1; roamba_session=xyz; b=2", COOKIE),
-            Some("xyz")
-        );
-        assert_eq!(cookie_value("roamba_session=xyz", COOKIE), Some("xyz"));
-        assert_eq!(cookie_value("other_roamba_session=xyz", COOKIE), None);
-        assert_eq!(cookie_value("", COOKIE), None);
-    }
-
-    #[test]
     fn the_api_needs_the_token() {
         let w = window();
         let none = answer(w.handle(&request("GET", "/api/v1/state", &[], "")));
@@ -1120,30 +1204,64 @@ mod tests {
         let header = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
         assert_eq!(header.status, 200);
         assert_eq!(body(&header)["service"]["usbip"], true);
-        let cookie = format!("{COOKIE}={TOKEN}");
+        let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
+        assert_eq!(body(&status), json!({"nodes": [], "devices": []}));
+        // A cookie is no way in: every server on 127.0.0.1 would be sent it.
+        let cookie = format!("roamba_session={TOKEN}");
         let by_cookie = answer(w.handle(&request(
             "GET",
             "/api/v1/status",
             &[("Cookie", &cookie)],
             "",
         )));
-        assert_eq!(body(&by_cookie), json!({"nodes": [], "devices": []}));
+        assert_eq!(by_cookie.status, 401);
         let file = answer(w.handle(&request("GET", "/app.js", &[], "")));
         assert_eq!(file.status, 200, "files need no token");
     }
 
     #[test]
-    fn the_token_in_the_address_becomes_a_cookie() {
+    fn no_cookie_is_ever_set() {
         let w = window();
-        let login = answer(w.handle(&request("GET", &format!("/?token={TOKEN}"), &[], "")));
-        assert_eq!(login.status, 303);
-        assert!(login.headers.contains(&("Location", "/".into())));
-        assert!(login.headers.contains(&(
-            "Set-Cookie",
-            format!("{COOKIE}={TOKEN}; HttpOnly; SameSite=Strict; Path=/")
-        )));
-        let wrong = answer(w.handle(&request("GET", "/?token=nope", &[], "")));
-        assert_eq!(wrong.status, 200, "the page, which says to use the tray");
+        for url in [
+            format!("/?token={TOKEN}"),
+            "/".into(),
+            "/?token=nope".into(),
+        ] {
+            let page = answer(w.handle(&request("GET", &url, &[], "")));
+            assert_eq!(page.status, 200, "the page; the token goes after the #");
+            assert!(page.headers.iter().all(|(n, _)| *n != "Set-Cookie"));
+        }
+        let state = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
+        assert!(state.headers.iter().all(|(n, _)| *n != "Set-Cookie"));
+    }
+
+    #[test]
+    fn requests_are_screened_before_their_body() {
+        let w = window();
+        let mut stranger = request("POST", "/api/v1/settings", &[], "");
+        stranger.body.clear();
+        assert_eq!(w.screen(&stranger).unwrap().status, 401);
+        let mut rebound = request("GET", "/", &[], "");
+        rebound.headers[0].1 = "rebound.example:47800".into();
+        assert_eq!(w.screen(&rebound).unwrap().status, 403);
+        assert!(w
+            .screen(&request("PATCH", "/api/v1/settings", &[AUTH], ""))
+            .is_none());
+        assert!(w.screen(&request("GET", "/app.js", &[], "")).is_none());
+    }
+
+    #[test]
+    fn places_are_limited_and_given_back() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let taken: Vec<Slot> = (0..3).map(|_| Slot::take(&count, 3).unwrap()).collect();
+        assert!(Slot::take(&count, 3).is_none(), "full");
+        drop(taken);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+        let w = window();
+        let streams: Vec<Slot> = (0..MAX_STREAMS).map(|_| w.stream_slot().unwrap()).collect();
+        assert!(w.stream_slot().is_none());
+        drop(streams);
+        assert!(w.stream_slot().is_some());
     }
 
     #[test]
@@ -2237,6 +2355,61 @@ mod tests {
             seen.push_str(&line);
         }
         assert!(seen.contains("event: log"));
+        drop(reader);
+
+        // No token: refused at once, without waiting for the body.
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "PATCH /api/v1/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Length: 60000\r\n\r\n{{"
+        )
+        .unwrap();
+        let mut head = [0u8; 12];
+        stream.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"HTTP/1.1 401");
+        drop(stream);
+
+        // A body too big to skip doesn't take the service down.
+        let mut huge = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            huge,
+            "POST /api/v1/scan HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Length: 99999999999999\r\n\r\nxx"
+        )
+        .unwrap();
+        let mut text = String::new();
+        get("/", "").read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        drop(huge);
+
+        // Event streams are limited. The first stream's place is given
+        // back once a write to it fails (a state frame each second), so
+        // keep trying until all are taken.
+        let auth = format!("{TOKEN_HEADER}: {TOKEN}\r\n");
+        let mut open: Vec<TcpStream> = Vec::new();
+        for _ in 0..100 {
+            if open.len() == MAX_STREAMS {
+                break;
+            }
+            let stream = get("/api/v1/events", &auth);
+            let mut first = [0u8; 12];
+            if (&stream).read_exact(&mut first).is_ok() && &first == b"HTTP/1.1 200" {
+                open.push(stream);
+            } else {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        assert_eq!(open.len(), MAX_STREAMS);
+        let mut text = String::new();
+        get("/api/v1/events", &auth)
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(text.starts_with("HTTP/1.1 503"), "{text}");
+        drop(open);
     }
 
     #[test]
