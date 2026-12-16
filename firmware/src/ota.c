@@ -21,6 +21,7 @@
 #include "btstack_tlv.h"
 #include "fw_sign.h"
 #include "fw_signing_key.h" // generated from firmware/signing/firmware-signing.pub
+#include "resets.h"
 
 // The lowest version this node takes over the tunnel (anti-rollback,
 // docs/ota.md §9): the running version once a new image is confirmed.
@@ -69,6 +70,7 @@ static void                   ota_trial_tick(btstack_timer_source_t *timer);
 enum { OTA_WATCHDOG_MS = 8000, OTA_WATCHDOG_FEED_MS = 1000 };
 static btstack_timer_source_t ota_watchdog_timer;
 static bool                   ota_watchdog_restarted; // until the service hears
+static bool                   ota_watchdog_running;
 
 static void ota_watchdog_feed(btstack_timer_source_t *timer)
 {
@@ -77,8 +79,21 @@ static void ota_watchdog_feed(btstack_timer_source_t *timer)
     btstack_run_loop_add_timer(timer);
 }
 
+// Once only. Adding the feed timer a second time corrupted BTstack's timer
+// list (0.11.5-0.11.14): ota_service_reached() started the watchdog when the
+// service's SYNC came in before ota_init() (USB frames were handled from
+// interrupt level while main() was still setting up), and ota_init() then
+// started it again. btstack_run_loop_base_add_timer() only asserts on a
+// timer already in the list (asserts are off in Release builds) and links it
+// in again: the list could loop on itself, the run loop then spun for ever,
+// and 8 s later the watchdog restarted the node (docs/ota.md, "extra resets").
 static void ota_watchdog_start(void)
 {
+    if (ota_watchdog_running) {
+        return;
+    }
+    ota_watchdog_running = true;
+    resets_note(RESET_STATE_WATCHDOG);
     watchdog_enable(OTA_WATCHDOG_MS, true); // paused while a debugger halts us
     btstack_run_loop_set_timer_handler(&ota_watchdog_timer, ota_watchdog_feed);
     btstack_run_loop_set_timer(&ota_watchdog_timer, OTA_WATCHDOG_FEED_MS);
@@ -245,6 +260,7 @@ void ota_service_reached(void)
                    (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     printf("[ota] new image %s (%d)\n", pending ? "NOT confirmed" : "confirmed", result);
     if (!pending) {
+        resets_note(RESET_STATE_CONFIRMED);
         ota_store_minimum();
         ota_watchdog_start(); // the trial's watchdog is done with
     }
@@ -422,6 +438,7 @@ uint8_t ota_on_end(void)
 
 void ota_restart(void)
 {
+    resets_planned(RESET_PLANNED_UPDATE);
     rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE, 10, XIP_BASE + ota_start, 0);
     for (;;) {
         __wfi();

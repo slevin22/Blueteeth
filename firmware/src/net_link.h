@@ -32,6 +32,9 @@ bool net_link_setup(const uint8_t *payload, size_t length);
 // Whether the encrypted connection is up, so frames go over it.
 bool net_link_ready(void);
 
+// Whether the node has a service key and address (from NET_SETUP over USB).
+bool net_link_configured(void);
+
 // Seals and sends one tunnel frame. False if not ready or no room.
 bool net_link_send(const uint8_t *frame, size_t length);
 

@@ -261,6 +261,10 @@ enum {
     TUNNEL_SETTING_UNKNOWN_DEVICES = 0x0A, // u8, TUNNEL_UNKNOWN_DEVICES_* (default refuse)
     // Finding the service by its beacon (§18).
     TUNNEL_SETTING_FIND_SERVICE = 0x0B, // u8, 0 off, 1 on (default)
+    // The node's own page (§13, firmware 0.11.15).
+    TUNNEL_SETTING_STATUS_PAGE = 0x0C, // u8, 0 off, 1 on (default)
+    TUNNEL_SETTING_ROOM_NAME   = 0x0D, // UTF-8, 0–32 bytes, no NUL (default empty)
+    TUNNEL_MAX_ROOM_NAME       = 32,
     TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30
     TUNNEL_ACTION_RESTART      = 0x81, // no value

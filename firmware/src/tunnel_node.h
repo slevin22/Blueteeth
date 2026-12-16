@@ -122,6 +122,16 @@ void tunnel_node_print_status(void);
 // Bluetooth was switched on or off from the console: tells the service.
 void tunnel_node_radio_changed(void);
 
+// A connected device, for the node's own status page: no address, no keys.
+typedef struct {
+    uint8_t transport;                 // TUNNEL_TRANSPORT_*
+    int8_t  rssi;                      // dBm, 0 not read yet
+    char    name[TUNNEL_MAX_NAME + 1]; // as the device gave it (from the air: escape it)
+} tunnel_node_device_info_t;
+
+// Fills `out` with up to `max` connected devices; returns how many.
+int tunnel_node_device_list(tunnel_node_device_info_t *out, int max);
+
 // Sends one message to the service (pairing.c's §12 messages). A
 // BOND_RECORD's bytes are wiped from the node's buffers once it's sent.
 void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length);

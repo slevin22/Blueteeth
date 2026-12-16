@@ -15,6 +15,11 @@
 #define MEM_SIZE                    32000
 #define MEMP_NUM_TCP_SEG            64
 #define MEMP_NUM_ARP_QUEUE          10
+// The tunnel's connection, the node's own page (two at once, plus ones
+// closing in TIME_WAIT); UDP: DHCP client, beacon, and the setup access
+// point's DHCP and DNS servers (node_page.h).
+#define MEMP_NUM_TCP_PCB            8
+#define MEMP_NUM_UDP_PCB            6
 #define PBUF_POOL_SIZE              32
 #define LWIP_ARP                    1
 #define LWIP_ETHERNET               1

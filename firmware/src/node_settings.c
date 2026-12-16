@@ -38,6 +38,11 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
 // "Roamba DiSCovery" (§18).
 #define NODE_SETTINGS_FIND_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'D' << 16) | ((uint32_t)'S' << 8) | 'C')
+// "Roamba Status PaGe" and "Roamba Room NaMe" (§13, the node's own page).
+#define NODE_SETTINGS_PAGE_TAG                                                                     \
+    (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'P' << 8) | 'G')
+#define NODE_SETTINGS_ROOM_NAME_TAG                                                                \
+    (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'N' << 8) | 'M')
 
 // =============================================================================
 // State
@@ -48,6 +53,8 @@ static uint8_t  node_settings_devices = NODE_SETTINGS_DEFAULT_DEVICES;
 static bool     node_settings_light_on = true;
 static bool     node_settings_bootsel_on = true;
 static bool     node_settings_find_on = true;
+static bool     node_settings_page_on = true;
+static char     node_settings_room_text[TUNNEL_MAX_ROOM_NAME + 1];
 static uint8_t  node_settings_unknown_mode = TUNNEL_UNKNOWN_DEVICES_REFUSE;
 static uint32_t node_settings_identify_until_ms;
 static bool     node_settings_identify_on;
@@ -132,6 +139,17 @@ static void node_settings_load(void)
     }
     if (tlv->get_tag(context, NODE_SETTINGS_FIND_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_find_on = value == 1;
+    }
+    if (tlv->get_tag(context, NODE_SETTINGS_PAGE_TAG, &value, 1) == 1 && value <= 1) {
+        node_settings_page_on = value == 1;
+    }
+    char room_name[TUNNEL_MAX_ROOM_NAME];
+    int  room_length = tlv->get_tag(context, NODE_SETTINGS_ROOM_NAME_TAG, (uint8_t *)room_name,
+                                    sizeof room_name);
+    if (room_length > 0 && room_length <= TUNNEL_MAX_ROOM_NAME &&
+        memchr(room_name, '\0', (size_t)room_length) == NULL) {
+        memcpy(node_settings_room_text, room_name, (size_t)room_length);
+        node_settings_room_text[room_length] = '\0';
     }
     if (tlv->get_tag(context, NODE_SETTINGS_UNKNOWN_TAG, &value, 1) == 1 &&
         value <= TUNNEL_UNKNOWN_DEVICES_ASK) {
@@ -225,6 +243,52 @@ void node_settings_set_find_service(bool on)
         node_settings_store(NODE_SETTINGS_FIND_TAG, on ? 1 : 0);
         printf("[settings] finding the service by its beacon %s\n", on ? "on" : "off");
     }
+}
+
+bool node_settings_status_page(void)
+{
+    node_settings_load();
+    return node_settings_page_on;
+}
+
+void node_settings_set_status_page(bool on)
+{
+    node_settings_load();
+    if (on != node_settings_page_on) {
+        node_settings_page_on = on;
+        node_settings_store(NODE_SETTINGS_PAGE_TAG, on ? 1 : 0);
+        printf("[settings] the node's status page %s\n", on ? "on" : "off");
+    }
+}
+
+const char *node_settings_room_name(void)
+{
+    node_settings_load();
+    return node_settings_room_text;
+}
+
+bool node_settings_set_room_name(const char *name, uint8_t length)
+{
+    if (length > TUNNEL_MAX_ROOM_NAME || (length > 0 && memchr(name, '\0', length) != NULL)) {
+        return false;
+    }
+    node_settings_load();
+    if (strlen(node_settings_room_text) == length &&
+        memcmp(node_settings_room_text, name, length) == 0) {
+        return true; // unchanged: no flash write
+    }
+    memcpy(node_settings_room_text, name, length);
+    node_settings_room_text[length] = '\0';
+    void                *context = NULL;
+    const btstack_tlv_t *tlv     = node_settings_tlv(&context);
+    if (tlv != NULL) {
+        if (length == 0) {
+            tlv->delete_tag(context, NODE_SETTINGS_ROOM_NAME_TAG);
+        } else {
+            tlv->store_tag(context, NODE_SETTINGS_ROOM_NAME_TAG, (const uint8_t *)name, length);
+        }
+    }
+    return true;
 }
 
 uint8_t node_settings_unknown_devices(void)

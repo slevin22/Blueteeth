@@ -61,6 +61,18 @@ target_include_directories(test_classic_pending PRIVATE ${FIRMWARE_SRC} ${CMAKE_
 target_compile_options(test_classic_pending PRIVATE ${TEST_WARNINGS})
 add_test(NAME classic_pending COMMAND test_classic_pending)
 
+add_executable(test_reset_report test_reset_report.c ${FIRMWARE_SRC}/reset_report.c)
+target_include_directories(test_reset_report PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_reset_report PRIVATE ${TEST_WARNINGS})
+add_test(NAME reset_report COMMAND test_reset_report)
+
+# The node's own pages: escaping, request and form parsing, the setup token.
+add_executable(test_web_text test_web_text.c ${FIRMWARE_SRC}/web_text.c)
+target_include_directories(test_web_text PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_web_text PRIVATE ${TEST_WARNINGS})
+target_compile_definitions(test_web_text PRIVATE _CRT_SECURE_NO_WARNINGS) # vsnprintf
+add_test(NAME web_text COMMAND test_web_text)
+
 add_executable(test_rx_buffer test_rx_buffer.c ${FIRMWARE_SRC}/rx_buffer.c)
 target_include_directories(test_rx_buffer PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_rx_buffer PRIVATE ${TEST_WARNINGS})

@@ -70,6 +70,18 @@ void node_settings_set_bootsel_pairing(bool on);
 bool node_settings_find_service(void);
 void node_settings_set_find_service(bool on);
 
+// Whether the node serves its read-only status page on Wi-Fi (key 0x0C; the
+// default). The Wi-Fi setup page from a BOOTSEL hold works either way.
+bool node_settings_status_page(void);
+void node_settings_set_status_page(bool on);
+
+// The room the service calls this node (key 0x0D), for its own page: UTF-8,
+// NUL-terminated, "" until the service sends one.
+const char *node_settings_room_name(void);
+// Stores a new name (`length` bytes, at most TUNNEL_MAX_ROOM_NAME, no NUL).
+// False (nothing changed) otherwise.
+bool node_settings_set_room_name(const char *name, uint8_t length);
+
 // Unknown devices that try to connect: TUNNEL_UNKNOWN_DEVICES_REFUSE (the
 // default) or _ASK. Setting another value is refused (false).
 uint8_t node_settings_unknown_devices(void);

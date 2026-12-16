@@ -2,7 +2,9 @@
  * The BOOTSEL button while the node runs (protocol/tunnel.md §17): a short
  * press starts pairing (pairing_button_start: look for about 20 s and pair
  * the first device found in pairing mode), a press held over 2 s cancels it.
- * Node setting 0x09 turns it off.
+ * Node setting 0x09 turns it off. Held 5 s on a Wi-Fi node it also asks for
+ * Wi-Fi setup (node_page_setup_start), which starts only if no network is
+ * stored or the stored one hasn't been joined for 3 minutes.
  *
  * The button shares a pin with the flash chip select, so reading it stops
  * flash access for a few microseconds, with interrupts off and the reading

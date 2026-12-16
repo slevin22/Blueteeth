@@ -157,6 +157,11 @@ set(M4_SOURCES
     src/ota.c
     src/fw_sign.c
     src/flash_bank.c
+    src/reset_report.c
+    src/resets.c
+    src/web_text.c
+    src/node_page.c
+    src/setup_net.c
 )
 
 add_executable(roamba_m4 ${M4_SOURCES})
@@ -218,7 +223,7 @@ target_include_directories(roamba_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
 set(ROAMBA_VERSION_MINOR 11)
-set(ROAMBA_VERSION_PATCH 14)
+set(ROAMBA_VERSION_PATCH 15)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 

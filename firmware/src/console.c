@@ -30,10 +30,12 @@
 #include "usb_link.h"
 #if ROAMBA_OTA
 #include "ota.h"
+#include "resets.h"
 #endif
 #endif
 #if ROAMBA_WIFI
 #include "net_link.h"
+#include "node_page.h"
 #include "wifi.h"
 #endif
 
@@ -64,12 +66,17 @@ static const char CONSOLE_HELP[] =
 #if ROAMBA_USB_LINK
     "  usb                  USB tunnel status\n"
 #endif
+#if ROAMBA_OTA
+    "  resets               why the node restarted, the last few boots\n"
+#endif
 #if ROAMBA_WIFI
     "  wifi                 Wi-Fi status\n"
     "  wifi join <name>     store a network and join it (asks for the password)\n"
     "  wifi forget          forget the stored network\n"
     "  wifi scan            list the 2.4 GHz networks the node can see\n"
     "  net                  tunnel-over-Wi-Fi status\n"
+    "  page                 the node's own status page and Wi-Fi setup\n"
+    "  wifi setup [stop]    open the Wi-Fi setup network now (as BOOTSEL held 5 s)\n"
     "  link wifi | link usb ignore the service on USB until restart (troubleshooting)\n"
 #endif
     "  reboot               restart the node\n";
@@ -144,6 +151,9 @@ static void console_import(const char *text)
 static void console_on_reboot(btstack_timer_source_t *timer)
 {
     (void)timer;
+#if ROAMBA_OTA
+    resets_planned(RESET_PLANNED_CONSOLE);
+#endif
     watchdog_reboot(0, 0, 0);
 }
 
@@ -151,6 +161,7 @@ static void console_reboot(void)
 {
     static btstack_timer_source_t reboot_timer;
     printf("rebooting\n");
+    btstack_run_loop_remove_timer(&reboot_timer); // typed twice
     btstack_run_loop_set_timer_handler(&reboot_timer, &console_on_reboot);
     btstack_run_loop_set_timer(&reboot_timer, CONSOLE_REBOOT_DELAY_MS);
     btstack_run_loop_add_timer(&reboot_timer);
@@ -212,6 +223,12 @@ static void console_execute(const char *line)
         if (wifi_scan_start()) {
             printf("scanning; results in a few seconds\n");
         }
+    } else if (strcmp(line, "page") == 0) {
+        node_page_print_status();
+    } else if (strcmp(line, "wifi setup") == 0) {
+        node_page_setup_start(true);
+    } else if (strcmp(line, "wifi setup stop") == 0) {
+        node_page_setup_stop();
     } else if (strcmp(line, "net") == 0) {
         net_link_print_status();
     } else if (strcmp(line, "link wifi") == 0) {
@@ -245,6 +262,10 @@ static void console_execute(const char *line)
 #if ROAMBA_OTA
         ota_print_status();
 #endif
+#endif
+#if ROAMBA_OTA
+    } else if (strcmp(line, "resets") == 0) {
+        resets_print();
 #endif
     } else if (strcmp(line, "reboot") == 0) {
         console_reboot();

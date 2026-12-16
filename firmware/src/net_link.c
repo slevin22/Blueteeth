@@ -863,6 +863,11 @@ bool net_link_ready(void)
     return net_state == NET_READY;
 }
 
+bool net_link_configured(void)
+{
+    return net_configured;
+}
+
 bool net_link_send(const uint8_t *frame, size_t length)
 {
     if (net_state != NET_READY || length > TUNNEL_MAX_FRAME || !net_flush_pending()) {

@@ -53,6 +53,15 @@ bool wifi_scan_start(void);
 // The last scan's networks, strongest first. Returns how many.
 int wifi_scan_results(const wifi_network_seen_t **networks);
 
+// Stops (true) or resumes (false) joining the stored network, for the setup
+// access point (node_page.c): a join attempt would move the radio off its
+// channel.
+void wifi_pause(bool paused);
+
+// Whether Wi-Fi setup from the BOOTSEL button may start: NULL if so (no
+// network stored, or it hasn't been joined for 3 minutes), else why not.
+const char *wifi_setup_refused(void);
+
 // Prints the state, network name, address and signal (no password).
 void wifi_print_status(void);
 

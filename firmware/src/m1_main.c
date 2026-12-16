@@ -45,7 +45,11 @@
 #include "usb_link.h"
 #if ROAMBA_OTA
 #include "ota.h"
+#include "resets.h"
 #endif
+#endif
+#if ROAMBA_WIFI
+#include "node_page.h"
 #endif
 
 // =============================================================================
@@ -79,6 +83,9 @@ static void m1_on_led(btstack_timer_source_t *timer)
     bool fast = node_settings_identifying();
 #if ROAMBA_USB_LINK
     fast = fast || pairing_button_busy();
+#endif
+#if ROAMBA_WIFI
+    fast = fast || node_page_setup_active(); // Wi-Fi setup network open
 #endif
     if (fast) {
         m1_led_on = !m1_led_on;
@@ -125,6 +132,9 @@ static void m1_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
 
 int main(void)
 {
+#if ROAMBA_OTA
+    resets_init(); // first: why the last boot ended (docs/ota.md, "extra resets")
+#endif
 #if ROAMBA_USB_LINK
     usb_link_init(); // before stdio, which expects TinyUSB running
 #endif
@@ -136,16 +146,15 @@ int main(void)
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
     printf("[m1] Roamba M1 address cloning, board %s, unique ID %s\n", ROAMBA_BOARD_NAME, board_id);
+#if ROAMBA_OTA
+    resets_print();
+#endif
 
     // Also sets up BTstack on the CYW43 transport and the flash TLV store.
     if (cyw43_arch_init() != 0) {
         printf("[m1] CYW43 init failed; halting\n");
         return 1;
     }
-#if ROAMBA_USB_LINK
-    usb_link_start();
-    printf("[m1] USB tunnel on; waiting for the service\n");
-#endif
 
 #if ROAMBA_DEBUG_HCI_DUMP
     printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");
@@ -179,6 +188,7 @@ int main(void)
 
     console_init();
 #if ROAMBA_OTA
+    resets_start();
     ota_init();
 #endif
 #if ROAMBA_USB_LINK
@@ -188,6 +198,15 @@ int main(void)
 #if ROAMBA_WIFI
     wifi_init();
     net_link_init();
+    node_page_init(); // the node's own status page, and Wi-Fi setup (docs/gui-plan.md)
+#endif
+#if ROAMBA_USB_LINK
+    // Last: the service's frames are handled from interrupt level (the
+    // CYW43 background async context) as soon as this runs, and nothing above
+    // may race with them. A SYNC that came in before ota_init() started the
+    // watchdog twice and corrupted the timer list (docs/ota.md, "extra resets").
+    usb_link_start();
+    printf("[m1] USB tunnel on; waiting for the service\n");
 #endif
     btstack_run_loop_execute();
     return 0;

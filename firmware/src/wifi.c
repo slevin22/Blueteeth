@@ -16,6 +16,7 @@
 #include "btstack_tlv.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
+#include "node_page.h"
 #include "pico/cyw43_arch.h"
 #include "tunnel_node.h"
 
@@ -32,6 +33,9 @@ enum {
     // given up and started again: the driver can sit in "joining" for ever,
     // seen after an update restart (0.11.1), and only failures were retried.
     WIFI_JOIN_TIMEOUT_MS = 30000,
+    // Wi-Fi setup from the BOOTSEL button is offered once the stored network
+    // hasn't been joined for this long (or there's none).
+    WIFI_SETUP_AFTER_MS = 3 * 60 * 1000,
 };
 
 // Our TLV tag for the stored network ("Roamba WiFi").
@@ -76,6 +80,8 @@ static int  wifi_auth_first; // the mode that last worked (index)
 static bool wifi_auth_loaded;
 static btstack_timer_source_t wifi_timer;
 static bool                   wifi_scanning;
+static bool                   wifi_paused;  // the setup access point is on (node_page.c)
+static uint32_t               wifi_up_ms;   // when the link was last seen up (0: since boot)
 static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
 static int                    wifi_seen_count;
 
@@ -257,10 +263,14 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         wifi_sort_seen();
         printf("[wifi] scan found %d network(s)\n", wifi_seen_count);
         tunnel_node_wifi_scan_done(true);
+        node_page_scan_done(true);
         wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // resume joining
     }
-    if (wifi_configured && !wifi_scanning) {
+    if (wifi_configured && !wifi_scanning && !wifi_paused) {
         int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+        if (status == CYW43_LINK_UP) {
+            wifi_up_ms = btstack_run_loop_get_time_ms();
+        }
         if (status != wifi_last_status) {
             wifi_last_status = status;
             uint32_t now     = btstack_run_loop_get_time_ms();
@@ -427,6 +437,39 @@ bool wifi_scan_start(void)
     }
     wifi_scanning = true;
     return true;
+}
+
+void wifi_pause(bool paused)
+{
+    if (paused == wifi_paused) {
+        return;
+    }
+    wifi_paused = paused;
+    if (paused) {
+        cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+        printf("[wifi] paused for Wi-Fi setup\n");
+    } else {
+        wifi_auth_try    = 0;
+        wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // the timer rejoins
+        printf("[wifi] resumed\n");
+    }
+    wifi_last_status = CYW43_LINK_DOWN;
+    wifi_up_ms       = btstack_run_loop_get_time_ms(); // a fresh wait before setup again
+}
+
+const char *wifi_setup_refused(void)
+{
+    if (!wifi_configured) {
+        return NULL;
+    }
+    if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_UP) {
+        return "Wi-Fi is connected; change it from the Roamba window";
+    }
+    uint32_t down_ms = btstack_run_loop_get_time_ms() - wifi_up_ms;
+    if (down_ms < WIFI_SETUP_AFTER_MS) {
+        return "the stored network may still come back; try again after 3 minutes without Wi-Fi";
+    }
+    return NULL;
 }
 
 int wifi_scan_results(const wifi_network_seen_t **networks)

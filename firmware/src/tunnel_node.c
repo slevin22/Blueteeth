@@ -27,10 +27,12 @@
 #include "usb_link.h"
 #if ROAMBA_WIFI
 #include "net_link.h"
+#include "node_page.h"
 #include "wifi.h"
 #endif
 #if ROAMBA_OTA
 #include "ota.h"
+#include "resets.h"
 #endif
 
 // =============================================================================
@@ -62,6 +64,7 @@ typedef struct {
     uint8_t           name_length;
     char              name[TUNNEL_MAX_NAME];
     hci_con_handle_t  rssi_handle; // the ACL link signal is read on
+    int8_t            rssi;        // its last reading (dBm), 0 none yet
     // BTstack sends output reports later, from this buffer, so it must
     // outlive the frame. A second report before the first has gone out
     // replaces its bytes: for LEDs and rumble the newest is what matters.
@@ -388,6 +391,7 @@ static void tunnel_node_on_rssi(uint8_t packet_type, uint16_t channel, uint8_t *
         if (tunnel_node_devices[i].used && tunnel_node_devices[i].rssi_handle == handle) {
             tunnel_node_device_t *device = &tunnel_node_devices[i];
             int8_t rssi            = (int8_t)gap_event_rssi_measurement_get_rssi(packet);
+            device->rssi           = rssi;
             tunnel_node_payload[0] = (uint8_t)i;
             tunnel_node_payload[1] = (uint8_t)rssi;
             tunnel_node_send(TUNNEL_TYPE_LINK_QUALITY, 2, time_us_32());
@@ -439,18 +443,29 @@ static void tunnel_node_send_settings(void)
         {TUNNEL_SETTING_BOOTSEL_PAIRING, node_settings_bootsel_pairing() ? 1 : 0},
         {TUNNEL_SETTING_UNKNOWN_DEVICES, node_settings_unknown_devices()},
         {TUNNEL_SETTING_FIND_SERVICE, node_settings_find_service() ? 1 : 0},
+#if ROAMBA_WIFI
+        {TUNNEL_SETTING_STATUS_PAGE, node_settings_status_page() ? 1 : 0},
+#endif
     };
     size_t used = 0;
     for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
         tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used, values[i][0],
                             &values[i][1], 1);
     }
+#if ROAMBA_WIFI
+    const char *room_name = node_settings_room_name();
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_ROOM_NAME, (const uint8_t *)room_name, (uint8_t)strlen(room_name));
+#endif
     tunnel_node_send(TUNNEL_TYPE_NODE_SETTINGS, used, time_us_32());
 }
 
 static void tunnel_node_on_restart(btstack_timer_source_t *timer)
 {
     (void)timer;
+#if ROAMBA_OTA
+    resets_planned(RESET_PLANNED_WINDOW);
+#endif
     watchdog_reboot(0, 0, 0);
 }
 
@@ -504,6 +519,17 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
                 node_settings_set_find_service(value[0] == 1);
             }
             break;
+#if ROAMBA_WIFI
+        case TUNNEL_SETTING_STATUS_PAGE:
+            if (length == 1 && value[0] <= 1) {
+                node_settings_set_status_page(value[0] == 1);
+                node_page_setting_changed();
+            }
+            break;
+        case TUNNEL_SETTING_ROOM_NAME:
+            node_settings_set_room_name((const char *)value, length); // bad text: skipped
+            break;
+#endif
         case TUNNEL_ACTION_IDENTIFY:
             if (length == 1 && value[0] >= 1) {
                 node_settings_identify(value[0]);
@@ -520,6 +546,7 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
     if (restart) {
         // After the answer has had time to leave.
         printf("[tunnel] restarting (Nodes page)\n");
+        btstack_run_loop_remove_timer(&tunnel_node_restart_timer); // a second Restart
         btstack_run_loop_set_timer_handler(&tunnel_node_restart_timer, &tunnel_node_on_restart);
         btstack_run_loop_set_timer(&tunnel_node_restart_timer, TUNNEL_NODE_RESTART_MS);
         btstack_run_loop_add_timer(&tunnel_node_restart_timer);
@@ -685,6 +712,15 @@ static void tunnel_node_on_sync(void)
         tunnel_node_send_log(TUNNEL_LOG_WARNING,
                              "restarted by the watchdog: the node had stopped responding");
     }
+    // Why this boot started, once per boot (docs/ota.md, "extra resets").
+    static bool resets_sent;
+    if (!resets_sent) {
+        resets_sent = true;
+        char text[TUNNEL_MAX_LOG_TEXT + 1];
+        bool unexpected = resets_report(text, sizeof text);
+        tunnel_node_send_log(unexpected ? TUNNEL_LOG_WARNING : TUNNEL_LOG_INFO, text);
+    }
+    resets_note(RESET_STATE_SERVICE);
     ota_service_reached(); // a new image on trial is working: keep it
 #endif
 #if ROAMBA_WIFI
@@ -848,6 +884,7 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     device->address_type         = address_type;
     memcpy(device->address, address, TUNNEL_ADDRESS_LEN);
     device->rssi_handle = HCI_CON_HANDLE_INVALID;
+    device->rssi        = 0;
     tunnel_node_rssi_start();
     room_link_up((uint8_t)dev);
     device->uses_report_ids = btstack_hid_report_id_declared(descriptor, descriptor_length);
@@ -1058,6 +1095,23 @@ bool tunnel_node_service_present(void)
 void tunnel_node_radio_changed(void)
 {
     tunnel_node_send_radio();
+}
+
+int tunnel_node_device_list(tunnel_node_device_info_t *out, int max)
+{
+    int count = 0;
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES && count < max; i++) {
+        const tunnel_node_device_t *device = &tunnel_node_devices[i];
+        if (!device->used) {
+            continue;
+        }
+        tunnel_node_device_info_t *info = &out[count++];
+        info->transport                 = device->transport;
+        info->rssi                      = device->rssi;
+        memcpy(info->name, device->name, device->name_length);
+        info->name[device->name_length] = '\0';
+    }
+    return count;
 }
 
 void tunnel_node_print_status(void)
