@@ -120,7 +120,15 @@ function bpressed(gp, i) { const b = gp.buttons[i]; return !!b && (typeof b === 
 function paint(root, gp) {
   const std = gp.mapping === 'standard';
   if (std) {
-    for (const el of root.querySelectorAll('[data-b]')) el.classList.toggle('on', bpressed(gp, Number(el.getAttribute('data-b'))));
+    // Chromium on Windows reports Back + Start held together as the Xbox
+    // button as well (button 16), though Windows itself doesn't: checked with
+    // XInput on 2026-12-16. With 8 and 9 held, 16 is that phantom, so the
+    // picture leaves it dark. The raw list still shows what the browser says.
+    const phantomGuide = bpressed(gp, 8) && bpressed(gp, 9);
+    for (const el of root.querySelectorAll('[data-b]')) {
+      const i = Number(el.getAttribute('data-b'));
+      el.classList.toggle('on', bpressed(gp, i) && !(i === 16 && phantomGuide));
+    }
     for (const [key, ax, ay] of [['l', 0, 1], ['r', 2, 3]]) {
       const x = gp.axes[ax] || 0, y = gp.axes[ay] || 0;
       const dot = root.querySelector('[data-stick="' + key + '"]');

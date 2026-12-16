@@ -625,6 +625,23 @@ mod tests {
     }
 
     #[test]
+    fn view_and_menu_together_are_not_the_xbox_button() {
+        // Captured from a real Series controller (owner's, 2026-12-16):
+        // View = 04, Menu = 08, both = 0c, Xbox = 10 in the buttons' high byte.
+        let mut converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        let mut state = |buttons: u16| {
+            converter
+                .update(&report(32768, 32768, 32768, 32768, 0, 0, 0, buttons))
+                .unwrap()
+                .buttons
+        };
+        assert_eq!(state(0x0400), button::BACK);
+        assert_eq!(state(0x0800), button::START);
+        assert_eq!(state(0x0c00), button::BACK | button::START);
+        assert_eq!(state(0x1000), button::GUIDE);
+    }
+
+    #[test]
     fn other_reports_and_short_ones_are_dropped() {
         let mut converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
         let mut other = report(32768, 32768, 32768, 32768, 0, 0, 0, 0);
