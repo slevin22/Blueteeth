@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 
 use super::playstation::lock;
+use super::tuning::TuningCell;
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
@@ -47,6 +48,9 @@ const NINTENDO_VENDOR_ID: u16 = 0x057E;
 const PRODUCT_ID: u16 = 0x0330;
 const NAME: &str = "Nintendo RVL-CNT-01-UC";
 const WII_REMOTE_NAME: &str = "Nintendo RVL-CNT-01";
+
+/// All four player lights, while Identify runs.
+const IDENTIFY_LEDS: u8 = 0xF0;
 
 /// Output report IDs.
 #[rustfmt::skip]
@@ -121,11 +125,15 @@ struct Writer {
 #[derive(Debug)]
 pub struct Converter {
     writer: Arc<Mutex<Writer>>,
+    /// The player lights before Identify lit them all.
+    lights_before: Option<u8>,
 }
 
 /// The host side: rumble and player lights.
 struct Handler {
     writer: Arc<Mutex<Writer>>,
+    /// The rumble strength: 0 % keeps the motor off.
+    tuning: TuningCell,
 }
 
 // =============================================================================
@@ -151,6 +159,7 @@ pub fn matches(dev: &DevConnected) -> bool {
 pub fn build(
     dev: &DevConnected,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let now = Instant::now();
     let mut writer = Writer {
@@ -167,6 +176,7 @@ pub fn build(
     writer.pump(now);
     let writer = Arc::new(Mutex::new(writer));
     let handler = Handler {
+        tuning,
         writer: writer.clone(),
     };
     let device = xbox360::device(
@@ -174,7 +184,13 @@ pub fn build(
         &passthrough::serial(dev),
         Box::new(handler),
     )?;
-    Ok((device, Converter { writer }))
+    Ok((
+        device,
+        Converter {
+            writer,
+            lights_before: None,
+        },
+    ))
 }
 
 impl Converter {
@@ -192,6 +208,20 @@ impl Converter {
     /// Sends what is due to the controller.
     pub fn tick(&mut self, now: Instant) {
         lock(&self.writer).pump(now);
+    }
+
+    /// Identify: runs the motor and lights all four player lights (`on`),
+    /// or stops it and gives the lights back.
+    pub fn identify(&mut self, on: bool) {
+        let mut writer = lock(&self.writer);
+        writer.set_rumble(on);
+        if on {
+            self.lights_before.get_or_insert(writer.leds);
+            writer.set_leds(IDENTIFY_LEDS);
+        } else if let Some(leds) = self.lights_before.take() {
+            writer.set_leds(leds);
+        }
+        writer.pump(Instant::now());
     }
 
     /// When [`Self::tick`] next has something to do.
@@ -427,7 +457,10 @@ impl DeviceHandler for Handler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         let mut writer = lock(&self.writer);
         match xbox360::parse_output(data) {
-            Some(Output::Rumble { strong, weak }) => writer.set_rumble(strong > 0 || weak > 0),
+            Some(Output::Rumble { strong, weak }) => {
+                let tuning = self.tuning.get();
+                writer.set_rumble(tuning.motor(strong) > 0 || tuning.motor(weak) > 0);
+            }
             Some(Output::Led(pattern)) => {
                 if let Some(leds) = player_leds(pattern) {
                     writer.set_leds(leds);
@@ -595,5 +628,48 @@ mod tests {
         w.set_leds(0x20);
         w.pump(now + SEND_GAP);
         assert_eq!(sent(&rx), vec![vec![out::LEDS, 0x21]]);
+    }
+
+    #[test]
+    fn zero_rumble_strength_keeps_the_motor_off() {
+        let (tx, rx) = mpsc::channel();
+        let writer = Arc::new(Mutex::new(writer(tx)));
+        let tuning = TuningCell::new(crate::profile::tuning::Tuning {
+            rumble: 0,
+            ..crate::profile::tuning::Tuning::default()
+        });
+        let mut handler = Handler {
+            writer: writer.clone(),
+            tuning: tuning.clone(),
+        };
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0xFF, 0, 0, 0]);
+        assert!(!lock(&writer).rumble);
+        tuning.set(crate::profile::tuning::Tuning::default());
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0xFF, 0, 0, 0]);
+        assert!(lock(&writer).rumble);
+        let _ = sent(&rx);
+    }
+
+    #[test]
+    fn identify_rumbles_lights_all_four_then_gives_the_lights_back() {
+        let (tx, rx) = mpsc::channel();
+        let mut w = writer(tx);
+        w.set_leds(0x20);
+        let mut converter = Converter {
+            writer: Arc::new(Mutex::new(w)),
+            lights_before: None,
+        };
+        converter.identify(true);
+        {
+            let w = lock(&converter.writer);
+            assert!(w.rumble);
+            assert_eq!(w.leds, IDENTIFY_LEDS);
+        }
+        // All four lights, with the rumble bit.
+        assert_eq!(sent(&rx), vec![vec![out::LEDS, 0xF1]]);
+        converter.identify(false);
+        let w = lock(&converter.writer);
+        assert!(!w.rumble);
+        assert_eq!(w.leds, 0x20, "the player number again");
     }
 }

@@ -157,6 +157,11 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/reconnect-bluetooth`: have its node
     /// drop the Bluetooth link so it connects again.
     ReconnectBluetooth(String),
+    /// `POST /api/v1/devices/<address>/identify`: rumble it briefly and
+    /// flash its lights ([`super::devtools`]).
+    IdentifyDevice(String),
+    /// `GET /api/v1/devices/<address>/diagnose`: its live facts.
+    DiagnoseDevice(String),
     /// `POST /api/v1/scan`: look for devices to pair.
     StartScan,
     /// `DELETE /api/v1/scan`: stop looking.
@@ -325,6 +330,8 @@ impl Window {
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
             }
+            Route::IdentifyDevice(address) => refusable(self.shared.identify_device(&address), 202),
+            Route::DiagnoseDevice(address) => refusable(self.shared.diagnose(&address), 200),
             Route::StartScan => self.start_scan(&request.body),
             Route::StopScan => ok(&self.shared.stop_scan()),
             Route::Pair => self.pair(&request.body),
@@ -664,6 +671,14 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["devices", address, "reconnect-bluetooth"] => match parse_address(address) {
                 Some(address) => only("POST", Route::ReconnectBluetooth(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "identify"] => match parse_address(address) {
+                Some(address) => only("POST", Route::IdentifyDevice(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "diagnose"] => match parse_address(address) {
+                Some(address) => only("GET", Route::DiagnoseDevice(address)),
                 None => Route::NotFound,
             },
             ["scan"] => match method {
@@ -2153,6 +2168,67 @@ mod tests {
             seen.push_str(&line);
         }
         assert!(seen.contains("event: log"));
+    }
+
+    #[test]
+    fn identify_goes_to_the_device_s_node_and_diagnose_reads_it() {
+        use crate::tunnel::message::{DevConnected, IdSource, Transport};
+        use crate::web::model::{Link, Presented};
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let pad = "28:CD:C1:00:00:A1";
+        let call = |method: &str, action: &str| {
+            let url = format!("/api/v1/devices/{pad}/{action}");
+            answer(w.handle(&request(method, &url, &[AUTH], "")))
+        };
+        assert_eq!(
+            route("POST", "/api/v1/devices/28:cd:c1:00:00:a1/identify"),
+            Route::IdentifyDevice(pad.into())
+        );
+        assert_eq!(
+            route("GET", "/api/v1/devices/28:cd:c1:00:00:a1/diagnose"),
+            Route::DiagnoseDevice(pad.into())
+        );
+        assert_eq!(
+            route("GET", "/api/v1/devices/28:cd:c1:00:00:a1/identify"),
+            Route::WrongMethod
+        );
+        assert_eq!(call("POST", "identify").status, 404, "not connected");
+        assert_eq!(call("GET", "diagnose").status, 404, "not connected");
+        shared.model().node_found("N2", Link::Usb);
+        let dev = DevConnected {
+            dev: 2,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            id_source: IdSource::UsbIf,
+            vendor_id: 0x054C,
+            product_id: 0x09CC,
+            version: 0,
+            name: "Wireless Controller".into(),
+            descriptor: Vec::new(),
+        };
+        let presented = Presented {
+            dev: &dev,
+            family: "DualShock 4",
+            busid: "1-1",
+        };
+        shared.model().device_connected("N2", &presented);
+        assert_eq!(call("POST", "identify").status, 409, "can't rumble");
+        shared.model().device_can_identify("N2", 2, true);
+        let identify = call("POST", "identify");
+        assert_eq!(identify.status, 202);
+        assert_eq!(body(&identify), json!({"identifying": true, "ms": 300}));
+        assert_eq!(shared.take_identify("N2"), vec![dev.address]);
+        assert!(shared.take_identify("N2").is_empty(), "taken once");
+        let diagnose = call("GET", "diagnose");
+        assert_eq!(diagnose.status, 200);
+        assert_eq!(body(&diagnose)["link"], "usb");
+        assert_eq!(body(&diagnose)["controls"], Value::Null);
     }
 
     #[test]

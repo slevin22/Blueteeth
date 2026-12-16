@@ -42,6 +42,7 @@ use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 
 use super::pad::{self, axis};
+use super::tuning::TuningCell;
 
 // =============================================================================
 // Constants
@@ -168,6 +169,8 @@ struct RumbleHandler {
     dev: u8,
     outputs: Sender<Message>,
     last: Option<(u8, u8)>,
+    /// The rumble strength.
+    tuning: TuningCell,
 }
 
 // =============================================================================
@@ -180,34 +183,53 @@ fn magnitude(speed: u8) -> u8 {
     u8::try_from(value).unwrap_or(100)
 }
 
+/// The controller's rumble report for motor speeds (0-255 each): on until
+/// told otherwise, or off when both are 0.
+fn rumble_message(dev: u8, strong: u8, weak: u8) -> Message {
+    let on = strong != 0 || weak != 0;
+    let report = vec![
+        rumble::REPORT_ID,
+        rumble::ENABLE_MAIN,
+        0,
+        0,
+        magnitude(strong),
+        magnitude(weak),
+        if on { rumble::SUSTAIN } else { 0 },
+        0,
+        if on { rumble::LOOP_COUNT } else { 0 },
+    ];
+    Message::OutputReport {
+        dev,
+        report_type: rumble::OUTPUT_REPORT,
+        report,
+    }
+}
+
+/// Rumbles the controller (or stops it) for Identify, through the same
+/// output as the host's rumble. Not scaled by the rumble strength, so a
+/// controller set to 0 % can still be found.
+pub fn identify(dev: u8, outputs: &Sender<Message>, on: bool) {
+    let speed = if on { super::IDENTIFY_SPEED } else { 0 };
+    let _ = outputs.send(rumble_message(dev, speed, speed));
+}
+
 impl DeviceHandler for RumbleHandler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         match xbox360::parse_output(data) {
             Some(Output::Rumble { strong, weak }) => {
+                let tuning = self.tuning.get();
+                let (strong, weak) = (tuning.motor(strong), tuning.motor(weak));
                 // Games repeat the same speeds often; Bluetooth only needs
                 // the changes.
                 if self.last == Some((strong, weak)) {
                     return;
                 }
                 self.last = Some((strong, weak));
-                let on = strong != 0 || weak != 0;
-                let report = vec![
-                    rumble::REPORT_ID,
-                    rumble::ENABLE_MAIN,
-                    0,
-                    0,
-                    magnitude(strong),
-                    magnitude(weak),
-                    if on { rumble::SUSTAIN } else { 0 },
-                    0,
-                    if on { rumble::LOOP_COUNT } else { 0 },
-                ];
-                let message = Message::OutputReport {
-                    dev: self.dev,
-                    report_type: rumble::OUTPUT_REPORT,
-                    report,
-                };
-                if self.outputs.send(message).is_err() {
+                if self
+                    .outputs
+                    .send(rumble_message(self.dev, strong, weak))
+                    .is_err()
+                {
                     debug!("dev {}: node link gone; rumble dropped", self.dev);
                 }
             }
@@ -407,6 +429,7 @@ impl Converter {
 pub fn device(
     dev: &DevConnected,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<VirtualDevice, DescriptorError> {
     let product = if dev.name.is_empty() {
         "Xbox Wireless Controller (Roamba)".to_owned()
@@ -417,6 +440,7 @@ pub fn device(
         dev: dev.dev,
         outputs,
         last: None,
+        tuning,
     };
     xbox360::device(&product, &passthrough::serial(dev), Box::new(handler))
 }
@@ -657,6 +681,7 @@ mod tests {
             dev: 1,
             outputs: tx,
             last: None,
+            tuning: TuningCell::default(),
         };
         handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]);
         handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]); // same
@@ -673,6 +698,62 @@ mod tests {
                 },
                 Message::OutputReport {
                     dev: 1,
+                    report_type: 2,
+                    report: vec![0x03, 0x03, 0, 0, 0, 0, 0, 0, 0],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rumble_follows_the_strength_setting_at_once() {
+        let (tx, rx) = mpsc::channel();
+        let tuning = TuningCell::default();
+        let mut handler = RumbleHandler {
+            dev: 1,
+            outputs: tx,
+            last: None,
+            tuning: tuning.clone(),
+        };
+        let half = crate::profile::tuning::Tuning {
+            rumble: 50,
+            ..crate::profile::tuning::Tuning::default()
+        };
+        tuning.set(half);
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]);
+        tuning.set(crate::profile::tuning::Tuning { rumble: 0, ..half });
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]);
+        let sent: Vec<Message> = rx.try_iter().collect();
+        assert_eq!(
+            sent,
+            vec![
+                // 255 → 128 (magnitude 50), 128 → 64 (25).
+                rumble_message(1, 128, 64),
+                rumble_message(1, 0, 0),
+            ]
+        );
+        let Message::OutputReport { report, .. } = &sent[0] else {
+            panic!("not a report");
+        };
+        assert_eq!(report[4..6], [50, 25]);
+    }
+
+    #[test]
+    fn identify_rumbles_at_a_fixed_strength() {
+        let (tx, rx) = mpsc::channel();
+        identify(4, &tx, true);
+        identify(4, &tx, false);
+        let sent: Vec<Message> = rx.try_iter().collect();
+        assert_eq!(
+            sent,
+            vec![
+                Message::OutputReport {
+                    dev: 4,
+                    report_type: 2,
+                    report: vec![0x03, 0x03, 0, 0, 78, 78, 0xFF, 0, 0xEB],
+                },
+                Message::OutputReport {
+                    dev: 4,
                     report_type: 2,
                     report: vec![0x03, 0x03, 0, 0, 0, 0, 0, 0, 0],
                 },

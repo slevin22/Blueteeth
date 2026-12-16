@@ -24,6 +24,7 @@ use crate::players::{PinnedAway, Rules, SlotTable};
 use crate::profile::switch::gen2;
 use crate::profile::xbox360_option;
 use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
+use crate::xbox360::{self, button};
 
 // =============================================================================
 // Constants
@@ -213,6 +214,13 @@ pub struct DeviceState {
     pub latency_us: Option<f64>,
     /// Battery, percent, where its profile knows it.
     pub battery: Option<u8>,
+    /// Whether Identify can rumble it (its converter drives a motor).
+    pub identify: bool,
+    /// The controls as the host last saw them, as an Xbox 360
+    /// controller's; `None` for devices passed through.
+    pub controls: Option<xbox360::State>,
+    /// When a control last really changed (not a repeated report).
+    pub last_input: Option<Instant>,
 }
 
 /// A device that has just been presented.
@@ -637,6 +645,9 @@ impl Model {
             reports: Rate::default(),
             latency_us: None,
             battery: None,
+            identify: false,
+            controls: None,
+            last_input: None,
         };
         match self.device_mut(&address) {
             Some(old) => *old = state,
@@ -672,6 +683,8 @@ impl Model {
             device.reports = Rate::default();
             device.latency_us = None;
             device.battery = None;
+            device.controls = None;
+            device.last_input = None;
         }
         if let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) {
             node.devs.remove(&dev);
@@ -716,6 +729,31 @@ impl Model {
             }
             if battery.is_some() {
                 device.battery = battery;
+            }
+        }
+    }
+
+    /// Whether Identify can rumble a just-presented device.
+    pub fn device_can_identify(&mut self, serial: &str, dev: u8, identify: bool) {
+        if let Some(device) = self.device_at(serial, dev) {
+            device.identify = identify;
+        }
+    }
+
+    /// The controls a report from a device came to, and whether a control
+    /// really changed ([`crate::profile::tuning::Activity`]).
+    pub fn device_controls(
+        &mut self,
+        serial: &str,
+        dev: u8,
+        controls: xbox360::State,
+        changed: bool,
+        now: Instant,
+    ) {
+        if let Some(device) = self.device_at(serial, dev) {
+            device.controls = Some(controls);
+            if changed || device.last_input.is_none() {
+                device.last_input = Some(now);
             }
         }
     }
@@ -901,6 +939,7 @@ impl Model {
                 .filter(|_| device.connected)
                 .and_then(|node| self.signal.latest(&device.address, node, now)),
             "battery": device.battery,
+            "identify": device.connected && device.identify,
             "settings": settings,
             "reconnect_bluetooth": device.connected
                 && crate::web::reconnect::can_drop(
@@ -934,10 +973,40 @@ impl Model {
                     reports: Rate::default(),
                     latency_us: None,
                     battery: None,
+                    identify: false,
+                    controls: None,
+                    last_input: None,
                 };
                 self.device_json(&unseen, config, now)
             }
         }
+    }
+
+    /// "Diagnose" (`GET /api/v1/devices/<address>/diagnose`): a connected
+    /// device as the state lists it, with its node, link and round trip,
+    /// how long since a control changed, and its controls as the host sees
+    /// them (after the dead zone and face buttons). `None` if it isn't
+    /// connected.
+    #[must_use]
+    pub fn diagnose_json(&self, address: &str, config: &Config, now: Instant) -> Option<Value> {
+        let device = self
+            .devices
+            .iter()
+            .find(|d| d.address == address && d.connected)?;
+        let node = device
+            .node
+            .as_deref()
+            .and_then(|serial| self.nodes.iter().find(|n| n.serial == serial));
+        let mut json = self.device_json(device, config, now);
+        json["node_name"] = json!(node.map(|n| super::node_name(config, &n.serial)));
+        json["link"] = json!(node.map(|n| link_text(n.link)));
+        json["round_trip_ms"] = json!(node.and_then(|n| n.round_trip_us).map(micros_to_ms));
+        json["last_input_s"] =
+            json!(device
+                .last_input
+                .map(|at| (now.duration_since(at).as_secs_f64() * 10.0).round() / 10.0));
+        json["controls"] = device.controls.as_ref().map_or(Value::Null, controls_json);
+        Some(json)
     }
 
     /// `GET /api/v1/state`.
@@ -958,6 +1027,10 @@ impl Model {
                     "frames_per_s": n.frames.per_s(now),
                     "dropped": n.dropped,
                     "round_trip_ms": n.round_trip_us.map(micros_to_ms),
+                    "latency_warning": super::devtools::latency_warning(
+                        n.round_trip_us,
+                        config.settings.network.latency_warn_ms,
+                    ),
                     "link": link_text(n.link),
                     "wifi": n.wifi.as_ref().map(wifi_json),
                     "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
@@ -1199,6 +1272,42 @@ fn bluetooth_supported(node: &NodeState) -> Option<bool> {
 
 /// µs as ms to one decimal.
 #[allow(clippy::cast_precision_loss)] // µs round trips are small
+/// Controls as Diagnose shows them: the buttons held, by Xbox name, and
+/// the sticks and triggers.
+fn controls_json(state: &xbox360::State) -> Value {
+    const NAMES: [(u16, &str); 15] = [
+        (button::A, "A"),
+        (button::B, "B"),
+        (button::X, "X"),
+        (button::Y, "Y"),
+        (button::LB, "LB"),
+        (button::RB, "RB"),
+        (button::BACK, "Back"),
+        (button::START, "Start"),
+        (button::GUIDE, "Guide"),
+        (button::LEFT_STICK, "LS"),
+        (button::RIGHT_STICK, "RS"),
+        (button::DPAD_UP, "Up"),
+        (button::DPAD_DOWN, "Down"),
+        (button::DPAD_LEFT, "Left"),
+        (button::DPAD_RIGHT, "Right"),
+    ];
+    let held: Vec<&str> = NAMES
+        .iter()
+        .filter(|(bit, _)| state.buttons & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    json!({
+        "buttons": held,
+        "left_x": state.left_x,
+        "left_y": state.left_y,
+        "right_x": state.right_x,
+        "right_y": state.right_y,
+        "left_trigger": state.left_trigger,
+        "right_trigger": state.right_trigger,
+    })
+}
+
 fn micros_to_ms(micros: u64) -> f64 {
     (micros as f64 / 100.0).round() / 10.0
 }
@@ -1761,6 +1870,50 @@ mod tests {
         assert!(
             model.devices[0].reports.per_s(later) < 1.0,
             "stops count as 0"
+        );
+    }
+
+    #[test]
+    fn diagnose_shows_live_controls_and_the_last_real_input() {
+        let mut model = Model::default();
+        let mut config = Config::default();
+        model.node_found("N1", Link::Wifi);
+        connect(&mut model, "N1", &announced(0, 1, "Pad", 0x2009), "1-1");
+        let me = "AA:BB:CC:DD:EE:01";
+        let start = Instant::now();
+        model.device_can_identify("N1", 0, true);
+        let held = xbox360::State {
+            buttons: button::A | button::DPAD_UP,
+            left_x: -32768,
+            right_trigger: 255,
+            ..xbox360::State::default()
+        };
+        model.device_controls("N1", 0, held, true, start);
+        // The same report again later: not new input.
+        model.device_controls("N1", 0, held, false, start + Duration::from_secs(3));
+        model.node_round_trip("N1", 21_000);
+        let now = start + Duration::from_secs(4);
+        let json = model.diagnose_json(me, &config, now).unwrap();
+        assert_eq!(json["identify"], true);
+        assert_eq!(json["link"], "wifi");
+        assert_eq!(json["round_trip_ms"], 21.0);
+        assert_eq!(json["last_input_s"], 4.0);
+        assert_eq!(json["controls"]["buttons"], json!(["A", "Up"]));
+        assert_eq!(json["controls"]["left_x"], -32768);
+        assert_eq!(json["controls"]["right_trigger"], 255);
+        // The node's round trip is over the default 15 ms warning.
+        let state = model.state_json(&config, &service(), now);
+        assert_eq!(state["nodes"][0]["latency_warning"], true);
+        config
+            .patch_settings(&json!({"network": {"latency_warn_ms": 30}}))
+            .unwrap();
+        let state = model.state_json(&config, &service(), now);
+        assert_eq!(state["nodes"][0]["latency_warning"], false);
+        model.device_disconnected("N1", 0);
+        assert!(model.diagnose_json(me, &config, now).is_none());
+        assert_eq!(
+            model.device_json(&model.devices[0], &config, now)["identify"],
+            false
         );
     }
 

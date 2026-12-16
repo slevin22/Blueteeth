@@ -1,20 +1,31 @@
 //! The Log page's lines: a logger that writes as `env_logger` does and also
 //! keeps the service's info, warning and error lines in a ring, where the
 //! window reads them and live event streams wait for new ones.
+//!
+//! The settings' `advanced.log_detail` adds the service's debug lines
+//! (`detailed`) at once, and `advanced.keep_logs_days` writes every kept
+//! line to a daily file, `roamba-YYYY-MM-DD.log` (UTC dates) under
+//! `%ProgramData%\Roamba\logs\`, deleting files older than that many days
+//! (0: no files). Nothing the service logs at any level carries keys,
+//! passwords or the window token: their types print without them.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 use serde_json::{json, Value};
 
 use super::settings::Config;
-use super::time::rfc3339;
+use super::time::{civil_from_days, rfc3339};
 
 // =============================================================================
 // Constants
@@ -52,12 +63,29 @@ struct Ring {
     last_seq: u64,
 }
 
+/// Where daily log files go and how long they're kept.
+#[derive(Default)]
+struct Files {
+    /// The folder, or `None` for no files.
+    dir: Option<PathBuf>,
+    /// Days to keep (0: no files).
+    keep_days: u16,
+    /// Today's file, open, and its day (days since 1970, UTC).
+    open: Option<(i64, File)>,
+}
+
 /// The kept lines, shared by the logger and the window.
 #[derive(Default)]
 pub struct LogRing {
     ring: Mutex<Ring>,
     changed: Condvar,
+    /// Debug lines are kept too (`advanced.log_detail = "detailed"`).
+    detailed: AtomicBool,
+    files: Mutex<Files>,
 }
+
+/// The most `RUST_LOG` asks for, once the logger is installed.
+static ENV_MAX: OnceLock<LevelFilter> = OnceLock::new();
 
 /// The logger: `env_logger` plus the ring.
 pub struct Capture {
@@ -92,6 +120,75 @@ impl LogRing {
         }
         drop(ring);
         self.changed.notify_all();
+    }
+
+    /// Follows the settings: `detailed` keeps debug lines too (and raises
+    /// the process's log level at once); `keep_days` of daily files in
+    /// `dir` (0 or no folder: none). Old files are deleted now and at each
+    /// new day.
+    pub fn configure(&self, detailed: bool, keep_days: u16, dir: Option<PathBuf>) {
+        self.detailed.store(detailed, Ordering::Relaxed);
+        if let Some(env) = ENV_MAX.get() {
+            let wanted = if detailed {
+                LevelFilter::Debug
+            } else {
+                LevelFilter::Info
+            };
+            log::set_max_level((*env).max(wanted));
+        }
+        let mut files = self.files();
+        let dir = dir.filter(|_| keep_days > 0);
+        if files.dir != dir || files.keep_days != keep_days {
+            files.open = None;
+        }
+        files.dir = dir;
+        files.keep_days = keep_days;
+        if let Some(dir) = files.dir.clone() {
+            prune(&dir, today(), keep_days);
+        }
+    }
+
+    /// Whether debug lines are kept.
+    #[must_use]
+    pub fn detailed(&self) -> bool {
+        self.detailed.load(Ordering::Relaxed)
+    }
+
+    fn files(&self) -> MutexGuard<'_, Files> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Appends a line to today's file, if files are kept. A file that
+    /// can't be written is skipped quietly (logging about it would loop).
+    pub fn write_file(&self, level: &str, text: &str) {
+        let now = SystemTime::now();
+        self.write_file_at(level, text, now);
+    }
+
+    fn write_file_at(&self, level: &str, text: &str, now: SystemTime) {
+        let mut files = self.files();
+        let Some(dir) = files.dir.clone() else {
+            return;
+        };
+        let day = day_of(now);
+        if files.open.as_ref().is_none_or(|(open, _)| *open != day) {
+            files.open = None;
+            prune(&dir, day, files.keep_days);
+            if fs::create_dir_all(&dir).is_err() {
+                return;
+            }
+            let opened = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(file_name(day)));
+            match opened {
+                Ok(file) => files.open = Some((day, file)),
+                Err(_) => return,
+            }
+        }
+        if let Some((_, file)) = &mut files.open {
+            let _ = writeln!(file, "{} {:5} {text}", rfc3339(now), level.to_uppercase());
+        }
     }
 
     /// The number of the newest line (0 before any).
@@ -129,25 +226,43 @@ impl Capture {
         let inner =
             env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
                 .build();
-        let max = inner.filter().max(LevelFilter::Info);
+        let env = inner.filter();
+        let detailed = ring.detailed();
         log::set_boxed_logger(Box::new(Self { inner, ring }))?;
-        log::set_max_level(max);
+        let _ = ENV_MAX.set(env);
+        let wanted = if detailed {
+            LevelFilter::Debug
+        } else {
+            LevelFilter::Info
+        };
+        log::set_max_level(env.max(wanted));
         Ok(())
     }
 }
 
 impl Log for Capture {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        self.inner.enabled(metadata) || kept(metadata)
+        self.inner.enabled(metadata) || kept(metadata, self.ring.detailed())
     }
 
     fn log(&self, record: &Record<'_>) {
-        if self.inner.matches(record) {
+        let printed = self.inner.matches(record);
+        if printed {
             self.inner.log(record);
         }
-        if kept(record.metadata()) {
-            self.ring
-                .push(level_name(record.level()), record.args().to_string());
+        if kept(record.metadata(), self.ring.detailed()) {
+            let level = level_name(record.level());
+            let text = record.args().to_string();
+            if !printed {
+                // A debug line `RUST_LOG` doesn't print: on the console too.
+                eprintln!(
+                    "[{} DEBUG {}] {text}",
+                    rfc3339(SystemTime::now()),
+                    record.target()
+                );
+            }
+            self.ring.write_file(level, &text);
+            self.ring.push(level, text);
         }
     }
 
@@ -185,15 +300,53 @@ pub fn line_json(line: &LogLine, config: &Config) -> Value {
 // Helpers
 // =============================================================================
 
-fn kept(metadata: &Metadata<'_>) -> bool {
-    metadata.level() <= Level::Info && metadata.target().starts_with(TARGET_PREFIX)
+fn kept(metadata: &Metadata<'_>, detailed: bool) -> bool {
+    let most = if detailed { Level::Debug } else { Level::Info };
+    metadata.level() <= most && metadata.target().starts_with(TARGET_PREFIX)
 }
 
 fn level_name(level: Level) -> &'static str {
     match level {
         Level::Error => "error",
         Level::Warn => "warn",
-        _ => "info",
+        Level::Info => "info",
+        _ => "debug",
+    }
+}
+
+/// Days since 1970-01-01, UTC.
+fn day_of(time: SystemTime) -> i64 {
+    let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    i64::try_from(secs / 86_400).unwrap_or(0)
+}
+
+fn today() -> i64 {
+    day_of(SystemTime::now())
+}
+
+/// The daily file's name: `roamba-2026-12-16.log`.
+fn file_name(day: i64) -> String {
+    let (year, month, date) = civil_from_days(day);
+    format!("roamba-{year:04}-{month:02}-{date:02}.log")
+}
+
+/// Deletes daily files in `dir` older than `keep_days` days before `day`
+/// (today and the days before it, `keep_days` in all, stay). Only files
+/// named as [`file_name`] makes them are touched.
+fn prune(dir: &Path, day: i64, keep_days: u16) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let oldest_kept = file_name(day - i64::from(keep_days.max(1)) + 1);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let daily = name.len() == oldest_kept.len()
+            && name.starts_with("roamba-")
+            && name.ends_with(".log");
+        // Same-length ISO dates sort as text.
+        if daily && name < oldest_kept {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -206,6 +359,7 @@ fn lines_after(ring: &Ring, seq: u64) -> Vec<LogLine> {
 // =============================================================================
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -253,6 +407,66 @@ mod tests {
         );
         assert_eq!(line_json(&lines[1], &config)["source"], "Service");
         assert_eq!(line_json(&lines[1], &config)["level"], "info");
+    }
+
+    #[test]
+    fn daily_files_are_written_and_old_ones_deleted() {
+        let dir = std::env::temp_dir().join(format!("roamba-logs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(file_name(20_438), "roamba-2025-12-16.log");
+        let day = today();
+        for d in day - 9..day {
+            fs::write(dir.join(file_name(d)), "old\n").unwrap();
+        }
+        fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let ring = LogRing::default();
+        // Configuring prunes at once.
+        ring.configure(false, 7, Some(dir.clone()));
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut expected: Vec<String> = (day - 6..day).map(file_name).collect();
+        expected.insert(0, "notes.txt".into());
+        assert_eq!(names, expected, "6 days before and today's are kept");
+
+        // A line goes into the day's file, appended.
+        let at = UNIX_EPOCH + Duration::from_secs(u64::try_from(day).unwrap() * 86_400 + 3600);
+        ring.write_file_at("info", "hello", at);
+        ring.write_file_at("debug", "detail", at);
+        let text = fs::read_to_string(dir.join(file_name(day))).unwrap();
+        let stamp = rfc3339(at);
+        assert_eq!(text, format!("{stamp} INFO  hello\n{stamp} DEBUG detail\n"));
+        // The next day starts a new file and deletes the oldest kept one.
+        let next = at + Duration::from_secs(86_400);
+        ring.write_file_at("info", "tomorrow", next);
+        assert!(dir.join(file_name(day + 1)).exists());
+        assert!(!dir.join(file_name(day - 6)).exists());
+        // 0 days: no files at all.
+        ring.configure(false, 0, Some(dir.clone()));
+        ring.write_file_at("info", "nothing", next + Duration::from_secs(86_400));
+        assert!(!dir.join(file_name(day + 2)).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detail_keeps_debug_lines() {
+        let ring = LogRing::default();
+        let debug = Metadata::builder()
+            .level(Level::Debug)
+            .target("roamba::profile")
+            .build();
+        let other = Metadata::builder()
+            .level(Level::Info)
+            .target("hyper")
+            .build();
+        assert!(!kept(&debug, ring.detailed()));
+        ring.configure(true, 0, None);
+        assert!(kept(&debug, ring.detailed()));
+        assert!(!kept(&other, true), "only the service's own lines");
+        assert_eq!(level_name(Level::Debug), "debug");
     }
 
     #[test]

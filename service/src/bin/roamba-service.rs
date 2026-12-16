@@ -75,6 +75,7 @@ use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::ota::{self, Updater};
 use roamba::players::AttachQueue;
 use roamba::profile::switch::partners::{Member, Partners};
+use roamba::profile::tuning::Activity;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
@@ -84,8 +85,10 @@ use roamba::tunnel::keys::KeyStore;
 use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
 use roamba::tunnel::net::{self, Incoming, Listener};
+use roamba::web::devtools::IDENTIFY_FOR;
 use roamba::web::logs::{Capture, LogRing};
 use roamba::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
+use roamba::web::reconnect::can_drop;
 use roamba::web::settings::{self, Config};
 use roamba::web::{http, token, Shared};
 
@@ -829,10 +832,65 @@ fn show_connected(
         family: converter.family(),
         busid: handle.busid(),
     };
-    options.shared.model().device_connected(node, &presented);
+    let mut model = options.shared.model();
+    model.device_connected(node, &presented);
+    model.device_can_identify(node, dev.dev, converter.can_identify());
+    drop(model);
     options
         .shared
         .remember_device_name(&address(&dev.address), &dev.name);
+}
+
+/// Disconnects gamepads left idle for their `idle_minutes`: `DEV_DROP`, once
+/// per connection, so the controller can sleep. Only devices whose
+/// controls Roamba reads have an [`Activity`] (keyboards, mice and devices
+/// passed through never time out). Not held for the grace period: it
+/// wasn't asked for from the window. Nodes before 0.11.1 can't drop a
+/// device; that's logged once per device.
+fn disconnect_idle(
+    node: &str,
+    presenting: &Presenting,
+    idle: &mut Idle,
+    outputs: &Sender<Message>,
+    shared: &Shared,
+    now: Instant,
+) {
+    for (dev, activity) in &idle.activity {
+        if idle.done.contains(dev) {
+            continue;
+        }
+        let Some((announced, choices)) = presenting.announced.get(dev) else {
+            continue;
+        };
+        let minutes = choices.tuning.get().idle_minutes;
+        if minutes == 0 || activity.idle_for(now) < Duration::from_secs(u64::from(minutes) * 60) {
+            continue;
+        }
+        idle.done.insert(*dev);
+        let firmware = shared.model().node_link(node).and_then(|(_, f)| f);
+        if can_drop(firmware) {
+            info!("node {node} dev {dev}: no input for {minutes} min; disconnecting it");
+            let _ = outputs.send(Message::DevDrop {
+                address: announced.address,
+            });
+        } else {
+            info!("node {node} dev {dev}: idle {minutes} min, but the node needs firmware 0.11.1 to disconnect it");
+        }
+    }
+}
+
+/// Each device's last real input, and which were disconnected for it.
+#[derive(Default)]
+struct Idle {
+    activity: HashMap<u8, Activity>,
+    done: BTreeSet<u8>,
+}
+
+impl Idle {
+    fn forget(&mut self, dev: u8) {
+        self.activity.remove(&dev);
+        self.done.remove(&dev);
+    }
 }
 
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
@@ -1036,6 +1094,9 @@ fn run_session(
     // they're from (`None`: look again).
     let mut shown_players: HashMap<u8, u8> = HashMap::new();
     let mut players_epoch: Option<u64> = None;
+    // Idle timers, and devices rumbling for Identify until when.
+    let mut idle = Idle::default();
+    let mut identifying: HashMap<u8, Instant> = HashMap::new();
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
@@ -1118,6 +1179,31 @@ fn run_session(
                 }
             }
         }
+        // Identify from the window: rumble, then stop and show the player
+        // number on the lights again.
+        for address in options.shared.take_identify(node) {
+            let Some(dev) = presenting.dev_of(&address) else {
+                continue;
+            };
+            if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
+                if converter.identify(true, dev, &outputs) {
+                    identifying.insert(dev, now + IDENTIFY_FOR);
+                }
+            }
+        }
+        let finished: Vec<u8> = identifying
+            .iter()
+            .filter(|(_, until)| **until <= now)
+            .map(|(dev, _)| *dev)
+            .collect();
+        for dev in finished {
+            identifying.remove(&dev);
+            if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
+                converter.identify(false, dev, &outputs);
+            }
+            shown_players.remove(&dev);
+            players_epoch = None;
+        }
         let epoch = options.shared.players_epoch();
         if players_epoch != Some(epoch) {
             players_epoch = Some(epoch);
@@ -1128,6 +1214,7 @@ fn run_session(
             cookie = cookie.wrapping_add(1);
             let _ = outputs.send(Message::Ping { cookie });
             next_ping = now + PING_INTERVAL;
+            disconnect_idle(node, &presenting, &mut idle, &outputs, &options.shared, now);
         }
         if options.stats && now >= next_stats {
             for (dev, stats) in &mut latency {
@@ -1168,6 +1255,9 @@ fn run_session(
         let mut wait = next_ping.min(now + READ_WAIT);
         if options.stats {
             wait = wait.min(next_stats);
+        }
+        if let Some(until) = identifying.values().min() {
+            wait = wait.min((*until).max(now));
         }
         let wake = match (wake, update.as_ref().and_then(Updater::wake_at)) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -1277,6 +1367,8 @@ fn run_session(
             Ok(Message::DevConnected(dev)) => {
                 // Its lights are shown its player number once it's in.
                 shown_players.remove(&dev.dev);
+                idle.forget(dev.dev);
+                identifying.remove(&dev.dev);
                 players_epoch = None;
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
@@ -1338,10 +1430,19 @@ fn run_session(
                 shown_players.remove(&dev);
                 latency.remove(&dev);
                 requests.forget(dev);
+                idle.forget(dev);
+                identifying.remove(&dev);
             }
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
-                    if let Some((endpoint, report)) = converter.input(report) {
+                    let tuning = presenting
+                        .announced
+                        .get(&dev)
+                        .map(|(_, choices)| choices.tuning.get())
+                        .unwrap_or_default();
+                    let mut controls = None;
+                    if let Some((endpoint, report)) = converter.input(report, tuning) {
+                        controls = converter.controls(&report);
                         if let Err(e) = handle.send_input(endpoint, report) {
                             error!("node {node} dev {dev}: {e}");
                         }
@@ -1357,10 +1458,17 @@ fn run_session(
                             .add(i64::try_from(delivered).unwrap_or(i64::MAX) - arrived);
                     }
                     let battery = converter.battery();
-                    options
-                        .shared
-                        .model()
-                        .input_report(node, dev, Instant::now(), tunnel, battery);
+                    let now = Instant::now();
+                    let mut model = options.shared.model();
+                    model.input_report(node, dev, now, tunnel, battery);
+                    if let Some(controls) = controls {
+                        let changed = idle
+                            .activity
+                            .entry(dev)
+                            .or_insert_with(|| Activity::new(now))
+                            .input(&controls, now);
+                        model.device_controls(node, dev, controls, changed, now);
+                    }
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),
             },
@@ -2097,8 +2205,18 @@ mod tests {
             full[5] = b;
             full
         };
-        a.presenting.devices.get_mut(&1).unwrap().1.input(report(1));
-        b.presenting.devices.get_mut(&0).unwrap().1.input(report(0));
+        a.presenting
+            .devices
+            .get_mut(&1)
+            .unwrap()
+            .1
+            .input(report(1), Default::default());
+        b.presenting
+            .devices
+            .get_mut(&0)
+            .unwrap()
+            .1
+            .input(report(0), Default::default());
         let [l, r] = [&a.presenting.devices[&1].1, &b.presenting.devices[&0].1];
         assert!(l.pair().unwrap().same(&r.pair().unwrap()));
 

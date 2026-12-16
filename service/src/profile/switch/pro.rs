@@ -42,11 +42,20 @@ use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::playstation::lock;
+use crate::profile::tuning::{self, Tuning, TuningCell};
 use crate::tunnel::message::DevConnected;
 use crate::usbip::InterfaceClass;
 use crate::xbox360;
 
 mod x360;
+
+/// Identify's rumble, for each actuator: both bands at the identify speed.
+fn identify_rumble() -> [u8; 4] {
+    super::rumble::frame(
+        crate::profile::IDENTIFY_SPEED,
+        crate::profile::IDENTIFY_SPEED,
+    )
+}
 pub use x360::xbox_device;
 
 // =============================================================================
@@ -151,6 +160,10 @@ pub struct Pad {
     xbox360: bool,
     /// The host's Xbox 360 rumble as one actuator's HD rumble frame.
     xbox_rumble: [u8; 4],
+    /// Dead zone and rumble strength (the first controller's, for a pair).
+    tuning: TuningCell,
+    /// Identify is rumbling the controllers.
+    identifying: bool,
 }
 
 /// The virtual device's host side.
@@ -211,7 +224,20 @@ impl Pad {
             local: VecDeque::new(),
             xbox360: false,
             xbox_rumble: x360::RUMBLE_OFF,
+            tuning: TuningCell::default(),
+            identifying: false,
         }
+    }
+
+    /// The same controller, tuned by `tuning`.
+    #[must_use]
+    pub fn with_tuning(self, tuning: TuningCell) -> Self {
+        Self { tuning, ..self }
+    }
+
+    /// Its dead zone and rumble strength now.
+    pub fn tuning(&self) -> Tuning {
+        self.tuning.get()
     }
 
     /// The same controller, presented as an Xbox 360 controller.
@@ -308,7 +334,7 @@ impl Pad {
 
     /// Sends what is due to the `role` controller.
     pub fn pump(&mut self, role: Role, now: Instant) {
-        let rumble = self.xbox_rumble;
+        let rumble = self.refreshed_rumble();
         if let Some(half) = self.half_mut(role) {
             x360::refresh_rumble(half, rumble, now);
             half.link.pump(now);
@@ -318,7 +344,7 @@ impl Pad {
     /// When [`Self::pump`] next has something to do for `role`.
     pub fn wake_at(&self, role: Role) -> Option<Instant> {
         let half = self.half(role)?;
-        let refresh = x360::rumble_refresh_at(half, self.xbox_rumble);
+        let refresh = x360::rumble_refresh_at(half, self.refreshed_rumble());
         match (half.link.wake_at(), refresh) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -344,6 +370,39 @@ impl Pad {
         for half in &mut self.halves {
             half.link.pump(now);
         }
+    }
+
+    /// Identify: rumbles every controller in it (`on`), given again while it
+    /// lasts as the Xbox 360 host's rumble is, or stops it; as a Pro
+    /// Controller also lights all four player lights (the caller shows the
+    /// player number again afterwards). At a fixed strength.
+    pub fn identify(&mut self, on: bool, now: Instant) {
+        self.identifying = on;
+        let frame = if on {
+            identify_rumble()
+        } else {
+            x360::RUMBLE_OFF
+        };
+        let lights = on && !self.xbox360;
+        for half in &mut self.halves {
+            let mut both = [0u8; 8];
+            both[..4].copy_from_slice(&frame);
+            both[4..].copy_from_slice(&frame);
+            half.link.set_rumble(both, true);
+            half.rumble_at = Some(now);
+            if lights {
+                half.link.request_latest(sub::PLAYER_LIGHTS, &[0x0F]);
+            }
+            half.link.pump(now);
+        }
+    }
+
+    /// The presented controls as an Xbox 360 controller's, with the dead
+    /// zone: what the window's Diagnose shows, and what idle is told from.
+    pub fn controls(&self) -> xbox360::State {
+        let mut state = self.xbox_state();
+        tuning::deadzone_state(&mut state, self.tuning().deadzone);
+        state
     }
 
     /// Sets the `role` controller's player lights to `lights` (bits 0-3
@@ -406,9 +465,28 @@ impl Pad {
         }
     }
 
-    /// Splits the host's rumble between the controllers: sent `always` for
-    /// a rumble report, only if changed when it rides with a subcommand.
+    /// The rumble given again while it's on: Identify's, else the Xbox 360
+    /// host's.
+    fn refreshed_rumble(&self) -> [u8; 4] {
+        if self.identifying {
+            identify_rumble()
+        } else {
+            self.xbox_rumble
+        }
+    }
+
+    /// Splits the host's rumble between the controllers, each actuator at
+    /// the rumble strength: sent `always` for a rumble report, only if
+    /// changed when it rides with a subcommand.
     fn set_rumble(&mut self, rumble: &[u8], always: bool) {
+        let percent = self.tuning().rumble;
+        let mut scaled = [0u8; 8];
+        for (out, frame) in scaled.chunks_exact_mut(4).zip(rumble.chunks_exact(4)) {
+            let mut one = [0u8; 4];
+            one.copy_from_slice(frame);
+            out.copy_from_slice(&super::rumble::scale_frame(one, percent));
+        }
+        let rumble = &scaled;
         for half in &mut self.halves {
             let mut mine = [0u8; 8];
             match half.role {
@@ -651,6 +729,29 @@ impl StickCal {
     }
 }
 
+impl StickCal {
+    /// -1.0 to 1.0 back to a raw axis value.
+    fn raw(&self, axis: usize, value: f32) -> u16 {
+        let reach = if value >= 0.0 {
+            self.above[axis]
+        } else {
+            self.below[axis]
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 12 bits
+        let raw = (self.centre[axis] + value * reach)
+            .round()
+            .clamp(0.0, 4095.0) as u16;
+        raw
+    }
+}
+
+/// Applies a dead zone of `percent` to a packed stick read with `cal`.
+fn deadzone(packed: &mut [u8], cal: StickCal, percent: u8) {
+    let raw = unpack(packed);
+    let (x, y) = tuning::radial(cal.normalise(0, raw[0]), cal.normalise(1, raw[1]), percent);
+    packed.copy_from_slice(&pack([cal.raw(0, x), cal.raw(1, y)]));
+}
+
 /// Two packed 12-bit values.
 fn unpack(b: &[u8]) -> [u16; 2] {
     [
@@ -769,8 +870,39 @@ impl Pad {
         self.timer
     }
 
-    /// Report bytes 2-12: power, buttons, sticks, vibrator byte.
+    /// Report bytes 2-12: power, buttons, sticks, vibrator byte, with the
+    /// dead zone.
     fn state(&self) -> [u8; 11] {
+        let mut state = self.raw_state();
+        let percent = self.tuning().deadzone;
+        if percent == 0 {
+            return state;
+        }
+        let (left, right) = if self.single {
+            (Some(StickCal::default()), None)
+        } else if self.pair {
+            (
+                self.half(Role::Left).map(|h| self.stick_cal(h, false)),
+                self.half(Role::Right).map(|h| self.stick_cal(h, true)),
+            )
+        } else {
+            let whole = self.half(Role::Whole);
+            (
+                whole.map(|h| self.stick_cal(h, false)),
+                whole.map(|h| self.stick_cal(h, true)),
+            )
+        };
+        if let Some(cal) = left {
+            deadzone(&mut state[4..7], cal, percent);
+        }
+        if let Some(cal) = right {
+            deadzone(&mut state[7..10], cal, percent);
+        }
+        state
+    }
+
+    /// Report bytes 2-12 as the controllers give them.
+    fn raw_state(&self) -> [u8; 11] {
         let full = |role| self.half(role).and_then(|h| h.link.full());
         let mut state = [0u8; 11];
         state[0] = DEFAULT_POWER;

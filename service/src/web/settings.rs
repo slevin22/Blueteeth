@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::profile::tuning::Tuning;
+
 // =============================================================================
 // Types: global settings
 // =============================================================================
@@ -55,7 +57,8 @@ pub struct Controllers {
     pub rumble: u8,
     /// Battery warning level, percent (0: off).
     pub battery_warning: u8,
-    /// Minutes idle before a controller is told to sleep (0: never).
+    /// Minutes without input before a controller is disconnected (0:
+    /// never).
     pub idle_minutes: u16,
 }
 
@@ -157,7 +160,7 @@ pub struct Advanced {
     pub read_reports: bool,
     /// `normal` or `detailed`.
     pub log_detail: String,
-    /// Days of logs to keep.
+    /// Days of daily log files to keep (0: write none).
     pub keep_logs_days: u16,
     /// The node firmware (`.uf2`) offered as an update; empty for the one
     /// the service ships with (for now the development build).
@@ -206,6 +209,17 @@ pub struct DeviceSettings {
     /// set.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub joycon_partner: String,
+    /// Stick dead zone, percent (0-30), overriding
+    /// `controllers.deadzone`; `None` follows it. Only written when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadzone: Option<u8>,
+    /// Rumble strength, percent (0-100), overriding `controllers.rumble`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rumble: Option<u8>,
+    /// Minutes idle before it's disconnected (0: never; up to 120),
+    /// overriding `controllers.idle_minutes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_minutes: Option<u16>,
 }
 
 /// One node's settings, keyed by its serial number.
@@ -387,6 +401,9 @@ impl Default for DeviceSettings {
             player: "auto".into(),
             joycon: "pair".into(),
             joycon_partner: String::new(),
+            deadzone: None,
+            rumble: None,
+            idle_minutes: None,
         }
     }
 }
@@ -414,6 +431,22 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 impl Config {
+    /// The controller tuning for the device at `address`: its own dead
+    /// zone, rumble and idle time where it has them, else the defaults
+    /// (`controllers.*`); face buttons are always the default's.
+    #[must_use]
+    pub fn tuning(&self, address: &str) -> Tuning {
+        let c = &self.settings.controllers;
+        let own = self.devices.get(address);
+        let idle = own.and_then(|d| d.idle_minutes).unwrap_or(c.idle_minutes);
+        Tuning {
+            deadzone: own.and_then(|d| d.deadzone).unwrap_or(c.deadzone),
+            rumble: own.and_then(|d| d.rumble).unwrap_or(c.rumble),
+            by_label: c.nintendo_layout == "label",
+            idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
+        }
+    }
+
     /// Reads the file at `path`; a missing file gives the defaults.
     ///
     /// # Errors
@@ -740,7 +773,7 @@ impl Settings {
             &a.log_detail,
             &["normal", "detailed"],
         )?;
-        within("advanced.keep_logs_days", a.keep_logs_days, 1, 365)?;
+        within("advanced.keep_logs_days", a.keep_logs_days, 0, 365)?;
         if a.firmware_file.len() > 1024 || a.firmware_file.contains('\0') {
             return Err(SettingsError::Value {
                 field: "advanced.firmware_file".into(),
@@ -765,6 +798,15 @@ impl DeviceSettings {
         one_of("presentation", &self.presentation, PRESENTATIONS)?;
         one_of("player", &self.player, PLAYERS)?;
         one_of("joycon", &self.joycon, &["pair", "single"])?;
+        if let Some(deadzone) = self.deadzone {
+            within("deadzone", deadzone, 0, 30)?;
+        }
+        if let Some(rumble) = self.rumble {
+            within("rumble", rumble, 0, 100)?;
+        }
+        if let Some(idle) = self.idle_minutes {
+            within("idle_minutes", idle, 0, 120)?;
+        }
         let partner = &self.joycon_partner;
         if !partner.is_empty() && super::http::parse_address(partner).is_none() {
             return Err(SettingsError::Value {
@@ -790,8 +832,10 @@ impl DeviceSettings {
 /// Joy-Con mode and pass-through list apply at once (connected devices they
 /// change are unplugged and plugged in again, in Windows); the player
 /// settings move players between slots at once; the BOOTSEL and unknown
-/// device settings reach the nodes at once; report reading is used when a
-/// device next connects; the rest isn't used yet.
+/// device settings reach the nodes at once; the controller tuning (dead
+/// zone, rumble, face buttons, idle), log detail and retention and the
+/// latency warning apply at once; report reading is used when a device
+/// next connects; the rest isn't used yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
     let mut used_at_connect = false;
@@ -808,7 +852,13 @@ fn settings_applies(patch: &Value) -> Applies {
                         | "grace_s",
                     )
                     | ("advanced", "firmware_file" | "passthrough")
-                    | ("controllers", "presentation" | "joycon")
+                    | (
+                        "controllers",
+                        "presentation" | "joycon" | "deadzone" | "rumble" | "nintendo_layout"
+                        | "idle_minutes",
+                    )
+                    | ("advanced", "log_detail" | "keep_logs_days")
+                    | ("network", "latency_warn_ms")
                     | ("players", "slots" | "on_leave" | "pinned_away")
                     | ("pairing", "bootsel_pairing" | "unknown") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
@@ -970,6 +1020,84 @@ mod tests {
             .patch_settings(&json!({"pairing": {"bootsel_pairing": false, "unknown": "ask"}}))
             .unwrap();
         assert_eq!(applies, Applies::Now, "sent to the nodes at once");
+        let applies = config
+            .patch_settings(&json!({"controllers": {"deadzone": 10, "rumble": 50,
+                "nintendo_layout": "label", "idle_minutes": 30}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Now, "tuning is applied in place");
+        let applies = config
+            .patch_settings(
+                &json!({"advanced": {"log_detail": "detailed", "keep_logs_days": 0},
+                "network": {"latency_warn_ms": 5}}),
+            )
+            .unwrap();
+        assert_eq!(applies, Applies::Now);
+    }
+
+    #[test]
+    fn tuning_takes_each_devices_own_values_over_the_defaults() {
+        let mut config = Config::default();
+        let me = "AA:BB:CC:DD:EE:FF";
+        assert_eq!(
+            config.tuning(me),
+            Tuning {
+                deadzone: 0,
+                rumble: 100,
+                by_label: false,
+                idle_minutes: 15
+            }
+        );
+        config
+            .patch_settings(&json!({"controllers": {"deadzone": 8, "nintendo_layout": "label"}}))
+            .unwrap();
+        config
+            .patch_device(me, &json!({"rumble": 40, "idle_minutes": 0}))
+            .unwrap();
+        assert_eq!(
+            config.tuning(me),
+            Tuning {
+                deadzone: 8,
+                rumble: 40,
+                by_label: true,
+                idle_minutes: 0
+            }
+        );
+        assert_eq!(config.tuning("11:22:33:44:55:66").rumble, 100);
+    }
+
+    #[test]
+    fn device_tuning_overrides_are_optional_and_checked() {
+        let mut config = Config::default();
+        let me = "AA:BB:CC:DD:EE:FF";
+        let (set, _) = config
+            .patch_device(me, &json!({"deadzone": 12, "rumble": 0, "idle_minutes": 5}))
+            .unwrap();
+        assert_eq!(
+            (set.deadzone, set.rumble, set.idle_minutes),
+            (Some(12), Some(0), Some(5))
+        );
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("deadzone = 12"), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        let (set, _) = config.patch_device(me, &json!({"deadzone": null})).unwrap();
+        assert_eq!(set.deadzone, None, "back to the default");
+        for bad in [
+            json!({"deadzone": 31}),
+            json!({"rumble": 101}),
+            json!({"idle_minutes": 121}),
+        ] {
+            assert!(config.patch_device(me, &bad).is_err(), "{bad}");
+        }
+        let mut plain = Config::default();
+        plain.patch_device(me, &json!({"name": "Pad"})).unwrap();
+        let text = toml::to_string(&plain).unwrap();
+        let device = &text[text.find("[devices.").unwrap()..];
+        for key in ["deadzone", "rumble", "idle_minutes"] {
+            assert!(
+                !device.contains(key),
+                "unset overrides aren't written: {device}"
+            );
+        }
     }
 
     #[test]

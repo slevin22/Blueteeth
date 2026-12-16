@@ -326,6 +326,7 @@ fn text(address: &Address) -> String {
 mod tests {
     use super::super::{build, tests::switch_dev, JOYCON_L, JOYCON_R};
     use super::*;
+    use crate::profile::tuning::TuningCell;
 
     fn member(node: &str, dev: u8, side: Role, chosen: Option<u8>) -> Member {
         Member {
@@ -361,7 +362,8 @@ mod tests {
                 (pair, handle, converter)
             }
             None => {
-                let (_device, converter) = build(&dev, me.side, false, false, tx).unwrap();
+                let (_device, converter) =
+                    build(&dev, me.side, false, false, tx, TuningCell::default()).unwrap();
                 (converter.pair().unwrap(), me.dev, converter)
             }
         };

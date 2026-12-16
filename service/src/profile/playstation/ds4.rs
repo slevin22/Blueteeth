@@ -44,6 +44,7 @@ use super::{
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
+use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 use crate::usbip::InterfaceClass;
 use crate::xbox360::{self, Output};
@@ -105,6 +106,8 @@ const LIGHTBAR_AT: usize = 6;
 /// USB output offsets of the right (weak) and left (strong) motors.
 const WEAK_MOTOR: usize = 4;
 const STRONG_MOTOR: usize = 5;
+/// The light bar while Identify runs: white.
+const IDENTIFY_LIGHTBAR: [u8; 3] = [0xFF, 0xFF, 0xFF];
 /// The lightbar until the host sets one: dim blue.
 const DEFAULT_LIGHTBAR: [u8; 3] = [0x00, 0x00, 0x40];
 /// Status byte 1 bit "dongle: controller disconnected": must be clear, or
@@ -193,6 +196,8 @@ struct XboxHandler {
     outputs: Sender<Message>,
     /// The last motor speeds sent (strong, weak), so repeats aren't.
     last: Option<(u8, u8)>,
+    /// The rumble strength.
+    tuning: TuningCell,
 }
 
 /// The virtual DS4's control requests and output.
@@ -203,6 +208,8 @@ struct Handler {
     features: Arc<Mutex<Features>>,
     /// The last USB output payload sent on, so repeats aren't.
     last_output: Option<Vec<u8>>,
+    /// The rumble strength.
+    tuning: TuningCell,
 }
 
 // =============================================================================
@@ -224,6 +231,7 @@ pub fn matches(dev: &DevConnected) -> bool {
 pub fn build(
     dev: &DevConnected,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let features = Arc::new(Mutex::new(Features::default()));
     let configuration = ConfigurationBuilder::new(1, 500)
@@ -260,6 +268,7 @@ pub fn build(
         address: dev.address,
         features: features.clone(),
         last_output: None,
+        tuning,
     };
     let mut converter = Converter {
         dev: dev.dev,
@@ -284,11 +293,13 @@ pub fn build(
 pub fn build_xbox360(
     dev: &DevConnected,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let handler = XboxHandler {
         dev: dev.dev,
         outputs: outputs.clone(),
         last: None,
+        tuning,
     };
     let device = xbox360::device(
         "DualShock 4 (Roamba)",
@@ -413,6 +424,29 @@ impl Converter {
         });
         true
     }
+
+    /// Identify: rumbles the pad (`on`) or stops it, and as the wired DS4
+    /// also flashes the light bar white, then gives it back its colour.
+    /// Through the same output as the host's rumble, at a fixed strength.
+    pub fn identify(&mut self, on: bool) {
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[1] = VALID_RUMBLE;
+        if on {
+            usb[WEAK_MOTOR] = crate::profile::IDENTIFY_SPEED;
+            usb[STRONG_MOTOR] = crate::profile::IDENTIFY_SPEED;
+        }
+        if !self.xbox360 {
+            usb[1] |= VALID_LIGHTBAR;
+            let colour = if on { IDENTIFY_LIGHTBAR } else { self.lightbar };
+            usb[LIGHTBAR_AT..LIGHTBAR_AT + 3].copy_from_slice(&colour);
+        }
+        let _ = self.outputs.send(Message::OutputReport {
+            dev: self.dev,
+            report_type: 2,
+            report: output_to_bt(&usb),
+        });
+    }
 }
 
 // =============================================================================
@@ -460,7 +494,7 @@ fn reduced_to_usb(bt: &[u8]) -> Vec<u8> {
 
 /// The Xbox 360 controls in a USB 0x01 report (sticks, three button bytes,
 /// then L2 and R2).
-fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
+pub(crate) fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
     let byte = |i: usize| usb.get(i).copied().unwrap_or(0);
     xbox_state(
         [byte(1), byte(2), byte(3), byte(4)],
@@ -513,10 +547,17 @@ impl Handler {
             return;
         }
         self.last_output = Some(usb.to_vec());
+        let mut usb = usb.to_vec();
+        let tuning = self.tuning.get();
+        for motor in [WEAK_MOTOR, STRONG_MOTOR] {
+            if let Some(speed) = usb.get_mut(motor) {
+                *speed = tuning.motor(*speed);
+            }
+        }
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
-            report: output_to_bt(usb),
+            report: output_to_bt(&usb),
         });
     }
 }
@@ -526,6 +567,8 @@ impl DeviceHandler for XboxHandler {
         let Some(Output::Rumble { strong, weak }) = xbox360::parse_output(data) else {
             return;
         };
+        let tuning = self.tuning.get();
+        let (strong, weak) = (tuning.motor(strong), tuning.motor(weak));
         if self.last == Some((strong, weak)) {
             return;
         }
@@ -622,7 +665,7 @@ mod tests {
 
     fn built() -> (VirtualDevice, Converter, mpsc::Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
-        let (device, converter) = build(&ds4(), tx).unwrap();
+        let (device, converter) = build(&ds4(), tx, TuningCell::default()).unwrap();
         (device, converter, rx)
     }
 
@@ -720,7 +763,7 @@ mod tests {
         assert_eq!(&reports[0][8..11], &[0xC0, 0x00, 0x00]);
         // As an Xbox 360 controller the light bar is left alone.
         let (tx, rx) = mpsc::channel();
-        let (_device, mut xbox) = build_xbox360(&ds4(), tx).unwrap();
+        let (_device, mut xbox) = build_xbox360(&ds4(), tx, TuningCell::default()).unwrap();
         sent(&rx);
         assert!(!xbox.show_player(1));
         assert!(sent(&rx).is_empty());
@@ -772,6 +815,7 @@ mod tests {
             address: ds4().address,
             features: Arc::default(),
             last_output: None,
+            tuning: TuningCell::default(),
         };
         // Rumble 0x10 (weak) 0x80 (strong), lightbar red.
         let mut usb = vec![0u8; 32];
@@ -791,7 +835,7 @@ mod tests {
     #[test]
     fn as_xbox360_reads_the_controls_and_sends_only_rumble() {
         let (tx, rx) = mpsc::channel();
-        let (device, mut converter) = build_xbox360(&ds4(), tx).unwrap();
+        let (device, mut converter) = build_xbox360(&ds4(), tx, TuningCell::default()).unwrap();
         let exported = device.exported("1-1", 1, 1);
         assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
         assert_eq!(converter.family(), "Xbox 360 controller, from DualShock 4");
@@ -834,6 +878,7 @@ mod tests {
             dev: 3,
             outputs: tx,
             last: None,
+            tuning: TuningCell::default(),
         };
         handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xC0, 0x30, 0, 0, 0]);
         handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xC0, 0x30, 0, 0, 0]);
@@ -849,6 +894,74 @@ mod tests {
     }
 
     #[test]
+    fn rumble_strength_scales_both_motors_in_both_presentations() {
+        let quarter = TuningCell::new(crate::profile::tuning::Tuning {
+            rumble: 25,
+            ..crate::profile::tuning::Tuning::default()
+        });
+        let (tx, rx) = mpsc::channel();
+        let mut handler = Handler {
+            dev: 3,
+            outputs: tx,
+            address: ds4().address,
+            features: Arc::default(),
+            last_output: None,
+            tuning: quarter.clone(),
+        };
+        let mut usb = vec![0u8; 32];
+        usb[..9].copy_from_slice(&[0x05, 0x03, 0, 0, 0x40, 0xFF, 0xFF, 0, 0]);
+        handler.interrupt_out(OUT_ENDPOINT, &usb);
+        let reports = sent(&rx);
+        // Weak 0x40 → 0x10, strong 0xFF → 0x40; the light bar untouched.
+        assert_eq!(
+            &reports[0][..9],
+            &[0x11, 0xC4, 0, 0x03, 0, 0, 0x10, 0x40, 0xFF]
+        );
+        assert!(crc_ok(seed::OUTPUT, &reports[0]));
+
+        let (tx, rx) = mpsc::channel();
+        let mut xbox = XboxHandler {
+            dev: 3,
+            outputs: tx,
+            last: None,
+            tuning: quarter,
+        };
+        xbox.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x40, 0, 0, 0]);
+        assert_eq!(&sent(&rx)[0][..8], &[0x11, 0xC4, 0, 0x01, 0, 0, 0x10, 0x40]);
+    }
+
+    #[test]
+    fn identify_rumbles_and_flashes_the_light_bar_then_restores_it() {
+        let (_device, mut converter, rx) = built();
+        let _ = sent(&rx);
+        converter.show_player(2);
+        converter.identify(true);
+        converter.identify(false);
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 3);
+        // Rumble and light bar flags; both motors; white.
+        assert_eq!(
+            &reports[1][..11],
+            &[0x11, 0xC4, 0, 0x03, 0, 0, 200, 200, 0xFF, 0xFF, 0xFF]
+        );
+        // Motors off, player 2's red back.
+        assert_eq!(
+            &reports[2][..11],
+            &[0x11, 0xC4, 0, 0x03, 0, 0, 0, 0, 0xC0, 0x00, 0x00]
+        );
+        assert!(reports.iter().all(|r| crc_ok(seed::OUTPUT, r)));
+        // As an Xbox 360 controller: rumble only.
+        let (tx, rx) = mpsc::channel();
+        let (_device, mut xbox) = build_xbox360(&ds4(), tx, TuningCell::default()).unwrap();
+        let _ = sent(&rx);
+        xbox.identify(true);
+        assert_eq!(
+            &sent(&rx)[0][..11],
+            &[0x11, 0xC4, 0, 0x01, 0, 0, 200, 200, 0, 0, 0]
+        );
+    }
+
+    #[test]
     fn calibration_comes_from_the_pad_once_read() {
         let (_device, mut converter, _rx) = built();
         let mut handler = Handler {
@@ -857,6 +970,7 @@ mod tests {
             address: ds4().address,
             features: converter.features.clone(),
             last_output: None,
+            tuning: TuningCell::default(),
         };
         let ideal = handler.get_report(0, ReportType::Feature, 0x02).unwrap();
         assert_eq!(ideal.len(), 37);
@@ -896,6 +1010,7 @@ mod tests {
             address: ds4().address,
             features: Arc::default(),
             last_output: None,
+            tuning: TuningCell::default(),
         };
         let pairing = handler.get_report(0, ReportType::Feature, 0x12).unwrap();
         assert_eq!(

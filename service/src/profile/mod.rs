@@ -35,6 +35,7 @@ mod pad;
 pub mod playstation;
 pub mod steam;
 pub mod switch;
+pub mod tuning;
 pub mod wii;
 pub mod xbox;
 
@@ -49,6 +50,16 @@ use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
+use crate::xbox360;
+use tuning::{Tuning, TuningCell};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// Identify's motor speed (of 255): strong enough to find the pad, at any
+/// rumble strength setting.
+pub const IDENTIFY_SPEED: u8 = 200;
 
 // =============================================================================
 // Types
@@ -91,6 +102,9 @@ pub struct Choices {
     /// This device, if it's a PlayStation or Switch controller, is
     /// presented as an Xbox 360 controller instead of its wired self.
     pub xbox360: bool,
+    /// Its dead zone, rumble strength, face buttons and idle time, shared
+    /// with its virtual device and changed in place ([`tuning`]).
+    pub tuning: TuningCell,
 }
 
 /// What the Xbox 360 presentation means for a device.
@@ -122,8 +136,89 @@ pub struct Presented {
 
 impl Converter {
     /// The endpoint and report to send for an input report from the node,
-    /// or `None` if the presented device has nothing to send for it.
-    pub fn input(&mut self, report: Vec<u8>) -> Option<(u8, Vec<u8>)> {
+    /// or `None` if the presented device has nothing to send for it, with
+    /// `tuning`'s dead zone and face buttons applied ([`tuning`]; a Switch
+    /// controller as itself applies its dead zone with each stick's
+    /// calibration, in [`switch::pro`]).
+    pub fn input(&mut self, report: Vec<u8>, tuning: Tuning) -> Option<(u8, Vec<u8>)> {
+        let (endpoint, mut out) = self.convert(report)?;
+        if self.presents_xbox360() {
+            let nintendo = matches!(self, Self::Switch(_) | Self::Wii(_));
+            if tuning.deadzone > 0 || (nintendo && tuning.by_label) {
+                if let Some(mut state) = xbox360::State::parse(&out) {
+                    tuning::deadzone_state(&mut state, tuning.deadzone);
+                    if nintendo && tuning.by_label {
+                        state.buttons = tuning::swap_face_buttons(state.buttons);
+                    }
+                    out = state.report().to_vec();
+                }
+            }
+        } else if matches!(self, Self::Ds4(_) | Self::DualSense(_))
+            && tuning.deadzone > 0
+            && out.len() > 4
+            && out[0] == 0x01
+        {
+            // The wired pads' sticks: bytes 1-4, left X, Y, right X, Y.
+            (out[1], out[2]) = tuning::radial_u8(out[1], out[2], tuning.deadzone);
+            (out[3], out[4]) = tuning::radial_u8(out[3], out[4], tuning.deadzone);
+        }
+        Some((endpoint, out))
+    }
+
+    /// Whether the presented device is an Xbox 360 controller.
+    pub fn presents_xbox360(&self) -> bool {
+        match self {
+            Self::Passthrough => false,
+            Self::Xbox(_) | Self::Generic(_) | Self::Steam(_) | Self::Wii(_) => true,
+            Self::Ds4(c) => c.is_xbox360(),
+            Self::DualSense(c) => c.is_xbox360(),
+            Self::Switch(c) => c.is_xbox360(),
+        }
+    }
+
+    /// The controls in a report [`Self::input`] made, as an Xbox 360
+    /// controller's (for idle and the window's Diagnose); `None` for
+    /// passthrough, whose reports aren't read.
+    pub fn controls(&self, report: &[u8]) -> Option<xbox360::State> {
+        match self {
+            Self::Passthrough => None,
+            _ if self.presents_xbox360() => xbox360::State::parse(report),
+            Self::Ds4(_) => {
+                (report.first() == Some(&1)).then(|| playstation::ds4::usb_to_xbox(report))
+            }
+            Self::DualSense(_) => {
+                (report.first() == Some(&1)).then(|| playstation::dualsense::usb_to_xbox(report))
+            }
+            Self::Switch(c) => Some(c.controls()),
+            Self::Xbox(_) | Self::Generic(_) | Self::Steam(_) | Self::Wii(_) => None,
+        }
+    }
+
+    /// Whether [`Self::identify`] can rumble it.
+    pub fn can_identify(&self) -> bool {
+        !matches!(self, Self::Passthrough | Self::Generic(_))
+    }
+
+    /// Identify: starts (`on`) or stops a short rumble at a fixed strength,
+    /// through the device's own output, with the lights flashed where its
+    /// presentation sets them (afterwards the caller shows the player
+    /// number again, [`Self::show_player`]). `dev` and `outputs` are the
+    /// device's tunnel number and its node's channel. Returns false if it
+    /// can't rumble (generic gamepads, passthrough).
+    pub fn identify(&mut self, on: bool, dev: u8, outputs: &Sender<Message>) -> bool {
+        match self {
+            Self::Xbox(_) => xbox::identify(dev, outputs, on),
+            Self::Ds4(c) => c.identify(on),
+            Self::DualSense(c) => c.identify(on),
+            Self::Switch(c) => c.identify(on),
+            Self::Steam(c) => c.identify(on),
+            Self::Wii(c) => c.identify(on),
+            Self::Passthrough | Self::Generic(_) => return false,
+        }
+        true
+    }
+
+    fn convert(&mut self, report: Vec<u8>) -> Option<(u8, Vec<u8>)> {
         match self {
             Self::Passthrough => Some((passthrough::IN_ENDPOINT, report)),
             Self::Xbox(converter) => converter.input(&report),
@@ -320,15 +415,15 @@ pub fn build(
     if !chosen_passthrough(dev, choices) {
         if let Some(converter) = xbox::Converter::for_device(dev) {
             return Ok(Presented {
-                device: xbox::device(dev, outputs)?,
+                device: xbox::device(dev, outputs, choices.tuning.clone())?,
                 converter: Converter::Xbox(Box::new(converter)),
             });
         }
         if playstation::ds4::matches(dev) {
             let (device, converter) = if choices.xbox360 {
-                playstation::ds4::build_xbox360(dev, outputs)?
+                playstation::ds4::build_xbox360(dev, outputs, choices.tuning.clone())?
             } else {
-                playstation::ds4::build(dev, outputs)?
+                playstation::ds4::build(dev, outputs, choices.tuning.clone())?
             };
             return Ok(Presented {
                 device,
@@ -337,9 +432,9 @@ pub fn build(
         }
         if playstation::dualsense::matches(dev) {
             let (device, converter) = if choices.xbox360 {
-                playstation::dualsense::build_xbox360(dev, outputs)?
+                playstation::dualsense::build_xbox360(dev, outputs, choices.tuning.clone())?
             } else {
-                playstation::dualsense::build(dev, outputs)?
+                playstation::dualsense::build(dev, outputs, choices.tuning.clone())?
             };
             return Ok(Presented {
                 device,
@@ -347,22 +442,28 @@ pub fn build(
             });
         }
         if let Some(role) = switch::role(dev) {
-            let (device, converter) =
-                switch::build(dev, role, choices.joycon_single, choices.xbox360, outputs)?;
+            let (device, converter) = switch::build(
+                dev,
+                role,
+                choices.joycon_single,
+                choices.xbox360,
+                outputs,
+                choices.tuning.clone(),
+            )?;
             return Ok(Presented {
                 device,
                 converter: Converter::Switch(Box::new(converter)),
             });
         }
         if let Some(model) = steam::model(dev) {
-            let (device, converter) = steam::build(dev, model, outputs)?;
+            let (device, converter) = steam::build(dev, model, outputs, choices.tuning.clone())?;
             return Ok(Presented {
                 device,
                 converter: Converter::Steam(Box::new(converter)),
             });
         }
         if wii::matches(dev) {
-            let (device, converter) = wii::build(dev, outputs)?;
+            let (device, converter) = wii::build(dev, outputs, choices.tuning.clone())?;
             return Ok(Presented {
                 device,
                 converter: Converter::Wii(Box::new(converter)),
@@ -564,6 +665,52 @@ mod tests {
                 dev.name
             );
         }
+    }
+
+    #[test]
+    fn nintendo_face_buttons_and_the_dead_zone_follow_the_tuning() {
+        let wii = dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD);
+        let mut presented = presented(&wii, false);
+        // Report 0x34: left stick a little right of centre, A (the right
+        // face button) held; buttons are low-active.
+        let mut report = vec![0x34, 0, 0];
+        report.extend_from_slice(&[0x40, 0x08, 0, 0x08, 0, 0x08, 0, 0x08, 0xFF, !0x10, 0xFF]);
+        let mut read = |tuning: Tuning| {
+            let (_, out) = presented.converter.input(report.clone(), tuning).unwrap();
+            let state = xbox360::State::parse(&out).unwrap();
+            assert_eq!(presented.converter.controls(&out), Some(state));
+            state
+        };
+        let by_position = read(Tuning::default());
+        assert_eq!(
+            by_position.buttons,
+            xbox360::button::B,
+            "A on the right is B"
+        );
+        assert_eq!(by_position.left_x, 2047);
+        let by_label = read(Tuning {
+            by_label: true,
+            deadzone: 10,
+            ..Tuning::default()
+        });
+        assert_eq!(by_label.buttons, xbox360::button::A, "A is A");
+        assert_eq!(by_label.left_x, 0, "inside the dead zone");
+        // Nothing to read in a passed-through device.
+        let keyboard = dev(0x046D, 0xB35B, "Keyboard", &KEYBOARD);
+        let mut through = presented_passthrough(&keyboard);
+        let tuned = Tuning {
+            by_label: true,
+            deadzone: 30,
+            ..Tuning::default()
+        };
+        let (_, out) = through.converter.input(vec![1, 2, 3], tuned).unwrap();
+        assert_eq!(out, vec![1, 2, 3]);
+        assert_eq!(through.converter.controls(&out), None);
+        assert!(!through.converter.identify(true, 1, &mpsc::channel().0));
+    }
+
+    fn presented_passthrough(dev: &DevConnected) -> Presented {
+        build(dev, mpsc::channel().0, &Choices::default()).unwrap()
     }
 
     #[test]

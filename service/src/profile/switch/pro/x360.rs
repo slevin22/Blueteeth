@@ -118,7 +118,8 @@ impl Pad {
     fn xbox_output(&mut self, data: &[u8], now: Instant) {
         match xbox360::parse_output(data) {
             Some(Output::Rumble { strong, weak }) => {
-                let frame = rumble::frame(strong, weak);
+                let tuning = self.tuning();
+                let frame = rumble::frame(tuning.motor(strong), tuning.motor(weak));
                 self.xbox_rumble = frame;
                 for half in &mut self.halves {
                     give_rumble(half, frame, now);
@@ -516,6 +517,59 @@ mod tests {
         rig.step(Duration::from_millis(60));
         assert!(rig.outputs(Role::Left).is_empty());
         assert!(rig.pad.wake_at(Role::Left).is_none());
+    }
+
+    #[test]
+    fn rumble_strength_scales_the_frame_and_identify_rumbles_at_its_own() {
+        use crate::profile::tuning::{Tuning, TuningCell};
+        let cell = TuningCell::new(Tuning {
+            rumble: 50,
+            ..Tuning::default()
+        });
+        let mut rig = Rig::new(Pad::new(true).with_tuning(cell.clone()));
+        rig.add(Role::Left, 1);
+        rig.add(Role::Right, 2);
+        rig.run();
+        rig.outputs(Role::Left);
+        rig.outputs(Role::Right);
+        rig.now += Duration::from_millis(50);
+        rig.pad
+            .xbox_output(&[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0], rig.now);
+        let half = rumble::frame(0x80, 0x40);
+        assert_eq!(&rig.outputs(Role::Left)[0][2..6], &half[..]);
+        rig.outputs(Role::Right);
+        // Off at 0 %.
+        cell.set(Tuning {
+            rumble: 0,
+            ..Tuning::default()
+        });
+        rig.now += Duration::from_millis(60);
+        rig.pad
+            .xbox_output(&[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0], rig.now);
+        let out = rig.outputs(Role::Left);
+        assert_eq!(&out[0][2..6], &rumble::frame(0, 0)[..]);
+        rig.outputs(Role::Right);
+
+        // Identify: both halves, at the identify speed whatever the
+        // strength, given again while it lasts, then stopped.
+        rig.now += Duration::from_millis(60);
+        rig.pad.identify(true, rig.now);
+        let frame = rumble::frame(200, 200);
+        let both = [frame, frame].concat();
+        for role in [Role::Left, Role::Right] {
+            let out = rig.outputs(role);
+            assert_eq!(&out[0][2..10], &both[..], "{role:?}");
+        }
+        rig.step(Duration::from_millis(60));
+        assert_eq!(&rig.outputs(Role::Left)[0][2..10], &both[..]);
+        rig.outputs(Role::Right);
+        rig.now += Duration::from_millis(10);
+        rig.pad.identify(false, rig.now);
+        rig.step(Duration::from_millis(60));
+        let out = rig.outputs(Role::Left);
+        assert_eq!(&out[0][2..10], &crate::profile::switch::NEUTRAL_RUMBLE);
+        rig.step(Duration::from_millis(60));
+        assert!(rig.outputs(Role::Left).is_empty(), "not given again");
     }
 
     #[test]

@@ -40,7 +40,9 @@ use log::warn;
 use super::playstation::lock;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
+use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
+use crate::xbox360;
 use link::{Event, Purpose, FULL_LEN};
 
 // =============================================================================
@@ -195,13 +197,15 @@ pub fn build(
     single: bool,
     xbox360: bool,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let single = single && role != Role::Whole;
     let pad = if single {
         pro::Pad::new_single()
     } else {
         pro::Pad::new(role != Role::Whole)
-    };
+    }
+    .with_tuning(tuning);
     let (pad, device) = if xbox360 {
         let product = match role {
             Role::Whole => "Pro Controller (Roamba)",
@@ -348,6 +352,23 @@ impl Converter {
         true
     }
 
+    /// Identify: rumbles the presented controller (both halves of a pair),
+    /// or stops it ([`pro::Pad::identify`]).
+    pub fn identify(&mut self, on: bool) {
+        lock(&self.pad).identify(on, Instant::now());
+    }
+
+    /// The presented controls as an Xbox 360 controller's, with the dead
+    /// zone ([`pro::Pad::controls`]).
+    pub fn controls(&self) -> xbox360::State {
+        lock(&self.pad).controls()
+    }
+
+    /// Whether it's presented as an Xbox 360 controller.
+    pub fn is_xbox360(&self) -> bool {
+        lock(&self.pad).is_xbox360()
+    }
+
     /// The Joy-Con pair this is part of, if it's a Joy-Con.
     pub fn pair(&self) -> Option<Pair> {
         (self.role != Role::Whole).then(|| Pair(self.pad.clone()))
@@ -488,6 +509,7 @@ impl Backend {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::profile::tuning::TuningCell;
     use crate::tunnel::message::Transport;
 
     pub fn switch_dev(dev: u8, product_id: u16, name: &str) -> DevConnected {
@@ -524,7 +546,15 @@ mod tests {
     fn a_pair_fills_and_empties() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
-        let (_device, converter) = build(&left, Role::Left, false, false, tx.clone()).unwrap();
+        let (_device, converter) = build(
+            &left,
+            Role::Left,
+            false,
+            false,
+            tx.clone(),
+            TuningCell::default(),
+        )
+        .unwrap();
         let pair = converter.pair().unwrap();
         assert!(!pair.has_room(Role::Left));
         assert!(pair.has_room(Role::Right));
@@ -547,7 +577,15 @@ mod tests {
         let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
         let mut right = switch_dev(1, JOYCON_R, "Joy-Con (R)");
         right.address[5] = 2;
-        let (_device, mut l) = build(&left, Role::Left, false, false, node_a).unwrap();
+        let (_device, mut l) = build(
+            &left,
+            Role::Left,
+            false,
+            false,
+            node_a,
+            TuningCell::default(),
+        )
+        .unwrap();
         let pair = l.pair().unwrap();
         let mut r = pair.join(&right, Role::Right, node_b);
         let drain = |rx: &Receiver<Message>| rx.try_iter().count();
@@ -590,7 +628,15 @@ mod tests {
     fn a_replaced_half_neither_drives_nor_leaves() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
-        let (_device, old) = build(&left, Role::Left, false, false, tx.clone()).unwrap();
+        let (_device, old) = build(
+            &left,
+            Role::Left,
+            false,
+            false,
+            tx.clone(),
+            TuningCell::default(),
+        )
+        .unwrap();
         let pair = old.pair().unwrap();
         let right = pair.join(
             &switch_dev(2, JOYCON_R, "Joy-Con (R)"),
@@ -636,13 +682,22 @@ mod tests {
                 "Xbox 360 controller, from Joy-Con",
             ),
         ] {
-            let (device, converter) = build(dev, role, single, true, tx.clone()).unwrap();
+            let (device, converter) =
+                build(dev, role, single, true, tx.clone(), TuningCell::default()).unwrap();
             let exported = device.exported("1-1", 1, 1);
             assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
             assert_eq!(converter.family(), family);
         }
         // A pair keeps its first half's choice.
-        let (_device, converter) = build(&left, Role::Left, false, true, tx.clone()).unwrap();
+        let (_device, converter) = build(
+            &left,
+            Role::Left,
+            false,
+            true,
+            tx.clone(),
+            TuningCell::default(),
+        )
+        .unwrap();
         let pair = converter.pair().unwrap();
         let joined = pair.join_as(&right, Role::Right, tx, false);
         assert!(pair.is_xbox360());

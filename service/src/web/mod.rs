@@ -45,6 +45,7 @@ use crate::tunnel::message::{DevConnected, Message};
 pub mod assets;
 pub mod backup;
 pub mod boards;
+pub mod devtools;
 pub mod diagnostics;
 pub mod http;
 pub mod identity;
@@ -156,6 +157,8 @@ pub struct Shared {
     room_wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     /// Reconnects asked for from the window, and Bluetooth drops under way.
     reconnects: Mutex<reconnect::Reconnects>,
+    /// Each device's tuning cell, and Identify requests.
+    device_tools: Mutex<devtools::DeviceTools>,
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
@@ -187,7 +190,7 @@ impl Shared {
         };
         model.set_player_rules(config.player_rules());
         let players_epoch = model.players_epoch.clone();
-        Self {
+        let shared = Self {
             model: Mutex::new(model),
             node_outputs: Mutex::new(HashMap::new()),
             update_requests: Mutex::new(HashMap::new()),
@@ -201,13 +204,16 @@ impl Shared {
             rooms: Mutex::new(rooms::Rooms::default()),
             room_wake: Mutex::new(None),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
+            device_tools: Mutex::new(devtools::DeviceTools::default()),
             presentation_epoch: AtomicU64::new(0),
             players_epoch,
             config: Mutex::new(config),
             config_path,
             logs,
             started: SystemTime::now(),
-        }
+        };
+        shared.apply_log_settings(&shared.config());
+        shared
     }
 
     /// Remembers a connected device's own name, and saves the names file
@@ -249,7 +255,10 @@ impl Shared {
     /// for this device's VID:PID when its own settings ask for it.
     #[must_use]
     pub fn choices_for(&self, cli: &Choices, dev: &DevConnected) -> Choices {
-        choices_for(&self.config(), cli, dev)
+        let config = self.config();
+        let mut choices = choices_for(&config, cli, dev);
+        choices.tuning = self.tuning_cell(&address_text(&dev.address), &config);
+        choices
     }
 
     /// A node's thread is running: frames for it go to `outputs`.
@@ -416,10 +425,12 @@ impl Shared {
     }
 
     /// The settings changed: the player slots follow the new rules (slot
-    /// count, the rules, pinned devices). Takes the settings already
-    /// locked, as the caller has them.
+    /// count, the rules, pinned devices), and so do the controller tuning,
+    /// log detail and log files ([`Self::live_settings_changed`]). Takes the
+    /// settings already locked, as the caller has them.
     pub fn player_rules_changed(&self, config: &Config) {
         self.model().set_player_rules(config.player_rules());
+        self.live_settings_changed(config);
     }
 
     /// How many times the player slots have changed: node threads compare

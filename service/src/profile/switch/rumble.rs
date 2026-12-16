@@ -55,13 +55,48 @@ pub fn frame(strong: u8, weak: u8) -> [u8; 4] {
     ]
 }
 
+/// One actuator's HD rumble frame with both bands' amplitudes at
+/// `percent` (0-100) of what they were, frequencies kept: the rumble
+/// strength setting. Frames that aren't in the usual two-band form (low
+/// amplitude byte below 0x40) are left as they are, unless `percent` is 0,
+/// which stops the actuator.
+pub fn scale_frame(frame: [u8; 4], percent: u8) -> [u8; 4] {
+    if percent >= 100 {
+        return frame;
+    }
+    if frame[3] < 0x40 {
+        return if percent == 0 { frame_off() } else { frame };
+    }
+    let scaled = |code: u8| {
+        let amplitude = u32::from(AMPLITUDE[usize::from(code.min(100))]);
+        nearest(amplitude * u32::from(percent) / 100)
+    };
+    let high = scaled(frame[1] >> 1);
+    let low = scaled(((frame[3] - 0x40) << 1) | (frame[2] >> 7));
+    [
+        frame[0],
+        (high << 1) | (frame[1] & 0x01),
+        (frame[2] & 0x7F) | ((low & 0x01) << 7),
+        0x40 + (low >> 1),
+    ]
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
 
 /// The amplitude code nearest to a motor speed taken as a fraction of full.
 fn code(speed: u8) -> u8 {
-    let wanted = u32::from(speed) * 10_000 / 255;
+    nearest(u32::from(speed) * 10_000 / 255)
+}
+
+/// A stopped actuator's frame.
+fn frame_off() -> [u8; 4] {
+    frame(0, 0)
+}
+
+/// The amplitude code nearest to `wanted` (1/10000 of full).
+fn nearest(wanted: u32) -> u8 {
     let mut best = 0u8;
     let mut best_gap = u32::MAX;
     for (code, amplitude) in (0u8..).zip(AMPLITUDE) {
@@ -106,6 +141,24 @@ mod tests {
         let speed = (1121u32 * 255 / 10_000) as u8;
         assert_eq!(code(speed), 15);
         assert_eq!(frame(speed, 0)[2..], [0xC0, 0x47]);
+    }
+
+    #[test]
+    fn scaling_a_frame_scales_both_amplitudes_and_keeps_frequencies() {
+        let full = frame(255, 255);
+        assert_eq!(scale_frame(full, 100), full);
+        // Code 100 at half is amplitude 0.5014: code 68 on both bands.
+        assert_eq!(scale_frame(full, 50), frame(128, 128));
+        assert_eq!(scale_frame(full, 0), frame(0, 0));
+        assert_eq!(scale_frame(frame(255, 0), 50), frame(128, 0));
+        // Another frequency (byte 0, the high band's top bit, the low band's
+        // 7 bits) is kept.
+        let odd = [0x5A, 0xC9, 0x3F, 0x72];
+        let half = scale_frame(odd, 50);
+        assert_eq!((half[0], half[1] & 1, half[2] & 0x7F), (0x5A, 1, 0x3F));
+        // Not the usual form: kept, or stopped at 0 %.
+        assert_eq!(scale_frame([1, 2, 3, 4], 50), [1, 2, 3, 4]);
+        assert_eq!(scale_frame([1, 2, 3, 4], 0), frame(0, 0));
     }
 
     #[test]

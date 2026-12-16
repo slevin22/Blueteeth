@@ -148,6 +148,25 @@ impl State {
         report[12..14].copy_from_slice(&self.right_y.to_le_bytes());
         report
     }
+
+    /// The state an input report carries, as [`Self::report`] makes it.
+    /// `None` if it isn't one.
+    #[must_use]
+    pub fn parse(report: &[u8]) -> Option<Self> {
+        if report.len() < REPORT_LEN || report[0] != INPUT_MESSAGE {
+            return None;
+        }
+        let word = |at: usize| [report[at], report[at + 1]];
+        Some(Self {
+            buttons: u16::from_le_bytes(word(2)),
+            left_trigger: report[4],
+            right_trigger: report[5],
+            left_x: i16::from_le_bytes(word(6)),
+            left_y: i16::from_le_bytes(word(8)),
+            right_x: i16::from_le_bytes(word(10)),
+            right_y: i16::from_le_bytes(word(12)),
+        })
+    }
 }
 
 /// Decodes a message the host sent on the OUT endpoint. `None` for
@@ -252,6 +271,8 @@ mod tests {
             [0xFF, 0xFF, 0x34, 0x12, 0x00, 0x80, 0xFF, 0x7F]
         );
         assert_eq!(report[14..], [0; 6]);
+        assert_eq!(State::parse(&report), Some(state));
+        assert_eq!(State::parse(&report[..19]), None);
     }
 
     #[test]

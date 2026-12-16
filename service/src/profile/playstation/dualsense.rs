@@ -51,6 +51,7 @@ use super::{address_le, ideal_calibration, lock, put_crc, seed, xbox_state, SONY
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
+use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 use crate::usbip::InterfaceClass;
 use crate::xbox360::{self, Output};
@@ -143,6 +144,8 @@ const CRC_LEN: usize = 4;
 /// centre), then all five, the outer two, the inner three, and the left
 /// four.
 const PLAYER_LEDS: [u8; 8] = [0x04, 0x0A, 0x15, 0x1B, 0x1F, 0x11, 0x0E, 0x0F];
+/// Every player LED, while Identify runs.
+const IDENTIFY_LEDS: u8 = 0x1F;
 
 /// Feature writes dropped with a log line: pairing, firmware update.
 const NEVER_FORWARDED: [u8; 3] = [0x0A, 0xF4, 0xF5];
@@ -207,6 +210,8 @@ struct Shared {
     player: Option<Vec<u8>>,
     /// Bluetooth output sequence number, 0-15.
     seq: u8,
+    /// The rumble strength.
+    tuning: TuningCell,
 }
 
 /// Converts a DualSense's Bluetooth reports to the wired DualSense's.
@@ -251,6 +256,7 @@ pub fn matches(dev: &DevConnected) -> bool {
 pub fn build(
     dev: &DevConnected,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let interval = if dev.product_id == EDGE {
         EDGE_INTERVAL_MS
@@ -285,7 +291,7 @@ pub fn build(
         ],
         report_descriptors: vec![(0, REPORT_DESCRIPTOR.to_vec())],
     };
-    let shared = new_shared(dev, outputs);
+    let shared = new_shared(dev, outputs, tuning);
     let handler = Handler {
         address: dev.address,
         shared: shared.clone(),
@@ -306,8 +312,9 @@ pub fn build(
 pub fn build_xbox360(
     dev: &DevConnected,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
-    let shared = new_shared(dev, outputs);
+    let shared = new_shared(dev, outputs, tuning);
     let product = if dev.product_id == EDGE {
         "DualSense Edge (Roamba)"
     } else {
@@ -320,7 +327,11 @@ pub fn build_xbox360(
     Ok((device, Converter::new(shared, true)))
 }
 
-fn new_shared(dev: &DevConnected, outputs: Sender<Message>) -> Arc<Mutex<Shared>> {
+fn new_shared(
+    dev: &DevConnected,
+    outputs: Sender<Message>,
+    tuning: TuningCell,
+) -> Arc<Mutex<Shared>> {
     Arc::new(Mutex::new(Shared {
         dev: dev.dev,
         outputs,
@@ -329,6 +340,7 @@ fn new_shared(dev: &DevConnected, outputs: Sender<Message>) -> Arc<Mutex<Shared>
         last_output: None,
         player: None,
         seq: 0,
+        tuning,
     }))
 }
 
@@ -424,7 +436,7 @@ impl Converter {
             shared.send(&usb);
         }
         if let Some(usb) = shared.last_output.clone() {
-            shared.send(&usb);
+            shared.send_host(&usb);
         }
     }
 
@@ -445,6 +457,34 @@ impl Converter {
         shared.send(&usb);
         shared.player = Some(usb);
         true
+    }
+
+    /// Identify: rumbles the pad (`on`) or stops it, and as the wired
+    /// DualSense also lights every player LED and turns the light bar white,
+    /// then gives back the player number's lights and the host's last
+    /// output. At a fixed strength, through the same output as the host's.
+    pub fn identify(&mut self, on: bool) {
+        let mut shared = lock(&self.shared);
+        let mut usb = shared.rumble_output(if on {
+            crate::profile::IDENTIFY_SPEED
+        } else {
+            0
+        });
+        if on && !self.xbox360 {
+            usb[output::VALID_FLAG1] = output::LIGHTBAR_COLOUR | output::PLAYER_INDICATOR;
+            usb[output::PLAYER_LEDS] = IDENTIFY_LEDS;
+            usb[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&[0xFF; 3]);
+        }
+        shared.send(&usb);
+        if on {
+            return;
+        }
+        if let Some(player) = shared.player.clone().filter(|_| !self.xbox360) {
+            shared.send(&player);
+        }
+        if let Some(host) = shared.last_output.clone() {
+            shared.send_host(&host);
+        }
     }
 
     /// Sends an output that makes the pad send full reports and fades out
@@ -496,7 +536,7 @@ pub fn neutral() -> (u8, Vec<u8>) {
 
 /// The Xbox 360 controls in a USB 0x01 report (sticks, L2, R2, counter,
 /// then three button bytes).
-fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
+pub(crate) fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
     let byte = |i: usize| usb.get(i).copied().unwrap_or(0);
     xbox_state(
         [byte(1), byte(2), byte(3), byte(4)],
@@ -625,6 +665,14 @@ impl Shared {
     /// with the rumble flags SDL uses for the pad's firmware; sent on if it
     /// changed.
     fn rumble(&mut self, strong: u8, weak: u8) {
+        let mut usb = self.rumble_output(strong);
+        usb[output::WEAK_MOTOR] = weak;
+        self.host_output(&usb);
+    }
+
+    /// A USB output that sets only the motors, both to `speed`, with the
+    /// rumble flags SDL uses for the pad's firmware.
+    fn rumble_output(&self, speed: u8) -> Vec<u8> {
         let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
         usb[0] = report::USB_OUTPUT;
         if !self.firmware_has_rumble_v2() {
@@ -632,9 +680,9 @@ impl Shared {
             usb[output::VALID_FLAG0] = output::HAPTICS_SELECT;
         }
         usb[output::VALID_FLAG2] = output::RUMBLE_V2;
-        usb[output::WEAK_MOTOR] = weak;
-        usb[output::STRONG_MOTOR] = strong;
-        self.host_output(&usb);
+        usb[output::WEAK_MOTOR] = speed;
+        usb[output::STRONG_MOTOR] = speed;
+        usb
     }
 
     /// An output report from the host: sent on if it changed.
@@ -643,7 +691,19 @@ impl Shared {
             return;
         }
         self.last_output = Some(usb.to_vec());
-        self.send(usb);
+        self.send_host(usb);
+    }
+
+    /// Sends the host's output with its motors at the rumble strength.
+    fn send_host(&mut self, usb: &[u8]) {
+        let mut usb = usb.to_vec();
+        let tuning = self.tuning.get();
+        for motor in [output::WEAK_MOTOR, output::STRONG_MOTOR] {
+            if let Some(speed) = usb.get_mut(motor) {
+                *speed = tuning.motor(*speed);
+            }
+        }
+        self.send(&usb);
     }
 }
 
@@ -678,7 +738,7 @@ mod tests {
 
     fn built() -> (VirtualDevice, Converter, Handler, mpsc::Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
-        let (device, converter) = build(&dualsense(DUALSENSE), tx).unwrap();
+        let (device, converter) = build(&dualsense(DUALSENSE), tx, TuningCell::default()).unwrap();
         let handler = Handler {
             address: dualsense(DUALSENSE).address,
             shared: converter.shared.clone(),
@@ -812,7 +872,8 @@ mod tests {
     #[test]
     fn as_xbox360_reads_the_controls_and_sends_only_rumble() {
         let (tx, rx) = mpsc::channel();
-        let (device, mut converter) = build_xbox360(&dualsense(EDGE), tx).unwrap();
+        let (device, mut converter) =
+            build_xbox360(&dualsense(EDGE), tx, TuningCell::default()).unwrap();
         let exported = device.exported("1-1", 1, 1);
         assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
         assert_eq!(converter.family(), "Xbox 360 controller, from DualSense");
@@ -864,6 +925,57 @@ mod tests {
         let bt = &sent(&rx)[0];
         assert_eq!(&bt[3..7], &[0x00, 0x00, 0x00, 0x00]);
         assert_eq!(bt[41], output::RUMBLE_V2);
+    }
+
+    #[test]
+    fn rumble_strength_scales_the_hosts_motors_and_changes_at_once() {
+        let (_device, converter, mut handler, rx) = built();
+        sent(&rx);
+        let half = crate::profile::tuning::Tuning {
+            rumble: 50,
+            ..crate::profile::tuning::Tuning::default()
+        };
+        lock(&converter.shared).tuning.set(half);
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(0x80, 0xFF));
+        let bt = &sent(&rx)[0];
+        // Weak 0x80 → 0x40, strong 0xFF → 0x80; the light bar as the host set it.
+        assert_eq!(&bt[5..7], &[0x40, 0x80]);
+        assert_eq!(bt[48], 0xFF);
+        assert!(crc_ok(seed::OUTPUT, bt));
+        // As an Xbox 360 controller, at 0 %: nothing moves.
+        let (tx, rx) = mpsc::channel();
+        let off = TuningCell::new(crate::profile::tuning::Tuning { rumble: 0, ..half });
+        let (_device, xbox) = build_xbox360(&dualsense(DUALSENSE), tx, off).unwrap();
+        sent(&rx);
+        let mut handler = XboxHandler {
+            shared: xbox.shared.clone(),
+        };
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0xFF, 0, 0, 0]);
+        assert_eq!(&sent(&rx)[0][5..7], &[0, 0]);
+    }
+
+    #[test]
+    fn identify_rumbles_lights_everything_then_gives_the_lights_back() {
+        let (_device, mut converter, mut handler, rx) = built();
+        converter.show_player(1);
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(0, 0));
+        sent(&rx);
+        converter.identify(true);
+        let on = sent(&rx);
+        assert_eq!(on.len(), 1);
+        // Motors at the identify speed, all five LEDs, a white light bar.
+        assert_eq!(&on[0][5..7], &[200, 200]);
+        assert_eq!(on[0][41], output::RUMBLE_V2);
+        assert_eq!(on[0][46], 0x1F);
+        assert_eq!(&on[0][47..50], &[0xFF; 3]);
+        converter.identify(false);
+        let off = sent(&rx);
+        // Motors off, player 1's lights, then the host's own output.
+        assert_eq!(off.len(), 3);
+        assert_eq!(&off[0][5..7], &[0, 0]);
+        assert_eq!(off[1][46], 0x04);
+        assert_eq!(off[2][48], 0xFF);
+        assert!(off.iter().all(|bt| crc_ok(seed::OUTPUT, bt)));
     }
 
     #[test]
@@ -924,7 +1036,8 @@ mod tests {
         assert_eq!(again[1][48], 0xFF, "the host's green");
         // As an Xbox 360 controller the lights are left alone.
         let (tx, rx) = mpsc::channel();
-        let (_device, mut xbox) = build_xbox360(&dualsense(DUALSENSE), tx).unwrap();
+        let (_device, mut xbox) =
+            build_xbox360(&dualsense(DUALSENSE), tx, TuningCell::default()).unwrap();
         sent(&rx);
         assert!(!xbox.show_player(1));
         assert!(sent(&rx).is_empty());

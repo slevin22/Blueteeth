@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::playstation::lock;
+use super::tuning::TuningCell;
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
@@ -196,6 +197,8 @@ pub struct Converter {
 /// The host side: rumble.
 struct Handler {
     writer: Arc<Mutex<Writer>>,
+    /// The rumble strength.
+    tuning: TuningCell,
 }
 
 // =============================================================================
@@ -223,6 +226,7 @@ pub fn build(
     dev: &DevConnected,
     model: Model,
     outputs: Sender<Message>,
+    tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let now = Instant::now();
     let mut writer = Writer {
@@ -244,6 +248,7 @@ pub fn build(
     };
     let handler = Handler {
         writer: writer.clone(),
+        tuning,
     };
     let device = xbox360::device(product, &passthrough::serial(dev), Box::new(handler))?;
     let converter = Converter {
@@ -275,6 +280,13 @@ impl Converter {
     /// When [`Self::tick`] next has something to do.
     pub fn wake_at(&self) -> Option<Instant> {
         lock(&self.writer).wake_at()
+    }
+
+    /// Identify: buzzes the pads (`on`) or stops, at a fixed strength,
+    /// through the same writes as the host's rumble.
+    pub fn identify(&mut self, on: bool) {
+        let speed = if on { super::IDENTIFY_SPEED } else { 0 };
+        lock(&self.writer).set_rumble(speed, speed, Instant::now());
     }
 
     /// Short name of the presentation, for logs.
@@ -598,7 +610,8 @@ impl Writer {
 impl DeviceHandler for Handler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         if let Some(Output::Rumble { strong, weak }) = xbox360::parse_output(data) {
-            lock(&self.writer).set_rumble(strong, weak, Instant::now());
+            let tuning = self.tuning.get();
+            lock(&self.writer).set_rumble(tuning.motor(strong), tuning.motor(weak), Instant::now());
         }
     }
 }
@@ -646,9 +659,11 @@ mod tests {
     fn built(product_id: u16) -> (Converter, Handler, mpsc::Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
         let dev = steam(product_id);
-        let (_device, converter) = build(&dev, model(&dev).unwrap(), tx).unwrap();
+        let (_device, converter) =
+            build(&dev, model(&dev).unwrap(), tx, TuningCell::default()).unwrap();
         let handler = Handler {
             writer: converter.writer.clone(),
+            tuning: TuningCell::default(),
         };
         (converter, handler, rx)
     }
@@ -824,5 +839,28 @@ mod tests {
         let stop = drain(&mut converter, &rx);
         assert_eq!(stop.len(), 1);
         assert_eq!(&stop[0].1[4..], &[0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rumble_strength_scales_the_motors_and_identify_ignores_it() {
+        use crate::profile::tuning::Tuning;
+        let (mut converter, mut handler, rx) = built(0x1303);
+        writes(&rx);
+        handler.tuning.set(Tuning {
+            rumble: 50,
+            ..Tuning::default()
+        });
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 255, 128, 0, 0, 0]);
+        let sent = drain(&mut converter, &rx);
+        assert_eq!(sent[0].1, vec![0x80, 0, 0, 0, 0x80, 0x80, 0, 0x40, 0x40, 0]);
+        let (mut converter, _handler, rx) = built(0x1303);
+        writes(&rx);
+        converter.identify(true);
+        let sent = drain(&mut converter, &rx);
+        assert_eq!(sent[0].1, vec![0x80, 0, 0, 0, 0xC8, 0xC8, 0, 0xC8, 0xC8, 0]);
+        converter.identify(false);
+        converter.tick(Instant::now() + Duration::from_secs(1));
+        let sent = writes(&rx);
+        assert_eq!(&sent[0].1[4..], &[0, 0, 0, 0, 0, 0]);
     }
 }
