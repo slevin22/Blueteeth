@@ -49,9 +49,14 @@ const DEFAULT_MAX_DEVICES: u8 = 5;
 /// A Wi-Fi scan with no result after this long is given up on.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a node restarting into an update has to come back
+/// How long a node restarting into an update over USB has to come back
 /// (docs/ota.md §5).
 pub const UPDATE_RESTART_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The same over Wi-Fi: rejoining can take several tries, and the node
+/// keeps a new image on trial for up to three minutes (`OTA_TRIAL_MS` in
+/// firmware/src/ota.c), so it gets that long, and a little more.
+pub const UPDATE_RESTART_TIMEOUT_WIFI: Duration = Duration::from_secs(190);
 
 /// How long a node back on new firmware is watched before the update counts
 /// as done: the image runs on trial and the node can still roll back for up
@@ -133,6 +138,21 @@ pub struct NodeUpdate {
     /// While confirming: the node's link dropped and it hasn't said `HELLO`
     /// since, so which firmware it runs isn't known.
     pub away: bool,
+    /// It started over Wi-Fi, so restarting may take longer
+    /// ([`UPDATE_RESTART_TIMEOUT_WIFI`]).
+    pub over_wifi: bool,
+}
+
+impl NodeUpdate {
+    /// How long the node has to come back after restarting into it.
+    #[must_use]
+    pub fn restart_timeout(&self) -> Duration {
+        if self.over_wifi {
+            UPDATE_RESTART_TIMEOUT_WIFI
+        } else {
+            UPDATE_RESTART_TIMEOUT
+        }
+    }
 }
 
 /// What a node's `HELLO` meant for its update.
@@ -400,7 +420,7 @@ impl Model {
             )
         };
         match update.phase {
-            UpdatePhase::Restarting(since) if since.elapsed() <= UPDATE_RESTART_TIMEOUT => {
+            UpdatePhase::Restarting(since) if since.elapsed() <= update.restart_timeout() => {
                 if firmware == update.version {
                     update.phase = UpdatePhase::Confirming(now);
                     update.away = false;
@@ -451,13 +471,16 @@ impl Model {
 
     /// An update to `version` (`size` bytes) is starting for a node.
     pub fn update_started(&mut self, serial: &str, version: [u8; 3], size: u32) {
-        self.node_mut(serial).update = Some(NodeUpdate {
+        let node = self.node_mut(serial);
+        let over_wifi = node.link == Link::Wifi;
+        node.update = Some(NodeUpdate {
             phase: UpdatePhase::Sending,
             version,
             size,
             sent: 0,
             error: None,
             away: false,
+            over_wifi,
         });
     }
 
@@ -1290,8 +1313,8 @@ fn board_json(board: &NodeBoard) -> Value {
 
 /// A node's `update` object in the state: `state` is `idle`, `sending`,
 /// `verifying`, `restarting`, `confirming`, `done` or `failed`; `percent` is
-/// how much is written. A node restarting for longer than
-/// [`UPDATE_RESTART_TIMEOUT`] shows as failed; one confirming is done once
+/// how much is written. A node restarting for longer than its
+/// [`NodeUpdate::restart_timeout`] shows as failed; one confirming is done once
 /// [`UPDATE_CONFIRM_WINDOW`] has passed with it still on the new firmware.
 #[must_use]
 pub fn update_json(node: &NodeState, now: Instant) -> Value {
@@ -1346,13 +1369,16 @@ fn update_view(node: &NodeState, now: Instant) -> Option<(&'static str, Option<S
         UpdatePhase::Sending => ("sending", None),
         UpdatePhase::Verifying => ("verifying", None),
         UpdatePhase::Restarting(since)
-            if now.saturating_duration_since(since) <= UPDATE_RESTART_TIMEOUT =>
+            if now.saturating_duration_since(since) <= update.restart_timeout() =>
         {
             ("restarting", None)
         }
         UpdatePhase::Restarting(_) => (
             "failed",
-            Some("The node didn't come back within 30 s after restarting".to_owned()),
+            Some(format!(
+                "The node didn't come back within {} s after restarting",
+                update.restart_timeout().as_secs()
+            )),
         ),
         UpdatePhase::Confirming(since) => {
             let waited = now.saturating_duration_since(since);
@@ -1360,7 +1386,7 @@ fn update_view(node: &NodeState, now: Instant) -> Option<(&'static str, Option<S
                 ("confirming", None)
             } else if node_on_new_firmware(node) {
                 ("done", None)
-            } else if waited <= UPDATE_CONFIRM_WINDOW + UPDATE_RESTART_TIMEOUT {
+            } else if waited <= UPDATE_CONFIRM_WINDOW + update.restart_timeout() {
                 // It went away while confirming: wait a little for it to
                 // say which firmware it came back on.
                 ("confirming", None)
@@ -2220,6 +2246,31 @@ mod tests {
         assert_eq!(option(1), "none");
         assert_eq!(option(2), "native");
     }
+    #[test]
+    fn a_node_updating_over_wifi_has_its_trial_time_to_come_back() {
+        let config = Config::default();
+        let service = json!({});
+        let update = |model: &Model, at: Instant| {
+            model.state_json(&config, &service, at)["nodes"][0]["update"].clone()
+        };
+        let mut model = Model::default();
+        model.node_found("N1", Link::Wifi);
+        model.node_hello("N1", [0, 9, 0], 1, 5);
+        model.update_started("N1", [0, 9, 1], 2000);
+        let restarted = Instant::now();
+        model.update_phase("N1", UpdatePhase::Restarting(restarted));
+        model.node_stopped("N1");
+        // 38 s to rejoin Wi-Fi (node A, 2026-12-16) is still restarting.
+        let rejoining = restarted + Duration::from_secs(38);
+        assert_eq!(update(&model, rejoining)["state"], "restarting");
+        let late = restarted + UPDATE_RESTART_TIMEOUT_WIFI + Duration::from_secs(1);
+        assert_eq!(update(&model, late)["state"], "failed");
+        assert!(update(&model, late)["error"]
+            .as_str()
+            .unwrap()
+            .contains("190 s"));
+    }
+
     #[test]
     fn updates_end_done_rolled_back_failed_or_timed_out() {
         let config = Config::default();

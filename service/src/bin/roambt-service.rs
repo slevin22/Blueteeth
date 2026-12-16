@@ -2102,6 +2102,14 @@ fn run_session(
     result
 }
 
+/// Whether `serial` is listed in `ROAMBT_WIFI_ONLY` (comma-separated): a
+/// troubleshooting switch that leaves the node's USB link closed, so it
+/// can be reached over Wi-Fi (console `link wifi`) with its console still
+/// open on USB.
+fn wifi_only(serial: &str) -> bool {
+    std::env::var("ROAMBT_WIFI_ONLY").is_ok_and(|list| list.split(',').any(|s| s.trim() == serial))
+}
+
 /// Starts a thread for each node not already running.
 fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
     let nodes = match link::find_nodes() {
@@ -2115,6 +2123,9 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
         let Some(serial) = info.serial_number().map(str::to_owned) else {
             continue;
         };
+        if wifi_only(&serial) {
+            continue;
+        }
         // Computer ids are only ever main computers over the network.
         if computers::is_computer_id(&serial) {
             warn_once(&format!(
