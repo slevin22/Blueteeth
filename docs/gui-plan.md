@@ -354,14 +354,27 @@ The Network page and node "Connection" setting above are its UI.
   Each TCP connection starts with a nonce exchange; session keys come from HMAC-SHA256 over both
   nonces; every frame is then sealed with ChaCha20-Poly1305 and a counter nonce. A frame that
   fails to open closes the connection. Node side uses the Pico SDK's mbedTLS.
-- **Service crates needed (awaiting the owner's OK):** `chacha20poly1305`, `hmac`, `sha2`
-  (RustCrypto) and `getrandom` for keys and nonces.
-- **To do (owner request, 2026-12-16): scan for networks.** The Wi-Fi form should offer the
-  networks the node can see (name, signal, secured or open) instead of only a typed name. The
-  node scans with `cyw43_wifi_scan` on request over USB (a new message pair) and the window
-  lists the results; typing a hidden network's name stays possible.
+- **Service crates (approved 2026-12-16):** `chacha20poly1305`, `hmac`, `sha2` (RustCrypto)
+  and `getrandom` for keys and nonces.
+- **Scan for networks (done, node 0.8.3):** the Wi-Fi form lists the networks the node can see;
+  typing a hidden network's name stays possible. Joins try WPA2, WPA2/WPA3, then WPA3 (0.8.5).
 - **Measurement (M3c):** Bluetooth report latency with Wi-Fi off, joined and idle, and joined
   and busy, before the tunnel moves to Wi-Fi for real.
+- **First measurement (2026-12-16, node B, firmware 0.8.8, Xbox controller over BLE, PC also on
+  Wi-Fi).** Bluetooth to service, from `--stats`:
+
+  | Link | Median | p95 | Worst |
+  |---|---|---|---|
+  | USB | 0.4 ms | 1.0 ms | 2.6 ms |
+  | Wi-Fi | 16 ms | 45 ms | 90 ms |
+
+  Pings: PC → router 2–4 ms; PC → node B 5–149 ms with the controller on, 4–162 ms with it
+  off. So the delay is on the router ↔ node hop, and not caused by controller traffic. The
+  owner accepted this for now. Suspects, not yet told apart: the CYW43 still in power saving
+  (0.8.8 turns it off after joining and prints the mode, but this wasn't checked on the
+  console), or the node's continuous Bluetooth LE scanning taking the shared antenna. Test:
+  with the node on USB (Wi-Fi stays up), read the mode on the console and ping with
+  `radio off` and `radio on`.
 
 ## 8. Building it (later, after review)
 

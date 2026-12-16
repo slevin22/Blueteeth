@@ -81,13 +81,16 @@ const tasks=[
 ['done','Wi-Fi scan; WPA3 networks join (node 0.8.5)'],
 ['done','Paired Joy-Con 2s are remembered across restarts (node 0.8.6)'],
 ['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
-['now','Wi-Fi latency: 15 ms average vs about 1 ms on USB; measure and tune'],
+['done','Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now'],
+['now','OTA firmware updates: design, then build'],
+['wait','Start + Select shows as the Xbox button on the test page'],
 ['wait','Later: scan for Wi-Fi networks in the setup form']];
 const tests=[
 ['Wi-Fi coexistence (M3c)','Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy'],
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['cae6ce8','Node 0.8.8: Wi-Fi power saving kept off after joining'],
 ['d6f3d91','Node 0.8.7: Wi-Fi link stays up under controller traffic'],
 ['215f72f','Node 0.8.6: remember paired Switch 2 controllers'],
 ['acf6849','Node 0.8.5: join WPA3 networks'],
