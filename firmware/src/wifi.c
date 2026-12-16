@@ -53,6 +53,16 @@ static bool                   wifi_configured;
 static char                   wifi_ssid[WIFI_MAX_SSID + 1];
 static int                    wifi_last_status = CYW43_LINK_DOWN;
 static uint32_t               wifi_retry_at_ms;
+// Scans can't tell WPA2 from WPA3 (the driver reports both as RSN), so a
+// secured network is tried in each mode in turn; the one that works stays.
+static const uint32_t WIFI_AUTH_MODES[] = {
+    CYW43_AUTH_WPA2_MIXED_PSK,    // WPA2 (and WPA)
+    CYW43_AUTH_WPA3_WPA2_AES_PSK, // WPA2/WPA3 transition
+    CYW43_AUTH_WPA3_SAE_AES_PSK,  // WPA3 only
+};
+static const char *const WIFI_AUTH_NAMES[] = {"WPA2", "WPA2/WPA3", "WPA3"};
+enum { WIFI_AUTH_COUNT = sizeof WIFI_AUTH_MODES / sizeof WIFI_AUTH_MODES[0] };
+static int wifi_auth_try;
 static btstack_timer_source_t wifi_timer;
 static bool                   wifi_scanning;
 static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
@@ -111,7 +121,8 @@ static void wifi_join(void)
     ssid[network.ssid_length] = '\0';
     memcpy(password, network.password, network.password_length);
     password[network.password_length] = '\0';
-    uint32_t auth = network.password_length > 0 ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN;
+    bool     secured = network.password_length > 0;
+    uint32_t auth    = secured ? WIFI_AUTH_MODES[wifi_auth_try] : CYW43_AUTH_OPEN;
 
     memcpy(wifi_ssid, ssid, sizeof ssid);
     wifi_configured = true;
@@ -121,7 +132,7 @@ static void wifi_join(void)
     if (result != 0) {
         printf("[wifi] can't start joining \"%s\" (error %d)\n", wifi_ssid, result);
     } else {
-        printf("[wifi] joining \"%s\"\n", wifi_ssid);
+        printf("[wifi] joining \"%s\" (%s)\n", wifi_ssid, secured ? WIFI_AUTH_NAMES[wifi_auth_try] : "open");
     }
 }
 
@@ -190,6 +201,19 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
         if (status != wifi_last_status) {
             wifi_last_status = status;
+            uint32_t now     = btstack_run_loop_get_time_ms();
+            if (status < 0 && wifi_auth_try + 1 < WIFI_AUTH_COUNT) {
+                // Try the next security mode at once; report only the last
+                // mode's failure.
+                printf("[wifi] %s with %s; trying %s\n", wifi_status_text(status),
+                       WIFI_AUTH_NAMES[wifi_auth_try], WIFI_AUTH_NAMES[wifi_auth_try + 1]);
+                wifi_auth_try++;
+                wifi_retry_at_ms = now;
+                goto rejoin;
+            }
+            if (status < 0) {
+                wifi_auth_try = 0; // after a pause, start over from WPA2
+            }
             if (status == CYW43_LINK_UP) {
                 printf("[wifi] connected to \"%s\" as %s\n", wifi_ssid,
                        ip4addr_ntoa(netif_ip4_addr(&cyw43_state.netif[CYW43_ITF_STA])));
@@ -198,9 +222,10 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             }
             tunnel_node_wifi_changed();
             if (status < 0 || status == CYW43_LINK_DOWN) {
-                wifi_retry_at_ms = btstack_run_loop_get_time_ms() + WIFI_RETRY_MS;
+                wifi_retry_at_ms = now + WIFI_RETRY_MS;
             }
         }
+    rejoin:;
         bool failed = status < 0 || status == CYW43_LINK_DOWN;
         if (failed && (int32_t)(btstack_run_loop_get_time_ms() - wifi_retry_at_ms) >= 0) {
             wifi_join();
@@ -253,6 +278,7 @@ bool wifi_set(const char *ssid, const char *password)
     }
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_last_status = CYW43_LINK_DOWN;
+    wifi_auth_try    = 0;
     wifi_join();
     tunnel_node_wifi_changed();
     return true;
