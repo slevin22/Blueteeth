@@ -156,3 +156,26 @@ rpi-connect OTA code, Sming, the RP2350 datasheet §5.1.17 and the bootrom sourc
 - **Trial or not** comes from `boot_info.tbyb_and_update_info & BUY_PENDING`.
 - **Reads outside the running partition** go through `XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE`:
   the image hash check and BTstack's storage (`src/flash_bank.c`).
+
+## Over Wi-Fi: open problem (2026-12-16)
+
+Updating over Wi-Fi is unreliable; the window warns about it (the Update button stays). Over
+USB it works every time. What was found on node B, and what's fixed but not yet proven:
+
+- **Slow join after the restart.** The node tried WPA2, then WPA2/WPA3, then WPA3 (the
+  network's mode), several seconds each: ~40 s before it could reach the service, past the
+  one-minute trial, so 0.11.5 rolled back. 0.11.6 remembers the mode that worked and
+  stretches the trial to three minutes; with it, B came back on 0.11.6 after 116 s.
+- **First connections unanswered.** After joining, B's first 4 TCP connections got no answer
+  (89–113 s after start) and never showed in the service log, though ping worked. Not
+  explained yet; possibly the PC's neighbour cache marking the node unreachable while it
+  restarted. Next step: a packet capture (`pktmon`, needs an admin shell).
+- **Link dropped on a burst.** "receive buffer overflow" (fixed in 0.11.4) and "out of send
+  memory" with a Joy-Con's reports (fixed in 0.11.7, built, not installed).
+- **Silence until power-cycled** after 0.11.2's restart: 0.11.5's watchdog should restart a
+  node whose main loop stops; not yet seen.
+- Nodes now report why their Wi-Fi link closed at the next connection (LOG), which is how the
+  above was found. Console `link wifi` (0.11.3) forces the Wi-Fi tunnel on a node still on
+  USB, but the service refuses it while the USB link is open.
+
+Nodes now: A 0.11.5 (USB), B 0.11.6 (USB). 0.11.7 is built and committed.
