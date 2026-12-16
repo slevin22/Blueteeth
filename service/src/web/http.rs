@@ -258,7 +258,7 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     let lan = Arc::new(Lan::new(KeyStore::default_dir(), lan_port(port)));
     let window = Arc::new(Window::with_lan(shared, token, port, lan));
     if let Err(e) = super::lan_tls::supervise(window.clone()) {
-        warn!("window: can't watch \"Open this window from other devices\": {e}");
+        warn!("window: can't watch \"Open this window from phones and tablets\": {e}");
     }
     thread::Builder::new()
         .name("window".into())

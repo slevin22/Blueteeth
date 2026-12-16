@@ -1,6 +1,6 @@
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession } from '../api.js';
 import { h, mark, group, field, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
-import { wifiInfo, linkName } from '../wifi.js';
+import { wifiInfo, linkName, offlineText } from '../wifi.js';
 
 export default function network({ chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // main computers' links are in Computers below
@@ -19,8 +19,8 @@ export default function network({ chip }) {
   const links = h('div', { class: 'links' }, st.nodes.map((nd) => [
     h('span', { class: 'pcbox' }, 'This PC'),
     h('span', { class: 'wirecell' }, h('span', { class: 'wire ' + (!nd.plugged_in ? 'off' : wifiOn(nd) ? 'wifi' : 'usb'), 'aria-hidden': 'true' }),
-      h('span', { class: 'wirelbl' }, !nd.plugged_in ? linkName(nd) + ' · not reachable' : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
-    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), ' round trip'] : 'unreachable'))),
+      h('span', { class: 'wirelbl' }, !nd.plugged_in ? offlineText(nd) : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
+    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), ' round trip'] : 'offline'))),
   ]));
 
   const table = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
@@ -31,7 +31,7 @@ export default function network({ chip }) {
         h('td', { class: nd.wifi && nd.wifi.ssid ? '' : 'muted' }, nd.wifi && nd.wifi.ssid ? nd.wifi.ssid : '—'),
         h('td', { class: info.kind === 'bad' ? 'bad' : 'muted' }, info.short),
         h('td', { class: nd.wifi && nd.wifi.rssi != null ? 'mono' : 'muted' }, nd.wifi && nd.wifi.rssi != null ? dbm(nd.wifi.rssi) : '—'),
-        h('td', { class: 'mono' }, nd.plugged_in ? rt(nd) : 'not plugged in'));
+        h('td', { class: nd.plugged_in ? 'mono' : 'muted' }, nd.plugged_in ? rt(nd) : offlineText(nd)));
     }))));
 
   // Every Roamba service with this window sets up Wi-Fi from the Nodes page (features.wifi_setup).
@@ -49,13 +49,13 @@ export default function network({ chip }) {
 
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
     h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
-    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while another Roamba computer uses it, a join code is showing, or \u201cOpen this window from other devices\u201d is on.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while another Roamba computer uses it, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
     h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: n?.discovery, onPick: (v) => P({ discovery: v }), options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
     h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and computers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: n?.port, label: 'Port nodes and computers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) P({ port: x }); } })),
     h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
       h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'))),
-    h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Latency warning', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
-    h('div', null, h('p', { class: 'lbl' }, 'Open this window from other devices on the network'), group({ label: 'Open from the LAN', disabled: !set, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }),
+    h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }),
       h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Roamba at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards and adding computers stay on this PC.')));
 
   const comp = st.features?.computers && st.computers ? computers(st, set) : null;
@@ -102,10 +102,10 @@ function lanPanel(st) {
   const l = st.lan;
   if (!l || (!l.on && !l.running && LAN)) return null;
   const ui = store.ui;
-  const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Other devices');
+  const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Phone access');
   if (!l.on) {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from other devices\u201d in this page\u2019s Settings to use Roamba from a phone or tablet on your network.'));
+      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d in this page\u2019s Settings to use Roamba from a phone or tablet on your network.'));
   }
   const where = l.running
     ? h('div', { class: 'stack6' },
@@ -114,11 +114,11 @@ function lanPanel(st) {
         h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i)))),
       h('p', { class: 'note' }, 'The first time, the browser warns that the connection isn\u2019t private: the certificate is made by this PC, not by a company browsers know. Check that the fingerprint the warning page shows (under the certificate\u2019s details) is the one below, then choose to go on. It asks again only if this PC\u2019s address changes.'),
       h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
-    : notice(l.error ? 'Can\u2019t open to other devices: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
+    : notice(l.error ? 'Can\u2019t open to phones and tablets: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
 
   if (l.here === 'lan') {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm' }, 'This device is signed in. Signing other devices in, and seeing which are, is ' + ONLY_HERE.toLowerCase() + '.'),
+      h('p', { class: 'sm' }, 'This phone or tablet is signed in. Signing others in, and seeing which are, is ' + ONLY_HERE.toLowerCase() + '.'),
       h('button', { type: 'button', class: 'act self', onclick: () => signOut() }, 'Sign out this device'));
   }
 
@@ -163,7 +163,7 @@ function lanPanel(st) {
     h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan')),
     where,
     l.running ? signin : null,
-    h('h3', { class: 'h3 topgap12' }, 'Signed-in devices'),
+    h('h3', { class: 'h3 topgap12' }, 'Signed-in phones and tablets'),
     list);
 }
 
@@ -171,11 +171,11 @@ function lanPanel(st) {
 const STATE = {
   connected: ['nodeok', 'Connected'],
   connecting: ['weak', 'Connecting…'],
-  away: ['nodeoff', 'Away: its devices follow “When a computer is away”'],
+  away: ['nodeoff', 'Offline: its devices follow “When a computer is offline”'],
   refused: ['nodeoff', 'Refused: it removed this PC. Remove it here, then join again'],
 };
 const ROLE = {
-  alone: 'Only this PC. Add a computer to play some devices on another PC.',
+  alone: 'Only this PC. Add a computer to play some devices on another computer.',
   main: 'Main: nodes connect to this PC, and it plays some devices on the computers below.',
   joined: 'Joined: another Roamba computer plays some of its devices on this PC.',
   both: 'Main for the computers below, and joined to another.',
@@ -242,10 +242,10 @@ function computers(st, set) {
         h('option', { value: 'this', selected: comp?.default === 'this' }, 'This PC (' + c.this.name + ')'),
         joined.map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name))),
       h('p', { class: 'note' }, 'Unless a device picks its own on the Devices page. Changes apply at once.')),
-    h('div', null, h('p', { class: 'lbl' }, 'When a computer is away'),
-      group({ label: 'When a computer is away', disabled: !comp, value: comp?.when_away, onPick: (v) => patchSettings({ computers: { when_away: v } }, 'computers'),
+    h('div', null, h('p', { class: 'lbl' }, 'When a computer is offline'),
+      group({ label: 'When a computer is offline', disabled: !comp, value: comp?.when_away, onPick: (v) => patchSettings({ computers: { when_away: v } }, 'computers'),
         options: [['fallback', 'Play here'], ['wait', 'Wait for it']] }),
-      h('p', { class: 'note' }, 'Away: its link has been down longer than “Keep a dropped controller for”. Play here: its devices play on this PC until it’s back. Wait: they stay connected but play nowhere.')));
+      h('p', { class: 'note' }, 'Offline: its link has been down longer than “Keep a dropped controller for”. Play here: its devices play on this PC until it’s back. Wait: they stay connected but play nowhere.')));
 
   // The joined side: a code to type on main, shown once and held only in this page's memory.
   const code = ui.joinCode && join.open_s ? ui.joinCode : null;
@@ -255,14 +255,14 @@ function computers(st, set) {
     h('h3', { class: 'h3' }, 'Let another Roamba computer use this PC'),
     join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
       : code ? h('div', { class: 'stack6' },
-        h('p', { class: 'sm' }, 'On the main PC, open Roamba, then Network → Add a computer, and type:'),
+        h('p', { class: 'sm' }, 'On the main computer, open Roamba, then Network → Add a computer, and type:'),
         h('div', { class: 'wrap gap12 endalign' },
           h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode' }, code.code)),
           h('div', null, h('span', { class: 'lbl block' }, 'Address'), h('span', { class: 'mono strong' }, (code.address || join.address || 'this PC’s address') + port))),
         h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmss(join.open_s) + '.'),
         h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code'))
         : h('div', { class: 'stack6' },
-          h('p', { class: 'sm muted' }, 'Shows a code to type on the main PC. The main PC then sends this one the devices you pick for it, as if it were a node.'),
+          h('p', { class: 'sm muted' }, 'Shows a code to type on the main computer. The main computer then sends this one the devices you pick for it, as if it were a node.'),
           h('button', { type: 'button', class: 'pri self', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a join code'),
           LAN ? h('p', { class: 'note' }, ONLY_HERE + '.') : null),
     ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null,

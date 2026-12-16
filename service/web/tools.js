@@ -38,7 +38,7 @@ async function doExport() {
   ui.busy = true; ui.pairMsg = null; emit();
   const r = await post('/pairings/export', { passphrase: ui.pass1 }, 'tools:export');
   if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:export') }; emit(); return; }
-  const what = plural(r.count, 'pairing', 'pairings') + (r.identity ? ' and the shared Bluetooth identity' : '');
+  const what = plural(r.count, 'pairing', 'pairings') + (r.identity ? ' and the shared Bluetooth address' : '');
   closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Roamba can\'t recover it.' });
 }
 
@@ -50,7 +50,7 @@ async function doImport() {
   if (r.added) parts.push(plural(r.added, 'pairing', 'pairings') + ' added');
   if (r.replaced) parts.push(plural(r.replaced, 'pairing', 'pairings') + ' replaced by the file\'s');
   if (r.unchanged) parts.push(plural(r.unchanged, 'was', 'were') + ' already here');
-  const id = { adopted: 'Took the shared Bluetooth identity from the file.', kept: 'Kept this PC\'s shared identity.', none: '' }[r.identity] || '';
+  const id = { adopted: 'Took the shared Bluetooth address from the file.', kept: 'Kept this PC\'s shared Bluetooth address.', none: '' }[r.identity] || '';
   const text = (parts.length ? parts.join(', ') + '.' : 'The file had no pairings.') + (id ? ' ' + id : '') +
     (r.added || r.replaced ? ' Connected nodes get them now, the others when they next connect.' : '');
   closePairForm({ kind: 'ok', text: 'Imported: ' + text });
@@ -83,8 +83,8 @@ function exportForm() {
   const ok = [...ui.pass1].length >= MIN_PASS && ui.pass1 === ui.pass2;
   const name = 'Roamba pairings ' + new Date().toISOString().slice(0, 10) + '.roamba';
   return h('form', { class: 'toolbox', 'aria-label': 'Export pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doExport(); } },
-    h('p', { class: 'sm nomar' }, 'Saves every pairing and the shared Bluetooth identity to ', h('b', null, name),
-      ' in your Documents folder, encrypted with a passphrase. Import it on another PC running Roamba, or here after a reinstall.'),
+    h('p', { class: 'sm nomar' }, 'Saves every pairing and the shared Bluetooth address to ', h('b', null, name),
+      ' in your Documents folder, encrypted with a passphrase. Import it on another computer running Roamba, or here after a reinstall.'),
     h('div', { class: 'wrap gap12' },
       passField('tp-1', 'Passphrase', 'pass1', 'new-password'),
       passField('tp-2', 'Passphrase again', 'pass2', 'new-password')),
@@ -118,7 +118,7 @@ function message(m) {
 const lanOnly = (label, hint) => row({ label, control: h('div', { class: 'toolcol' }, h('button', { type: 'button', class: 'act', disabled: true }, ONLY_HERE)), hint });
 
 export function pairingsRow() {
-  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Roamba on the PC.');
+  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Roamba on the computer.');
   const open = (which) => () => { ui.pair = which; ui.pass1 = ''; ui.pass2 = ''; ui.file = null; ui.pairMsg = null; emit(); };
   const control = h('div', { class: 'toolcol' },
     ui.pair ? (ui.pair === 'export' ? exportForm() : importForm())
@@ -126,7 +126,7 @@ export function pairingsRow() {
         h('button', { type: 'button', class: 'act', onclick: open('export') }, 'Export…'),
         h('button', { type: 'button', class: 'act', onclick: open('import') }, 'Import…')),
     message(ui.pairMsg));
-  return row({ label: 'Pairings', control, hint: ui.pair ? null : 'A file encrypted with a passphrase, to move your pairings to another PC or keep a backup.' });
+  return row({ label: 'Pairings', control, hint: ui.pair ? null : 'A file encrypted with a passphrase, to move your pairings to another computer or keep a backup.' });
 }
 
 // ---------- diagnostics ----------
@@ -162,7 +162,7 @@ async function doReset() {
 }
 
 export function resetRow() {
-  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Roamba on the PC.');
+  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Roamba on the computer.');
   const control = h('div', { class: 'toolcol' },
     ui.resetAsk
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Reset all settings to defaults?', 'aria-describedby': 'rs-why' },

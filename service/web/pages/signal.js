@@ -1,6 +1,7 @@
 import { store, patchSettings, emit, fetchSignal } from '../api.js';
 import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad } from '../dom.js';
 import { isOlder } from './nodes.js';
+import { ROOM, ON_OFF } from '../rooms.js';
 
 // The first node firmware that reports signal strength (LINK_QUALITY).
 const SIGNAL_FIRMWARE = '0.9.5';
@@ -52,7 +53,7 @@ function chart(st, d, weak) {
     lines);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
     s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
-    h('span', null, 'Only the node a device is connected to hears a Classic device.'));
+    h('span', null, 'Only the room a device is connected in hears a Classic Bluetooth device.'));
   return [chartEl, legend];
 }
 
@@ -122,27 +123,30 @@ export default function signal({ chip }) {
   const room = d && roomLine(d);
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },
     h('h2', { id: 'dec-h', class: 'h2' }, 'Why it connected where it did'),
-    room ? h('p', null, room) : h('p', { class: 'sm muted' }, 'Room choices need node firmware 0.11 on every node, and Low Energy devices. Each one is in the log.'),
+    room ? h('p', null, room) : h('p', { class: 'sm muted' }, 'Room choices need node firmware 0.11 on every node, and Bluetooth LE devices. Each one is in the log.'),
     d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
     d ? decisions(st, d) : null,
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
-  const knob = (id, label, min, max, val, fmt, patch, help, step) => h('div', null,
-    h('div', { class: 'between' }, h('label', { for: id, class: 'lbl' }, label)),
-    slider({ id, label, min, max, step, value: Math.max(min, Math.min(max, val ?? min)), fmt, onCommit: patch, disabled: dis }),
-    h('p', { class: 'note tight' }, help));
+  // The same labels and hints as Settings → Choosing a room (rooms.js).
+  const knob = (key, id, min, max, val, fmt, step) => h('div', null,
+    h('div', { class: 'between' }, h('label', { for: id, class: 'lbl' }, ROOM[key].label)),
+    slider({ id, label: ROOM[key].label, min, max, step, value: Math.max(min, Math.min(max, val ?? min)), fmt, onCommit: (v) => P({ [key]: v }), disabled: dis }),
+    h('p', { class: 'note tight' }, ROOM[key].hint));
+  const choice = (key, value, onPick, options) => h('div', null, h('p', { class: 'lbl' }, ROOM[key].label),
+    group({ label: ROOM[key].label, disabled: dis, value, onPick, options: options || ON_OFF }));
   const weakOn = r?.weak_dbm < 0;
 
   const rules = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'r-h' },
     h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a room'), savedBadge(store, 'roaming')),
-    h('div', null, h('p', { class: 'lbl' }, 'When a device wakes near two nodes (BLE)'), group({ label: 'Choosing a room', disabled: dis, value: r?.by_signal, onPick: (v) => P({ by_signal: v }), options: [[true, 'Strongest signal'], [false, 'First to answer']] })),
-    knob('k-win', 'Listening window', 50, 500, r?.window_ms, (v) => v + ' ms', (v) => P({ window_ms: v }), 'How long to compare nodes before connecting. Longer is surer and slower.', 10),
-    knob('k-mar', 'Better by at least', 0, 20, r?.margin_db, (v) => v + ' dB', (v) => P({ margin_db: v }), 'A new room must beat the last one by this much.'),
-    weakOn ? knob('k-thr', 'Weak-link limit (Classic)', -100, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm', (v) => P({ weak_dbm: v }), 'Below this, a node lets a newly connected Classic device go so another can take it.')
-      : h('p', { class: 'note tight' }, 'Weak Classic links are never dropped.'),
-    knob('k-deny', 'Then refuse it for', 1, 60, r?.deny_s, (v) => v + ' s', (v) => P({ deny_s: v }), 'So its next attempt reaches another room. Never locks it out.'),
-    h('div', null, h('p', { class: 'lbl' }, 'Prefer the room it used last'), group({ label: 'Prefer the room it used last', disabled: dis, value: r?.prefer_last, onPick: (v) => P({ prefer_last: v }), options: [[true, 'Yes'], [false, 'No']] })),
-    h('div', null, h('p', { class: 'lbl' }, 'Move devices mid-session (experimental)'), group({ label: 'Move devices mid-session', disabled: dis, value: r?.handoff, onPick: (v) => P({ handoff: v }), options: [[false, 'Off'], [true, 'On']] })),
+    choice('by_signal', r?.by_signal, (v) => P({ by_signal: v }), ROOM.by_signal.options),
+    knob('window_ms', 'k-win', 50, 500, r?.window_ms, (v) => v + ' ms', 10),
+    knob('margin_db', 'k-mar', 0, 20, r?.margin_db, (v) => v + ' dB'),
+    weakOn ? knob('weak_dbm', 'k-thr', -100, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm')
+      : h('p', { class: 'note tight' }, ROOM.weak_on.off),
+    knob('deny_s', 'k-deny', 1, 60, r?.deny_s, (v) => v + ' s'),
+    choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
+    choice('handoff', r?.handoff, (v) => P({ handoff: v })),
     h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; } }, 'All room settings →'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));

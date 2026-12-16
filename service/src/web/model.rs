@@ -1305,7 +1305,7 @@ fn update_view(node: &NodeState, now: Instant) -> Option<(&'static str, Option<S
                 (
                     "failed",
                     Some(
-                        "The node went away while confirming the new firmware and didn't come back"
+                        "The node went offline while confirming the new firmware and didn't come back"
                             .to_owned(),
                     ),
                 )
@@ -2280,7 +2280,7 @@ mod tests {
         assert!(update(&model, gave_up)["error"]
             .as_str()
             .unwrap()
-            .contains("went away while confirming"));
+            .contains("went offline while confirming"));
         // It comes back later on the new firmware: that counts.
         let long_ago = Instant::now()
             .checked_sub(UPDATE_CONFIRM_WINDOW + Duration::from_secs(1))

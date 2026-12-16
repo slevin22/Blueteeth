@@ -5,6 +5,9 @@ const TUNNEL = { idle: 'tunnel idle', connecting: 'tunnel connecting…', handsh
 
 export function linkName(n) { return n.link === 'wifi' ? 'Wi-Fi' : 'USB'; }
 
+// A node that can't be reached, with the likely reason: "Offline: not plugged in" or "Offline: no Wi-Fi".
+export function offlineText(n) { return 'Offline: ' + (n.link === 'wifi' ? 'no Wi-Fi' : 'not plugged in'); }
+
 // -> { kind: 'ok' | 'busy' | 'bad' | 'none', text, short }
 export function wifiInfo(n) {
   const w = n.wifi;

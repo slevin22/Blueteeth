@@ -379,7 +379,7 @@ impl Shared {
         info!(
             "window: exported {count} pairing(s){} to {}",
             if identity {
-                " and the shared identity"
+                " and the shared Bluetooth address"
             } else {
                 ""
             },
@@ -434,7 +434,7 @@ impl Shared {
             }
         };
         info!(
-            "window: imported pairings: {added} added, {replaced} replaced, {unchanged} unchanged; shared identity {}",
+            "window: imported pairings: {added} added, {replaced} replaced, {unchanged} unchanged; shared Bluetooth address {}",
             match identity {
                 "adopted" => "taken from the file",
                 "kept" => "kept (this PC's)",

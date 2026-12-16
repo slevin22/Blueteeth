@@ -72,8 +72,8 @@ export function createBackend() {
   const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
   const log = [
     [3, 'info', 'Service', 'Roamba service started.'],
-    [3, 'info', 'Living room', 'Node ready: firmware 0.7.1, shared identity.'],
-    [3, 'info', 'Bedroom', 'Node ready: firmware 0.5.1, shared identity.'],
+    [3, 'info', 'Living room', 'Node ready: firmware 0.7.1, shared Bluetooth address.'],
+    [3, 'info', 'Bedroom', 'Node ready: firmware 0.5.1, shared Bluetooth address.'],
     [3, 'info', 'Service', 'usbip-win2 found. Listening on 127.0.0.1:3240 and :47800.'],
     [2, 'info', 'Living room', 'DualSense connected. Presented as DualSense, player 1 (pinned).'],
     [2, 'info', 'Living room', 'TH80 keyboard connected.'],
@@ -82,7 +82,7 @@ export function createBackend() {
     [1, 'info', 'Living room', 'DualSense battery 20 %, charging.'],
     [1, 'info', 'Living room', 'Joy-Con (L) connected.'],
     [1, 'info', 'Living room', 'Joy-Con (R) connected.'],
-    [1, 'info', 'Bedroom', 'Joy-Con (R) connected again, through this node; rejoined Joy-Con (L) on Living room.'],
+    [1, 'info', 'Bedroom', 'Joy-Con (R) connected again in Bedroom; together with Joy-Con (L) in Living room again.'],
     [0, 'info', 'Service', 'Joy-Con (L) and Joy-Con (R) merged as one Pro Controller, player 2.'],
     [0, 'warn', 'Living room', 'Xbox Wireless Controller: link -83 dBm for 1.5 s, let go. Refusing it here for 10 s.'],
     [0, 'info', 'Bedroom', 'Xbox Wireless Controller connected (-62 dBm; Living room -71). Presented as Xbox controller, player 3.'],
@@ -577,7 +577,7 @@ export function createBackend() {
         setTimeout(() => {
           const own = '2C:CF:67:11:6A:05';
           const fresh = ident(own, own, 0, { pushing: true });
-          setTimeout(() => { Object.assign(fresh, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared identity' } }); }, 2500);
+          setTimeout(() => { Object.assign(fresh, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
           state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, identity: fresh, bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
           joinBondSync();
           Object.assign(b, { state: 'done', serial: D });
@@ -668,9 +668,9 @@ export function createBackend() {
         if (!nd) throw err(404, 'No such node');
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
         if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it from the Firmware page');
-        if (nd.identity.shared) throw err(409, 'This node already uses the shared identity');
+        if (nd.identity.shared) throw err(409, 'This node already uses the shared Bluetooth address');
         nd.identity.pushing = true;
-        setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared identity' } }); }, 2500);
+        setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
         return { sent: true };
       }
       const nsm = path.match(/^\/nodes\/([^/]+)\/(settings|identify|restart)$/);
@@ -725,8 +725,8 @@ export function createBackend() {
         // Any well-formed code joins (the demo has no other PC to ask); "WRONG…" codes are refused as wrong.
         const code = String(body.code || '').toUpperCase().replace(/[\s-]/g, '');
         if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(code)) throw err(400, 'A join code is 20 letters and digits, such as KQ7M-2XPA-9RTV-HC4D-W8NB');
-        if (!/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(String(body.address || '').trim())) throw err(400, "Type the other PC's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130");
-        if (code.startsWith('WR0NG')) throw err(409, 'That code is wrong, or has expired: check it on the other PC');
+        if (!/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(String(body.address || '').trim())) throw err(400, "Type the other computer's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130");
+        if (code.startsWith('WR0NG')) throw err(409, 'That code is wrong, or has expired: check it on the other computer');
         const id = 'RC' + Array.from({ length: 14 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('');
         const address = String(body.address).trim();
         const name = 'LAPTOP-' + id.slice(-3);

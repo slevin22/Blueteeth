@@ -103,7 +103,7 @@ pub fn supervise(window: Arc<Window>) -> io::Result<()> {
                         stop = None;
                         last_try = None;
                         window.lan().set_status(Status::default(), None);
-                        info!("window: closed to other devices");
+                        info!("window: closed to phones and tablets");
                     }
                     (None, false) => last_try = None,
                     _ => {}
@@ -155,7 +155,7 @@ fn open(window: &Arc<Window>) -> Option<Arc<AtomicBool>> {
     let lan = window.lan();
     let names = lan_cert::local_names();
     let fail = |error: String| {
-        warn!("window: can't open to other devices: {error}");
+        warn!("window: can't open to phones and tablets: {error}");
         lan.set_status(
             Status {
                 error: Some(error),
@@ -190,7 +190,7 @@ fn open(window: &Arc<Window>) -> Option<Arc<AtomicBool>> {
         );
     }
     info!(
-        "window: open to other devices at https://<this PC>:{} (certificate {})",
+        "window: open to phones and tablets at https://<this PC>:{} (certificate {})",
         lan.port(),
         cert.fingerprint()
     );
@@ -246,7 +246,7 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
                 continue;
             }
             Err(e) => {
-                warn!("window: other devices: accept failed: {e}");
+                warn!("window: phones and tablets: accept failed: {e}");
                 thread::sleep(Duration::from_millis(200));
                 continue;
             }
@@ -266,7 +266,7 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
             .name("window lan request".into())
             .spawn(move || {
                 if let Err(e) = connection(&window, stream, peer.ip(), &tls, &stop) {
-                    log::debug!("window: other devices: {peer}: {e}");
+                    log::debug!("window: phones and tablets: {peer}: {e}");
                 }
                 drop(slot);
             });

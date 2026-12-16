@@ -31,19 +31,19 @@ export default function players({ chip }) {
     const chosen = n === sel;
     let body, aria;
     if (p && p.held) {
-      // Pinned to a device that's away: the slot is kept for it.
-      aria = 'kept for ' + nameOf(p) + ', away';
-      body = [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, nameOf(p)), h('span', { class: 'sm muted' }, 'pinned · away, kept')];
+      // Pinned to a device that's asleep: the slot is held for it.
+      aria = 'held for ' + nameOf(p) + ' (asleep)';
+      body = [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, nameOf(p)), h('span', { class: 'sm muted' }, 'held (asleep)')];
     } else if (p) {
-      const how = (p.pinned ? 'pinned' : p.lent_by ? 'auto, borrowing' : 'auto') + ' · ' + (p.connected ? 'playing' : 'away a moment');
+      const how = (p.pinned ? 'pinned' : p.lent_by ? 'auto, borrowing' : 'auto') + ' · ' + (p.connected ? 'playing' : 'asleep a moment');
       aria = nameOf(p) + ', ' + how + (p.lent_by ? ', lent by ' + pinnedName(n) : '');
       body = [h('span', { class: 'bigdisc' + (p.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
         h('span', { class: 'strong center' }, nameOf(p)),
         h('span', { class: 'sm muted' }, how)];
     } else {
-      aria = 'free' + (assigned[n] ? ', lent out while ' + pinnedName(n) + ' is away' : '');
+      aria = 'free' + (assigned[n] ? ', lent out while ' + pinnedName(n) + ' is asleep' : '');
       body = [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'),
-        h('span', { class: 'sm muted' }, assigned[n] ? 'lent out while ' + pinnedName(n) + ' is away' : 'next device to connect')];
+        h('span', { class: 'sm muted' }, assigned[n] ? 'lent out while ' + pinnedName(n) + ' is asleep' : 'next device to connect')];
     }
     return h('button', {
       type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen, 'data-view': '',
@@ -67,7 +67,7 @@ export default function players({ chip }) {
         h('button', { type: 'button', class: 'chipbtn dashedbtn', disabled: !pinnedHere, onclick: () => pinnedHere && patchDevice(pinnedHere, { player: 'auto' }) }, freeLabel)),
       !pool.length ? h('p', { class: 'sm muted' }, 'No controllers to place.') : null,
       !pinnedHere ? h('p', { class: 'sm muted' }, 'Nothing is pinned to slot ' + sel + ', so it is already free for Auto players.') : null,
-      hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s away' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.') : null));
+      hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s asleep' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.') : null));
 
   const dis = !set;
   const rules = h('section', { class: 'panel col2', 'aria-labelledby': 'r-h' },
@@ -75,16 +75,16 @@ export default function players({ chip }) {
     h('div', null, h('p', { class: 'lbl' }, 'Slots'), group({ label: 'Slots', disabled: dis, value: set?.players.slots, onPick: (v) => patchSettings({ players: { slots: v } }, 'players'), options: [[4, '4'], [8, '8']] })),
     h('div', null, h('p', { class: 'lbl' }, 'When a player disconnects'), group({ label: 'When a player disconnects', disabled: dis, value: set?.players.on_leave, onPick: (v) => patchSettings({ players: { on_leave: v } }, 'players'), options: [['keep', 'Keep the numbers'], ['close', 'Close the gap']] }),
       h('p', { class: 'note' }, set?.players.on_leave === 'close' ? 'Auto players above the gap move down. Pinned players never move.' : 'Everyone keeps their number; the next to connect fills the gap.')),
-    h('div', null, h('p', { class: 'lbl' }, "A pinned device's slot, while it's away"), group({ label: 'Pinned slot while away', disabled: dis, value: set?.players.pinned_away, onPick: (v) => patchSettings({ players: { pinned_away: v } }, 'players'), options: [['hold', 'Hold it'], ['lend', 'Lend it out']] }),
-      h('p', { class: 'note' }, set?.players.pinned_away === 'lend' ? 'An Auto player may use it. When the pinned device is back, that player moves to the lowest free slot.' : 'Nobody else gets it, so the number is waiting when the device is back.')));
+    h('div', null, h('p', { class: 'lbl' }, "A pinned device's slot, while it's asleep"), group({ label: "A pinned device's slot, while it's asleep", disabled: dis, value: set?.players.pinned_away, onPick: (v) => patchSettings({ players: { pinned_away: v } }, 'players'), options: [['hold', 'Hold it'], ['lend', 'Lend it out']] }),
+      h('p', { class: 'note' }, set?.players.pinned_away === 'lend' ? 'An Auto player may use it. When the pinned device wakes, that player moves to the lowest free slot.' : 'Nobody else gets it, so the number is waiting when the device wakes.')));
 
   const what = h('section', { class: 'panel c-br col2', 'aria-labelledby': 'w-h' },
     h('h2', { id: 'w-h', class: 'h2' }, 'What a number does'),
     h('div', { class: 'kv' },
-      h('span', { class: 'muted' }, 'Switch'), h('span', null, 'Pro Controller, Joy-Con (each half of a pair) and Switch 2 controllers: the player lights show the number. 1-4 light the first lights; 5-8 use the Switch’s own patterns.'),
+      h('span', { class: 'muted' }, 'Switch'), h('span', null, 'Pro Controller, Joy-Con (each half, also when used together) and Switch 2 controllers: the player lights show the number. 1-4 light the first lights; 5-8 use the Switch’s own patterns.'),
       h('span', { class: 'muted' }, 'PlayStation'), h('span', null, 'DualSense: the player dots and the light bar. DualShock 4: the light bar. Colours: 1 blue, 2 red, 3 green, 4 pink, 5 yellow, 6 cyan, 7 purple, 8 white.'),
       h('span', { class: 'muted' }, 'When it’s set'), h('span', null, 'When a controller connects and whenever its number changes. A game that sets the lights afterwards wins.'),
-      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other gamepads, and anything set to Xbox 360: Roamba attaches the virtual pads in slot order when several start together, so the player numbers games see usually match. Windows has the last word, so this is best effort. Switch and Wii U player lights follow the number Windows gives; PlayStation light bars stay as the pad sets them.'),
+      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other controllers, and anything set to Xbox 360: Roamba attaches the virtual controllers in slot order when several start together, so the player numbers games see usually match. Windows has the last word, so this is best effort. Switch and Wii U player lights follow the number Windows gives; PlayStation light bars stay as the controller sets them.'),
       h('span', { class: 'muted' }, 'Keyboards, mice'), h('span', null, 'No player number.')));
 
   return h('main', { class: 'main' }, top, h('div', { class: 'row grow' }, rules, what));

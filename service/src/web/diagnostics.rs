@@ -149,7 +149,7 @@ impl Shared {
         );
         let _ = writeln!(
             out,
-            "Shared Bluetooth identity {}",
+            "Shared Bluetooth address {}",
             plain(&state["shared_identity"])
         );
 

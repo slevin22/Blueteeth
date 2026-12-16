@@ -105,16 +105,16 @@ pub struct Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum UseError {
     /// The service hasn't taken a shared identity from any node yet.
-    #[error("Roamba doesn't have the shared identity yet; connect a node that has it")]
+    #[error("Roamba doesn't have the shared Bluetooth address yet; connect a node that has it")]
     NoShared,
     /// The node never reported its identity (not connected, or older firmware).
     #[error("Needs node firmware 0.10.1 — update it from the Firmware page")]
     NotReported,
     /// It uses the shared identity already.
-    #[error("This node already uses the shared identity")]
+    #[error("This node already uses the shared Bluetooth address")]
     AlreadyShared,
     /// A push is on its way.
-    #[error("The node is taking the shared identity now")]
+    #[error("The node is taking the shared Bluetooth address now")]
     Pushing,
 }
 
@@ -157,11 +157,11 @@ fn text(address: &Address) -> String {
 #[must_use]
 pub fn pushed_text(status: u8) -> &'static str {
     match status {
-        PUSHED_APPLIED => "now uses the shared identity",
-        PUSHED_STORED => "takes the shared identity when its Bluetooth is switched on",
-        PUSHED_MALFORMED => "refused the shared identity (it couldn't store it)",
-        PUSHED_BUSY => "is busy pairing; it gets the shared identity when that ends",
-        _ => "answered the shared identity with an unknown status",
+        PUSHED_APPLIED => "now uses the shared Bluetooth address",
+        PUSHED_STORED => "takes the shared Bluetooth address when its Bluetooth is switched on",
+        PUSHED_MALFORMED => "refused the shared Bluetooth address (it couldn't store it)",
+        PUSHED_BUSY => "is busy pairing; it gets the shared Bluetooth address when that ends",
+        _ => "answered the shared Bluetooth address with an unknown status",
     }
 }
 

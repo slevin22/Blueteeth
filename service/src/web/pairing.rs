@@ -1169,7 +1169,7 @@ impl Shared {
             self.bonds().node_gone(serial);
         }
         if Self::is_identity_frame(frame_type) {
-            warn!("node {serial}: its firmware can't take the shared identity");
+            warn!("node {serial}: its firmware can't take the shared Bluetooth address");
             self.identity_gone(serial);
         }
         if (kind::ARBITRATION..=kind::HANDOFF).contains(&frame_type) {

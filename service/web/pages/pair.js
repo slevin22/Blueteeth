@@ -24,7 +24,7 @@ const RESULT = {
   bluetooth_off: 'That node has Bluetooth off. Turn it on from the Nodes page.',
   cancelled: 'Pairing was cancelled.',
   table_full: 'That node has no room for another device. Forget one you no longer use from Devices, then try again.',
-  node_gone: 'The node went away while pairing. Check it is connected and try again.',
+  node_gone: 'The node went offline while pairing. Check it is connected and try again.',
   failed: 'Pairing failed. Try again.',
 };
 const NEEDS = 'Needs node firmware 0.10 — update it from the Firmware page.';
@@ -44,12 +44,12 @@ function signalRow(st, r, s) {
 
 function resultRow(st, r, which, busy) {
   const name = r.name || r.address;
-  const sub = [KIND[r.kind] || 'Device', r.transport === 'le' ? 'LE' : 'Classic', r.name ? r.address : null,
+  const sub = [KIND[r.kind] || 'Device', r.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth', r.name ? r.address : null,
     r.known ? 'paired already' : r.signals.some((s) => s.paired_here) ? 'paired on a node' : r.pairing_mode ? 'in pairing mode' : null].filter(Boolean).join(' · ');
   return h('div', { class: 'res', role: 'listitem', 'data-key': r.address },
     h('span', { class: 'strong ell' }, name),
     h('span', { class: 'sm muted' }, sub),
-    h('span', { class: 'sigs', 'aria-label': 'Signal by node' }, r.signals.map((s) => signalRow(st, r, s))),
+    h('span', { class: 'sigs', 'aria-label': 'Signal by room' }, r.signals.map((s) => signalRow(st, r, s))),
     h('button', { type: 'button', class: 'pri pairbtn', disabled: busy, 'aria-label': 'Pair ' + name,
       onclick: () => { pairDevice(r.address, which === 'all' ? null : which); } }, 'Pair'));
 }
@@ -161,7 +161,7 @@ function pairPanel(st, job) {
   }
   return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'pairing-h' },
     h('h2', { id: 'pairing-h', class: 'h2' }, 'Pairing ' + job.name),
-    h('p', { class: 'sm muted' }, 'Through ' + via + '. Keep it close and in pairing mode.'),
+    h('p', { class: 'sm muted' }, 'In ' + via + '. Keep it close and in pairing mode.'),
     h('ol', { class: 'flsteps', 'aria-label': 'Pairing steps' }, PAIR_STEPS.map((t, i) => {
       const n = i + 1;
       const cls = n < job.step ? ' did' : n === job.step || (job.step === 0 && n === 1) ? ' cur' : '';
@@ -198,10 +198,10 @@ export default function pair({ chip }) {
   const ready = h('section', { class: 'panel col3', 'aria-labelledby': 'ready-h' },
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
-    h('div', null, h('p', { class: 'lbl' }, 'Which nodes look'),
-      group({ label: 'Which nodes look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; emit(); },
-        options: [['all', 'All nodes']].concat(able.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
-      h('p', { class: 'note' }, 'With all nodes, the one that hears it best pairs it. It works in every room afterwards.'),
+    h('div', null, h('p', { class: 'lbl' }, 'Where to look'),
+      group({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; emit(); },
+        options: [['all', 'All rooms']].concat(able.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
+      h('p', { class: 'note' }, 'In all rooms, the node that hears it best pairs it. It works in every room afterwards.'),
       old.length && able.length ? h('p', { class: 'note' }, old.map((n) => n.name || n.serial).join(', ') + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 to look.') : null),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
     why);

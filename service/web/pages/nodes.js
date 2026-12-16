@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes } from '../dom.js';
-import { wifiInfo, linkName } from '../wifi.js';
+import { wifiInfo, linkName, offlineText } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -58,26 +58,26 @@ function card(st, n, sel, newest) {
   const bt = st.features?.node_bluetooth ? bluetoothInfo(n) : null;
   const old = isOlder(n.firmware, newest);
   const slots = Array.from({ length: n.max_devices || 5 }, (_, i) => i);
-  const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' device slots in use' : 'unreachable';
+  const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' device slots in use' : offlineText(n);
   const kv = [
     ['Firmware', n.firmware ? (old ? n.firmware + ' ▲ older' : n.firmware) : '—', old ? 'changed' : ''],
     [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
   ];
   const id = st.features?.identity ? n.identity : null;
-  if (id) kv.push(['Bluetooth', id.address, id.shared === false ? 'changed' : '']);
+  if (id) kv.push([id.shared === false ? 'Own address' : 'Bluetooth', id.address, id.shared === false ? 'changed' : '']);
   // A link with a short name: the whole card read out would be far too long (the details follow it).
-  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.plugged_in ? linkName(n) + ', ' + text : 'not plugged in') + (old ? ', firmware update available' : '');
+  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old ? ', firmware update available' : '');
   return h('a', { class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), href: '#/nodes/' + encodeURIComponent(n.serial), 'aria-current': on ? 'true' : null, 'aria-label': label,
     onclick: () => { store.ui.node = n.serial; } },
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
       bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
-    h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + (n.plugged_in ? linkName(n) : 'not plugged in')),
+    h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + linkName(n)),
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
     st.features?.wifi_setup ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
     h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])),
     st.features?.ota ? cardUpdate(st, n) : null,
-    id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own Bluetooth address') : null);
+    id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own address: not the shared Bluetooth address') : null);
 }
 
 // The node's Bluetooth address, and whether it's the shared one every node uses. Shown only for nodes that report
@@ -90,35 +90,35 @@ function identitySection(st, n) {
   const ask = ui.identityAsk === n.serial;
   let status = null;
   if (act && act.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, act.msg);
-  else if (id.pushing || (act && act.state === 'saving')) status = h('p', { class: 'sm muted', role: 'status' }, 'Giving it the shared identity… Its Bluetooth restarts, so its devices drop for a moment.');
-  else if (id.push && id.push.status === 'busy') status = h('p', { class: 'sm muted', role: 'status' }, 'It is pairing a device. It gets the shared identity when that ends.');
-  else if (id.push && id.push.status === 'stored' && !id.shared) status = h('p', { class: 'sm muted', role: 'status' }, 'Stored. It takes the shared identity when its Bluetooth is switched on.');
-  else if (id.push && id.push.status === 'refused') status = h('p', { class: 'sm bad', role: 'alert' }, "The node couldn't store the shared identity. Try again, or restart it.");
+  else if (id.pushing || (act && act.state === 'saving')) status = h('p', { class: 'sm muted', role: 'status' }, 'Giving it the shared Bluetooth address… Its Bluetooth restarts, so its devices drop for a moment.');
+  else if (id.push && id.push.status === 'busy') status = h('p', { class: 'sm muted', role: 'status' }, 'It is pairing a device. It gets the shared Bluetooth address when that ends.');
+  else if (id.push && id.push.status === 'stored' && !id.shared) status = h('p', { class: 'sm muted', role: 'status' }, 'Stored. It takes the shared Bluetooth address when its Bluetooth is switched on.');
+  else if (id.push && id.push.status === 'refused') status = h('p', { class: 'sm bad', role: 'alert' }, "The node couldn't store the shared Bluetooth address. Try again, or restart it.");
   let body;
   if (id.shared === true) {
-    body = h('p', { class: 'sm strong' }, 'Shared identity. Devices paired on any node connect here too.');
+    body = h('p', { class: 'sm strong' }, 'Shared Bluetooth address. Devices paired in any room connect here too.');
   } else if (id.shared === null) {
-    body = h('p', { class: 'sm muted' }, "Roamba doesn't have the shared identity yet. It takes it from the first node that has one.");
+    body = h('p', { class: 'sm muted' }, "Roamba doesn't have the shared Bluetooth address yet. It takes it from the first node that has one.");
   } else if (id.own_bonds === 0) {
-    body = h('p', { class: 'sm muted' }, 'Uses its own Bluetooth address for now. Roamba gives it the shared one by itself.');
+    body = h('p', { class: 'sm muted' }, 'Own address for now. Roamba gives it the shared one by itself.');
   } else {
     const name = n.name || 'this node';
     body = [
-      notice('Uses its own Bluetooth address, so devices paired on other nodes can\'t connect to it.', 'info'),
+      notice('Own address: it doesn\'t use the shared Bluetooth address, so devices paired on other nodes can\'t connect to it.', 'info'),
       ask
-        ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use the shared identity on ' + name + '?' },
-          h('span', null, 'Use the shared identity on ' + name + '? Devices paired only on this node will need pairing again.'),
-          h('button', { type: 'button', class: 'act danger', onclick: () => { ui.identityAsk = null; useSharedIdentity(n.serial); } }, 'Use the shared identity'),
+        ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use the shared Bluetooth address on ' + name + '?' },
+          h('span', null, 'Use the shared Bluetooth address on ' + name + '? Devices paired only on this node will need pairing again.'),
+          h('button', { type: 'button', class: 'act danger', onclick: () => { ui.identityAsk = null; useSharedIdentity(n.serial); } }, 'Use the shared address'),
           h('button', { type: 'button', class: 'act', onclick: () => { ui.identityAsk = null; emit(); } }, 'Keep its own'))
         : h('div', { class: 'wrap gap8' },
-          h('button', { type: 'button', class: 'act solid', disabled: !n.plugged_in || id.pushing, onclick: () => { ui.identityAsk = n.serial; emit(); } }, 'Use the shared identity'),
+          h('button', { type: 'button', class: 'act solid', disabled: !n.plugged_in || id.pushing, onclick: () => { ui.identityAsk = n.serial; emit(); } }, 'Use the shared address'),
           h('span', { class: 'sm muted' }, n.plugged_in ? 'Devices paired only on this node will need pairing again.' : 'Connect the node first. Devices paired only on it will need pairing again.')),
     ];
   }
   return h('div', { class: 'wifibox', 'data-key': 'id-' + n.serial, 'aria-labelledby': 'id-h' },
-    h('h3', { id: 'id-h', class: 'h3' }, 'Bluetooth identity'),
+    h('h3', { id: 'id-h', class: 'h3' }, 'Bluetooth address'),
     h('div', { class: 'wifist' }, h('span', { class: 'mono' }, id.address),
-      id.address !== id.factory ? h('span', { class: 'sm muted' }, 'its own: ' + id.factory) : null),
+      id.address !== id.factory ? h('span', { class: 'sm muted' }, 'own address: ' + id.factory) : null),
     body, status);
 }
 
@@ -318,7 +318,7 @@ function wifiSection(st, n) {
     h('h3', { id: 'wf-h', class: 'h3' }, 'Wi-Fi'),
     h('div', { class: 'wifist' }, h('span', { class: info.kind === 'bad' ? 'bad strong' : info.kind === 'ok' ? 'strong' : 'muted' }, info.text)),
     n.wifi && n.wifi.state === 'not_found' ? h('p', { class: 'sm muted' }, 'The node only sees 2.4 GHz networks. Scan to see which it can find.') : null,
-    h('p', { class: 'sm muted' }, n.plugged_in ? 'Talking to this PC by ' + linkName(n) + '.' : 'Not reachable right now.'),
+    h('p', { class: 'sm muted' }, n.plugged_in ? 'Talking to this PC by ' + linkName(n) + '.' : offlineText(n) + '.'),
     allow,
     onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
     !onWifi && !n.plugged_in ? notice('Plug the node in by USB to set up Wi-Fi.', 'info') : null,
@@ -394,7 +394,7 @@ export default function nodes({ route, chip }) {
   const sel = picked || st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
-    h('span', { class: 'muted' }, 'The Picos that listen in each room. All share one Bluetooth identity, so a device can\'t tell them apart.'));
+    h('span', { class: 'muted' }, 'Your controllers see all nodes as one Bluetooth adapter.'));
 
   const cards = h('div', { class: 'cards' },
     st.nodes.map((n) => card(st, n, sel && sel.serial, newest)),

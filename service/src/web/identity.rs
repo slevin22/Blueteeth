@@ -161,7 +161,7 @@ impl Shared {
             text: e.to_string(),
         })?;
         info!(
-            "window: giving node {serial} the shared identity; its own pairings need pairing again"
+            "window: giving node {serial} the shared Bluetooth address; its own pairings need pairing again"
         );
         self.apply_identity(&book, outcome);
         Ok(json!({ "sent": true }))

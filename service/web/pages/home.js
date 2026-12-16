@@ -1,4 +1,5 @@
 import { store } from '../api.js';
+import { offlineText } from '../wifi.js';
 import { h, s, checkIcon, triIcon, notice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName, realNodes } from '../dom.js';
 
 function disc(n, kind) {
@@ -9,8 +10,14 @@ function deviceRow(st, d, weakDbm) {
   const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
   const slot = slotOf(st, d);
   const extra = [];
-  if (d.settings?.joycon === 'pair' && d.pair_with) extra.push('pair');
-  if (d.battery != null) extra.push((extra.length ? '' : 'battery ') + Math.round(d.battery) + '%');
+  // Joy-Con used together: each half's battery, left first.
+  const mate = d.settings?.joycon === 'pair' && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
+  if (mate) {
+    const isLeft = d.joycon?.side ? d.joycon.side === 'left' : /\(L\)/.test(d.name || '');
+    const left = isLeft ? d : mate, right = isLeft ? mate : d;
+    const b = (x) => (x.battery != null ? Math.round(x.battery) + '%' : '—');
+    extra.push(left.battery != null || right.battery != null ? 'L ' + b(left) + ' · R ' + b(right) : 'together');
+  } else if (d.battery != null) extra.push('battery ' + Math.round(d.battery) + '%');
   if (!extra.length && !slot && !d.plays_on) extra.push('no player');
   const bar = h('span', { class: 'bar' },
     d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
@@ -26,7 +33,7 @@ function deviceRow(st, d, weakDbm) {
 // Where a connected device plays: here, or on another Roamba computer.
 function where(d) {
   if (!d.plays_on) return 'Connected';
-  return (d.waiting ? 'Waiting for ' : 'Plays on ') + (d.plays_on_name || 'another PC');
+  return (d.waiting ? 'Waiting for ' : 'Plays on ') + (d.plays_on_name || 'another computer');
 }
 
 function nodeColumn(st, n, devs, weakDbm) {
@@ -35,14 +42,14 @@ function nodeColumn(st, n, devs, weakDbm) {
     h('div', { class: 'roomhead' },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
-        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Roamba computer · ' + n.devices + ' playing here' : 'Roamba computer · not connected')
-          : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : 'Not plugged in',
+        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Roamba computer · ' + n.devices + ' playing here' : 'Roamba computer · offline')
+          : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null))),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),
-      !n.plugged_in ? h('div', { class: 'dashed' }, n.computer ? 'Not connected. It sends the devices it plays here when it is.' : 'Not plugged in. Its devices connect to the other nodes.') : null,
-      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, n.computer ? 'It sends no devices to this PC now.' : 'No devices connected here.') : null));
+      !n.plugged_in ? h('div', { class: 'dashed' }, n.computer ? 'Offline. It sends the devices it plays here when it is back.' : offlineText(n) + '. Its devices connect in the other rooms.') : null,
+      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, n.computer ? 'It sends no devices to this PC now.' : 'No devices connected in this room.') : null));
 }
 
 function ring(taken, total) {
@@ -75,7 +82,8 @@ export default function home({ chip }) {
 
   // The facts are a list; the separators come from CSS and stay at the end of a line when it wraps.
   const header = h('header', { class: 'panel head' },
-    h('h1', { class: 'brand' }, h('span', { class: 'roam' }, 'Roam'), 'ba'),
+    h('h1', { class: 'sr' }, 'Home'),
+    h('p', { class: 'brand', 'aria-hidden': 'true' }, h('span', { class: 'roam' }, 'Roam'), 'ba'),
     chip(),
     h('ul', { class: 'facts' },
       store.live
@@ -106,9 +114,9 @@ export default function home({ chip }) {
       live.map((p, i) => {
         const n = i + 1;
         const d = p && st.devices.find((x) => x.address === p.address);
-        // A slot held for a pinned device that's away isn't Free.
+        // A slot held for a pinned device that's asleep isn't Free.
         const name = p ? (d ? devLabel(d) : p.name || 'Device …' + p.address.slice(-5)) : 'Free';
-        const how = !p ? '' : p.held ? 'pinned · away' : (p.pinned ? 'pinned' : p.lent_by ? 'auto · borrowing' : 'auto') + (p.connected ? '' : ' · away');
+        const how = !p ? '' : p.held ? 'held (asleep)' : (p.pinned ? 'pinned' : p.lent_by ? 'auto · borrowing' : 'auto') + (p.connected ? '' : ' · asleep');
         return h('a', { class: 'prow', href: '#/players' },
           h('span', { class: 'disc sm22 ' + (!p ? 'free' : p.connected ? 'on' : 'off'), 'aria-hidden': 'true' }, n),
           h('span', { class: 'ell' }, h('span', { class: 'sr' }, 'Player ' + n + ': '), name),

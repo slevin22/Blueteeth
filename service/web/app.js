@@ -97,7 +97,7 @@ function message(title, body, ...more) {
 function downPage() {
   const d = store.down;
   return message('Can’t reach the Roamba service',
-    LAN ? 'This device couldn’t get an answer from Roamba on the PC. Check that the PC is on, Roamba is running there, and this device is on the same network.'
+    LAN ? 'This phone or tablet couldn’t get an answer from Roamba on the computer. Check that the computer is on, Roamba is running there, and this phone or tablet is on the same network.'
       : 'The window couldn’t get an answer from the Roamba service on this PC. It may still be starting, or it has stopped: check the Roamba tray icon.',
     h('p', { class: 'sm muted', role: 'status' }, d.busy ? 'Trying again…' : 'Trying again by itself every few seconds.'),
     h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: !!d.busy, onclick: () => retryNow() }, 'Retry')),
@@ -129,14 +129,14 @@ function signInPage() {
   };
   return h('main', { class: 'main msgmain', 'data-key': 'signin' },
     h('section', { class: 'panel c-tl msg' },
-      h('h1', { class: 'h1' }, 'Enter the code shown on the PC'),
-      h('p', { class: 'muted' }, 'On the PC, open Roamba, then Network \u2192 \u201cSign in a phone or tablet\u201d. Type the 6-digit code it shows; it works for 2 minutes.'),
+      h('h1', { class: 'h1' }, 'Enter the code shown on the computer'),
+      h('p', { class: 'muted' }, 'On the computer, open Roamba, then Network \u2192 \u201cSign in a phone or tablet\u201d. Type the 6-digit code it shows; it works for 2 minutes.'),
       h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
         h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
         h('button', { type: 'submit', class: 'pri', disabled: !!si.busy }, si.busy ? 'Signing in\u2026' : 'Sign in')),
       si.error ? h('p', { class: 'bad sm', role: 'alert' }, si.error) : null,
-      h('p', { class: 'note' }, 'This device then stays signed in for 30 days, until it signs out or the PC removes it.')));
+      h('p', { class: 'note' }, 'This phone or tablet then stays signed in for 30 days, until it signs out or the computer removes it.')));
 }
 
 function build() {

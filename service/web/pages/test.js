@@ -205,7 +205,7 @@ export default function test({ route, chip }) {
   const head = h('header', { class: 'panel c-tl phead2' },
     h('div', { class: 'phead' }, h('h1', { class: 'h1' }, 'Test'), chip(),
       h('span', { class: 'muted' }, LAN
-        ? 'This shows the controllers connected to this phone or tablet, not the ones on the PC. To see what games on the PC see, open Test in Roamba on the PC.'
+        ? 'This shows the controllers connected to this phone or tablet, not the ones on the computer. To see what games on the computer see, open Test in Roamba on the computer.'
         : 'What this browser sees is what games on this PC see.')),
     waitingFor ? h('p', { class: 'sm', role: 'status' }, 'Looking for ' + waitingFor + ': press a button on it. If several controllers of its kind are connected, pick it below.') : null,
     list.length
@@ -225,7 +225,7 @@ export default function test({ route, chip }) {
       h('p', { class: 'muted' }, LAN
         ? 'Browsers only list a controller after it has sent an input. Press any button on a controller connected to this phone or tablet.'
         : 'Browsers only list a controller after it has sent an input. Press any button on a controller that is connected to Roamba, and it will appear here.'),
-      LAN ? null : h('p', { class: 'note' }, 'Roamba presents Bluetooth controllers to Windows as virtual USB pads, so this is the same view a game gets.'));
+      LAN ? null : h('p', { class: 'note' }, 'Roamba presents Bluetooth controllers to Windows as virtual USB controllers, so this is the same view a game gets.'));
   } else {
     const std = gp.mapping === 'standard';
     const m = match(gp, list);

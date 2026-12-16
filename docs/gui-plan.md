@@ -63,7 +63,7 @@ the slim bar into a bottom row.
 | **Devices** | What's paired, how is each presented, and its settings | Device list (left) with detail (right) |
 | **Players** | Who is player 1-8? | Eight slots on a baseline, device discs standing on them |
 | **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
-| **Nodes** | The Picos: where, how connected, firmware, health | One card per node with its link and load |
+| **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load |
 | **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version |
 | **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in (built, §6.3) |
 | **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
@@ -72,6 +72,33 @@ the slim bar into a bottom row.
 
 Order on the bar follows use: Home, Devices, Players, Add (most used) first; Nodes, Firmware,
 Signal, Network next; Settings and Log last. Home is the default page.
+
+### 3.1 Glossary: the words the window uses (approved 2026-12-16)
+
+One word per thing, in every page, hint, error and log line the window shows. Settings keys and
+stored values don't change with them (`joycon: pair|single`, `players.pinned_away`).
+
+| Word | Means | Not |
+|---|---|---|
+| **node** | The board that listens in a room. Only where the hardware matters: Nodes, Firmware, Network. | "Pico", "adapter" |
+| **room** | Where a device is: the node's name. "Connected in Living room". | "node" for a place |
+| **device** | Anything paired. | — |
+| **controller** | A gamepad. | "pad", "gamepad" |
+| **pair** | Bluetooth pairing only: Pair page, "Pair a device", "Paired". | "pair" for Joy-Con |
+| **together** / **on its own** | Joy-Con halves used as one controller, or each alone. "Joy-Con: Together / On its own"; "Together with: <name>"; global "Joy-Con halves: Together / On their own"; Home "L 60% · R 55%". | "pair mode", "single mode", "Pair with" |
+| **asleep** | A paired device that isn't connected. Players: "held for DualSense (asleep)". | "away", "not connected" |
+| **offline: <reason>** | A node (or computer) that can't be reached: "Offline: not plugged in", "Offline: no Wi-Fi". | "unreachable", "not reachable", a bare "Not plugged in" |
+| **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
+| **phones and tablets** | What opens the window over the network: panel "Phone access", setting "Open this window from phones and tablets", list "Signed-in phones and tablets". | "other devices" |
+| **computer** | Another PC running Roamba: "Plays on", "Add a computer". **This PC** is this computer's name. | "PC", "machine" for another one |
+| **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**. | "identity" |
+| **On / Off** | Every two-way setting. | "Yes / No" |
+
+Room-choosing settings have one set of labels (`service/web/rooms.js`), used by both Signal and
+Settings: "When a device wakes near two rooms", **Listen for**, "Better by at least", "Prefer the
+room it used last", "Drop a weak new Classic Bluetooth link", "Weak means below", "Then refuse it
+for", "Move devices mid-session", "Keep a dropped controller for". Each control's aria-label is its
+visible label. Home's logo is the page's look; a visually hidden h1 "Home" names the page.
 
 ## 4. Workflows
 
@@ -121,8 +148,8 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
   - Auto devices take the lowest free slot when they connect, in connect order, and keep it.
   - **When a player leaves** (`players.on_leave`): `keep` (default) leaves the gap for the next
     to connect; `close` moves the Auto players above it down. Pinned players never move.
-  - **A pinned device's slot while it's away** (`players.pinned_away`): `hold` (default) keeps it
-    empty; `lend` lets an Auto player use it, and when the pinned device is back that player
+  - **A pinned device's slot, while it's asleep** (`players.pinned_away`): `hold` (default) keeps it
+    empty ("held for DualSense (asleep)"); `lend` lets an Auto player use it, and when the pinned device wakes that player
     moves to the lowest free slot.
   - More players than slots: the extra ones get no number (the window lists them) and take a
     slot, in connect order, when one frees up.
@@ -149,8 +176,10 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
   borrows); `unnumbered` lists players without a slot. Each device has `player_slot` (n or null;
   a pair's halves share one). Player settings apply at once.
 
-### 4.5 Joy-Con: single or pair
-- Per Joy-Con setting: **Pair with the other half** (default) or **Single, sideways**.
+### 4.5 Joy-Con: together or on its own
+- Per Joy-Con setting **Joy-Con**: **Together** (with the other half, default; stored `pair`) or
+  **On its own** (sideways; stored `single`). The global default for new Joy-Cons is **Joy-Con
+  halves: Together / On their own**. Home shows each half's battery, "L 60% · R 55%".
 - The two halves of a pair can be connected through **different nodes** (built 2026-12-16):
   classic Joy-Cons page the shared Bluetooth address and the first node to answer wins, so the
   halves of a set often land on different nodes, and a half can drop and come back through
@@ -158,10 +187,10 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
   the host's output (rumble, player lights, subcommands) goes to each half through its own node.
   A half that drops and comes back, through any node, rejoins its pair; while it's away the
   other half keeps the device. Joy-Con pairs are never held by the grace period.
-- **Pair with** (per Joy-Con, shown when "Pair" is chosen; `joycon_partner`, built 2026-12-16):
+- **Together with** (per Joy-Con, shown when "Together" is chosen; `joycon_partner`, built 2026-12-16):
   **Automatic (the most recently connected)** (default), or any Joy-Con of the other side the
   service knows, connected or remembered, labelled by name and short address and whether it's
-  connected. Below it: "Paired with Joy-Con (R) …00:D3, through Bedroom", or what it's waiting
+  connected. Below it: "Together with Joy-Con (R) …00:D3, connected in Bedroom", or what it's waiting
   for. The rule (`service/src/profile/switch/partners.rs`):
   1. a chosen partner, its own or a Joy-Con's that chose it (a choice works both ways): it joins
      only that one, if it's connected in pair mode and not waiting for or paired by choice with
@@ -237,8 +266,8 @@ Applies: now, conn (next connect), restart (node restart).
 | Name | D | text | the device's own | now |
 | Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | now (a connected device is plugged in again in Windows, built 2026-12-16) |
 | Player slot | D | auto · 1-8 pinned | auto | now |
-| Joy-Con mode | D | pair · single | pair | now |
-| Joy-Con partner (pair mode) | D | automatic · a Joy-Con of the other side (address) | automatic | now |
+| Joy-Con (Together · On its own) | D | pair · single | pair | now |
+| Together with (Joy-Con partner) | D | automatic · a Joy-Con of the other side (address) | automatic | now |
 | Face button layout (Nintendo → Xbox) | G | by position · by label | by position | now (built 2026-12-16; one setting for all) |
 | Stick dead zone | D* | 0-30 % | 0 (the host's own) | now (built 2026-12-16) |
 | Trigger as button threshold | D | 0-100 % | 50 % | now |
@@ -332,7 +361,7 @@ is treated as native. The service says which applies per device in `GET /api/v1/
 |---|---|---|
 | Slots | 4 · 8 | 4 |
 | When a player leaves | keep numbers · close gaps | keep numbers |
-| A pinned device's slot while it's away | hold · lend | hold |
+| A pinned device's slot, while it's asleep | hold · lend | hold |
 | Light colours per slot (PlayStation) | colour per slot (not a setting yet: fixed, §4.4) | blue, red, green, pink, yellow, cyan, purple, white |
 | Attach order follows slots (Xbox 360) | on · off (not a setting yet: always on) | on |
 
@@ -352,11 +381,11 @@ From plan §3.4.
 
 | Setting | Scope | Values | Default |
 |---|---|---|---|
-| Choose the node by signal (BLE) | G | on · off (first come) | on |
-| Decision window | G | 50-500 ms | 150 ms |
-| Better-by margin | G | 0-20 dB | 6 dB |
-| Prefer the last node | G | on · off | on |
-| Weak link (Classic) threshold | G | off · -100 to -50 dBm (stored -127..0, 0 = off) | -85 dBm |
+| When a device wakes near two rooms (Bluetooth LE): Strongest signal · First to answer | G | on · off (first come) | on |
+| Listen for | G | 50-500 ms | 150 ms |
+| Better by at least | G | 0-20 dB | 6 dB |
+| Prefer the room it used last | G | on · off | on |
+| Drop a weak new Classic Bluetooth link / Weak means below | G | off · -100 to -50 dBm (stored -127..0, 0 = off) | -85 dBm |
 | Weak link check time | — | fixed by firmware 0.11 at 1.5 s (`check_ms` kept, unused) | 1.5 s |
 | Deny after weak drop | G | 1-60 s (stored 1-255) | 10 s |
 | RSSI offset (placement correction) | N | -20 to +20 dB | 0 |
@@ -387,7 +416,7 @@ lists it; Pico nodes never do (the CYW43439 can't). The rest of this table isn't
 | Scan duty (LE) | power-saving · normal · fast | normal | now |
 | Firmware updates (global) | ask me · when idle · never | ask me | — |
 
-Actions: **Identify** (blink), **Restart**, **Update firmware** (opens the Firmware page), **Use shared identity**, **Retire node…**.
+Actions: **Identify** (blink), **Restart**, **Update firmware** (opens the Firmware page), **Use the shared address**, **Retire node…**.
 
 Read-only: serial, firmware, protocol, uptime, devices, frames/s and drops, USB or Wi-Fi link
 quality, temperature if available.
@@ -406,7 +435,7 @@ quality, temperature if available.
 | Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
 | Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home) |
 | On network loss | G | keep devices for N seconds · drop at once | keep 5 s (the Network page points to Choosing a room's grace setting, which does this) |
-| Settings page from other devices on the LAN | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; signed-in devices listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
+| Open this window from phones and tablets (Network → Phone access) | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; "Signed-in phones and tablets" listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
 
 ### 5.7 General
 
@@ -729,17 +758,17 @@ The Network page and node "Connection" setting above are its UI.
     A and B today both report 28:CD:C1:00:00:A1, so that is the one kept.
   - A node reporting another active address with no bonds gets `IDENTITY_PUSH` by itself
     (once per session; the node restarts its Bluetooth), then bond sync copies every pairing.
-    A node with bonds of its own is left alone: its Nodes page shows "Uses its own Bluetooth
-    address, so devices paired on other nodes can't connect to it." and **Use the shared
-    identity** (confirm: "Devices paired only on this node will need pairing again."),
+    A node with bonds of its own is left alone: its Nodes page shows "Own address: it doesn't
+    use the shared Bluetooth address, so devices paired on other nodes can't connect to it." and
+    **Use the shared address** (confirm: "Devices paired only on this node will need pairing again."),
     `POST /api/v1/nodes/<serial>/identity` (409 if not connected, never reported, already
     shared, or the service has none). `IDENTITY_PUSHED` 3 (busy pairing) is pushed again after
     that node's `PAIR_RESULT`; 1 shows "takes it when its Bluetooth is switched on".
   - State: `shared_identity` (address or null), each node's `identity: {address, factory,
     shared (null while the service has none), imported, keys_ready, own_bonds, pushing, push:
     {status: applied|stored|refused|busy, text}}`, null for nodes before 0.10.1;
-    `features.identity`. The Nodes page shows the address on the card and a "Bluetooth
-    identity" box; the Firmware page's step 5 is now "It joins automatically".
+    `features.identity`. The Nodes page shows the address on the card ("Own address" when it isn't the shared one) and a
+    "Bluetooth address" box; the Firmware page's step 5 is now "It joins automatically".
 - **Small setup and status page on each node (2026-12-16).** Not the full window (its data
   lives in the service), but a page the node serves itself, about 10–20 KB:
   - First-time Wi-Fi setup without a PC: the node offers its own access point and a phone

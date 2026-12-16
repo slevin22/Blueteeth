@@ -128,7 +128,7 @@ impl Shared {
         let address = computers::parse_address(&add.address, port).ok_or_else(|| {
             refused(
                 400,
-                "Type the other PC's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130",
+                "Type the other computer's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130",
             )
         })?;
         info!("window: adding the computer at {address}");

@@ -1,6 +1,7 @@
 import { store, flashBoard, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, checkIcon, triIcon, nodeName, realNodes } from '../dom.js';
 import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, WIFI_UPDATE_RISK } from './nodes.js';
+import { offlineText } from '../wifi.js';
 
 const STEPS = [
   ['Check the board', 'A Pimoroni Pico Plus 2 W. Other boards aren’t supported yet.'],
@@ -11,7 +12,7 @@ const STEPS = [
 ];
 
 function board() {
-  return s('svg', { width: 190, height: 76, viewBox: '0 0 190 76', role: 'img', 'aria-label': 'Pico board: the BOOTSEL button is the small white button near the USB port' },
+  return s('svg', { width: 190, height: 76, viewBox: '0 0 190 76', role: 'img', 'aria-label': 'The board: the BOOTSEL button is the small white button near the USB port' },
     s('rect', { x: 22, y: 8, width: 160, height: 60, rx: 6, fill: 'var(--raised)', stroke: 'var(--edge)', 'stroke-width': 2 }),
     s('rect', { x: 4, y: 27, width: 22, height: 22, rx: 3, fill: 'none', stroke: 'var(--edge)', 'stroke-width': 2 }),
     s('rect', { x: 88, y: 24, width: 30, height: 28, rx: 2, fill: 'var(--line)' }),
@@ -64,7 +65,7 @@ function flashArea(st) {
     out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashBoard(b.drive); } },
       busy && local?.drive === b.drive ? 'Starting…' : (b.error ? 'Flash Roamba again' : ready.length > 1 ? 'Flash Roamba onto ' + driveText(b.drive) : 'Flash Roamba')));
     // Over the network (docs/lan-window.md), flashing a board stays on this PC.
-    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roamba on the PC it is plugged into.'));
+    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Roamba on the computer it is plugged into.'));
   }
   for (const b of other) {
     out.push(h('span', { class: 'block sm topgap12' }, 'Drive ', h('b', { class: 'mono' }, driveText(b.drive)), ' is an ' + b.board + ' board (such as a Pico 1). It isn’t supported: Roamba needs an RP2350 board, the Pimoroni Pico Plus 2 W.'));
@@ -124,12 +125,12 @@ export default function firmware({ chip }) {
       return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
-          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · not plugged in')),
+          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
           // Next to the button, so it is seen before updating, on a phone too.
           can && n.link === 'wifi' ? h('span', { class: 'sm block warnt' }, triIcon(11), ' ' + WIFI_UPDATE_RISK) : null,
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Unreachable' : !old ? 'Up to date' : ota ? 'Flash by USB once' : 'Flash by hand'),
+          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Offline' : !old ? 'Up to date' : ota ? 'Flash by USB once' : 'Flash by hand'),
         ask);
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,

@@ -4,7 +4,7 @@ import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, n
 
 function listRow(st, d, cur, weakDbm) {
   const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
-  const where = d.connected ? (nodeName(st, d.node) || 'Connected') + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
+  const where = d.connected ? (nodeName(st, d.node) ? 'Connected in ' + nodeName(st, d.node) : 'Connected') + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
   const slot = slotOf(st, d);
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
@@ -15,7 +15,7 @@ function listRow(st, d, cur, weakDbm) {
 // Where a connected device plays, when it isn't this PC (several Roamba computers).
 function playsOn(d) {
   if (!d.plays_on) return '';
-  const name = d.plays_on_name || 'another PC';
+  const name = d.plays_on_name || 'another computer';
   return d.waiting ? ' · waiting for ' + name : ' · plays on ' + name;
 }
 
@@ -26,15 +26,15 @@ function computerBox(st, d, set) {
   const def = store.settings?.computers?.default || 'this';
   const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed computer');
   const now = !d.connected ? null
-    : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its computer') + ', which is away: connected, but playing nowhere.'
-      : d.plays_on ? 'Plays on ' + (d.plays_on_name || 'another PC') + ' now.' : 'Plays on this PC now.';
+    : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its computer') + ', which is offline: connected, but playing nowhere.'
+      : d.plays_on ? 'Plays on ' + (d.plays_on_name || 'another computer') + ' now.' : 'Plays on this PC now.';
   return h('div', { class: 'colc' },
     h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
     h('select', { id: 'pc', class: 'fld', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
       h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
       h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
-    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'A Joy-Con pair plays where its right half’s setting says. ' : '') + 'Changes apply at once. Computers are added on the Network page.'));
+    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Computers are added on the Network page.'));
 }
 
 function spark(st, d, weakDbm) {
@@ -48,7 +48,7 @@ function spark(st, d, weakDbm) {
 }
 
 function joyPic(single) {
-  return s('svg', { width: 220, height: 96, viewBox: '0 0 220 96', role: 'img', 'aria-label': single ? 'Two Joy-Cons held sideways, each its own controller' : 'Two Joy-Cons joined as one controller' },
+  return s('svg', { width: 220, height: 96, viewBox: '0 0 220 96', role: 'img', 'aria-label': single ? 'Two Joy-Cons held sideways, each on its own' : 'Two Joy-Cons used together as one controller' },
     single ? [
       s('rect', { x: 8, y: 26, width: 88, height: 44, rx: 18, fill: 'none', stroke: 'var(--live)', 'stroke-width': 3 }),
       s('rect', { x: 124, y: 26, width: 88, height: 44, rx: 18, fill: 'none', stroke: 'var(--brand)', 'stroke-width': 3 }),
@@ -107,14 +107,14 @@ function playerNote(st, d, set, kind) {
   const slot = slotOf(st, d);
   const pin = set.player && set.player !== 'auto';
   const now = slot ? 'Player ' + slot + ' now. '
-    : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s away. ' : '';
+    : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s asleep. ' : '';
   const slots = st.players?.slots || 4;
   const rule = pin && Number(set.player) > slots ? 'Pinned past the ' + slots + ' slots, so it plays as Auto. '
     : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects. ';
   const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
   let lights;
   if (set.presentation === 'passthrough') lights = 'Passed through, Roamba sets no lights.';
-  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual pad is attached in slot order, so the player number games see usually matches; Windows has the last word, and its lights follow Windows’ number.';
+  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual controller is attached in slot order, so the player number games see usually matches; Windows has the last word, and its lights follow Windows’ number.';
   else if (sony === 'DualShock 4') lights = 'Sets its light bar colour.';
   else if (sony) lights = 'Sets its player dots and light bar colour.';
   else lights = 'Sets its player lights.';
@@ -131,21 +131,21 @@ function partnerBox(st, d, set) {
   let now;
   if (mate) {
     const through = mate.node ? nodeName(st, mate.node) : null;
-    now = 'Paired with ' + (mate.settings?.name || mate.name) + ' ' + short(mate.address) + (through ? ', through ' + through : '') + '.';
+    now = 'Together with ' + (mate.settings?.name || mate.name) + ' ' + short(mate.address) + (through ? ', connected in ' + through : '') + '.';
   } else if (d.connected && chosen) {
     const who = (pick ? pick.name : 'Joy-Con') + ' ' + short(chosen);
     now = pick && pick.connected
-      ? 'Waiting for ' + who + ': it’s connected, but in single mode or paired by choice with another.'
+      ? 'Waiting for ' + who + ': it’s connected, but on its own, or set to go together with another.'
       : 'Waiting for ' + who + ' to connect.';
   } else if (d.connected) {
-    now = 'Waiting for the other half to connect in pair mode.';
+    now = 'Waiting for the other half to connect, set to Together.';
   } else now = null;
   return h('div', { class: 'partner' },
-    h('label', { for: 'jp', class: 'lbl block' }, 'Pair with'),
+    h('label', { for: 'jp', class: 'lbl block' }, 'Together with'),
     h('select', { id: 'jp', class: 'fld', onchange: (e) => patchDevice(d.address, { joycon_partner: e.target.value }) },
       h('option', { value: '', selected: !chosen }, 'Automatic (the most recently connected)'),
       jc.choices.map((c) => h('option', { value: c.address, selected: c.address === chosen },
-        c.name + ' ' + short(c.address) + (c.connected ? ' · connected' : ' · not connected')))),
+        c.name + ' ' + short(c.address) + (c.connected ? ' · connected' : ' · asleep')))),
     now ? h('p', { class: 'sm nomar', role: 'status' }, now) : null);
 }
 
@@ -264,7 +264,7 @@ function detail(st, d, features, weakDbm) {
   const nm = set.name == null ? own : set.name;
   const nodeN = nodeName(st, d.node);
   const status = d.connected
-    ? 'Connected to ' + (nodeN || 'a node') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Low Energy' : 'Classic') + ' Bluetooth' + playsOn(d)
+    ? 'Connected in ' + (nodeN || 'a room') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   const stats = [
@@ -273,7 +273,7 @@ function detail(st, d, features, weakDbm) {
   ];
   // The technical facts, for a bug report or a curious owner: folded away.
   const tech = [
-    ['Address', d.address], ['Transport', d.transport === 'le' ? 'Low Energy' : d.transport ? 'Classic' : '—'],
+    ['Address', d.address], ['Transport', d.transport === 'le' ? 'Bluetooth LE' : d.transport ? 'Classic Bluetooth' : '—'],
     ['USB/IP bus id', d.busid || '—'],
     ['Paired on', d.paired ? d.paired.on + ' of ' + d.paired.of + (d.paired.of === 1 ? ' node' : ' nodes') : '—'],
     ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
@@ -324,12 +324,12 @@ function detail(st, d, features, weakDbm) {
         h('p', { class: 'note' }, playerNote(st, d, set, pres.kind)))),
     joy ? h('div', { class: 'joybox' },
       h('div', { class: 'grow' },
-        h('p', { class: 'lbl' }, 'Joy-Con'),
-        group({ label: 'Joy-Con mode', value: set.joycon, onPick: (v) => patchDevice(d.address, { joycon: v }),
-          options: [['pair', 'One controller (pair)'], ['single', 'Two controllers (single)']] }),
+        h('p', { class: 'lbl', id: 'jc-l' }, 'Joy-Con'),
+        group({ label: 'Joy-Con', value: set.joycon, onPick: (v) => patchDevice(d.address, { joycon: v }),
+          options: [['pair', 'Together'], ['single', 'On its own']] }),
         h('p', { class: 'note' }, single
           ? 'Each half is its own controller, held sideways: SL and SR become shoulder buttons. Each takes its own player slot.'
-          : 'Both halves act as one Pro Controller, through the same node or two.'),
+          : 'Both halves act as one Pro Controller, connected in the same room or two.'),
         single ? null : partnerBox(st, d, set)),
       joyPic(single)) : null,
     features.computers && st.computers && st.computers.joined.length ? h('div', { class: 'cols' }, computerBox(st, d, set)) : null,
@@ -368,7 +368,7 @@ function detail(st, d, features, weakDbm) {
         reconnectStatus(d),
         !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Reconnect, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
         !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Roamba service.') : null,
-        LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Roamba on the PC: there it shows what games on the PC see.') : null,
+        LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Roamba on the computer: there it shows what games on the computer see.') : null,
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Identify: '), canId || !d.connected ? IDENTIFY_HINT : IDENTIFY_HINT + ' ' + idWhy + '.')),

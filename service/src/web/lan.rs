@@ -261,7 +261,7 @@ impl Lan {
         if !inner.status.running {
             return Err(refused(
                 409,
-                "Turn on \u{201c}Open this window from other devices\u{201d} first",
+                "Turn on \u{201c}Open this window from phones and tablets\u{201d} first",
             ));
         }
         let digits = random_code().ok_or_else(|| refused(500, "no random numbers"))?;
