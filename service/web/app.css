@@ -364,3 +364,18 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .pd-cell.on{background:var(--live);color:var(--page)}
 .pd-cell.on .muted{color:var(--page)}
 .pd-main .actions{margin-top:auto}
+
+/* Signal gauges */
+.gauges{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px;margin:8px 0 14px}
+.gauge{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 8px;border-radius:10px;background:var(--raised);text-align:center}
+.gauge.off{opacity:.75}
+.gsvg{width:100%;max-width:190px;display:block}
+.gnum{font-size:34px;font-weight:700;fill:var(--text);font-family:Inter,system-ui,sans-serif}
+.gunit{font-size:11px;fill:var(--muted);font-family:Inter,system-ui,sans-serif}
+.gauge.off .gnum{fill:var(--muted)}
+.gname{font-weight:600}
+.gq{font-size:12px;color:var(--muted)}
+.gq.q-strong,.gq.q-good{color:var(--ok)}
+.gq.q-fair{color:var(--changed)}
+.gq.q-weak{color:var(--failed)}
+.ghere{font-size:11px;padding:1px 8px;border-radius:10px;background:var(--page);color:var(--live)}
