@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use log::debug;
 
+use crate::notify::{Detail, STATE_PATH};
+use crate::settings::TraySettings;
 use crate::status::{STATUS_PATH, ServiceState, Status};
 use crate::token;
 
@@ -22,19 +24,9 @@ const TOKEN_HEADER: &str = "X-Roamba-Token";
 /// The service is on this machine, so anything slower means it's stuck.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The window's settings: the tray reads and writes "Start with Windows".
+/// The window's settings: the tray reads those it acts on, and writes
+/// "Start with Windows".
 const SETTINGS_PATH: &str = "/api/v1/settings";
-
-/// The part of the settings the tray cares about.
-#[derive(Debug, serde::Deserialize)]
-struct SettingsReply {
-    general: GeneralReply,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct GeneralReply {
-    autostart: bool,
-}
 
 #[derive(Debug, serde::Serialize)]
 struct AutostartPatch {
@@ -55,6 +47,7 @@ pub struct Client {
     agent: ureq::Agent,
     status_url: String,
     settings_url: String,
+    state_url: String,
     page_url: String,
     /// The window token last read from the service's file.
     token: Mutex<Option<String>>,
@@ -77,6 +70,7 @@ impl Client {
             agent,
             status_url: format!("http://127.0.0.1:{port}{STATUS_PATH}"),
             settings_url: format!("http://127.0.0.1:{port}{SETTINGS_PATH}"),
+            state_url: format!("http://127.0.0.1:{port}{STATE_PATH}"),
             page_url: format!("http://127.0.0.1:{port}/"),
             token: Mutex::new(None),
         }
@@ -106,22 +100,40 @@ impl Client {
         Some(format!("{}?token={token}{hash}", self.page_url))
     }
 
-    /// Asks the service for its status. Any failure (not running, no token
-    /// file, an error reply, a reply that doesn't parse) counts as
-    /// The window's "Start with Windows" choice, if the service answers.
+    /// The window's settings the tray acts on, if the service answers.
     #[must_use]
-    pub fn autostart_setting(&self) -> Option<bool> {
+    pub fn settings(&self) -> Option<TraySettings> {
         let token = self.token()?;
         match self
             .agent
             .get(&self.settings_url)
             .header(TOKEN_HEADER, &token)
             .call()
-            .and_then(|mut r| r.body_mut().read_json::<SettingsReply>())
+            .and_then(|mut r| r.body_mut().read_json::<TraySettings>())
         {
-            Ok(reply) => Some(reply.general.autostart),
+            Ok(settings) => Some(settings),
             Err(e) => {
                 debug!("settings request failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// The service's full state, as far as notifications need it, if the
+    /// service answers.
+    #[must_use]
+    pub fn state_detail(&self) -> Option<Detail> {
+        let token = self.token()?;
+        match self
+            .agent
+            .get(&self.state_url)
+            .header(TOKEN_HEADER, &token)
+            .call()
+            .and_then(|mut r| r.body_mut().read_json::<Detail>())
+        {
+            Ok(detail) => Some(detail),
+            Err(e) => {
+                debug!("state request failed: {e}");
                 None
             }
         }
@@ -150,6 +162,8 @@ impl Client {
         }
     }
 
+    /// Asks the service for its status. Any failure (not running, no token
+    /// file, an error reply, a reply that doesn't parse) counts as
     /// unreachable; the reason is logged at debug level. A 401 means the
     /// service has a new token, so the file is read again once.
     #[must_use]

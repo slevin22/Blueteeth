@@ -1,14 +1,20 @@
 //! The few operating-system calls the tray makes, behind `cfg` (standards
 //! §2.3). They run Windows' own programs rather than calling Windows
-//! directly, so no unsafe code is needed.
+//! directly, so no unsafe code is needed. Notifications are Windows toasts
+//! shown by Windows PowerShell (part of Windows), which reaches the toast
+//! API with no extra crate.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
 use std::io;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[cfg(target_os = "windows")]
+use std::sync::OnceLock;
 
 // =============================================================================
 // Constants
@@ -21,6 +27,33 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 /// The tray's entry under [`RUN_KEY`].
 #[cfg(target_os = "windows")]
 const RUN_VALUE: &str = "Roamba tray";
+
+/// The name notifications are shown under. Windows shows toasts only for a
+/// known app ID; an unpackaged program makes one known by naming it here,
+/// for this user only.
+#[cfg(target_os = "windows")]
+const APP_ID: &str = "Roamba.Tray";
+
+/// Where [`APP_ID`] is described to Windows.
+#[cfg(target_os = "windows")]
+const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Roamba.Tray";
+
+/// Starts a console program without a console window flashing up.
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Shows one toast whose two lines come from the environment, so nothing
+/// the service sent is ever part of the script itself. `{APP_ID}` is
+/// replaced before use.
+#[cfg(target_os = "windows")]
+const TOAST_SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+$lines = $xml.GetElementsByTagName('text'); \
+[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:ROAMBA_TOAST_TITLE)); \
+[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:ROAMBA_TOAST_BODY)); \
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)";
 
 // =============================================================================
 // Public API
@@ -87,6 +120,78 @@ pub fn open_url(url: &str) -> io::Result<()> {
     // explorer.exe returns an error code even when it worked, so only a
     // failure to start counts.
     command.arg(url).spawn().map(drop)
+}
+
+/// Names the tray's app ID for Windows (once per run), so its toasts show
+/// as "Roamba". Only this user's settings are touched.
+#[cfg(target_os = "windows")]
+fn register_app_id() -> bool {
+    static DONE: OnceLock<bool> = OnceLock::new();
+    *DONE.get_or_init(|| {
+        Command::new("reg.exe")
+            .args([
+                "add",
+                APP_ID_KEY,
+                "/v",
+                "DisplayName",
+                "/t",
+                "REG_SZ",
+                "/d",
+                "Roamba",
+                "/f",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+/// Shows a notification with a title and a line of text. Returns once it
+/// has been handed on; it appears a moment later.
+///
+/// # Errors
+///
+/// If it couldn't be handed on, or (outside Windows) isn't supported.
+pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        if !register_app_id() {
+            return Err(io::Error::other("couldn't register the notification name"));
+        }
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let powershell = PathBuf::from(windows)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        Command::new(powershell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &TOAST_SCRIPT.replace("{APP_ID}", APP_ID),
+            ])
+            .env("ROAMBA_TOAST_TITLE", title)
+            .env("ROAMBA_TOAST_BODY", body)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, body);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "only on Windows for now",
+        ))
+    }
 }
 
 /// Whether the tray starts at sign-in.

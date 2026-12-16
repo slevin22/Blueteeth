@@ -342,12 +342,30 @@ quality, temperature if available.
 
 ### 5.7 General
 
+Built 2026-12-16 in the tray (`tray/src/settings.rs`, `tray/src/notify.rs`): Start with Windows,
+Open the window on start, Window opens in, Notifications, and the controller default "Warn when
+battery is below" (0/10/20 %), which notifications use.
+
+- **Open the window on start:** once per tray start, at the first poll the service answers (a
+  service that starts later still counts). "First run" means the tray's first start ever on
+  this account, noted in `%LOCALAPPDATA%\Roamba\tray-first-run-done` whatever the setting.
+- **Window opens in:** the tray's Open Roamba, Add device… and double click follow it; the app
+  window needs Edge and falls back to the default browser.
+- **Notifications** are Windows toasts, shown through Windows PowerShell (no extra crate), named
+  "Roamba" (`HKCU\Software\Classes\AppUserModelId\Roamba.Tray`, written by the tray). While
+  they are on, the tray also reads `GET /api/v1/state` every 2 s. Each level includes those
+  below: connections (a device connects or disconnects) · low battery (below the warning level;
+  15 % if that is off; once until it rises 5 points above) · problems (a node goes away, a node
+  update fails, the service misses two polls) · off. Only changes between polls show, never how
+  things stood at start; one per device, node or the service a minute; the same text twice
+  (a Joy-Con pair) once; more than three at once as one summary.
+
 | Setting | Values | Default |
 |---|---|---|
 | Start with Windows (tray) | on · off | on |
-| Open the window on start | never · first run | first run |
+| Open the window on start | always · first run · never | first run |
 | Theme | dark · light · system | system (dark if unknown) |
-| Notifications | device connected · low battery · problems only · off | problems only |
+| Notifications | connections · low battery · problems only · off | problems only |
 | Window opens in | app window · default browser | app window |
 | Log level | normal · detailed | normal |
 | Keep logs for | 1-30 days | 7 days |

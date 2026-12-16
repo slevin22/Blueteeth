@@ -80,6 +80,24 @@ page (M6); until then the tray shows "the service isn't running" unless run with
 `devices[].node` is the serial of the node the device is connected through, or `null`
 when it isn't connected. The menu's **Add device…** opens `/add-device` on the same page.
 
+## Settings it follows
+
+With each status poll the tray reads `GET /api/v1/settings` and acts on the window's
+General settings (see `docs/gui-plan.md` §5.7):
+
+| Setting | What the tray does |
+|---|---|
+| Start with Windows | Adds or removes its sign-in entry (its own menu item does the same) |
+| Open the window when it starts | Once per start, when the service first answers; "first run" uses `%LOCALAPPDATA%\Roamba\tray-first-run-done` |
+| Window opens in | Open Roamba, Add device… and double click use Edge `--app`, or the default browser |
+| Notifications | Windows toasts for changes between polls (`src/notify.rs`); while on, it also reads `GET /api/v1/state` |
+
+Toasts are shown through Windows PowerShell (part of Windows), so the tray needs no extra
+crate and no unsafe code. The text reaches PowerShell in environment variables, never in
+the script. The first toast registers the name "Roamba" under
+`HKCU\Software\Classes\AppUserModelId\Roamba.Tray`, which Windows needs before it shows
+toasts from a program that isn't installed from the Store.
+
 ## Not done yet
 
 - Only one copy should run at a time; starting it twice shows two icons.

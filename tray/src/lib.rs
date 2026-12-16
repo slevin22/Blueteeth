@@ -12,6 +12,8 @@
 pub mod client;
 pub mod icon;
 pub mod menu_model;
+pub mod notify;
 pub mod platform;
+pub mod settings;
 pub mod status;
 pub mod token;

@@ -22,7 +22,9 @@ use log::{debug, error, info, warn};
 use roamba_tray::client::Client;
 use roamba_tray::icon::{self, ICON_SIZE, IconKind};
 use roamba_tray::menu_model::{self, Action, Entry};
+use roamba_tray::notify::{Notifier, Poll, Rules};
 use roamba_tray::platform;
+use roamba_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
 use roamba_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
@@ -62,8 +64,8 @@ enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     State(ServiceState),
-    /// The window's "Start with Windows" choice, read with the status.
-    AutostartWanted(bool),
+    /// The window's settings, read with the status while it answers.
+    Settings(TraySettings),
 }
 
 struct App {
@@ -80,6 +82,11 @@ struct App {
     /// Windows has. Until then Windows wins: the setting's default (on)
     /// must not quietly add the tray to startup.
     synced: bool,
+    /// Where the window opens ("Window opens in").
+    window: WindowMode,
+    /// Whether "Open the window when it starts" has been dealt with: once
+    /// per tray start, at the first poll the service answers.
+    start_handled: bool,
 }
 
 // =============================================================================
@@ -154,30 +161,59 @@ fn make_menu(entries: &[Entry]) -> Result<Menu, tray_icon::menu::Error> {
     Ok(menu)
 }
 
+/// Shows each notification; failures are logged, not retried.
+fn show(notices: Vec<roamba_tray::notify::Notice>) {
+    for notice in notices {
+        info!("notification: {}", notice.title);
+        if let Err(e) = platform::show_notification(&notice.title, &notice.body) {
+            warn!("couldn't show a notification: {e}");
+        }
+    }
+}
+
 /// Asks the service for its status every `POLL_INTERVAL`, until the event
-/// loop has gone. In demo mode, sends the demo status once instead.
+/// loop has gone, with the window's settings while it answers; the full
+/// state too while notifications are on. In demo mode, sends the demo
+/// status once instead.
 fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<UserEvent>) {
     if options.demo {
         let _ = proxy.send_event(UserEvent::State(ServiceState::Running(Status::demo())));
         return;
     }
     thread::spawn(move || {
+        let mut notifier = Notifier::new();
+        // The service's defaults, until its settings are read.
+        let mut rules = Rules {
+            level: Level::default(),
+            battery_warning: 20,
+        };
         loop {
             let state = client.fetch();
             let running = matches!(state, ServiceState::Running(_));
             if proxy.send_event(UserEvent::State(state)).is_err() {
                 return; // the event loop has ended
             }
+            let mut detail = None;
             if running {
-                if let Some(wanted) = client.autostart_setting() {
-                    if proxy
-                        .send_event(UserEvent::AutostartWanted(wanted))
-                        .is_err()
-                    {
+                if let Some(settings) = client.settings() {
+                    rules = Rules {
+                        level: settings.notifications,
+                        battery_warning: settings.battery_warning,
+                    };
+                    if proxy.send_event(UserEvent::Settings(settings)).is_err() {
                         return;
                     }
                 }
+                if rules.level != Level::Off {
+                    detail = client.state_detail();
+                }
             }
+            let poll = if running {
+                Poll::Answered(detail.as_ref())
+            } else {
+                Poll::Unreachable
+            };
+            show(notifier.observe(poll, rules, Instant::now()));
             thread::sleep(POLL_INTERVAL);
         }
     });
@@ -215,7 +251,7 @@ impl App {
         Ok(())
     }
 
-    /// Opens the page (at `route`, if any) in an app window.
+    /// Opens the page (at `route`, if any) where "Window opens in" says.
     fn open_page(&self, route: Option<&str>) {
         if !matches!(self.state, ServiceState::Running(_)) {
             return; // nothing to open; the menu already says why
@@ -225,8 +261,38 @@ impl App {
             return;
         };
         // The address holds the token, so it is never logged.
-        if let Err(e) = platform::open_app_window(&url) {
+        let opened = match self.window {
+            WindowMode::App => platform::open_app_window(&url),
+            WindowMode::Browser => platform::open_url(&url),
+        };
+        if let Err(e) = opened {
             error!("couldn't open the Roamba window: {e}");
+        }
+    }
+
+    /// Takes in the window's settings, read with a status poll.
+    fn follow_settings(&mut self, settings: TraySettings) {
+        self.window = settings.window;
+        self.follow_window_autostart(settings.autostart);
+        if !self.start_handled {
+            self.start_handled = true;
+            self.open_on_start(settings.open_on_start);
+        }
+    }
+
+    /// "Open the window when it starts", once per tray start. The tray's
+    /// first start ever is noted whatever the setting, so "first run only"
+    /// means just that.
+    fn open_on_start(&self, setting: OpenOnStart) {
+        let started_before = settings::started_before();
+        if settings::should_open_on_start(setting, started_before) {
+            info!("opening the window as the tray starts ({setting:?})");
+            self.open_page(None);
+        }
+        if !started_before {
+            if let Err(e) = settings::note_started() {
+                warn!("couldn't note the tray's first start: {e}");
+            }
         }
     }
 
@@ -321,7 +387,7 @@ impl ApplicationHandler<UserEvent> for App {
                 Some(action) => self.on_action(event_loop, action),
                 None => warn!("unknown menu item {:?}", event.id.0),
             },
-            UserEvent::AutostartWanted(wanted) => self.follow_window_autostart(wanted),
+            UserEvent::Settings(settings) => self.follow_settings(settings),
             UserEvent::State(state) => {
                 if state != self.state {
                     self.state = state;
@@ -364,6 +430,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         autostart: platform::autostart_enabled(),
         tray_change_until: None,
         synced: false,
+        window: WindowMode::default(),
+        start_handled: false,
     };
     event_loop.run_app(&mut app)?;
     Ok(())

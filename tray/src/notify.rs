@@ -1,0 +1,714 @@
+//! Which notifications to show, from one poll to the next. Pure: the poll
+//! thread (`main.rs`) feeds it what the service said and shows what it
+//! returns (`platform::show_notification`).
+//!
+//! Rules (the window's "Notifications" setting, plan §5.7):
+//!
+//! - Only changes between two polls are shown, never how things stood when
+//!   the tray started or the service came back, so there is no burst of
+//!   notifications then.
+//! - At most one notification per device (or node, or the service) a
+//!   minute; more are dropped, not queued.
+//! - The same text twice in one poll (the two halves of a Joy-Con pair)
+//!   shows once; more than [`MAX_PER_POLL`] at once become one summary.
+//! - The service counts as stopped after [`MISSES_BEFORE_STOPPED`] polls in
+//!   a row without an answer, so one slow reply doesn't raise an alarm.
+//! - A low battery warns once, and again only after the device's battery
+//!   has risen [`BATTERY_REARM`] points above the level.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::settings::Level;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// Path of the service's full state, read for notifications.
+pub const STATE_PATH: &str = "/api/v1/state";
+
+/// No more than one notification per device, node or the service this often.
+pub const PER_SOURCE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// More notifications than this from one poll become one summary.
+pub const MAX_PER_POLL: usize = 3;
+
+/// Polls in a row without an answer before the service counts as stopped.
+pub const MISSES_BEFORE_STOPPED: u32 = 2;
+
+/// How far above the warning level a battery must rise before it can warn
+/// again.
+pub const BATTERY_REARM: u8 = 5;
+
+/// The source key for notices about the service itself.
+const SERVICE_KEY: &str = "service";
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// One node in the service's state, as far as notifications need it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StateNode {
+    /// The board's unique ID.
+    pub serial: String,
+    /// The name the owner gave it.
+    pub name: String,
+    /// Whether it is connected (USB or Wi-Fi).
+    pub plugged_in: bool,
+    /// Its firmware update, if the service reports one.
+    #[serde(default)]
+    pub update: Option<StateUpdate>,
+}
+
+/// A node's firmware update.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StateUpdate {
+    /// `idle`, `sending`, …, `done` or `failed`.
+    pub state: String,
+    /// Why it failed, if it did.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One device in the service's state, as far as notifications need it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StateDevice {
+    /// Bluetooth address: the device's key.
+    pub address: String,
+    /// The name it gives itself.
+    pub name: String,
+    /// The name the window shows (the owner's, or a Joy-Con pair's).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Connected through a node now.
+    pub connected: bool,
+    /// The node's serial, while connected.
+    #[serde(default)]
+    pub node: Option<String>,
+    /// Battery, percent, where known.
+    #[serde(default)]
+    pub battery: Option<u8>,
+}
+
+/// The parts of `GET /api/v1/state` notifications use.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Detail {
+    /// Every node.
+    pub nodes: Vec<StateNode>,
+    /// Every device.
+    pub devices: Vec<StateDevice>,
+}
+
+/// What one poll found.
+#[derive(Debug, Clone, Copy)]
+pub enum Poll<'a> {
+    /// The service didn't answer.
+    Unreachable,
+    /// The service answered; its full state, if that could be read too.
+    Answered(Option<&'a Detail>),
+}
+
+/// The settings that decide what is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// "Notifications".
+    pub level: Level,
+    /// "Warn when battery is below", percent; 0 is off.
+    pub battery_warning: u8,
+}
+
+/// A notification to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// What it's about (device address, node serial, or the service): the
+    /// rate limit is per source.
+    pub source: String,
+    /// First line.
+    pub title: String,
+    /// Second line.
+    pub body: String,
+}
+
+/// Remembers the last poll and what was recently shown.
+#[derive(Debug, Default)]
+pub struct Notifier {
+    /// The last state read, to compare the next with; `None` when the next
+    /// one only sets the starting point.
+    last: Option<Detail>,
+    /// The service has answered since it was last reported stopped.
+    answered: bool,
+    /// Polls in a row without an answer.
+    misses: u32,
+    /// Devices already warned about a low battery.
+    warned_low: BTreeSet<String>,
+    /// When each source last had a notification.
+    shown: BTreeMap<String, Instant>,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+impl StateDevice {
+    fn display_name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl Detail {
+    fn node_name<'a>(&'a self, serial: &'a str) -> &'a str {
+        self.nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .map_or(serial, |n| n.name.as_str())
+    }
+
+    fn device(&self, address: &str) -> Option<&StateDevice> {
+        self.devices.iter().find(|d| d.address == address)
+    }
+
+    fn node(&self, serial: &str) -> Option<&StateNode> {
+        self.nodes.iter().find(|n| n.serial == serial)
+    }
+}
+
+fn notice(source: &str, title: String, body: String) -> Notice {
+    Notice {
+        source: source.to_owned(),
+        title,
+        body,
+    }
+}
+
+/// Devices connecting and disconnecting between `prev` and `next`.
+fn connection_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
+    for device in &next.devices {
+        let was = prev.device(&device.address).is_some_and(|d| d.connected);
+        let name = device.display_name();
+        if device.connected && !was {
+            let body = match device.node.as_deref() {
+                Some(serial) => format!("Through {}.", next.node_name(serial)),
+                None => "Through a node.".to_owned(),
+            };
+            out.push(notice(&device.address, format!("{name} connected"), body));
+        } else if !device.connected && was {
+            let body = match prev.device(&device.address).and_then(|d| d.node.as_deref()) {
+                Some(serial) => format!("It was connected through {}.", prev.node_name(serial)),
+                None => "It is no longer connected.".to_owned(),
+            };
+            out.push(notice(
+                &device.address,
+                format!("{name} disconnected"),
+                body,
+            ));
+        }
+    }
+}
+
+/// Nodes going away and updates failing between `prev` and `next`.
+fn problem_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
+    for node in &next.nodes {
+        let Some(before) = prev.node(&node.serial) else {
+            continue;
+        };
+        if before.plugged_in && !node.plugged_in {
+            out.push(notice(
+                &node.serial,
+                format!("Node {} went away", node.name),
+                "It isn't plugged in or on the network any more.".to_owned(),
+            ));
+        }
+        let failed = |n: &StateNode| n.update.as_ref().is_some_and(|u| u.state == "failed");
+        if failed(node) && !failed(before) {
+            let why = node
+                .update
+                .as_ref()
+                .and_then(|u| u.error.clone())
+                .unwrap_or_else(|| "See the Nodes page.".to_owned());
+            out.push(notice(
+                &node.serial,
+                format!("Update of node {} failed", node.name),
+                why,
+            ));
+        }
+    }
+}
+
+/// Drops repeated texts, then sources shown within the last minute, then
+/// folds what is left into one summary if there is too much.
+fn tidy(notices: Vec<Notice>, shown: &mut BTreeMap<String, Instant>, now: Instant) -> Vec<Notice> {
+    let mut seen = BTreeSet::new();
+    let mut kept: Vec<Notice> = notices
+        .into_iter()
+        .filter(|n| seen.insert((n.title.clone(), n.body.clone())))
+        .filter(|n| {
+            let due = shown
+                .get(&n.source)
+                .is_none_or(|t| now.saturating_duration_since(*t) >= PER_SOURCE_INTERVAL);
+            if due {
+                shown.insert(n.source.clone(), now);
+            }
+            due
+        })
+        .collect();
+    if kept.len() > MAX_PER_POLL {
+        let more = kept.len() - (MAX_PER_POLL - 1);
+        let mut lines: Vec<String> = kept
+            .iter()
+            .take(MAX_PER_POLL - 1)
+            .map(|n| n.title.clone())
+            .collect();
+        lines.push(format!("and {more} more"));
+        kept = vec![Notice {
+            source: SERVICE_KEY.to_owned(),
+            title: format!("Roamba: {} changes", kept.len()),
+            body: lines.join("\n"),
+        }];
+    }
+    kept
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+impl Notifier {
+    /// A notifier with nothing seen yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes in one poll and returns what to show for it, given the
+    /// settings now.
+    pub fn observe(&mut self, poll: Poll<'_>, rules: Rules, now: Instant) -> Vec<Notice> {
+        let detail = match poll {
+            Poll::Unreachable => {
+                self.misses = self.misses.saturating_add(1);
+                if self.misses < MISSES_BEFORE_STOPPED {
+                    return Vec::new();
+                }
+                // Start afresh when it comes back.
+                self.last = None;
+                if !std::mem::take(&mut self.answered) || !rules.level.problems() {
+                    return Vec::new();
+                }
+                let stopped = notice(
+                    SERVICE_KEY,
+                    "The Roamba service stopped answering".to_owned(),
+                    "Devices can't connect until it runs again.".to_owned(),
+                );
+                return tidy(vec![stopped], &mut self.shown, now);
+            }
+            Poll::Answered(detail) => {
+                self.misses = 0;
+                self.answered = true;
+                detail
+            }
+        };
+        if rules.level == Level::Off {
+            // Start afresh if they are turned on again.
+            self.last = None;
+            return Vec::new();
+        }
+        let Some(next) = detail else {
+            return Vec::new(); // compare the next one with the last good one
+        };
+        let threshold = rules.level.battery_threshold(rules.battery_warning);
+        if let Some(t) = threshold {
+            let rearm = t.saturating_add(BATTERY_REARM);
+            self.warned_low.retain(|address| {
+                next.device(address)
+                    .is_some_and(|d| d.battery.is_none_or(|b| b < rearm))
+            });
+        }
+
+        let mut out = Vec::new();
+        match self.last.as_ref() {
+            Some(prev) => {
+                if rules.level.connections() {
+                    connection_notices(prev, next, &mut out);
+                }
+                if let Some(t) = threshold {
+                    for device in next.devices.iter().filter(|d| d.connected) {
+                        let Some(battery) = device.battery.filter(|b| *b < t) else {
+                            continue;
+                        };
+                        if self.warned_low.insert(device.address.clone()) {
+                            out.push(notice(
+                                &device.address,
+                                format!("{} battery low", device.display_name()),
+                                format!("{battery} % left."),
+                            ));
+                        }
+                    }
+                }
+                problem_notices(prev, next, &mut out);
+            }
+            None => {
+                // The starting point: what is already low isn't news.
+                if let Some(t) = threshold {
+                    for device in &next.devices {
+                        if device.battery.is_some_and(|b| b < t) {
+                            self.warned_low.insert(device.address.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.last = Some(next.clone());
+        tidy(out, &mut self.shown, now)
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    const ALL: Rules = Rules {
+        level: Level::Connections,
+        battery_warning: 20,
+    };
+
+    fn node(serial: &str, plugged_in: bool, update: &str) -> StateNode {
+        StateNode {
+            serial: serial.to_owned(),
+            name: format!("Room {serial}"),
+            plugged_in,
+            update: Some(StateUpdate {
+                state: update.to_owned(),
+                error: None,
+            }),
+        }
+    }
+
+    fn device(address: &str, node: Option<&str>, battery: Option<u8>) -> StateDevice {
+        StateDevice {
+            address: address.to_owned(),
+            name: format!("Pad {address}"),
+            label: None,
+            connected: node.is_some(),
+            node: node.map(str::to_owned),
+            battery,
+        }
+    }
+
+    fn detail(nodes: Vec<StateNode>, devices: Vec<StateDevice>) -> Detail {
+        Detail { nodes, devices }
+    }
+
+    fn base() -> Detail {
+        detail(
+            vec![node("N1", true, "idle")],
+            vec![device("A", Some("N1"), Some(80)), device("B", None, None)],
+        )
+    }
+
+    /// Feeds `before` then `after` to a fresh notifier, a second apart.
+    fn diff(before: &Detail, after: &Detail, rules: Rules) -> Vec<Notice> {
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        assert!(n.observe(Poll::Answered(Some(before)), rules, t).is_empty());
+        n.observe(
+            Poll::Answered(Some(after)),
+            rules,
+            t + Duration::from_secs(2),
+        )
+    }
+
+    fn titles(notices: &[Notice]) -> Vec<&str> {
+        notices.iter().map(|n| n.title.as_str()).collect()
+    }
+
+    #[test]
+    fn parses_the_service_state_and_ignores_the_rest() {
+        let json = r#"{
+            "service": {"version": "0.1"}, "features": {"ota": true}, "players": [],
+            "nodes": [{"serial": "S1", "name": "Den", "plugged_in": true, "firmware": "0.11.9",
+                       "update": {"state": "failed", "percent": 40, "error": "CRC", "version": "0.12.0"}}],
+            "devices": [{"address": "AA", "name": "Pro Controller", "label": "Mine",
+                         "connected": true, "node": "S1", "battery": 12, "rssi": -60}]
+        }"#;
+        let d: Detail = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            d.nodes[0].update.as_ref().unwrap().error.as_deref(),
+            Some("CRC")
+        );
+        assert_eq!(d.devices[0].display_name(), "Mine");
+        assert_eq!(d.devices[0].battery, Some(12));
+    }
+
+    #[test]
+    fn nothing_at_start_however_things_stand() {
+        let mut busy = base();
+        busy.devices[0].battery = Some(5);
+        busy.nodes[0].update.as_mut().unwrap().state = "failed".to_owned();
+        let mut n = Notifier::new();
+        assert!(
+            n.observe(Poll::Answered(Some(&busy)), ALL, Instant::now())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn connections_level_shows_connects_and_disconnects() {
+        let mut after = base();
+        after.devices[0] = device("A", None, Some(80));
+        after.devices[1] = device("B", Some("N1"), None);
+        let shown = diff(&base(), &after, ALL);
+        assert_eq!(titles(&shown), ["Pad A disconnected", "Pad B connected"]);
+        assert_eq!(shown[0].body, "It was connected through Room N1.");
+        assert_eq!(shown[1].body, "Through Room N1.");
+    }
+
+    #[test]
+    fn a_device_seen_for_the_first_time_connected_is_a_connect() {
+        let mut after = base();
+        after.devices.push(device("C", Some("N1"), None));
+        assert_eq!(titles(&diff(&base(), &after, ALL)), ["Pad C connected"]);
+    }
+
+    #[test]
+    fn lower_levels_skip_connections() {
+        let mut after = base();
+        after.devices[1] = device("B", Some("N1"), None);
+        for level in [Level::Battery, Level::Problems, Level::Off] {
+            let rules = Rules {
+                level,
+                battery_warning: 20,
+            };
+            assert!(diff(&base(), &after, rules).is_empty(), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn battery_warns_once_when_it_falls_below() {
+        let rules = Rules {
+            level: Level::Battery,
+            battery_warning: 20,
+        };
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let with = |b| {
+            let mut d = base();
+            d.devices[0].battery = Some(b);
+            d
+        };
+        assert!(
+            n.observe(Poll::Answered(Some(&with(25))), rules, t)
+                .is_empty()
+        );
+        assert!(
+            n.observe(Poll::Answered(Some(&with(20))), rules, at(2))
+                .is_empty()
+        );
+        let low = n.observe(Poll::Answered(Some(&with(19))), rules, at(4));
+        assert_eq!(titles(&low), ["Pad A battery low"]);
+        assert_eq!(low[0].body, "19 % left.");
+        // Still low, or wobbling just above: no more, even after a minute.
+        assert!(
+            n.observe(Poll::Answered(Some(&with(21))), rules, at(100))
+                .is_empty()
+        );
+        assert!(
+            n.observe(Poll::Answered(Some(&with(18))), rules, at(200))
+                .is_empty()
+        );
+        // Charged well above, then low again: warns again.
+        assert!(
+            n.observe(Poll::Answered(Some(&with(60))), rules, at(300))
+                .is_empty()
+        );
+        let again = n.observe(Poll::Answered(Some(&with(10))), rules, at(400));
+        assert_eq!(titles(&again), ["Pad A battery low"]);
+    }
+
+    #[test]
+    fn battery_level_with_the_warning_off_uses_15_percent() {
+        let rules = Rules {
+            level: Level::Battery,
+            battery_warning: 0,
+        };
+        let mut after = base();
+        after.devices[0].battery = Some(16);
+        assert!(diff(&base(), &after, rules).is_empty());
+        after.devices[0].battery = Some(14);
+        assert_eq!(titles(&diff(&base(), &after, rules)), ["Pad A battery low"]);
+        // "Problems only" never warns about batteries.
+        let problems = Rules {
+            level: Level::Problems,
+            battery_warning: 20,
+        };
+        assert!(diff(&base(), &after, problems).is_empty());
+    }
+
+    #[test]
+    fn problems_node_gone_and_update_failed() {
+        let rules = Rules {
+            level: Level::Problems,
+            battery_warning: 20,
+        };
+        let mut after = base();
+        after.nodes[0].plugged_in = false;
+        after.nodes[0].update = Some(StateUpdate {
+            state: "failed".to_owned(),
+            error: Some("The node didn't come back".to_owned()),
+        });
+        after.devices[0] = device("A", None, Some(80));
+        let shown = diff(&base(), &after, rules);
+        // Both are about node N1: the second is held back by the rate limit.
+        assert_eq!(titles(&shown), ["Node Room N1 went away"]);
+
+        let mut failed = base();
+        failed.nodes[0].update.as_mut().unwrap().state = "failed".to_owned();
+        let shown = diff(&base(), &failed, rules);
+        assert_eq!(titles(&shown), ["Update of node Room N1 failed"]);
+        assert_eq!(shown[0].body, "See the Nodes page.");
+    }
+
+    #[test]
+    fn service_stopping_needs_two_misses_and_is_said_once() {
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let rules = Rules {
+            level: Level::Problems,
+            battery_warning: 20,
+        };
+        // Not running when the tray starts: nothing to say.
+        assert!(n.observe(Poll::Unreachable, rules, t).is_empty());
+        assert!(n.observe(Poll::Unreachable, rules, at(2)).is_empty());
+        assert!(
+            n.observe(Poll::Answered(Some(&base())), rules, at(4))
+                .is_empty()
+        );
+        // One slow reply isn't a stop.
+        assert!(n.observe(Poll::Unreachable, rules, at(6)).is_empty());
+        assert!(
+            n.observe(Poll::Answered(Some(&base())), rules, at(8))
+                .is_empty()
+        );
+        assert!(n.observe(Poll::Unreachable, rules, at(10)).is_empty());
+        let stopped = n.observe(Poll::Unreachable, rules, at(12));
+        assert_eq!(titles(&stopped), ["The Roamba service stopped answering"]);
+        assert!(n.observe(Poll::Unreachable, rules, at(14)).is_empty());
+        assert!(n.observe(Poll::Unreachable, rules, at(100)).is_empty());
+    }
+
+    #[test]
+    fn coming_back_is_a_fresh_start() {
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        assert!(n.observe(Poll::Answered(Some(&base())), ALL, t).is_empty());
+        n.observe(Poll::Unreachable, ALL, at(2));
+        n.observe(Poll::Unreachable, ALL, at(4));
+        let mut changed = base();
+        changed.devices[1] = device("B", Some("N1"), None);
+        assert!(
+            n.observe(Poll::Answered(Some(&changed)), ALL, at(6))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn off_shows_nothing_and_turning_on_starts_afresh() {
+        let off = Rules {
+            level: Level::Off,
+            battery_warning: 20,
+        };
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        assert!(n.observe(Poll::Answered(Some(&base())), ALL, t).is_empty());
+        n.observe(Poll::Answered(None), off, at(2));
+        let mut changed = base();
+        changed.devices[1] = device("B", Some("N1"), None);
+        assert!(
+            n.observe(Poll::Answered(Some(&changed)), ALL, at(4))
+                .is_empty()
+        );
+        n.observe(Poll::Unreachable, off, at(6));
+        assert!(n.observe(Poll::Unreachable, off, at(8)).is_empty());
+    }
+
+    #[test]
+    fn one_per_device_a_minute() {
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let on = base();
+        let mut off = base();
+        off.devices[0] = device("A", None, None);
+        n.observe(Poll::Answered(Some(&on)), ALL, t);
+        assert_eq!(n.observe(Poll::Answered(Some(&off)), ALL, at(2)).len(), 1);
+        assert!(n.observe(Poll::Answered(Some(&on)), ALL, at(4)).is_empty());
+        assert!(
+            n.observe(Poll::Answered(Some(&off)), ALL, at(30))
+                .is_empty()
+        );
+        assert_eq!(n.observe(Poll::Answered(Some(&on)), ALL, at(62)).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_state_read_keeps_the_last_one() {
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        n.observe(Poll::Answered(Some(&base())), ALL, t);
+        n.observe(Poll::Answered(None), ALL, t + Duration::from_secs(2));
+        let mut changed = base();
+        changed.devices[1] = device("B", Some("N1"), None);
+        let shown = n.observe(
+            Poll::Answered(Some(&changed)),
+            ALL,
+            t + Duration::from_secs(4),
+        );
+        assert_eq!(titles(&shown), ["Pad B connected"]);
+    }
+
+    #[test]
+    fn same_text_twice_shows_once_and_many_become_a_summary() {
+        let mut pair = base();
+        pair.devices = vec![device("L", None, None), device("R", None, None)];
+        for d in &mut pair.devices {
+            d.label = Some("Joy-Con (L) + (R)".to_owned());
+        }
+        let mut connected = pair.clone();
+        for d in &mut connected.devices {
+            d.connected = true;
+            d.node = Some("N1".to_owned());
+        }
+        assert_eq!(
+            titles(&diff(&pair, &connected, ALL)),
+            ["Joy-Con (L) + (R) connected"]
+        );
+
+        let many = |on: bool| {
+            let mut d = base();
+            d.devices = (0..5)
+                .map(|i| device(&format!("D{i}"), on.then_some("N1"), None))
+                .collect();
+            d
+        };
+        let shown = diff(&many(true), &many(false), ALL);
+        assert_eq!(titles(&shown), ["Roamba: 5 changes"]);
+        assert_eq!(
+            shown[0].body,
+            "Pad D0 disconnected\nPad D1 disconnected\nand 3 more"
+        );
+    }
+}
