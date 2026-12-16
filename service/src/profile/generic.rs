@@ -541,6 +541,7 @@ mod tests {
         ));
         let choices = Choices {
             passthrough: vec![(0x1234, 0x1234)],
+            ..Choices::default()
         };
         let kept = crate::profile::build(&dev, outputs, &choices).unwrap();
         assert!(matches!(

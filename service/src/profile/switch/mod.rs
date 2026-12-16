@@ -170,9 +170,15 @@ pub fn role(dev: &DevConnected) -> Option<Role> {
 pub fn build(
     dev: &DevConnected,
     role: Role,
+    single: bool,
     outputs: Sender<Message>,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
-    let pad = Arc::new(Mutex::new(pro::Pad::new(role != Role::Whole)));
+    let pad = if single && role != Role::Whole {
+        pro::Pad::new_single()
+    } else {
+        pro::Pad::new(role != Role::Whole)
+    };
+    let pad = Arc::new(Mutex::new(pad));
     let device = pro::device(dev, pad.clone())?;
     let converter = Pair(pad).join(dev, role, outputs);
     Ok((device, converter))
@@ -402,7 +408,7 @@ mod tests {
     fn a_pair_fills_and_empties() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
-        let (_device, converter) = build(&left, Role::Left, tx.clone()).unwrap();
+        let (_device, converter) = build(&left, Role::Left, false, tx.clone()).unwrap();
         let pair = converter.pair().unwrap();
         assert!(!pair.has_room(Role::Left));
         assert!(pair.has_room(Role::Right));

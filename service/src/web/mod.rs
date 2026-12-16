@@ -462,9 +462,9 @@ pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choice
         }
     }
     let ids = (dev.vendor_id, dev.product_id);
-    if config.device(&address_text(&dev.address)).presentation == "passthrough"
-        && !choices.passthrough.contains(&ids)
-    {
+    let settings = config.device(&address_text(&dev.address));
+    choices.joycon_single = settings.joycon == "single";
+    if settings.presentation == "passthrough" && !choices.passthrough.contains(&ids) {
         choices.passthrough.push(ids);
     }
     choices
@@ -557,6 +557,7 @@ mod tests {
         };
         let cli = Choices {
             passthrough: vec![(1, 2)],
+            ..Choices::default()
         };
         let mut config = Config::default();
         assert_eq!(choices_for(&config, &cli, &dev).passthrough, vec![(1, 2)]);

@@ -16,6 +16,12 @@
 //!   each side, motion and its calibration from the left (whose axes are
 //!   the Pro Controller's), rumble split by actuator, identity from the
 //!   right. SL and SR are dropped.
+//! - **A single Joy-Con, sideways** (the owner's `joycon = "single"`, gui-plan
+//!   §4.5) is its own Pro Controller: the stick turns 90° and becomes the left
+//!   stick, the four buttons turn with it, SL and SR become L and R, the far
+//!   shoulder buttons become ZL and ZR, either menu button is Plus. The stick
+//!   is scaled with the Joy-Con's own calibration and the host is given an
+//!   ideal stick's, since the rotated axes no longer match the stored ones.
 
 // =============================================================================
 // Imports
@@ -118,6 +124,8 @@ struct Half {
 pub struct Pad {
     /// Made from Joy-Con, not a Pro Controller.
     pair: bool,
+    /// One Joy-Con held sideways, presented on its own.
+    single: bool,
     halves: Vec<Half>,
     /// The host asked for input (USB command 0x80 0x04).
     streaming: bool,
@@ -176,10 +184,19 @@ impl Pad {
     pub fn new(pair: bool) -> Self {
         Self {
             pair,
+            single: false,
             halves: Vec::new(),
             streaming: false,
             timer: 0,
             local: VecDeque::new(),
+        }
+    }
+
+    /// An empty presented controller for one Joy-Con held sideways.
+    pub fn new_single() -> Self {
+        Self {
+            single: true,
+            ..Self::new(false)
         }
     }
 
@@ -398,7 +415,7 @@ impl Pad {
                 info.extend_from_slice(&[0x01, 0x01]);
                 info
             });
-        if self.pair {
+        if self.pair || self.single {
             info[2] = TYPE_PRO;
             info[4..10].copy_from_slice(&address);
         }
@@ -406,7 +423,7 @@ impl Pad {
     }
 
     fn device_type(&self) -> u8 {
-        if self.pair {
+        if self.pair || self.single {
             return TYPE_PRO;
         }
         self.primary()
@@ -429,6 +446,9 @@ impl Pad {
     /// One flash byte: a Pro Controller's own, or a Joy-Con pair's merge
     /// (research §12.3).
     fn spi_byte(&self, address: u32) -> Option<u8> {
+        if self.single {
+            return self.single_spi_byte(address);
+        }
         if !self.pair {
             return self.primary()?.link.spi(address, 1).map(|b| b[0]);
         }
@@ -448,6 +468,200 @@ impl Pad {
             .and_then(read)
             .or_else(|| self.halves.iter().find_map(read))
     }
+}
+
+impl Pad {
+    /// A single Joy-Con's flash as the host should see it: a Pro Controller's
+    /// type, an ideal left stick (the presented stick is rescaled here), the
+    /// Joy-Con's own stick parameters and colours.
+    fn single_spi_byte(&self, address: u32) -> Option<u8> {
+        let half = self.halves.first()?;
+        let own = |at: u32| half.link.spi(at, 1).map(|b| b[0]);
+        match address {
+            0x6012 => Some(TYPE_PRO),
+            0x603D..=0x6045 => Some(IDEAL_LEFT_CAL[(address - 0x603D) as usize]),
+            // No user calibration: the host uses the ideal factory one.
+            0x8010..=0x801A => Some(0xFF),
+            // Left stick parameters (dead zone): the right Joy-Con keeps its own.
+            0x6086..=0x6097 if half.role == Role::Right => own(address + 0x12),
+            _ => own(address),
+        }
+    }
+
+    /// The Joy-Con's stick calibration: user calibration if set, else factory.
+    fn stick_cal(&self, half: &Half) -> StickCal {
+        let read = |at: u32, len: u8| half.link.spi(at, len);
+        let (user_magic, user, factory) = match half.role {
+            Role::Right => (0x801B, 0x801D, 0x6046),
+            _ => (0x8010, 0x8012, 0x603D),
+        };
+        let bytes = match read(user_magic, 2) {
+            Some(m) if m == [0xB2, 0xA1] => read(user, 9),
+            _ => read(factory, 9),
+        };
+        bytes
+            .and_then(|b| StickCal::parse(&b, half.role == Role::Right))
+            .unwrap_or_default()
+    }
+}
+
+/// Flash 0x603D-0x6045 for the presented single Joy-Con: 0x600 above and
+/// below a centre of 0x800 on both axes (left stick order: above, centre,
+/// below).
+const IDEAL_LEFT_CAL: [u8; 9] = [0x00, 0x06, 0x60, 0x00, 0x08, 0x80, 0x00, 0x06, 0x60];
+/// The presented stick's centre and reach, matching [`IDEAL_LEFT_CAL`].
+const IDEAL_CENTRE: f32 = 2048.0;
+const IDEAL_REACH: f32 = 1536.0;
+
+/// A stick's centre and how far it reaches each way, per axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StickCal {
+    centre: [f32; 2],
+    above: [f32; 2],
+    below: [f32; 2],
+}
+
+impl Default for StickCal {
+    fn default() -> Self {
+        Self {
+            centre: [IDEAL_CENTRE; 2],
+            above: [IDEAL_REACH; 2],
+            below: [IDEAL_REACH; 2],
+        }
+    }
+}
+
+impl StickCal {
+    /// Nine calibration bytes: the left stick's order is above, centre,
+    /// below; the right stick's is centre, below, above.
+    fn parse(bytes: &[u8], right: bool) -> Option<Self> {
+        let triple = |i: usize| bytes.get(i * 3..i * 3 + 3).map(unpack);
+        let (above, centre, below) = if right {
+            (triple(2)?, triple(0)?, triple(1)?)
+        } else {
+            (triple(0)?, triple(1)?, triple(2)?)
+        };
+        let f = |v: [u16; 2]| [f32::from(v[0]), f32::from(v[1])];
+        let cal = Self {
+            centre: f(centre),
+            above: f(above),
+            below: f(below),
+        };
+        // Blank flash (all 0xFF) or zero ranges: not usable.
+        let sane = cal
+            .above
+            .iter()
+            .chain(&cal.below)
+            .all(|r| *r > 64.0 && *r < 4000.0)
+            && cal.centre.iter().all(|c| *c > 256.0 && *c < 3840.0);
+        sane.then_some(cal)
+    }
+
+    /// A raw axis value as -1.0 (lowest) to 1.0 (highest).
+    fn normalise(&self, axis: usize, raw: u16) -> f32 {
+        let d = f32::from(raw) - self.centre[axis];
+        let reach = if d >= 0.0 {
+            self.above[axis]
+        } else {
+            self.below[axis]
+        };
+        (d / reach).clamp(-1.0, 1.0)
+    }
+}
+
+/// Two packed 12-bit values.
+fn unpack(b: &[u8]) -> [u16; 2] {
+    [
+        u16::from(b[0]) | (u16::from(b[1] & 0x0F) << 8),
+        (u16::from(b[1]) >> 4) | (u16::from(b[2]) << 4),
+    ]
+}
+
+fn pack(v: [u16; 2]) -> [u8; 3] {
+    [
+        (v[0] & 0xFF) as u8,
+        (((v[0] >> 8) & 0x0F) | ((v[1] & 0x0F) << 4)) as u8,
+        (v[1] >> 4) as u8,
+    ]
+}
+
+/// Writes a single Joy-Con's report `f`, turned sideways, into the presented
+/// state (report bytes 2-12).
+fn sideways(state: &mut [u8; 11], role: Role, f: &[u8; FULL_LEN], cal: StickCal) {
+    // Report byte 3 (state[1]): Y 01, X 02, B 04, A 08, SR 10, SL 20, R 40, ZR 80.
+    // Byte 4 (state[2]): Minus 01, Plus 02, R stick 04, L stick 08, Home 10, Capture 20.
+    // Byte 5 (state[3]): Down 01, Up 02, Right 04, Left 08, SR 10, SL 20, L 40, ZL 80.
+    const Y: u8 = 0x01;
+    const X: u8 = 0x02;
+    const B: u8 = 0x04;
+    const A: u8 = 0x08;
+    const SR: u8 = 0x10;
+    const SL: u8 = 0x20;
+    const SHOULDER: u8 = 0x40;
+    const TRIGGER: u8 = 0x80;
+    const PLUS: u8 = 0x02;
+    const L_STICK: u8 = 0x08;
+    const HOME: u8 = 0x10;
+    state[0] = (f[2] & 0xF0) | 0x01;
+    let (own, raw) = match role {
+        Role::Right => (f[3], unpack(&f[9..12])),
+        _ => (f[5], unpack(&f[6..9])),
+    };
+    let shared = f[4];
+    let held = |bit: u8| own & bit != 0;
+    // The four buttons, by where they end up: (south, east, north, west).
+    let (south, east, north, west) = match role {
+        // Turned anticlockwise: Left at the bottom, Down on the right.
+        Role::Left => (held(0x08), held(0x01), held(0x04), held(0x02)),
+        // Turned clockwise: A at the bottom, X on the right.
+        _ => (held(A), held(X), held(Y), held(B)),
+    };
+    let mut right = 0;
+    let mut left = 0;
+    // Pro Controller positions: B south, A east, X north, Y west.
+    for (on, bit) in [(south, B), (east, A), (north, X), (west, Y)] {
+        if on {
+            right |= bit;
+        }
+    }
+    if held(SL) {
+        left |= SHOULDER; // L
+    }
+    if held(SR) {
+        right |= SHOULDER; // R
+    }
+    if held(SHOULDER) {
+        left |= TRIGGER; // the far L or R: ZL
+    }
+    if held(TRIGGER) {
+        right |= TRIGGER; // the far ZL or ZR: ZR
+    }
+    let mut middle = 0;
+    let (menu, stick, home) = match role {
+        Role::Right => (0x02, 0x04, 0x10), // Plus, R stick, Home
+        _ => (0x01, 0x08, 0x20),           // Minus, L stick, Capture
+    };
+    if shared & menu != 0 {
+        middle |= PLUS;
+    }
+    if shared & stick != 0 {
+        middle |= L_STICK;
+    }
+    if shared & home != 0 {
+        middle |= HOME;
+    }
+    state[1] = right;
+    state[2] = middle;
+    state[3] = left;
+    let (x, y) = (cal.normalise(0, raw[0]), cal.normalise(1, raw[1]));
+    // Up is higher on both axes.
+    let (nx, ny) = match role {
+        Role::Right => (y, -x),
+        _ => (-y, x),
+    };
+    let out = |v: f32| (IDEAL_CENTRE + v * IDEAL_REACH).round().clamp(0.0, 4095.0) as u16;
+    state[4..7].copy_from_slice(&pack([out(nx), out(ny)]));
+    state[7..10].copy_from_slice(&CENTRED);
 }
 
 /// How many argument bytes subcommand `id` takes, of the host's padded
@@ -480,6 +694,14 @@ impl Pad {
         state[0] = DEFAULT_POWER;
         state[4..7].copy_from_slice(&CENTRED);
         state[7..10].copy_from_slice(&CENTRED);
+        if self.single {
+            if let Some(half) = self.halves.first() {
+                if let Some(f) = half.link.full() {
+                    sideways(&mut state, half.role, &f, self.stick_cal(half));
+                }
+            }
+            return state;
+        }
         if !self.pair {
             if let Some(f) = full(Role::Whole) {
                 state.copy_from_slice(&f[2..13]);
@@ -574,6 +796,105 @@ impl DeviceHandler for Handler {
 mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// A Joy-Con report with `own` buttons, `shared` byte 4 and its stick at
+    /// `raw`, as `role` sends it.
+    fn joycon(role: Role, own: u8, shared: u8, raw: [u16; 2]) -> [u8; FULL_LEN] {
+        let mut f = [0u8; FULL_LEN];
+        f[2] = 0x90; // battery
+        f[4] = shared;
+        let stick = pack(raw);
+        match role {
+            Role::Right => {
+                f[3] = own;
+                f[9..12].copy_from_slice(&stick);
+            }
+            _ => {
+                f[5] = own;
+                f[6..9].copy_from_slice(&stick);
+            }
+        }
+        f
+    }
+
+    fn side(role: Role, own: u8, shared: u8, raw: [u16; 2]) -> [u8; 11] {
+        let mut state = [0u8; 11];
+        sideways(
+            &mut state,
+            role,
+            &joycon(role, own, shared, raw),
+            StickCal::default(),
+        );
+        state
+    }
+
+    #[test]
+    fn a_left_joycon_sideways_turns_its_buttons_anticlockwise() {
+        // Left, Down, Right, Up become B (south), A (east), X (north), Y (west).
+        assert_eq!(side(Role::Left, 0x08, 0, [2048, 2048])[1], 0x04);
+        assert_eq!(side(Role::Left, 0x01, 0, [2048, 2048])[1], 0x08);
+        assert_eq!(side(Role::Left, 0x04, 0, [2048, 2048])[1], 0x02);
+        assert_eq!(side(Role::Left, 0x02, 0, [2048, 2048])[1], 0x01);
+        // SL is L, SR is R, the far L is ZL; Minus is Plus, Capture is Home.
+        let s = side(
+            Role::Left,
+            0x20 | 0x10 | 0x40,
+            0x01 | 0x20 | 0x08,
+            [2048, 2048],
+        );
+        assert_eq!((s[1], s[2], s[3]), (0x40, 0x02 | 0x10 | 0x08, 0x40 | 0x80));
+    }
+
+    #[test]
+    fn a_right_joycon_sideways_turns_its_buttons_clockwise() {
+        // A, X, Y, B become B (south), A (east), X (north), Y (west).
+        assert_eq!(side(Role::Right, 0x08, 0, [2048, 2048])[1], 0x04);
+        assert_eq!(side(Role::Right, 0x02, 0, [2048, 2048])[1], 0x08);
+        assert_eq!(side(Role::Right, 0x01, 0, [2048, 2048])[1], 0x02);
+        assert_eq!(side(Role::Right, 0x04, 0, [2048, 2048])[1], 0x01);
+        // SL is L, SR is R, the far R is ZL; Plus, Home and the stick click pass.
+        let s = side(
+            Role::Right,
+            0x20 | 0x10 | 0x40,
+            0x02 | 0x10 | 0x04,
+            [2048, 2048],
+        );
+        assert_eq!((s[1], s[2], s[3]), (0x40, 0x02 | 0x10 | 0x08, 0x40 | 0x80));
+    }
+
+    #[test]
+    fn the_stick_turns_with_the_joycon_and_goes_left() {
+        let full = [2048 + 1536, 2048];
+        // Left Joy-Con pushed toward its rail (+x) is up when held sideways.
+        let s = side(Role::Left, 0, 0, full);
+        assert_eq!(unpack(&s[4..7]), [2048, 2048 + 1536]);
+        // Right Joy-Con pushed toward +x is down.
+        let s = side(Role::Right, 0, 0, full);
+        assert_eq!(unpack(&s[4..7]), [2048, 2048 - 1536]);
+        assert_eq!(s[7..10], CENTRED);
+        // Up on a left Joy-Con (+y) is left.
+        let s = side(Role::Left, 0, 0, [2048, 2048 + 1536]);
+        assert_eq!(unpack(&s[4..7]), [2048 - 1536, 2048]);
+    }
+
+    #[test]
+    fn stick_calibration_reads_both_byte_orders_and_rescales() {
+        // Above 0x500, centre 0x7F0 / 0x810, below 0x400.
+        let above = pack([0x500, 0x500]);
+        let centre = pack([0x7F0, 0x810]);
+        let below = pack([0x400, 0x400]);
+        let left: Vec<u8> = [above, centre, below].concat();
+        let right: Vec<u8> = [centre, below, above].concat();
+        let l = StickCal::parse(&left, false).unwrap();
+        assert_eq!(l, StickCal::parse(&right, true).unwrap());
+        assert_eq!(l.normalise(0, 0x7F0 + 0x500), 1.0);
+        assert_eq!(l.normalise(1, 0x810 - 0x400), -1.0);
+        assert_eq!(l.normalise(0, 0x7F0), 0.0);
+        // Blank flash isn't used.
+        assert!(StickCal::parse(&[0xFF; 9], false).is_none());
+        assert_eq!(unpack(&IDEAL_LEFT_CAL[0..3]), [1536, 1536]);
+        assert_eq!(unpack(&IDEAL_LEFT_CAL[3..6]), [2048, 2048]);
+    }
 
     use super::super::link::answer;
     use super::*;

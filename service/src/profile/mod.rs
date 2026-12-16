@@ -74,6 +74,9 @@ pub struct Choices {
     /// Devices (USB vendor ID, product ID) to pass through as they are,
     /// even if a profile would convert them.
     pub passthrough: Vec<(u16, u16)>,
+    /// This device, if it's a Joy-Con, is used on its own, held sideways,
+    /// instead of joining the other half (gui-plan §4.5).
+    pub joycon_single: bool,
 }
 
 /// A device ready to export, and how to convert its reports.
@@ -245,7 +248,7 @@ pub fn build(
             });
         }
         if let Some(role) = switch::role(dev) {
-            let (device, converter) = switch::build(dev, role, outputs)?;
+            let (device, converter) = switch::build(dev, role, choices.joycon_single, outputs)?;
             return Ok(Presented {
                 device,
                 converter: Converter::Switch(Box::new(converter)),
@@ -281,7 +284,7 @@ pub fn build(
 /// The Joy-Con half a newly connected device can fill in an existing pair,
 /// if it's a Joy-Con the owner hasn't chosen to pass through.
 pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role> {
-    if chosen_passthrough(dev, choices) {
+    if chosen_passthrough(dev, choices) || choices.joycon_single {
         return None;
     }
     switch::role(dev).filter(|role| *role != switch::Role::Whole)
