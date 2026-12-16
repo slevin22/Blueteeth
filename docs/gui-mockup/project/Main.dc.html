@@ -20,7 +20,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .dev:hover{background:var(--line)}
 </style>
 </helmet>
-<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
 <dc-import name="Nav" current="home" hint-size="72px,776px"></dc-import>
 <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
 
@@ -37,7 +37,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add device</a>
 </header>
 
-<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
+<div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
 
 <section aria-labelledby="map-h" style="flex: 999 1 640px; min-width: 0; background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 22px 22px 18px">
 <div style="display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px 18px">
@@ -100,7 +100,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </sc-for>
 </div>
 </section>
-<section aria-labelledby="ev-h" style="background: var(--panel); border-radius: 12px; padding: 16px 20px">
+<section aria-labelledby="ev-h" style="flex: 1 1 auto; background: var(--panel); border-radius: 12px; padding: 16px 20px">
 <h2 id="ev-h" style="margin: 0 0 8px; font-size: 14px; font-weight: 600">Recently</h2>
 <sc-for list="{{events}}" as="e" hint-placeholder-count="4">
 <div style="display: grid; grid-template-columns: 44px 1fr; gap: 8px; font-size: 12px; line-height: 18px; padding: 3px 0">

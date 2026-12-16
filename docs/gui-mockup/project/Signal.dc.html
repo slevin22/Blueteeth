@@ -24,9 +24,9 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 input[type=range]{accent-color:var(--live);width:100%}
 </style>
 </helmet>
-<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
 <dc-import name="Nav" current="signal" hint-size="72px,776px"></dc-import>
-<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start">
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
 
 <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
 <section aria-labelledby="s-h" style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 22px 26px 18px">
@@ -57,7 +57,7 @@ input[type=range]{accent-color:var(--live);width:100%}
 </div>
 </section>
 
-<section aria-labelledby="dec-h" style="background: var(--panel); border-radius: 12px; padding: 18px 24px">
+<section aria-labelledby="dec-h" style="flex: 1 1 auto; background: var(--panel); border-radius: 12px; padding: 18px 24px">
 <h2 id="dec-h" style="margin: 0 0 8px; font-size: 18px; line-height: 24px; font-weight: 600">Why it connected where it did</h2>
 <sc-for list="{{decisions}}" as="e" hint-placeholder-count="4">
 <div style="display: grid; grid-template-columns: 48px 18px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 26px; border-top: 1px solid var(--line); font-size: 13px">

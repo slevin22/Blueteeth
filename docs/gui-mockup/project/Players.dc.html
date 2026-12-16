@@ -23,7 +23,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .lbl{font-size:12px;color:var(--muted);margin:0 0 6px}
 </style>
 </helmet>
-<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
 <dc-import name="Nav" current="players" hint-size="72px,776px"></dc-import>
 <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
 
@@ -62,7 +62,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </div>
 </section>
 
-<div style="display: flex; flex-wrap: wrap; gap: 12px">
+<div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
 <section aria-labelledby="r-h" style="flex: 1 1 380px; background: var(--panel); border-radius: 12px; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px">
 <h2 id="r-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Rules</h2>
 <div><p class="lbl">Slots</p><div class="grp"><button aria-pressed="true">4</button><button aria-pressed="false">8</button></div></div>

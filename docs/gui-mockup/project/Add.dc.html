@@ -28,7 +28,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 @media(prefers-reduced-motion:reduce){.orbit{animation:none}}
 </style>
 </helmet>
-<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
 <dc-import name="Nav" current="add" hint-size="72px,776px"></dc-import>
 <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
 
@@ -42,7 +42,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </header>
 
 <sc-if value="{{onFind}}" hint-placeholder-val="{{ true }}">
-<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start">
+<div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch">
 <section aria-labelledby="ready-h" style="flex: 1 1 300px; background: var(--panel); border-radius: 12px; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px">
 <h2 id="ready-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">Put it in pairing mode</h2>
 <div style="display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; font-size: 13px">
@@ -84,7 +84,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </sc-if>
 
 <sc-if value="{{onPair}}" hint-placeholder-val="{{ false }}">
-<section style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 40px 48px; display: flex; flex-wrap: wrap; gap: 40px; align-items: center">
+<section style="flex: 1 1 auto; background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 40px 48px; display: flex; flex-wrap: wrap; gap: 40px; align-items: center">
 <div style="flex: 1 1 360px">
 <p class="lbl">Pairing {{pickedName}} through Living room</p>
 <h2 style="margin: 0 0 12px; font-size: 28px; line-height: 36px; font-weight: 600">Type this on the keyboard, then press Enter</h2>
@@ -103,7 +103,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </sc-if>
 
 <sc-if value="{{onSetup}}" hint-placeholder-val="{{ false }}">
-<section style="background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 32px 44px; display: flex; flex-direction: column; gap: 22px; max-width: 760px">
+<section style="flex: 1 1 auto; background: var(--panel); border-radius: 56px 12px 12px 12px; padding: 32px 44px; display: flex; flex-direction: column; gap: 22px; max-width: 760px">
 <div><p class="lbl" style="color: var(--ok)">Paired, and copied to 2 nodes</p><h2 style="margin: 0; font-size: 28px; line-height: 36px; font-weight: 600">Set up Joy-Con (R)</h2></div>
 <div style="padding: 16px 18px; border-radius: 12px; background: var(--raised)">
 <p style="margin: 0 0 10px; font-weight: 600">Joy-Con (L) is already paired on this node. Use them together?</p>

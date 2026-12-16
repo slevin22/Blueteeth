@@ -25,7 +25,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .act{height:32px;padding:0 14px;border-radius:8px;background:var(--raised)}
 </style>
 </helmet>
-<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
+<div class="{{theme}}" style="min-height: 800px; box-sizing: border-box; padding: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; background: var(--page); color: var(--text); font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 20px">
 <dc-import name="Nav" current="nodes" hint-size="72px,776px"></dc-import>
 <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
 <header style="background: var(--panel); border-radius: 12px; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px">
@@ -53,7 +53,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 </div>
 </div>
 
-<section aria-labelledby="ns-h" style="background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 22px 28px; display: flex; flex-wrap: wrap; gap: 28px">
+<section aria-labelledby="ns-h" style="flex: 1 1 auto; background: var(--panel); border-radius: 12px 12px 56px 12px; padding: 22px 28px; display: flex; flex-wrap: wrap; gap: 28px">
 <div style="flex: 1 1 360px; display: flex; flex-direction: column; gap: 16px">
 <h2 id="ns-h" style="margin: 0; font-size: 18px; line-height: 24px; font-weight: 600">{{cur.room}} settings</h2>
 <div><label for="room" class="lbl" style="display: block">Room name</label><input id="room" value="{{cur.room}}" style="width: 260px; height: 32px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; background: none; color: var(--text); font: inherit"></div>
