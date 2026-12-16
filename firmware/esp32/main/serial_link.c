@@ -32,6 +32,8 @@
 #include "btstack_stdin.h"
 #include "driver/uart.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -294,6 +296,25 @@ static void line_queue_add(const char *text, size_t length)
     }
 }
 
+// The stream stdout is replaced by, for ESP-IDF's logs from any task.
+static FILE *link_out;
+
+// ESP-IDF's logs: through the line queue whichever task writes them. Tasks
+// started before usb_link_init keep the UART as their own stdout, and a line
+// written there straight would land in the middle of a frame.
+static int link_log_vprintf(const char *format, va_list args)
+{
+    return vfprintf(link_out, format, args);
+}
+
+// The ROM's own printf (esp_rom_printf, early logs) writes to the UART
+// directly; once frames flow it's dropped for the same reason. A panic's
+// report doesn't use it.
+static void link_rom_putc(char c)
+{
+    (void)c;
+}
+
 // stdout's writer. newlib holds the stream's lock for each call, so the
 // partial line needs none of its own. Lines are split at '\n'; one longer
 // than LINK_LINE_MAX is cut there.
@@ -360,6 +381,8 @@ void usb_link_init(void)
         stdout                 = out;
         _GLOBAL_REENT->_stderr = out;
         stderr                 = out;
+        link_out               = out;
+        esp_log_set_vprintf(link_log_vprintf);
     }
 }
 
@@ -371,6 +394,7 @@ void usb_link_wait_for_console(uint32_t timeout_ms)
 void usb_link_start(void)
 {
     line_loop_ready = true;
+    esp_rom_install_channel_putc(1, link_rom_putc);
     xTaskCreate(link_rx_task, "link_rx", 3072, NULL, tskIDLE_PRIORITY + 5, NULL);
 }
 

@@ -322,9 +322,14 @@ impl LinkReader {
             let gap = seq.wrapping_sub(expected);
             if gap != 0 && self.fenced {
                 self.lost += u64::from(gap);
-                warn!("tunnel seq gap: expected {expected}, got {seq} ({gap} frame(s) lost)");
+                let junk = self.frames.take_recent_junk();
+                warn!(
+                    "tunnel seq gap: expected {expected}, got {seq} ({gap} frame(s) lost); dropped bytes before it: \"{junk}\""
+                );
             }
         }
+        // Only what came after this frame belongs to the next gap.
+        self.frames.clear_recent_junk();
         self.expected_seq = Some(seq.wrapping_add(1));
     }
 }

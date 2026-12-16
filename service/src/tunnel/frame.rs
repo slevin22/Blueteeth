@@ -62,7 +62,13 @@ pub enum FrameError {
 pub struct Reader {
     buffer: Vec<u8>,
     discarded: u64,
+    /// The last [`RECENT_JUNK`] discarded bytes that weren't zero (a serial
+    /// link's padding is), for saying what took a lost frame's place.
+    recent_junk: Vec<u8>,
 }
+
+/// How many discarded bytes [`Reader::take_recent_junk`] keeps.
+const RECENT_JUNK: usize = 96;
 
 // =============================================================================
 // Helpers
@@ -143,6 +149,18 @@ impl Reader {
         self.discarded
     }
 
+    /// Forgets the discarded bytes kept for [`Reader::take_recent_junk`].
+    pub fn clear_recent_junk(&mut self) {
+        self.recent_junk.clear();
+    }
+
+    /// The last discarded bytes that weren't zero (at most 96), as text with
+    /// anything unprintable as `\xNN`; empties the record.
+    pub fn take_recent_junk(&mut self) -> String {
+        let junk = std::mem::take(&mut self.recent_junk);
+        junk.iter().flat_map(|&b| std::ascii::escape_default(b)).map(char::from).collect()
+    }
+
     /// The next complete frame, or `None` until more bytes arrive.
     pub fn next_frame(&mut self) -> Option<Frame> {
         loop {
@@ -185,7 +203,10 @@ impl Reader {
     }
 
     fn drop_front(&mut self, count: usize) {
-        self.buffer.drain(..count);
+        let dropped = self.buffer.drain(..count);
+        self.recent_junk.extend(dropped.filter(|&b| b != 0));
+        let over = self.recent_junk.len().saturating_sub(RECENT_JUNK);
+        self.recent_junk.drain(..over);
         self.discarded += count as u64;
     }
 }
