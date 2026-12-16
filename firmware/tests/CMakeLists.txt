@@ -66,6 +66,11 @@ target_include_directories(test_reset_report PRIVATE ${FIRMWARE_SRC} ${CMAKE_CUR
 target_compile_options(test_reset_report PRIVATE ${TEST_WARNINGS})
 add_test(NAME reset_report COMMAND test_reset_report)
 
+add_executable(test_fw_image test_fw_image.c ${FIRMWARE_SRC}/fw_image.c)
+target_include_directories(test_fw_image PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_fw_image PRIVATE ${TEST_WARNINGS})
+add_test(NAME fw_image COMMAND test_fw_image)
+
 # The node's own pages: escaping, request and form parsing, the setup token.
 add_executable(test_web_text test_web_text.c ${FIRMWARE_SRC}/web_text.c)
 target_include_directories(test_web_text PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})

@@ -12,7 +12,11 @@
 #include <string.h>
 
 #include "btstack.h"
+#if PICO_RP2040
+#include "hardware/structs/vreg_and_chip_reset.h"
+#else
 #include "hardware/structs/powman.h"
+#endif
 #include "hardware/structs/watchdog.h"
 #include "pico/bootrom.h"
 #include "pico/platform.h"
@@ -79,6 +83,46 @@ static bool resets_valid(void)
            resets_area.check == resets_checksum();
 }
 
+// The chip-level cause, as RP2350 POWMAN CHIP_RESET bits (reset_report.h).
+// The RP2040 has three: power on (brown-out included: its detector resets
+// through the same path), the RUN pin, and a debugger's restart.
+static uint32_t resets_chip_reset(void)
+{
+#if PICO_RP2040
+    uint32_t raw  = vreg_and_chip_reset_hw->chip_reset;
+    uint32_t chip = 0;
+    if ((raw & VREG_AND_CHIP_RESET_CHIP_RESET_HAD_POR_BITS) != 0) {
+        chip |= RESET_CHIP_POR;
+    }
+    if ((raw & VREG_AND_CHIP_RESET_CHIP_RESET_HAD_RUN_BITS) != 0) {
+        chip |= RESET_CHIP_RUN_LOW;
+    }
+    if ((raw & VREG_AND_CHIP_RESET_CHIP_RESET_HAD_PSM_RESTART_BITS) != 0) {
+        chip |= RESET_CHIP_DP_RESET_REQ;
+    }
+    return chip;
+#else
+    return powman_hw->chip_reset;
+#endif
+}
+
+// The bootrom's boot type, partition and trial flag. The RP2040's bootrom
+// has none of them: always a normal boot from the one image.
+static void resets_boot_info(reset_entry_t *entry)
+{
+    entry->partition = -1;
+#if !PICO_RP2040
+    boot_info_t info;
+    if (rom_get_boot_info(&info)) {
+        entry->boot_type = info.boot_type;
+        entry->partition = info.partition;
+        if ((info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0) {
+            entry->flags |= RESET_FLAG_TRIAL;
+        }
+    }
+#endif
+}
+
 static void resets_on_tick(btstack_timer_source_t *timer)
 {
     resets_area.uptime_ms = to_ms_since_boot(get_absolute_time());
@@ -96,20 +140,12 @@ void resets_init(void)
     reset_entry_t entry;
     memset(&entry, 0, sizeof entry);
     entry.watchdog_reason   = (uint8_t)(watchdog_hw->reason & 0x3);
-    entry.chip_reset        = powman_hw->chip_reset;
+    entry.chip_reset        = resets_chip_reset();
     resets_watchdog_scratch = watchdog_hw->scratch[4];
     if (resets_watchdog_scratch == RESETS_WATCHDOG_ENABLE_MARK) {
         entry.flags |= RESET_FLAG_OUR_WATCHDOG;
     }
-    boot_info_t info;
-    entry.partition = -1;
-    if (rom_get_boot_info(&info)) {
-        entry.boot_type = info.boot_type;
-        entry.partition = info.partition;
-        if ((info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0) {
-            entry.flags |= RESET_FLAG_TRIAL;
-        }
-    }
+    resets_boot_info(&entry);
     entry.version[0] = ROAMBA_VERSION_MAJOR;
     entry.version[1] = ROAMBA_VERSION_MINOR;
     entry.version[2] = ROAMBA_VERSION_PATCH;

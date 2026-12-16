@@ -109,6 +109,20 @@ size_t tunnel_hello_encode(const tunnel_hello_t *hello, uint8_t *out, size_t out
     return writer_finish(&writer);
 }
 
+size_t tunnel_node_board_encode(uint8_t features, const char *board, uint8_t *out,
+                                size_t out_size)
+{
+    size_t length = strlen(board);
+    if (length > TUNNEL_MAX_NAME) {
+        return 0;
+    }
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, features);
+    put_u8(&writer, (uint8_t)length);
+    put_bytes(&writer, board, length);
+    return writer_finish(&writer);
+}
+
 size_t tunnel_dev_connected_encode(const tunnel_dev_connected_t *dev, uint8_t *out, size_t out_size)
 {
     size_t total = (size_t)DEV_CONNECTED_FIXED + dev->name_length + dev->descriptor_length;

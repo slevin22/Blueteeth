@@ -27,7 +27,9 @@ enum {
 
 // RP2350 POWMAN CHIP_RESET bits (hardware/regs/powman.h). They describe the
 // last chip-level reset only: a watchdog reset doesn't change them, so the
-// watchdog's REASON is looked at first.
+// watchdog's REASON is looked at first. On the RP2040, resets.c maps
+// VREG_AND_CHIP_RESET's HAD_POR, HAD_RUN and HAD_PSM_RESTART onto POR,
+// RUN_LOW and DP_RESET_REQ. (The WATCHDOG REASON bits are the same on both.)
 #define RESET_CHIP_WATCHDOG_RSM     0x10000000u
 #define RESET_CHIP_HZD_SYS_RESET    0x08000000u // a core asked (SYSRESETREQ)
 #define RESET_CHIP_GLITCH_DETECT    0x04000000u
@@ -84,7 +86,7 @@ enum {
 
 // One boot, as resets.c read it.
 typedef struct {
-    uint32_t chip_reset;      // POWMAN CHIP_RESET
+    uint32_t chip_reset;      // POWMAN CHIP_RESET (RP2040: mapped onto it)
     uint32_t uptime_ms;       // how long the previous boot ran (last second it ticked)
     uint8_t  watchdog_reason; // RESET_WATCHDOG_*
     uint8_t  boot_type;       // RESET_BOOT_*

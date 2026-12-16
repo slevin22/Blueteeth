@@ -19,6 +19,7 @@
 #include "pico/flash.h"
 #include "btstack_run_loop.h"
 #include "btstack_tlv.h"
+#include "fw_image.h"
 #include "fw_sign.h"
 #include "fw_signing_key.h" // generated from firmware/signing/firmware-signing.pub
 #include "resets.h"
@@ -36,8 +37,10 @@ enum {
 static const uint8_t ota_running_version[3] = {ROAMBA_VERSION_MAJOR, ROAMBA_VERSION_MINOR,
                                                ROAMBA_VERSION_PATCH};
 
+#if OTA_SUPPORTED
 // Bootrom scratch space for partition lookups and the trial confirmation.
 static uint8_t __attribute__((aligned(4))) ota_workarea[4 * 1024];
+#endif
 
 static int8_t   ota_trial_state = -1; // this boot is a trial of a new image; -1 not read yet
 static bool     ota_confirmed; // ...and it has been confirmed
@@ -193,11 +196,16 @@ static void ota_store_minimum(void)
 // ota_init(), and a trial must still be confirmed then.
 static bool ota_is_trial(void)
 {
+#if !OTA_SUPPORTED
+    ota_trial_state = 0; // one image, no trial boots
+#endif
+#if OTA_SUPPORTED
     if (ota_trial_state < 0) {
         boot_info_t info;
         ota_trial_state = rom_get_boot_info(&info) &&
                           (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
     }
+#endif
     return ota_trial_state == 1;
 }
 #define ota_trial ota_is_trial()
@@ -250,6 +258,7 @@ void ota_service_reached(void)
     if (!ota_trial || ota_confirmed) {
         return;
     }
+#if OTA_SUPPORTED
     ota_confirmed = true;
     // rom_explicit_buy() already holds flash access off itself
     // (flash_safe_execute); wrapping it again leaves interrupts disabled
@@ -264,6 +273,7 @@ void ota_service_reached(void)
         ota_store_minimum();
         ota_watchdog_start(); // the trial's watchdog is done with
     }
+#endif
 }
 
 // The partition to write: the A/B partner of the one we run from. (Not
@@ -272,6 +282,9 @@ void ota_service_reached(void)
 // bookkeeping.)
 static bool ota_find_target(void)
 {
+#if !OTA_SUPPORTED
+    return false;
+#else
     boot_info_t info;
     if (!rom_get_boot_info(&info) || info.partition < 0) {
         return false; // no partition table
@@ -306,6 +319,7 @@ static bool ota_find_target(void)
     ota_start    = first * FLASH_SECTOR_SIZE;
     ota_capacity = (last + 1 - first) * FLASH_SECTOR_SIZE;
     return true;
+#endif
 }
 
 // Whether `version` may be installed (fw_version_allowed).
@@ -324,6 +338,8 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
         printf("[ota] update refused: not signed\n");
     } else if (length != OTA_BEGIN_SIZE) {
         status = OTA_READY_BAD;
+    } else if (!OTA_SUPPORTED) {
+        status = OTA_READY_UNSUPPORTED; // updated by its USB drive only
     } else if (ota_written || (ota_trial && !ota_confirmed)) {
         status = OTA_READY_BUSY; // restarting, or this image isn't confirmed yet
     } else {
@@ -414,6 +430,9 @@ uint8_t ota_on_end(void)
     }
     // Read back through the untranslated window: XIP_BASE maps the running
     // partition, not absolute flash.
+#if !OTA_SUPPORTED
+    return OTA_DONE_NOT_STARTED; // never started: ota_on_begin() refuses
+#else
     rom_flash_flush_cache();
     const uint8_t *image = (const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + ota_start);
     uint8_t        hash[32];
@@ -431,22 +450,39 @@ uint8_t ota_on_end(void)
         printf("[ota] image not signed by this node's key; not restarting\n");
         return OTA_DONE_BAD_SIGNATURE;
     }
+    // Same chip, other board: its flash size, so its storage, differ.
+    char board[FW_IMAGE_MAX_BOARD];
+    if (!fw_image_board(image, ota_size, XIP_BASE, board, sizeof board) ||
+        strcmp(board, ROAMBA_BOARD_NAME) != 0) {
+        printf("[ota] image built for board \"%s\", not %s; not restarting\n", board,
+               ROAMBA_BOARD_NAME);
+        return OTA_DONE_WRONG_BOARD;
+    }
     ota_written = true;
     printf("[ota] image verified and signed; restarting into it\n");
     return OTA_DONE_OK;
+#endif
 }
 
 void ota_restart(void)
 {
     resets_planned(RESET_PLANNED_UPDATE);
+#if OTA_SUPPORTED
     rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE, 10, XIP_BASE + ota_start, 0);
     for (;;) {
         __wfi();
     }
+#else
+    watchdog_reboot(0, 0, 10); // not reached: nothing is ever written
+    for (;;) {
+        tight_loop_contents();
+    }
+#endif
 }
 
 void ota_print_status(void)
 {
+#if OTA_SUPPORTED
     boot_info_t info;
     if (rom_get_boot_info(&info)) {
         printf("[ota] running from partition %d%s\n", info.partition,
@@ -455,6 +491,10 @@ void ota_print_status(void)
     } else {
         printf("[ota] boot info unavailable\n");
     }
+#else
+    printf("[ota] %s: updates by USB drive (BOOTSEL) only, none over the tunnel\n",
+           ROAMBA_BOARD_NAME);
+#endif
     uint8_t        minimum[3];
     const uint8_t *lowest = ota_running_version;
     if (ota_read_minimum(minimum) && fw_version_compare(minimum, lowest) > 0) {

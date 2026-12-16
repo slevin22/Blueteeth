@@ -38,6 +38,7 @@ enum {
     TUNNEL_TYPE_LOG              = 0x22,
     TUNNEL_TYPE_ERROR            = 0x23,
     TUNNEL_TYPE_LINK_QUALITY = 0x24, // node → service: dev u8, rssi i8 dBm (§11)
+    TUNNEL_TYPE_NODE_BOARD   = 0x25, // node → service: features u8, board name (§4.1)
     TUNNEL_TYPE_GET_REPORT       = 0x60,
     TUNNEL_TYPE_REPORT_REPLY     = 0x61,
 
@@ -270,6 +271,11 @@ enum {
     TUNNEL_ACTION_RESTART      = 0x81, // no value
 };
 
+// NODE_BOARD features (protocol/tunnel.md §4.1).
+enum {
+    TUNNEL_BOARD_UPDATES = 0x01, // takes firmware updates over the tunnel (§9)
+};
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -433,6 +439,10 @@ typedef struct {
 // =============================================================================
 
 size_t tunnel_hello_encode(const tunnel_hello_t *hello, uint8_t *out, size_t out_size);
+// NODE_BOARD: features (TUNNEL_BOARD_*), then the SDK's board name
+// (PICO_BOARD) as name_len u8 + name. 0 if it doesn't fit.
+size_t tunnel_node_board_encode(uint8_t features, const char *board, uint8_t *out,
+                                size_t out_size);
 size_t tunnel_dev_connected_encode(const tunnel_dev_connected_t *dev, uint8_t *out,
                                    size_t out_size);
 size_t tunnel_dev_disconnected_encode(const tunnel_dev_disconnected_t *dev, uint8_t *out,

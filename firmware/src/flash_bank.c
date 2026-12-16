@@ -19,8 +19,15 @@
 
 #define FLASH_BANK_SIZE (PICO_FLASH_BANK_TOTAL_SIZE / 2)
 
-// Uncached too, so a read right after a write sees the new data.
-#define FLASH_BANK_READ_BASE (XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + PICO_FLASH_BANK_STORAGE_OFFSET)
+// Uncached too, so a read right after a write sees the new data. The RP2040
+// has no partitions or address translation: its plain uncached window is
+// already absolute.
+#if PICO_RP2040
+#define FLASH_BANK_UNTRANSLATED_BASE XIP_NOCACHE_NOALLOC_BASE
+#else
+#define FLASH_BANK_UNTRANSLATED_BASE XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#endif
+#define FLASH_BANK_READ_BASE (FLASH_BANK_UNTRANSLATED_BASE + PICO_FLASH_BANK_STORAGE_OFFSET)
 
 typedef struct {
     bool           erase;

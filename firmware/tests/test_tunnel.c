@@ -748,6 +748,17 @@ static void unknown_device_messages_match_the_vectors(void)
 // Entry point
 // =============================================================================
 
+static void node_board_encodes_features_and_name(void)
+{
+    uint8_t out[TUNNEL_MAX_PAYLOAD];
+    size_t  n = tunnel_node_board_encode(TUNNEL_BOARD_UPDATES, "pico2_w", out, sizeof out);
+    CHECK(n == 9);
+    CHECK(out[0] == 0x01 && out[1] == 7 && memcmp(out + 2, "pico2_w", 7) == 0);
+    n = tunnel_node_board_encode(0, "pico_w", out, sizeof out);
+    CHECK(n == 8 && out[0] == 0 && out[1] == 6);
+    CHECK(tunnel_node_board_encode(0, "pico_w", out, 4) == 0); // doesn't fit
+}
+
 int main(void)
 {
     load_vectors();
@@ -759,6 +770,7 @@ int main(void)
     RUN_TEST(frames_decode_whole_and_byte_by_byte);
     RUN_TEST(streams_give_the_expected_frames);
     RUN_TEST(encode_refuses_what_breaks_the_limits);
+    RUN_TEST(node_board_encodes_features_and_name);
     RUN_TEST(junk_is_counted);
     RUN_TEST(node_messages_encode_to_the_vectors);
     RUN_TEST(received_messages_decode_from_the_vectors);

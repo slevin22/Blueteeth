@@ -45,11 +45,11 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 | ID | Name | Direction | Payload |
 |---|---|---|---|
 | 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3, signature [64] (103 bytes; before 0.11.13 without the signature, 39 bytes) |
-| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request, 5 not signed by this node's key, 6 older than the node takes), chunk u16 LE (largest data chunk it accepts) |
+| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request, 5 not signed by this node's key, 6 older than the node takes, 7 this board takes no updates over the tunnel), chunk u16 LE (largest data chunk it accepts) |
 | 0x79 | `UPDATE_DATA` | service → node | offset u32, data (≤ chunk bytes) |
 | 0x7A | `UPDATE_ACK` | node → service | offset u32 LE of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error, 3 not started) |
 | 0x7B | `UPDATE_END` | service → node | none |
-| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started; 5 signature or version refused) |
+| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started; 5 signature or version refused; 6 built for another board) |
 
 - The image sent is the binary for partition A/B, taken from the build's UF2 (family
   `rp2350-arm-s`, blocks in address order, gaps filled with 0xFF). The service checks the UF2's

@@ -3,7 +3,9 @@
  * for the last RESET_REPORT_KEPT boots in RAM that a reset doesn't clear.
  *
  * At boot it reads the watchdog's REASON and scratch[4], POWMAN CHIP_RESET
- * and the bootrom's boot info (boot type, partition, trial), and what the
+ * and the bootrom's boot info (boot type, partition, trial); on the RP2040
+ * (Pico W) VREG_AND_CHIP_RESET's three causes instead, and no boot info
+ * (docs/boards.md). Then what the
  * previous boot left: its uptime (updated every second), the restart it
  * asked for, and how far it got (on trial, confirmed, watchdog armed,
  * service reached). A power cycle loses the history (the area is checked

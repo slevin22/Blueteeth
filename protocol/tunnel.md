@@ -111,6 +111,7 @@ than its layout is an error.
 | `0x21` | `PONG` | either | 1 |
 | `0x22` | `LOG` | node → service | 1 |
 | `0x23` | `ERROR` | either | 1 |
+| `0x25` | `NODE_BOARD` | node → service | 1 (firmware 0.11.16) |
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
@@ -141,6 +142,20 @@ In the layouts, `dev` is the node's index for a connected Bluetooth device,
 ```
 
 The node's serial number is its USB serial number, so `HELLO` doesn't repeat it.
+
+**`NODE_BOARD`** (node → service, firmware 0.11.16): which board the node is and what it can
+do. Sent after every `HELLO`.
+
+```text
+0  1  features      bit 0: takes firmware updates over the tunnel (§9)
+1  1  name_len      at most 64
+2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
+                    pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w
+```
+
+The Pico W (RP2040) clears bit 0: it has no A/B partitions or trial boot, so it is updated by
+its USB drive only (`docs/boards.md`). A node that sends no `NODE_BOARD` (before 0.11.16) is a
+Pimoroni Pico Plus 2 W that takes updates.
 
 **`SYNC`** (service → node): no payload. "Tell me everything." The node
 answers with `HELLO`, then one `DEV_CONNECTED` for each device connected now.
@@ -469,6 +484,15 @@ version older than it runs or has run (anti-rollback). After `UPDATE_END` it che
 signature again over the hash of what it wrote, and answers `UPDATE_DONE` status 5 if that
 fails. Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
 the 39-byte form. Keys, the rule and the recovery path (BOOTSEL): `docs/ota.md` §9.
+
+### 9.2 Boards (firmware 0.11.16)
+
+- `UPDATE_READY` status 7: this board takes no updates over the tunnel (the Pico W; its
+  `NODE_BOARD` says so, and the service doesn't offer them).
+- `UPDATE_DONE` status 6: the image was built for another board (its binary info's
+  `pico_board` isn't the node's). The Pimoroni Pico Plus 2 W and the Pico 2 W are the same chip
+  but differ in flash size, so the other's image would look for its storage in the wrong place.
+  Nothing changes; the service checks the same before sending.
 
 Test vectors (`protocol/vectors.txt`): `fwsig` lines, one signature each and whether it must
 verify (a good one; a tampered image hash, wrong key, wrong version, wrong size, a bent and an

@@ -167,6 +167,21 @@ static void tunnel_node_send_hello(void)
     tunnel_node_send(TUNNEL_TYPE_HELLO, length, time_us_32());
 }
 
+// Which board this is and what it can do (protocol/tunnel.md §4.1), after
+// HELLO: the window shows the board and greys out updates it can't take.
+static void tunnel_node_send_board(void)
+{
+    uint8_t features = 0;
+#if ROAMBA_OTA
+    if (OTA_SUPPORTED) {
+        features |= TUNNEL_BOARD_UPDATES;
+    }
+#endif
+    size_t length = tunnel_node_board_encode(features, ROAMBA_BOARD_NAME, tunnel_node_payload,
+                                             sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_NODE_BOARD, length, time_us_32());
+}
+
 // The device's report descriptor, looked up afresh each time: BTstack keeps
 // all descriptors in one buffer and moves them up when a device goes away,
 // so a pointer kept from connection time can go stale.
@@ -697,6 +712,7 @@ static void tunnel_node_on_sync(void)
 {
     room_on_sync(); // first come until the service sends ARBITRATION
     tunnel_node_send_hello();
+    tunnel_node_send_board();
     tunnel_node_send_radio();
     tunnel_node_send_settings();
     btstack_run_loop_set_timer_handler(&tunnel_node_identity_timer, &tunnel_node_on_identity_timer);

@@ -3,8 +3,9 @@
 # =============================================================================
 #
 # Builds for the Pimoroni Pico Plus 2 W (default), the Pico 2 W and the
-# Pico W (plan §2). Choose with -DPICO_BOARD=<name>; each board needs its own
-# build directory.
+# Pico W (plan §2, docs/boards.md). Choose with -DPICO_BOARD=<name>; each
+# board needs its own build directory. Day to day only the Pimoroni is built;
+# the other two for releases.
 
 cmake_minimum_required(VERSION 3.13)
 
@@ -156,6 +157,7 @@ set(M4_SOURCES
     src/beacon.c
     src/ota.c
     src/fw_sign.c
+    src/fw_image.c
     src/flash_bank.c
     src/reset_report.c
     src/resets.c
@@ -223,7 +225,7 @@ target_include_directories(roamba_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
 set(ROAMBA_VERSION_MINOR 11)
-set(ROAMBA_VERSION_PATCH 15)
+set(ROAMBA_VERSION_PATCH 16)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 
@@ -233,8 +235,6 @@ target_compile_definitions(roamba_m4 PRIVATE
     ROAMBA_USB_LINK=1
     ROAMBA_WIFI=1
     ROAMBA_OTA=1
-    # New images boot on trial and must confirm themselves (docs/ota.md).
-    PICO_CRT0_IMAGE_TYPE_TBYB=1
     ROAMBA_VERSION_MAJOR=${ROAMBA_VERSION_MAJOR}
     ROAMBA_VERSION_MINOR=${ROAMBA_VERSION_MINOR}
     ROAMBA_VERSION_PATCH=${ROAMBA_VERSION_PATCH}
@@ -244,6 +244,13 @@ target_compile_definitions(roamba_m4 PRIVATE
     PICO_STDIO_USB_RESET_INTERFACE_SUPPORT_MS_OS_20_DESCRIPTOR=0
     PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=1
 )
+
+# RP2350 boards: new images boot on trial and must confirm themselves
+# (docs/ota.md). The RP2040 (Pico W) has no trial boot or partitions; it is
+# updated by its USB drive only (docs/boards.md).
+if(PICO_RP2350)
+    target_compile_definitions(roamba_m4 PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+endif()
 
 target_link_libraries(roamba_m4
     pico_stdlib
@@ -272,11 +279,21 @@ pico_enable_stdio_uart(roamba_m4 1)
 pico_add_extra_outputs(roamba_m4)
 
 # The partition table, installed once by USB before the first OTA-capable
-# image (docs/ota.md §6): roamba_pt.uf2 beside roamba_m4.uf2.
-add_custom_command(
-    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2
-    COMMAND picotool partition create ${CMAKE_CURRENT_LIST_DIR}/partitions.json
-            ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2
-    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/partitions.json
-    COMMENT "Making the partition table roamba_pt.uf2")
-add_custom_target(roamba_pt ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2)
+# image (docs/ota.md §6): roamba_pt.uf2 beside roamba_m4.uf2. Two 4 MB
+# partitions on the Pimoroni (16 MB of flash), two of 1984 KB on the Pico 2 W
+# (4 MB); both leave the BTstack storage at the end of flash outside them.
+# None on the Pico W (RP2040: no partitions).
+if(PICO_RP2350)
+    if(PICO_BOARD STREQUAL "pico2_w")
+        set(ROAMBA_PARTITIONS ${CMAKE_CURRENT_LIST_DIR}/partitions-4mb.json)
+    else()
+        set(ROAMBA_PARTITIONS ${CMAKE_CURRENT_LIST_DIR}/partitions.json)
+    endif()
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2
+        COMMAND picotool partition create ${ROAMBA_PARTITIONS}
+                ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2
+        DEPENDS ${ROAMBA_PARTITIONS}
+        COMMENT "Making the partition table roamba_pt.uf2")
+    add_custom_target(roamba_pt ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/roamba_pt.uf2)
+endif()
