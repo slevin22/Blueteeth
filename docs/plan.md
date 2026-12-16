@@ -142,7 +142,7 @@ Suggested repository layout:
 ```
 roamba/
   firmware/      C, Pico SDK 2.x, BTstack + TinyUSB (bundled with the SDK), CMake
-  service/       Cross-platform service (Rust): Windows service / systemd unit, plus a local web UI
+  service/       Cross-platform service (Rust), run as the signed-in user, plus a local web UI
   protocol/      Tunnel protocol spec (single source of truth), with code generated or shared by both sides
   tools/         Provisioning CLI, test harnesses, latency measurement
   docs/          This plan, test procedures, results
@@ -183,7 +183,42 @@ roamba/
 - **Later option (owner request, 2026-12-15): nodes on Wi-Fi instead of USB.** The tunnel protocol already suits it: frames carry their own length and CRC and the receiver resyncs, so the same frames can run over TCP. Open questions to settle first: Wi-Fi/Bluetooth coexistence on the shared CYW43439 antenna (measure M3a capacity and M3b latency with Wi-Fi on), power (a USB charger still needed), pairing the node to the PC securely (TLS or a pre-shared key; the tunnel must not be open to the LAN unauthenticated), and how the service finds nodes (mDNS). Not before v1 works over USB.
 
 ### 4.2 Service (Windows and Linux)
-- One Rust codebase. Runs as a **Windows service** or a **systemd service** from boot.
+- One Rust codebase. **Today it runs as the signed-in user, from sign-in, not from boot** (2026-12-16):
+  - **Windows:** `roamba-service.exe` is an ordinary program in the user's session, not a Windows service.
+    The tray icon starts at sign-in from this user's `Run` key (Settings → General → Start with Windows) and
+    starts the service installed beside it if that isn't answering when the tray starts. Nothing runs before someone signs in, and
+    signing out stops it.
+  - **Linux:** a **systemd user service** (`roamba.service` in `/usr/lib/systemd/user/`), enabled for every
+    user by the package; attaching as root goes through a separate system unit (docs/packaging.md).
+  - Why: the service needs the user's session for the window token (`%LOCALAPPDATA%\Roamba\window-token`,
+    beside it the `window-port` file), the signing key (`%LOCALAPPDATA%\Roamba\signing`), and running
+    usbip-win2 so devices attach for that user.
+- **Moving to a Windows service** (running from boot, under its own account) would need:
+  - **Token location.** A service account has its own `%LOCALAPPDATA%` (under `C:\Windows\ServiceProfiles\…`
+    or `system32\config\systemprofile`), which the tray can't read. The token and port file would move to a
+    folder the service writes and only the intended users can read, such as `%ProgramData%\Roamba\window`
+    with an ACL for the Users (or a chosen group's) SID, or be handed out per user over a local named pipe
+    that checks the caller's identity. Either way, "anyone who can read the token controls Roamba" must stay
+    true only for the intended users.
+  - **Data-folder ACL.** `private_files::protect_data_folder` today grants `%ProgramData%\Roamba` to *this
+    user*, SYSTEM and Administrators. Running as LocalService (or a virtual account `NT SERVICE\Roamba`) the
+    grant would go to that account instead, and the signed-in user would lose direct access to
+    `config.toml` and the logs; the window remains the way to change settings, and the "folder not private"
+    check must test for the service account rather than the current user.
+  - **The signing key.** Today it lives in the developer's `%LOCALAPPDATA%`. A service would keep signing
+    out of the service (the key stays with the user who makes releases and firmware) and read only the
+    public key, or keep the private key in the data folder under the service account.
+  - **The tray talking to it.** The tray would stop starting the service (the Service Control Manager does,
+    at boot, with restart on failure) and instead show "service stopped" with a button that asks for
+    elevation to start it. It still finds the window's port and token, from the new location above.
+    Notifications stay in the tray, which runs in the user's session.
+  - **usbip-win2 from session 0.** Attaching from a service runs in session 0; devices appear for the whole
+    PC, which is what USB/IP does anyway, but this needs testing with usbip-win2 (attach, detach,
+    `--stop-all` at shutdown).
+  - **Installer.** Register the service (`sc create` or the installer's service table), with its account,
+    recovery actions and the data-folder ACL, and remove the tray's start-the-service fallback.
+  - Linux would move from the user unit to a system unit the same way (a `roamba` user, `/var/lib/roamba`,
+    the token readable by a group), only if running before sign-in is wanted there too.
 - **UI:** a small **local web page** (served on 127.0.0.1) for pairing and status, so one UI works on both OSes. An optional per-OS tray icon only opens that page.
 - Talks to every node over USB using the cross-platform **`nusb`** crate (WinUSB on Windows, usbfs on Linux), and handles hot-plug.
 - **Virtual device backends** behind one trait, chosen per OS:
