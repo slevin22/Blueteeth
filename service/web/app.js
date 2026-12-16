@@ -5,6 +5,7 @@ const NAV = [
   ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z'],
   ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01'],
   ['players', 'Players', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6'],
+  ['test', 'Test', '#/test', 'M5 8h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2zM8 11v4M6 13h4M15 12h.01M17.5 14h.01M8 5h8'],
   ['add', 'Add', '#/add', 'M12 5v14M5 12h14'],
   ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6'],
   ['firmware', 'Firmware', '#/firmware', 'M12 3v12M7 10l5 5 5-5M5 19h14'],

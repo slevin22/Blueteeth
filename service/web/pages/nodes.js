@@ -105,7 +105,7 @@ export default function nodes({ chip }) {
   const f = st.features || {};
   const newest = newestFirmware(st);
   const sel = st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];
-  const why = 'Node settings need node firmware 0.8.';
+  const why = "Node settings aren't available yet.";
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
     h('span', { class: 'muted' }, 'The Picos that listen in each room. All share one Bluetooth identity, so a device can\'t tell them apart.'));
@@ -121,7 +121,7 @@ export default function nodes({ chip }) {
     h('div', { class: 'cols' },
       h('div', { class: 'colc stackg' },
         h('h2', { id: 'ns-h', class: 'h2' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
-        notice(why),
+        f.node_settings ? null : notice(why),
         h('div', null, h('label', { for: 'room', class: 'lbl block' }, 'Room name'), field({ id: 'room', value: sel.name || '', label: 'Room name', width: 260, disabled: true })),
         f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
           h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),

@@ -117,6 +117,7 @@ function detail(st, d, features, weakDbm) {
           sp || h('p', { class: 'sm muted nomar' }, d.connected ? 'No signal readings yet. They need node firmware 0.8.' : 'Asleep.')),
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))))),
     h('div', { class: 'actions' },
+      h('a', { class: 'act', href: '#/test' }, 'Test'),
       ['Reconnect', 'Identify (rumble)', 'Diagnose'].map((t) => h('button', { type: 'button', class: 'act', disabled: true, title: 'Needs node firmware 0.8' }, t)),
       h('span', { class: 'sm muted self' }, 'Reconnect, Identify and Diagnose need node firmware 0.8.'),
       askForget
