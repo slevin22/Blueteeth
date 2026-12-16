@@ -15,11 +15,16 @@
 // =============================================================================
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
+use log::{info, warn};
+
+use crate::firmware::{self, FirmwareImage};
+use crate::ota::OTA_FIRMWARE;
 use crate::profile::Choices;
 use crate::tunnel::message::{DevConnected, Message};
 
@@ -65,11 +70,48 @@ pub enum NodeWifiError {
     OldScanFirmware,
 }
 
+/// Why a firmware update wasn't started.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NodeUpdateError {
+    /// There's no firmware file to send, or it isn't a valid image.
+    #[error("No node firmware to install: {0}")]
+    NoFirmware(String),
+    /// The node isn't connected.
+    #[error("The node isn't connected")]
+    NotConnected,
+    /// The node hasn't said `HELLO` yet.
+    #[error("The node hasn't said which firmware it runs yet; try again in a moment")]
+    FirmwareUnknown,
+    /// The node's firmware can't take updates over the link.
+    #[error(
+        "This node's firmware ({}.{}.{}) can't update over the link; flash 0.9.0 or later by USB once",
+        .0[0], .0[1], .0[2]
+    )]
+    OldFirmware([u8; 3]),
+    /// An update is already running for it.
+    #[error("An update is already running for this node")]
+    Running,
+}
+
+/// The firmware file as last read: what it was (path, size, modified) and
+/// what it held.
+#[derive(Default)]
+struct FirmwareCache {
+    seen: Option<(PathBuf, Option<(u64, SystemTime)>)>,
+    image: Option<Arc<FirmwareImage>>,
+    /// Why there's no image.
+    problem: String,
+}
+
 /// Everything the window and the node threads share.
 pub struct Shared {
     model: Mutex<Model>,
     /// Each running node's channel for frames to it, by serial.
     node_outputs: Mutex<HashMap<String, Sender<Message>>>,
+    /// Updates asked for and not yet started by the node's thread, by serial.
+    update_requests: Mutex<HashMap<String, Arc<FirmwareImage>>>,
+    /// The firmware file, read when it changes.
+    firmware: Mutex<FirmwareCache>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -90,6 +132,8 @@ impl Shared {
         Self {
             model: Mutex::new(Model::default()),
             node_outputs: Mutex::new(HashMap::new()),
+            update_requests: Mutex::new(HashMap::new()),
+            firmware: Mutex::new(FirmwareCache::default()),
             config: Mutex::new(config),
             config_path,
             logs,
@@ -124,6 +168,79 @@ impl Shared {
     /// A node's thread stopped.
     pub fn node_detached(&self, serial: &str) {
         self.outputs().remove(serial);
+        self.requests().remove(serial);
+    }
+
+    fn requests(&self) -> MutexGuard<'_, HashMap<String, Arc<FirmwareImage>>> {
+        self.update_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The firmware file the service would install: the
+    /// `advanced.firmware_file` setting, else [`default_firmware_path`].
+    #[must_use]
+    pub fn firmware_path(&self) -> Option<PathBuf> {
+        let configured = self.config().settings.advanced.firmware_file.clone();
+        if configured.trim().is_empty() {
+            default_firmware_path()
+        } else {
+            Some(PathBuf::from(configured.trim()))
+        }
+    }
+
+    /// The firmware the service would install, read again whenever the
+    /// file changes.
+    ///
+    /// # Errors
+    /// Why there's none, as the window shows it.
+    pub fn firmware(&self) -> Result<Arc<FirmwareImage>, String> {
+        let Some(path) = self.firmware_path() else {
+            return Err("no home folder to find the firmware in".into());
+        };
+        let stamp = fs::metadata(&path)
+            .ok()
+            .map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+        let mut cache = self.firmware.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = Some((path.clone(), stamp));
+        if cache.seen != seen {
+            cache.seen = seen;
+            (cache.image, cache.problem) = read_firmware(&path, stamp.is_some());
+        }
+        cache.image.clone().ok_or_else(|| cache.problem.clone())
+    }
+
+    /// Starts a firmware update of a node: notes it in the model and leaves
+    /// it for the node's thread to send. Returns the version.
+    ///
+    /// # Errors
+    /// [`NodeUpdateError`] says why it wasn't started.
+    pub fn start_update(&self, serial: &str) -> Result<[u8; 3], NodeUpdateError> {
+        let image = self.firmware().map_err(NodeUpdateError::NoFirmware)?;
+        let mut model = self.model();
+        let Some((_, firmware)) = model.node_link(serial) else {
+            return Err(NodeUpdateError::NotConnected);
+        };
+        let firmware = firmware.ok_or(NodeUpdateError::FirmwareUnknown)?;
+        if firmware < OTA_FIRMWARE {
+            return Err(NodeUpdateError::OldFirmware(firmware));
+        }
+        if model.update_running(serial, Instant::now()) {
+            return Err(NodeUpdateError::Running);
+        }
+        if !self.outputs().contains_key(serial) {
+            return Err(NodeUpdateError::NotConnected); // it has just stopped
+        }
+        model.update_started(serial, image.version, image.size());
+        let version = image.version;
+        self.requests().insert(serial.to_owned(), image);
+        Ok(version)
+    }
+
+    /// The update asked for a node, if any, for its thread to start.
+    #[must_use]
+    pub fn take_update_request(&self, serial: &str) -> Option<Arc<FirmwareImage>> {
+        self.requests().remove(serial)
     }
 
     fn outputs(&self) -> MutexGuard<'_, HashMap<String, Sender<Message>>> {
@@ -181,6 +298,52 @@ impl Shared {
     #[must_use]
     pub fn read_reports(&self) -> bool {
         self.config().settings.advanced.read_reports
+    }
+}
+
+/// The development build's firmware:
+/// `%USERPROFILE%\.cache\roamba\firmware\pimoroni\roamba_m4.uf2` on
+/// Windows, `~/.cache/roamba/firmware/pimoroni/roamba_m4.uf2` elsewhere
+/// (docs/ota.md §5). An installer's copy beside the service comes later.
+#[must_use]
+pub fn default_firmware_path() -> Option<PathBuf> {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+    } else {
+        std::env::var_os("HOME")
+    };
+    let home = home.filter(|h| !h.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".cache")
+            .join("roamba")
+            .join("firmware")
+            .join("pimoroni")
+            .join("roamba_m4.uf2"),
+    )
+}
+
+/// Reads the firmware file, logging what was found.
+fn read_firmware(path: &Path, exists: bool) -> (Option<Arc<FirmwareImage>>, String) {
+    if !exists {
+        info!("firmware: no file at {}", path.display());
+        return (None, format!("no file at {}", path.display()));
+    }
+    match firmware::load(path) {
+        Ok(image) => {
+            info!(
+                "firmware: {} {} ({} bytes) at {}",
+                image.name,
+                image.version_text(),
+                image.data.len(),
+                path.display()
+            );
+            (Some(Arc::new(image)), String::new())
+        }
+        Err(e) => {
+            warn!("firmware: {} can't be installed: {e}", path.display());
+            (None, e.to_string())
+        }
     }
 }
 

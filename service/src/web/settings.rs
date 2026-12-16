@@ -140,6 +140,9 @@ pub struct Advanced {
     pub log_detail: String,
     /// Days of logs to keep.
     pub keep_logs_days: u16,
+    /// The node firmware (`.uf2`) offered as an update; empty for the one
+    /// the service ships with (for now the development build).
+    pub firmware_file: String,
 }
 
 /// Every global setting, as `GET /api/v1/settings` returns them.
@@ -323,6 +326,7 @@ impl Default for Advanced {
             read_reports: false,
             log_detail: "normal".into(),
             keep_logs_days: 7,
+            firmware_file: String::new(),
         }
     }
 }
@@ -612,6 +616,12 @@ impl Settings {
             &["normal", "detailed"],
         )?;
         within("advanced.keep_logs_days", a.keep_logs_days, 1, 365)?;
+        if a.firmware_file.len() > 1024 || a.firmware_file.contains('\0') {
+            return Err(SettingsError::Value {
+                field: "advanced.firmware_file".into(),
+                problem: "must be a file path, at most 1024 bytes".into(),
+            });
+        }
         Ok(())
     }
 }
@@ -660,7 +670,9 @@ fn settings_applies(patch: &Value) -> Applies {
         for (section, fields) in sections {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
-                    ("general", "theme") | ("network", "wifi_nodes" | "port") => {}
+                    ("general", "theme")
+                    | ("network", "wifi_nodes" | "port")
+                    | ("advanced", "firmware_file") => {}
                     ("advanced", "passthrough" | "read_reports") => used_at_connect = true,
                     _ => used_now = false,
                 }

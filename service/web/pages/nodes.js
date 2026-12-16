@@ -1,15 +1,43 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
-  let best = null;
+  let best = st.firmware_available || null;
   for (const n of st.nodes) if (n.firmware && (!best || cmp(v(n.firmware), v(best)) > 0)) best = n.firmware;
   return best;
 }
 export function cmp(a, b) { for (let i = 0; i < 3; i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; }
 export function isOlder(fw, newest) { if (!fw || !newest) return false; const v = (x) => x.split('.').map((n) => parseInt(n, 10) || 0); return cmp(v(fw), v(newest)) < 0; }
+
+// The first node firmware that can update itself over its link.
+const OTA_FIRMWARE = '0.9.0';
+const RUNNING = ['sending', 'verifying', 'restarting'];
+
+// A node's update as the window shows it: the state from the service, or the request still on its way.
+// -> { state, percent, version, text, kind: 'busy' | 'ok' | 'bad' | null }
+export function updateInfo(st, n) {
+  const local = store.ui.update[n.serial];
+  const u = n.update || { state: 'idle', percent: 0 };
+  const to = u.version || st.firmware_available;
+  if (local && local.state === 'starting') return { state: 'starting', percent: 0, text: 'Starting the update…', kind: 'busy' };
+  if (local && local.state === 'error') return { state: 'error', percent: 0, text: local.msg, kind: 'bad' };
+  switch (u.state) {
+    case 'sending': return { state: u.state, percent: u.percent, text: 'Sending firmware ' + to + '… ' + u.percent + ' %', kind: 'busy' };
+    case 'verifying': return { state: u.state, percent: 100, text: 'Sent. The node is checking the firmware…', kind: 'busy' };
+    case 'restarting': return { state: u.state, percent: 100, text: 'The node is restarting into ' + to + '. Its devices drop for a moment.', kind: 'busy' };
+    case 'done': return { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
+    case 'failed': return { state: u.state, percent: 0, text: 'Update failed. ' + (u.error || 'Try again.') + (u.error && !/[.!?]$/.test(u.error) ? '.' : ''), kind: 'bad' };
+    default: return { state: 'idle', percent: 0, text: null, kind: null };
+  }
+}
+
+function progress(percent, label) {
+  const p = Math.max(0, Math.min(100, Math.round(percent || 0)));
+  return h('span', { class: 'progbar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': p },
+    h('span', { style: { width: p + '%' } }));
+}
 
 function card(st, n, sel, newest) {
   const on = n.serial === sel;
@@ -29,7 +57,41 @@ function card(st, n, sel, newest) {
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
     st.features?.wifi_setup ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
-    h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])));
+    h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])),
+    st.features?.ota ? cardUpdate(st, n) : null);
+}
+
+// The card's short update line: a bar while sending, then how it went.
+function cardUpdate(st, n) {
+  const u = updateInfo(st, n);
+  if (!u.text || u.state === 'error') return null;
+  const words = { starting: 'Starting update…', sending: 'Updating… ' + u.percent + ' %', verifying: 'Checking firmware…', restarting: 'Restarting…', done: u.text, failed: 'Update failed' };
+  return h('span', { class: 'cardupd' },
+    u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
+    h('span', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : 'muted') }, words[u.state] || u.text));
+}
+
+// Firmware: the version, the update button when the service has a newer one, progress and the result.
+function updateSection(st, n) {
+  const avail = st.firmware_available;
+  const u = updateInfo(st, n);
+  const running = u.state === 'starting' || RUNNING.includes(u.state);
+  const newer = !!avail && isOlder(n.firmware, avail);
+  const tooOld = !!n.firmware && isOlder(n.firmware, OTA_FIRMWARE);
+  let status = 'Firmware ' + (n.firmware || 'not known yet');
+  if (avail && !newer && n.firmware) status += ' · up to date';
+  return h('div', { class: 'wifibox', 'data-key': 'fw-' + n.serial, 'aria-labelledby': 'fw-h' },
+    h('h3', { id: 'fw-h', class: 'h3' }, 'Firmware'),
+    h('div', { class: 'wifist' }, h('span', { class: newer ? 'strong' : 'muted' }, status),
+      newer ? h('span', { class: 'mono sm changed' }, '▲ ' + avail + ' available') : null),
+    !avail ? h('p', { class: 'sm muted' }, 'No node firmware to install on this PC.') : null,
+    newer && !n.plugged_in ? notice('Connect the node, by USB or Wi-Fi, to update it.', 'info') : null,
+    newer && n.plugged_in && tooOld ? notice('This node\'s firmware can\'t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see the Firmware page); after that, updates come from here.', 'info') : null,
+    newer && n.plugged_in && !tooOld ? h('div', { class: 'wrap gap8' },
+      h('button', { type: 'button', class: 'act solid', disabled: running, onclick: () => { updateNode(n.serial); } }, 'Update to ' + avail),
+      h('span', { class: 'sm muted' }, 'Over ' + linkName(n) + '. Controllers stay connected while it sends, then drop for a moment while the node restarts.')) : null,
+    u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
+    u.text ? h('p', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : u.kind === 'ok' ? 'strong' : 'muted'), role: u.kind === 'bad' ? 'alert' : 'status' }, u.text) : null);
 }
 
 
@@ -178,7 +240,8 @@ export default function nodes({ chip }) {
         h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'), slider({ id: 'corr', label: 'Signal correction in dB', min: -20, max: 20, value: 0, fmt: (v) => v + ' dB', onCommit: () => {}, disabled: true })),
         h('div', { class: 'actions' },
           ['Identify (blink)', 'Restart'].map((t) => h('button', { type: 'button', class: 'act', disabled: true }, t)),
-          h('a', { class: 'act', href: '#/firmware' }, isOlder(sel.firmware, newest) ? 'Update firmware…' : 'Firmware is current')))),
+          f.ota ? null : h('a', { class: 'act', href: '#/firmware' }, isOlder(sel.firmware, newest) ? 'Update firmware…' : 'Firmware is current')))),
+    f.ota ? updateSection(st, sel) : null,
     f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
   return h('main', { class: 'main' }, head, cards, settings);

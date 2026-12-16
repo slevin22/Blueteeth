@@ -45,6 +45,7 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{debug, error, info, trace, warn};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
+use roamba::ota::{self, Updater};
 use roamba::profile::switch::Pair;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
@@ -54,7 +55,7 @@ use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{DevConnected, Message, ReplyStatus};
 use roamba::tunnel::net::{self, Incoming, Listener};
 use roamba::web::logs::{Capture, LogRing};
-use roamba::web::model::{Link, Presented};
+use roamba::web::model::{Link, Presented, UpdatePhase};
 use roamba::web::settings::{self, Config};
 use roamba::web::{http, token, Shared};
 
@@ -467,6 +468,42 @@ fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4
     }
 }
 
+/// Carries out what a node's firmware update asks: sends its messages and
+/// notes its progress. Drops the update once it has ended.
+fn apply_update(
+    node: &str,
+    update: &mut Option<Updater>,
+    actions: Vec<ota::Action>,
+    outputs: &Sender<Message>,
+    shared: &Shared,
+) {
+    for action in actions {
+        match action {
+            ota::Action::Send(message) => {
+                let _ = outputs.send(message);
+            }
+            ota::Action::Progress(sent) => shared.model().update_progress(node, sent),
+            ota::Action::Verifying => {
+                info!("node {node}: firmware sent; the node is checking it");
+                shared.model().update_phase(node, UpdatePhase::Verifying);
+            }
+            ota::Action::Restarting => {
+                info!("node {node}: firmware checked; the node is restarting into it");
+                shared
+                    .model()
+                    .update_phase(node, UpdatePhase::Restarting(Instant::now()));
+            }
+            ota::Action::Failed(why) => {
+                warn!("node {node}: firmware update failed: {why}");
+                shared.model().update_failed(node, &why);
+            }
+        }
+    }
+    if update.as_ref().is_some_and(Updater::finished) {
+        *update = None;
+    }
+}
+
 /// Runs one node until it's unplugged, its tunnel fails, or `stop` is set.
 fn run_node(
     node: &str,
@@ -533,6 +570,8 @@ fn run_session(
     let mut can_net_setup = false;
     let mut next_net_setup = Instant::now();
     let mut last_frame = Instant::now();
+    // A firmware update being sent (docs/ota.md), alongside everything else.
+    let mut update: Option<Updater> = None;
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
@@ -553,6 +592,21 @@ fn run_session(
                 net_setup_target = Some(target);
             }
             next_net_setup = now + NET_SETUP_CHECK;
+        }
+        if update.is_none() {
+            if let Some(image) = options.shared.take_update_request(node) {
+                info!(
+                    "node {node}: sending firmware {} ({} bytes)",
+                    image.version_text(),
+                    image.data.len()
+                );
+                let (started, begin) = Updater::start(image, now);
+                let _ = outputs.send(begin);
+                update = Some(started);
+            }
+        }
+        if let Some(actions) = update.as_mut().map(|u| u.poll(now)) {
+            apply_update(node, &mut update, actions, &outputs, &options.shared);
         }
         if now >= next_ping {
             cookie = cookie.wrapping_add(1);
@@ -595,6 +649,10 @@ fn run_session(
         if options.stats {
             wait = wait.min(next_stats);
         }
+        let wake = match (wake, update.as_ref().and_then(Updater::wake_at)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let wait = wake.map_or(wait, |at| wait.min(at.max(now)));
         let frame = match reader.next(wait) {
             Ok(Some(frame)) => frame,
@@ -604,7 +662,12 @@ fn run_session(
         let received = host_us();
         last_frame = Instant::now();
         options.shared.model().node_frame(node, last_frame);
-        match Message::decode(frame.kind, &frame.payload) {
+        let message = Message::decode(frame.kind, &frame.payload);
+        if let (Ok(message), Some(updater)) = (&message, update.as_mut()) {
+            let actions = updater.on_message(message, Instant::now());
+            apply_update(node, &mut update, actions, &outputs, &options.shared);
+        }
+        match message {
             Ok(Message::Hello(hello)) => {
                 options.shared.model().node_hello(
                     node,
@@ -760,6 +823,11 @@ fn run_session(
             }) => warn!(
                 "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
             ),
+            Ok(
+                Message::UpdateReady { .. }
+                | Message::UpdateAck { .. }
+                | Message::UpdateDone { .. },
+            ) => {} // handled above, while an update runs
             Ok(other) => debug!("node {node}: ignoring {other:?}"),
             Err(e) => {
                 options.shared.model().node_dropped(node);

@@ -30,6 +30,7 @@ use super::settings::Config;
 use super::time::rfc3339;
 use super::token;
 use super::Shared;
+use crate::firmware::version_text;
 use crate::tunnel::message::{Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
 
 // =============================================================================
@@ -134,6 +135,8 @@ pub enum Route {
     ForgetNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/wifi/scan`: look for Wi-Fi networks.
     ScanNodeWifi(String),
+    /// `POST /api/v1/nodes/<serial>/update`: install the service's firmware.
+    UpdateNode(String),
     /// An API action that isn't built yet.
     NotYet,
     /// A known path with the wrong method.
@@ -247,6 +250,14 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
+            Route::UpdateNode(serial) => match self.shared.start_update(&serial) {
+                Ok(version) => {
+                    let version = version_text(version);
+                    info!("window: updating node {serial} to firmware {version}");
+                    json_answer(202, &json!({ "updating": true, "version": version }))
+                }
+                Err(e) => error(409, &e.to_string()),
+            },
             Route::NotYet => error(501, "not available yet"),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
@@ -261,9 +272,12 @@ impl Window {
             "usbip": true,
             "started": rfc3339(self.shared.started),
         });
+        let available = self.shared.firmware().ok().map(|f| f.version_text());
         let config = self.shared.config();
         let model = self.shared.model();
-        model.state_json(&config, &service, Instant::now())
+        let mut state = model.state_json(&config, &service, Instant::now());
+        state["firmware_available"] = json!(available);
+        state
     }
 
     fn authorized(&self, headers: &[(String, String)]) -> bool {
@@ -422,7 +436,9 @@ pub fn route(method: &str, url: &str) -> Route {
                 _ => Route::WrongMethod,
             },
             ["pair"] => only("POST", Route::NotYet),
-            ["nodes", serial, "update"] if !serial.is_empty() => only("POST", Route::NotYet),
+            ["nodes", serial, "update"] if valid_serial(serial) => {
+                only("POST", Route::UpdateNode((*serial).to_owned()))
+            }
             ["nodes", serial, "wifi"] if valid_serial(serial) => match method {
                 "POST" => Route::SetNodeWifi((*serial).to_owned()),
                 "DELETE" => Route::ForgetNodeWifi((*serial).to_owned()),
@@ -805,7 +821,10 @@ mod tests {
         );
         assert_eq!(route("POST", "/api/v1/scan"), Route::NotYet);
         assert_eq!(route("POST", "/api/v1/pair"), Route::NotYet);
-        assert_eq!(route("POST", "/api/v1/nodes/2307/update"), Route::NotYet);
+        assert_eq!(
+            route("POST", "/api/v1/nodes/2307/update"),
+            Route::UpdateNode("2307".into())
+        );
         assert_eq!(route("GET", "/api/v1/pair"), Route::WrongMethod);
         assert_eq!(route("GET", "/api/v1/events"), Route::Events);
         assert_eq!(route("GET", "/api/v1/other"), Route::NotFound);
@@ -985,6 +1004,81 @@ mod tests {
 
         shared.model().node_found("N1", Link::Wifi);
         assert_eq!(post().status, 409, "only over USB");
+    }
+
+    #[test]
+    fn node_update_starts_once_for_a_node_that_can_take_it() {
+        use crate::firmware::tests::{image, uf2};
+        use crate::web::model::{Link, UpdatePhase};
+        let dir = std::env::temp_dir().join(format!("roamba-ota-http-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("roamba_m4.uf2");
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let url = "/api/v1/nodes/N1/update";
+        let post = || answer(w.handle(&request("POST", url, &[AUTH], "")));
+        let state = || {
+            body(&answer(w.handle(&request(
+                "GET",
+                "/api/v1/state",
+                &[AUTH],
+                "",
+            ))))
+        };
+        let path = file.to_string_lossy().into_owned();
+        let patch = json!({"advanced": {"firmware_file": path}});
+        shared.config().patch_settings(&patch).unwrap();
+
+        assert_eq!(route("GET", url), Route::WrongMethod);
+        assert_eq!(route("POST", "/api/v1/nodes/a.b/update"), Route::NotFound);
+        assert_eq!(answer(w.handle(&request("POST", url, &[], ""))).status, 401);
+        let missing = post();
+        assert_eq!(missing.status, 409);
+        assert!(body(&missing)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("No node firmware to install"));
+        assert_eq!(state()["firmware_available"], Value::Null);
+        assert_eq!(state()["features"]["ota"], true);
+
+        std::fs::write(&file, uf2(&image("roamba_m4", Some("0.9.1"), 3000))).unwrap();
+        assert_eq!(state()["firmware_available"], "0.9.1");
+        assert_eq!(post().status, 409, "not connected");
+        let (outputs, _sent) = std::sync::mpsc::channel();
+        shared.node_attached("N1", outputs);
+        shared.model().node_found("N1", Link::Wifi);
+        assert_eq!(post().status, 409, "no HELLO yet");
+        shared.model().node_hello("N1", [0, 8, 8], 1, 5);
+        let old = post();
+        assert_eq!(old.status, 409);
+        assert!(body(&old)["error"].as_str().unwrap().contains("0.8.8"));
+        assert_eq!(state()["nodes"][0]["update"]["state"], "idle");
+
+        shared.model().node_hello("N1", [0, 9, 0], 1, 5);
+        let ok = post();
+        assert_eq!(ok.status, 202, "over Wi-Fi too");
+        assert_eq!(body(&ok), json!({"updating": true, "version": "0.9.1"}));
+        let image = shared.take_update_request("N1").unwrap();
+        assert_eq!(image.version, [0, 9, 1]);
+        assert!(shared.take_update_request("N1").is_none());
+        let update = &state()["nodes"][0]["update"];
+        assert_eq!(update["state"], "sending");
+        assert_eq!(update["percent"], 0);
+        assert_eq!(post().status, 409, "already running");
+
+        shared.model().update_failed("N1", "test");
+        assert_eq!(post().status, 202, "again after a failure");
+        shared
+            .model()
+            .update_phase("N1", UpdatePhase::Restarting(Instant::now()));
+        assert_eq!(post().status, 409, "still restarting");
+        shared.node_detached("N1");
+        assert!(shared.take_update_request("N1").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,0 +1,538 @@
+//! Node firmware images for updates over the tunnel (docs/ota.md §3, §5).
+//!
+//! The build's `.uf2` is turned into the binary a node writes to its other
+//! partition: the blocks of family `rp2350-arm-s` (others, such as the
+//! `absolute` block picotool may put first, are skipped), in address order,
+//! gaps filled with 0xFF.
+//!
+//! The version and the check that it's a Roamba image come from the image's
+//! own binary info (what `picotool info` shows): the program name must
+//! start with `roamba` and the program version string (set in
+//! `firmware/CMakeLists.txt` with `pico_set_program_version`) must be
+//! `major.minor.patch`. Nothing beside the `.uf2` is needed, so the file can
+//! be copied anywhere on its own.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// UF2 block size.
+const BLOCK: usize = 512;
+/// First magic word.
+const MAGIC_START0: u32 = 0x0A32_4655;
+/// Second magic word.
+const MAGIC_START1: u32 = 0x9E5D_5157;
+/// Last word of a block.
+const MAGIC_END: u32 = 0x0AB1_6F30;
+/// Flag: not for the main flash.
+const FLAG_NOT_MAIN_FLASH: u32 = 0x0000_0001;
+/// Flag: the family ID field is set.
+const FLAG_FAMILY: u32 = 0x0000_2000;
+/// Most data bytes in one block.
+const MAX_BLOCK_DATA: usize = 476;
+
+/// The UF2 family of RP2350 Arm Secure images.
+pub const RP2350_ARM_S: u32 = 0xE48B_FF59;
+
+/// Largest image: one app partition (docs/ota.md §1).
+pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
+
+/// Largest `.uf2` read (twice the image, plus room for other families).
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+
+/// Binary info header markers (pico-sdk `binary_info/defs.h`).
+const BI_MARKER_START: u32 = 0x7188_EBF2;
+const BI_MARKER_END: u32 = 0xE71A_A390;
+/// Where the header is looked for: the start of the image.
+const BI_SEARCH: usize = 4096;
+/// Entry type: an ID and a string.
+const BI_TYPE_ID_AND_STRING: u16 = 6;
+/// Raspberry Pi's tag, `RP`.
+const BI_TAG_RP: u16 = 0x5052;
+const BI_ID_PROGRAM_NAME: u32 = 0x0203_1C86;
+const BI_ID_PROGRAM_VERSION: u32 = 0x11A9_BC3A;
+/// Longest binary info string read.
+const BI_MAX_STRING: usize = 256;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// A firmware image, ready to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirmwareImage {
+    /// The bytes for the node's partition.
+    pub data: Vec<u8>,
+    /// Their SHA-256.
+    pub sha256: [u8; 32],
+    /// The version, major/minor/patch.
+    pub version: [u8; 3],
+    /// The program name from its binary info, such as `roamba_m4`.
+    pub name: String,
+}
+
+/// Why a `.uf2` can't be sent as an update.
+#[derive(Debug, Error)]
+pub enum FirmwareError {
+    /// The file couldn't be read.
+    #[error("can't read {path}: {source}")]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// It isn't a UF2 file, or one of its blocks is damaged.
+    #[error("not a valid UF2 file: {0}")]
+    NotUf2(&'static str),
+    /// No block is for the RP2350 (Arm Secure).
+    #[error("no rp2350-arm-s image in the file")]
+    NoImage,
+    /// Two blocks are for the same address.
+    #[error("two blocks for address 0x{0:08x}")]
+    Overlap(u32),
+    /// The image is larger than a partition.
+    #[error("the image spans {0} bytes, more than a 4 MB partition")]
+    TooBig(u64),
+    /// The image has no binary info, or no Roamba program name in it.
+    #[error("not a Roamba node image")]
+    NotRoamba,
+    /// The image has no `major.minor.patch` program version.
+    #[error("the image has no firmware version in its binary info")]
+    NoVersion,
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+impl FirmwareImage {
+    /// The version as text, `0.9.0`.
+    #[must_use]
+    pub fn version_text(&self) -> String {
+        version_text(self.version)
+    }
+
+    /// The image's size, bytes (at most [`MAX_IMAGE`], so it fits a `u32`).
+    #[must_use]
+    pub fn size(&self) -> u32 {
+        u32::try_from(self.data.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// `major.minor.patch` as text.
+#[must_use]
+pub fn version_text(version: [u8; 3]) -> String {
+    format!("{}.{}.{}", version[0], version[1], version[2])
+}
+
+/// Reads and checks the `.uf2` at `path`.
+///
+/// # Errors
+/// [`FirmwareError`] if it can't be read or isn't a Roamba node image.
+pub fn load(path: &Path) -> Result<FirmwareImage, FirmwareError> {
+    let read_error = |source| FirmwareError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    let size = fs::metadata(path).map_err(read_error)?.len();
+    if size > MAX_FILE {
+        return Err(FirmwareError::TooBig(size));
+    }
+    let bytes = fs::read(path).map_err(read_error)?;
+    image_from_uf2(&bytes)
+}
+
+/// The image in a `.uf2` file's bytes, checked to be a Roamba node image.
+///
+/// # Errors
+/// [`FirmwareError`] if it isn't.
+pub fn image_from_uf2(bytes: &[u8]) -> Result<FirmwareImage, FirmwareError> {
+    let (base, data) = binary_from_uf2(bytes)?;
+    let info = BinaryInfo::find(&data, base).ok_or(FirmwareError::NotRoamba)?;
+    let name = info
+        .string(BI_ID_PROGRAM_NAME)
+        .filter(|n| n.starts_with("roamba"))
+        .ok_or(FirmwareError::NotRoamba)?;
+    let version = info
+        .string(BI_ID_PROGRAM_VERSION)
+        .and_then(|v| parse_version(&v))
+        .ok_or(FirmwareError::NoVersion)?;
+    let sha256: [u8; 32] = Sha256::digest(&data).into();
+    Ok(FirmwareImage {
+        data,
+        sha256,
+        version,
+        name,
+    })
+}
+
+/// The `rp2350-arm-s` blocks of a `.uf2` as one binary: its lowest address
+/// and its bytes, gaps filled with 0xFF.
+///
+/// # Errors
+/// [`FirmwareError`] if the file is damaged, has no such blocks, has two
+/// blocks for one address, or spans more than [`MAX_IMAGE`].
+pub fn binary_from_uf2(bytes: &[u8]) -> Result<(u32, Vec<u8>), FirmwareError> {
+    if bytes.is_empty() || bytes.len() % BLOCK != 0 {
+        return Err(FirmwareError::NotUf2(
+            "its size isn't a whole number of blocks",
+        ));
+    }
+    let mut blocks: Vec<(u32, &[u8])> = Vec::new();
+    for block in bytes.chunks_exact(BLOCK) {
+        if word(block, 0) != MAGIC_START0
+            || word(block, 4) != MAGIC_START1
+            || word(block, BLOCK - 4) != MAGIC_END
+        {
+            return Err(FirmwareError::NotUf2("a block has the wrong magic numbers"));
+        }
+        let flags = word(block, 8);
+        if flags & FLAG_NOT_MAIN_FLASH != 0
+            || flags & FLAG_FAMILY == 0
+            || word(block, 28) != RP2350_ARM_S
+        {
+            continue;
+        }
+        let size = word(block, 16) as usize;
+        if size > MAX_BLOCK_DATA {
+            return Err(FirmwareError::NotUf2("a block holds more than 476 bytes"));
+        }
+        blocks.push((word(block, 12), &block[32..32 + size]));
+    }
+    blocks.sort_by_key(|(address, _)| *address);
+    let base = blocks.first().ok_or(FirmwareError::NoImage)?.0;
+    let mut end = u64::from(base);
+    for (address, data) in &blocks {
+        let address = u64::from(*address);
+        if address < end {
+            return Err(FirmwareError::Overlap(u32::try_from(address).unwrap_or(0)));
+        }
+        end = address + data.len() as u64;
+    }
+    let span = end - u64::from(base);
+    if span > MAX_IMAGE as u64 {
+        return Err(FirmwareError::TooBig(span));
+    }
+    let mut image = vec![0xFF; usize::try_from(span).unwrap_or(MAX_IMAGE)];
+    for (address, data) in blocks {
+        let at = (address - base) as usize;
+        image[at..at + data.len()].copy_from_slice(data);
+    }
+    Ok((base, image))
+}
+
+/// `major.minor.patch`, each 0 to 255.
+#[must_use]
+pub fn parse_version(text: &str) -> Option<[u8; 3]> {
+    let mut parts = text.trim().split('.').map(|p| p.parse::<u8>().ok());
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// A little-endian word at `at` (0 past the end).
+fn word(bytes: &[u8], at: usize) -> u32 {
+    bytes
+        .get(at..at + 4)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
+}
+
+/// A little-endian half-word at `at` (0 past the end).
+fn half(bytes: &[u8], at: usize) -> u16 {
+    bytes
+        .get(at..at + 2)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u16::from_le_bytes)
+}
+
+/// An image's binary info: the entries' table and the address mapping.
+struct BinaryInfo<'a> {
+    image: &'a [u8],
+    base: u32,
+    /// The entries' pointers, as image offsets of the table.
+    entries: (usize, usize),
+    /// Where data copied to RAM at start-up is stored in the image:
+    /// (source, runtime start, runtime end).
+    mapping: Vec<(u32, u32, u32)>,
+}
+
+impl<'a> BinaryInfo<'a> {
+    /// Finds the header in the image's first 4 KB.
+    fn find(image: &'a [u8], base: u32) -> Option<Self> {
+        let search = image.len().min(BI_SEARCH);
+        let at = (0..search.saturating_sub(16)).step_by(4).find(|&at| {
+            word(image, at) == BI_MARKER_START && word(image, at + 16) == BI_MARKER_END
+        })?;
+        let mut info = Self {
+            image,
+            base,
+            entries: (0, 0),
+            mapping: Vec::new(),
+        };
+        let start = info.offset(word(image, at + 4))?;
+        let end = info.offset(word(image, at + 8))?;
+        if end < start {
+            return None;
+        }
+        info.entries = (start, end);
+        if let Some(mut table) = info.offset(word(image, at + 12)) {
+            // Ends with a 0 source; bounded so a bad table can't run on.
+            for _ in 0..64 {
+                let source = word(image, table);
+                if source == 0 {
+                    break;
+                }
+                info.mapping
+                    .push((source, word(image, table + 4), word(image, table + 8)));
+                table += 12;
+            }
+        }
+        Some(info)
+    }
+
+    /// The image offset of a flash address.
+    fn offset(&self, address: u32) -> Option<usize> {
+        let offset = address.checked_sub(self.base)? as usize;
+        (offset < self.image.len()).then_some(offset)
+    }
+
+    /// The image offset of a runtime address (in flash, or copied to RAM).
+    fn locate(&self, address: u32) -> Option<usize> {
+        self.offset(address).or_else(|| {
+            let (source, start, _) = self
+                .mapping
+                .iter()
+                .find(|(_, start, end)| (*start..*end).contains(&address))?;
+            self.offset(source.checked_add(address - start)?)
+        })
+    }
+
+    /// The string of the first `RP` id-and-string entry with this ID.
+    fn string(&self, id: u32) -> Option<String> {
+        let (start, end) = self.entries;
+        (start..end).step_by(4).find_map(|at| {
+            let entry = self.locate(word(self.image, at))?;
+            let matches = half(self.image, entry) == BI_TYPE_ID_AND_STRING
+                && half(self.image, entry + 2) == BI_TAG_RP
+                && word(self.image, entry + 4) == id;
+            if !matches {
+                return None;
+            }
+            let text = self.locate(word(self.image, entry + 8))?;
+            let bytes = &self.image[text..self.image.len().min(text + BI_MAX_STRING)];
+            let length = bytes.iter().position(|&b| b == 0)?;
+            String::from_utf8(bytes[..length].to_vec()).ok()
+        })
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+pub(crate) mod tests {
+    use super::*;
+
+    const BASE: u32 = 0x1000_0000;
+
+    /// An image with binary info naming it `name`, version `version`, then
+    /// `extra` bytes of filler, as the firmware build lays it out.
+    pub(crate) fn image(name: &str, version: Option<&str>, extra: usize) -> Vec<u8> {
+        let mut image = vec![0u8; 0x400];
+        // Header at 0x40: entries at 0x100..0x108, mapping table at 0x180.
+        let put = |image: &mut Vec<u8>, at: usize, value: u32| {
+            image[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        put(&mut image, 0x40, BI_MARKER_START);
+        put(&mut image, 0x44, BASE + 0x100);
+        put(&mut image, 0x48, BASE + 0x108);
+        put(&mut image, 0x4C, BASE + 0x180);
+        put(&mut image, 0x50, BI_MARKER_END);
+        // The name's entry is in RAM at run time (as data copied there).
+        put(&mut image, 0x100, 0x2000_0010);
+        put(&mut image, 0x104, BASE + 0x220);
+        put(&mut image, 0x180, BASE + 0x200);
+        put(&mut image, 0x184, 0x2000_0000);
+        put(&mut image, 0x188, 0x2000_0040);
+        // Name entry, stored at 0x210 (runtime 0x2000_0010).
+        image[0x210..0x212].copy_from_slice(&BI_TYPE_ID_AND_STRING.to_le_bytes());
+        image[0x212..0x214].copy_from_slice(&BI_TAG_RP.to_le_bytes());
+        put(&mut image, 0x214, BI_ID_PROGRAM_NAME);
+        put(&mut image, 0x218, BASE + 0x300);
+        // Version entry, in flash.
+        image[0x220..0x222].copy_from_slice(&BI_TYPE_ID_AND_STRING.to_le_bytes());
+        image[0x222..0x224].copy_from_slice(&BI_TAG_RP.to_le_bytes());
+        let version_id = if version.is_some() {
+            BI_ID_PROGRAM_VERSION
+        } else {
+            0x1234_5678
+        };
+        put(&mut image, 0x224, version_id);
+        put(&mut image, 0x228, BASE + 0x340);
+        image[0x300..0x300 + name.len()].copy_from_slice(name.as_bytes());
+        if let Some(version) = version {
+            image[0x340..0x340 + version.len()].copy_from_slice(version.as_bytes());
+        }
+        image.extend((0..extra).map(|i| (i % 251) as u8));
+        image
+    }
+
+    fn block(address: u32, data: &[u8], family: u32, flags: u32) -> Vec<u8> {
+        let mut block = vec![0u8; BLOCK];
+        let words = [
+            MAGIC_START0,
+            MAGIC_START1,
+            flags,
+            address,
+            data.len() as u32,
+            0,
+            0,
+            family,
+        ];
+        for (i, w) in words.iter().enumerate() {
+            block[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        block[32..32 + data.len()].copy_from_slice(data);
+        block[BLOCK - 4..].copy_from_slice(&MAGIC_END.to_le_bytes());
+        block
+    }
+
+    /// A `.uf2` of `image` at [`BASE`] in 256-byte blocks, shuffled, with
+    /// an `absolute` family block first, as picotool writes them.
+    pub(crate) fn uf2(image: &[u8]) -> Vec<u8> {
+        let mut out = block(0x1000_0000, &[0xEE; 256], 0xE48B_FF57, FLAG_FAMILY);
+        let mut chunks: Vec<(usize, &[u8])> = image.chunks(256).enumerate().collect();
+        chunks.reverse();
+        for (i, chunk) in chunks {
+            out.extend(block(
+                BASE + (i * 256) as u32,
+                chunk,
+                RP2350_ARM_S,
+                FLAG_FAMILY,
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn a_uf2_becomes_its_image_with_version_and_hash() {
+        let original = image("roamba_m4", Some("0.9.1"), 1000);
+        let firmware = image_from_uf2(&uf2(&original)).unwrap();
+        assert_eq!(firmware.data, original);
+        assert_eq!(firmware.version, [0, 9, 1]);
+        assert_eq!(firmware.version_text(), "0.9.1");
+        assert_eq!(firmware.name, "roamba_m4");
+        assert_eq!(firmware.size() as usize, original.len());
+        let hash: [u8; 32] = Sha256::digest(&original).into();
+        assert_eq!(firmware.sha256, hash);
+    }
+
+    #[test]
+    fn gaps_are_filled_and_bad_files_refused() {
+        let mut file = block(BASE, &[1; 256], RP2350_ARM_S, FLAG_FAMILY);
+        file.extend(block(BASE + 512, &[2; 100], RP2350_ARM_S, FLAG_FAMILY));
+        file.extend(block(0, &[3; 256], RP2350_ARM_S, FLAG_FAMILY | 1)); // not flash
+        file.extend(block(BASE + 4096, &[4; 256], 0xE48B_FF57, FLAG_FAMILY));
+        let (base, data) = binary_from_uf2(&file).unwrap();
+        assert_eq!(base, BASE);
+        assert_eq!(data.len(), 612);
+        assert!(data[..256].iter().all(|&b| b == 1));
+        assert!(data[256..512].iter().all(|&b| b == 0xFF));
+        assert!(data[512..].iter().all(|&b| b == 2));
+
+        assert!(matches!(
+            binary_from_uf2(&file[..100]),
+            Err(FirmwareError::NotUf2(_))
+        ));
+        let mut damaged = file.clone();
+        damaged[511] ^= 1;
+        assert!(matches!(
+            binary_from_uf2(&damaged),
+            Err(FirmwareError::NotUf2(_))
+        ));
+        let other = block(BASE, &[1; 256], 0xE48B_FF57, FLAG_FAMILY);
+        assert!(matches!(
+            binary_from_uf2(&other),
+            Err(FirmwareError::NoImage)
+        ));
+        let mut twice = block(BASE, &[1; 256], RP2350_ARM_S, FLAG_FAMILY);
+        twice.extend(block(BASE + 128, &[1; 256], RP2350_ARM_S, FLAG_FAMILY));
+        assert!(matches!(
+            binary_from_uf2(&twice),
+            Err(FirmwareError::Overlap(_))
+        ));
+        let mut huge = block(BASE, &[1; 256], RP2350_ARM_S, FLAG_FAMILY);
+        huge.extend(block(
+            BASE + 0x40_0000,
+            &[1; 256],
+            RP2350_ARM_S,
+            FLAG_FAMILY,
+        ));
+        assert!(matches!(
+            binary_from_uf2(&huge),
+            Err(FirmwareError::TooBig(_))
+        ));
+    }
+
+    #[test]
+    fn only_roamba_images_with_a_version_are_taken() {
+        let other = uf2(&image("blink", Some("1.0.0"), 0));
+        assert!(matches!(
+            image_from_uf2(&other),
+            Err(FirmwareError::NotRoamba)
+        ));
+        let unversioned = uf2(&image("roamba_m4", None, 0));
+        assert!(matches!(
+            image_from_uf2(&unversioned),
+            Err(FirmwareError::NoVersion)
+        ));
+        let bad = uf2(&image("roamba_m4", Some("0.9"), 0));
+        assert!(matches!(
+            image_from_uf2(&bad),
+            Err(FirmwareError::NoVersion)
+        ));
+        let plain = uf2(&[0x55; 2048]);
+        assert!(matches!(
+            image_from_uf2(&plain),
+            Err(FirmwareError::NotRoamba)
+        ));
+        assert_eq!(parse_version(" 1.2.3 "), Some([1, 2, 3]));
+        assert_eq!(parse_version("1.2.3.4"), None);
+        assert_eq!(parse_version("1.256.0"), None);
+    }
+
+    /// The real build, when there is one: `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "needs the firmware build"]
+    fn the_firmware_build_parses() {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .unwrap();
+        let path = PathBuf::from(home).join(".cache/roamba/firmware/pimoroni/roamba_m4.uf2");
+        let firmware = load(&path).unwrap();
+        println!(
+            "{} {} {} bytes",
+            firmware.name,
+            firmware.version_text(),
+            firmware.data.len()
+        );
+    }
+}

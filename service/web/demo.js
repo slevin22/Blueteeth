@@ -13,10 +13,11 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, flashing: false },
+    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: false },
+    firmware_available: '0.9.1',
     nodes: [
       { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.8.3', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
-      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.8.1', protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
+      { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.0', protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
     ],
     devices: [
@@ -39,7 +40,7 @@ export function createBackend() {
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse' },
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -80, check_ms: 1500, deny_s: 10, handoff: false },
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
-    advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7 },
+    advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '' },
   };
   const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
   const log = [
@@ -146,6 +147,25 @@ export function createBackend() {
         if (body.players) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
+      }
+      const up = path.match(/^\/nodes\/([^/]+)\/update$/);
+      if (up && method === 'POST') {
+        const nd = state.nodes.find((x) => x.serial === decodeURIComponent(up[1]));
+        if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
+        if (!nd.plugged_in) throw Object.assign(new Error("The node isn't connected"), { status: 409 });
+        if (nd.update && ['sending', 'verifying', 'restarting'].includes(nd.update.state)) throw Object.assign(new Error('An update is already running for this node'), { status: 409 });
+        const version = state.firmware_available;
+        nd.update = { state: 'sending', percent: 0, error: null, version };
+        const step = setInterval(() => {
+          if (nd.update.state !== 'sending') return;
+          nd.update.percent = Math.min(100, nd.update.percent + 9);
+          if (nd.update.percent < 100) return;
+          clearInterval(step);
+          nd.update.state = 'verifying';
+          setTimeout(() => { nd.update.state = 'restarting'; nd.plugged_in = false; }, 1000);
+          setTimeout(() => { nd.plugged_in = true; nd.firmware = version; nd.update.state = 'done'; }, 5000);
+        }, 500);
+        return { updating: true, version };
       }
       const sc = path.match(/^\/nodes\/([^/]+)\/wifi\/scan$/);
       if (sc && method === 'POST') {

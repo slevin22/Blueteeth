@@ -51,6 +51,12 @@ pub mod kind {
     pub const WIFI_STATUS: u8 = 0x74;
     pub const WIFI_SCAN: u8 = 0x75;
     pub const WIFI_SCAN_RESULT: u8 = 0x76;
+    pub const UPDATE_BEGIN: u8 = 0x77;
+    pub const UPDATE_READY: u8 = 0x78;
+    pub const UPDATE_DATA: u8 = 0x79;
+    pub const UPDATE_ACK: u8 = 0x7A;
+    pub const UPDATE_END: u8 = 0x7B;
+    pub const UPDATE_DONE: u8 = 0x7C;
 }
 
 /// Longest Wi-Fi network name (SSID), bytes.
@@ -333,6 +339,44 @@ pub enum Message {
         /// The networks found, strongest first.
         networks: Vec<WifiNetwork>,
     },
+    /// Service → node: a firmware update follows (docs/ota.md §3).
+    UpdateBegin {
+        /// The image's size, bytes.
+        size: u32,
+        /// The image's SHA-256.
+        sha256: [u8; 32],
+        /// Its version, major/minor/patch.
+        version: [u8; 3],
+    },
+    /// Node → service: the answer to `UPDATE_BEGIN`.
+    UpdateReady {
+        /// 0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request.
+        status: u8,
+        /// The largest data chunk it accepts, bytes.
+        chunk: u16,
+    },
+    /// Service → node: part of the image.
+    UpdateData {
+        /// Where `data` goes in the image.
+        offset: u32,
+        /// The bytes (at most the node's chunk).
+        data: Vec<u8>,
+    },
+    /// Node → service: the answer to `UPDATE_DATA`.
+    UpdateAck {
+        /// The offset of the next byte it wants.
+        offset: u32,
+        /// 0 ok, 1 out of order, 2 flash error, 3 not started.
+        status: u8,
+    },
+    /// Service → node: the whole image was sent; check it and restart.
+    UpdateEnd,
+    /// Node → service: the answer to `UPDATE_END`.
+    UpdateDone {
+        /// 0 verified (restarting), 1 hash mismatch, 2 size mismatch,
+        /// 3 flash error, 4 not started.
+        status: u8,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -518,6 +562,12 @@ impl Message {
             Self::WifiStatus(_) => kind::WIFI_STATUS,
             Self::WifiScan => kind::WIFI_SCAN,
             Self::WifiScanResult { .. } => kind::WIFI_SCAN_RESULT,
+            Self::UpdateBegin { .. } => kind::UPDATE_BEGIN,
+            Self::UpdateReady { .. } => kind::UPDATE_READY,
+            Self::UpdateData { .. } => kind::UPDATE_DATA,
+            Self::UpdateAck { .. } => kind::UPDATE_ACK,
+            Self::UpdateEnd => kind::UPDATE_END,
+            Self::UpdateDone { .. } => kind::UPDATE_DONE,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -673,6 +723,25 @@ impl Message {
                 }
                 Self::WifiScanResult { status, networks }
             }
+            kind::UPDATE_BEGIN => Self::UpdateBegin {
+                size: c.u32()?,
+                sha256: c.array()?,
+                version: c.array()?,
+            },
+            kind::UPDATE_READY => Self::UpdateReady {
+                status: c.u8()?,
+                chunk: c.u16()?,
+            },
+            kind::UPDATE_DATA => Self::UpdateData {
+                offset: c.u32()?,
+                data: c.rest_nonempty()?,
+            },
+            kind::UPDATE_ACK => Self::UpdateAck {
+                offset: c.u32()?,
+                status: c.u8()?,
+            },
+            kind::UPDATE_END => Self::UpdateEnd,
+            kind::UPDATE_DONE => Self::UpdateDone { status: c.u8()? },
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -832,6 +901,32 @@ impl Message {
                     out.extend_from_slice(network.ssid.as_bytes());
                 }
             }
+            Self::UpdateBegin {
+                size,
+                sha256,
+                version,
+            } => {
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(sha256);
+                out.extend_from_slice(version);
+            }
+            Self::UpdateReady { status, chunk } => {
+                out.push(*status);
+                out.extend_from_slice(&chunk.to_le_bytes());
+            }
+            Self::UpdateData { offset, data } => {
+                if data.is_empty() {
+                    return Err(invalid(kind, "empty data"));
+                }
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.extend_from_slice(data);
+            }
+            Self::UpdateAck { offset, status } => {
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.push(*status);
+            }
+            Self::UpdateEnd => {}
+            Self::UpdateDone { status } => out.push(*status),
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
@@ -901,6 +996,55 @@ mod tests {
         assert_eq!(
             Message::decode(kind::WIFI_SETUP_DONE, &[1]).unwrap(),
             Message::WifiSetupDone { status: 1 }
+        );
+    }
+
+    #[test]
+    fn update_messages_match_the_node() {
+        let begin = Message::UpdateBegin {
+            size: 0x0008_7600,
+            sha256: [0xAB; 32],
+            version: [0, 9, 1],
+        };
+        let payload = begin.encode().unwrap();
+        assert_eq!(payload.len(), 39);
+        assert_eq!(&payload[..4], &[0x00, 0x76, 0x08, 0x00]);
+        assert_eq!(&payload[36..], &[0, 9, 1]);
+        assert_eq!(
+            Message::decode(kind::UPDATE_BEGIN, &payload).unwrap(),
+            begin
+        );
+        assert_eq!(
+            Message::decode(kind::UPDATE_READY, &[3, 0x00, 0x04]).unwrap(),
+            Message::UpdateReady {
+                status: 3,
+                chunk: 1024
+            }
+        );
+        let data = Message::UpdateData {
+            offset: 2048,
+            data: vec![1, 2, 3],
+        };
+        assert_eq!(data.encode().unwrap(), [0, 8, 0, 0, 1, 2, 3]);
+        assert!(Message::UpdateData {
+            offset: 0,
+            data: Vec::new()
+        }
+        .encode()
+        .is_err());
+        assert_eq!(
+            Message::decode(kind::UPDATE_ACK, &[0, 4, 0, 0, 1]).unwrap(),
+            Message::UpdateAck {
+                offset: 1024,
+                status: 1
+            }
+        );
+        assert!(Message::decode(kind::UPDATE_ACK, &[0, 4, 0, 0]).is_err());
+        assert!(Message::UpdateEnd.encode().unwrap().is_empty());
+        assert_eq!(Message::UpdateEnd.kind(), 0x7B);
+        assert_eq!(
+            Message::decode(kind::UPDATE_DONE, &[0]).unwrap(),
+            Message::UpdateDone { status: 0 }
         );
     }
 

@@ -319,6 +319,11 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .sigbars span:nth-child(4){height:14px}
 .sigbars span.u{background:var(--live);opacity:1}
 .wire.wifi{border-top:3px dashed var(--live)}
+
+/* Node firmware update */
+.progbar{display:block;height:8px;max-width:420px;border-radius:4px;background:var(--line);overflow:hidden}
+.progbar span{display:block;height:100%;background:var(--live);transition:width .4s}
+.cardupd{display:flex;flex-direction:column;gap:4px;margin-top:6px}
 .bad{color:var(--failed)}
 
 /* Test (controller) */

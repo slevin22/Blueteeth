@@ -79,6 +79,16 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 - `POST /api/v1/nodes/<serial>/update` with no body: the service sends the firmware it ships
   with (for development: the newest build in `~/.cache/roamba/firmware/pimoroni/roamba_m4.uf2`,
   later the copy the installer puts beside the service).
+  The setting `advanced.firmware_file` points elsewhere (empty = that default). The file is
+  read again whenever it changes.
+- The version offered and the check that it's a Roamba image come from the image's own binary
+  info (what `picotool info` shows): the program name must start with `roamba` and the program
+  version (`pico_set_program_version` in `firmware/CMakeLists.txt`, from the same
+  `ROAMBA_VERSION_*` as `HELLO`) must be `major.minor.patch`. Nothing else travels with the
+  `.uf2`.
+- The update runs inside the node's session loop (`service/src/ota.rs`), one chunk per
+  `UPDATE_ACK`, so reports keep flowing. No answer for 5 s sends the chunk again, 3 times, then
+  the update fails; `UPDATE_DONE` may take 15 s. Nodes before 0.9.0 are refused up front.
 - State gains `update: {state: idle|sending|verifying|restarting|done|failed, percent, error}`
   per node, and `firmware_available` (the version the service would install).
 - The window's node card shows "Update to 0.9.0" when `firmware_available` is newer than the

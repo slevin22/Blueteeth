@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {} },
+  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {} },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -249,6 +249,24 @@ export async function forgetNodeWifi(serial) {
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     wifiUi(serial, { state: 'error', msg: e.message });
+    return false;
+  }
+}
+
+// ---------- node firmware update ----------
+// Asks the service to send its firmware to the node; progress arrives in the node's `update` in the state.
+export async function updateNode(serial) {
+  store.ui.update[serial] = { state: 'starting' };
+  emit();
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/update');
+    store.ui.update[serial] = undefined;
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.update[serial] = { state: 'error', msg: e.message };
+    emit();
     return false;
   }
 }

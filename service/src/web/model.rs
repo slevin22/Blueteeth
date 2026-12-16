@@ -43,6 +43,10 @@ const DEFAULT_MAX_DEVICES: u8 = 5;
 /// A Wi-Fi scan with no result after this long is given up on.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a node restarting into an update has to come back
+/// (docs/ota.md §5).
+pub const UPDATE_RESTART_TIMEOUT: Duration = Duration::from_secs(30);
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -77,6 +81,36 @@ pub struct WifiScan {
     pub networks: Vec<WifiNetwork>,
 }
 
+/// Where a node's firmware update is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdatePhase {
+    /// Sending the image.
+    Sending,
+    /// All sent; the node is checking it.
+    Verifying,
+    /// The node is restarting into it, since this time.
+    Restarting(Instant),
+    /// The node came back on the new firmware.
+    Done,
+    /// It failed (see the error).
+    Failed,
+}
+
+/// A node's firmware update: the one running, or the last.
+#[derive(Debug, Clone)]
+pub struct NodeUpdate {
+    /// Where it is.
+    pub phase: UpdatePhase,
+    /// The version being installed.
+    pub version: [u8; 3],
+    /// The image's size, bytes.
+    pub size: u32,
+    /// Bytes written so far.
+    pub sent: u32,
+    /// Why it failed.
+    pub error: Option<String>,
+}
+
 /// One node.
 #[derive(Debug, Clone)]
 pub struct NodeState {
@@ -90,6 +124,8 @@ pub struct NodeState {
     pub wifi: Option<WifiStatus>,
     /// Its Wi-Fi scan, once one was asked for.
     pub wifi_scan: Option<WifiScan>,
+    /// Its firmware update, once one was started.
+    pub update: Option<NodeUpdate>,
     /// Firmware version from its `HELLO`.
     pub firmware: Option<[u8; 3]>,
     /// Protocol version from its `HELLO`.
@@ -203,6 +239,7 @@ impl Model {
                     link: Link::Usb,
                     wifi: None,
                     wifi_scan: None,
+                    update: None,
                     firmware: None,
                     protocol: None,
                     max_devices: DEFAULT_MAX_DEVICES,
@@ -236,12 +273,79 @@ impl Model {
         node.frames = Rate::default();
     }
 
-    /// A node said `HELLO`.
+    /// A node said `HELLO`. A node restarting into an update is done if
+    /// it runs the new version now, rolled back if not.
     pub fn node_hello(&mut self, serial: &str, firmware: [u8; 3], protocol: u16, max_devices: u8) {
         let node = self.node_mut(serial);
         node.firmware = Some(firmware);
         node.protocol = Some(protocol);
         node.max_devices = max_devices;
+        if let Some(update) = &mut node.update {
+            if let UpdatePhase::Restarting(since) = update.phase {
+                if since.elapsed() <= UPDATE_RESTART_TIMEOUT {
+                    if firmware == update.version {
+                        update.phase = UpdatePhase::Done;
+                    } else {
+                        update.phase = UpdatePhase::Failed;
+                        update.error = Some(format!(
+                            "Rolled back: the node came back on {}, not {}",
+                            crate::firmware::version_text(firmware),
+                            crate::firmware::version_text(update.version)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether an update is running for a node at `now`: sending, checking,
+    /// or restarting and not yet given up on.
+    #[must_use]
+    pub fn update_running(&self, serial: &str, now: Instant) -> bool {
+        self.nodes
+            .iter()
+            .find(|n| n.serial == serial)
+            .and_then(|n| n.update.as_ref())
+            .is_some_and(|u| match u.phase {
+                UpdatePhase::Sending | UpdatePhase::Verifying => true,
+                UpdatePhase::Restarting(since) => {
+                    now.saturating_duration_since(since) <= UPDATE_RESTART_TIMEOUT
+                }
+                UpdatePhase::Done | UpdatePhase::Failed => false,
+            })
+    }
+
+    /// An update to `version` (`size` bytes) is starting for a node.
+    pub fn update_started(&mut self, serial: &str, version: [u8; 3], size: u32) {
+        self.node_mut(serial).update = Some(NodeUpdate {
+            phase: UpdatePhase::Sending,
+            version,
+            size,
+            sent: 0,
+            error: None,
+        });
+    }
+
+    /// `sent` bytes of a node's update are written.
+    pub fn update_progress(&mut self, serial: &str, sent: u32) {
+        if let Some(update) = &mut self.node_mut(serial).update {
+            update.sent = sent.min(update.size);
+        }
+    }
+
+    /// A node's update moved on to `phase`.
+    pub fn update_phase(&mut self, serial: &str, phase: UpdatePhase) {
+        if let Some(update) = &mut self.node_mut(serial).update {
+            update.phase = phase;
+        }
+    }
+
+    /// A node's update failed.
+    pub fn update_failed(&mut self, serial: &str, error: &str) {
+        if let Some(update) = &mut self.node_mut(serial).update {
+            update.phase = UpdatePhase::Failed;
+            update.error = Some(error.to_owned());
+        }
     }
 
     /// A node sent its Wi-Fi state.
@@ -307,6 +411,13 @@ impl Model {
     /// A node's thread stopped (unplugged or failed): its devices are gone.
     pub fn node_stopped(&mut self, serial: &str) {
         let node = self.node_mut(serial);
+        if let Some(update) = &mut node.update {
+            if matches!(update.phase, UpdatePhase::Sending | UpdatePhase::Verifying) {
+                update.phase = UpdatePhase::Failed;
+                update.error =
+                    Some("The link to the node dropped during the update; nothing changed".into());
+            }
+        }
         node.plugged_in = false;
         node.frames = Rate::default();
         node.round_trip_us = None;
@@ -505,6 +616,7 @@ impl Model {
                     "link": link_text(n.link),
                     "wifi": n.wifi.as_ref().map(wifi_json),
                     "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
+                    "update": update_json(n.update.as_ref(), now),
                 })
             })
             .collect();
@@ -524,6 +636,7 @@ impl Model {
                 "flashing": false,
                 "wifi_setup": true,
                 "wifi_scan": true,
+                "ota": true,
             },
             "nodes": nodes,
             "devices": devices,
@@ -625,6 +738,43 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
             "networks": networks(&scan.networks),
         }),
     }
+}
+
+/// A node's `update` object in the state: `state` is `idle`, `sending`,
+/// `verifying`, `restarting`, `done` or `failed`; `percent` is how much is
+/// written. A node restarting for longer than [`UPDATE_RESTART_TIMEOUT`]
+/// shows as failed.
+#[must_use]
+pub fn update_json(update: Option<&NodeUpdate>, now: Instant) -> Value {
+    let Some(update) = update else {
+        return json!({"state": "idle", "percent": 0, "error": null, "version": null});
+    };
+    let (state, error) = match update.phase {
+        UpdatePhase::Sending => ("sending", None),
+        UpdatePhase::Verifying => ("verifying", None),
+        UpdatePhase::Restarting(since)
+            if now.saturating_duration_since(since) <= UPDATE_RESTART_TIMEOUT =>
+        {
+            ("restarting", None)
+        }
+        UpdatePhase::Restarting(_) => (
+            "failed",
+            Some("The node didn't come back within 30 s after restarting".to_owned()),
+        ),
+        UpdatePhase::Done => ("done", None),
+        UpdatePhase::Failed => ("failed", update.error.clone()),
+    };
+    let percent = if update.size == 0 {
+        0
+    } else {
+        u64::from(update.sent) * 100 / u64::from(update.size)
+    };
+    json!({
+        "state": state,
+        "percent": percent,
+        "error": error,
+        "version": crate::firmware::version_text(update.version),
+    })
 }
 
 /// `AA:BB:CC:DD:EE:FF` from the address bytes, most significant first.
@@ -981,5 +1131,59 @@ mod tests {
             model.device_json_by_address("AA:00:00:00:00:09", &Config::default(), Instant::now());
         assert_eq!(json["connected"], false);
         assert_eq!(json["settings"]["player"], "auto");
+    }
+    #[test]
+    fn updates_end_done_rolled_back_failed_or_timed_out() {
+        let config = Config::default();
+        let service = json!({});
+        let now = Instant::now();
+        let update = |model: &Model, at: Instant| {
+            model.state_json(&config, &service, at)["nodes"][0]["update"].clone()
+        };
+        let mut model = Model::default();
+        model.node_found("N1", Link::Usb);
+        model.node_hello("N1", [0, 9, 0], 1, 5);
+        assert_eq!(update(&model, now)["state"], "idle");
+        assert!(!model.update_running("N1", now));
+
+        model.update_started("N1", [0, 9, 1], 2000);
+        model.update_progress("N1", 500);
+        assert_eq!(
+            update(&model, now),
+            json!({"state": "sending", "percent": 25, "error": null, "version": "0.9.1"})
+        );
+        assert!(model.update_running("N1", now));
+        model.update_phase("N1", UpdatePhase::Verifying);
+        assert_eq!(update(&model, now)["state"], "verifying");
+        model.update_phase("N1", UpdatePhase::Restarting(Instant::now()));
+        model.node_stopped("N1");
+        assert_eq!(update(&model, now)["state"], "restarting", "expected to go");
+        assert!(model.update_running("N1", now));
+        let late = now + UPDATE_RESTART_TIMEOUT + Duration::from_secs(1);
+        assert_eq!(update(&model, late)["state"], "failed");
+        assert!(update(&model, late)["error"]
+            .as_str()
+            .unwrap()
+            .contains("30 s"));
+        assert!(!model.update_running("N1", late));
+        model.node_found("N1", Link::Wifi);
+        model.node_hello("N1", [0, 9, 1], 1, 5);
+        assert_eq!(update(&model, now)["state"], "done");
+
+        model.update_started("N1", [0, 9, 2], 2000);
+        model.update_phase("N1", UpdatePhase::Restarting(Instant::now()));
+        model.node_hello("N1", [0, 9, 1], 1, 5);
+        let rolled = update(&model, now);
+        assert_eq!(rolled["state"], "failed");
+        assert_eq!(
+            rolled["error"],
+            "Rolled back: the node came back on 0.9.1, not 0.9.2"
+        );
+
+        model.update_started("N1", [0, 9, 2], 2000);
+        model.node_stopped("N1");
+        let dropped = update(&model, now);
+        assert_eq!(dropped["state"], "failed");
+        assert!(dropped["error"].as_str().unwrap().contains("dropped"));
     }
 }

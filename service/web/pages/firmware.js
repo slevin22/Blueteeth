@@ -1,6 +1,6 @@
-import { store, post } from '../api.js';
+import { store, post, updateNode } from '../api.js';
 import { h, s, mark, notice } from '../dom.js';
-import { newestFirmware, isOlder } from './nodes.js';
+import { newestFirmware, isOlder, updateInfo } from './nodes.js';
 
 const STEPS = [
   ['Check the board', 'A Pimoroni Pico Plus 2 W. Other boards aren’t supported yet.'],
@@ -24,6 +24,7 @@ function board() {
 export default function firmware({ chip }) {
   const st = store.state;
   const flashing = !!st.features?.flashing;
+  const ota = !!st.features?.ota;
   const newest = newestFirmware(st);
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Firmware'), chip(),
@@ -51,6 +52,19 @@ export default function firmware({ chip }) {
     h('h2', { id: 'up-h', class: 'h2' }, 'Your nodes'),
     st.nodes.length ? st.nodes.map((n) => {
       const old = isOlder(n.firmware, newest);
+      if (ota) {
+        const u = updateInfo(st, n);
+        const can = old && n.plugged_in && st.firmware_available && !isOlder(n.firmware, '0.9.0');
+        const busy = ['starting', 'sending', 'verifying', 'restarting'].includes(u.state);
+        return h('div', { class: 'frow' },
+          mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
+          h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
+            h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (old ? ' ▲ ' + newest + ' available' : n.plugged_in ? ' · current' : ' · not plugged in')),
+            u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
+          can
+            ? h('button', { type: 'button', class: 'act solid', disabled: busy, onclick: () => { updateNode(n.serial); } }, 'Update')
+            : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Unreachable' : old ? 'Flash by USB once' : 'Up to date'));
+      }
       return h('div', { class: 'frow' },
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
@@ -59,7 +73,8 @@ export default function firmware({ chip }) {
           ? h('button', { type: 'button', class: 'act solid', disabled: !flashing, title: flashing ? null : 'Needs node firmware 0.8', onclick: () => post('/nodes/' + n.serial + '/update', {}, 'node:' + n.serial) }, 'Update')
           : h('span', { class: 'sm muted' }, n.plugged_in ? 'Up to date' : 'Unreachable'));
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
-    !flashing ? notice('Updating a node from this window needs node firmware 0.8. Until then, flash the new .uf2 by hand (see the guide).') : null,
+    ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
+      : !flashing ? notice('Updating a node from this window needs node firmware 0.8. Until then, flash the new .uf2 by hand (see the guide).') : null,
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.'));
 
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, guide, list));
