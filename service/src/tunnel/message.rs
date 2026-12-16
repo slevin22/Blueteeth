@@ -49,12 +49,16 @@ pub mod kind {
     pub const WIFI_SETUP: u8 = 0x72;
     pub const WIFI_SETUP_DONE: u8 = 0x73;
     pub const WIFI_STATUS: u8 = 0x74;
+    pub const WIFI_SCAN: u8 = 0x75;
+    pub const WIFI_SCAN_RESULT: u8 = 0x76;
 }
 
 /// Longest Wi-Fi network name (SSID), bytes.
 pub const MAX_SSID: usize = 32;
 /// Longest Wi-Fi password (WPA2 passphrase), bytes.
 pub const MAX_WIFI_PASSWORD: usize = 63;
+/// Most networks in one `WIFI_SCAN_RESULT`.
+pub const MAX_SCAN_NETWORKS: usize = 24;
 
 // =============================================================================
 // Types
@@ -192,6 +196,19 @@ pub struct WifiStatus {
     pub ssid: String,
 }
 
+/// One network in a `WIFI_SCAN_RESULT` (firmware 0.8.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiNetwork {
+    /// The network's name.
+    pub ssid: String,
+    /// Signal, dBm.
+    pub rssi: i8,
+    /// It needs a password.
+    pub secured: bool,
+    /// The 2.4 GHz channel.
+    pub channel: u8,
+}
+
 /// A message (§4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -307,6 +324,15 @@ pub enum Message {
     },
     /// Node → service: its Wi-Fi state, on each change and after `SYNC`.
     WifiStatus(WifiStatus),
+    /// Service → node, over USB only: scan for Wi-Fi networks (firmware 0.8.3).
+    WifiScan,
+    /// Node → service: the scan ended.
+    WifiScanResult {
+        /// 0 done, 1 couldn't scan.
+        status: u8,
+        /// The networks found, strongest first.
+        networks: Vec<WifiNetwork>,
+    },
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -490,6 +516,8 @@ impl Message {
             Self::WifiSetup { .. } => kind::WIFI_SETUP,
             Self::WifiSetupDone { .. } => kind::WIFI_SETUP_DONE,
             Self::WifiStatus(_) => kind::WIFI_STATUS,
+            Self::WifiScan => kind::WIFI_SCAN,
+            Self::WifiScanResult { .. } => kind::WIFI_SCAN_RESULT,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -624,6 +652,26 @@ impl Message {
                     net,
                     ssid,
                 })
+            }
+            kind::WIFI_SCAN => Self::WifiScan,
+            kind::WIFI_SCAN_RESULT => {
+                let status = c.u8()?;
+                let count = usize::from(c.u8()?);
+                let mut networks = Vec::with_capacity(count.min(MAX_SCAN_NETWORKS));
+                for _ in 0..count {
+                    let rssi = i8::from_le_bytes([c.u8()?]);
+                    let secured = c.u8()? != 0;
+                    let channel = c.u8()?;
+                    let ssid_length = usize::from(c.u8()?);
+                    let ssid = String::from_utf8_lossy(c.take(ssid_length)?).into_owned();
+                    networks.push(WifiNetwork {
+                        ssid,
+                        rssi,
+                        secured,
+                        channel,
+                    });
+                }
+                Self::WifiScanResult { status, networks }
             }
             other => Self::Unknown {
                 kind: other,
@@ -765,6 +813,25 @@ impl Message {
                 out.push(ssid_length);
                 out.extend_from_slice(status.ssid.as_bytes());
             }
+            Self::WifiScan => {}
+            Self::WifiScanResult { status, networks } => {
+                if networks.len() > MAX_SCAN_NETWORKS {
+                    return Err(invalid(kind, "over 24 networks"));
+                }
+                out.push(*status);
+                out.push(u8::try_from(networks.len()).unwrap_or(0));
+                for network in networks {
+                    let ssid_length = u8::try_from(network.ssid.len())
+                        .ok()
+                        .filter(|&n| usize::from(n) <= MAX_SSID)
+                        .ok_or(invalid(kind, "SSID over 32 bytes"))?;
+                    out.extend_from_slice(&network.rssi.to_le_bytes());
+                    out.push(u8::from(network.secured));
+                    out.push(network.channel);
+                    out.push(ssid_length);
+                    out.extend_from_slice(network.ssid.as_bytes());
+                }
+            }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
@@ -835,5 +902,65 @@ mod tests {
             Message::decode(kind::WIFI_SETUP_DONE, &[1]).unwrap(),
             Message::WifiSetupDone { status: 1 }
         );
+    }
+
+    #[test]
+    fn wifi_scan_messages_round_trip() {
+        assert_eq!(Message::WifiScan.kind(), 0x75);
+        assert!(Message::WifiScan.encode().unwrap().is_empty());
+        assert_eq!(
+            Message::decode(kind::WIFI_SCAN, &[]).unwrap(),
+            Message::WifiScan
+        );
+
+        let result = Message::WifiScanResult {
+            status: 0,
+            networks: vec![
+                WifiNetwork {
+                    ssid: "Home".into(),
+                    rssi: -48,
+                    secured: true,
+                    channel: 6,
+                },
+                WifiNetwork {
+                    ssid: "Cafe".into(),
+                    rssi: -71,
+                    secured: false,
+                    channel: 11,
+                },
+            ],
+        };
+        let payload = result.encode().unwrap();
+        assert_eq!(
+            payload,
+            [0, 2, 0xD0, 1, 6, 4, b'H', b'o', b'm', b'e', 0xB9, 0, 11, 4, b'C', b'a', b'f', b'e']
+        );
+        assert_eq!(result.kind(), 0x76);
+        assert_eq!(
+            Message::decode(kind::WIFI_SCAN_RESULT, &payload).unwrap(),
+            result
+        );
+        assert!(Message::decode(kind::WIFI_SCAN_RESULT, &payload[..12]).is_err());
+        assert_eq!(
+            Message::decode(kind::WIFI_SCAN_RESULT, &[1, 0]).unwrap(),
+            Message::WifiScanResult {
+                status: 1,
+                networks: Vec::new()
+            }
+        );
+
+        let too_many = Message::WifiScanResult {
+            status: 0,
+            networks: vec![
+                WifiNetwork {
+                    ssid: "x".into(),
+                    rssi: -50,
+                    secured: false,
+                    channel: 1,
+                };
+                25
+            ],
+        };
+        assert!(too_many.encode().is_err());
     }
 }

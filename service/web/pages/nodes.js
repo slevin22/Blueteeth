@@ -1,5 +1,5 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi } from '../api.js';
-import { h, mark, notice, num, group, field, slider } from '../dom.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi } from '../api.js';
+import { h, mark, notice, num, group, field, slider, dbm } from '../dom.js';
 import { wifiInfo, linkName } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -33,6 +33,49 @@ function card(st, n, sel, newest) {
 }
 
 
+// 1 to 4 bars for a signal in dBm.
+function bars(rssi) {
+  const on = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  return h('span', { class: 'sigbars', role: 'img', 'aria-label': 'Signal ' + on + ' of 4' }, [1, 2, 3, 4].map((i) => h('span', { class: i <= on ? 'u' : '' })));
+}
+
+// The scan button and its results: clicking a network fills in the form.
+function scanBox(n, blocked) {
+  const ui = store.ui;
+  const scan = n.wifi_scan;
+  const local = ui.wifiScan[n.serial];
+  const scanning = (local && local.state === 'starting') || !!(scan && scan.scanning);
+  const tooOld = isOlder(n.firmware, '0.8.3');
+  const pick = (net) => {
+    const sEl = document.getElementById('wf-ssid');
+    const pEl = document.getElementById('wf-pw');
+    if (sEl) sEl.value = net.ssid;
+    ui.wifiPick[n.serial] = { ssid: net.ssid, secured: net.secured };
+    emit();
+    if (pEl && net.secured) pEl.focus();
+  };
+  const nets = scan && scan.networks || [];
+  const picked = ui.wifiPick[n.serial];
+  let status = null;
+  if (local && local.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, local.msg);
+  else if (scanning) status = h('p', { class: 'sm muted', role: 'status' }, 'Scanning… (2.4 GHz networks only)');
+  else if (scan && scan.ok === false) status = h('p', { class: 'sm bad', role: 'alert' }, "The node couldn't scan. Try again.");
+  else if (scan && !nets.length) status = h('p', { class: 'sm muted', role: 'status' }, 'No networks found. The node only sees 2.4 GHz networks.');
+  return h('div', { class: 'scanbox' },
+    h('div', { class: 'wrap gap8' },
+      h('button', { type: 'button', class: 'act solid', disabled: blocked || scanning || tooOld, onclick: () => { scanNodeWifi(n.serial); } }, 'Scan for networks'),
+      tooOld ? h('span', { class: 'sm muted' }, 'Update the node to firmware 0.8.3 to scan.') : null),
+    status,
+    nets.length ? h('ul', { class: 'netlist', 'aria-label': 'Networks found, strongest first' },
+      nets.map((net) => h('li', null,
+        h('button', { type: 'button', class: 'netrow' + (picked && picked.ssid === net.ssid ? ' sel' : ''), disabled: blocked, onclick: () => pick(net) },
+          h('span', { class: 'netname' }, net.ssid),
+          bars(net.rssi),
+          h('span', { class: 'mono sm muted' }, dbm(net.rssi)),
+          net.secured ? h('span', { class: 'lock', role: 'img', 'aria-label': 'Secured', title: 'Secured' }, '🔒') : h('span', { class: 'sm muted' }, 'open'))))) : null,
+    picked && !picked.secured ? h('p', { class: 'sm muted', role: 'status' }, picked.ssid + ' is an open network: no password needed.') : null);
+}
+
 function wifiSection(st, n) {
   const set = store.settings;
   const info = wifiInfo(n);
@@ -56,7 +99,7 @@ function wifiSection(st, n) {
     if (!ssid) { ui.wifi[n.serial] = { state: 'error', msg: 'Type the network name.', at: Date.now() }; emit(); return; }
     if (new TextEncoder().encode(ssid).length > 32) { ui.wifi[n.serial] = { state: 'error', msg: 'A network name is at most 32 bytes.', at: Date.now() }; emit(); return; }
     const ok = await setNodeWifi(n.serial, ssid, pw);
-    if (ok) ui.wifiForm = null;
+    if (ok) { ui.wifiForm = null; ui.wifiPick[n.serial] = undefined; }
     emit();
   };
 
@@ -67,14 +110,15 @@ function wifiSection(st, n) {
   else if (sent && sent.state === 'forgot' && Date.now() - sent.at < 10000) msg = h('p', { class: 'sm muted', role: 'status' }, 'Sent. The node is forgetting the network.');
 
   const form = open ? h('form', { class: 'wifiform', onsubmit: submit, autocomplete: 'off' },
-    h('div', null, h('label', { for: 'wf-ssid', class: 'lbl block' }, 'Network name'),
-      h('input', { id: 'wf-ssid', class: 'fld', type: 'text', name: 'ssid', value: n.wifi && n.wifi.ssid || '', maxlength: 32, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', disabled: blocked, 'data-keep': '1', style: { width: '200px' } })),
+    st.features && st.features.wifi_scan ? scanBox(n, blocked) : null,
+    h('div', null, h('label', { for: 'wf-ssid', class: 'lbl block' }, st.features && st.features.wifi_scan ? "or type a hidden network's name" : 'Network name'),
+      h('input', { id: 'wf-ssid', class: 'fld', type: 'text', name: 'ssid', value: n.wifi && n.wifi.ssid || '', maxlength: 32, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', disabled: blocked, 'data-keep': '1', oninput: () => { if (ui.wifiPick[n.serial]) { ui.wifiPick[n.serial] = undefined; emit(); } }, style: { width: '200px' } })),
     h('div', null, h('label', { for: 'wf-pw', class: 'lbl block' }, 'Password'),
       h('div', { class: 'pwrow' },
         h('input', { id: 'wf-pw', class: 'fld', type: ui.wifiShow ? 'text' : 'password', name: 'wifi-password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', disabled: blocked, 'data-keep': '1', style: { width: '200px' } }),
         h('button', { type: 'button', class: 'act', 'aria-pressed': ui.wifiShow, disabled: blocked, onclick: () => { ui.wifiShow = !ui.wifiShow; emit(); } }, ui.wifiShow ? 'Hide' : 'Show'))),
     h('button', { type: 'submit', class: 'pri', disabled: blocked }, 'Send to node'),
-    h('button', { type: 'button', class: 'act', onclick: () => { ui.wifiForm = null; emit(); } }, 'Cancel')) : null;
+    h('button', { type: 'button', class: 'act', onclick: () => { ui.wifiForm = null; ui.wifiPick[n.serial] = undefined; emit(); } }, 'Cancel')) : null;
 
   const askForget = ui.wifiForget === n.serial;
   const actions = h('div', { class: 'wrap gap8' },
@@ -92,6 +136,7 @@ function wifiSection(st, n) {
   return h('div', { class: 'wifibox', 'data-key': 'wifi-' + n.serial, 'aria-labelledby': 'wf-h' },
     h('h3', { id: 'wf-h', class: 'h3' }, 'Wi-Fi'),
     h('div', { class: 'wifist' }, h('span', { class: info.kind === 'bad' ? 'bad strong' : info.kind === 'ok' ? 'strong' : 'muted' }, info.text)),
+    n.wifi && n.wifi.state === 'not_found' ? h('p', { class: 'sm muted' }, 'The node only sees 2.4 GHz networks. Scan to see which it can find.') : null,
     h('p', { class: 'sm muted' }, n.plugged_in ? 'Talking to this PC by ' + linkName(n) + '.' : 'Not reachable right now.'),
     allow,
     onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,

@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::{debug, error, info, trace, warn};
 use roamba::hid_report::InputMap;
@@ -645,6 +645,19 @@ fn run_session(
                     status.link_status, status.net
                 );
                 options.shared.model().node_wifi(node, status);
+            }
+            Ok(Message::WifiScanResult { status, networks }) => {
+                let found = options.shared.model().node_scan_result(
+                    node,
+                    status,
+                    networks,
+                    SystemTime::now(),
+                );
+                if status == 0 {
+                    info!("node {node}: Wi-Fi scan found {found} network(s)");
+                } else {
+                    info!("node {node}: Wi-Fi scan failed (status {status})");
+                }
             }
             Ok(Message::DevConnected(dev)) => {
                 if let Some(old) = devices.remove(&dev.dev) {

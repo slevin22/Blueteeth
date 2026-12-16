@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {} },
+  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {} },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -218,6 +218,23 @@ export async function setNodeWifi(serial, ssid, password) {
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     wifiUi(serial, { state: 'error', msg: e.message });
+    return false;
+  }
+}
+
+// Asks the node to scan; the networks arrive in the node's `wifi_scan` in the state.
+export async function scanNodeWifi(serial) {
+  store.ui.wifiScan[serial] = { state: 'starting' };
+  emit();
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/wifi/scan');
+    store.ui.wifiScan[serial] = undefined;
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.wifiScan[serial] = { state: 'error', msg: e.message };
+    emit();
     return false;
   }
 }

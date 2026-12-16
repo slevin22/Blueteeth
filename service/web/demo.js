@@ -13,9 +13,9 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, flashing: false },
+    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, flashing: false },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, firmware: '0.8.1', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.8.3', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
       { serial: B, name: 'Bedroom', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.8.1', protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 4.8 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
     ],
@@ -146,6 +146,27 @@ export function createBackend() {
         if (body.players) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
+      }
+      const sc = path.match(/^\/nodes\/([^/]+)\/wifi\/scan$/);
+      if (sc && method === 'POST') {
+        const nd = state.nodes.find((x) => x.serial === decodeURIComponent(sc[1]));
+        if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
+        if (nd.link === 'wifi' || !nd.plugged_in) throw Object.assign(new Error('Plug the node into this PC by USB to set up Wi-Fi'), { status: 409 });
+        if (!nd.firmware || ((v) => v[0] * 1e6 + v[1] * 1e3 + v[2])(nd.firmware.split('.').map(Number)) < 8003) throw Object.assign(new Error('Update the node to firmware 0.8.3 to scan'), { status: 409 });
+        const last = nd.wifi_scan ? nd.wifi_scan.networks : [];
+        nd.wifi_scan = { scanning: true, networks: last, at: nd.wifi_scan ? nd.wifi_scan.at : null };
+        setTimeout(() => {
+          nd.wifi_scan = {
+            scanning: false, ok: true, at: new Date().toISOString(),
+            networks: [
+              { ssid: 'HomeNet', rssi: -48, secured: true, channel: 6 },
+              { ssid: 'Neighbour 2G', rssi: -67, secured: true, channel: 1 },
+              { ssid: 'Guest Cafe', rssi: -74, secured: false, channel: 11 },
+              { ssid: 'PrinterSetup', rssi: -86, secured: true, channel: 3 },
+            ],
+          };
+        }, 2000);
+        return { scanning: true };
       }
       const w = path.match(/^\/nodes\/([^/]+)\/wifi$/);
       if (w) {

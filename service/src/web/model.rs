@@ -11,13 +11,14 @@
 // =============================================================================
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
 use super::settings::Config;
+use super::time::rfc3339;
 use crate::profile::switch::gen2;
-use crate::tunnel::message::{DevConnected, Transport, WifiStatus};
+use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
 
 // =============================================================================
 // Constants
@@ -38,6 +39,9 @@ const NINTENDO_VENDOR_ID: u16 = 0x057E;
 
 /// Devices a node holds when it hasn't said.
 const DEFAULT_MAX_DEVICES: u8 = 5;
+
+/// A Wi-Fi scan with no result after this long is given up on.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
 // =============================================================================
 // Types
@@ -60,6 +64,19 @@ pub enum Link {
     Wifi,
 }
 
+/// A node's Wi-Fi scan: the one running, and the last result.
+#[derive(Debug, Clone)]
+pub struct WifiScan {
+    /// When the running scan was asked for, if one is.
+    pub running: Option<(Instant, SystemTime)>,
+    /// When the last result arrived.
+    pub at: Option<SystemTime>,
+    /// The last scan finished.
+    pub ok: bool,
+    /// The networks the last scan found, strongest first.
+    pub networks: Vec<WifiNetwork>,
+}
+
 /// One node.
 #[derive(Debug, Clone)]
 pub struct NodeState {
@@ -71,6 +88,8 @@ pub struct NodeState {
     pub link: Link,
     /// Its last `WIFI_STATUS`, if it ever sent one.
     pub wifi: Option<WifiStatus>,
+    /// Its Wi-Fi scan, once one was asked for.
+    pub wifi_scan: Option<WifiScan>,
     /// Firmware version from its `HELLO`.
     pub firmware: Option<[u8; 3]>,
     /// Protocol version from its `HELLO`.
@@ -183,6 +202,7 @@ impl Model {
                     plugged_in: false,
                     link: Link::Usb,
                     wifi: None,
+                    wifi_scan: None,
                     firmware: None,
                     protocol: None,
                     max_devices: DEFAULT_MAX_DEVICES,
@@ -227,6 +247,37 @@ impl Model {
     /// A node sent its Wi-Fi state.
     pub fn node_wifi(&mut self, serial: &str, status: WifiStatus) {
         self.node_mut(serial).wifi = Some(status);
+    }
+
+    /// A `WIFI_SCAN` was sent to a node.
+    pub fn node_scan_started(&mut self, serial: &str, now: Instant, wall: SystemTime) {
+        let node = self.node_mut(serial);
+        let scan = node.wifi_scan.get_or_insert(WifiScan {
+            running: None,
+            at: None,
+            ok: false,
+            networks: Vec::new(),
+        });
+        scan.running = Some((now, wall));
+    }
+
+    /// A node sent its `WIFI_SCAN_RESULT`. Returns how many networks it found.
+    pub fn node_scan_result(
+        &mut self,
+        serial: &str,
+        status: u8,
+        mut networks: Vec<WifiNetwork>,
+        wall: SystemTime,
+    ) -> usize {
+        networks.sort_by_key(|n| std::cmp::Reverse(n.rssi));
+        let found = networks.len();
+        self.node_mut(serial).wifi_scan = Some(WifiScan {
+            running: None,
+            at: Some(wall),
+            ok: status == 0,
+            networks,
+        });
+        found
     }
 
     /// A node's firmware and how it's connected, while it's connected.
@@ -452,6 +503,7 @@ impl Model {
                     "round_trip_ms": n.round_trip_us.map(micros_to_ms),
                     "link": link_text(n.link),
                     "wifi": n.wifi.as_ref().map(wifi_json),
+                    "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
                 })
             })
             .collect();
@@ -470,6 +522,7 @@ impl Model {
                 "network": false,
                 "flashing": false,
                 "wifi_setup": true,
+                "wifi_scan": true,
             },
             "nodes": nodes,
             "devices": devices,
@@ -539,6 +592,38 @@ pub fn wifi_json(status: &WifiStatus) -> Value {
         "rssi": (status.rssi != 0).then_some(status.rssi),
         "net": net,
     })
+}
+
+/// A node's `wifi_scan` object in the state. A scan with no result after
+/// [`SCAN_TIMEOUT`] shows as failed.
+#[must_use]
+pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
+    let networks = |list: &[WifiNetwork]| -> Vec<Value> {
+        list.iter()
+            .map(|n| {
+                json!({"ssid": n.ssid, "rssi": n.rssi, "secured": n.secured, "channel": n.channel})
+            })
+            .collect()
+    };
+    match scan.running {
+        Some((started, _)) if now.duration_since(started) < SCAN_TIMEOUT => json!({
+            "scanning": true,
+            "networks": networks(&scan.networks),
+            "at": scan.at.map(rfc3339),
+        }),
+        Some((_, wall)) => json!({
+            "scanning": false,
+            "ok": false,
+            "at": rfc3339(wall + SCAN_TIMEOUT),
+            "networks": [],
+        }),
+        None => json!({
+            "scanning": false,
+            "ok": scan.ok,
+            "at": scan.at.map(rfc3339),
+            "networks": networks(&scan.networks),
+        }),
+    }
 }
 
 /// `AA:BB:CC:DD:EE:FF` from the address bytes, most significant first.
@@ -819,6 +904,68 @@ mod tests {
         }
         model.node_stopped("N1");
         assert_eq!(model.node_link("N1"), None);
+    }
+
+    #[test]
+    fn wifi_scans_show_running_done_and_timed_out() {
+        let mut model = Model::default();
+        let config = Config::default();
+        let start = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        model.node_found("N1", Link::Usb);
+        let state = model.state_json(&config, &service(), start);
+        assert_eq!(state["nodes"][0]["wifi_scan"], Value::Null);
+        assert_eq!(state["features"]["wifi_scan"], true);
+
+        model.node_scan_started("N1", start, wall);
+        let state = model.state_json(&config, &service(), start + Duration::from_secs(2));
+        assert_eq!(
+            state["nodes"][0]["wifi_scan"],
+            json!({"scanning": true, "networks": [], "at": null})
+        );
+        let state = model.state_json(&config, &service(), start + Duration::from_secs(11));
+        let scan = &state["nodes"][0]["wifi_scan"];
+        assert_eq!(scan["scanning"], false);
+        assert_eq!(scan["ok"], false);
+        assert_eq!(scan["networks"], json!([]));
+        assert_eq!(scan["at"], rfc3339(wall + Duration::from_secs(10)));
+
+        let net = |ssid: &str, rssi, secured, channel| WifiNetwork {
+            ssid: ssid.into(),
+            rssi,
+            secured,
+            channel,
+        };
+        let found = model.node_scan_result(
+            "N1",
+            0,
+            vec![net("Far", -80, true, 1), net("Near", -40, false, 6)],
+            wall,
+        );
+        assert_eq!(found, 2);
+        let state = model.state_json(&config, &service(), start + Duration::from_secs(3));
+        let scan = &state["nodes"][0]["wifi_scan"];
+        assert_eq!(scan["scanning"], false);
+        assert_eq!(scan["ok"], true);
+        assert_eq!(scan["at"], rfc3339(wall));
+        assert_eq!(
+            scan["networks"],
+            json!([
+                {"ssid": "Near", "rssi": -40, "secured": false, "channel": 6},
+                {"ssid": "Far", "rssi": -80, "secured": true, "channel": 1},
+            ])
+        );
+
+        model.node_scan_started("N1", start, wall);
+        let state = model.state_json(&config, &service(), start);
+        let scan = &state["nodes"][0]["wifi_scan"];
+        assert_eq!(scan["scanning"], true);
+        assert_eq!(scan["networks"].as_array().map(Vec::len), Some(2));
+        assert_eq!(scan["at"], rfc3339(wall), "last results while scanning");
+
+        model.node_scan_result("N1", 1, Vec::new(), wall);
+        let state = model.state_json(&config, &service(), start);
+        assert_eq!(state["nodes"][0]["wifi_scan"]["ok"], false);
     }
 
     #[test]

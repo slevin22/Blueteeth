@@ -132,6 +132,8 @@ pub enum Route {
     SetNodeWifi(String),
     /// `DELETE /api/v1/nodes/<serial>/wifi`: forget it.
     ForgetNodeWifi(String),
+    /// `POST /api/v1/nodes/<serial>/wifi/scan`: look for Wi-Fi networks.
+    ScanNodeWifi(String),
     /// An API action that isn't built yet.
     NotYet,
     /// A known path with the wrong method.
@@ -238,6 +240,13 @@ impl Window {
                 },
                 "forget its Wi-Fi network",
             ),
+            Route::ScanNodeWifi(serial) => match self.shared.send_wifi_scan(&serial) {
+                Ok(()) => {
+                    info!("window: asked node {serial} to scan for Wi-Fi networks");
+                    json_answer(202, &json!({ "scanning": true }))
+                }
+                Err(e) => error(409, &e.to_string()),
+            },
             Route::NotYet => error(501, "not available yet"),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
@@ -419,6 +428,9 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::ForgetNodeWifi((*serial).to_owned()),
                 _ => Route::WrongMethod,
             },
+            ["nodes", serial, "wifi", "scan"] if valid_serial(serial) => {
+                only("POST", Route::ScanNodeWifi((*serial).to_owned()))
+            }
             _ => Route::NotFound,
         };
     }
@@ -922,6 +934,57 @@ mod tests {
         assert_eq!(post(join).status, 409, "only over USB");
         let unauthorised = answer(w.handle(&request("POST", url, &[], join)));
         assert_eq!(unauthorised.status, 401);
+    }
+
+    #[test]
+    fn node_wifi_scan_is_sent_only_to_a_node_on_usb_with_new_firmware() {
+        use crate::web::model::Link;
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let url = "/api/v1/nodes/N1/wifi/scan";
+        let post = || answer(w.handle(&request("POST", url, &[AUTH], "")));
+
+        assert_eq!(route("POST", url), Route::ScanNodeWifi("N1".into()));
+        assert_eq!(route("GET", url), Route::WrongMethod);
+        assert_eq!(
+            route("POST", "/api/v1/nodes/a.b/wifi/scan"),
+            Route::NotFound
+        );
+        assert_eq!(answer(w.handle(&request("POST", url, &[], ""))).status, 401);
+
+        assert_eq!(post().status, 409, "not on USB");
+        let (outputs, sent) = std::sync::mpsc::channel();
+        shared.node_attached("N1", outputs);
+        shared.model().node_found("N1", Link::Usb);
+        assert_eq!(post().status, 409, "no HELLO yet");
+        shared.model().node_hello("N1", [0, 8, 2], 1, 5);
+        let old = post();
+        assert_eq!(old.status, 409);
+        assert_eq!(
+            body(&old)["error"],
+            "Update the node to firmware 0.8.3 to scan"
+        );
+        assert!(sent.try_recv().is_err());
+
+        shared.model().node_hello("N1", [0, 8, 3], 1, 5);
+        let ok = post();
+        assert_eq!(ok.status, 202);
+        assert_eq!(body(&ok), json!({"scanning": true}));
+        assert_eq!(sent.try_recv().unwrap(), Message::WifiScan);
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert_eq!(state["nodes"][0]["wifi_scan"]["scanning"], true);
+
+        shared.model().node_found("N1", Link::Wifi);
+        assert_eq!(post().status, 409, "only over USB");
     }
 
     #[test]

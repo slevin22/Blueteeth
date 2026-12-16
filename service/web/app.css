@@ -305,6 +305,19 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .wifist{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .wifiform{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
 .pwrow{display:flex;gap:6px;align-items:center}
+.scanbox{flex:1 1 100%;display:flex;flex-direction:column;gap:8px}
+.netlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;max-width:420px}
+.netrow{display:flex;align-items:center;gap:10px;width:100%;padding:6px 10px;border-radius:8px;border:1px solid transparent;background:var(--panel);color:inherit;font:inherit;text-align:left;cursor:pointer}
+.netrow:hover,.netrow.sel{border-color:var(--live)}
+.netrow:disabled{opacity:.5;cursor:default}
+.netname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sigbars{display:inline-flex;align-items:flex-end;gap:2px;height:14px}
+.sigbars span{width:3px;background:var(--muted);opacity:.35;border-radius:1px}
+.sigbars span:nth-child(1){height:4px}
+.sigbars span:nth-child(2){height:7px}
+.sigbars span:nth-child(3){height:10px}
+.sigbars span:nth-child(4){height:14px}
+.sigbars span.u{background:var(--live);opacity:1}
 .wire.wifi{border-top:3px dashed var(--live)}
 .bad{color:var(--failed)}
 
