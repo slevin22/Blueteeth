@@ -2,8 +2,10 @@
 //! the beacon the service broadcasts so its nodes follow it to a new IPv4
 //! address.
 //!
-//! Every [`BEACON_INTERVAL`], for each node key held here, one 39-byte UDP
-//! datagram goes to `255.255.255.255:`[`BEACON_PORT`]: `RMBB`, version 1,
+//! Every [`BEACON_INTERVAL`], for each node key held here and each of this
+//! computer's IPv4 networks, one 39-byte UDP datagram goes to that
+//! network's broadcast address (such as `192.168.1.255`), port
+//! [`BEACON_PORT`], from this computer's address on it: `RMBB`, version 1,
 //! the service's TCP port, the IPv4 address it was sent from, a timestamp
 //! (Unix seconds), a random nonce, and a 16-byte tag, HMAC-SHA256 under
 //! `K_disc` = HMAC-SHA256(node key, `roamba discovery`) over the node's
@@ -12,10 +14,14 @@
 //! 10 s; it then stores the new address (never a new key).
 //!
 //! The pieces: [`encode_beacon`] and [`open_beacon`] (pure, tested against
-//! `protocol/discovery-vectors.txt` like the firmware), [`lan_addresses`]
-//! (std can't list interfaces: the address the system would reach the LAN
-//! from, found with a connected UDP socket that sends nothing), [`store_keys`]
-//! (every node key in a [`KeyStore`]) and [`Beaconer`], the sending loop.
+//! `protocol/discovery-vectors.txt` like the firmware), [`targets`] (each
+//! interface's IPv4 address and its network's broadcast address, listed
+//! with `if-addrs`; loopback, link-local, point-to-point, down and virtual
+//! adapters skipped, see [`beacon_target`] and [`is_virtual`]),
+//! [`store_keys`] (every node key in a [`KeyStore`]) and [`Beaconer`], the
+//! sending loop. If the interfaces can't be listed, or none is left, the
+//! beacon goes to `255.255.255.255` from the address the system would reach
+//! the LAN from ([`lan_addresses`]), as before.
 //!
 //! # Wiring it (not done here)
 //!
@@ -97,6 +103,46 @@ const KEY_LABEL: &[u8] = b"roamba discovery";
 /// How often the loop checks whether it should stop.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
+/// Interface names (lowercase, contained) of virtual adapters: hypervisors'
+/// host-only and NAT switches, containers, VPN tunnels. No node is on them.
+const VIRTUAL_NAMES: &[&str] = &[
+    "vethernet",
+    "hyper-v",
+    "virtualbox",
+    "vmware",
+    "vmnet",
+    "vboxnet",
+    "docker",
+    "veth",
+    "virbr",
+    "br-",
+    "wsl",
+    "tailscale",
+    "zerotier",
+    "wireguard",
+    "openvpn",
+    "tap-windows",
+    "tun",
+    "utun",
+    "npcap",
+    "loopback",
+];
+
+/// MAC address prefixes (OUIs) of virtual adapters: Hyper-V, VirtualBox,
+/// VMware, Docker, Parallels, QEMU/KVM.
+const VIRTUAL_OUIS: &[[u8; 3]] = &[
+    [0x00, 0x15, 0x5D],
+    [0x08, 0x00, 0x27],
+    [0x0A, 0x00, 0x27],
+    [0x00, 0x05, 0x69],
+    [0x00, 0x0C, 0x29],
+    [0x00, 0x1C, 0x14],
+    [0x00, 0x50, 0x56],
+    [0x02, 0x42, 0x00],
+    [0x00, 0x1C, 0x42],
+    [0x52, 0x54, 0x00],
+];
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -119,8 +165,19 @@ pub struct Beacon {
     pub nonce: [u8; BEACON_NONCE_LEN],
 }
 
-/// Sends the beacons: one round every [`BEACON_INTERVAL`] from each LAN
-/// address of this computer.
+/// Where one interface's beacons go: from its address to its network's
+/// broadcast address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// This computer's address on the network: sent from, and put in the
+    /// beacon.
+    pub from: Ipv4Addr,
+    /// The network's broadcast address.
+    pub to: Ipv4Addr,
+}
+
+/// Sends the beacons: one round every [`BEACON_INTERVAL`] to each of this
+/// computer's IPv4 networks.
 #[derive(Default)]
 pub struct Beaconer {
     /// The socket for each address sent from, kept while the address is.
@@ -278,13 +335,82 @@ pub fn open_beacon(key: &BeaconKey, bytes: &[u8]) -> Option<Beacon> {
 // Public API: addresses and keys
 // =============================================================================
 
-/// This computer's IPv4 addresses to send beacons from. std can't list
-/// interfaces, so this is the one address the system would reach the LAN
-/// from ([`net::lan_ipv4`], which sends nothing), when it is usable. Empty
-/// without a network.
+/// The one address the system would reach the LAN from ([`net::lan_ipv4`],
+/// which sends nothing), when it is usable: where beacons come from when
+/// the interfaces can't be listed. Empty without a network.
 #[must_use]
 pub fn lan_addresses() -> Vec<Ipv4Addr> {
     net::lan_ipv4().filter(|a| usable(*a)).into_iter().collect()
+}
+
+/// The broadcast address of the network `ip` is on, with `netmask`: every
+/// host bit set.
+#[must_use]
+pub fn directed_broadcast(ip: Ipv4Addr, netmask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) | !u32::from(netmask))
+}
+
+/// Where an interface with `ip` and `netmask` sends beacons, if it can:
+/// not for an unusable address (loopback, `0.x`, multicast and up),
+/// link-local (169.254/16, where a node never is) or a network too small
+/// to have a broadcast address (/31, /32), nor for a netmask that isn't
+/// one.
+#[must_use]
+pub fn beacon_target(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Target> {
+    let mask = u32::from(netmask);
+    let contiguous = mask.leading_ones() + mask.trailing_zeros() == 32;
+    if !usable(ip) || ip.is_link_local() || !contiguous || mask.leading_ones() > 30 {
+        return None;
+    }
+    let to = directed_broadcast(ip, netmask);
+    (to != ip).then_some(Target { from: ip, to })
+}
+
+/// Whether an interface looks virtual, by its name (on Windows the name
+/// shown in Network Connections) or its MAC address's maker: no node is
+/// on those.
+#[must_use]
+pub fn is_virtual(name: &str, mac: Option<[u8; 6]>) -> bool {
+    let name = name.to_ascii_lowercase();
+    VIRTUAL_NAMES.iter().any(|v| name.contains(v))
+        || mac.is_some_and(|m| VIRTUAL_OUIS.iter().any(|oui| m[..3] == oui[..]))
+}
+
+/// Where this round's beacons go: each up, non-virtual IPv4 interface's
+/// [`beacon_target`] (one per address). If the interfaces can't be listed,
+/// or none is left, [`lan_addresses`] to `255.255.255.255`.
+#[must_use]
+pub fn targets() -> Vec<Target> {
+    let listed = match if_addrs::get_if_addrs() {
+        Ok(interfaces) => interfaces
+            .iter()
+            .filter(|i| i.is_oper_up() && !i.is_p2p() && !i.is_loopback())
+            .filter(|i| !is_virtual(&i.name, i.mac_addr().map(|m| m.0)))
+            .filter_map(|i| match &i.addr {
+                if_addrs::IfAddr::V4(v4) => beacon_target(v4.ip, v4.netmask),
+                if_addrs::IfAddr::V6(_) => None,
+            })
+            .fold(Vec::new(), |mut all, t| {
+                if !all.contains(&t) {
+                    all.push(t);
+                }
+                all
+            }),
+        Err(e) => {
+            debug!("discovery: can't list the network interfaces ({e}); broadcasting");
+            Vec::new()
+        }
+    };
+    if !listed.is_empty() {
+        return listed;
+    }
+    lan_addresses()
+        .into_iter()
+        .map(|from| Target {
+            from,
+            to: Ipv4Addr::BROADCAST,
+        })
+        .collect()
 }
 
 /// Every node key in `store`: `(serial, key)` for each `node-<serial>.key`.
@@ -364,8 +490,11 @@ impl Beaconer {
             if due {
                 self.set_keys(&keys());
             }
-            let target = SocketAddr::from((Ipv4Addr::BROADCAST, BEACON_PORT));
-            self.send_round(&lan_addresses(), target, port);
+            let targets: Vec<(Ipv4Addr, SocketAddr)> = targets()
+                .iter()
+                .map(|t| (t.from, SocketAddr::from((t.to, BEACON_PORT))))
+                .collect();
+            self.send_round(&targets, port);
             let until = Instant::now() + BEACON_INTERVAL;
             while !stop.load(Ordering::Relaxed) && Instant::now() < until {
                 thread::sleep(STOP_POLL.min(until.saturating_duration_since(Instant::now())));
@@ -388,11 +517,12 @@ impl Beaconer {
         self.keys_read = Some(Instant::now());
     }
 
-    /// Sends one beacon per key from each of `addresses` to `target`, and
-    /// returns how many went. Sockets for addresses no longer given are
-    /// closed.
-    pub fn send_round(&mut self, addresses: &[Ipv4Addr], target: SocketAddr, port: u16) -> usize {
-        self.sockets.retain(|(a, _)| addresses.contains(a));
+    /// Sends one beacon per key for each `(from, to)` in `targets`: from
+    /// that address (which the beacon names) to that one. Returns how many
+    /// went. Sockets for addresses no longer given are closed.
+    pub fn send_round(&mut self, targets: &[(Ipv4Addr, SocketAddr)], port: u16) -> usize {
+        self.sockets
+            .retain(|(a, _)| targets.iter().any(|(from, _)| from == a));
         if self.keys.is_empty() {
             return 0;
         }
@@ -401,7 +531,7 @@ impl Beaconer {
             return 0;
         };
         let mut sent = 0;
-        for &address in addresses {
+        for &(address, target) in targets {
             if !self.sockets.iter().any(|(a, _)| *a == address) {
                 match broadcast_socket(address) {
                     Ok(socket) => self.sockets.push((address, socket)),
@@ -530,7 +660,7 @@ mod tests {
         let mut beaconer = Beaconer::new();
         beaconer.set_keys(&keys);
         let from = Ipv4Addr::new(127, 0, 0, 1);
-        let sent = beaconer.send_round(&[from], receiver.local_addr().unwrap(), 47130);
+        let sent = beaconer.send_round(&[(from, receiver.local_addr().unwrap())], 47130);
         assert_eq!(sent, 2, "the short serial has no beacon");
 
         let first = BeaconKey::new(&keys[0].0, &keys[0].1).unwrap();
@@ -554,10 +684,7 @@ mod tests {
         assert_eq!(opened, (1, 1));
 
         // An address no longer given loses its socket.
-        assert_eq!(
-            beaconer.send_round(&[], receiver.local_addr().unwrap(), 47130),
-            0
-        );
+        assert_eq!(beaconer.send_round(&[], 47130), 0);
         assert!(beaconer.sockets.is_empty());
     }
 
@@ -596,6 +723,88 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_network_gets_its_own_broadcast_address() {
+        let ip = |t: &str| t.parse::<Ipv4Addr>().unwrap();
+        assert_eq!(
+            directed_broadcast(ip("192.168.1.20"), ip("255.255.255.0")),
+            ip("192.168.1.255")
+        );
+        assert_eq!(
+            directed_broadcast(ip("10.1.2.3"), ip("255.0.0.0")),
+            ip("10.255.255.255")
+        );
+        assert_eq!(
+            directed_broadcast(ip("172.16.5.9"), ip("255.255.240.0")),
+            ip("172.16.15.255")
+        );
+        assert_eq!(
+            beacon_target(ip("192.168.1.20"), ip("255.255.255.0")),
+            Some(Target {
+                from: ip("192.168.1.20"),
+                to: ip("192.168.1.255")
+            })
+        );
+        assert_eq!(
+            beacon_target(ip("10.0.0.5"), ip("255.255.255.252")),
+            Some(Target {
+                from: ip("10.0.0.5"),
+                to: ip("10.0.0.7")
+            }),
+            "a /30 has a broadcast address"
+        );
+        // No broadcast address: /31, /32, or the address is the broadcast.
+        assert_eq!(beacon_target(ip("10.0.0.4"), ip("255.255.255.254")), None);
+        assert_eq!(
+            beacon_target(ip("100.101.1.2"), ip("255.255.255.255")),
+            None
+        );
+        assert_eq!(
+            beacon_target(ip("192.168.1.255"), ip("255.255.255.0")),
+            None
+        );
+        // Loopback, link-local and unusable addresses, and masks that aren't.
+        assert_eq!(beacon_target(ip("127.0.0.1"), ip("255.0.0.0")), None);
+        assert_eq!(beacon_target(ip("169.254.10.1"), ip("255.255.0.0")), None);
+        assert_eq!(beacon_target(ip("0.1.2.3"), ip("255.0.0.0")), None);
+        assert_eq!(beacon_target(ip("224.0.0.251"), ip("255.255.255.0")), None);
+        assert_eq!(beacon_target(ip("192.168.1.20"), ip("255.0.255.0")), None);
+        assert_eq!(
+            beacon_target(ip("192.168.1.20"), ip("0.0.0.0")),
+            Some(Target {
+                from: ip("192.168.1.20"),
+                to: Ipv4Addr::BROADCAST
+            }),
+            "a /0 is the whole broadcast"
+        );
+    }
+
+    #[test]
+    fn virtual_adapters_are_told_apart() {
+        for name in [
+            "vEthernet (WSL (Hyper-V firewall))",
+            "VirtualBox Host-Only Network",
+            "VMware Network Adapter VMnet8",
+            "docker0",
+            "virbr0",
+            "Tailscale",
+            "br-1a2b3c",
+            "veth12ab",
+        ] {
+            assert!(is_virtual(name, None), "{name}");
+        }
+        for name in ["Wi-Fi", "Ethernet", "Ethernet 2", "eth0", "wlan0", "enp3s0"] {
+            assert!(
+                !is_virtual(name, Some([0xA4, 0x83, 0xE7, 1, 2, 3])),
+                "{name}"
+            );
+        }
+        assert!(is_virtual("Ethernet 3", Some([0x00, 0x15, 0x5D, 1, 2, 3])));
+        assert!(is_virtual("Ethernet 4", Some([0x08, 0x00, 0x27, 1, 2, 3])));
+        // Whatever is left can send from a usable address.
+        assert!(targets().iter().all(|t| usable(t.from)));
     }
 
     #[test]

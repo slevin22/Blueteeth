@@ -68,6 +68,10 @@ rustls-native-certs = "0.8.3"
 # this PC (only for addresses the service lists). Approved by the owner
 # 2026-12-16.
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+# Listing this PC's network interfaces, so the discovery beacon goes to
+# each IPv4 network's broadcast address (protocol/tunnel.md §18). Approved
+# by the owner 2026-12-16.
+if-addrs = "0.16.0"
 
 [profile.release]
 opt-level = 3

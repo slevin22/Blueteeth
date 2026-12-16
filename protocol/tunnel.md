@@ -848,8 +848,11 @@ listens to it, and only a beacon made with that node's own key counts, so nobody
 LAN can move a node or learn anything from one.
 
 **The beacon.** While discovery is on, every 2 s, the service sends one UDP datagram per node
-key it holds to `255.255.255.255`, port **47131**, from each IPv4 address it would reach the
-LAN from (the address goes in the beacon). Each is 39 bytes, integers little-endian:
+key it holds to each of its IPv4 networks' broadcast address (such as `192.168.1.255`), port
+**47131**, from its address on that network (the address goes in the beacon). Loopback,
+link-local, point-to-point and virtual adapters (hypervisors, containers, VPNs) are skipped; if
+the interfaces can't be listed, it goes to `255.255.255.255` from the address the PC would reach
+the LAN from. Each is 39 bytes, integers little-endian:
 
 | Offset | Bytes | Field |
 |---|---|---|
