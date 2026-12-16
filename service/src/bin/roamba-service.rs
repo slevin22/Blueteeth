@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use log::{debug, error, info, warn};
+use log::{debug, error, info, trace, warn};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::profile::switch::Pair;
@@ -69,6 +69,8 @@ const NODE_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// it only bounds how long the thread can't notice it should stop).
 const READ_WAIT: Duration = Duration::from_secs(1);
 
+/// How often a USB node is checked for needing its Wi-Fi link set up.
+const NET_SETUP_CHECK: Duration = Duration::from_secs(2);
 /// How often the node's clock is checked, for latency (M3b).
 const PING_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -446,7 +448,7 @@ fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4
     };
     let target = SocketAddrV4::new(address, network.port);
     if keys.set_up_with(node) == Some(target) {
-        debug!("node {node}: Wi-Fi link already set up for {target}");
+        trace!("node {node}: Wi-Fi link already set up for {target}");
         return None;
     }
     match keys.key_or_new(node) {
@@ -526,6 +528,10 @@ fn run_session(
     let mut can_get_reports = false;
     let mut net_setup_sent = false;
     let mut net_setup_target: Option<SocketAddrV4> = None;
+    // Checked now and then, not only at HELLO: the owner may turn Wi-Fi
+    // nodes on while this node is plugged in.
+    let mut can_net_setup = false;
+    let mut next_net_setup = Instant::now();
     let mut last_frame = Instant::now();
     let result = loop {
         if failed.load(Ordering::Relaxed) {
@@ -538,6 +544,15 @@ fn run_session(
         let now = Instant::now();
         if wifi && now.duration_since(last_frame) > WIFI_SILENCE {
             break Err("nothing from it over Wi-Fi for 5 s".into());
+        }
+        if can_net_setup && !net_setup_sent && now >= next_net_setup {
+            if let Some((setup, target)) = net_setup_for(node, options) {
+                info!("node {node}: setting up its Wi-Fi link to {target}");
+                let _ = outputs.send(setup);
+                net_setup_sent = true;
+                net_setup_target = Some(target);
+            }
+            next_net_setup = now + NET_SETUP_CHECK;
         }
         if now >= next_ping {
             cookie = cookie.wrapping_add(1);
@@ -605,14 +620,8 @@ fn run_session(
                 if !can_get_reports {
                     warn!("node {node}: firmware before 0.5 can't read reports; update it");
                 }
-                if !wifi && !net_setup_sent && hello.firmware >= NET_SETUP_FIRMWARE {
-                    if let Some((setup, target)) = net_setup_for(node, options) {
-                        info!("node {node}: setting up its Wi-Fi link to {target}");
-                        let _ = outputs.send(setup);
-                        net_setup_sent = true;
-                        net_setup_target = Some(target);
-                    }
-                }
+                can_net_setup = !wifi && hello.firmware >= NET_SETUP_FIRMWARE;
+                next_net_setup = Instant::now();
             }
             Ok(Message::NetSetupDone { status }) => {
                 if status == 0 {
