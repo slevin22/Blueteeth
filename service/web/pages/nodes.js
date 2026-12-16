@@ -151,6 +151,7 @@ function updateSection(st, n) {
     newer && n.plugged_in && !tooOld ? h('div', { class: 'wrap gap8' },
       h('button', { type: 'button', class: 'act solid', disabled: running, onclick: () => { updateNode(n.serial); } }, 'Update to ' + avail),
       h('span', { class: 'sm muted' }, 'Over ' + linkName(n) + '. Controllers stay connected while it sends, then drop for a moment while the node restarts.')) : null,
+    newer && n.plugged_in && !tooOld && st.firmware_signing && !st.firmware_signing.key && !isOlder(n.firmware, st.firmware_signing.first_signed) ? notice('Make a signing key first: run `' + st.firmware_signing.command + '` on this PC. This node takes only updates signed by it.', 'warn') : null,
     newer && n.plugged_in && !tooOld && n.link === 'wifi' ? notice('Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.', 'warn') : null,
     u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
     u.text ? h('p', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : u.kind === 'ok' ? 'strong' : 'muted'), role: u.kind === 'bad' ? 'alert' : 'status' }, u.text) : null);

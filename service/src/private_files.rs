@@ -140,6 +140,55 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_via(path, bytes, &suffix)
 }
 
+/// Writes `bytes` to `path` only if nothing is there yet: never replaces a
+/// file. Written as [`write_private`] does (a new temporary file, synced),
+/// then linked into place, which fails if `path` appeared meanwhile.
+///
+/// # Errors
+/// `AlreadyExists` if `path` exists; any other I/O error.
+pub fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} exists; not replaced", path.display()),
+        ));
+    }
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{suffix}.new"));
+    let temporary = PathBuf::from(name);
+    write_via(&temporary, bytes, &suffix)?;
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    linked
+}
+
+/// Makes `dir` usable by this user (and SYSTEM and Administrators) only:
+/// on Windows with `icacls`, by SID, as the data folder; on Unix the
+/// folder is made owner-only (0700).
+///
+/// # Errors
+/// Why it couldn't be done.
+pub fn restrict_folder(dir: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let sid = windows::user_sid().ok_or("can't tell this user's SID (whoami)")?;
+        windows::apply(dir, &sid)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 /// Reads a file, refusing one found untrusted.
 ///
 /// # Errors

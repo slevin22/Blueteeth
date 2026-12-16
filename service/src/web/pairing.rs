@@ -1704,6 +1704,7 @@ impl Shared {
         }
         self.decorate_identity(state);
         self.decorate_rooms(state, config);
+        self.decorate_signing(state);
         let offsets: BTreeMap<String, i8> = config
             .nodes
             .iter()

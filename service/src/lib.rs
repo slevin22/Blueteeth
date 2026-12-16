@@ -16,6 +16,7 @@
 //!   profile such as Xbox controllers as Xbox 360 controllers.
 //! - [`firmware`]: node firmware images (`.uf2`) for updates.
 //! - [`ota`]: sending a firmware update to a node over its tunnel.
+//! - [`signing`]: this PC's firmware signing key, and signing updates.
 //! - [`grace`]: keeping a device's virtual USB device through a short gap
 //!   (a handoff between nodes, or a lost link).
 //! - [`players`]: player numbers: each gamepad's slot, and attaching
@@ -48,6 +49,7 @@ pub mod private_files;
 pub mod profile;
 pub mod report_requests;
 pub mod server;
+pub mod signing;
 pub mod tunnel;
 pub mod usbip;
 pub mod web;

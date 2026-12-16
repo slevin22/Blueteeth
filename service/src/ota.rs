@@ -4,8 +4,9 @@
 //! session loop: it never blocks or sends anything itself, it only says what
 //! to send and what happened ([`Action`]). The flow:
 //!
-//! 1. `UPDATE_BEGIN` (size, SHA-256, version) → `UPDATE_READY` (status,
-//!    chunk size).
+//! 1. `UPDATE_BEGIN` (size, SHA-256, version, and for firmware 0.11.13 and
+//!    later this PC's signature, `crate::signing`) → `UPDATE_READY`
+//!    (status, chunk size).
 //! 2. `UPDATE_DATA` one chunk at a time, each answered by `UPDATE_ACK` with
 //!    the next offset the node wants. Every chunk but the last is exactly
 //!    the chunk size. On "out of order" the next chunk is sent from the
@@ -17,6 +18,7 @@
 // Imports
 // =============================================================================
 
+use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,6 +48,29 @@ const PAGE: usize = 256;
 // =============================================================================
 // Types
 // =============================================================================
+
+/// An update asked for: the image, and its signature for nodes that check
+/// one (`None` for older nodes, which take only the unsigned form).
+#[derive(Debug, Clone)]
+pub struct UpdateRequest {
+    /// The image to send.
+    pub image: Arc<FirmwareImage>,
+    /// This PC's signature over it (`crate::signing`).
+    pub signature: Option<[u8; 64]>,
+}
+
+impl Deref for UpdateRequest {
+    type Target = FirmwareImage;
+
+    fn deref(&self) -> &FirmwareImage {
+        &self.image
+    }
+}
+
+/// The error shown when a node refuses an update's signature.
+pub const NOT_SIGNED: &str = "The update isn't signed by this PC's Roamba key. This node's \
+     firmware was built with another PC's key (or none): flash it once by USB drive (BOOTSEL) \
+     with firmware built on this PC";
 
 /// What the session should do or note after an [`Updater`] step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,11 +119,13 @@ pub struct Updater {
 impl Updater {
     /// Starts an update: returns it and the `UPDATE_BEGIN` to send.
     #[must_use]
-    pub fn start(image: Arc<FirmwareImage>, now: Instant) -> (Self, Message) {
+    pub fn start(request: UpdateRequest, now: Instant) -> (Self, Message) {
+        let image = request.image;
         let begin = Message::UpdateBegin {
             size: image.size(),
             sha256: image.sha256,
             version: image.version,
+            signature: request.signature,
         };
         let updater = Self {
             image,
@@ -211,6 +238,13 @@ impl Updater {
             2 => return self.fail("The image is too big for this node's update partition"),
             3 => return self.fail("This node needs one USB flash to set up updates first"),
             4 => return self.fail("The node refused the update request"),
+            5 => return self.fail(NOT_SIGNED),
+            6 => {
+                return self.fail(
+                    "The node refuses firmware older than what it runs or has run. Going back \
+                     is only possible by flashing by USB drive (BOOTSEL)",
+                )
+            }
             other => return self.fail(&format!("The node refused the update (status {other})")),
         }
         // Whole pages, within a frame (the offset takes 4 bytes).
@@ -263,6 +297,7 @@ impl Updater {
             2 => "The image arrived the wrong size; nothing changed",
             3 => "The node couldn't read back its flash; nothing changed",
             4 => "The node lost the update (did it restart?); try again",
+            5 => NOT_SIGNED,
             _ => "The node didn't accept the image; nothing changed",
         })
     }
@@ -277,13 +312,16 @@ impl Updater {
 mod tests {
     use super::*;
 
-    fn image(size: usize) -> Arc<FirmwareImage> {
-        Arc::new(FirmwareImage {
-            data: (0..size).map(|i| (i % 253) as u8).collect(),
-            sha256: [7; 32],
-            version: [0, 9, 1],
-            name: "roamba_m4".into(),
-        })
+    fn image(size: usize) -> UpdateRequest {
+        UpdateRequest {
+            image: Arc::new(FirmwareImage {
+                data: (0..size).map(|i| (i % 253) as u8).collect(),
+                sha256: [7; 32],
+                version: [0, 9, 1],
+                name: "roamba_m4".into(),
+            }),
+            signature: None,
+        }
     }
 
     fn sent(actions: &[Action]) -> Vec<&Message> {
@@ -317,7 +355,8 @@ mod tests {
             Message::UpdateBegin {
                 size: 2500,
                 sha256: [7; 32],
-                version: [0, 9, 1]
+                version: [0, 9, 1],
+                signature: None,
             }
         );
         let a = u.on_message(
@@ -482,6 +521,60 @@ mod tests {
             u.poll(t + ANSWER_TIMEOUT).as_slice(),
             [Action::Failed(_)]
         ));
+    }
+
+    #[test]
+    fn signed_updates_carry_the_signature_and_name_refusals() {
+        let t = Instant::now();
+        let mut request = image(100);
+        request.signature = Some([9; 64]);
+        let (mut u, begin) = Updater::start(request, t);
+        assert_eq!(begin.encode().unwrap().len(), 103);
+        assert!(matches!(
+            begin,
+            Message::UpdateBegin {
+                signature: Some(s),
+                ..
+            } if s == [9; 64]
+        ));
+        let a = u.on_message(
+            &Message::UpdateReady {
+                status: 5,
+                chunk: 1024,
+            },
+            t,
+        );
+        assert_eq!(a, vec![Action::Failed(NOT_SIGNED.into())]);
+        assert!(NOT_SIGNED.starts_with("The update isn't signed by this PC's Roamba key"));
+
+        let (mut u, _) = Updater::start(image(100), t);
+        let a = u.on_message(
+            &Message::UpdateReady {
+                status: 6,
+                chunk: 1024,
+            },
+            t,
+        );
+        assert!(matches!(a.as_slice(), [Action::Failed(why)] if why.contains("older")));
+
+        // Refused at the end (the node checks again after hashing).
+        let (mut u, _) = Updater::start(image(100), t);
+        u.on_message(
+            &Message::UpdateReady {
+                status: 0,
+                chunk: 1024,
+            },
+            t,
+        );
+        u.on_message(
+            &Message::UpdateAck {
+                offset: 100,
+                status: 0,
+            },
+            t,
+        );
+        let a = u.on_message(&Message::UpdateDone { status: 5 }, t);
+        assert_eq!(a, vec![Action::Failed(NOT_SIGNED.into())]);
     }
 
     #[test]

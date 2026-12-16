@@ -38,8 +38,9 @@ use std::time::{Instant, SystemTime};
 use log::{info, warn};
 
 use crate::firmware::{self, FirmwareImage};
-use crate::ota::OTA_FIRMWARE;
+use crate::ota::{UpdateRequest, OTA_FIRMWARE};
 use crate::profile::Choices;
+use crate::signing::{self, SigningError, SIGNED_FIRMWARE};
 use crate::tunnel::bonds::BondBook;
 use crate::tunnel::identity::IdentityBook;
 use crate::tunnel::message::{DevConnected, Message};
@@ -124,6 +125,9 @@ pub enum NodeUpdateError {
     /// An update is already running for it.
     #[error("An update is already running for this node")]
     Running,
+    /// The node takes only signed updates and there's no signing key.
+    #[error("Make a signing key first: run `{command}` on this PC ({0})", command = signing::MAKE_COMMAND)]
+    NoSigningKey(String),
 }
 
 /// The firmware file as last read: what it was (path, size, modified) and
@@ -142,7 +146,9 @@ pub struct Shared {
     /// Each running node's channel for frames to it, by serial.
     node_outputs: Mutex<HashMap<String, Sender<Message>>>,
     /// Updates asked for and not yet started by the node's thread, by serial.
-    update_requests: Mutex<HashMap<String, Arc<FirmwareImage>>>,
+    update_requests: Mutex<HashMap<String, UpdateRequest>>,
+    /// The firmware signing key's folder (`crate::signing`).
+    signing_dir: Mutex<Option<PathBuf>>,
     /// The firmware file, read when it changes.
     firmware: Mutex<FirmwareCache>,
     /// Boards in boot mode and the flash of one.
@@ -202,6 +208,7 @@ impl Shared {
             model: Mutex::new(model),
             node_outputs: Mutex::new(HashMap::new()),
             update_requests: Mutex::new(HashMap::new()),
+            signing_dir: Mutex::new(signing::default_dir()),
             firmware: Mutex::new(FirmwareCache::default()),
             boards: Mutex::new(Boards::default()),
             radio: Mutex::new(Radio::default()),
@@ -283,7 +290,7 @@ impl Shared {
         self.radio_gone(serial);
     }
 
-    fn requests(&self) -> MutexGuard<'_, HashMap<String, Arc<FirmwareImage>>> {
+    fn requests(&self) -> MutexGuard<'_, HashMap<String, UpdateRequest>> {
         self.update_requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -344,16 +351,65 @@ impl Shared {
         if !self.outputs().contains_key(serial) {
             return Err(NodeUpdateError::NotConnected); // it has just stopped
         }
+        // Signed at send time, for nodes that check (docs/ota.md §9);
+        // older ones take only the unsigned form.
+        let signature = if firmware >= SIGNED_FIRMWARE {
+            let key = self
+                .signing_dir()
+                .ok_or(SigningError::NoFolder)
+                .and_then(|dir| signing::load(&dir))
+                .map_err(|e| NodeUpdateError::NoSigningKey(e.to_string()))?;
+            Some(key.sign(image.version, image.size(), &image.sha256))
+        } else {
+            None
+        };
         model.update_started(serial, image.version, image.size());
         let version = image.version;
-        self.requests().insert(serial.to_owned(), image);
+        if signature.is_some() {
+            info!(
+                "node {serial}: firmware {} signed by this PC",
+                image.version_text()
+            );
+        }
+        self.requests()
+            .insert(serial.to_owned(), UpdateRequest { image, signature });
         Ok(version)
     }
 
     /// The update asked for a node, if any, for its thread to start.
     #[must_use]
-    pub fn take_update_request(&self, serial: &str) -> Option<Arc<FirmwareImage>> {
+    pub fn take_update_request(&self, serial: &str) -> Option<UpdateRequest> {
         self.requests().remove(serial)
+    }
+
+    /// The firmware signing key's folder.
+    #[must_use]
+    pub fn signing_dir(&self) -> Option<PathBuf> {
+        self.signing_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Uses another folder for the signing key (tests).
+    pub fn set_signing_dir(&self, dir: Option<PathBuf>) {
+        *self
+            .signing_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = dir;
+    }
+
+    /// Adds `firmware_signing` to the state: whether this PC has a
+    /// signing key (`key`), its `fingerprint`, the `first_signed` firmware
+    /// and the `command` that makes the key.
+    pub fn decorate_signing(&self, state: &mut serde_json::Value) {
+        let public = self.signing_dir().and_then(|d| signing::public_key(&d));
+        state["firmware_signing"] = serde_json::json!({
+            "key": public.is_some(),
+            "fingerprint": public.map(|p| signing::fingerprint(&p)),
+            "first_signed": firmware::version_text(SIGNED_FIRMWARE),
+            "command": signing::MAKE_COMMAND,
+        });
     }
 
     fn outputs(&self) -> MutexGuard<'_, HashMap<String, Sender<Message>>> {
@@ -636,6 +692,67 @@ mod tests {
     use super::*;
     use crate::tunnel::message::{IdSource, Transport};
     use serde_json::json;
+
+    #[test]
+    fn updates_are_signed_for_nodes_that_check() {
+        use crate::firmware::tests::{image, uf2};
+        use crate::web::model::Link;
+        let dir = std::env::temp_dir().join(format!("roamba-sign-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("roamba_m4.uf2");
+        fs::write(&file, uf2(&image("roamba_m4", Some("0.11.14"), 3000))).unwrap();
+        let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        let path = file.to_string_lossy().into_owned();
+        shared
+            .config()
+            .patch_settings(&json!({"advanced": {"firmware_file": path}}))
+            .unwrap();
+        let keys = dir.join("signing");
+        shared.set_signing_dir(Some(keys.clone()));
+        let (outputs, _sent) = std::sync::mpsc::channel();
+        shared.node_attached("N1", outputs);
+        shared.model().node_found("N1", Link::Usb);
+
+        // An old node: the unsigned form, key or not.
+        shared.model().node_hello("N1", [0, 11, 12], 1, 5);
+        assert_eq!(shared.start_update("N1"), Ok([0, 11, 14]));
+        let request = shared.take_update_request("N1").unwrap();
+        assert_eq!(request.signature, None);
+        shared.model().update_failed("N1", "test");
+
+        // A node that checks: no key, no update, and the window says how.
+        shared.model().node_hello("N1", [0, 11, 13], 1, 5);
+        let mut state = json!({});
+        shared.decorate_signing(&mut state);
+        assert_eq!(state["firmware_signing"]["key"], false);
+        assert_eq!(state["firmware_signing"]["first_signed"], "0.11.13");
+        let e = shared.start_update("N1").unwrap_err();
+        assert!(matches!(e, NodeUpdateError::NoSigningKey(_)));
+        assert!(e
+            .to_string()
+            .starts_with("Make a signing key first: run `roamba-service --make-signing-key`"));
+
+        // With a key: signed, and the signature checks out.
+        let created = signing::create(&keys).unwrap();
+        shared.decorate_signing(&mut state);
+        assert_eq!(state["firmware_signing"]["key"], true);
+        assert_eq!(
+            state["firmware_signing"]["fingerprint"],
+            signing::fingerprint(&created.public)
+        );
+        assert_eq!(shared.start_update("N1"), Ok([0, 11, 14]));
+        let request = shared.take_update_request("N1").unwrap();
+        let signature = request.signature.unwrap();
+        assert!(signing::verify(
+            &created.public,
+            request.version,
+            request.size(),
+            &request.sha256,
+            &signature
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn node_names_default_to_the_serial_end() {

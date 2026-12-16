@@ -7,6 +7,12 @@
 //! virtual device; output reports (LEDs, rumble) flow back. When a device or
 //! node goes away, its virtual devices are removed (unplugged).
 //!
+//! `roamba-service --make-signing-key [PUBLIC_KEY_COPY]` makes this PC's
+//! firmware signing key if there's none (never replacing one), and copies
+//! its public key to `PUBLIC_KEY_COPY`, by default the
+//! `firmware/signing/firmware-signing.pub` of the checkout it's run in
+//! (docs/ota.md §9). The service also makes the key at start-up if missing.
+//!
 //! Usage: `roamba-service [--no-attach] [--stats]`. `--no-attach` exports
 //! devices without attaching them, for attaching by hand or from Linux.
 //! `--stats` prints each device's report latency every 10 s (M3b): from the
@@ -91,6 +97,7 @@ use roamba::profile::tuning::Activity;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
+use roamba::signing;
 use roamba::tunnel::bonds::BOND_FILE;
 use roamba::tunnel::identity::IDENTITY_FILE;
 use roamba::tunnel::keys::KeyStore;
@@ -1438,13 +1445,18 @@ fn run_session(
             next_net_setup = now + NET_SETUP_CHECK;
         }
         if update.is_none() {
-            if let Some(image) = options.shared.take_update_request(node) {
+            if let Some(request) = options.shared.take_update_request(node) {
                 info!(
-                    "node {node}: sending firmware {} ({} bytes)",
-                    image.version_text(),
-                    image.data.len()
+                    "node {node}: sending firmware {} ({} bytes, {})",
+                    request.version_text(),
+                    request.data.len(),
+                    if request.signature.is_some() {
+                        "signed by this PC"
+                    } else {
+                        "unsigned: the node's firmware doesn't check"
+                    }
                 );
-                let (started, begin) = Updater::start(image, now);
+                let (started, begin) = Updater::start(request, now);
                 let _ = outputs.send(begin);
                 update = Some(started);
             }
@@ -2307,7 +2319,86 @@ fn start_window(shared: &Arc<Shared>) {
 // Entry point
 // =============================================================================
 
+/// `--make-signing-key [PUBLIC_KEY_COPY]`: makes the key if missing and
+/// copies its public key where the firmware build reads it.
+fn make_signing_key(copy: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let dir = signing::default_dir().ok_or("no folder for the firmware signing key")?;
+    let created = signing::create(&dir)?;
+    println!(
+        "{} firmware signing key: {} (fingerprint {})",
+        if created.made {
+            "Made the"
+        } else {
+            "This PC already has its"
+        },
+        dir.join(signing::KEY_FILE).display(),
+        signing::fingerprint(&created.public)
+    );
+    println!("Public key: {}", created.public_file.display());
+    let target = copy.or_else(|| {
+        let cwd = std::env::current_dir().ok()?;
+        cwd.ancestors()
+            .take(4)
+            .map(|d| d.join("firmware"))
+            .find(|f| f.join("CMakeLists.txt").is_file())
+            .map(|f| f.join("signing").join(signing::PUBLIC_FILE))
+    });
+    match target {
+        Some(target) => {
+            let written = signing::export_public(&created.public, &target)?;
+            println!(
+                "{} {}: commit it, then build the firmware; nodes take only updates signed by \
+                 this key once they run that build.",
+                if written {
+                    "Copied it to"
+                } else {
+                    "Already in"
+                },
+                target.display()
+            );
+        }
+        None => println!(
+            "Copy it to firmware/signing/{} in the Roamba checkout (or run this from there), \
+             then build the firmware.",
+            signing::PUBLIC_FILE
+        ),
+    }
+    Ok(())
+}
+
+/// Makes the firmware signing key at start-up if there's none.
+fn ensure_signing_key(shared: &Shared) {
+    let Some(dir) = shared.signing_dir() else {
+        warn!(
+            "no folder for the firmware signing key; updates to nodes on 0.11.13+ can't be signed"
+        );
+        return;
+    };
+    match signing::create(&dir) {
+        Ok(created) if created.made => info!(
+            "made this PC's firmware signing key in {} (fingerprint {}); run `{}` in the Roamba \
+             checkout to put its public key where the firmware build reads it",
+            dir.display(),
+            signing::fingerprint(&created.public),
+            signing::MAKE_COMMAND
+        ),
+        Ok(created) => info!(
+            "firmware updates are signed with this PC's key (fingerprint {})",
+            signing::fingerprint(&created.public)
+        ),
+        Err(e) => error!("firmware signing key: {e}; updates to nodes on 0.11.13+ can't be signed"),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--make-signing-key") {
+        let copy = args.next().map(PathBuf::from);
+        if args.next().is_some() {
+            return Err("usage: roamba-service --make-signing-key [PUBLIC_KEY_COPY]".into());
+        }
+        return make_signing_key(copy);
+    }
     let logs = Arc::new(LogRing::default());
     Capture::install(logs.clone())?;
     // Before anything in the data folder is read or written.
@@ -2317,6 +2408,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
     shared.load_identity(options.keys.as_ref().map(|k| k.dir().join(IDENTITY_FILE)));
     shared.start_computers(options.keys.clone());
+    ensure_signing_key(&shared);
     host_us(); // starts the clock
     start_window(&shared);
 

@@ -500,10 +500,16 @@ pub enum Message {
         sha256: [u8; 32],
         /// Its version, major/minor/patch.
         version: [u8; 3],
+        /// The signature (ECDSA P-256, r‖s) by this PC's firmware signing
+        /// key over the size, hash and version (docs/ota.md §9). Firmware
+        /// 0.11.13 and later refuse an update without it; older firmware
+        /// refuses one with it (`None` is the 39-byte form they take).
+        signature: Option<[u8; 64]>,
     },
     /// Node → service: the answer to `UPDATE_BEGIN`.
     UpdateReady {
-        /// 0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request.
+        /// 0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request,
+        /// 5 not signed by this node's key, 6 older than the node accepts.
         status: u8,
         /// The largest data chunk it accepts, bytes.
         chunk: u16,
@@ -527,7 +533,7 @@ pub enum Message {
     /// Node → service: the answer to `UPDATE_END`.
     UpdateDone {
         /// 0 verified (restarting), 1 hash mismatch, 2 size mismatch,
-        /// 3 flash error, 4 not started.
+        /// 3 flash error, 4 not started, 5 signature doesn't match.
         status: u8,
     },
     /// Service → node: turn the node's Bluetooth on or off (firmware
@@ -1288,6 +1294,11 @@ impl Message {
                 size: c.u32()?,
                 sha256: c.array()?,
                 version: c.array()?,
+                signature: if c.bytes.is_empty() {
+                    None
+                } else {
+                    Some(c.array()?)
+                },
             },
             kind::UPDATE_READY => Self::UpdateReady {
                 status: c.u8()?,
@@ -1677,10 +1688,14 @@ impl Message {
                 size,
                 sha256,
                 version,
+                signature,
             } => {
                 out.extend_from_slice(&size.to_le_bytes());
                 out.extend_from_slice(sha256);
                 out.extend_from_slice(version);
+                if let Some(signature) = signature {
+                    out.extend_from_slice(signature);
+                }
             }
             Self::UpdateReady { status, chunk } => {
                 out.push(*status);
@@ -1939,6 +1954,7 @@ mod tests {
             size: 0x0008_7600,
             sha256: [0xAB; 32],
             version: [0, 9, 1],
+            signature: None,
         };
         let payload = begin.encode().unwrap();
         assert_eq!(payload.len(), 39);
@@ -1947,6 +1963,25 @@ mod tests {
         assert_eq!(
             Message::decode(kind::UPDATE_BEGIN, &payload).unwrap(),
             begin
+        );
+        // Signed (firmware 0.11.13): the signature follows, 103 bytes.
+        let signed = Message::UpdateBegin {
+            size: 0x0008_7600,
+            sha256: [0xAB; 32],
+            version: [0, 11, 13],
+            signature: Some([0x5A; 64]),
+        };
+        let payload = signed.encode().unwrap();
+        assert_eq!(payload.len(), 103);
+        assert_eq!(&payload[36..39], &[0, 11, 13]);
+        assert_eq!(&payload[39..], &[0x5A; 64]);
+        assert_eq!(
+            Message::decode(kind::UPDATE_BEGIN, &payload).unwrap(),
+            signed
+        );
+        assert!(
+            Message::decode(kind::UPDATE_BEGIN, &payload[..70]).is_err(),
+            "a cut signature"
         );
         assert_eq!(
             Message::decode(kind::UPDATE_READY, &[3, 0x00, 0x04]).unwrap(),

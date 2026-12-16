@@ -50,6 +50,10 @@ getrandom = "0.4.4"
 # first use. Approved by the owner 2026-12-16.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs"] }
+# Signed firmware updates (docs/ota.md §9): ECDSA P-256 over the image's
+# hash and version, signed with this PC's key. Approved by the owner
+# 2026-12-16.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std"] }
 
 [profile.release]
 opt-level = 3

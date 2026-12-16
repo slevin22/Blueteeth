@@ -77,6 +77,14 @@ function flashArea(st) {
   return h('span', { class: 'block', 'aria-live': 'polite' }, out);
 }
 
+// Signed updates (docs/ota.md §9): whether this PC has its signing key.
+function signingNote(st) {
+  const sg = st.firmware_signing;
+  if (!sg) return null;
+  if (sg.key) return h('p', { class: 'sm muted' }, 'Signed by this PC: updates carry this PC’s Roamba key (', h('span', { class: 'mono' }, sg.fingerprint), '). Nodes on ' + sg.first_signed + ' or later take no others.');
+  return notice('Make a signing key first: run `' + sg.command + '` on this PC. Nodes on ' + sg.first_signed + ' or later take only updates signed by it.', 'warn');
+}
+
 export default function firmware({ chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const flashing = !!st.features?.flashing;
@@ -130,6 +138,7 @@ export default function firmware({ chip }) {
           : h('span', { class: 'sm muted' }, n.plugged_in ? 'Up to date' : 'Unreachable'));
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota && st.nodes.some((x) => x.link === 'wifi') ? notice('Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.', 'warn') : null,
+    ota ? signingNote(st) : null,
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
       : !flashing ? notice('Updating a node from this window isn’t ready yet. Until then, flash the new .uf2 by hand (see the guide).') : null,
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for about 10 seconds and may reconnect in another room meanwhile.'));

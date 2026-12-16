@@ -550,3 +550,94 @@ fn unknown_device_vectors_decode_to_the_documented_fields() {
         ])
     );
 }
+
+/// A `fwsig` line: a firmware signature and whether it checks out.
+struct VectorSignature {
+    name: String,
+    public: [u8; 65],
+    version: [u8; 3],
+    size: u32,
+    sha256: [u8; 32],
+    signature: [u8; 64],
+    ok: bool,
+}
+
+fn signatures() -> Vec<VectorSignature> {
+    VECTORS
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                ["fwsig", name, public, version, size, sha256, signature, result] => {
+                    Some(VectorSignature {
+                        name: (*name).to_owned(),
+                        public: hex(public).try_into().unwrap(),
+                        version: hex(version).try_into().unwrap(),
+                        size: size.parse().unwrap(),
+                        sha256: hex(sha256).try_into().unwrap(),
+                        signature: hex(signature).try_into().unwrap(),
+                        ok: match *result {
+                            "ok" => true,
+                            "bad" => false,
+                            other => panic!("fwsig result {other}"),
+                        },
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn firmware_signatures_match_the_vectors() {
+    use roamba::signing;
+    let all = signatures();
+    assert!(all.len() >= 6, "signature vectors missing");
+    assert!(all.iter().any(|s| s.ok) && all.iter().any(|s| !s.ok));
+    for s in &all {
+        assert_eq!(
+            signing::verify(&s.public, s.version, s.size, &s.sha256, &s.signature),
+            s.ok,
+            "{}",
+            s.name
+        );
+    }
+    // The signed UPDATE_BEGIN carries the good vector's signature.
+    let good = all.iter().find(|s| s.name == "fw_signed").unwrap();
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    let signed = Message::UpdateBegin {
+        size: good.size,
+        sha256: good.sha256,
+        version: good.version,
+        signature: Some(good.signature),
+    };
+    assert_eq!(decode("update_begin_signed"), signed);
+    assert_eq!(
+        signed.encode().unwrap(),
+        named(&frames, "update_begin_signed").frame.payload
+    );
+    assert_eq!(
+        decode("update_begin_unsigned"),
+        Message::UpdateBegin {
+            size: good.size,
+            sha256: good.sha256,
+            version: good.version,
+            signature: None,
+        }
+    );
+    // This PC's signer makes signatures the vectors' checker accepts.
+    let key = signing::SigningKey::from_bytes(&[0x5C; 32]).unwrap();
+    let signature = key.sign(good.version, good.size, &good.sha256);
+    assert!(signing::verify(
+        &key.public(),
+        good.version,
+        good.size,
+        &good.sha256,
+        &signature
+    ));
+}
