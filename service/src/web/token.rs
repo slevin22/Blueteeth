@@ -1,0 +1,125 @@
+//! The window token (gui-plan §1): a random secret made at each start and
+//! written to `%LOCALAPPDATA%\Roamba\window-token`, where the tray reads it.
+//! The tray opens the page with it once, and the page then holds it in a
+//! cookie; API calls without it are refused. It is never logged.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::hash_map::RandomState;
+use std::fs;
+use std::hash::{BuildHasher, Hasher};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// 64-bit words in a token: 256 bits.
+const WORDS: usize = 4;
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// A new random token: 64 lowercase hex digits.
+///
+/// No random-number crate: each word is a hash keyed by a fresh
+/// [`RandomState`] (whose keys come from the operating system's random
+/// source), over the time, the process ID and a counter.
+#[must_use]
+pub fn generate() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut out = String::with_capacity(WORDS * 16);
+    for _ in 0..WORDS {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u128(nanos);
+        hasher.write_u32(std::process::id());
+        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+        out.push_str(&format!("{:016x}", hasher.finish()));
+    }
+    out
+}
+
+/// Where the token file goes: `%LOCALAPPDATA%\Roamba\window-token` on
+/// Windows (as the tray expects), `~/.local/share/roamba/window-token`
+/// elsewhere.
+#[must_use]
+pub fn default_path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+        Some(PathBuf::from(base).join("Roamba").join("window-token"))
+    } else {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        Some(PathBuf::from(home).join(".local/share/roamba/window-token"))
+    }
+}
+
+/// Writes `token` to `path`, making its folder if needed.
+///
+/// # Errors
+/// Any I/O error.
+pub fn write(path: &Path, token: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, format!("{token}\n"))
+}
+
+/// Whether `given` is `token`, in time that doesn't depend on where they
+/// differ (only on the length, which isn't secret).
+#[must_use]
+pub fn matches(given: &str, token: &str) -> bool {
+    let (a, b) = (given.as_bytes(), token.as_bytes());
+    if a.len() != b.len() || b.is_empty() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn tokens_are_long_hex_and_distinct() {
+        let tokens: HashSet<String> = (0..100).map(|_| generate()).collect();
+        assert_eq!(tokens.len(), 100);
+        for token in &tokens {
+            assert_eq!(token.len(), 64);
+            assert!(token
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        }
+    }
+
+    #[test]
+    fn matching_is_exact() {
+        assert!(matches("abc123", "abc123"));
+        assert!(!matches("abc124", "abc123"));
+        assert!(!matches("abc12", "abc123"));
+        assert!(!matches("", ""), "an empty token never matches");
+    }
+
+    #[test]
+    fn the_file_is_written() {
+        let dir = std::env::temp_dir().join(format!("roamba-token-{}", std::process::id()));
+        let path = dir.join("sub").join("window-token");
+        write(&path, "abc").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "abc\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

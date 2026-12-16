@@ -1,0 +1,806 @@
+//! The owner's settings: what the window shows and changes, kept in
+//! `config.toml` (plan §2, §5).
+//!
+//! Every field has a default, so an old or partial file still loads. A
+//! change arrives as a JSON patch (a nested subset); it is merged, checked
+//! and only then kept, so a bad value never reaches the file.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+// =============================================================================
+// Types: global settings
+// =============================================================================
+
+/// General settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct General {
+    /// Start the tray with Windows.
+    pub autostart: bool,
+    /// When the window opens by itself: `always`, `first_run` or `never`.
+    pub open_on_start: String,
+    /// `app` (an app window) or `browser`.
+    pub window: String,
+    /// `dark`, `light` or `system`.
+    pub theme: String,
+    /// `connections`, `battery`, `problems` or `off`.
+    pub notifications: String,
+    /// Look for updates.
+    pub check_updates: bool,
+}
+
+/// Defaults for every controller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Controllers {
+    /// `native`, `xbox360` or `passthrough`.
+    pub presentation: String,
+    /// Nintendo face buttons by `position` or by `label`.
+    pub nintendo_layout: String,
+    /// Joy-Con as a `pair` or `single`.
+    pub joycon: String,
+    /// Stick dead zone, percent.
+    pub deadzone: u8,
+    /// Rumble strength, percent.
+    pub rumble: u8,
+    /// Battery warning level, percent (0: off).
+    pub battery_warning: u8,
+    /// Minutes idle before a controller is told to sleep (0: never).
+    pub idle_minutes: u16,
+}
+
+/// Player numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Players {
+    /// How many player slots there are.
+    pub slots: u8,
+    /// When a controller leaves: `keep` its number or `close` the gap.
+    pub on_leave: String,
+    /// A pinned controller that is away: `hold` its number or `lend` it.
+    pub pinned_away: String,
+}
+
+/// Pairing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pairing {
+    /// How long a scan runs.
+    pub scan_seconds: u8,
+    /// Holding a node's BOOTSEL button starts pairing.
+    pub bootsel_pairing: bool,
+    /// Unknown devices that try to connect: `refuse` or `ask`.
+    pub unknown: String,
+}
+
+/// Roaming between nodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Roaming {
+    /// Pick the node by signal.
+    pub by_signal: bool,
+    /// Signal averaging window, ms.
+    pub window_ms: u16,
+    /// How much better another node must be, dB.
+    pub margin_db: u8,
+    /// Prefer the node a device used last.
+    pub prefer_last: bool,
+    /// Signal below this is weak, dBm.
+    pub weak_dbm: i8,
+    /// How often a weak link is checked, ms.
+    pub check_ms: u16,
+    /// How long a node is skipped after refusing, s.
+    pub deny_s: u8,
+    /// Move devices between nodes while connected.
+    pub handoff: bool,
+}
+
+/// Nodes over the network (proposed; plan §7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    /// Let nodes connect over Wi-Fi.
+    pub wifi_nodes: bool,
+    /// How nodes are found: `mdns` or `manual`.
+    pub discovery: String,
+    /// The port nodes connect to.
+    pub port: u16,
+    /// How long a lost node's devices are kept, s.
+    pub keep_devices_s: u8,
+    /// Latency above this is shown as a problem, ms.
+    pub latency_warn_ms: u16,
+    /// Allow the window from other computers on the network.
+    pub lan_window: bool,
+}
+
+/// Advanced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Advanced {
+    /// USB/IP port.
+    pub usbip_port: u16,
+    /// The window's port.
+    pub window_port: u16,
+    /// Devices passed through as they are, `VID:PID` in hex.
+    pub passthrough: Vec<String>,
+    /// Read every report a device declares when it connects.
+    pub read_reports: bool,
+    /// `normal` or `detailed`.
+    pub log_detail: String,
+    /// Days of logs to keep.
+    pub keep_logs_days: u16,
+}
+
+/// Every global setting, as `GET /api/v1/settings` returns them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// General.
+    pub general: General,
+    /// Controller defaults.
+    pub controllers: Controllers,
+    /// Player numbers.
+    pub players: Players,
+    /// Pairing.
+    pub pairing: Pairing,
+    /// Roaming.
+    pub roaming: Roaming,
+    /// Network.
+    pub network: Network,
+    /// Advanced.
+    pub advanced: Advanced,
+}
+
+// =============================================================================
+// Types: per-device and per-node settings
+// =============================================================================
+
+/// One device's settings, keyed by its Bluetooth address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeviceSettings {
+    /// The owner's name for it; `None` uses the device's own name.
+    pub name: Option<String>,
+    /// `native`, `xbox360` or `passthrough`.
+    pub presentation: String,
+    /// `auto` or a player number, `1` to `8`.
+    pub player: String,
+    /// For a Joy-Con: `pair` or `single`.
+    pub joycon: String,
+}
+
+/// One node's settings, keyed by its serial number.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NodeSettings {
+    /// The owner's name for it, such as a room.
+    pub name: Option<String>,
+}
+
+/// The whole settings file.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Global settings.
+    #[serde(flatten)]
+    pub settings: Settings,
+    /// Per device, by address (`58:2F:40:00:00:D3`).
+    pub devices: BTreeMap<String, DeviceSettings>,
+    /// Per node, by serial.
+    pub nodes: BTreeMap<String, NodeSettings>,
+}
+
+/// When a change takes effect, as the window says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Applies {
+    /// At once.
+    Now,
+    /// When the device next connects.
+    Conn,
+    /// Kept, but nothing uses it yet.
+    Stored,
+}
+
+/// Why a change was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    /// The patch isn't an object of known fields with values of the right type.
+    #[error("not a valid change: {0}")]
+    Shape(String),
+    /// A field has a value outside what it allows.
+    #[error("{field}: {problem}")]
+    Value {
+        /// The field, such as `general.theme`.
+        field: String,
+        /// What is wrong.
+        problem: String,
+    },
+    /// The file couldn't be read or written.
+    #[error("settings file: {0}")]
+    Io(#[from] io::Error),
+    /// The file isn't valid TOML for these settings.
+    #[error("settings file isn't valid: {0}")]
+    Parse(String),
+}
+
+// =============================================================================
+// Defaults
+// =============================================================================
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            open_on_start: "first_run".into(),
+            window: "app".into(),
+            theme: "dark".into(),
+            notifications: "problems".into(),
+            check_updates: true,
+        }
+    }
+}
+
+impl Default for Controllers {
+    fn default() -> Self {
+        Self {
+            presentation: "native".into(),
+            nintendo_layout: "position".into(),
+            joycon: "pair".into(),
+            deadzone: 0,
+            rumble: 100,
+            battery_warning: 20,
+            idle_minutes: 15,
+        }
+    }
+}
+
+impl Default for Players {
+    fn default() -> Self {
+        Self {
+            slots: 4,
+            on_leave: "keep".into(),
+            pinned_away: "hold".into(),
+        }
+    }
+}
+
+impl Default for Pairing {
+    fn default() -> Self {
+        Self {
+            scan_seconds: 20,
+            bootsel_pairing: true,
+            unknown: "refuse".into(),
+        }
+    }
+}
+
+impl Default for Roaming {
+    fn default() -> Self {
+        Self {
+            by_signal: true,
+            window_ms: 150,
+            margin_db: 6,
+            prefer_last: true,
+            weak_dbm: -80,
+            check_ms: 1500,
+            deny_s: 10,
+            handoff: false,
+        }
+    }
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self {
+            wifi_nodes: false,
+            discovery: "mdns".into(),
+            port: 47_130,
+            keep_devices_s: 5,
+            latency_warn_ms: 15,
+            lan_window: false,
+        }
+    }
+}
+
+impl Default for Advanced {
+    fn default() -> Self {
+        Self {
+            usbip_port: 3240,
+            window_port: 47_800,
+            passthrough: Vec::new(),
+            read_reports: false,
+            log_detail: "normal".into(),
+            keep_logs_days: 7,
+        }
+    }
+}
+
+impl Default for DeviceSettings {
+    fn default() -> Self {
+        Self {
+            name: None,
+            presentation: "native".into(),
+            player: "auto".into(),
+            joycon: "pair".into(),
+        }
+    }
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// Where the settings file lives: `%ProgramData%\Roamba\config.toml` on
+/// Windows, `~/.config/roamba/config.toml` elsewhere.
+#[must_use]
+pub fn default_path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
+        Some(PathBuf::from(base).join("Roamba").join("config.toml"))
+    } else {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("roamba")
+                .join("config.toml"),
+        )
+    }
+}
+
+impl Config {
+    /// Reads the file at `path`; a missing file gives the defaults.
+    ///
+    /// # Errors
+    /// [`SettingsError::Io`] if it can't be read, [`SettingsError::Parse`]
+    /// if it isn't valid.
+    pub fn load(path: &Path) -> Result<Self, SettingsError> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::from_toml(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Parses settings from TOML text, and checks them.
+    ///
+    /// # Errors
+    /// [`SettingsError::Parse`] or a value error.
+    pub fn from_toml(text: &str) -> Result<Self, SettingsError> {
+        let config: Self = toml::from_str(text).map_err(|e| SettingsError::Parse(e.to_string()))?;
+        config.settings.check()?;
+        for device in config.devices.values() {
+            device.check()?;
+        }
+        Ok(config)
+    }
+
+    /// Writes the file, through a temporary file so a crash can't leave
+    /// half of it.
+    ///
+    /// # Errors
+    /// [`SettingsError::Io`] or [`SettingsError::Parse`].
+    pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        let text = toml::to_string_pretty(self).map_err(|e| SettingsError::Parse(e.to_string()))?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let temporary = path.with_extension("toml.new");
+        fs::write(&temporary, text)?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// A device's settings, or the defaults (with the global Joy-Con and
+    /// presentation choices) when it has none.
+    #[must_use]
+    pub fn device(&self, address: &str) -> DeviceSettings {
+        self.devices
+            .get(address)
+            .cloned()
+            .unwrap_or_else(|| DeviceSettings {
+                presentation: self.settings.controllers.presentation.clone(),
+                joycon: self.settings.controllers.joycon.clone(),
+                ..DeviceSettings::default()
+            })
+    }
+
+    /// Applies a patch to a device's settings. Returns the new settings and
+    /// when they take effect. A player number taken by another device is
+    /// moved to this one.
+    ///
+    /// # Errors
+    /// [`SettingsError`] if the patch is invalid; nothing changes then.
+    pub fn patch_device(
+        &mut self,
+        address: &str,
+        patch: &Value,
+    ) -> Result<(DeviceSettings, Applies), SettingsError> {
+        let current = self.device(address);
+        let mut next: DeviceSettings = merged(&current, patch)?;
+        if next.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            next.name = None;
+        }
+        next.check()?;
+        if next.player != "auto" && next.player != current.player {
+            for (other, settings) in &mut self.devices {
+                if other != address && settings.player == next.player {
+                    settings.player = "auto".into();
+                }
+            }
+        }
+        let applies = device_applies(patch);
+        self.devices.insert(address.to_owned(), next.clone());
+        Ok((next, applies))
+    }
+
+    /// Applies a patch to the global settings. Returns when it takes effect.
+    ///
+    /// # Errors
+    /// [`SettingsError`] if the patch is invalid; nothing changes then.
+    pub fn patch_settings(&mut self, patch: &Value) -> Result<Applies, SettingsError> {
+        let next: Settings = merged(&self.settings, patch)?;
+        next.check()?;
+        self.settings = next;
+        Ok(settings_applies(patch))
+    }
+
+    /// The name shown for a node.
+    #[must_use]
+    pub fn node_name(&self, serial: &str) -> Option<String> {
+        self.nodes.get(serial).and_then(|n| n.name.clone())
+    }
+
+    /// Devices to pass through as they are: `VID:PID` pairs from the
+    /// advanced settings. Entries that don't parse are skipped (they were
+    /// checked on the way in).
+    #[must_use]
+    pub fn passthrough_ids(&self) -> Vec<(u16, u16)> {
+        self.settings
+            .advanced
+            .passthrough
+            .iter()
+            .filter_map(|text| parse_ids(text))
+            .collect()
+    }
+}
+
+/// A `VID:PID` pair in hex, such as `2dc8:6006`.
+#[must_use]
+pub fn parse_ids(text: &str) -> Option<(u16, u16)> {
+    let (vendor, product) = text.trim().split_once(':')?;
+    Some((
+        u16::from_str_radix(vendor, 16).ok()?,
+        u16::from_str_radix(product, 16).ok()?,
+    ))
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// `current` with `patch` merged in (objects field by field, anything else
+/// replaced), read back as `T`: unknown fields and wrong types are refused.
+fn merged<T: Serialize + for<'de> Deserialize<'de>>(
+    current: &T,
+    patch: &Value,
+) -> Result<T, SettingsError> {
+    if !patch.is_object() {
+        return Err(SettingsError::Shape("expected an object".into()));
+    }
+    let mut value =
+        serde_json::to_value(current).map_err(|e| SettingsError::Shape(e.to_string()))?;
+    merge(&mut value, patch);
+    serde_json::from_value(value).map_err(|e| SettingsError::Shape(e.to_string()))
+}
+
+fn merge(target: &mut Value, patch: &Value) {
+    match (target, patch) {
+        (Value::Object(target), Value::Object(patch)) => {
+            for (key, value) in patch {
+                match target.get_mut(key) {
+                    Some(slot) if value.is_object() => merge(slot, value),
+                    _ => {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (target, patch) => *target = patch.clone(),
+    }
+}
+
+fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<(), SettingsError> {
+    if allowed.contains(&value) {
+        Ok(())
+    } else {
+        Err(SettingsError::Value {
+            field: field.into(),
+            problem: format!("must be one of {}", allowed.join(", ")),
+        })
+    }
+}
+
+fn within<T: PartialOrd + std::fmt::Display>(
+    field: &str,
+    value: T,
+    low: T,
+    high: T,
+) -> Result<(), SettingsError> {
+    if value >= low && value <= high {
+        Ok(())
+    } else {
+        Err(SettingsError::Value {
+            field: field.into(),
+            problem: format!("must be from {low} to {high}"),
+        })
+    }
+}
+
+const PRESENTATIONS: &[&str] = &["native", "xbox360", "passthrough"];
+const PLAYERS: &[&str] = &["auto", "1", "2", "3", "4", "5", "6", "7", "8"];
+
+impl Settings {
+    fn check(&self) -> Result<(), SettingsError> {
+        let g = &self.general;
+        one_of(
+            "general.open_on_start",
+            &g.open_on_start,
+            &["always", "first_run", "never"],
+        )?;
+        one_of("general.window", &g.window, &["app", "browser"])?;
+        one_of("general.theme", &g.theme, &["dark", "light", "system"])?;
+        one_of(
+            "general.notifications",
+            &g.notifications,
+            &["connections", "battery", "problems", "off"],
+        )?;
+        let c = &self.controllers;
+        one_of("controllers.presentation", &c.presentation, PRESENTATIONS)?;
+        one_of(
+            "controllers.nintendo_layout",
+            &c.nintendo_layout,
+            &["position", "label"],
+        )?;
+        one_of("controllers.joycon", &c.joycon, &["pair", "single"])?;
+        within("controllers.deadzone", c.deadzone, 0, 30)?;
+        within("controllers.rumble", c.rumble, 0, 100)?;
+        within("controllers.battery_warning", c.battery_warning, 0, 50)?;
+        within("controllers.idle_minutes", c.idle_minutes, 0, 120)?;
+        let p = &self.players;
+        within("players.slots", p.slots, 1, 8)?;
+        one_of("players.on_leave", &p.on_leave, &["keep", "close"])?;
+        one_of("players.pinned_away", &p.pinned_away, &["hold", "lend"])?;
+        let pairing = &self.pairing;
+        within("pairing.scan_seconds", pairing.scan_seconds, 5, 120)?;
+        one_of("pairing.unknown", &pairing.unknown, &["refuse", "ask"])?;
+        let r = &self.roaming;
+        within("roaming.window_ms", r.window_ms, 50, 2000)?;
+        within("roaming.margin_db", r.margin_db, 0, 30)?;
+        within("roaming.weak_dbm", r.weak_dbm, -100, -40)?;
+        within("roaming.check_ms", r.check_ms, 250, 10_000)?;
+        within("roaming.deny_s", r.deny_s, 0, 120)?;
+        let n = &self.network;
+        one_of("network.discovery", &n.discovery, &["mdns", "manual"])?;
+        within("network.port", n.port, 1024, 65_535)?;
+        within("network.keep_devices_s", n.keep_devices_s, 0, 120)?;
+        within("network.latency_warn_ms", n.latency_warn_ms, 1, 1000)?;
+        let a = &self.advanced;
+        within("advanced.usbip_port", a.usbip_port, 1, 65_535)?;
+        within("advanced.window_port", a.window_port, 1024, 65_535)?;
+        if let Some(bad) = a.passthrough.iter().find(|t| parse_ids(t).is_none()) {
+            return Err(SettingsError::Value {
+                field: "advanced.passthrough".into(),
+                problem: format!("\"{bad}\" isn't VID:PID in hex, such as 054C:0CE6"),
+            });
+        }
+        one_of(
+            "advanced.log_detail",
+            &a.log_detail,
+            &["normal", "detailed"],
+        )?;
+        within("advanced.keep_logs_days", a.keep_logs_days, 1, 365)?;
+        Ok(())
+    }
+}
+
+impl DeviceSettings {
+    fn check(&self) -> Result<(), SettingsError> {
+        if let Some(name) = &self.name {
+            if name.chars().count() > 64 || name.chars().any(char::is_control) {
+                return Err(SettingsError::Value {
+                    field: "name".into(),
+                    problem: "must be at most 64 characters, without control characters".into(),
+                });
+            }
+        }
+        one_of("presentation", &self.presentation, PRESENTATIONS)?;
+        one_of("player", &self.player, PLAYERS)?;
+        one_of("joycon", &self.joycon, &["pair", "single"])
+    }
+}
+
+/// Only the name shows at once; presentation is used when the device next
+/// connects; player numbers and Joy-Con mode aren't used yet.
+fn device_applies(patch: &Value) -> Applies {
+    let keys: Vec<&str> = patch
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    if keys.iter().any(|k| *k == "player" || *k == "joycon") {
+        Applies::Stored
+    } else if keys.contains(&"presentation") {
+        Applies::Conn
+    } else {
+        Applies::Now
+    }
+}
+
+/// The theme shows at once; the pass-through list and report reading are
+/// used when a device next connects; the rest isn't used yet.
+fn settings_applies(patch: &Value) -> Applies {
+    let mut used_now = true;
+    let mut used_at_connect = false;
+    if let Some(sections) = patch.as_object() {
+        for (section, fields) in sections {
+            for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
+                match (section.as_str(), field.as_str()) {
+                    ("general", "theme") => {}
+                    ("advanced", "passthrough" | "read_reports") => used_at_connect = true,
+                    _ => used_now = false,
+                }
+            }
+        }
+    }
+    if !used_now {
+        Applies::Stored
+    } else if used_at_connect {
+        Applies::Conn
+    } else {
+        Applies::Now
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_survive_a_round_trip_through_toml() {
+        let mut config = Config::default();
+        config
+            .devices
+            .insert("AA:BB:CC:DD:EE:FF".into(), DeviceSettings::default());
+        config.nodes.insert(
+            "2307".into(),
+            NodeSettings {
+                name: Some("Living room".into()),
+            },
+        );
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn a_partial_file_fills_in_defaults() {
+        let config = Config::from_toml("[general]\ntheme = \"light\"\n").unwrap();
+        assert_eq!(config.settings.general.theme, "light");
+        assert_eq!(config.settings.players.slots, 4);
+    }
+
+    #[test]
+    fn a_bad_file_is_refused() {
+        assert!(Config::from_toml("[general]\ntheme = \"purple\"\n").is_err());
+        assert!(Config::from_toml("[general]\ncolour = 1\n").is_err());
+    }
+
+    #[test]
+    fn settings_patches_merge_and_say_when_they_apply() {
+        let mut config = Config::default();
+        let applies = config
+            .patch_settings(&json!({"general": {"theme": "light"}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Now);
+        assert_eq!(config.settings.general.theme, "light");
+        assert!(config.settings.general.autostart, "other fields untouched");
+
+        let applies = config
+            .patch_settings(&json!({"advanced": {"passthrough": ["054C:0CE6"]}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Conn);
+        assert_eq!(config.passthrough_ids(), vec![(0x054C, 0x0CE6)]);
+
+        let applies = config
+            .patch_settings(&json!({"roaming": {"margin_db": 8}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Stored);
+    }
+
+    #[test]
+    fn bad_settings_patches_change_nothing() {
+        let mut config = Config::default();
+        let before = config.clone();
+        for patch in [
+            json!({"general": {"theme": "purple"}}),
+            json!({"general": {"colour": "red"}}),
+            json!({"players": {"slots": 0}}),
+            json!({"players": {"slots": "four"}}),
+            json!({"advanced": {"passthrough": ["nope"]}}),
+            json!("theme"),
+        ] {
+            assert!(config.patch_settings(&patch).is_err(), "{patch}");
+        }
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn device_patches_check_values_and_move_player_numbers() {
+        let mut config = Config::default();
+        let (a, _) = config.patch_device("A", &json!({"player": "1"})).unwrap();
+        assert_eq!(a.player, "1");
+        let (_, applies) = config.patch_device("B", &json!({"player": "1"})).unwrap();
+        assert_eq!(applies, Applies::Stored);
+        assert_eq!(config.device("A").player, "auto", "B took player 1");
+
+        let (named, applies) = config
+            .patch_device("A", &json!({"name": "Desk pad"}))
+            .unwrap();
+        assert_eq!(named.name.as_deref(), Some("Desk pad"));
+        assert_eq!(applies, Applies::Now);
+        let (cleared, _) = config.patch_device("A", &json!({"name": "  "})).unwrap();
+        assert_eq!(cleared.name, None);
+
+        assert!(config.patch_device("A", &json!({"player": "9"})).is_err());
+        assert!(config
+            .patch_device("A", &json!({"presentation": "ps5"}))
+            .is_err());
+        assert!(config
+            .patch_device("A", &json!({"name": "a\u{7}b"}))
+            .is_err());
+        assert!(config.patch_device("A", &json!({"colour": "red"})).is_err());
+    }
+
+    #[test]
+    fn unknown_devices_take_the_global_defaults() {
+        let mut config = Config::default();
+        config
+            .patch_settings(&json!({"controllers": {"joycon": "single"}}))
+            .unwrap();
+        assert_eq!(config.device("X").joycon, "single");
+    }
+
+    #[test]
+    fn files_are_saved_and_loaded() {
+        let dir = std::env::temp_dir().join(format!("roamba-settings-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        assert_eq!(
+            Config::load(&path).unwrap(),
+            Config::default(),
+            "missing file"
+        );
+        let mut config = Config::default();
+        config
+            .patch_settings(&json!({"general": {"theme": "system"}}))
+            .unwrap();
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

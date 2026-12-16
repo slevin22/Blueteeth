@@ -147,8 +147,11 @@ export function savedBadge(store, key, idleText) {
   if (st && st.state === 'saving') { kind = 'busy'; text = 'Saving…'; mark = h('span', { class: 'spin', 'aria-hidden': 'true' }); }
   else if (st && st.state === 'error') { kind = 'bad'; text = "Couldn't save: " + st.msg; mark = triIcon(14); }
   else if (st && st.state === 'saved' && Date.now() - st.at < 8000) {
-    const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
-    text = 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
+    if (st.applies === 'stored') text = 'Saved · not used yet';
+    else {
+      const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
+      text = 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
+    }
   }
   return h('span', { class: 'saved ' + kind, role: 'status', 'aria-live': 'polite' }, mark, text);
 }
@@ -180,9 +183,9 @@ export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }
 // Joy-Con halves merged into one controller show as one row (the L half is hidden).
 export function visibleDevices(st) {
   return st.devices.filter((d) => {
-    if (d.settings?.joycon !== 'pair' || !/^Joy-Con \(L\)/i.test(d.name || '') || !d.pair_with) return true;
+    if (d.settings?.joycon !== 'pair' || !/^Joy-Con (2 )?\(L\)/i.test(d.name || '') || !d.pair_with) return true;
     const mate = st.devices.find((x) => x.address === d.pair_with);
-    return !(mate && /^Joy-Con \(R\)/i.test(mate.name || '') && mate.settings?.joycon === 'pair');
+    return !(mate && /^Joy-Con (2 )?\(R\)/i.test(mate.name || '') && mate.settings?.joycon === 'pair');
   });
 }
 export function slotOf(st, d) {

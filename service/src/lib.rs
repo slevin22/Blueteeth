@@ -14,6 +14,8 @@
 //! - [`xbox360`]: the wired Xbox 360 controller Windows knows (XInput).
 //! - [`profile`]: how each device is presented: passthrough or a family
 //!   profile such as Xbox controllers as Xbox 360 controllers.
+//! - [`web`]: the Roamba window: settings, live state, log lines and the
+//!   local web server for the page.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -30,4 +32,5 @@ pub mod report_requests;
 pub mod server;
 pub mod tunnel;
 pub mod usbip;
+pub mod web;
 pub mod xbox360;

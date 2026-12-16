@@ -1,0 +1,702 @@
+//! What the window shows live: the nodes and devices the service has seen
+//! since it started, fed by each node's thread, and the JSON the API builds
+//! from them with the settings.
+//!
+//! Devices stay listed after they disconnect (not connected, no node) until
+//! the service stops. Everything from a node, device names included, is
+//! untrusted text: it only ever goes out as JSON strings.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::settings::Config;
+use crate::profile::switch::gen2;
+use crate::tunnel::message::{DevConnected, Transport};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// How long a rate is counted before it's worked out again.
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// A rate with nothing counted for this long is worked out from what
+/// arrived since, so it falls towards 0 when reports stop.
+const RATE_STALE: Duration = Duration::from_secs(2);
+
+/// Weight of each new latency sample in the running average.
+const LATENCY_WEIGHT: f64 = 0.05;
+
+/// Nintendo's USB vendor ID.
+const NINTENDO_VENDOR_ID: u16 = 0x057E;
+
+/// Devices a node holds when it hasn't said.
+const DEFAULT_MAX_DEVICES: u8 = 5;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// Events per second, counted over about a second.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Rate {
+    start: Option<Instant>,
+    count: u32,
+    per_s: f64,
+}
+
+/// One node.
+#[derive(Debug, Clone)]
+pub struct NodeState {
+    /// USB serial number.
+    pub serial: String,
+    /// On USB with a running tunnel.
+    pub plugged_in: bool,
+    /// Firmware version from its `HELLO`.
+    pub firmware: Option<[u8; 3]>,
+    /// Protocol version from its `HELLO`.
+    pub protocol: Option<u16>,
+    /// Devices it can hold.
+    pub max_devices: u8,
+    /// Frames from it.
+    pub frames: Rate,
+    /// Frames that couldn't be read.
+    pub dropped: u64,
+    /// Best recent round trip, µs.
+    pub round_trip_us: Option<u64>,
+    /// Its device indexes and their addresses.
+    pub devs: BTreeMap<u8, String>,
+}
+
+/// One device.
+#[derive(Debug, Clone)]
+pub struct DeviceState {
+    /// Bluetooth address, `AA:BB:CC:DD:EE:FF`.
+    pub address: String,
+    /// The name the device gives itself.
+    pub name: String,
+    /// How it's presented, from its converter.
+    pub family: String,
+    /// Connected through a node now.
+    pub connected: bool,
+    /// The node's serial, while connected.
+    pub node: Option<String>,
+    /// `classic` or `le`.
+    pub transport: &'static str,
+    /// USB vendor ID, 0 if unknown.
+    pub vendor_id: u16,
+    /// USB product ID, 0 if unknown.
+    pub product_id: u16,
+    /// The USB/IP bus ID it's exported on, while connected.
+    pub busid: Option<String>,
+    /// Input reports.
+    pub reports: Rate,
+    /// Running average of Bluetooth → service latency, µs.
+    pub latency_us: Option<f64>,
+    /// Battery, percent, where its profile knows it.
+    pub battery: Option<u8>,
+}
+
+/// A device that has just been presented.
+#[derive(Debug, Clone)]
+pub struct Presented<'a> {
+    /// What the node announced.
+    pub dev: &'a DevConnected,
+    /// The converter's family text.
+    pub family: &'a str,
+    /// The bus ID it's exported on.
+    pub busid: &'a str,
+}
+
+/// Everything live.
+#[derive(Debug, Clone, Default)]
+pub struct Model {
+    /// Nodes, in the order they were found.
+    pub nodes: Vec<NodeState>,
+    /// Devices, in the order they first connected.
+    pub devices: Vec<DeviceState>,
+}
+
+// =============================================================================
+// Public API: rates
+// =============================================================================
+
+impl Rate {
+    /// Counts one event at `now`.
+    pub fn add(&mut self, now: Instant) {
+        let start = *self.start.get_or_insert(now);
+        self.count = self.count.saturating_add(1);
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= RATE_WINDOW {
+            self.per_s = f64::from(self.count) / elapsed.as_secs_f64();
+            self.start = Some(now);
+            self.count = 0;
+        }
+    }
+
+    /// Events per second as of `now`, to one decimal.
+    #[must_use]
+    pub fn per_s(&self, now: Instant) -> f64 {
+        let Some(start) = self.start else {
+            return 0.0;
+        };
+        let elapsed = now.saturating_duration_since(start);
+        let rate = if elapsed >= RATE_STALE {
+            f64::from(self.count) / elapsed.as_secs_f64()
+        } else {
+            self.per_s
+        };
+        (rate * 10.0).round() / 10.0
+    }
+}
+
+// =============================================================================
+// Public API: changes from the node threads
+// =============================================================================
+
+impl Model {
+    fn node_mut(&mut self, serial: &str) -> &mut NodeState {
+        let index = match self.nodes.iter().position(|n| n.serial == serial) {
+            Some(index) => index,
+            None => {
+                self.nodes.push(NodeState {
+                    serial: serial.to_owned(),
+                    plugged_in: false,
+                    firmware: None,
+                    protocol: None,
+                    max_devices: DEFAULT_MAX_DEVICES,
+                    frames: Rate::default(),
+                    dropped: 0,
+                    round_trip_us: None,
+                    devs: BTreeMap::new(),
+                });
+                self.nodes.len() - 1
+            }
+        };
+        &mut self.nodes[index]
+    }
+
+    fn device_mut(&mut self, address: &str) -> Option<&mut DeviceState> {
+        self.devices.iter_mut().find(|d| d.address == address)
+    }
+
+    fn device_at(&mut self, serial: &str, dev: u8) -> Option<&mut DeviceState> {
+        let node = self.nodes.iter().find(|n| n.serial == serial)?;
+        let address = node.devs.get(&dev)?.clone();
+        self.device_mut(&address)
+    }
+
+    /// A node was found on USB and its tunnel is being opened.
+    pub fn node_found(&mut self, serial: &str) {
+        let node = self.node_mut(serial);
+        node.plugged_in = true;
+        node.frames = Rate::default();
+    }
+
+    /// A node said `HELLO`.
+    pub fn node_hello(&mut self, serial: &str, firmware: [u8; 3], protocol: u16, max_devices: u8) {
+        let node = self.node_mut(serial);
+        node.firmware = Some(firmware);
+        node.protocol = Some(protocol);
+        node.max_devices = max_devices;
+    }
+
+    /// A frame arrived from a node.
+    pub fn node_frame(&mut self, serial: &str, now: Instant) {
+        self.node_mut(serial).frames.add(now);
+    }
+
+    /// A frame from a node couldn't be read.
+    pub fn node_dropped(&mut self, serial: &str) {
+        let node = self.node_mut(serial);
+        node.dropped = node.dropped.saturating_add(1);
+    }
+
+    /// A node's best recent round trip, µs.
+    pub fn node_round_trip(&mut self, serial: &str, micros: u64) {
+        self.node_mut(serial).round_trip_us = Some(micros);
+    }
+
+    /// A node's thread stopped (unplugged or failed): its devices are gone.
+    pub fn node_stopped(&mut self, serial: &str) {
+        let node = self.node_mut(serial);
+        node.plugged_in = false;
+        node.frames = Rate::default();
+        node.round_trip_us = None;
+        let devs: Vec<u8> = node.devs.keys().copied().collect();
+        for dev in devs {
+            self.device_disconnected(serial, dev);
+        }
+    }
+
+    /// A device is presented through a node (exported, or joined a pair).
+    pub fn device_connected(&mut self, serial: &str, presented: &Presented<'_>) {
+        let dev = presented.dev;
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.serial == serial && n.devs.contains_key(&dev.dev))
+        {
+            self.device_disconnected(serial, dev.dev); // announced again
+        }
+        let address = address_text(&dev.address);
+        // The same device can't be on two nodes at once; the newest wins.
+        for node in &mut self.nodes {
+            node.devs.retain(|_, a| *a != address);
+        }
+        self.node_mut(serial).devs.insert(dev.dev, address.clone());
+        let state = DeviceState {
+            address: address.clone(),
+            name: dev.name.clone(),
+            family: presented.family.to_owned(),
+            connected: true,
+            node: Some(serial.to_owned()),
+            transport: match dev.transport {
+                Transport::Classic => "classic",
+                Transport::Le => "le",
+                Transport::Other(_) => "other",
+            },
+            vendor_id: dev.vendor_id,
+            product_id: dev.product_id,
+            busid: Some(presented.busid.to_owned()),
+            reports: Rate::default(),
+            latency_us: None,
+            battery: None,
+        };
+        match self.device_mut(&address) {
+            Some(old) => *old = state,
+            None => self.devices.push(state),
+        }
+    }
+
+    /// A device left its node.
+    pub fn device_disconnected(&mut self, serial: &str, dev: u8) {
+        if let Some(device) = self.device_at(serial, dev) {
+            device.connected = false;
+            device.node = None;
+            device.busid = None;
+            device.reports = Rate::default();
+            device.latency_us = None;
+            device.battery = None;
+        }
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) {
+            node.devs.remove(&dev);
+        }
+    }
+
+    /// An input report from a device: counts it, and keeps its latency
+    /// (µs, if the clocks are synced) and battery.
+    pub fn input_report(
+        &mut self,
+        serial: &str,
+        dev: u8,
+        now: Instant,
+        latency_us: Option<i64>,
+        battery: Option<u8>,
+    ) {
+        if let Some(device) = self.device_at(serial, dev) {
+            device.reports.add(now);
+            #[allow(clippy::cast_precision_loss)] // µs latencies are small
+            if let Some(sample) = latency_us.filter(|&l| l >= 0).map(|l| l as f64) {
+                device.latency_us = Some(
+                    device
+                        .latency_us
+                        .map_or(sample, |avg| avg + (sample - avg) * LATENCY_WEIGHT),
+                );
+            }
+            if battery.is_some() {
+                device.battery = battery;
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Public API: JSON
+// =============================================================================
+
+impl Model {
+    /// The other device exported on the same bus ID (a merged Joy-Con
+    /// pair), if any.
+    #[must_use]
+    pub fn pair_with(&self, device: &DeviceState) -> Option<&DeviceState> {
+        let busid = device.busid.as_deref().filter(|_| device.connected)?;
+        self.devices.iter().find(|other| {
+            other.address != device.address
+                && other.connected
+                && other.busid.as_deref() == Some(busid)
+                && other.node == device.node
+        })
+    }
+
+    /// The name shown for a device: the owner's, else a merged pair's, else
+    /// its own.
+    #[must_use]
+    pub fn label(&self, device: &DeviceState, config: &Config) -> String {
+        if let Some(name) = config
+            .devices
+            .get(&device.address)
+            .and_then(|s| s.name.clone())
+        {
+            return name;
+        }
+        match self.pair_with(device) {
+            Some(mate) if is_gen2(device) || is_gen2(mate) => "Joy-Con 2 (L) + (R)".into(),
+            Some(_) => "Joy-Con (L) + (R)".into(),
+            None => device.name.clone(),
+        }
+    }
+
+    /// One device as `GET /api/v1/state` lists it.
+    #[must_use]
+    pub fn device_json(&self, device: &DeviceState, config: &Config, now: Instant) -> Value {
+        let settings = serde_json::to_value(config.device(&device.address)).unwrap_or(Value::Null);
+        json!({
+            "address": device.address,
+            "name": device.name,
+            "label": self.label(device, config),
+            "family": device.family,
+            "connected": device.connected,
+            "node": device.node,
+            "transport": device.transport,
+            "vendor_id": device.vendor_id,
+            "product_id": device.product_id,
+            "busid": device.busid,
+            "pair_with": self.pair_with(device).map(|d| d.address.clone()),
+            "reports_per_s": device.reports.per_s(now),
+            "latency_ms": device.latency_us.map(|us| (us / 100.0).round() / 10.0),
+            "rssi": Value::Null,
+            "battery": device.battery,
+            "settings": settings,
+        })
+    }
+
+    /// A device by address as the API shows it; one not seen since the
+    /// service started is shown as not connected, named by its address.
+    #[must_use]
+    pub fn device_json_by_address(&self, address: &str, config: &Config, now: Instant) -> Value {
+        match self.devices.iter().find(|d| d.address == address) {
+            Some(device) => self.device_json(device, config, now),
+            None => {
+                let unseen = DeviceState {
+                    address: address.to_owned(),
+                    name: address.to_owned(),
+                    family: String::new(),
+                    connected: false,
+                    node: None,
+                    transport: "classic",
+                    vendor_id: 0,
+                    product_id: 0,
+                    busid: None,
+                    reports: Rate::default(),
+                    latency_us: None,
+                    battery: None,
+                };
+                self.device_json(&unseen, config, now)
+            }
+        }
+    }
+
+    /// `GET /api/v1/state`.
+    #[must_use]
+    pub fn state_json(&self, config: &Config, service: &Value, now: Instant) -> Value {
+        let nodes: Vec<Value> = self
+            .nodes
+            .iter()
+            .map(|n| {
+                json!({
+                    "serial": n.serial,
+                    "name": super::node_name(config, &n.serial),
+                    "plugged_in": n.plugged_in,
+                    "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),
+                    "protocol": n.protocol,
+                    "devices": n.devs.len(),
+                    "max_devices": n.max_devices,
+                    "frames_per_s": n.frames.per_s(now),
+                    "dropped": n.dropped,
+                    "round_trip_ms": n.round_trip_us.map(micros_to_ms),
+                })
+            })
+            .collect();
+        let devices: Vec<Value> = self
+            .devices
+            .iter()
+            .map(|d| self.device_json(d, config, now))
+            .collect();
+        json!({
+            "service": service,
+            "features": {
+                "settings": true,
+                "pairing": false,
+                "forget": false,
+                "signal": false,
+                "network": false,
+                "flashing": false,
+            },
+            "nodes": nodes,
+            "devices": devices,
+            "players": players_json(config),
+        })
+    }
+
+    /// `GET /api/v1/status`, the tray's view.
+    #[must_use]
+    pub fn status_json(&self, config: &Config) -> Value {
+        let nodes: Vec<Value> = self
+            .nodes
+            .iter()
+            .map(|n| {
+                json!({
+                    "serial": n.serial,
+                    "name": super::node_name(config, &n.serial),
+                    "plugged_in": n.plugged_in,
+                })
+            })
+            .collect();
+        let devices: Vec<Value> = self
+            .devices
+            .iter()
+            .map(|d| json!({"name": self.label(d, config), "node": d.node}))
+            .collect();
+        json!({"nodes": nodes, "devices": devices})
+    }
+}
+
+/// `AA:BB:CC:DD:EE:FF` from the address bytes, most significant first.
+#[must_use]
+pub fn address_text(bytes: &[u8; 6]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// µs as ms to one decimal.
+#[allow(clippy::cast_precision_loss)] // µs round trips are small
+fn micros_to_ms(micros: u64) -> f64 {
+    (micros as f64 / 100.0).round() / 10.0
+}
+
+fn is_gen2(device: &DeviceState) -> bool {
+    device.name.starts_with("Joy-Con 2")
+        || (device.vendor_id == NINTENDO_VENDOR_ID
+            && matches!(
+                gen2::model(device.product_id),
+                Some(gen2::Model::JoyConL | gen2::Model::JoyConR)
+            ))
+}
+
+/// Player slots and the device pinned to each, from the settings.
+fn players_json(config: &Config) -> Value {
+    let slots = config.settings.players.slots;
+    let mut assigned = serde_json::Map::new();
+    for slot in 1..=slots {
+        let key = slot.to_string();
+        let address = config
+            .devices
+            .iter()
+            .find(|(_, s)| s.player == key)
+            .map(|(address, _)| Value::String(address.clone()));
+        assigned.insert(key, address.unwrap_or(Value::Null));
+    }
+    json!({"slots": slots, "assigned": assigned})
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+    use crate::tunnel::message::IdSource;
+
+    fn announced(dev: u8, last: u8, name: &str, product_id: u16) -> DevConnected {
+        DevConnected {
+            dev,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, last],
+            id_source: IdSource::Unknown,
+            vendor_id: NINTENDO_VENDOR_ID,
+            product_id,
+            version: 0,
+            name: name.into(),
+            descriptor: Vec::new(),
+        }
+    }
+
+    fn connect(model: &mut Model, serial: &str, dev: &DevConnected, busid: &str) {
+        let presented = Presented {
+            dev,
+            family: "Switch Pro Controller, from Joy-Con",
+            busid,
+        };
+        model.device_connected(serial, &presented);
+    }
+
+    fn service() -> Value {
+        json!({"version": "0", "usbip": true, "started": "1970-01-01T00:00:00Z"})
+    }
+
+    #[test]
+    fn a_merged_pair_points_both_ways_and_is_labelled() {
+        let mut model = Model::default();
+        model.node_found("N1");
+        connect(
+            &mut model,
+            "N1",
+            &announced(0, 1, "Joy-Con (L)", 0x2006),
+            "1-1",
+        );
+        connect(
+            &mut model,
+            "N1",
+            &announced(1, 2, "Joy-Con (R)", 0x2007),
+            "1-1",
+        );
+        connect(
+            &mut model,
+            "N1",
+            &announced(2, 3, "Pro Controller", 0x2009),
+            "1-2",
+        );
+        let state = model.state_json(&Config::default(), &service(), Instant::now());
+        let devices = state["devices"].as_array().unwrap();
+        assert_eq!(devices[0]["pair_with"], "AA:BB:CC:DD:EE:02");
+        assert_eq!(devices[1]["pair_with"], "AA:BB:CC:DD:EE:01");
+        assert_eq!(devices[0]["label"], "Joy-Con (L) + (R)");
+        assert_eq!(devices[2]["pair_with"], Value::Null);
+        assert_eq!(devices[2]["label"], "Pro Controller");
+        assert_eq!(state["nodes"][0]["devices"], 3);
+        assert_eq!(state["nodes"][0]["name"], "Node N1");
+        assert_eq!(state["nodes"][0]["max_devices"], 5);
+    }
+
+    #[test]
+    fn joycon_2_pairs_and_owner_names() {
+        let mut model = Model::default();
+        connect(
+            &mut model,
+            "N1",
+            &announced(0, 1, "Joy-Con 2 (L)", 0),
+            "1-1",
+        );
+        connect(
+            &mut model,
+            "N1",
+            &announced(1, 2, "Joy-Con 2 (R)", 0),
+            "1-1",
+        );
+        let mut config = Config::default();
+        assert_eq!(
+            model.label(&model.devices[0], &config),
+            "Joy-Con 2 (L) + (R)"
+        );
+        config
+            .patch_device("AA:BB:CC:DD:EE:02", &json!({"name": "Desk"}))
+            .unwrap();
+        assert_eq!(model.label(&model.devices[1], &config), "Desk");
+    }
+
+    #[test]
+    fn devices_stay_listed_after_disconnecting() {
+        let mut model = Model::default();
+        connect(&mut model, "N1", &announced(0, 1, "Joy-Con (L)", 0), "1-1");
+        connect(&mut model, "N1", &announced(1, 2, "Joy-Con (R)", 0), "1-1");
+        model.device_disconnected("N1", 1);
+        let left = &model.devices[0];
+        assert_eq!(model.pair_with(left).map(|d| d.address.as_str()), None);
+        assert_eq!(model.label(left, &Config::default()), "Joy-Con (L)");
+        let right = &model.devices[1];
+        assert!(!right.connected);
+        assert_eq!(right.node, None);
+
+        model.node_stopped("N1");
+        assert!(!model.devices[0].connected);
+        assert!(!model.nodes[0].plugged_in);
+        assert_eq!(model.devices.len(), 2);
+        let status = model.status_json(&Config::default());
+        assert_eq!(status["devices"][0]["node"], Value::Null);
+        assert_eq!(status["nodes"][0]["plugged_in"], false);
+    }
+
+    #[test]
+    fn a_device_moving_node_is_listed_once() {
+        let mut model = Model::default();
+        connect(&mut model, "N1", &announced(0, 1, "Pad", 0), "1-1");
+        connect(&mut model, "N2", &announced(3, 1, "Pad", 0), "2-1");
+        assert_eq!(model.devices.len(), 1);
+        assert_eq!(model.devices[0].node.as_deref(), Some("N2"));
+        assert!(model.nodes[0].devs.is_empty());
+        model.node_stopped("N1");
+        assert!(model.devices[0].connected, "N1 stopping doesn't touch it");
+    }
+
+    #[test]
+    fn players_come_from_device_settings() {
+        let mut config = Config::default();
+        config
+            .patch_device("AA:00:00:00:00:01", &json!({"player": "2"}))
+            .unwrap();
+        config
+            .patch_device("AA:00:00:00:00:02", &json!({"player": "7"}))
+            .unwrap();
+        let players = players_json(&config);
+        assert_eq!(players["slots"], 4);
+        assert_eq!(players["assigned"]["1"], Value::Null);
+        assert_eq!(players["assigned"]["2"], "AA:00:00:00:00:01");
+        assert_eq!(
+            players["assigned"].as_object().unwrap().len(),
+            4,
+            "7 is past the slots"
+        );
+    }
+
+    #[test]
+    fn reports_latency_and_battery_are_kept() {
+        let mut model = Model::default();
+        connect(&mut model, "N1", &announced(0, 1, "Pad", 0), "1-1");
+        let start = Instant::now();
+        for i in 0..=100 {
+            let at = start + Duration::from_millis(10 * i);
+            model.input_report("N1", 0, at, Some(800), Some(60));
+        }
+        let now = start + Duration::from_millis(1000);
+        let json = model.device_json(&model.devices[0], &Config::default(), now);
+        assert_eq!(json["reports_per_s"], 101.0);
+        assert_eq!(json["latency_ms"], 0.8);
+        assert_eq!(json["battery"], 60);
+        let later = start + Duration::from_secs(10);
+        assert!(
+            model.devices[0].reports.per_s(later) < 1.0,
+            "stops count as 0"
+        );
+    }
+
+    #[test]
+    fn rates_start_at_zero() {
+        assert!(Rate::default().per_s(Instant::now()).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn unseen_devices_have_the_state_shape() {
+        let model = Model::default();
+        let json =
+            model.device_json_by_address("AA:00:00:00:00:09", &Config::default(), Instant::now());
+        assert_eq!(json["connected"], false);
+        assert_eq!(json["settings"]["player"], "auto");
+    }
+}

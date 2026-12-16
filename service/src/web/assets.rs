@@ -1,0 +1,110 @@
+//! The window's files, built into the service (no files to install, nothing
+//! read from disk at run time). They hold no data, so they need no token.
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// One file the window loads.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Asset {
+    /// Its path in the URL, such as `/pages/home.js`.
+    pub path: &'static str,
+    /// Its `Content-Type`.
+    pub content_type: &'static str,
+    /// Its text.
+    pub body: &'static str,
+}
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+
+macro_rules! asset {
+    ($path:literal, $kind:expr) => {
+        Asset {
+            path: concat!("/", $path),
+            content_type: $kind,
+            body: include_str!(concat!("../../web/", $path)),
+        }
+    };
+}
+
+/// Every file, `service/web/**`.
+pub const ASSETS: &[Asset] = &[
+    asset!("index.html", HTML),
+    asset!("app.css", CSS),
+    asset!("app.js", JS),
+    asset!("api.js", JS),
+    asset!("dom.js", JS),
+    asset!("demo.js", JS),
+    asset!("pages/add.js", JS),
+    asset!("pages/devices.js", JS),
+    asset!("pages/firmware.js", JS),
+    asset!("pages/home.js", JS),
+    asset!("pages/log.js", JS),
+    asset!("pages/network.js", JS),
+    asset!("pages/nodes.js", JS),
+    asset!("pages/players.js", JS),
+    asset!("pages/settings.js", JS),
+    asset!("pages/signal.js", JS),
+];
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// The file at `path`; `/` is `index.html`.
+#[must_use]
+pub fn find(path: &str) -> Option<&'static Asset> {
+    let path = if path == "/" { "/index.html" } else { path };
+    ASSETS.iter().find(|a| a.path == path)
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_found_with_their_types() {
+        assert_eq!(find("/").map(|a| a.path), Some("/index.html"));
+        assert_eq!(find("/pages/home.js").map(|a| a.content_type), Some(JS));
+        assert_eq!(find("/app.css").map(|a| a.content_type), Some(CSS));
+        assert!(find("/../Cargo.toml").is_none());
+        assert!(find("/pages/").is_none());
+    }
+
+    #[test]
+    fn every_web_file_is_built_in() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+        let mut on_disk = Vec::new();
+        for sub in ["", "pages"] {
+            for entry in std::fs::read_dir(dir.join(sub))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if entry.path().is_file() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    on_disk.push(if sub.is_empty() {
+                        format!("/{name}")
+                    } else {
+                        format!("/{sub}/{name}")
+                    });
+                }
+            }
+        }
+        for path in &on_disk {
+            assert!(find(path).is_some(), "{path} isn't built in");
+        }
+        assert_eq!(on_disk.len(), ASSETS.len());
+    }
+}

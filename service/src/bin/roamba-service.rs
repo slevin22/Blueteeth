@@ -12,6 +12,10 @@
 //! `--stats` prints each device's report latency every 10 s (M3b): from the
 //! report's arrival over Bluetooth to the service, and on to the USB/IP
 //! client. Set `RUST_LOG=debug` for more detail.
+//!
+//! It also serves the Roamba window (docs/gui-plan.md) on
+//! `127.0.0.1:47800`: the page, live state, the log and the settings file,
+//! which add to the command line's choices when a device connects.
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +43,10 @@ use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use roamba::tunnel::link::{self, LinkWriter};
 use roamba::tunnel::message::{DevConnected, Message, ReplyStatus};
+use roamba::web::logs::{Capture, LogRing};
+use roamba::web::model::Presented;
+use roamba::web::settings::{self, Config};
+use roamba::web::{http, token, Shared};
 
 // =============================================================================
 // Constants
@@ -82,8 +90,11 @@ struct Options {
     /// Read every input and feature report a device declares when it
     /// connects, and log them: for learning a new controller.
     read_reports: bool,
-    /// How the owner wants devices presented.
+    /// How the owner wants devices presented (from the command line; the
+    /// settings add to it at each connect).
     choices: Choices,
+    /// What the window shows, and the settings.
+    shared: Arc<Shared>,
 }
 
 /// Nodes with a running thread, by USB serial number.
@@ -294,10 +305,10 @@ fn join_pair(
     node: &str,
     dev: &DevConnected,
     outputs: &Sender<Message>,
-    options: &Options,
+    choices: &Choices,
     pairs: &Pairs,
 ) -> Option<(DeviceHandle, Converter)> {
-    let role = profile::joycon_role(dev, &options.choices)?;
+    let role = profile::joycon_role(dev, choices)?;
     let (pair, handle) = pairs.iter().find(|(pair, _)| pair.has_room(role))?;
     let converter = pair.join(dev, role, outputs.clone());
     info!(
@@ -309,6 +320,21 @@ fn join_pair(
         converter.family()
     );
     Some((handle.clone(), Converter::Switch(Box::new(converter))))
+}
+
+/// Tells the window a device is presented.
+fn show_connected(
+    options: &Options,
+    node: &str,
+    dev: &DevConnected,
+    (handle, converter): &(DeviceHandle, Converter),
+) {
+    let presented = Presented {
+        dev,
+        family: converter.family(),
+        busid: handle.busid(),
+    };
+    options.shared.model().device_connected(node, &presented);
 }
 
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
@@ -323,7 +349,7 @@ fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: 
 /// wants, plus every input and feature report with `--read-reports`.
 fn reports_to_read(dev: &DevConnected, converter: &Converter, options: &Options) -> Vec<Asked> {
     let mut wanted = converter.wanted_reports();
-    if options.read_reports {
+    if options.read_reports || options.shared.read_reports() {
         if let Ok(map) = InputMap::parse(&dev.descriptor) {
             let inputs = map.input_ids.into_iter().map(|id| (1, id));
             let features = map.feature_ids.into_iter().map(|id| (3, id));
@@ -455,8 +481,15 @@ fn run_node(
             Err(e) => break Err(e.into()),
         };
         let received = host_us();
+        options.shared.model().node_frame(node, Instant::now());
         match Message::decode(frame.kind, &frame.payload) {
             Ok(Message::Hello(hello)) => {
+                options.shared.model().node_hello(
+                    node,
+                    hello.firmware,
+                    hello.protocol_version,
+                    hello.max_devices,
+                );
                 info!(
                     "node {node}: firmware {}.{}.{}, protocol {}",
                     hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
@@ -471,12 +504,15 @@ fn run_node(
                     release(server, attach, node, dev.dev, &old, &mut pairs); // announced again
                 }
                 requests.forget(dev.dev);
-                if let Some(joined) = join_pair(node, &dev, &outputs, options, &pairs) {
+                let choices = options.shared.choices_for(&options.choices, &dev);
+                if let Some(joined) = join_pair(node, &dev, &outputs, &choices, &pairs) {
+                    show_connected(options, node, &dev, &joined);
                     devices.insert(dev.dev, joined);
                     continue;
                 }
-                match add_device(server, attach, node, &dev, outputs.clone(), &options.choices) {
+                match add_device(server, attach, node, &dev, outputs.clone(), &choices) {
                     Ok(added) => {
+                        show_connected(options, node, &dev, &added);
                         if let Some(pair) = added.1.pair() {
                             pairs.push((pair, added.0.clone()));
                         }
@@ -498,6 +534,7 @@ fn run_node(
                 if let Some(gone) = devices.remove(&dev) {
                     release(server, attach, node, dev, &gone, &mut pairs);
                 }
+                options.shared.model().device_disconnected(node, dev);
                 latency.remove(&dev);
                 requests.forget(dev);
             }
@@ -509,11 +546,15 @@ fn run_node(
                         }
                     }
                     let delivered = host_us();
-                    if let Some(arrived) = lock_sync(&sync).to_host(frame.timestamp) {
+                    let arrived = lock_sync(&sync).to_host(frame.timestamp);
+                    let tunnel = arrived.map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
+                    if let (Some(arrived), Some(tunnel)) = (arrived, tunnel) {
                         let stats = latency.entry(dev).or_default();
-                        stats.tunnel.add(i64::try_from(received).unwrap_or(i64::MAX) - arrived);
+                        stats.tunnel.add(tunnel);
                         stats.delivered.add(i64::try_from(delivered).unwrap_or(i64::MAX) - arrived);
                     }
+                    let battery = converter.battery();
+                    options.shared.model().input_report(node, dev, Instant::now(), tunnel, battery);
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),
             },
@@ -540,7 +581,11 @@ fn run_node(
                 }
             }
             Ok(Message::Pong { cookie, .. }) => {
-                lock_sync(&sync).pong_received(cookie, frame.timestamp, received);
+                let mut sync = lock_sync(&sync);
+                sync.pong_received(cookie, frame.timestamp, received);
+                if let Some(rtt) = sync.best_round_trip() {
+                    options.shared.model().node_round_trip(node, rtt);
+                }
             }
             Ok(Message::Log { level, text }) => match level {
                 1 => error!("node {node}: {text}"),
@@ -556,7 +601,10 @@ fn run_node(
                 "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
             ),
             Ok(other) => debug!("node {node}: ignoring {other:?}"),
-            Err(e) => warn!("node {node}: bad message: {e}"),
+            Err(e) => {
+                options.shared.model().node_dropped(node);
+                warn!("node {node}: bad message: {e}");
+            }
         }
     };
 
@@ -590,10 +638,12 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
         let (server, options, active) = (server.clone(), options.clone(), active.clone());
         thread::spawn(move || {
             info!("node {serial}: found");
+            options.shared.model().node_found(&serial);
             match run_node(&serial, &info, &server, &options) {
                 Ok(()) => info!("node {serial}: stopped"),
                 Err(e) => warn!("node {serial}: stopped: {e}"),
             }
+            options.shared.model().node_stopped(&serial);
             if let Ok(mut running) = active.lock() {
                 running.remove(&serial);
             }
@@ -610,7 +660,7 @@ fn parse_ids(text: &str) -> Option<(u16, u16)> {
     ))
 }
 
-fn parse_options() -> Result<Options, String> {
+fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     const USAGE: &str = "usage: roamba-service [--no-attach] [--stats] [--read-reports] \
         [--passthrough VID:PID]...";
     let mut attach = true;
@@ -641,7 +691,46 @@ fn parse_options() -> Result<Options, String> {
         stats,
         read_reports,
         choices,
+        shared,
     })
+}
+
+/// The settings file, or the defaults if it's missing or bad. A bad file is
+/// left as it is until the owner changes a setting.
+fn load_settings() -> Config {
+    let Some(path) = settings::default_path() else {
+        warn!("no place for the settings file; settings last until the service stops");
+        return Config::default();
+    };
+    match Config::load(&path) {
+        Ok(config) => {
+            info!("settings from {}", path.display());
+            config
+        }
+        Err(e) => {
+            warn!("{}: {e}; using the defaults", path.display());
+            Config::default()
+        }
+    }
+}
+
+/// Makes the window token, writes it where the tray reads it, and starts
+/// the web server. The service runs on without the window if that fails.
+fn start_window(shared: &Arc<Shared>) {
+    let token = token::generate();
+    match token::default_path() {
+        Some(path) => {
+            if let Err(e) = token::write(&path, &token) {
+                warn!("can't write the window token to {}: {e}", path.display());
+            }
+        }
+        None => warn!("no place for the window token; the tray can't open the window"),
+    }
+    let port = http::DEFAULT_PORT;
+    match http::start(shared.clone(), token, port) {
+        Ok(()) => info!("Roamba window on http://127.0.0.1:{port}/"),
+        Err(e) => error!("can't serve the Roamba window on 127.0.0.1:{port}: {e}"),
+    }
 }
 
 // =============================================================================
@@ -649,9 +738,12 @@ fn parse_options() -> Result<Options, String> {
 // =============================================================================
 
 fn main() -> Result<(), Box<dyn Error>> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let options = parse_options()?;
+    let logs = Arc::new(LogRing::default());
+    Capture::install(logs.clone())?;
+    let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
+    let options = parse_options(shared.clone())?;
     host_us(); // starts the clock
+    start_window(&shared);
 
     let server = Server::new();
     let listener = TcpListener::bind(DEFAULT_ADDRESS)?;
