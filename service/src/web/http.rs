@@ -702,6 +702,19 @@ impl Window {
                 answer.headers.push(("Retry-After", seconds.to_string()));
                 answer
             }
+            Err(SignInError::Paused(seconds)) => {
+                let minutes = seconds.div_ceil(60);
+                let mut answer = error(
+                    429,
+                    &format!(
+                        "Too many wrong codes were tried. Signing in is paused for {minutes} \
+                         minute{}; then ask the PC for a new code.",
+                        if minutes == 1 { "" } else { "s" }
+                    ),
+                );
+                answer.headers.push(("Retry-After", seconds.to_string()));
+                answer
+            }
             Err(SignInError::NoCode) => error(
                 403,
                 "No code is open. On the PC, open Roamba, then Network \u{2192} \u{201c}Sign in a phone or tablet\u{201d}.",

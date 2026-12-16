@@ -6,7 +6,10 @@
 //!   [`CODE_TRIES`] wrong tries or one right one. Only that answer holds
 //!   it; the state says only that one is open.
 //! - **Throttle.** Each address may try [`IP_TRIES`] codes per
-//!   [`IP_WINDOW`], right or wrong; more are refused (429) unread.
+//!   [`IP_WINDOW`], right or wrong; more are refused (429) unread. And
+//!   across all addresses together: [`ALL_WRONG`] failed tries within
+//!   [`ALL_WINDOW`] void the open code and pause sign-in (no new code, no
+//!   tries) for [`PAUSE`]; this PC's window shows it.
 //! - **Session.** A right code gives the browser a random 256-bit id in the
 //!   cookie [`COOKIE`] (`Secure; HttpOnly; SameSite=Strict; Path=/`, 30
 //!   days). Only its SHA-256 is kept, in [`SESSIONS_FILE`] in the secrets
@@ -26,7 +29,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -66,6 +69,16 @@ pub const IP_TRIES: u32 = 10;
 
 /// See [`IP_TRIES`].
 pub const IP_WINDOW: Duration = Duration::from_secs(600);
+
+/// Failed sign-in tries (a wrong code, or none open) from all addresses
+/// together within [`ALL_WINDOW`] that pause sign-in.
+pub const ALL_WRONG: usize = 30;
+
+/// See [`ALL_WRONG`].
+pub const ALL_WINDOW: Duration = Duration::from_secs(600);
+
+/// How long sign-in is paused after [`ALL_WRONG`].
+pub const PAUSE: Duration = Duration::from_secs(600);
 
 /// Sessions kept at most; the oldest goes when another signs in.
 pub const MAX_SESSIONS: usize = 32;
@@ -111,6 +124,9 @@ pub struct Session {
 pub enum SignInError {
     /// Too many tries from this address; try again in this many seconds.
     Throttled(u64),
+    /// Too many failed tries from all addresses together: sign-in is
+    /// paused for this many seconds.
+    Paused(u64),
     /// No code is open (none asked for, expired, used or void).
     NoCode,
     /// Wrong; this many tries are left for this code (0: it is void now).
@@ -154,6 +170,11 @@ struct Tries {
 struct Inner {
     code: Option<Code>,
     tries: HashMap<IpAddr, Tries>,
+    /// When recent failed tries were made, from any address (at most
+    /// [`ALL_WRONG`]).
+    failed: VecDeque<Instant>,
+    /// Sign-in is paused until then.
+    paused_until: Option<Instant>,
     /// `None` until read from the file.
     sessions: Option<Vec<Session>>,
     seen_saved: Option<Instant>,
@@ -255,7 +276,8 @@ impl Lan {
     /// many seconds it is valid.
     ///
     /// # Errors
-    /// [`Refused`] 409 while not listening, 500 without random numbers.
+    /// [`Refused`] 409 while not listening, 429 while sign-in is paused,
+    /// 500 without random numbers.
     pub fn open_code(&self, now: Instant) -> Result<(String, u64), Refused> {
         let mut inner = self.inner();
         if !inner.status.running {
@@ -263,6 +285,9 @@ impl Lan {
                 409,
                 "Turn on \u{201c}Open this window from phones and tablets\u{201d} first",
             ));
+        }
+        if let Some(left) = paused_s(&inner, now) {
+            return Err(refused(429, &paused_text(left)));
         }
         let digits = random_code().ok_or_else(|| refused(500, "no random numbers"))?;
         inner.code = Some(Code {
@@ -277,6 +302,12 @@ impl Lan {
     /// Voids the open code, if any.
     pub fn cancel_code(&self) {
         self.inner().code = None;
+    }
+
+    /// Seconds left of the pause after too many failed tries, if paused.
+    #[must_use]
+    pub fn paused_s(&self, now: Instant) -> Option<u64> {
+        paused_s(&self.inner(), now)
     }
 
     /// Seconds left on the open code, if one is open.
@@ -332,10 +363,13 @@ impl Lan {
             return Err(SignInError::Throttled(left.as_secs().max(1)));
         }
         tries.count += 1;
+        if let Some(left) = paused_s(&inner, now) {
+            return Err(SignInError::Paused(left));
+        }
 
         let Some(code) = inner.code.as_mut().filter(|c| c.until > now) else {
             inner.code = None;
-            return Err(SignInError::NoCode);
+            return Err(failed(&mut inner, now, SignInError::NoCode));
         };
         let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
         if !same(typed.as_bytes(), code.digits.as_bytes()) {
@@ -345,7 +379,7 @@ impl Lan {
                 inner.code = None;
                 warn!("window: a sign-in code was void after {CODE_TRIES} wrong tries");
             }
-            return Err(SignInError::Wrong(left));
+            return Err(failed(&mut inner, now, SignInError::Wrong(left)));
         }
         inner.code = None;
 
@@ -467,6 +501,7 @@ impl Lan {
         });
         if local {
             out["code_open_s"] = json!(self.code_open_s(now));
+            out["paused_s"] = json!(self.paused_s(now));
             let sessions: Vec<Value> = self
                 .sessions(wall)
                 .iter()
@@ -638,6 +673,49 @@ pub fn agent_summary(agent: &str) -> String {
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// Seconds left of the pause, if sign-in is paused at `now`.
+fn paused_s(inner: &Inner, now: Instant) -> Option<u64> {
+    let left = inner.paused_until?.saturating_duration_since(now);
+    (!left.is_zero()).then(|| left.as_secs().max(1))
+}
+
+/// What this PC's window and a refused code say while paused.
+fn paused_text(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60);
+    format!(
+        "Too many wrong sign-in codes were tried from the network. New codes can be shown again \
+         in {minutes} minute{}.",
+        if minutes == 1 { "" } else { "s" }
+    )
+}
+
+/// Notes a failed try from any address, and pauses sign-in (voiding the
+/// open code) at [`ALL_WRONG`] within [`ALL_WINDOW`]. Returns `error`, or
+/// [`SignInError::Paused`] if this try paused it.
+fn failed(inner: &mut Inner, now: Instant, error: SignInError) -> SignInError {
+    while inner
+        .failed
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= ALL_WINDOW)
+    {
+        inner.failed.pop_front();
+    }
+    inner.failed.push_back(now);
+    if inner.failed.len() < ALL_WRONG {
+        return error;
+    }
+    inner.failed.clear();
+    inner.code = None;
+    inner.paused_until = Some(now + PAUSE);
+    warn!(
+        "window: {ALL_WRONG} failed sign-in tries from the network within {} minutes; sign-in \
+         is paused for {} minutes",
+        ALL_WINDOW.as_secs() / 60,
+        PAUSE.as_secs() / 60
+    );
+    SignInError::Paused(PAUSE.as_secs())
+}
 
 fn refused(status: u16, text: &str) -> Refused {
     Refused {
@@ -845,6 +923,82 @@ mod tests {
         let later = now + IP_WINDOW;
         lan.inner().code.as_mut().unwrap().until = later + CODE_VALID;
         assert!(lan.sign_in(from, &code, None, later, wall).is_ok());
+    }
+
+    #[test]
+    fn failed_tries_from_all_addresses_together_pause_sign_in() {
+        let lan = running();
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let (code, _) = lan.open_code(now).unwrap();
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        // Each from its own address, so the per-address throttle never stops them.
+        let from = |i: usize| ip(&format!("10.1.{}.{}", i / 200, 1 + i % 200));
+        for i in 0..ALL_WRONG - 1 {
+            let result = lan.sign_in(from(i), wrong, None, now, wall);
+            assert!(
+                matches!(result, Err(SignInError::Wrong(_) | SignInError::NoCode)),
+                "{i}: {result:?}"
+            );
+            if lan.code_open_s(now).is_none() {
+                lan.open_code(now).unwrap(); // the owner keeps showing codes
+            }
+        }
+        assert_eq!(lan.paused_s(now), None);
+        let (code, _) = lan.open_code(now).unwrap();
+        // The 30th: paused, and the open code is void.
+        assert_eq!(
+            lan.sign_in(from(ALL_WRONG), wrong, None, now, wall),
+            Err(SignInError::Paused(PAUSE.as_secs()))
+        );
+        assert_eq!(lan.code_open_s(now), None);
+        assert_eq!(lan.paused_s(now), Some(PAUSE.as_secs()));
+        // No new code, and even a right one is refused meanwhile.
+        let refused = lan.open_code(now).unwrap_err();
+        assert_eq!(refused.status, 429);
+        assert!(refused.text.contains("10 minutes"), "{}", refused.text);
+        assert!(matches!(
+            lan.sign_in(ip("10.9.9.9"), &code, None, now, wall),
+            Err(SignInError::Paused(_))
+        ));
+        // The PC's window is told; another device isn't.
+        let shown = lan.json(true, true, None, now, wall);
+        assert_eq!(shown["paused_s"], json!(PAUSE.as_secs()));
+        assert!(lan
+            .json(true, false, None, now, wall)
+            .get("paused_s")
+            .is_none());
+        // After the pause, codes work again.
+        let later = now + PAUSE;
+        assert_eq!(lan.paused_s(later), None);
+        let (code, _) = lan.open_code(later).unwrap();
+        assert!(lan
+            .sign_in(ip("10.9.9.8"), &code, None, later, wall)
+            .is_ok());
+    }
+
+    #[test]
+    fn old_failures_age_out_of_the_shared_count() {
+        let lan = running();
+        let start = Instant::now();
+        let wall = SystemTime::now();
+        // 29 failures, then 10 minutes pass: the count starts again.
+        for i in 0..ALL_WRONG - 1 {
+            let from = ip(&format!("10.2.0.{}", 1 + i));
+            assert_eq!(
+                lan.sign_in(from, "123456", None, start, wall),
+                Err(SignInError::NoCode)
+            );
+        }
+        let later = start + ALL_WINDOW;
+        for i in 0..ALL_WRONG - 1 {
+            let from = ip(&format!("10.3.0.{}", 1 + i));
+            assert_eq!(
+                lan.sign_in(from, "123456", None, later, wall),
+                Err(SignInError::NoCode)
+            );
+        }
+        assert_eq!(lan.paused_s(later), None);
     }
 
     #[test]
