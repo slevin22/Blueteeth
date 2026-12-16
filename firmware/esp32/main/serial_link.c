@@ -31,6 +31,8 @@
 #include "btstack.h"
 #include "btstack_stdin.h"
 #include "driver/uart.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -254,9 +256,17 @@ static void line_on_pending(void *context)
     }
 }
 
-// A whole line (no newline), from any task.
+// A whole line (no newline), from any task. Before the run loop exists
+// (usb_link_start), straight out as text.
+static volatile bool line_loop_ready;
+
 static void line_queue_add(const char *text, size_t length)
 {
+    if (!line_loop_ready) {
+        line_write_raw(text, length);
+        line_write_raw("\r\n", 2);
+        return;
+    }
     xSemaphoreTake(line_lock, portMAX_DELAY);
     if (line_queue_used + length + 1 <= sizeof line_queue) {
         memcpy(&line_queue[line_queue_used], text, length);
@@ -348,6 +358,7 @@ void usb_link_wait_for_console(uint32_t timeout_ms)
 
 void usb_link_start(void)
 {
+    line_loop_ready = true;
     xTaskCreate(link_rx_task, "link_rx", 3072, NULL, tskIDLE_PRIORITY + 5, NULL);
 }
 
@@ -398,5 +409,8 @@ void usb_link_print_status(void)
            link_active ? "service talking" : "waiting for the service",
            (unsigned long)link_bytes_in, (unsigned long)link_bytes_out,
            (unsigned long)link_junk);
+    printf("[mem] %lu bytes free, %lu at the lowest, largest block %lu\n",
+           (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
+           (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     tunnel_node_print_status();
 }

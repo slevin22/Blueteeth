@@ -19,8 +19,12 @@
 #error "Unknown ESP32 board: set ROAMBT_ESP32_BOARD (main/boards.h)"
 #endif
 
-// The link's line speed once the node runs (the bootloader and boot ROM use
-// 115200). The service opens serial nodes at this speed.
-#define BOARD_LINK_BAUD 921600
+// The link's line speed. 115200 for every board for now: the service opens
+// serial nodes at it, and the ATOM U's USB-serial path garbles anything faster
+// (tested 2026-12-16 at 460800 and 921600: bits flipped both ways; esptool
+// can't flash it faster either). With an FTDI chip each frame is padded to
+// a full USB packet so it goes at once (serial_link.c), which at 115200 costs
+// ~5.4 ms of line time a frame: plenty for a few controllers.
+#define BOARD_LINK_BAUD 115200
 
 #endif
