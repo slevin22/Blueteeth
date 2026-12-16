@@ -1,0 +1,277 @@
+//! Nintendo Switch controllers, presented as a wired Pro Controller
+//! (057E:2009), which Steam and SDL drive with gyro, rumble and lights
+//! (research `docs/research/controllers-nintendo.md`).
+//!
+//! - A Pro Controller is presented as itself, wired.
+//! - Joy-Con (L) and (R) on the same node become one Pro Controller: the
+//!   first to connect is exported at once, and the other joins it. Either
+//!   can leave and come back; the controller goes when both have.
+//!
+//! [`link`] runs each controller's Bluetooth side (init, subcommands,
+//! rumble); [`pro`] is the virtual wired Pro Controller.
+
+pub mod link;
+pub mod pro;
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use super::playstation::lock;
+use crate::descriptors::DescriptorError;
+use crate::device::VirtualDevice;
+use crate::tunnel::message::{DevConnected, IdSource, Message};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// Nintendo's USB-IF vendor ID.
+pub const NINTENDO_VENDOR_ID: u16 = 0x057E;
+const JOYCON_L: u16 = 0x2006;
+const JOYCON_R: u16 = 0x2007;
+/// The Pro Controller, over Bluetooth and USB.
+pub const PRO_CONTROLLER: u16 = 0x2009;
+
+/// Rumble that doesn't move the motors, for both actuators.
+pub const NEUTRAL_RUMBLE: [u8; 8] = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
+
+/// Report IDs.
+#[rustfmt::skip]
+pub(crate) mod report {
+    /// Input: full state with motion, about every 8-15 ms.
+    pub const FULL           : u8 = 0x30;
+    /// Input: state and a subcommand reply.
+    pub const REPLY          : u8 = 0x21;
+    /// Input: Bluetooth's default, buttons only.
+    pub const SIMPLE         : u8 = 0x3F;
+    /// Output: rumble and a subcommand.
+    pub const RUMBLE_AND_SUB : u8 = 0x01;
+    /// Output: rumble only.
+    pub const RUMBLE         : u8 = 0x10;
+    /// Output and its reply: USB-only commands.
+    pub const USB_COMMAND    : u8 = 0x80;
+    pub const USB_REPLY      : u8 = 0x81;
+}
+
+/// Subcommands (research §2.3).
+#[rustfmt::skip]
+pub(crate) mod sub {
+    pub const PAIRING           : u8 = 0x01;
+    pub const DEVICE_INFO       : u8 = 0x02;
+    pub const INPUT_MODE        : u8 = 0x03;
+    pub const TRIGGER_TIME      : u8 = 0x04;
+    pub const HCI_STATE         : u8 = 0x06;
+    pub const SHIPMENT          : u8 = 0x08;
+    pub const SPI_READ          : u8 = 0x10;
+    pub const PLAYER_LIGHTS     : u8 = 0x30;
+    pub const HOME_LIGHT        : u8 = 0x38;
+    pub const IMU               : u8 = 0x40;
+    pub const IMU_SENSITIVITY   : u8 = 0x41;
+    pub const IMU_READ_REGISTER : u8 = 0x43;
+    pub const VIBRATION         : u8 = 0x48;
+    pub const BATTERY_VOLTAGE   : u8 = 0x50;
+}
+
+/// Reply ACK bytes.
+#[rustfmt::skip]
+pub(crate) mod ack {
+    /// Set in every positive reply.
+    pub const OK          : u8 = 0x80;
+    pub const DEVICE_INFO : u8 = 0x82;
+    pub const SPI_READ    : u8 = 0x90;
+}
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// Which part of the presented Pro Controller a Bluetooth controller is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// A Pro Controller: all of it.
+    Whole,
+    /// Joy-Con (L): the left half.
+    Left,
+    /// Joy-Con (R): the right half.
+    Right,
+}
+
+/// A Joy-Con pair's presented controller, which the other Joy-Con can join.
+#[derive(Debug, Clone)]
+pub struct Pair(Arc<Mutex<pro::Pad>>);
+
+/// Converts one Switch controller's reports.
+#[derive(Debug)]
+pub struct Converter {
+    pad: Arc<Mutex<pro::Pad>>,
+    role: Role,
+    dev: u8,
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// The part of a Pro Controller `dev` is, if it's a Switch controller this
+/// profile presents. Without a device ID, the names the controllers give
+/// themselves are used.
+pub fn role(dev: &DevConnected) -> Option<Role> {
+    let product = if dev.id_source == IdSource::Unknown || dev.vendor_id != NINTENDO_VENDOR_ID {
+        match dev.name.as_str() {
+            "Joy-Con (L)" => JOYCON_L,
+            "Joy-Con (R)" => JOYCON_R,
+            "Pro Controller" => PRO_CONTROLLER,
+            _ => return None,
+        }
+    } else {
+        dev.product_id
+    };
+    match product {
+        JOYCON_L => Some(Role::Left),
+        JOYCON_R => Some(Role::Right),
+        PRO_CONTROLLER => Some(Role::Whole),
+        _ => None,
+    }
+}
+
+/// The virtual wired Pro Controller for `dev` and its converter. Starts the
+/// controller's init.
+///
+/// # Errors
+/// [`DescriptorError`] only if the built-in descriptors are inconsistent.
+pub fn build(
+    dev: &DevConnected,
+    role: Role,
+    outputs: Sender<Message>,
+) -> Result<(VirtualDevice, Converter), DescriptorError> {
+    let pad = Arc::new(Mutex::new(pro::Pad::new(role != Role::Whole)));
+    let device = pro::device(dev, pad.clone())?;
+    let converter = Pair(pad).join(dev, role, outputs);
+    Ok((device, converter))
+}
+
+impl Pair {
+    /// Whether a Joy-Con with `role` can join.
+    pub fn has_room(&self, role: Role) -> bool {
+        lock(&self.0).has_room(role)
+    }
+
+    /// Adds `dev` as `role` and starts its init.
+    pub fn join(&self, dev: &DevConnected, role: Role, outputs: Sender<Message>) -> Converter {
+        lock(&self.0).join(role, dev.dev, dev.address, outputs, Instant::now());
+        Converter {
+            pad: self.0.clone(),
+            role,
+            dev: dev.dev,
+        }
+    }
+
+    /// Whether no controller is left in it.
+    pub fn is_empty(&self) -> bool {
+        lock(&self.0).is_empty()
+    }
+
+    /// Whether `other` is the same presented controller.
+    pub fn same(&self, other: &Pair) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Converter {
+    /// The USB endpoint and report for a Bluetooth input report, if any.
+    pub fn input(&mut self, bt: &[u8]) -> Option<(u8, Vec<u8>)> {
+        lock(&self.pad)
+            .input(self.role, bt, Instant::now())
+            .map(|usb| (pro::IN_ENDPOINT, usb))
+    }
+
+    /// Sends what is due to the controller.
+    pub fn tick(&mut self, now: Instant) {
+        lock(&self.pad).pump(self.role, now);
+    }
+
+    /// When [`Self::tick`] next has something to do.
+    pub fn wake_at(&self) -> Option<Instant> {
+        lock(&self.pad).wake_at(self.role)
+    }
+
+    /// The controller is gone. Returns whether the presented controller has
+    /// nothing left and should be removed.
+    pub fn leave(&self) -> bool {
+        let mut pad = lock(&self.pad);
+        pad.leave(self.dev);
+        pad.is_empty()
+    }
+
+    /// The Joy-Con pair this is part of, if it's a Joy-Con.
+    pub fn pair(&self) -> Option<Pair> {
+        (self.role != Role::Whole).then(|| Pair(self.pad.clone()))
+    }
+
+    /// Short name of the presentation, for logs.
+    pub fn family(&self) -> &'static str {
+        match self.role {
+            Role::Whole => "Switch Pro Controller",
+            Role::Left | Role::Right => "Switch Pro Controller, from Joy-Con",
+        }
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::tunnel::message::Transport;
+
+    pub fn switch_dev(dev: u8, product_id: u16, name: &str) -> DevConnected {
+        DevConnected {
+            dev,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x98, 0xB6, 0xE9, 0x00, 0x00, dev],
+            id_source: IdSource::UsbIf,
+            vendor_id: NINTENDO_VENDOR_ID,
+            product_id,
+            version: 0x0001,
+            name: name.to_owned(),
+            descriptor: vec![0x05, 0x01, 0x09, 0x04, 0xA1, 0x01, 0xC0],
+        }
+    }
+
+    #[test]
+    fn roles_come_from_ids_or_names() {
+        assert_eq!(role(&switch_dev(1, 0x2009, "x")), Some(Role::Whole));
+        assert_eq!(role(&switch_dev(1, 0x2006, "x")), Some(Role::Left));
+        assert_eq!(role(&switch_dev(1, 0x2007, "x")), Some(Role::Right));
+        assert_eq!(role(&switch_dev(1, 0x2017, "x")), None);
+        let mut unnamed = switch_dev(1, 0, "Joy-Con (R)");
+        unnamed.id_source = IdSource::Unknown;
+        assert_eq!(role(&unnamed), Some(Role::Right));
+    }
+
+    #[test]
+    fn a_pair_fills_and_empties() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let left = switch_dev(1, JOYCON_L, "Joy-Con (L)");
+        let (_device, converter) = build(&left, Role::Left, tx.clone()).unwrap();
+        let pair = converter.pair().unwrap();
+        assert!(!pair.has_room(Role::Left));
+        assert!(pair.has_room(Role::Right));
+        let right = pair.join(&switch_dev(2, JOYCON_R, "Joy-Con (R)"), Role::Right, tx);
+        assert!(!pair.has_room(Role::Right));
+        assert!(pair.same(&right.pair().unwrap()));
+        assert!(!converter.leave());
+        assert!(pair.has_room(Role::Left));
+        assert!(right.leave());
+        assert!(pair.is_empty());
+    }
+}

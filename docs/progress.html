@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roamba controller progress</title>
+<meta name="claude:search" content="A progress page for the controller support work on a Bluetooth controller relay project. It lists the eight planned controller steps with their status, the current step's tasks, recent commits and the hardware tests waiting for the owner. Styled like a ruled planning-office table.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#111,#eee9e2);--panel:light-dark(#fff,#221f1c);--rule:light-dark(#cfcac2,#3a3531);--muted:light-dark(#5d5750,#a89f95);--acc:#c8371e;--ok:light-dark(#2f6b3a,#7fc28b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:32px 20px 56px}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 8px;font-weight:700}
+h2{font-size:22px;margin:40px 0 12px}
+.lede{color:var(--muted);margin:0 0 24px;max-width:70ch}
+.lede b{color:var(--ink)}
+.meter{display:flex;height:14px;background:var(--panel);border:1px solid var(--rule);margin:0 0 28px}
+.meter span{background:var(--ink)}.meter i{background:var(--acc)}
+table{width:100%;border-collapse:collapse;background:var(--panel)}
+th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-size:13px;color:var(--muted);font-weight:600;border-bottom:2px solid var(--ink)}
+td.n{font-weight:700;width:3em}
+.s{font-weight:600;white-space:nowrap}
+.done{color:var(--ok)}.now{color:var(--acc)}.wait{color:var(--muted)}
+tr.cur td{background:light-dark(#fbeee9,#2b1f1b)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:24px}
+ul{margin:0;padding:0;list-style:none;background:var(--panel)}
+li{padding:10px 14px;border-bottom:1px solid var(--rule)}
+code{font-size:14px;overflow-wrap:anywhere}
+small{color:var(--muted);font-size:13px}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head><body><main>
+<h1>Controllers: 5 of 8 steps done</h1>
+<p class="lede">Step 5 (Switch) is committed; <b>your Joy-Con pair test is ready</b>. Next: <b>step 6, Steam controllers</b>. Updated <b id="upd">2026-12-15, after step 5</b>.</p>
+<div class="meter" aria-hidden="true"><span style="width:62.5%"></span><i style="width:3%"></i></div>
+
+<table class="stack">
+<thead><tr><th>#</th><th>Step</th><th>Status</th><th>Notes</th></tr></thead>
+<tbody id="steps"></tbody>
+</table>
+
+<div class="cols">
+<section><h2>Step 5 tasks (done)</h2><ul id="tasks"></ul></section>
+<section><h2>Tests waiting for you</h2><ul id="tests"></ul></section>
+</div>
+
+<h2>Commits</h2>
+<ul id="commits"></ul>
+<p><small>Updated by Claude as each step lands. Reload to see the latest.</small></p>
+</main>
+<script>
+{
+const S={done:['Done','done'],now:['In progress','now'],wait:['Not started','wait']};
+const steps=[
+[1,'Xbox, every firmware','done','Checked on your Xbox Series controller: all buttons, triggers and sticks.'],
+[2,'Reading reports through the tunnel (GET_REPORT)','done','Firmware 0.5. Bluetooth LE checked; Classic check waits for you.'],
+[3,'Generic gamepads as Xbox 360','done','Unit-tested only (no generic pad to hand).'],
+[4,'PlayStation: DS4, DualSense, Edge','done','Presented as the wired pads. Unit-tested only.'],
+[5,'Switch Pro and Joy-Con pair','done','Presented as a wired Pro Controller; a Joy-Con pair merges into one. Waiting for your Joy-Con test.'],
+[6,'Steam controllers','now','Starting: reading the research.'],
+[7,'Joy-Con 2 and Switch 2 Pro','wait','Needs new node firmware (custom BLE GATT client).'],
+[8,'Wii U Pro as Xbox 360','wait','']];
+const tasks=[
+['done','Virtual devices can send reports of their own (for USB-only replies)'],
+['done','Bluetooth driver: init, flash cache, rate-limited subcommands and rumble'],
+['done','Virtual wired Pro Controller and Joy-Con merge'],
+['done','Service wiring: pairing Joy-Cons, removal, wake timer'],
+['done','Tests, lint, docs, commit']];
+const tests=[
+['Joy-Con pair (ready now)','Steps in docs/tests/switch.md: pair L then R, check Steam sees one Pro Controller (step 5)'],
+['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
+['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
+const commits=[
+['NEW','Switch Pro Controller and Joy-Con pairs work as a wired Pro Controller'],
+['80fe00b','PlayStation controllers work as their wired versions'],
+['1286df4','Generic gamepads work as Xbox 360 controllers'],
+['abbc32e','Read reports from devices through the tunnel (GET_REPORT)'],
+['43409c2','Xbox profile reads every Xbox controller firmware']];
+const e=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+document.getElementById('steps').innerHTML=steps.map(([n,t,s,x])=>`<tr class="${s=='now'?'cur':''}"><td class="n">${n}</td><td>${e(t)}</td><td class="s ${S[s][1]}">${S[s][0]}</td><td>${e(x)}</td></tr>`).join('');
+document.getElementById('tasks').innerHTML=tasks.map(([s,t])=>`<li><span class="s ${S[s][1]}">${S[s][0]}</span> · ${e(t)}</li>`).join('');
+document.getElementById('tests').innerHTML=tests.map(([a,b])=>`<li><b>${e(a)}</b><br><small>${e(b)}</small></li>`).join('');
+document.getElementById('commits').innerHTML=commits.map(([h,m])=>`<li><code>${h}</code> ${e(m)}</li>`).join('');
+}
+</script>
+</body></html>

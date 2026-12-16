@@ -11,6 +11,8 @@
 //!   controller (XInput).
 //! - [`playstation`]: DualShock 4, DualSense and DualSense Edge, presented
 //!   as their wired selves.
+//! - [`switch`]: Switch Pro Controller and Joy-Con pairs, presented as a
+//!   wired Pro Controller.
 //! - [`generic`]: other standard gamepads, also presented as an Xbox 360
 //!   controller.
 //!
@@ -20,6 +22,7 @@
 pub mod generic;
 mod pad;
 pub mod playstation;
+pub mod switch;
 pub mod xbox;
 
 // =============================================================================
@@ -27,6 +30,7 @@ pub mod xbox;
 // =============================================================================
 
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
@@ -50,6 +54,8 @@ pub enum Converter {
     Ds4(Box<playstation::ds4::Converter>),
     /// A DualSense's Bluetooth reports become the wired DualSense's.
     DualSense(Box<playstation::dualsense::Converter>),
+    /// A Switch controller's reports become a wired Pro Controller's.
+    Switch(Box<switch::Converter>),
 }
 
 /// The owner's choices about how devices are presented.
@@ -83,6 +89,39 @@ impl Converter {
             Self::Generic(converter) => converter.input(&report),
             Self::Ds4(converter) => converter.input(&report),
             Self::DualSense(converter) => converter.input(&report),
+            Self::Switch(converter) => converter.input(&report),
+        }
+    }
+
+    /// Does what is due without waiting for input (sending queued output).
+    pub fn tick(&mut self, now: Instant) {
+        if let Self::Switch(converter) = self {
+            converter.tick(now);
+        }
+    }
+
+    /// When [`Self::tick`] next has something to do, if ever.
+    pub fn wake_at(&self) -> Option<Instant> {
+        match self {
+            Self::Switch(converter) => converter.wake_at(),
+            _ => None,
+        }
+    }
+
+    /// The device is gone. Returns whether its virtual device should go
+    /// too: false while another device (the other Joy-Con) still uses it.
+    pub fn leave(&self) -> bool {
+        match self {
+            Self::Switch(converter) => converter.leave(),
+            _ => true,
+        }
+    }
+
+    /// The Joy-Con pair this device is part of, if any.
+    pub fn pair(&self) -> Option<switch::Pair> {
+        match self {
+            Self::Switch(converter) => converter.pair(),
+            _ => None,
         }
     }
 
@@ -90,7 +129,7 @@ impl Converter {
     /// report type and ID. Their answers go to [`Self::report_reply`].
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
         match self {
-            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) => Vec::new(),
+            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) | Self::Switch(_) => Vec::new(),
             Self::Ds4(converter) => converter.wanted_reports(),
             Self::DualSense(converter) => converter.wanted_reports(),
         }
@@ -106,7 +145,7 @@ impl Converter {
         report: &[u8],
     ) {
         match self {
-            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) => {
+            Self::Passthrough | Self::Xbox(_) | Self::Generic(_) | Self::Switch(_) => {
                 let _ = (report_type, report_id, status, report);
             }
             Self::Ds4(converter) => {
@@ -130,6 +169,7 @@ impl Converter {
             Self::Generic(_) => "Xbox 360 controller, from a generic gamepad",
             Self::Ds4(_) => "DualShock 4",
             Self::DualSense(_) => "DualSense",
+            Self::Switch(converter) => converter.family(),
         }
     }
 }
@@ -146,11 +186,7 @@ pub fn build(
     outputs: Sender<Message>,
     choices: &Choices,
 ) -> Result<Presented, DescriptorError> {
-    let chosen_passthrough = dev.id_source != IdSource::Unknown
-        && choices
-            .passthrough
-            .contains(&(dev.vendor_id, dev.product_id));
-    if !chosen_passthrough {
+    if !chosen_passthrough(dev, choices) {
         if let Some(converter) = xbox::Converter::for_device(dev) {
             return Ok(Presented {
                 device: xbox::device(dev, outputs)?,
@@ -171,6 +207,13 @@ pub fn build(
                 converter: Converter::DualSense(Box::new(converter)),
             });
         }
+        if let Some(role) = switch::role(dev) {
+            let (device, converter) = switch::build(dev, role, outputs)?;
+            return Ok(Presented {
+                device,
+                converter: Converter::Switch(Box::new(converter)),
+            });
+        }
         if let Some(converter) = generic::Converter::for_device(dev) {
             return Ok(Presented {
                 device: generic::device(dev)?,
@@ -182,4 +225,21 @@ pub fn build(
         device: passthrough::build(dev, outputs)?,
         converter: Converter::Passthrough,
     })
+}
+
+/// The Joy-Con half a newly connected device can fill in an existing pair,
+/// if it's a Joy-Con the owner hasn't chosen to pass through.
+pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role> {
+    if chosen_passthrough(dev, choices) {
+        return None;
+    }
+    switch::role(dev).filter(|role| *role != switch::Role::Whole)
+}
+
+/// Whether the owner chose to pass `dev` through as it is.
+fn chosen_passthrough(dev: &DevConnected, choices: &Choices) -> bool {
+    dev.id_source != IdSource::Unknown
+        && choices
+            .passthrough
+            .contains(&(dev.vendor_id, dev.product_id))
 }

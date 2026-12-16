@@ -327,22 +327,29 @@ fn run_urb_loop(stream: &mut TcpStream, entry: &ExportedSlot) -> Result<(), Serv
     loop {
         let command = usbip::read_command(stream)?;
         let mut slot = entry.lock()?;
-        let message = match command {
-            Command::Submit(submit) => match slot.device.submit(submit) {
-                Some(reply) => usbip::encode_submit_reply(&reply),
-                None => continue,
-            },
+        let mut messages = Vec::new();
+        match command {
+            Command::Submit(submit) => {
+                if let Some(reply) = slot.device.submit(submit) {
+                    messages.push(usbip::encode_submit_reply(&reply));
+                }
+                for reply in slot.device.take_completed() {
+                    messages.push(usbip::encode_submit_reply(&reply));
+                }
+            }
             Command::Unlink(unlink) => {
                 let status = if slot.device.unlink(unlink.unlink_seqnum) {
                     code::STATUS_UNLINKED
                 } else {
                     code::STATUS_OK
                 };
-                usbip::encode_unlink_reply(unlink.seqnum, status)
+                messages.push(usbip::encode_unlink_reply(unlink.seqnum, status));
             }
-        };
+        }
         if let Some(client) = slot.client.as_mut() {
-            usbip::write_message(client, &message)?;
+            for message in &messages {
+                usbip::write_message(client, message)?;
+            }
         }
     }
 }

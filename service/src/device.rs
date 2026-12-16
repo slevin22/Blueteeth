@@ -199,6 +199,13 @@ pub trait DeviceHandler: Send {
             data.len()
         );
     }
+
+    /// Input reports the device sends on its own, such as replies to the
+    /// host's output: IN endpoint number and report. Collected after every
+    /// request the host makes.
+    fn take_input(&mut self) -> Vec<(u8, Vec<u8>)> {
+        Vec::new()
+    }
 }
 
 /// Everything fixed about a device: its descriptors.
@@ -242,6 +249,8 @@ pub struct VirtualDevice {
     in_endpoints: HashMap<u8, InEndpointQueue>,
     out_endpoints: Vec<u8>,
     hid_state: HashMap<u8, HidInterfaceState>,
+    /// IN URBs completed by the handler's own input, not yet sent.
+    completed: Vec<SubmitReply>,
 }
 
 impl std::fmt::Debug for VirtualDevice {
@@ -302,6 +311,7 @@ impl VirtualDevice {
             in_endpoints,
             out_endpoints,
             hid_state,
+            completed: Vec::new(),
         }
     }
 
@@ -328,17 +338,35 @@ impl VirtualDevice {
 
     /// Handles one `CMD_SUBMIT`. Returns the reply to send now, or `None` if
     /// the URB is queued until [`push_input`](Self::push_input) completes it.
+    ///
+    /// Input the device sent on its own while handling the command
+    /// ([`DeviceHandler::take_input`]) is delivered too: URBs it completed
+    /// come from [`take_completed`](Self::take_completed), to send after this
+    /// reply.
     pub fn submit(&mut self, command: SubmitCommand) -> Option<SubmitReply> {
         let endpoint = u8::try_from(command.endpoint).unwrap_or(u8::MAX);
-        if endpoint == 0 {
-            return Some(self.control(&command));
-        }
-        match command.direction {
-            Direction::In => {
-                self.queue_in(endpoint, command.seqnum, command.transfer_buffer_length)
+        let reply = if endpoint == 0 {
+            Some(self.control(&command))
+        } else {
+            match command.direction {
+                Direction::In => {
+                    self.queue_in(endpoint, command.seqnum, command.transfer_buffer_length)
+                }
+                Direction::Out => Some(self.interrupt_out(endpoint, &command)),
             }
-            Direction::Out => Some(self.interrupt_out(endpoint, &command)),
+        };
+        for (endpoint, report) in self.handler.take_input() {
+            if let Some(done) = self.push_input(endpoint, report) {
+                self.completed.push(done);
+            }
         }
+        reply
+    }
+
+    /// IN URBs completed by the device's own input during
+    /// [`submit`](Self::submit), oldest first.
+    pub fn take_completed(&mut self) -> Vec<SubmitReply> {
+        std::mem::take(&mut self.completed)
     }
 
     /// Delivers one input report on IN endpoint `endpoint` (number without
@@ -382,6 +410,7 @@ impl VirtualDevice {
             queue.pending.clear();
             queue.buffered.clear();
         }
+        self.completed.clear();
         self.active_configuration = 0;
     }
 
@@ -568,6 +597,7 @@ mod tests {
     struct Recorded {
         out: Vec<(u8, Vec<u8>)>,
         set_reports: Vec<(u8, ReportType, u8, Vec<u8>)>,
+        echoed: usize,
     }
 
     struct RecordingHandler(Arc<Mutex<Recorded>>);
@@ -575,6 +605,17 @@ mod tests {
     impl DeviceHandler for RecordingHandler {
         fn interrupt_out(&mut self, endpoint: u8, data: &[u8]) {
             self.0.lock().unwrap().out.push((endpoint, data.to_vec()));
+        }
+
+        /// Echoes interrupt OUT data back on IN endpoint 1.
+        fn take_input(&mut self) -> Vec<(u8, Vec<u8>)> {
+            let mut recorded = self.0.lock().unwrap();
+            let echoed = recorded.out.len() - recorded.echoed;
+            recorded.echoed = recorded.out.len();
+            recorded.out[recorded.out.len() - echoed..]
+                .iter()
+                .map(|(_, data)| (1, data.clone()))
+                .collect()
         }
 
         fn set_report(
@@ -818,6 +859,32 @@ mod tests {
             device.push_input(1, vec![1]).is_none(),
             "the unlinked URB must not complete"
         );
+    }
+
+    #[test]
+    fn handler_input_completes_a_waiting_urb_after_the_reply() {
+        let (mut device, _) = device();
+        assert!(device
+            .submit(interrupt(1, 1, Direction::In, 8, vec![]))
+            .is_none());
+        let reply = device
+            .submit(interrupt(2, 2, Direction::Out, 2, vec![0x80, 0x02]))
+            .unwrap();
+        assert_eq!(reply.seqnum, 2);
+        let completed = device.take_completed();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(
+            (completed[0].seqnum, completed[0].in_data.clone()),
+            (1, vec![0x80, 0x02])
+        );
+        assert!(device.take_completed().is_empty());
+        // With no URB waiting, the next one gets it.
+        device.submit(interrupt(3, 2, Direction::Out, 1, vec![0x05]));
+        assert!(device.take_completed().is_empty());
+        let reply = device
+            .submit(interrupt(4, 1, Direction::In, 8, vec![]))
+            .unwrap();
+        assert_eq!(reply.in_data, vec![0x05]);
     }
 
     #[test]

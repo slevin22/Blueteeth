@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, warn};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
+use roamba::profile::switch::Pair;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
@@ -261,6 +262,54 @@ fn add_device(
     Ok((handle, presented.converter))
 }
 
+/// Joy-Con pairs on a node and the device each is exported as.
+type Pairs = Vec<(Pair, DeviceHandle)>;
+
+/// A device has gone: removes its virtual device unless another device
+/// (the other Joy-Con of a pair) still uses it.
+fn release(
+    server: &Server,
+    attach: &Attach,
+    node: &str,
+    dev: u8,
+    (handle, converter): &(DeviceHandle, Converter),
+    pairs: &mut Pairs,
+) {
+    if converter.leave() {
+        if let Some(pair) = converter.pair() {
+            pairs.retain(|(p, _)| !p.same(&pair));
+        }
+        remove_device(server, attach, node, dev, handle);
+    } else {
+        info!(
+            "node {node} dev {dev}: left {}; the other Joy-Con keeps it",
+            handle.busid()
+        );
+    }
+}
+
+/// Adds a Joy-Con to a pair on this node that has room for it, if any.
+fn join_pair(
+    node: &str,
+    dev: &DevConnected,
+    outputs: &Sender<Message>,
+    options: &Options,
+    pairs: &Pairs,
+) -> Option<(DeviceHandle, Converter)> {
+    let role = profile::joycon_role(dev, &options.choices)?;
+    let (pair, handle) = pairs.iter().find(|(pair, _)| pair.has_room(role))?;
+    let converter = pair.join(dev, role, outputs.clone());
+    info!(
+        "node {node} dev {}: {} \"{}\" joined {} ({})",
+        dev.dev,
+        address(&dev.address),
+        dev.name,
+        handle.busid(),
+        converter.family()
+    );
+    Some((handle.clone(), Converter::Switch(Box::new(converter))))
+}
+
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
     info!("node {node} dev {dev}: removing {}", handle.busid());
     attach.detach(handle.busid());
@@ -338,6 +387,7 @@ fn run_node(
     thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync));
 
     let mut devices: HashMap<u8, (DeviceHandle, Converter)> = HashMap::new();
+    let mut pairs: Pairs = Vec::new();
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -375,7 +425,14 @@ fn run_node(
                 );
             }
         }
+        for (_, converter) in devices.values_mut() {
+            if converter.wake_at().is_some_and(|at| at <= now) {
+                converter.tick(now);
+            }
+        }
+        let wake = devices.values().filter_map(|(_, c)| c.wake_at()).min();
         let wait = next_ping.min(next_stats).min(now + READ_WAIT);
+        let wait = wake.map_or(wait, |at| wait.min(at.max(now)));
         let frame = match reader.next(wait) {
             Ok(Some(frame)) => frame,
             Ok(None) => continue,
@@ -394,12 +451,19 @@ fn run_node(
                 }
             }
             Ok(Message::DevConnected(dev)) => {
-                if let Some((old, _)) = devices.remove(&dev.dev) {
-                    remove_device(server, attach, node, dev.dev, &old); // announced again
+                if let Some(old) = devices.remove(&dev.dev) {
+                    release(server, attach, node, dev.dev, &old, &mut pairs); // announced again
                 }
                 requests.forget(dev.dev);
+                if let Some(joined) = join_pair(node, &dev, &outputs, options, &pairs) {
+                    devices.insert(dev.dev, joined);
+                    continue;
+                }
                 match add_device(server, attach, node, &dev, outputs.clone(), &options.choices) {
                     Ok(added) => {
+                        if let Some(pair) = added.1.pair() {
+                            pairs.push((pair, added.0.clone()));
+                        }
                         let wanted = reports_to_read(&dev, &added.1, options);
                         if can_get_reports {
                             for asked in wanted {
@@ -415,8 +479,8 @@ fn run_node(
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
                 info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
-                if let Some((handle, _)) = devices.remove(&dev) {
-                    remove_device(server, attach, node, dev, &handle);
+                if let Some(gone) = devices.remove(&dev) {
+                    release(server, attach, node, dev, &gone, &mut pairs);
                 }
                 latency.remove(&dev);
                 requests.forget(dev);
@@ -480,8 +544,8 @@ fn run_node(
         }
     };
 
-    for (dev, (handle, _)) in &devices {
-        remove_device(server, attach, node, *dev, handle);
+    for (dev, gone) in &devices {
+        release(server, attach, node, *dev, gone, &mut pairs);
     }
     result
 }
