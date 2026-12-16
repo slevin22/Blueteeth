@@ -338,7 +338,7 @@ const SETTINGS_FIRMWARE = '0.10';
 
 // The first node firmware whose status light can be Quiet (tunnel §13 key 0x02 = 2).
 const QUIET_FIRMWARE = '0.11.18';
-const QUIET_HINT = 'Quiet: off, with a short blink every few seconds. It still blinks fast while pairing, for Identify and on errors.';
+const QUIET_HINT = 'Quiet: off, with a short blink every few seconds. It still blinks fast while pairing and for Identify.';
 
 // Status light On · Quiet · Off. Older nodes skip Quiet, so it's greyed out with the reason.
 function statusLight(ns, save) {
