@@ -14,7 +14,8 @@
  * - Handoff (experimental, off by default, 0x06–0x08): a connected device
  *   whose once-a-second reading averages below the threshold is let go with
  *   HANDOFF, and this node leaves it alone for the cooldown unless the
- *   service sends CONNECT for it.
+ *   service sends CONNECT for it. Only kinds of device key 0x0E lets move,
+ *   unless the service's HANDOFF_OVERRIDES says otherwise for a device.
  *
  * Refusals always run out, so a device is never locked out. Without the
  * tunnel (the M1 image) everything here compiles to nothing: first come, no
@@ -30,6 +31,7 @@
 #include <stdint.h>
 
 #include "btstack.h"
+#include "hid_kind.h"
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 
@@ -42,11 +44,14 @@
 // A SYNC: back to mode 0 until the service sends ARBITRATION.
 void room_on_sync(void);
 
-// ARBITRATION or CONNECT. Returns 0, or the TUNNEL_ERROR_* to answer with.
+// ARBITRATION, CONNECT or HANDOFF_OVERRIDES. Returns 0, or the
+// TUNNEL_ERROR_* to answer with.
 uint8_t room_on_frame(const tunnel_frame_t *frame);
 
 // Device `dev` (tunnel_node's index) was announced: its readings start over.
-void room_link_up(uint8_t dev);
+// `kind` (from its report descriptor) decides, with key 0x0E and its own
+// choice, whether it may be handed off.
+void room_link_up(uint8_t dev, hid_kind_t kind);
 
 // One of the once-a-second readings for device `dev` (LINK_QUALITY's), on
 // link `handle`. `address` is the one it was announced with.

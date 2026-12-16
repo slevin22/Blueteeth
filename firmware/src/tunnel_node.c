@@ -16,6 +16,7 @@
 #include "btstack.h"
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
+#include "hid_kind.h"
 #include "hid_le.h"
 #include "identity.h"
 #include "node_settings.h"
@@ -63,6 +64,7 @@ typedef struct {
     tunnel_node_ids_t ids;
     uint8_t           name_length;
     char              name[TUNNEL_MAX_NAME];
+    hid_kind_t        kind;        // from its descriptor and IDs, for moving by kind
     hci_con_handle_t  rssi_handle; // the ACL link signal is read on
     int8_t            rssi;        // its last reading (dBm), 0 none yet
     // BTstack sends output reports later, from this buffer, so it must
@@ -449,12 +451,13 @@ static void tunnel_node_send_settings(void)
     const node_settings_room_t *room = node_settings_room();
     const uint8_t values[][2] = {
         {TUNNEL_SETTING_MAX_DEVICES, node_settings_max_devices()},
-        {TUNNEL_SETTING_STATUS_LIGHT, node_settings_light() ? 1 : 0},
+        {TUNNEL_SETTING_STATUS_LIGHT, node_settings_light()},
         {TUNNEL_SETTING_WEAK_BELOW, (uint8_t)room->weak_below},
         {TUNNEL_SETTING_REFUSE_FOR, room->refuse_s},
         {TUNNEL_SETTING_HANDOFF_BELOW, (uint8_t)room->handoff_below},
         {TUNNEL_SETTING_HANDOFF_FOR, room->handoff_s},
         {TUNNEL_SETTING_HANDOFF_COOL, room->cooldown_s},
+        {TUNNEL_SETTING_HANDOFF_KINDS, node_settings_handoff_kinds()},
         {TUNNEL_SETTING_BOOTSEL_PAIRING, node_settings_bootsel_pairing() ? 1 : 0},
         {TUNNEL_SETTING_UNKNOWN_DEVICES, node_settings_unknown_devices()},
         {TUNNEL_SETTING_FIND_SERVICE, node_settings_find_service() ? 1 : 0},
@@ -506,8 +509,13 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
             }
             break;
         case TUNNEL_SETTING_STATUS_LIGHT:
-            if (length == 1 && value[0] <= 1) {
-                node_settings_set_light(value[0] == 1);
+            if (length == 1) {
+                node_settings_set_light(value[0]); // out of range: skipped
+            }
+            break;
+        case TUNNEL_SETTING_HANDOFF_KINDS:
+            if (length == 1) {
+                node_settings_set_handoff_kinds(value[0]); // out of range: skipped
             }
             break;
         case TUNNEL_SETTING_WEAK_BELOW:
@@ -902,21 +910,25 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     device->rssi_handle = HCI_CON_HANDLE_INVALID;
     device->rssi        = 0;
     tunnel_node_rssi_start();
-    room_link_up((uint8_t)dev);
     device->uses_report_ids = btstack_hid_report_id_declared(descriptor, descriptor_length);
     if (ids != NULL) {
         device->ids = *ids;
     } else {
         memset(&device->ids, 0, sizeof device->ids); // TUNNEL_ID_SOURCE_UNKNOWN
     }
+    // The same rules as the service's (protocol/hid-kind-vectors.txt).
+    device->kind =
+        hid_kind_classify(descriptor, descriptor_length, device->ids.source, device->ids.vendor_id);
+    room_link_up((uint8_t)dev, device->kind);
     device->name_length = tunnel_node_name_length(name);
     memcpy(device->name, name == NULL ? "" : name, device->name_length);
     printf("[tunnel] dev %d: %s %s \"%.*s\", IDs %04x:%04x (source %u), descriptor %u bytes, "
-           "%s\n",
+           "%s, %s\n",
            dev, transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
            bd_addr_to_str(device->address), (int)device->name_length, device->name,
            device->ids.vendor_id, device->ids.product_id, (unsigned)device->ids.source,
-           (unsigned)descriptor_length, device->uses_report_ids ? "report IDs" : "no report IDs");
+           (unsigned)descriptor_length, device->uses_report_ids ? "report IDs" : "no report IDs",
+           hid_kind_name(device->kind));
     tunnel_node_send_connected((uint8_t)dev);
     pairing_device_up(device->address);
 }
@@ -1077,7 +1089,8 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         tunnel_node_on_settings(frame);
         break;
     case TUNNEL_TYPE_ARBITRATION:
-    case TUNNEL_TYPE_CONNECT: {
+    case TUNNEL_TYPE_CONNECT:
+    case TUNNEL_TYPE_HANDOFF_OVERRIDES: {
         uint8_t error = room_on_frame(frame);
         if (error != 0) {
             tunnel_node_send_error(error, frame);
@@ -1138,9 +1151,10 @@ void tunnel_node_print_status(void)
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         const tunnel_node_device_t *device = &tunnel_node_devices[i];
         if (device->used) {
-            printf("[tunnel] dev %d: %s %s (id %u)\n", i,
+            printf("[tunnel] dev %d: %s %s (id %u), %s\n", i,
                    device->transport == TUNNEL_TRANSPORT_CLASSIC ? "classic" : "le",
-                   bd_addr_to_str(device->address), (unsigned)device->id);
+                   bd_addr_to_str(device->address), (unsigned)device->id,
+                   hid_kind_name(device->kind));
         }
     }
     room_print_status();

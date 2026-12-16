@@ -696,6 +696,62 @@ static void room_messages_match_the_vectors(void)
     CHECK(payload_is(out, used, "node_settings_room"));
 }
 
+// Moving by device type (firmware 0.11.18): each device's own choice, the
+// kinds key and a quiet status light.
+static void handoff_overrides_match_the_vectors(void)
+{
+    uint8_t                   out[TUNNEL_MAX_PAYLOAD];
+    const uint8_t             xbox[6] = {0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2};
+    const uint8_t             pad[6]  = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1};
+    tunnel_handoff_override_t entries[TUNNEL_MAX_HANDOFF_OVERRIDES];
+    uint8_t                   count = 0;
+
+    const vector_frame_t *f = vector("handoff_overrides");
+    CHECK(f->type == TUNNEL_TYPE_HANDOFF_OVERRIDES);
+    CHECK(tunnel_handoff_overrides_decode(f->payload, f->payload_length, entries, &count));
+    CHECK(count == 2);
+    CHECK(memcmp(entries[0].address, xbox, 6) == 0 && entries[0].choice == 1);
+    CHECK(memcmp(entries[1].address, pad, 6) == 0 && entries[1].choice == 2);
+    size_t n = tunnel_handoff_overrides_encode(entries, count, out, sizeof out);
+    CHECK(n == 15 && payload_is(out, n, "handoff_overrides"));
+    CHECK(tunnel_handoff_overrides_encode(entries, count, out, 14) == 0);
+
+    // Cut short, or no count at all: refused, nothing filled.
+    count = 9;
+    CHECK(!tunnel_handoff_overrides_decode(f->payload, f->payload_length - 1, entries, &count));
+    CHECK(!tunnel_handoff_overrides_decode(f->payload, 0, entries, &count));
+    CHECK(count == 9);
+    // Longer than its count: the extra bytes are ignored (§4).
+    uint8_t longer[20] = {0};
+    memcpy(longer, f->payload, f->payload_length);
+    CHECK(tunnel_handoff_overrides_decode(longer, sizeof longer, entries, &count) && count == 2);
+
+    f = vector("handoff_overrides_empty");
+    CHECK(tunnel_handoff_overrides_decode(f->payload, f->payload_length, entries, &count));
+    CHECK(count == 0);
+    CHECK(tunnel_handoff_overrides_encode(entries, 0, out, sizeof out) == 1 && out[0] == 0);
+
+    // The most a node keeps, and one more.
+    static uint8_t full[1 + (TUNNEL_MAX_HANDOFF_OVERRIDES + 1) * TUNNEL_HANDOFF_OVERRIDE_LEN];
+    full[0] = TUNNEL_MAX_HANDOFF_OVERRIDES;
+    CHECK(tunnel_handoff_overrides_decode(full, sizeof full, entries, &count));
+    CHECK(count == TUNNEL_MAX_HANDOFF_OVERRIDES);
+    full[0] = TUNNEL_MAX_HANDOFF_OVERRIDES + 1;
+    CHECK(!tunnel_handoff_overrides_decode(full, sizeof full, entries, &count));
+    CHECK(tunnel_handoff_overrides_encode(entries, TUNNEL_MAX_HANDOFF_OVERRIDES + 1, out,
+                                          sizeof out) == 0);
+
+    const uint8_t values[][2] = {
+        {TUNNEL_SETTING_STATUS_LIGHT, TUNNEL_LIGHT_QUIET},
+        {TUNNEL_SETTING_HANDOFF_KINDS, 0x05},
+    };
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        CHECK(tunnel_settings_put(out, sizeof out, &used, values[i][0], &values[i][1], 1));
+    }
+    CHECK(payload_is(out, used, "node_settings_kinds"));
+}
+
 static void unknown_device_messages_match_the_vectors(void)
 {
     uint8_t       out[TUNNEL_MAX_PAYLOAD];
@@ -783,6 +839,7 @@ int main(void)
     RUN_TEST(settings_lists_read_and_write);
     RUN_TEST(identity_messages_match_the_vectors);
     RUN_TEST(room_messages_match_the_vectors);
+    RUN_TEST(handoff_overrides_match_the_vectors);
     RUN_TEST(unknown_device_messages_match_the_vectors);
     return test_harness_summary();
 }

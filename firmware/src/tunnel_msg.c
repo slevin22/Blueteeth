@@ -616,3 +616,36 @@ bool tunnel_connect_decode(const uint8_t *payload, size_t length, tunnel_connect
     memcpy(device->address, payload + 1, TUNNEL_ADDRESS_LEN);
     return true;
 }
+
+// count u8, then per entry: address[6] (most significant first), choice u8.
+bool tunnel_handoff_overrides_decode(const uint8_t *payload, size_t length,
+                                     tunnel_handoff_override_t *entries, uint8_t *count)
+{
+    if (length < 1 || payload[0] > TUNNEL_MAX_HANDOFF_OVERRIDES ||
+        length - 1 < (size_t)payload[0] * TUNNEL_HANDOFF_OVERRIDE_LEN) {
+        return false;
+    }
+    *count = payload[0];
+    for (uint8_t i = 0; i < *count; i++) {
+        const uint8_t *entry = payload + 1 + (size_t)i * TUNNEL_HANDOFF_OVERRIDE_LEN;
+        memcpy(entries[i].address, entry, TUNNEL_ADDRESS_LEN);
+        entries[i].choice = entry[TUNNEL_ADDRESS_LEN];
+    }
+    return true;
+}
+
+size_t tunnel_handoff_overrides_encode(const tunnel_handoff_override_t *entries, uint8_t count,
+                                       uint8_t *out, size_t out_size)
+{
+    size_t size = 1 + (size_t)count * TUNNEL_HANDOFF_OVERRIDE_LEN;
+    if (count > TUNNEL_MAX_HANDOFF_OVERRIDES || out_size < size) {
+        return 0;
+    }
+    out[0] = count;
+    for (uint8_t i = 0; i < count; i++) {
+        uint8_t *entry = out + 1 + (size_t)i * TUNNEL_HANDOFF_OVERRIDE_LEN;
+        memcpy(entry, entries[i].address, TUNNEL_ADDRESS_LEN);
+        entry[TUNNEL_ADDRESS_LEN] = entries[i].choice;
+    }
+    return size;
+}

@@ -33,6 +33,10 @@ enum {
     TUNNEL_TYPE_DEV_DISCONNECTED = 0x11,
     TUNNEL_TYPE_INPUT_REPORT     = 0x12,
     TUNNEL_TYPE_OUTPUT_REPORT    = 0x13,
+
+    // Each device's own choice for moving mid-session (§14, firmware 0.11.18).
+    TUNNEL_TYPE_HANDOFF_OVERRIDES = 0x14, // service → node: count u8, (addr[6], choice u8)×count
+
     TUNNEL_TYPE_PING             = 0x20,
     TUNNEL_TYPE_PONG             = 0x21,
     TUNNEL_TYPE_LOG              = 0x22,
@@ -217,6 +221,18 @@ enum {
     TUNNEL_CONNECT_LEN        = 7,
     TUNNEL_CONNECT_FAILED_LEN = 8,
     TUNNEL_LINK_SIGNAL_LEN    = 9,
+
+    // HANDOFF_OVERRIDES (firmware 0.11.18): at most one entry per bond a
+    // node can hold (16 LE and 16 Classic, btstack_config.h).
+    TUNNEL_MAX_HANDOFF_OVERRIDES = 32,
+    TUNNEL_HANDOFF_OVERRIDE_LEN  = 7,
+};
+
+// §13 key 0x02, the status light (Quiet: firmware 0.11.18).
+enum {
+    TUNNEL_LIGHT_OFF   = 0,
+    TUNNEL_LIGHT_ON    = 1,
+    TUNNEL_LIGHT_QUIET = 2, // off, with a short blink every few seconds
 };
 
 // §15 flags, statuses and sizes.
@@ -249,7 +265,7 @@ enum {
 // §13 setting keys.
 enum {
     TUNNEL_SETTING_MAX_DEVICES = 0x01, // u8, 1–8
-    TUNNEL_SETTING_STATUS_LIGHT = 0x02, // u8, 0 off, 1 on
+    TUNNEL_SETTING_STATUS_LIGHT = 0x02, // u8, TUNNEL_LIGHT_* (default on)
     TUNNEL_SETTING_TX_POWER    = 0x03, // i8 dBm (not supported on the CYW43439: never listed)
     // Choosing a room (§14).
     TUNNEL_SETTING_WEAK_BELOW    = 0x04, // i8 dBm, 0 = never drop (default -85)
@@ -257,6 +273,7 @@ enum {
     TUNNEL_SETTING_HANDOFF_BELOW = 0x06, // i8 dBm, 0 = off (the default)
     TUNNEL_SETTING_HANDOFF_FOR   = 0x07, // u8 seconds (default 3)
     TUNNEL_SETTING_HANDOFF_COOL  = 0x08, // u8 seconds (default 30)
+    TUNNEL_SETTING_HANDOFF_KINDS = 0x0E, // u8 bits: mouse, keyboard, controller, other (0x0F)
     // Pairing (§17).
     TUNNEL_SETTING_BOOTSEL_PAIRING = 0x09, // u8, 0 off, 1 on (default)
     TUNNEL_SETTING_UNKNOWN_DEVICES = 0x0A, // u8, TUNNEL_UNKNOWN_DEVICES_* (default refuse)
@@ -419,6 +436,13 @@ typedef struct {
     uint8_t seconds; // refused for / cooldown
 } tunnel_link_signal_t;
 
+// One HANDOFF_OVERRIDES entry (§14): a device and its own choice
+// (HID_KIND_ALWAYS or _NEVER; other values follow its kind's switch).
+typedef struct {
+    uint8_t address[TUNNEL_ADDRESS_LEN];
+    uint8_t choice;
+} tunnel_handoff_override_t;
+
 // IDENTITY (§15).
 typedef struct {
     uint8_t active[TUNNEL_ADDRESS_LEN];  // the address Bluetooth uses when on
@@ -481,6 +505,14 @@ size_t tunnel_link_signal_encode(const tunnel_link_signal_t *signal, uint8_t *ou
 // ARBITRATION: false if short or the mode isn't one of TUNNEL_ARBITRATION_*.
 bool tunnel_arbitration_decode(const uint8_t *payload, size_t length, uint8_t *mode);
 bool tunnel_connect_decode(const uint8_t *payload, size_t length, tunnel_connect_t *device);
+// HANDOFF_OVERRIDES: fills `entries` (TUNNEL_MAX_HANDOFF_OVERRIDES of room)
+// and `count`. False, with nothing filled, if there's no count, the count is
+// over TUNNEL_MAX_HANDOFF_OVERRIDES or the entries are cut short.
+bool tunnel_handoff_overrides_decode(const uint8_t *payload, size_t length,
+                                     tunnel_handoff_override_t *entries, uint8_t *count);
+// The same, for tests and the service's side of the vectors: 0 if it won't fit.
+size_t tunnel_handoff_overrides_encode(const tunnel_handoff_override_t *entries, uint8_t count,
+                                       uint8_t *out, size_t out_size);
 
 bool tunnel_output_report_decode(const uint8_t *payload, size_t length,
                                  tunnel_output_report_t *report);

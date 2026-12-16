@@ -14,6 +14,7 @@
 #include "btstack.h"
 #include "btstack_tlv.h"
 #include "hid_classic.h"
+#include "hid_kind.h"
 #include "hid_le.h"
 #include "tunnel_msg.h"
 
@@ -38,6 +39,9 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
 // "Roam DiSCovery" (§18).
 #define NODE_SETTINGS_FIND_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'D' << 16) | ((uint32_t)'S' << 8) | 'C')
+// "Roam Handoff KiNds" (§14 key 0x0E): present once changed.
+#define NODE_SETTINGS_KINDS_TAG                                                                    \
+    (((uint32_t)'R' << 24) | ((uint32_t)'H' << 16) | ((uint32_t)'K' << 8) | 'N')
 // "Roam Status PaGe" and "Roam Room NaMe" (§13, the node's own page).
 #define NODE_SETTINGS_PAGE_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'P' << 8) | 'G')
@@ -50,7 +54,8 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
 
 static bool     node_settings_loaded;
 static uint8_t  node_settings_devices = NODE_SETTINGS_DEFAULT_DEVICES;
-static bool     node_settings_light_on = true;
+static uint8_t  node_settings_light_mode = TUNNEL_LIGHT_ON;
+static uint8_t  node_settings_kinds      = HID_KIND_ALL;
 static bool     node_settings_bootsel_on = true;
 static bool     node_settings_find_on = true;
 static bool     node_settings_page_on = true;
@@ -131,8 +136,14 @@ static void node_settings_load(void)
         value <= NODE_SETTINGS_MAX_DEVICES) {
         node_settings_devices = value;
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_LIGHT_TAG, &value, 1) == 1 && value <= 1) {
-        node_settings_light_on = value == 1;
+    // Firmware before 0.11.18 reads a stored Quiet (2) as out of range and
+    // keeps its default, On.
+    if (tlv->get_tag(context, NODE_SETTINGS_LIGHT_TAG, &value, 1) == 1 &&
+        value <= TUNNEL_LIGHT_QUIET) {
+        node_settings_light_mode = value;
+    }
+    if (tlv->get_tag(context, NODE_SETTINGS_KINDS_TAG, &value, 1) == 1 && value <= HID_KIND_ALL) {
+        node_settings_kinds = value;
     }
     if (tlv->get_tag(context, NODE_SETTINGS_BOOTSEL_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_bootsel_on = value == 1;
@@ -197,20 +208,50 @@ bool node_settings_set_max_devices(uint8_t count)
     return true;
 }
 
-bool node_settings_light(void)
+uint8_t node_settings_light(void)
 {
     node_settings_load();
-    return node_settings_light_on;
+    return node_settings_light_mode;
 }
 
-void node_settings_set_light(bool on)
+bool node_settings_set_light(uint8_t mode)
+{
+    if (mode > TUNNEL_LIGHT_QUIET) {
+        return false;
+    }
+    node_settings_load();
+    if (mode != node_settings_light_mode) {
+        node_settings_light_mode = mode;
+        node_settings_store(NODE_SETTINGS_LIGHT_TAG, mode);
+        printf("[settings] status light %s\n", mode == TUNNEL_LIGHT_ON      ? "on"
+                                               : mode == TUNNEL_LIGHT_QUIET ? "quiet"
+                                                                            : "off");
+    }
+    return true;
+}
+
+uint8_t node_settings_handoff_kinds(void)
 {
     node_settings_load();
-    if (on != node_settings_light_on) {
-        node_settings_light_on = on;
-        node_settings_store(NODE_SETTINGS_LIGHT_TAG, on ? 1 : 0);
-        printf("[settings] status light %s\n", on ? "on" : "off");
+    return node_settings_kinds;
+}
+
+bool node_settings_set_handoff_kinds(uint8_t kinds)
+{
+    if (kinds > HID_KIND_ALL) {
+        return false;
     }
+    node_settings_load();
+    if (kinds != node_settings_kinds) {
+        node_settings_kinds = kinds;
+        node_settings_store(NODE_SETTINGS_KINDS_TAG, kinds);
+        printf("[settings] moving mid-session for: %s%s%s%s%s\n",
+               kinds & HID_KIND_BIT_MOUSE ? "mice " : "",
+               kinds & HID_KIND_BIT_KEYBOARD ? "keyboards " : "",
+               kinds & HID_KIND_BIT_CONTROLLER ? "controllers " : "",
+               kinds & HID_KIND_BIT_OTHER ? "other devices " : "", kinds == 0 ? "nothing" : "");
+    }
+    return true;
 }
 
 bool node_settings_bootsel_pairing(void)

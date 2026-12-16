@@ -14,6 +14,7 @@
 
 #include "bonds.h"
 #include "hid_classic.h"
+#include "hid_kind.h"
 #include "hid_le.h"
 #include "node_settings.h"
 #include "pairing.h"
@@ -103,12 +104,15 @@ typedef struct {
     uint32_t  handoff_ms;
 } room_refused_t;
 
-// Once-a-second readings of a connected device, for the handoff average.
+// Once-a-second readings of a connected device, for the handoff average,
+// and its kind (from its report descriptor) for moving by kind.
 typedef struct {
-    int8_t  readings[NODE_SETTINGS_MAX_HANDOFF_S];
-    uint8_t count;
-    uint8_t next;
-    bool    letting_go;
+    int8_t     readings[NODE_SETTINGS_MAX_HANDOFF_S];
+    uint8_t    count;
+    uint8_t    next;
+    bool       letting_go;
+    bool       said_kept; // "weak, but stays" was logged this time it was weak
+    hid_kind_t kind;
 } room_link_t;
 
 static uint8_t        room_mode = TUNNEL_ARBITRATION_NODE;
@@ -117,6 +121,10 @@ static room_connect_t room_connects[ROOM_MAX_CONNECTS];
 static room_check_t   room_checks[ROOM_MAX_CHECKS];
 static room_refused_t room_refused[ROOM_MAX_REFUSED];
 static room_link_t    room_links[ROOM_MAX_LINKS];
+// Devices with their own choice for moving mid-session (HANDOFF_OVERRIDES),
+// as the service last sent them; kept until the next list or a restart.
+static tunnel_handoff_override_t room_overrides[TUNNEL_MAX_HANDOFF_OVERRIDES];
+static uint8_t                   room_override_count;
 static uint8_t        room_payload[TUNNEL_LINK_SIGNAL_LEN + TUNNEL_ADV_SEEN_LEN];
 
 static bool                                   room_started;
@@ -576,8 +584,36 @@ void room_on_sync(void)
     room_set_mode(TUNNEL_ARBITRATION_NODE, "a new SYNC");
 }
 
+// The device's own choice: HID_KIND_FOLLOW unless the service sent one.
+static uint8_t room_override(const uint8_t address[6])
+{
+    for (uint8_t i = 0; i < room_override_count; i++) {
+        if (memcmp(room_overrides[i].address, address, BD_ADDR_LEN) == 0) {
+            return room_overrides[i].choice;
+        }
+    }
+    return HID_KIND_FOLLOW;
+}
+
+// A new list replaces the old one whole; a bad list changes nothing.
+static uint8_t room_on_overrides(const tunnel_frame_t *frame)
+{
+    tunnel_handoff_override_t entries[TUNNEL_MAX_HANDOFF_OVERRIDES];
+    uint8_t                   count = 0;
+    if (!tunnel_handoff_overrides_decode(frame->payload, frame->length, entries, &count)) {
+        return TUNNEL_ERROR_TOO_SHORT;
+    }
+    memcpy(room_overrides, entries, (size_t)count * sizeof entries[0]);
+    room_override_count = count;
+    printf("[room] %u device(s) with their own choice for moving mid-session\n", (unsigned)count);
+    return 0;
+}
+
 uint8_t room_on_frame(const tunnel_frame_t *frame)
 {
+    if (frame->type == TUNNEL_TYPE_HANDOFF_OVERRIDES) {
+        return room_on_overrides(frame);
+    }
     if (frame->type == TUNNEL_TYPE_ARBITRATION) {
         uint8_t mode;
         if (!tunnel_arbitration_decode(frame->payload, frame->length, &mode)) {
@@ -594,10 +630,11 @@ uint8_t room_on_frame(const tunnel_frame_t *frame)
     return 0;
 }
 
-void room_link_up(uint8_t dev)
+void room_link_up(uint8_t dev, hid_kind_t kind)
 {
     if (dev < ROOM_MAX_LINKS) {
         memset(&room_links[dev], 0, sizeof room_links[dev]);
+        room_links[dev].kind = kind;
     }
 }
 
@@ -628,6 +665,7 @@ void room_link_rssi(uint8_t dev, uint8_t transport, const uint8_t address[6],
         average--;
     }
     if (average >= set->handoff_below) {
+        link->said_kept = false;
         return;
     }
     // LE devices are refused and reported by identity (the bond's address),
@@ -640,6 +678,18 @@ void room_link_rssi(uint8_t dev, uint8_t transport, const uint8_t address[6],
             int type = 0;
             le_device_db_info(index, &type, identity, NULL);
         }
+    }
+    uint8_t choice = room_override(identity);
+    if (!hid_kind_may_move(link->kind, node_settings_handoff_kinds(), choice)) {
+        if (!link->said_kept) {
+            link->said_kept = true;
+            printf("[room] %s: signal %ld dBm is weak, but it stays: %s\n",
+                   bd_addr_to_str(identity), (long)average,
+                   choice == HID_KIND_NEVER         ? "its own choice is Never"
+                   : link->kind == HID_KIND_UNKNOWN ? "its kind isn't known"
+                                                    : "its kind doesn't move");
+        }
+        return;
     }
     if (!room_handoff_allowed(transport, identity)) {
         return; // handed off less than a cooldown ago: keep it
@@ -658,6 +708,8 @@ void room_print_status(void)
     uint32_t now = room_now();
     printf("[room] mode %u (%s)\n", (unsigned)room_mode,
            room_mode == TUNNEL_ARBITRATION_SERVICE ? "service chooses" : "first come");
+    printf("[room] moving mid-session: kinds 0x%02x, %u device(s) with their own choice\n",
+           (unsigned)node_settings_handoff_kinds(), (unsigned)room_override_count);
     for (int i = 0; i < ROOM_MAX_REFUSED; i++) {
         const room_refused_t *entry = &room_refused[i];
         if (entry->used && !room_passed(now, entry->until_ms)) {

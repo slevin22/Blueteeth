@@ -1,0 +1,75 @@
+# Roam BT device kinds (protocol/tunnel.md §14, "Moving by device type"; firmware 0.11.18).
+# Read by the firmware's host tests (firmware/tests/test_hid_kind.c) and the service's Rust tests
+# (service/src/hid_kind.rs): both must agree, since the node decides handoffs and the window shows
+# the kind. Descriptors written by hand from HID 1.11 §6.2.2 and the HID Usage Tables.
+#
+# kind <name> <mouse|keyboard|controller|other> <id_source 0-2> <vendor hex> <descriptor hex or ->
+# move <name> <unknown|mouse|keyboard|controller|other> <key 0x0E hex> <follow|always|never> <yes|no>
+#
+# Rules, first match wins:
+# 1. id_source not 0 and vendor 057E (Nintendo) or 28DE (Valve): controller
+# 2. a top-level Game Pad (Generic Desktop 0x05) or Joystick (0x04) collection: controller
+# 3. a top-level Keyboard (0x06) or Keypad (0x07): keyboard
+# 4. a top-level Mouse (0x02) or Pointer (0x01): mouse
+# 5. anything else: other
+# A collection's usage is the first Usage since the last main item (a 4-byte Usage carries its page);
+# only collections at depth 0 count; Push/Pop restore the usage page; long items are skipped; a
+# descriptor cut short is judged on what came before the cut.
+
+# Boot keyboard (HID 1.11 appendix B.1, shortened)
+kind boot_keyboard keyboard 0 0000 05010906a101050719e029e71500250175019508810295017508810395057501050819012905910295017503910395067508150025650507190029658100c0
+kind boot_mouse mouse 0 0000 05010902a1010901a100050919012903150025019503750181029501750581030501093009311581257f750895028106c0c0
+kind gamepad controller 0 0000 05010905a10109300931150026ff0075089502810205091901291015002501750195108102c0
+kind joystick controller 0 0000 05010904a1010930750895018102c0
+# A keyboard with a touchpad: keyboard and mouse collections
+kind keyboard_with_touchpad keyboard 2 046d 05010906a1018501050719e029e715002501750195088102c005010902a10185020901a100050919012902950275018102c0c0
+# Keyboard plus media keys (Consumer Control)
+kind keyboard_and_media keyboard 1 004c 05010906a1018501050719e029e715002501750195088102c0050c0901a101850309e909ea1500250175019502810295068103c0
+# A pad that also declares a keyboard: the pad wins
+kind pad_with_keyboard controller 0 0000 05010906a1018501050719e029e715002501750195088102c005010905a101850209300931750895028102c0
+kind pointer_only mouse 0 0000 05010901a10109300931750895028106c0
+kind keypad keyboard 0 0000 05010907a101050719002965750895018100c0
+# A remote: Consumer Control only
+kind remote other 1 1234 050c0901a10109e909ea1500250175019502810295068103c0
+kind vendor_only other 2 1234 0600ff0901a101150026ff00750895408102c0
+# A Game Pad inside a vendor collection isn't top-level
+kind nested_gamepad other 0 0000 0600ff0901a10105010905a100c0c0
+# 4-byte Usage 0x00010005 (Generic Desktop, Game Pad) with no Usage Page item
+kind extended_usage controller 0 0000 0b05000100a101c0
+# Push saves Generic Desktop, Pop brings it back: Usage 6 is Keyboard
+kind push_pop keyboard 0 0000 0501a4050cb40906a101c0
+# Two Usages before the collection: the first counts
+kind first_usage keyboard 0 0000 050109060902a101c0
+# The Usage is used up by the Input item before the collection
+kind usage_used_up other 0 0000 05010905750895018102a101c0
+# Cut short in the middle of an item, after a Keyboard collection opened
+kind truncated keyboard 0 0000 05010906a101050719
+# A long item is skipped
+kind long_item controller 0 0000 fe0210aabb05010905a101c0
+kind long_item_cut mouse 0 0000 05010902a101fe0510aa
+# Unbalanced End Collections first don't make the next collection nested
+kind extra_end keyboard 0 0000 c0c005010906a101c0
+kind garbage other 0 0000 ffffff
+kind empty other 0 0000 -
+# Switch 2 controllers: the node's made-up vendor descriptor (firmware/src/switch2.c), USB-IF 057E
+kind switch2 controller 2 057e 0600ff0901a101150026ff00750885050902953f810285060903953f810285010904952a910285020905953f9102c0
+kind switch2_no_ids other 0 057e 0600ff0901a101150026ff00750885050902953f810285060903953f810285010904952a910285020905953f9102c0
+# Steam Controller in lizard mode: keyboard, mouse and vendor collections; Valve's IDs make it a controller
+kind steam_lizard controller 2 28de 05010906a1018501050719e029e715002501750195088102c005010902a10185020901a100050919012902950275018102c0c00600ff0901a1018503150026ff00750895408102c0
+kind steam_lizard_no_ids keyboard 0 28de 05010906a1018501050719e029e715002501750195088102c005010902a10185020901a100050919012902950275018102c0c00600ff0901a1018503150026ff00750895408102c0
+kind nintendo_sig controller 1 057e 0600ff0901a101c0
+kind other_vendor_pad controller 2 045e 05010905a101c0
+
+# Whether a connected device may be handed off (key 0x06 on): key 0x0E bits 0 mouse, 1 keyboard,
+# 2 controller, 3 other; its own choice overrides its kind's bit; a kind not known yet never moves.
+move all_on_mouse mouse 0f follow yes
+move all_on_other other 0f follow yes
+move controllers_only_keyboard keyboard 04 follow no
+move controllers_only_controller controller 04 follow yes
+move mice_off_mouse mouse 0e follow no
+move other_only_other other 08 follow yes
+move none_controller controller 00 follow no
+move always_overrides_off keyboard 00 always yes
+move never_overrides_on controller 0f never no
+move unknown_never unknown 0f follow no
+move unknown_always unknown 0f always no

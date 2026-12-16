@@ -56,6 +56,16 @@ target_compile_definitions(test_beacon PRIVATE
 )
 add_test(NAME beacon COMMAND test_beacon)
 
+# Device kinds for moving by type, against the shared vectors (the service reads them too).
+add_executable(test_hid_kind test_hid_kind.c ${FIRMWARE_SRC}/hid_kind.c)
+target_include_directories(test_hid_kind PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_hid_kind PRIVATE ${TEST_WARNINGS})
+target_compile_definitions(test_hid_kind PRIVATE
+    HID_KIND_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/hid-kind-vectors.txt"
+    _CRT_SECURE_NO_WARNINGS # fopen and sscanf are fine in a test
+)
+add_test(NAME hid_kind COMMAND test_hid_kind)
+
 add_executable(test_classic_pending test_classic_pending.c ${FIRMWARE_SRC}/classic_pending.c)
 target_include_directories(test_classic_pending PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_classic_pending PRIVATE ${TEST_WARNINGS})

@@ -10,9 +10,15 @@
  * `import` (secure sync between nodes comes in M6).
  *
  * LED: slow blink = idle, fast blink = scanning, solid = a device connected;
- * off if the Nodes page turned the status light off, and a fast blink while
- * it asks the node to identify itself, or while pairing from the BOOTSEL
- * button looks for a device and pairs it (shown even with the light off).
+ * off if the Nodes page turned the status light off, or Quiet: off with an
+ * 80 ms blink every 4 s. A fast blink while it asks the node to identify
+ * itself, or while pairing from the BOOTSEL button looks for a device and
+ * pairs it, is shown whatever the setting; Quiet also shows the fast blink
+ * of pairing from the window.
+ *
+ * The LED is on the CYW43's GPIO, so each change is a bus transaction to
+ * the radio chip: it is written only when it changes (two writes per Quiet
+ * blink), never dimmed by switching it quickly.
  */
 
 // =============================================================================
@@ -32,6 +38,7 @@
 #include "identity.h"
 #include "node_settings.h"
 #include "radio.h"
+#include "tunnel_msg.h"
 #include "pico/cyw43_arch.h"
 #if ROAMBT_WIFI
 #include "net_link.h"
@@ -57,9 +64,11 @@
 // =============================================================================
 
 enum {
-    M1_LED_SLOW_MS  = 500,
-    M1_LED_FAST_MS  = 100,
-    M1_LED_CHECK_MS = 100, // how often a solid LED re-checks the state
+    M1_LED_SLOW_MS        = 500,
+    M1_LED_FAST_MS        = 100,
+    M1_LED_CHECK_MS       = 100,  // how often a solid LED re-checks the state
+    M1_LED_QUIET_ON_MS    = 80,   // Quiet: one short blink...
+    M1_LED_QUIET_EVERY_MS = 4000, // ...this often
 #if ROAMBT_USB_LINK
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
@@ -72,27 +81,58 @@ enum {
 static btstack_timer_source_t                 m1_led_timer;
 static btstack_packet_callback_registration_t m1_hci_registration;
 static bool                                   m1_led_on;
+static bool                                   m1_led_written; // the LED has been set once
+static bool                                   m1_led_shown;   // ...and shows this
+static uint32_t                               m1_quiet_next_ms; // Quiet: the next blink starts
 
 // =============================================================================
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
 
+// Quiet: off, but on for M1_LED_QUIET_ON_MS every M1_LED_QUIET_EVERY_MS.
+// Returns when to look again (at most M1_LED_CHECK_MS, so a fast blink
+// still starts at once).
+static uint32_t m1_quiet(void)
+{
+    uint32_t now = btstack_run_loop_get_time_ms();
+    if (m1_led_on) {
+        m1_led_on = false; // the blink's 80 ms are up
+        return M1_LED_CHECK_MS;
+    }
+    int32_t wait = (int32_t)(m1_quiet_next_ms - now);
+    if (wait <= 0 || wait > M1_LED_QUIET_EVERY_MS) { // due, or the clock was reset
+        m1_led_on        = true;
+        m1_quiet_next_ms = now + M1_LED_QUIET_EVERY_MS;
+        return M1_LED_QUIET_ON_MS;
+    }
+    return wait < M1_LED_CHECK_MS ? (uint32_t)wait : M1_LED_CHECK_MS;
+}
+
 static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
-    bool fast = node_settings_identifying();
+    uint8_t  light = node_settings_light();
+    bool     fast  = node_settings_identifying();
 #if ROAMBT_USB_LINK
     fast = fast || pairing_button_busy();
+    if (light == TUNNEL_LIGHT_QUIET) {
+        fast = fast || pairing_busy(); // pairing from the window
+    }
 #endif
 #if ROAMBT_WIFI
     fast = fast || node_page_setup_active(); // Wi-Fi setup network open
 #endif
+    if (light == TUNNEL_LIGHT_QUIET) {
+        fast = fast || discovery_active();
+    }
     if (fast) {
         m1_led_on = !m1_led_on;
         next_ms   = M1_LED_FAST_MS;
-    } else if (!node_settings_light()) {
+    } else if (light == TUNNEL_LIGHT_OFF) {
         m1_led_on = false;
         next_ms   = M1_LED_CHECK_MS;
+    } else if (light == TUNNEL_LIGHT_QUIET) {
+        next_ms = m1_quiet();
     } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
         m1_led_on = true;
         next_ms   = M1_LED_CHECK_MS;
@@ -100,7 +140,11 @@ static void m1_on_led(btstack_timer_source_t *timer)
         m1_led_on = !m1_led_on;
         next_ms   = discovery_active() ? M1_LED_FAST_MS : M1_LED_SLOW_MS;
     }
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, m1_led_on);
+    if (!m1_led_written || m1_led_shown != m1_led_on) {
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, m1_led_on);
+        m1_led_shown   = m1_led_on;
+        m1_led_written = true;
+    }
     btstack_run_loop_set_timer(timer, next_ms);
     btstack_run_loop_add_timer(timer);
 }
