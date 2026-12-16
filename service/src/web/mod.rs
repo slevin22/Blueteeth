@@ -6,6 +6,7 @@
 //! - [`model`]: nodes and devices as the node threads report them.
 //! - [`logs`]: the logger that also keeps lines for the Log page.
 //! - [`http`]: the web server on `127.0.0.1:47800`.
+//! - [`front`]: the strict HTTP/1.1 reader both of its listeners use.
 //! - [`token`]: the window token the tray hands to the page.
 //! - [`assets`]: the page's files, built in.
 //! - [`boards`]: boards in boot mode, and flashing Roamba onto them.
@@ -51,6 +52,7 @@ pub mod boards;
 pub mod computers;
 pub mod devtools;
 pub mod diagnostics;
+pub mod front;
 pub mod http;
 pub mod identity;
 pub mod lan;

@@ -31,8 +31,6 @@ log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 # USB access to the nodes' tunnel interface, no driver install (plan §5).
 nusb = "0.2.9"
-# The Roamba window: a small HTTP server on 127.0.0.1 (gui-plan §1, §8).
-tiny_http = "0.12"
 # Settings file (TOML) and the window's JSON API.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

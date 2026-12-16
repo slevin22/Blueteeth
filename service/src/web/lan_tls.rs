@@ -1,11 +1,10 @@
 //! The HTTPS listener for other devices on the network (docs/lan-window.md,
 //! option a): only while `network.lan_window` is on.
 //!
-//! `tiny_http`'s own TLS (`ssl-rustls`) is tied to rustls 0.20 and ring
-//! 0.16, both old, so this is a small front instead: it terminates TLS with
-//! rustls 0.23 and reads plain HTTP/1.1 requests itself, then hands each to
-//! the same [`Window`] as the local server ([`Window::screen_lan`] before
-//! the body, [`Window::handle_lan`] after). No other HTTP server.
+//! A small front: it terminates TLS with rustls 0.23 and hands the plain
+//! HTTP/1.1 inside to [`super::front`], the same reader the local server
+//! uses, which passes each request to the same [`Window`]
+//! ([`Window::screen_lan`] before the body, [`Window::handle_lan`] after).
 //!
 //! - [`supervise`] watches the setting once a second: binds `0.0.0.0` on
 //!   the window port + 1 (47801) when it turns on, closes it when it turns
@@ -13,16 +12,15 @@
 //!   at this PC's addresses and makes a new certificate if one is new.
 //! - Only private, link-local, CGNAT (100.64/10, such as Tailscale) and
 //!   loopback addresses are answered; any other is closed unread.
-//! - At most [`MAX_CONNECTIONS`]; a request's head must arrive within
-//!   [`HEAD_TIME`] (16 KiB at most), its body within [`BODY_TIME`]; an idle
-//!   connection closes after [`IDLE_TIME`]. Bodies need `Content-Length`
-//!   (no chunked uploads).
+//! - At most [`MAX_CONNECTIONS`]; the TLS handshake and a request's head
+//!   must arrive within 15 s, and the rest of [`super::front`]'s limits
+//!   hold.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -32,10 +30,10 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{info, warn};
 use rustls::{ServerConnection, StreamOwned};
 
-use super::http::{stream_events, Answer, Asker, Incoming, Reply, Slot, Window, SECURITY_HEADERS};
+use super::front::{self, error, write_answer, Conn, Side, LIMITS, TICK};
+use super::http::{stream_events, Slot, Window};
 use super::lan::Status;
 use super::lan_cert;
-use super::tools;
 
 // =============================================================================
 // Constants
@@ -43,27 +41,6 @@ use super::tools;
 
 /// Connections open at once; more are closed at once.
 pub const MAX_CONNECTIONS: usize = 24;
-
-/// Largest request head.
-pub const MAX_HEAD: usize = 16 * 1024;
-
-/// Most headers in a request.
-const MAX_HEADERS: usize = 64;
-
-/// Requests on one connection before it is closed.
-const MAX_REQUESTS: usize = 1000;
-
-/// The TLS handshake and a request's head must arrive within this.
-pub const HEAD_TIME: Duration = Duration::from_secs(15);
-
-/// A request's body must arrive within this.
-pub const BODY_TIME: Duration = Duration::from_secs(30);
-
-/// A kept-alive connection with no new request is closed after this.
-pub const IDLE_TIME: Duration = Duration::from_secs(30);
-
-/// How often a read gives up waiting to check the time and the switch.
-const TICK: Duration = Duration::from_millis(500);
 
 /// How often the setting is looked at.
 const CHECK: Duration = Duration::from_secs(1);
@@ -280,26 +257,6 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
 // Helpers: one connection
 // =============================================================================
 
-/// A connection: the stream and what was read past the last request.
-struct Conn<S> {
-    stream: S,
-    buf: Vec<u8>,
-}
-
-/// Why a request couldn't be read.
-enum ReadError {
-    /// The client closed, went quiet or the listener stopped: just close.
-    Gone,
-    /// Answer this, then close.
-    Bad(u16, &'static str),
-}
-
-impl From<io::Error> for ReadError {
-    fn from(_: io::Error) -> Self {
-        Self::Gone
-    }
-}
-
 fn connection(
     window: &Window,
     tcp: TcpStream,
@@ -309,15 +266,12 @@ fn connection(
 ) -> io::Result<()> {
     tcp.set_nonblocking(false)?;
     tcp.set_read_timeout(Some(TICK))?;
-    tcp.set_write_timeout(Some(BODY_TIME))?;
+    tcp.set_write_timeout(Some(LIMITS.body))?;
     tcp.set_nodelay(true)?;
     let session = ServerConnection::new(tls.clone()).map_err(io::Error::other)?;
-    let mut conn = Conn {
-        stream: StreamOwned::new(session, tcp),
-        buf: Vec::new(),
-    };
-    match requests(window, &mut conn, peer, stop)? {
-        Some(id) => {
+    let mut conn = Conn::new(StreamOwned::new(session, tcp));
+    match front::requests(window, &mut conn, Side::Lan(peer), stop, LIMITS)? {
+        Some(asker) => {
             // An event stream: it has the connection until it ends.
             let Some(slot) = window.stream_slot() else {
                 write_answer(
@@ -325,276 +279,21 @@ fn connection(
                     error(503, "too many Roamba windows are open"),
                     false,
                 )?;
-                return close(conn);
+                return close(conn.stream);
             };
             conn.stream.sock.set_read_timeout(None)?;
-            stream_events(window, Box::new(conn.stream), &Asker::Lan(id));
+            stream_events(window, Box::new(conn.stream), &asker);
             drop(slot);
             Ok(())
         }
-        None => close(conn),
+        None => close(conn.stream),
     }
-}
-
-/// Answers requests until the connection should close; the session id if
-/// the last one asked for the event stream.
-fn requests<S: Read + Write>(
-    window: &Window,
-    conn: &mut Conn<S>,
-    peer: IpAddr,
-    stop: &AtomicBool,
-) -> io::Result<Option<String>> {
-    for n in 0..MAX_REQUESTS {
-        let wait = if n == 0 { HEAD_TIME } else { IDLE_TIME };
-        let mut incoming = match conn.read_head(wait, stop) {
-            Ok(Some(incoming)) => incoming,
-            Ok(None) | Err(ReadError::Gone) => return Ok(None),
-            Err(ReadError::Bad(status, text)) => {
-                write_answer(&mut conn.stream, error(status, text), false)?;
-                return Ok(None);
-            }
-        };
-        let keep = keep_alive(&incoming);
-        // Screened before the body: host, origin, session, what's allowed.
-        let session = match window.screen_lan(&incoming, peer) {
-            Ok(session) => session,
-            Err(answer) => {
-                write_answer(&mut conn.stream, answer, false)?;
-                return Ok(None);
-            }
-        };
-        match conn.read_body(&mut incoming, stop) {
-            Ok(()) => {}
-            Err(ReadError::Gone) => return Ok(None),
-            Err(ReadError::Bad(status, text)) => {
-                write_answer(&mut conn.stream, error(status, text), false)?;
-                return Ok(None);
-            }
-        }
-        let reply = window.handle_lan(&incoming, peer);
-        incoming.body.fill(0); // it may have held a Wi-Fi password
-        match reply {
-            Reply::Answer(answer) => write_answer(&mut conn.stream, answer, keep)?,
-            Reply::Events => return Ok(session),
-        }
-        if !keep || stop.load(Ordering::Acquire) {
-            break;
-        }
-    }
-    Ok(None)
 }
 
 /// Ends the TLS session cleanly.
-fn close(mut conn: Conn<StreamOwned<ServerConnection, TcpStream>>) -> io::Result<()> {
-    conn.stream.conn.send_close_notify();
-    conn.stream.flush()
-}
-
-impl<S: Read> Conn<S> {
-    /// Reads more into the buffer, waiting until `deadline`. `Gone` at the
-    /// deadline, at the end of the stream or when the listener stops.
-    fn fill(&mut self, deadline: Instant, stop: &AtomicBool) -> Result<(), ReadError> {
-        let mut chunk = [0u8; 4096];
-        loop {
-            if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Err(ReadError::Gone);
-            }
-            match self.stream.read(&mut chunk) {
-                Ok(0) => return Err(ReadError::Gone),
-                Ok(n) => {
-                    self.buf.extend_from_slice(&chunk[..n]);
-                    return Ok(());
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-
-    /// The next request's head, or `None` if the client closed between
-    /// requests.
-    fn read_head(
-        &mut self,
-        wait: Duration,
-        stop: &AtomicBool,
-    ) -> Result<Option<Incoming>, ReadError> {
-        let started = Instant::now();
-        let mut deadline = started + wait;
-        loop {
-            if let Some(end) = find(&self.buf, b"\r\n\r\n") {
-                let head: Vec<u8> = self.buf.drain(..end + 4).collect();
-                return parse_head(&head[..end]).map(Some);
-            }
-            if self.buf.len() > MAX_HEAD {
-                return Err(ReadError::Bad(431, "request head too large"));
-            }
-            let empty = self.buf.is_empty();
-            match self.fill(deadline, stop) {
-                Ok(()) => {
-                    if empty {
-                        // The request has begun: it must all arrive soon.
-                        deadline = deadline.min(Instant::now() + HEAD_TIME);
-                    }
-                }
-                Err(e) => return if empty { Ok(None) } else { Err(e) },
-            }
-        }
-    }
-
-    /// Reads `incoming`'s body (`Content-Length` bytes, at most the limit
-    /// for its path).
-    fn read_body(&mut self, incoming: &mut Incoming, stop: &AtomicBool) -> Result<(), ReadError> {
-        let mut lengths = incoming
-            .headers
-            .iter()
-            .filter(|(n, _)| n.eq_ignore_ascii_case("Content-Length"));
-        let length = match (lengths.next(), lengths.next()) {
-            (None, _) => 0,
-            (Some((_, v)), None) => v
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| ReadError::Bad(400, "bad Content-Length"))?,
-            (Some(_), Some(_)) => return Err(ReadError::Bad(400, "bad Content-Length")),
-        };
-        if length > tools::body_limit(&incoming.url) {
-            return Err(ReadError::Bad(413, "request too large"));
-        }
-        let deadline = Instant::now() + BODY_TIME;
-        while self.buf.len() < length {
-            self.fill(deadline, stop)?;
-        }
-        incoming.body = self.buf.drain(..length).collect();
-        Ok(())
-    }
-}
-
-/// A request head (without the blank line) as an [`Incoming`] with no body.
-fn parse_head(head: &[u8]) -> Result<Incoming, ReadError> {
-    let bad = || ReadError::Bad(400, "bad request");
-    let text = std::str::from_utf8(head).map_err(|_| bad())?;
-    let mut lines = text.split("\r\n");
-    let first = lines.next().ok_or_else(bad)?;
-    let mut parts = first.split(' ');
-    let (Some(method), Some(url), Some(version), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(bad());
-    };
-    if !method.bytes().all(|b| b.is_ascii_uppercase()) || method.is_empty() || !url.starts_with('/')
-    {
-        return Err(bad());
-    }
-    if version != "HTTP/1.1" && version != "HTTP/1.0" {
-        return Err(ReadError::Bad(505, "HTTP/1.1 only"));
-    }
-    let mut headers = Vec::new();
-    for line in lines {
-        if line.starts_with([' ', '\t']) {
-            return Err(bad()); // folded headers are refused
-        }
-        let (name, value) = line.split_once(':').ok_or_else(bad)?;
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_!#$%&'*+.^`|~".contains(&b))
-        {
-            return Err(bad());
-        }
-        if name.eq_ignore_ascii_case("Transfer-Encoding") {
-            return Err(ReadError::Bad(411, "send a Content-Length"));
-        }
-        if name.eq_ignore_ascii_case("Expect") {
-            return Err(ReadError::Bad(417, "Expect isn't supported"));
-        }
-        headers.push((name.to_owned(), value.trim().to_owned()));
-        if headers.len() > MAX_HEADERS {
-            return Err(ReadError::Bad(431, "too many headers"));
-        }
-    }
-    // HTTP/1.0 closes after each answer.
-    if version == "HTTP/1.0" {
-        headers.push(("Connection".into(), "close".into()));
-    }
-    Ok(Incoming {
-        method: method.to_owned(),
-        url: url.to_owned(),
-        headers,
-        ..Incoming::default()
-    })
-}
-
-/// Whether the connection stays open after this request.
-fn keep_alive(incoming: &Incoming) -> bool {
-    !incoming
-        .headers
-        .iter()
-        .any(|(n, v)| n.eq_ignore_ascii_case("Connection") && v.eq_ignore_ascii_case("close"))
-}
-
-/// Sends `answer` with the security headers.
-fn write_answer<W: Write>(out: &mut W, answer: Answer, keep: bool) -> io::Result<()> {
-    let mut head = format!("HTTP/1.1 {} {}\r\n", answer.status, reason(answer.status));
-    if let Some(kind) = answer.content_type {
-        head.push_str(&format!("Content-Type: {kind}\r\n"));
-    }
-    head.push_str(&format!("Content-Length: {}\r\n", answer.body.len()));
-    for (name, value) in &answer.headers {
-        if !value.contains(['\r', '\n']) {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-    }
-    for (name, value) in SECURITY_HEADERS {
-        head.push_str(&format!("{name}: {value}\r\n"));
-    }
-    head.push_str(if keep {
-        "Connection: keep-alive\r\n\r\n"
-    } else {
-        "Connection: close\r\n\r\n"
-    });
-    out.write_all(head.as_bytes())?;
-    out.write_all(&answer.body)?;
-    out.flush()
-}
-
-fn error(status: u16, text: &str) -> Answer {
-    Answer {
-        status,
-        content_type: Some("application/json"),
-        headers: Vec::new(),
-        body: serde_json::json!({ "error": text })
-            .to_string()
-            .into_bytes(),
-    }
-}
-
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        202 => "Accepted",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        411 => "Length Required",
-        413 => "Content Too Large",
-        417 => "Expectation Failed",
-        429 => "Too Many Requests",
-        431 => "Request Header Fields Too Large",
-        500 => "Internal Server Error",
-        503 => "Service Unavailable",
-        505 => "HTTP Version Not Supported",
-        _ => "Status",
-    }
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+fn close(mut stream: StreamOwned<ServerConnection, TcpStream>) -> io::Result<()> {
+    stream.conn.send_close_notify();
+    stream.flush()
 }
 
 // =============================================================================
@@ -605,6 +304,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn only_local_peers_are_answered() {
@@ -622,33 +322,6 @@ mod tests {
             assert!(!peer_ok(bad.parse().unwrap()), "{bad}");
         }
         assert!(peer_ok("::ffff:192.168.1.5".parse().unwrap()));
-    }
-
-    #[test]
-    fn heads_are_parsed_strictly() {
-        let ok = parse_head(b"GET /api/v1/state HTTP/1.1\r\nHost: pc:47801\r\nCookie: a=b")
-            .ok()
-            .unwrap();
-        assert_eq!(ok.method, "GET");
-        assert_eq!(ok.url, "/api/v1/state");
-        assert_eq!(ok.headers[0], ("Host".to_owned(), "pc:47801".to_owned()));
-        assert!(keep_alive(&ok));
-        let old = parse_head(b"GET / HTTP/1.0\r\nHost: pc").ok().unwrap();
-        assert!(!keep_alive(&old));
-        let status = |head: &[u8]| match parse_head(head) {
-            Err(ReadError::Bad(s, _)) => s,
-            _ => 0,
-        };
-        assert_eq!(status(b"GET http://x/ HTTP/1.1"), 400);
-        assert_eq!(status(b"GET / HTTP/2"), 505);
-        assert_eq!(status(b"GET  / HTTP/1.1"), 400);
-        assert_eq!(
-            status(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked"),
-            411
-        );
-        assert_eq!(status(b"GET / HTTP/1.1\r\nA: b\r\n folded"), 400);
-        assert_eq!(status(b"GET / HTTP/1.1\r\nBad Name: x"), 400);
-        assert_eq!(status(b"get / HTTP/1.1"), 400);
     }
 
     /// One request over a new TLS connection that trusts only `cert`;
@@ -775,21 +448,5 @@ mod tests {
         let after = tls_request(port, &cert, &format!("GET /api/v1/state HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"));
         assert!(after.starts_with("HTTP/1.1 401"), "{after}");
         stop.store(true, Ordering::Release);
-    }
-
-    #[test]
-    fn answers_carry_the_security_headers() {
-        let mut out = Vec::new();
-        let mut answer = error(403, "Only on this PC");
-        answer.headers.push(("Set-Cookie", "a=b".into()));
-        answer.headers.push(("X-Bad", "a\r\nInjected: 1".into()));
-        write_answer(&mut out, answer, true).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        assert!(text.starts_with("HTTP/1.1 403 Forbidden\r\n"));
-        assert!(text.contains("Content-Security-Policy: default-src 'self'"));
-        assert!(text.contains("Set-Cookie: a=b\r\n"));
-        assert!(!text.contains("Injected"));
-        assert!(text.contains("Connection: keep-alive"));
-        assert!(text.ends_with("{\"error\":\"Only on this PC\"}"));
     }
 }

@@ -11,10 +11,10 @@ and approved the crates (`rustls`, `rcgen`) on 2026-12-16.
 **47801** (the window's port + 1). Never plain HTTP on the network; `127.0.0.1:47800` is unchanged.
 A thread checks the setting once a second (on: listens within a second; off: the port, every open
 connection and every live event stream close). TLS is rustls 0.23 with the **aws-lc-rs** provider
-(TLS 1.2/1.3, post-quantum key exchange preferred); rustls deprecates its `ring` provider. tiny_http's
-own `ssl-rustls` feature was not used: it ties to rustls 0.20 and ring 0.16, both old. Instead a small
-front terminates TLS and reads HTTP/1.1 itself (no other HTTP server crate), then hands each request
-to the same handler as the local server. Limits: 24 connections; only private, link-local,
+(TLS 1.2/1.3, post-quantum key exchange preferred); rustls deprecates its `ring` provider. A small
+front terminates TLS and hands the HTTP/1.1 inside to `service/src/web/front.rs`, the strict reader
+the local server on `127.0.0.1` uses too (no HTTP server crate; tiny_http was dropped, as it had no
+time limits), then each request goes to the same handler as the local server's. Limits: 24 connections; only private, link-local,
 CGNAT (100.64/10, for example Tailscale) and loopback addresses are answered, others are closed
 unread; the TLS handshake and request head within 15 s (16 KiB, 64 headers); a body within 30 s and
 only with `Content-Length` (no chunked uploads); idle keep-alive connections close after 30 s.

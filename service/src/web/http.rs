@@ -11,14 +11,13 @@
 //! come before any request body is read.
 //!
 //! Requests are answered by [`Window::handle`], which doesn't touch the
-//! network (so it's tested directly); [`start`] connects it to `tiny_http`,
-//! one short-lived thread per request so an event stream blocks nothing:
-//! at most [`MAX_HANDLERS`] requests and [`MAX_STREAMS`] event streams at
-//! once, others are answered 503.
-//!
-//! `tiny_http` has no time limits: a client that sends its request (or a
-//! body) very slowly keeps a handler busy until it closes. That is left to
-//! the cap above.
+//! network (so it's tested directly); [`start`] listens on `127.0.0.1` and
+//! reads requests with [`super::front`], the same strict HTTP/1.1 reader the
+//! HTTPS listener uses: a thread per connection, at most
+//! [`MAX_LOCAL_CONNECTIONS`] at once ([`MAX_HANDLERS`] plus
+//! [`MAX_STREAMS`] event streams) and others answered 503; a request's head
+//! must arrive within 15 s and its body within 30 s, idle connections close
+//! after 30 s, so a local process trickling requests can't hold the window.
 //!
 //! Other devices on the network (docs/lan-window.md): while
 //! `network.lan_window` is on, [`super::lan_tls`] serves the same window
@@ -35,8 +34,8 @@
 // =============================================================================
 
 use std::io::{self, Read, Write};
-use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -47,6 +46,7 @@ use serde_json::{json, Value};
 use super::assets;
 use super::boards;
 use super::computers;
+use super::front::{self, Conn, Limits, Side};
 use super::lan::{self, Lan, SignInError};
 use super::logs::line_json;
 use super::pairing::{self, NodeChange, Refused};
@@ -72,16 +72,14 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// The header the tray and the page send the token in.
 pub const TOKEN_HEADER: &str = "X-Roamba-Token";
 
-/// Requests handled at once; more are answered 503.
+/// Connections for requests open at once on `127.0.0.1`.
 pub const MAX_HANDLERS: usize = 32;
 
 /// Event streams open at once; more are answered 503.
 pub const MAX_STREAMS: usize = 8;
 
-/// A body `tiny_http` is never left to skip: dropping a request skips the
-/// rest of its body into one buffer that size, so a huge `Content-Length`
-/// would exhaust memory. Such requests are never answered (see [`start`]).
-const MAX_DRAIN: usize = 16 * 1024 * 1024;
+/// Connections open at once on `127.0.0.1`; more are answered 503.
+pub const MAX_LOCAL_CONNECTIONS: usize = MAX_HANDLERS + MAX_STREAMS;
 
 /// How often the event stream sends the state.
 const STATE_INTERVAL: Duration = Duration::from_secs(1);
@@ -251,7 +249,7 @@ pub struct Slot(Arc<AtomicUsize>);
 /// # Errors
 /// If the port can't be opened.
 pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
-    let server = tiny_http::Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
     if let Err(e) = boards::watch(shared.clone()) {
         warn!("window: can't look for boards in boot mode: {e}");
     }
@@ -260,37 +258,42 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     if let Err(e) = super::lan_tls::supervise(window.clone()) {
         warn!("window: can't watch \"Open this window from phones and tablets\": {e}");
     }
+    serve_local(window, listener, front::LIMITS)
+}
+
+/// Serves `listener` (bound on `127.0.0.1`) for `window` with `limits`,
+/// on its own thread, for the life of the service.
+///
+/// # Errors
+/// If the thread can't be started.
+pub fn serve_local(window: Arc<Window>, listener: TcpListener, limits: Limits) -> io::Result<()> {
     thread::Builder::new()
         .name("window".into())
         .spawn(move || {
-            let handlers = Arc::new(AtomicUsize::new(0));
-            let mut never_answered = 0u64;
-            for request in server.incoming_requests() {
-                if request.body_length().is_some_and(|n| n > MAX_DRAIN) {
-                    // Dropping it would skip the body into a buffer this big.
-                    never_answered += 1;
-                    if never_answered.is_power_of_two() {
-                        warn!(
-                            "window: {never_answered} request(s) with a body over {MAX_DRAIN} \
-                             bytes left unanswered"
-                        );
-                    }
-                    std::mem::forget(request);
-                    continue;
-                }
-                let slot = match Slot::take(&handlers, MAX_HANDLERS) {
-                    Some(slot) => slot,
-                    // Answering now would wait here for the body to be skipped.
-                    None if streams_body(&request) => wait_for_slot(&handlers),
-                    None => {
-                        respond(request, error(503, "the Roamba window is busy; try again"));
+            let open = Arc::new(AtomicUsize::new(0));
+            for stream in listener.incoming() {
+                let stream = match stream {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        warn!("window: accept failed: {e}");
+                        thread::sleep(Duration::from_millis(50));
                         continue;
                     }
                 };
+                let Some(slot) = Slot::take(&open, MAX_LOCAL_CONNECTIONS) else {
+                    busy(stream);
+                    continue;
+                };
                 let window = window.clone();
-                let spawned = thread::Builder::new()
-                    .name("window request".into())
-                    .spawn(move || serve(&window, request, slot));
+                let spawned =
+                    thread::Builder::new()
+                        .name("window request".into())
+                        .spawn(move || {
+                            if let Err(e) = local_connection(&window, stream, limits) {
+                                log::debug!("window: {e}");
+                            }
+                            drop(slot);
+                        });
                 if let Err(e) = spawned {
                     warn!("window: can't start a request thread: {e}");
                 }
@@ -1199,98 +1202,36 @@ fn keys(patch: &Value) -> String {
     names.join(", ")
 }
 
-/// Whether `tiny_http` reads `request`'s body only as it's asked for (and
-/// so skips the rest of it when the request is dropped): bodies over 1 KiB,
-/// chunked ones, and ones sent after `100 Continue`.
-fn streams_body(request: &tiny_http::Request) -> bool {
-    request.body_length().is_some_and(|n| n > 1024)
-        || request
-            .headers()
-            .iter()
-            .any(|h| h.field.equiv("Transfer-Encoding") || h.field.equiv("Expect"))
+/// Answers a connection over the cap 503 and closes it.
+fn busy(mut stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    // Take what's there of the request, so closing doesn't reset the answer.
+    let _ = stream.read(&mut [0u8; 4096]);
+    let busy = error(503, "the Roamba window is busy; try again");
+    let _ = front::write_answer(&mut stream, busy, false);
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
-/// Waits for a handler place.
-fn wait_for_slot(handlers: &Arc<AtomicUsize>) -> Slot {
-    loop {
-        if let Some(slot) = Slot::take(handlers, MAX_HANDLERS) {
-            return slot;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Sends `answer`, with the security headers.
-fn respond(request: tiny_http::Request, answer: Answer) {
-    let mut response = tiny_http::Response::from_data(answer.body)
-        .with_status_code(tiny_http::StatusCode(answer.status));
-    let content_type = answer.content_type.map(|t| ("Content-Type", t.to_owned()));
-    let extra = answer.headers.into_iter().chain(content_type);
-    let security = SECURITY_HEADERS.iter().map(|(n, v)| (*n, (*v).to_owned()));
-    for (name, value) in extra.chain(security) {
-        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
-            response.add_header(header);
-        }
-    }
-    let _ = request.respond(response); // the client may have gone
-}
-
-/// Checks one request, reads its body, answers it, and streams events if
-/// asked. `slot` is held until the answer is sent, or the stream starts.
-fn serve(window: &Window, mut request: tiny_http::Request, slot: Slot) {
-    let mut incoming = Incoming {
-        method: request.method().as_str().to_owned(),
-        url: request.url().to_owned(),
-        headers: request
-            .headers()
-            .iter()
-            .map(|h| {
-                (
-                    h.field.as_str().as_str().to_owned(),
-                    h.value.as_str().to_owned(),
-                )
-            })
-            .collect(),
-        ..Incoming::default()
+/// Answers the requests on one local connection, and runs the event
+/// stream if the last asked for it.
+fn local_connection(window: &Window, stream: TcpStream, limits: Limits) -> io::Result<()> {
+    static NEVER: AtomicBool = AtomicBool::new(false);
+    stream.set_read_timeout(Some(front::TICK.min(limits.head)))?;
+    stream.set_write_timeout(Some(limits.body))?;
+    stream.set_nodelay(true)?;
+    let mut conn = Conn::new(stream);
+    let Some(asker) = front::requests(window, &mut conn, Side::Pc, &NEVER, limits)? else {
+        return Ok(());
     };
-    if let Some(answer) = window.screen(&incoming) {
-        respond(request, answer);
-        return;
-    }
-    let max_body = tools::body_limit(&incoming.url);
-    let limit = u64::try_from(max_body).unwrap_or(u64::MAX) + 1;
-    if request
-        .as_reader()
-        .take(limit)
-        .read_to_end(&mut incoming.body)
-        .is_err()
-    {
-        incoming.body.clear();
-    }
-    if incoming.body.len() > max_body {
-        incoming.body_too_large = true;
-        incoming.body.clear();
-    }
-    match handle_and_wipe(window, &mut incoming) {
-        Reply::Answer(answer) => respond(request, answer),
-        Reply::Events => match window.stream_slot() {
-            Some(stream) => {
-                drop(slot);
-                stream_events(window, request.into_writer(), &Asker::Pc);
-                drop(stream);
-            }
-            None => respond(request, error(503, "too many Roamba windows are open")),
-        },
-    }
-}
-
-/// Answers one request, then zeroes its body: it may have held a Wi-Fi
-/// password.
-fn handle_and_wipe(window: &Window, incoming: &mut Incoming) -> Reply {
-    let reply = window.handle(incoming);
-    incoming.body.fill(0);
-    std::hint::black_box(&mut incoming.body);
-    reply
+    let Some(slot) = window.stream_slot() else {
+        let full = error(503, "too many Roamba windows are open");
+        return front::write_answer(&mut conn.stream, full, false);
+    };
+    conn.stream.set_read_timeout(None)?;
+    stream_events(window, Box::new(conn.stream), &asker);
+    drop(slot);
+    Ok(())
 }
 
 /// Sends the state about once a second and each new log line, until the
@@ -2908,6 +2849,179 @@ mod tests {
             .unwrap();
         assert!(text.starts_with("HTTP/1.1 503"), "{text}");
         drop(open);
+    }
+
+    /// The local server with short limits, on a spare port.
+    fn limited_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let logs = Arc::new(LogRing::default());
+        let shared = Arc::new(Shared::new(Config::default(), None, logs));
+        let window = Arc::new(Window::new(shared, TOKEN.into(), port));
+        let limits = Limits {
+            head: Duration::from_millis(1200),
+            body: Duration::from_millis(1200),
+            idle: Duration::from_millis(1200),
+        };
+        serve_local(window, listener, limits).unwrap();
+        port
+    }
+
+    /// Reads until the server closes (or 10 s pass); what it sent.
+    fn until_closed(stream: &mut TcpStream) -> String {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut out = Vec::new();
+        let _ = stream.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn a_trickled_request_is_closed_at_its_deadline() {
+        let port = limited_server();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = Instant::now();
+        // A byte every 200 ms: the head is never finished.
+        let head = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Slow: ");
+        let mut closed = false;
+        for byte in head.bytes().chain(std::iter::repeat(b'a')).take(100) {
+            if stream.write_all(&[byte]).is_err() {
+                closed = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+            if started.elapsed() > Duration::from_secs(4) {
+                break;
+            }
+        }
+        // Closed without an answer, soon after the 1.2 s deadline.
+        let rest = until_closed(&mut stream);
+        assert!(closed || rest.is_empty(), "{rest}");
+        assert!(started.elapsed() < Duration::from_secs(8));
+
+        // A connection that never sends anything closes too.
+        let mut quiet = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = Instant::now();
+        assert_eq!(until_closed(&mut quiet), "");
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // So does a body that stops coming.
+        let mut slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            slow,
+            "PATCH /api/v1/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             {TOKEN_HEADER}: {TOKEN}\r\nContent-Length: 50\r\n\r\n{{"
+        )
+        .unwrap();
+        let started = Instant::now();
+        assert_eq!(until_closed(&mut slow), "");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_local_server_keeps_its_limits() {
+        let port = limited_server();
+        let send = |text: &str| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(text.as_bytes()).unwrap();
+            until_closed(&mut stream)
+        };
+        let host = format!("Host: 127.0.0.1:{port}\r\n");
+        // A head over 16 KiB.
+        let big = send(&format!(
+            "GET / HTTP/1.1\r\n{host}X-Big: {}\r\n\r\n",
+            "a".repeat(front::MAX_HEAD + 10)
+        ));
+        assert!(big.starts_with("HTTP/1.1 431"), "{big}");
+        // Too many headers.
+        let many: String = (0..=front::MAX_HEADERS)
+            .map(|i| format!("X-{i}: y\r\n"))
+            .collect();
+        let many = send(&format!("GET / HTTP/1.1\r\n{host}{many}\r\n"));
+        assert!(many.starts_with("HTTP/1.1 431"), "{many}");
+        // A body over the limit: refused before it is sent.
+        let large = send(&format!(
+            "PATCH /api/v1/settings HTTP/1.1\r\n{host}{TOKEN_HEADER}: {TOKEN}\r\n\
+             Content-Length: {}\r\n\r\n",
+            MAX_BODY + 1
+        ));
+        assert!(large.starts_with("HTTP/1.1 413"), "{large}");
+        // Chunked bodies: a Content-Length is needed.
+        let chunked = send(&format!(
+            "POST /api/v1/scan HTTP/1.1\r\n{host}{TOKEN_HEADER}: {TOKEN}\r\n\
+             Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+        ));
+        assert!(chunked.starts_with("HTTP/1.1 411"), "{chunked}");
+        // The token and host are still checked, before the body.
+        let stranger = send(&format!("GET /api/v1/state HTTP/1.1\r\n{host}\r\n"));
+        assert!(stranger.starts_with("HTTP/1.1 401"), "{stranger}");
+        let rebound = send("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+        assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
+        // Expect: 100-continue gets its go-ahead, then the answer.
+        let body = r#"{"general":{"theme":"light"}}"#;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "PATCH /api/v1/settings HTTP/1.1\r\n{host}{TOKEN_HEADER}: {TOKEN}\r\n\
+             Expect: 100-continue\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        let mut first = [0u8; 25];
+        stream.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"HTTP/1.1 100 Continue\r\n\r\n");
+        stream.write_all(body.as_bytes()).unwrap();
+        let answer = until_closed(&mut stream);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        // A kept-alive connection answers twice, then closes when idle.
+        let mut kept = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            kept,
+            "GET /api/v1/status HTTP/1.1\r\n{host}{TOKEN_HEADER}: {TOKEN}\r\n\r\n\
+             GET /api/v1/status HTTP/1.1\r\n{host}{TOKEN_HEADER}: {TOKEN}\r\n\r\n"
+        )
+        .unwrap();
+        let started = Instant::now();
+        let both = until_closed(&mut kept);
+        assert_eq!(both.matches("HTTP/1.1 200 OK").count(), 2, "{both}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn connections_over_the_cap_are_answered_busy() {
+        let port = limited_server();
+        // Fill every place with connections that send nothing yet.
+        let held: Vec<TcpStream> = (0..MAX_LOCAL_CONNECTIONS)
+            .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+            .collect();
+        thread::sleep(Duration::from_millis(200));
+        let mut extra = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            extra,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let busy = until_closed(&mut extra);
+        assert!(busy.starts_with("HTTP/1.1 503"), "{busy}");
+        assert!(busy.contains("busy"));
+        drop(held);
+        // Their places come back once they close (or time out).
+        let mut later = String::new();
+        for _ in 0..50 {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                stream,
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            later = until_closed(&mut stream);
+            if later.starts_with("HTTP/1.1 200") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(later.starts_with("HTTP/1.1 200"), "{later}");
     }
 
     #[test]
