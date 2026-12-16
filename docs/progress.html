@@ -33,8 +33,8 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Renamed to Roam BT, with your data moved over</h1>
-<p class="lede">16 Dec, afternoon. Everything now says Roam BT: the window, tray, guide, installer, packages, node pages and the setup network (RoamBT-setup-XXXX). On first start the renamed service moves %ProgramData%\Roamba and %LOCALAPPDATA%\Roamba to the RoamBT folders (a checked copy if a rename can&#39;t be done; the old folder is never deleted). Protocol labels, flash tags, Home Assistant ids and the MQTT client id keep the old name on purpose, so the nodes on 0.11.16, your keys, pairings and Home Assistant entities carry on. Node firmware 0.11.17 is built and waiting to be offered from the Firmware page. Restart the service and tray to switch over; docs/rename.md has the details.</p>
+<h1>Roam BT 0.1.0 is published</h1>
+<p class="lede">16 Dec, afternoon. The first release is on GitHub (private repo slevin22/Roam-BT, tag v0.1.0): the Windows installer with usbip-win2, .deb and .rpm packages, firmware 0.11.18 for all three boards, and the signed release information. It passed the Fedora, Debian and Ubuntu container tests and the three-computer network test. This PC runs Roam BT with its data moved from the Roamba folders, and both nodes run 0.11.18. New since the rename: moving devices mid-session by type and per device, a Quiet status light, a fixed side bar and guide layout. What is left needs you: the hardware tests below.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -112,8 +112,17 @@ const tasks=[
 ['done','Node 0.11.16: Pico 2 W and Pico W builds; board check on updates'],
 ['done','Room name and Status page switch per node'],
 ['done','Packaging: Windows installer, .deb, .rpm; container tests pass'],
+['done','Renamed to Roam BT; data moved; repo renamed to Roam-BT'],
+['done','Installer includes usbip-win2 (one admin prompt when missing)'],
+['done','Moving mid-session by device type and per device; Quiet status light (node 0.11.18)'],
+['done','Side bar stays put on long pages; guide panel lines up'],
+['done','Release v0.1.0 published on GitHub'],
+['wait','Node reset report after an update: check why node B called it unexpected'],
 ['done','Renamed to Roam BT; data folders move on first start; node 0.11.17']];
 const tests=[
+['Moving mid-session by type','Turn moving on, switch Keyboards off: a weak keyboard stays; check each device shows the right Type'],
+['Quiet status light','Short blink every 4 s; fast blink for Identify and pairing'],
+['Installer on a clean PC','Run RoamBT-0.1.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
 ['After the rename','Restart the service and tray: settings, pairings and both nodes should be as before; update the nodes to 0.11.17'],
 ['Paired controllers on 0.11.16','Check each still reconnects on both nodes (unknown devices are now refused)'],
 ['Node status page','Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone'],
