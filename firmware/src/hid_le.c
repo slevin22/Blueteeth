@@ -17,6 +17,7 @@
 #include "btstack.h"
 #include "discovery.h"
 #include "report_log.h"
+#include "switch2.h"
 #include "tunnel_node.h"
 
 // =============================================================================
@@ -84,6 +85,7 @@ typedef struct {
     uint8_t           address_type;
     bd_addr_t         address;
     bool              paired_now;
+    bool              switch2; // a Switch 2 controller: switch2.c runs it
     uint16_t          hids_cid;
     bool              hid_waiting; // encrypted, waiting its turn to start HID
     tunnel_node_ids_t ids;         // from the Device Information Service, if it has one
@@ -104,6 +106,7 @@ static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPT
 static hid_le_link_t                          hid_le_links[HID_LE_MAX_LINKS];
 static bool                                   hid_le_radio_working;
 static bool                                   hid_le_connecting;
+static bool                                   hid_le_connecting_switch2;
 static bd_addr_t                              hid_le_connecting_address;
 static btstack_timer_source_t                 hid_le_connect_timer;
 static btstack_packet_callback_registration_t hid_le_hci_registration;
@@ -181,7 +184,8 @@ static void hid_le_start_scan(void)
     gap_start_scan();
 }
 
-static void hid_le_connect(uint8_t address_type, const uint8_t address[6], const char *why)
+static void hid_le_connect(uint8_t address_type, const uint8_t address[6], bool switch2,
+                           const char *why)
 {
     if (hid_le_connecting) {
         printf("[le] busy connecting to %s; try again shortly\n",
@@ -198,7 +202,8 @@ static void hid_le_connect(uint8_t address_type, const uint8_t address[6], const
         hid_le_start_scan();
         return;
     }
-    hid_le_connecting = true;
+    hid_le_connecting         = true;
+    hid_le_connecting_switch2 = switch2;
     memcpy(hid_le_connecting_address, target, BD_ADDR_LEN);
     btstack_run_loop_set_timer(&hid_le_connect_timer, HID_LE_CONNECT_TIMEOUT_MS);
     btstack_run_loop_add_timer(&hid_le_connect_timer);
@@ -230,8 +235,18 @@ static void hid_le_on_advertisement(const uint8_t *packet)
         return;
     }
 
+    bool connect_switch2 = false;
+    if (switch2_on_advertisement(
+            address_type, address, gap_event_advertising_report_get_data(packet),
+            gap_event_advertising_report_get_data_length(packet), &connect_switch2)) {
+        if (connect_switch2) {
+            hid_le_connect(address_type, address, true,
+                           "Switch 2 controller advertising; connecting to");
+        }
+        return;
+    }
     if (bonds_le_is_bonded(address_type, address)) {
-        hid_le_connect(address_type, address, "bonded device advertising; connecting to");
+        hid_le_connect(address_type, address, false, "bonded device advertising; connecting to");
         return;
     }
     // A private address can't be matched directly; ask the Security Manager
@@ -271,8 +286,12 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
            (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
            (unsigned)gap_subevent_le_connection_complete_get_conn_latency(packet));
 
-    // Encrypts with stored keys if bonded, otherwise starts pairing.
-    if (link != NULL) {
+    if (link != NULL && hid_le_connecting_switch2) {
+        // No SMP: Switch 2 controllers drop the link if asked to pair.
+        link->switch2 = true;
+        switch2_connected(handle, link->address_type, address);
+    } else if (link != NULL) {
+        // Encrypts with stored keys if bonded, otherwise starts pairing.
         sm_request_pairing(handle);
     }
     hid_le_start_scan();
@@ -301,6 +320,11 @@ static void hid_le_on_disconnection(const uint8_t *packet)
     }
     printf("[le] %s: disconnected (reason 0x%02x)\n", bd_addr_to_str(link->address),
            hci_event_disconnection_complete_get_reason(packet));
+    if (link->switch2) {
+        switch2_disconnected(link->handle, hci_event_disconnection_complete_get_reason(packet));
+        link->used = false;
+        return;
+    }
     report_log_forget("le", link->hids_cid);
     tunnel_node_device_down(TUNNEL_TRANSPORT_LE, link->hids_cid,
                             hci_event_disconnection_complete_get_reason(packet));
@@ -560,7 +584,7 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
         sm_event_identity_resolving_succeeded_get_address(packet, address);
         if (!hid_le_connecting && !hid_le_is_connected(address)) {
             hid_le_connect(sm_event_identity_resolving_succeeded_get_addr_type(packet), address,
-                           "bonded device (private address) advertising; connecting to");
+                           false, "bonded device (private address) advertising; connecting to");
         }
         break;
 
@@ -701,7 +725,11 @@ void hid_le_pair(uint8_t address_type, const uint8_t address[6])
         printf("[le] radio is off\n");
         return;
     }
-    hid_le_connect(address_type, address, "pairing with");
+    if (switch2_claim(address)) {
+        hid_le_connect(address_type, address, true, "connecting (Switch 2, no pairing) to");
+        return;
+    }
+    hid_le_connect(address_type, address, false, "pairing with");
 }
 
 bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,

@@ -101,6 +101,7 @@ set(M1_SOURCES
     src/identity.c
     src/report_log.c
     src/report_stats.c
+    src/switch2.c
 )
 
 add_executable(roamba_m1 ${M1_SOURCES})
@@ -156,8 +157,8 @@ target_compile_definitions(roamba_m4 PRIVATE
     ROAMBA_USB_LINK=1
     # Reported in the tunnel's HELLO; 0.4 = milestone M4.
     ROAMBA_VERSION_MAJOR=0
-    ROAMBA_VERSION_MINOR=5
-    ROAMBA_VERSION_PATCH=1
+    ROAMBA_VERSION_MINOR=6
+    ROAMBA_VERSION_PATCH=0
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
     PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1

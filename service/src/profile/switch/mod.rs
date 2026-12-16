@@ -6,10 +6,15 @@
 //! - Joy-Con (L) and (R) on the same node become one Pro Controller: the
 //!   first to connect is exported at once, and the other joins it. Either
 //!   can leave and come back; the controller goes when both have.
+//! - Switch 2 controllers are presented the same way: a Pro Controller 2
+//!   or NSO GameCube controller as a Pro Controller, Joy-Con 2 as halves
+//!   of one.
 //!
-//! [`link`] runs each controller's Bluetooth side (init, subcommands,
-//! rumble); [`pro`] is the virtual wired Pro Controller.
+//! [`link`] runs each Switch 1 controller's Bluetooth side (init,
+//! subcommands, rumble), [`gen2`] each Switch 2 controller's; [`pro`] is
+//! the virtual wired Pro Controller.
 
+pub mod gen2;
 pub mod link;
 pub mod pro;
 
@@ -25,6 +30,7 @@ use super::playstation::lock;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
+use link::{Event, Purpose, FULL_LEN};
 
 // =============================================================================
 // Constants
@@ -101,6 +107,15 @@ pub enum Role {
     Right,
 }
 
+/// One controller's Bluetooth side, Switch 1 or Switch 2.
+#[derive(Debug)]
+pub enum Backend {
+    /// A Switch 1 controller.
+    One(link::Link),
+    /// A Switch 2 controller.
+    Two(gen2::Link),
+}
+
 /// A Joy-Con pair's presented controller, which the other Joy-Con can join.
 #[derive(Debug, Clone)]
 pub struct Pair(Arc<Mutex<pro::Pad>>);
@@ -121,6 +136,14 @@ pub struct Converter {
 /// profile presents. Without a device ID, the names the controllers give
 /// themselves are used.
 pub fn role(dev: &DevConnected) -> Option<Role> {
+    if dev.id_source != IdSource::Unknown && dev.vendor_id == NINTENDO_VENDOR_ID {
+        match gen2::model(dev.product_id) {
+            Some(gen2::Model::JoyConL) => return Some(Role::Left),
+            Some(gen2::Model::JoyConR) => return Some(Role::Right),
+            Some(gen2::Model::Pro | gen2::Model::GameCube) => return Some(Role::Whole),
+            None => {}
+        }
+    }
     let product = if dev.id_source == IdSource::Unknown || dev.vendor_id != NINTENDO_VENDOR_ID {
         match dev.name.as_str() {
             "Joy-Con (L)" => JOYCON_L,
@@ -163,7 +186,8 @@ impl Pair {
 
     /// Adds `dev` as `role` and starts its init.
     pub fn join(&self, dev: &DevConnected, role: Role, outputs: Sender<Message>) -> Converter {
-        lock(&self.0).join(role, dev.dev, dev.address, outputs, Instant::now());
+        let link = Backend::new(dev, outputs);
+        lock(&self.0).join(role, dev.address, link, Instant::now());
         Converter {
             pad: self.0.clone(),
             role,
@@ -222,6 +246,101 @@ impl Converter {
     }
 }
 
+impl Backend {
+    /// The link for `dev`: Switch 2 by its product ID, else Switch 1.
+    pub fn new(dev: &DevConnected, outputs: Sender<Message>) -> Self {
+        let model = (dev.id_source != IdSource::Unknown && dev.vendor_id == NINTENDO_VENDOR_ID)
+            .then(|| gen2::model(dev.product_id))
+            .flatten();
+        match model {
+            Some(model) => Self::Two(gen2::Link::new(dev.dev, model, outputs)),
+            None => Self::One(link::Link::new(dev.dev, outputs)),
+        }
+    }
+
+    /// Tunnel device number.
+    pub fn dev(&self) -> u8 {
+        match self {
+            Self::One(l) => l.dev,
+            Self::Two(l) => l.dev,
+        }
+    }
+
+    /// The device info reply's data, if the controller gave one.
+    pub fn info(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::One(l) => l.info.clone(),
+            Self::Two(l) => l.info().cloned(),
+        }
+    }
+
+    /// The latest state, as a Switch 1 0x30 report.
+    pub fn full(&self) -> Option<[u8; FULL_LEN]> {
+        match self {
+            Self::One(l) => l.full,
+            Self::Two(l) => l.full,
+        }
+    }
+
+    /// Switch 1 flash bytes, if known.
+    pub fn spi(&self, address: u32, len: u8) -> Option<Vec<u8>> {
+        match self {
+            Self::One(l) => l.spi(address, len),
+            Self::Two(l) => l.spi(address, len),
+        }
+    }
+
+    /// Handles an input report from the controller.
+    pub fn input(&mut self, bt: &[u8], now: Instant) -> Event {
+        match self {
+            Self::One(l) => l.input(bt, now),
+            Self::Two(l) => l.input(bt, now),
+        }
+    }
+
+    /// Sends what is due.
+    pub fn pump(&mut self, now: Instant) {
+        match self {
+            Self::One(l) => l.pump(now),
+            Self::Two(l) => l.pump(now),
+        }
+    }
+
+    /// When [`Self::pump`] next has something to do.
+    pub fn wake_at(&self) -> Option<Instant> {
+        match self {
+            Self::One(l) => l.wake_at(),
+            Self::Two(l) => l.wake_at(),
+        }
+    }
+
+    /// Sets the rumble (Switch 1 HD rumble, left then right actuator).
+    pub fn set_rumble(&mut self, rumble: [u8; 8], always: bool) {
+        match self {
+            Self::One(l) => l.set_rumble(rumble, always),
+            Self::Two(l) => l.set_rumble(rumble, always),
+        }
+    }
+
+    /// A host setting whose latest value matters.
+    pub fn request_latest(&mut self, sub: u8, args: &[u8]) {
+        match self {
+            Self::One(l) => l.request_latest(sub, args),
+            Self::Two(l) => l.request_latest(sub, args),
+        }
+    }
+
+    /// A host subcommand. A Switch 2 controller answers relayed ones from
+    /// what it knows and ignores the rest.
+    pub fn request(&mut self, sub: u8, args: &[u8], purpose: Purpose) {
+        match self {
+            Self::One(l) => l.request(sub, args, purpose),
+            Self::Two(l) if purpose == Purpose::Relay => l.relay(sub),
+            Self::Two(_) => {}
+        }
+    }
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -253,6 +372,10 @@ mod tests {
         assert_eq!(role(&switch_dev(1, 0x2006, "x")), Some(Role::Left));
         assert_eq!(role(&switch_dev(1, 0x2007, "x")), Some(Role::Right));
         assert_eq!(role(&switch_dev(1, 0x2017, "x")), None);
+        assert_eq!(role(&switch_dev(1, 0x2067, "x")), Some(Role::Left));
+        assert_eq!(role(&switch_dev(1, 0x2066, "x")), Some(Role::Right));
+        assert_eq!(role(&switch_dev(1, 0x2069, "x")), Some(Role::Whole));
+        assert_eq!(role(&switch_dev(1, 0x2073, "x")), Some(Role::Whole));
         let mut unnamed = switch_dev(1, 0, "Joy-Con (R)");
         unnamed.id_source = IdSource::Unknown;
         assert_eq!(role(&unnamed), Some(Role::Right));

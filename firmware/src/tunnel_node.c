@@ -16,6 +16,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "pico/time.h"
+#include "switch2.h"
 #include "usb_link.h"
 
 // =============================================================================
@@ -127,6 +128,9 @@ static const uint8_t *tunnel_node_descriptor(const tunnel_node_device_t *device,
     if (device->transport == TUNNEL_TRANSPORT_CLASSIC) {
         *length = hid_descriptor_storage_get_descriptor_len(device->id);
         return hid_descriptor_storage_get_descriptor_data(device->id);
+    }
+    if (switch2_is_id(device->id)) {
+        return switch2_descriptor(length);
     }
     *length = hids_client_descriptor_storage_get_descriptor_len(device->id, 0);
     return hids_client_descriptor_storage_get_descriptor_data(device->id, 0);
@@ -266,11 +270,17 @@ static void tunnel_node_on_output(const tunnel_frame_t *frame)
     }
     memcpy(device->output, data, length);
 
-    bool sent = device->transport == TUNNEL_TRANSPORT_CLASSIC
-                    ? hid_classic_send_report(device->id, report.report_type, report_id,
-                                              device->output, (uint8_t)length)
-                    : hid_le_send_report(device->id, report.report_type, report_id, device->output,
-                                         (uint8_t)length);
+    bool sent;
+    if (device->transport == TUNNEL_TRANSPORT_CLASSIC) {
+        sent = hid_classic_send_report(device->id, report.report_type, report_id, device->output,
+                                       (uint8_t)length);
+    } else if (switch2_is_id(device->id)) {
+        sent = report.report_type == TUNNEL_REPORT_OUTPUT && report_id >= 0 &&
+               switch2_send_report(device->id, (uint8_t)report_id, device->output, length);
+    } else {
+        sent = hid_le_send_report(device->id, report.report_type, report_id, device->output,
+                                  (uint8_t)length);
+    }
     if (!sent) {
         tunnel_node_send_error(TUNNEL_ERROR_REPORT_REFUSED, frame);
     }
@@ -322,6 +332,8 @@ static void tunnel_node_on_get_report(const tunnel_frame_t *frame)
     } else if (device->transport == TUNNEL_TRANSPORT_CLASSIC) {
         int report_id = device->uses_report_ids ? request.report_id : TUNNEL_NODE_NO_ID;
         status        = hid_classic_get_report(device->id, request.report_type, report_id);
+    } else if (switch2_is_id(device->id)) {
+        status = TUNNEL_REPLY_NO_SUCH; // nothing to read: it all comes as notifications
     } else {
         status = hid_le_get_report(device->id, request.report_type, request.report_id);
     }

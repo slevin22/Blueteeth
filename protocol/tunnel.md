@@ -167,6 +167,15 @@ its report descriptor is known.
 If the whole message would be over 2048 bytes, the node doesn't announce the
 device. It sends a `LOG` error naming it instead.
 
+**Switch 2 controllers** (Joy-Con 2, Pro Controller 2, NSO GameCube; firmware
+0.6) aren't HID devices: they have Nintendo's own GATT service. The node
+announces them as LE devices with id_source 2, vendor 0x057E, the product ID
+from their advert, and a made-up vendor report descriptor. Their reports
+carry that service's characteristics: input 0x05 is the common state
+notification, input 0x06 a command response; output 0x01 is written to the
+vibration characteristic and output 0x02 to the command characteristic, as
+given. `GET_REPORT` answers "no such report". See `firmware/src/switch2.h`.
+
 **`DEV_DISCONNECTED`** (node → service): the device is gone.
 
 ```text

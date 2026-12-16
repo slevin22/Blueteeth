@@ -22,17 +22,16 @@
 // =============================================================================
 
 use std::collections::VecDeque;
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use super::link::{spi_args, Event, Link, Purpose, FULL_LEN, SPI_MAX};
-use super::{ack, report, sub, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
+use super::link::{spi_args, Event, Purpose, FULL_LEN, SPI_MAX};
+use super::{ack, report, sub, Backend, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::playstation::lock;
-use crate::tunnel::message::{DevConnected, Message};
+use crate::tunnel::message::DevConnected;
 use crate::usbip::InterfaceClass;
 
 // =============================================================================
@@ -108,7 +107,7 @@ const REPORT_DESCRIPTOR: &[u8] = &[
 struct Half {
     role: Role,
     address: [u8; 6],
-    link: Link,
+    link: Backend,
 }
 
 /// The presented Pro Controller's state, shared by its converters and its
@@ -192,15 +191,7 @@ impl Pad {
     }
 
     /// Adds a controller and starts its init.
-    pub fn join(
-        &mut self,
-        role: Role,
-        dev: u8,
-        address: [u8; 6],
-        outputs: Sender<Message>,
-        now: Instant,
-    ) {
-        let mut link = Link::new(dev, outputs);
+    pub fn join(&mut self, role: Role, address: [u8; 6], mut link: Backend, now: Instant) {
         link.pump(now);
         self.halves.push(Half {
             role,
@@ -211,7 +202,7 @@ impl Pad {
 
     /// Removes tunnel device `dev`.
     pub fn leave(&mut self, dev: u8) {
-        self.halves.retain(|h| h.link.dev != dev);
+        self.halves.retain(|h| h.link.dev() != dev);
     }
 
     /// Whether no controller is left.
@@ -387,7 +378,7 @@ impl Pad {
         let address = self.address();
         let mut info = self
             .primary()
-            .and_then(|h| h.link.info.clone())
+            .and_then(|h| h.link.info())
             .filter(|i| i.len() >= 12)
             .unwrap_or_else(|| {
                 let mut info = vec![0x03, 0x48, TYPE_PRO, 0x02];
@@ -407,7 +398,7 @@ impl Pad {
             return TYPE_PRO;
         }
         self.primary()
-            .and_then(|h| h.link.info.as_ref())
+            .and_then(|h| h.link.info())
             .and_then(|i| i.get(2).copied())
             .unwrap_or(TYPE_PRO)
     }
@@ -472,7 +463,7 @@ impl Pad {
 
     /// Report bytes 2-12: power, buttons, sticks, vibrator byte.
     fn state(&self) -> [u8; 11] {
-        let full = |role| self.half(role).and_then(|h| h.link.full);
+        let full = |role| self.half(role).and_then(|h| h.link.full());
         let mut state = [0u8; 11];
         state[0] = DEFAULT_POWER;
         state[4..7].copy_from_slice(&CENTRED);
@@ -511,7 +502,7 @@ impl Pad {
         usb[0] = report::FULL;
         usb[1] = self.next_timer();
         usb[2..13].copy_from_slice(&self.state());
-        if let Some(full) = self.motion().and_then(|h| h.link.full) {
+        if let Some(full) = self.motion().and_then(|h| h.link.full()) {
             usb[13..FULL_LEN].copy_from_slice(&full[13..FULL_LEN]);
         }
         usb
@@ -575,6 +566,7 @@ mod tests {
     use super::super::link::answer;
     use super::*;
     use crate::hid_report::InputMap;
+    use crate::tunnel::message::Message;
 
     /// A controller the rig plays: role, its outputs, device type, flash.
     type Played = (Role, mpsc::Receiver<Message>, u8, fn(u32) -> u8);
@@ -616,7 +608,8 @@ mod tests {
         fn add(&mut self, role: Role, dev: u8, device_type: u8, flash: fn(u32) -> u8) {
             let (tx, rx) = mpsc::channel();
             let address = [0x98, 0xB6, 0xE9, 0x00, 0x00, dev];
-            self.pad.join(role, dev, address, tx, self.now);
+            let link = Backend::One(super::super::link::Link::new(dev, tx));
+            self.pad.join(role, address, link, self.now);
             self.links.push((role, rx, device_type, flash));
         }
 

@@ -34,6 +34,7 @@ are kept working but only built for releases.
 | `src/bonds.*`, `src/bond_text.*` | Listing, exporting and importing bonds; the text line format |
 | `src/console.*`, `src/discovery.*` | Serial console and the `scan` command |
 | `src/hid_classic.*`, `src/hid_le.*` | Classic and BLE HID hosts |
+| `src/switch2.*` | Switch 2 controllers: a plain GATT client for Nintendo's service, relayed as vendor reports (`hid_le` connects them without pairing) |
 | `src/report_log.*`, `src/report_stats.*` | Printing and timing of HID reports (`stats`) |
 | `src/tunnel_frame.*`, `src/tunnel_msg.*` | Tunnel protocol (`../protocol/tunnel.md`): frames, stream reader, message payloads |
 | `src/usb_descriptors.*` | M4 USB identity: composite device and Microsoft OS 2.0 descriptors |
