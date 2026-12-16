@@ -21,7 +21,7 @@ use std::sync::mpsc::Sender;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
-use crate::tunnel::message::{DevConnected, Message};
+use crate::tunnel::message::{DevConnected, Message, ReplyStatus};
 
 // =============================================================================
 // Types
@@ -56,6 +56,30 @@ impl Converter {
         match self {
             Self::Passthrough => Some((passthrough::IN_ENDPOINT, report)),
             Self::Xbox(converter) => converter.input(&report),
+        }
+    }
+
+    /// Reports to read from the device once it's connected (`GET_REPORT`):
+    /// report type and ID. Their answers go to [`Self::report_reply`].
+    pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
+        match self {
+            Self::Passthrough | Self::Xbox(_) => Vec::new(),
+        }
+    }
+
+    /// The device's answer to a report from [`Self::wanted_reports`].
+    /// `report` is empty unless `status` is [`ReplyStatus::Ok`].
+    pub fn report_reply(
+        &mut self,
+        report_type: u8,
+        report_id: u8,
+        status: ReplyStatus,
+        report: &[u8],
+    ) {
+        match self {
+            Self::Passthrough | Self::Xbox(_) => {
+                let _ = (report_type, report_id, status, report);
+            }
         }
     }
 

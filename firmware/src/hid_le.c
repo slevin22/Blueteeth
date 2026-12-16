@@ -39,7 +39,33 @@ enum {
 
     // Give up a connection attempt the device doesn't answer.
     HID_LE_CONNECT_TIMEOUT_MS = 10000,
+
+    // GET_REPORT: Report characteristics remembered per link, and the
+    // largest report read (an attribute's longest value, Core 5.3, Vol 3,
+    // Part F, 3.2.9).
+    HID_LE_MAX_REPORTS = 16,
+    HID_LE_MAX_GET     = 512,
 };
+
+// GET_REPORT steps. BTstack's hids_client has a GET_REPORT, but its answer
+// looks like a notification, and an ATT error leaves the client stuck so it
+// never sends output reports again; so the node reads the characteristic
+// itself. The report handles aren't exposed by hids_client, so the first
+// request finds them: Report characteristics, then their Report Reference
+// descriptors (HOGP 1.0, 4.8; HIDS 1.0, 3.4.1).
+typedef enum {
+    HID_LE_GET_IDLE = 0,
+    HID_LE_GET_FINDING_REPORTS,
+    HID_LE_GET_FINDING_REFERENCES,
+    HID_LE_GET_READING,
+} hid_le_get_step_t;
+
+typedef struct {
+    uint16_t value_handle;
+    uint16_t end_handle;
+    uint8_t  report_id;
+    uint8_t  report_type; // 0 until its Report Reference is read
+} hid_le_report_t;
 
 // Top two bits of a resolvable private address are 0b01 (Core 5.3, Vol 6,
 // Part B, 1.3.2.2).
@@ -63,6 +89,15 @@ typedef struct {
     tunnel_node_ids_t ids;         // from the Device Information Service, if it has one
     char              name[HID_LE_NAME_MAX + 1]; // GAP Device Name, if readable
     uint16_t          name_handle;               // set while a long read of the name is due
+    // GET_REPORT (see hid_le_get_step_t).
+    hid_le_get_step_t get_step;
+    bool              reports_known;
+    uint8_t           report_count;
+    hid_le_report_t   reports[HID_LE_MAX_REPORTS];
+    uint8_t           get_type;
+    uint8_t           get_id;
+    uint16_t          get_length;
+    uint8_t           get_buffer[HID_LE_MAX_GET];
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
@@ -686,4 +721,196 @@ int hid_le_connected_count(void)
         count += hid_le_links[i].used ? 1 : 0;
     }
     return count;
+}
+
+// =============================================================================
+// GET_REPORT
+// =============================================================================
+
+static void hid_le_get_finish(hid_le_link_t *link, uint8_t status)
+{
+    link->get_step = HID_LE_GET_IDLE;
+    tunnel_node_device_got_report(TUNNEL_TRANSPORT_LE, link->hids_cid, status, link->get_buffer,
+                                  link->get_length);
+}
+
+static void hid_le_on_get_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                uint16_t size);
+
+// Starts reading the wanted report. Returns TUNNEL_REPLY_OK if started; any
+// other code is the answer, and the caller passes it on.
+static uint8_t hid_le_get_read(hid_le_link_t *link)
+{
+    const hid_le_report_t *found = NULL;
+    for (int i = 0; i < link->report_count; i++) {
+        const hid_le_report_t *report = &link->reports[i];
+        if (report->report_type == link->get_type && report->report_id == link->get_id) {
+            found = report;
+            break;
+        }
+    }
+    if (found == NULL) {
+        link->get_step = HID_LE_GET_IDLE;
+        return TUNNEL_REPLY_NO_SUCH;
+    }
+    link->get_step   = HID_LE_GET_READING;
+    link->get_length = 0;
+    // A long read: a plain read stops at MTU - 1 bytes.
+    uint8_t status = gatt_client_read_long_value_of_characteristic_using_value_handle(
+        &hid_le_on_get_event, link->handle, found->value_handle);
+    if (status != ERROR_CODE_SUCCESS) {
+        link->get_step = HID_LE_GET_IDLE;
+        return TUNNEL_REPLY_BUSY; // the GATT client is busy with this device
+    }
+    return TUNNEL_REPLY_OK;
+}
+
+static void hid_le_get_find_references(hid_le_link_t *link)
+{
+    link->get_step = HID_LE_GET_FINDING_REFERENCES;
+    // Read By Type works on descriptors too: one request reads every Report
+    // Reference, each with its handle.
+    uint8_t status = gatt_client_read_value_of_characteristics_by_uuid16(
+        &hid_le_on_get_event, link->handle, 0x0001, 0xFFFF,
+        ORG_BLUETOOTH_DESCRIPTOR_REPORT_REFERENCE);
+    if (status != ERROR_CODE_SUCCESS) {
+        hid_le_get_finish(link, TUNNEL_REPLY_BUSY);
+    }
+}
+
+// A Report Reference belongs to the Report characteristic whose handle range
+// holds it.
+static void hid_le_get_on_reference(hid_le_link_t *link, uint16_t handle, const uint8_t *value,
+                                    uint16_t length)
+{
+    if (length < 2) {
+        return;
+    }
+    for (int i = 0; i < link->report_count; i++) {
+        hid_le_report_t *report = &link->reports[i];
+        if (handle > report->value_handle && handle <= report->end_handle) {
+            report->report_id   = value[0];
+            report->report_type = value[1];
+            return;
+        }
+    }
+}
+
+static void hid_le_on_get_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                uint16_t size)
+{
+    (void)packet_type;
+    (void)channel;
+    (void)size;
+    hid_le_link_t *link;
+    switch (hci_event_packet_get_type(packet)) {
+    case GATT_EVENT_CHARACTERISTIC_QUERY_RESULT: {
+        link = hid_le_link_by_handle(gatt_event_characteristic_query_result_get_handle(packet));
+        if (link == NULL || link->get_step != HID_LE_GET_FINDING_REPORTS ||
+            link->report_count >= HID_LE_MAX_REPORTS) {
+            break;
+        }
+        gatt_client_characteristic_t characteristic;
+        gatt_event_characteristic_query_result_get_characteristic(packet, &characteristic);
+        link->reports[link->report_count++] = (hid_le_report_t){
+            .value_handle = characteristic.value_handle,
+            .end_handle   = characteristic.end_handle,
+        };
+        break;
+    }
+    case GATT_EVENT_CHARACTERISTIC_VALUE_QUERY_RESULT:
+        link =
+            hid_le_link_by_handle(gatt_event_characteristic_value_query_result_get_handle(packet));
+        if (link == NULL || link->get_step != HID_LE_GET_FINDING_REFERENCES) {
+            break;
+        }
+        hid_le_get_on_reference(
+            link, gatt_event_characteristic_value_query_result_get_value_handle(packet),
+            gatt_event_characteristic_value_query_result_get_value(packet),
+            gatt_event_characteristic_value_query_result_get_value_length(packet));
+        break;
+    case GATT_EVENT_LONG_CHARACTERISTIC_VALUE_QUERY_RESULT: {
+        link = hid_le_link_by_handle(
+            gatt_event_long_characteristic_value_query_result_get_handle(packet));
+        if (link == NULL || link->get_step != HID_LE_GET_READING) {
+            break;
+        }
+        uint16_t offset =
+            gatt_event_long_characteristic_value_query_result_get_value_offset(packet);
+        uint16_t length =
+            gatt_event_long_characteristic_value_query_result_get_value_length(packet);
+        if (offset >= HID_LE_MAX_GET) {
+            break;
+        }
+        if (length > HID_LE_MAX_GET - offset) {
+            length = HID_LE_MAX_GET - offset;
+        }
+        memcpy(link->get_buffer + offset,
+               gatt_event_long_characteristic_value_query_result_get_value(packet), length);
+        if (offset + length > link->get_length) {
+            link->get_length = offset + length;
+        }
+        break;
+    }
+    case GATT_EVENT_QUERY_COMPLETE: {
+        link = hid_le_link_by_handle(gatt_event_query_complete_get_handle(packet));
+        if (link == NULL) {
+            break;
+        }
+        uint8_t att_status = gatt_event_query_complete_get_att_status(packet);
+        switch (link->get_step) {
+        case HID_LE_GET_FINDING_REPORTS:
+            if (att_status != ATT_ERROR_SUCCESS || link->report_count == 0) {
+                hid_le_get_finish(link, TUNNEL_REPLY_NO_SUCH);
+            } else {
+                hid_le_get_find_references(link);
+            }
+            break;
+        case HID_LE_GET_FINDING_REFERENCES: {
+            // "Attribute not found" ends every Read By Type; keep what was read.
+            link->reports_known = true;
+            uint8_t status      = hid_le_get_read(link);
+            if (status != TUNNEL_REPLY_OK) {
+                hid_le_get_finish(link, status);
+            }
+            break;
+        }
+        case HID_LE_GET_READING:
+            hid_le_get_finish(link, att_status == ATT_ERROR_SUCCESS ? TUNNEL_REPLY_OK
+                                                                    : TUNNEL_REPLY_REFUSED);
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+uint8_t hid_le_get_report(uint16_t hids_cid, uint8_t report_type, uint8_t report_id)
+{
+    hid_le_link_t *link = hid_le_link_by_hids_cid(hids_cid);
+    if (link == NULL) {
+        return TUNNEL_REPLY_SEND_FAILED;
+    }
+    if (link->get_step != HID_LE_GET_IDLE) {
+        return TUNNEL_REPLY_BUSY;
+    }
+    link->get_type   = report_type;
+    link->get_id     = report_id;
+    link->get_length = 0;
+    if (link->reports_known) {
+        return hid_le_get_read(link);
+    }
+    link->get_step     = HID_LE_GET_FINDING_REPORTS;
+    link->report_count = 0;
+    uint8_t status     = gatt_client_discover_characteristics_for_handle_range_by_uuid16(
+        &hid_le_on_get_event, link->handle, 0x0001, 0xFFFF, ORG_BLUETOOTH_CHARACTERISTIC_REPORT);
+    if (status != ERROR_CODE_SUCCESS) {
+        link->get_step = HID_LE_GET_IDLE;
+        return TUNNEL_REPLY_BUSY; // the GATT client is busy with this device
+    }
+    return TUNNEL_REPLY_OK;
 }

@@ -30,11 +30,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{debug, error, info, warn};
+use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::profile::{self, Converter};
+use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use roamba::tunnel::link::{self, LinkWriter};
-use roamba::tunnel::message::{DevConnected, Message};
+use roamba::tunnel::message::{DevConnected, Message, ReplyStatus};
 
 // =============================================================================
 // Constants
@@ -75,6 +77,9 @@ struct Attach {
 struct Options {
     attach: Attach,
     stats: bool,
+    /// Read every input and feature report a device declares when it
+    /// connects, and log them: for learning a new controller.
+    read_reports: bool,
 }
 
 /// Nodes with a running thread, by USB serial number.
@@ -261,6 +266,35 @@ fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: 
     }
 }
 
+/// The reports to read from a newly connected device: those its profile
+/// wants, plus every input and feature report with `--read-reports`.
+fn reports_to_read(dev: &DevConnected, converter: &Converter, options: &Options) -> Vec<Asked> {
+    let mut wanted = converter.wanted_reports();
+    if options.read_reports {
+        if let Ok(map) = InputMap::parse(&dev.descriptor) {
+            let inputs = map.input_ids.into_iter().map(|id| (1, id));
+            let features = map.feature_ids.into_iter().map(|id| (3, id));
+            for report in inputs.chain(features) {
+                if !wanted.contains(&report) {
+                    wanted.push(report);
+                }
+            }
+        }
+    }
+    wanted
+        .into_iter()
+        .map(|(report_type, report_id)| Asked {
+            dev: dev.dev,
+            report_type,
+            report_id,
+        })
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Sends the host's output reports and the latency `PING`s to the node,
 /// until every sender is gone.
 fn run_writer(
@@ -305,6 +339,8 @@ fn run_node(
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
     let mut cookie: u32 = 0;
+    let mut requests = ReportRequests::default();
+    let mut can_get_reports = false;
     let result = loop {
         let now = Instant::now();
         if now >= next_ping {
@@ -322,6 +358,20 @@ fn run_node(
             }
             next_stats = now + STATS_INTERVAL;
         }
+        for asked in requests.expired(now) {
+            warn!(
+                "node {node} dev {}: no answer to GET_REPORT type {} ID {}",
+                asked.dev, asked.report_type, asked.report_id
+            );
+            if let Some((_, converter)) = devices.get_mut(&asked.dev) {
+                converter.report_reply(
+                    asked.report_type,
+                    asked.report_id,
+                    ReplyStatus::TimedOut,
+                    &[],
+                );
+            }
+        }
         let wait = next_ping.min(next_stats).min(now + READ_WAIT);
         let frame = match reader.next(wait) {
             Ok(Some(frame)) => frame,
@@ -330,16 +380,31 @@ fn run_node(
         };
         let received = host_us();
         match Message::decode(frame.kind, &frame.payload) {
-            Ok(Message::Hello(hello)) => info!(
-                "node {node}: firmware {}.{}.{}, protocol {}",
-                hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
-            ),
+            Ok(Message::Hello(hello)) => {
+                info!(
+                    "node {node}: firmware {}.{}.{}, protocol {}",
+                    hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
+                );
+                can_get_reports = ReportRequests::supported_by(hello.firmware);
+                if !can_get_reports {
+                    warn!("node {node}: firmware before 0.5 can't read reports; update it");
+                }
+            }
             Ok(Message::DevConnected(dev)) => {
                 if let Some((old, _)) = devices.remove(&dev.dev) {
                     remove_device(server, attach, node, dev.dev, &old); // announced again
                 }
+                requests.forget(dev.dev);
                 match add_device(server, attach, node, &dev, outputs.clone()) {
                     Ok(added) => {
+                        let wanted = reports_to_read(&dev, &added.1, options);
+                        if can_get_reports {
+                            for asked in wanted {
+                                let _ = outputs.send(requests.ask(asked, Instant::now()));
+                            }
+                        } else if !wanted.is_empty() {
+                            warn!("node {node} dev {}: can't read its reports", dev.dev);
+                        }
                         devices.insert(dev.dev, added);
                     }
                     Err(e) => error!("node {node} dev {}: can't export: {e}", dev.dev),
@@ -351,6 +416,7 @@ fn run_node(
                     remove_device(server, attach, node, dev, &handle);
                 }
                 latency.remove(&dev);
+                requests.forget(dev);
             }
             Ok(Message::InputReport { dev, report }) => match devices.get_mut(&dev) {
                 Some((handle, converter)) => {
@@ -368,6 +434,28 @@ fn run_node(
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),
             },
+            Ok(Message::ReportReply {
+                dev,
+                request,
+                status,
+                report_type,
+                report,
+            }) => {
+                let Some(asked) = requests.answer(dev, request) else {
+                    debug!("node {node} dev {dev}: late or unknown REPORT_REPLY {request}");
+                    continue;
+                };
+                if options.read_reports {
+                    info!(
+                        "node {node} dev {dev}: report type {report_type} ID {}: {status:?} {}",
+                        asked.report_id,
+                        hex(&report)
+                    );
+                }
+                if let Some((_, converter)) = devices.get_mut(&dev) {
+                    converter.report_reply(asked.report_type, asked.report_id, status, &report);
+                }
+            }
             Ok(Message::Pong { cookie, .. }) => {
                 lock_sync(&sync).pong_received(cookie, frame.timestamp, received);
             }
@@ -433,11 +521,17 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
 fn parse_options() -> Result<Options, String> {
     let mut attach = true;
     let mut stats = false;
+    let mut read_reports = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--no-attach" => attach = false,
             "--stats" => stats = true,
-            _ => return Err("usage: roamba-service [--no-attach] [--stats]".to_owned()),
+            "--read-reports" => read_reports = true,
+            _ => {
+                return Err(
+                    "usage: roamba-service [--no-attach] [--stats] [--read-reports]".to_owned(),
+                )
+            }
         }
     }
     let usbip = attach.then(|| {
@@ -449,6 +543,7 @@ fn parse_options() -> Result<Options, String> {
             ports: Arc::default(),
         },
         stats,
+        read_reports,
     })
 }
 

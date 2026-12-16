@@ -29,4 +29,10 @@ int hid_classic_connected_count(void);
 bool hid_classic_send_report(uint16_t cid, uint8_t report_type, int report_id,
                              const uint8_t *report, uint8_t length);
 
+// Asks device `cid` for an input (1), output (2) or feature (3) report;
+// `report_id` is -1 for devices without report IDs. Returns a TUNNEL_REPLY_*
+// code: TUNNEL_REPLY_OK means asked, and the answer goes to
+// tunnel_node_device_got_report.
+uint8_t hid_classic_get_report(uint16_t cid, uint8_t report_type, int report_id);
+
 #endif // HID_CLASSIC_H

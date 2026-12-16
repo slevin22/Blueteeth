@@ -38,6 +38,8 @@ pub mod kind {
     pub const PONG: u8 = 0x21;
     pub const LOG: u8 = 0x22;
     pub const ERROR: u8 = 0x23;
+    pub const GET_REPORT: u8 = 0x60;
+    pub const REPORT_REPLY: u8 = 0x61;
 }
 
 // =============================================================================
@@ -53,6 +55,53 @@ pub enum Transport {
     Le,
     /// A value this version doesn't know.
     Other(u8),
+}
+
+/// How a `GET_REPORT` went (`REPORT_REPLY` status, §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyStatus {
+    /// The report is in the reply.
+    Ok,
+    /// The device refused (HID handshake error, or an ATT error).
+    Refused,
+    /// Another `GET_REPORT` for the device was still running.
+    Busy,
+    /// The device has no such report.
+    NoSuchReport,
+    /// The device didn't answer in time.
+    TimedOut,
+    /// The node couldn't send the request.
+    SendFailed,
+    /// A status this version doesn't know.
+    Other(u8),
+}
+
+impl ReplyStatus {
+    /// Decodes the status byte.
+    pub fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::Ok,
+            1 => Self::Refused,
+            2 => Self::Busy,
+            3 => Self::NoSuchReport,
+            4 => Self::TimedOut,
+            5 => Self::SendFailed,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The status byte.
+    pub fn to_byte(self) -> u8 {
+        match self {
+            Self::Ok => 0,
+            Self::Refused => 1,
+            Self::Busy => 2,
+            Self::NoSuchReport => 3,
+            Self::TimedOut => 4,
+            Self::SendFailed => 5,
+            Self::Other(byte) => byte,
+        }
+    }
 }
 
 /// Where a device's vendor and product IDs come from.
@@ -136,6 +185,31 @@ pub enum Message {
         /// 2 output, 3 feature.
         report_type: u8,
         /// The report bytes, report ID first if the device uses IDs.
+        report: Vec<u8>,
+    },
+    /// Service → node: read a report from the device (firmware 0.5).
+    GetReport {
+        /// The node's index for the device.
+        dev: u8,
+        /// 1 input, 2 output, 3 feature.
+        report_type: u8,
+        /// 0 if the device doesn't use report IDs.
+        report_id: u8,
+        /// Echoed in the `REPORT_REPLY`.
+        request: u16,
+    },
+    /// Node → service: the answer to a `GET_REPORT`.
+    ReportReply {
+        /// The node's index for the device.
+        dev: u8,
+        /// From the `GET_REPORT`.
+        request: u16,
+        /// See [`ReplyStatus`].
+        status: ReplyStatus,
+        /// From the `GET_REPORT`.
+        report_type: u8,
+        /// The report, report ID first if the device uses IDs. Empty unless
+        /// the status is [`ReplyStatus::Ok`].
         report: Vec<u8>,
     },
     /// Either way: please answer with `PONG`.
@@ -305,6 +379,8 @@ impl Message {
             Self::DevDisconnected { .. } => kind::DEV_DISCONNECTED,
             Self::InputReport { .. } => kind::INPUT_REPORT,
             Self::OutputReport { .. } => kind::OUTPUT_REPORT,
+            Self::GetReport { .. } => kind::GET_REPORT,
+            Self::ReportReply { .. } => kind::REPORT_REPLY,
             Self::Ping { .. } => kind::PING,
             Self::Pong { .. } => kind::PONG,
             Self::Log { .. } => kind::LOG,
@@ -375,6 +451,30 @@ impl Message {
                 report_type: c.u8()?,
                 report: c.rest_nonempty()?,
             },
+            kind::GET_REPORT => Self::GetReport {
+                dev: c.u8()?,
+                report_type: c.u8()?,
+                report_id: c.u8()?,
+                request: c.u16()?,
+            },
+            kind::REPORT_REPLY => {
+                let dev = c.u8()?;
+                let request = c.u16()?;
+                let status = ReplyStatus::from_byte(c.u8()?);
+                let report_type = c.u8()?;
+                let report = if status == ReplyStatus::Ok {
+                    c.bytes.to_vec()
+                } else {
+                    Vec::new()
+                };
+                Self::ReportReply {
+                    dev,
+                    request,
+                    status,
+                    report_type,
+                    report,
+                }
+            }
             kind::PING => Self::Ping { cookie: c.u32()? },
             kind::PONG => Self::Pong {
                 cookie: c.u32()?,
@@ -453,6 +553,29 @@ impl Message {
                 }
                 out.extend_from_slice(&[*dev, *report_type]);
                 out.extend_from_slice(report);
+            }
+            Self::GetReport {
+                dev,
+                report_type,
+                report_id,
+                request,
+            } => {
+                out.extend_from_slice(&[*dev, *report_type, *report_id]);
+                out.extend_from_slice(&request.to_le_bytes());
+            }
+            Self::ReportReply {
+                dev,
+                request,
+                status,
+                report_type,
+                report,
+            } => {
+                out.push(*dev);
+                out.extend_from_slice(&request.to_le_bytes());
+                out.extend_from_slice(&[status.to_byte(), *report_type]);
+                if *status == ReplyStatus::Ok {
+                    out.extend_from_slice(report);
+                }
             }
             Self::Ping { cookie } => out.extend_from_slice(&cookie.to_le_bytes()),
             Self::Pong { cookie, ping_time } => {

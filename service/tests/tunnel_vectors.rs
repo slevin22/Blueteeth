@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 
 use roamba::tunnel::frame::{Frame, Reader};
-use roamba::tunnel::message::{DevConnected, Hello, IdSource, Message, Transport};
+use roamba::tunnel::message::{DevConnected, Hello, IdSource, Message, ReplyStatus, Transport};
 
 const VECTORS: &str = include_str!("../../protocol/vectors.txt");
 
@@ -186,6 +186,35 @@ fn messages_decode_to_the_documented_fields() {
             dev: 1,
             report_type: 2,
             report: vec![1, 2],
+        }
+    );
+    assert_eq!(
+        decode("get_report"),
+        Message::GetReport {
+            dev: 0,
+            report_type: 3,
+            report_id: 5,
+            request: 0x1234,
+        }
+    );
+    assert_eq!(
+        decode("report_reply"),
+        Message::ReportReply {
+            dev: 0,
+            request: 0x1234,
+            status: ReplyStatus::Ok,
+            report_type: 3,
+            report: vec![5, 1, 2],
+        }
+    );
+    assert_eq!(
+        decode("report_reply_busy"),
+        Message::ReportReply {
+            dev: 2,
+            request: 7,
+            status: ReplyStatus::Busy,
+            report_type: 3,
+            report: vec![],
         }
     );
     assert_eq!(decode("ping"), Message::Ping { cookie: 1 });

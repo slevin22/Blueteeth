@@ -22,6 +22,8 @@ enum {
     DEV_DISCONNECTED_LEN = 2,
     PING_LEN             = 4,
     PONG_LEN             = 8,
+    GET_REPORT_LEN       = 5,
+    REPORT_REPLY_FIXED   = 5, // everything but the report
     ERROR_LEN            = 4,
     OUTPUT_REPORT_FIXED  = 2,
 };
@@ -151,6 +153,19 @@ size_t tunnel_input_report_encode(const tunnel_input_report_t *report, uint8_t *
     return writer_finish(&writer);
 }
 
+size_t tunnel_report_reply_encode(const tunnel_report_reply_t *reply, uint8_t *out, size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, reply->dev);
+    put_u16(&writer, reply->request);
+    put_u8(&writer, reply->status);
+    put_u8(&writer, reply->report_type);
+    if (reply->status == TUNNEL_REPLY_OK && reply->length > 0) {
+        put_bytes(&writer, reply->report, reply->length);
+    }
+    return writer_finish(&writer);
+}
+
 size_t tunnel_log_encode(const tunnel_log_t *log, uint8_t *out, size_t out_size)
 {
     uint16_t length = log->length < TUNNEL_MAX_LOG_TEXT ? log->length : TUNNEL_MAX_LOG_TEXT;
@@ -174,6 +189,18 @@ bool tunnel_output_report_decode(const uint8_t *payload, size_t length,
     report->report_type = payload[1];
     report->length      = (uint16_t)(length - OUTPUT_REPORT_FIXED);
     report->report      = payload + OUTPUT_REPORT_FIXED;
+    return true;
+}
+
+bool tunnel_get_report_decode(const uint8_t *payload, size_t length, tunnel_get_report_t *request)
+{
+    if (length < GET_REPORT_LEN) {
+        return false;
+    }
+    request->dev         = payload[0];
+    request->report_type = payload[1];
+    request->report_id   = payload[2];
+    request->request     = get_u16(payload + 3);
     return true;
 }
 

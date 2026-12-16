@@ -314,6 +314,24 @@ static void node_messages_encode_to_the_vectors(void)
     tunnel_error_t error = {.code = TUNNEL_ERROR_UNKNOWN_TYPE, .frame_type = 0x7F, .frame_seq = 7};
     n                    = tunnel_error_encode(&error, out, sizeof out);
     CHECK(payload_is(out, n, "error"));
+
+    const uint8_t         feature[] = {5, 1, 2};
+    tunnel_report_reply_t reply     = {.dev         = 0,
+                                       .request     = 0x1234,
+                                       .status      = TUNNEL_REPLY_OK,
+                                       .report_type = TUNNEL_REPORT_FEATURE,
+                                       .length      = sizeof feature,
+                                       .report      = feature};
+    n                               = tunnel_report_reply_encode(&reply, out, sizeof out);
+    CHECK(payload_is(out, n, "report_reply"));
+    reply = (tunnel_report_reply_t){.dev         = 2,
+                                    .request     = 7,
+                                    .status      = TUNNEL_REPLY_BUSY,
+                                    .report_type = TUNNEL_REPORT_FEATURE,
+                                    .length      = sizeof feature, // dropped: not OK
+                                    .report      = feature};
+    n     = tunnel_report_reply_encode(&reply, out, sizeof out);
+    CHECK(payload_is(out, n, "report_reply_busy"));
 }
 
 static void received_messages_decode_from_the_vectors(void)
@@ -323,6 +341,13 @@ static void received_messages_decode_from_the_vectors(void)
     CHECK(tunnel_output_report_decode(f->payload, f->payload_length, &output));
     CHECK(output.dev == 1 && output.report_type == TUNNEL_REPORT_OUTPUT && output.length == 2);
     CHECK(output.report[0] == 1 && output.report[1] == 2);
+
+    tunnel_get_report_t get;
+    f = vector("get_report");
+    CHECK(tunnel_get_report_decode(f->payload, f->payload_length, &get));
+    CHECK(get.dev == 0 && get.report_type == TUNNEL_REPORT_FEATURE && get.report_id == 5);
+    CHECK(get.request == 0x1234);
+    CHECK(!tunnel_get_report_decode(f->payload, 4, &get));
 
     tunnel_ping_t ping;
     f = vector("ping");

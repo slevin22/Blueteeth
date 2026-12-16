@@ -111,10 +111,12 @@ than its layout is an error.
 | `0x21` | `PONG` | either | 1 |
 | `0x22` | `LOG` | node → service | 1 |
 | `0x23` | `ERROR` | either | 1 |
+| `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
+| `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
 | `0x40`–`0x4F` | coordination, arbitration | | reserved (M7) |
 | `0x50`–`0x5F` | fallback mode | | reserved (M5) |
-| `0x60`–`0x6F` | feature reports | | reserved |
+| `0x62`–`0x6F` | feature reports | | reserved |
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
@@ -194,6 +196,40 @@ LEDs, rumble).
 ```
 
 A node that has no such `dev` drops it and answers `ERROR`.
+
+**`GET_REPORT`** (service → node): read a report from a device: the
+Bluetooth HID GET_REPORT (Classic) or a read of the report's characteristic
+(LE). Controllers keep calibration, firmware versions and serial numbers in
+feature reports that drivers read when the device appears.
+
+```text
+0  1  dev
+1  1  report_type  1 = input, 2 = output, 3 = feature
+2  1  report_id    0 if the device doesn't use report IDs
+3  2  request      any value; echoed in the REPORT_REPLY
+```
+
+The node answers every `GET_REPORT` for a device it has with one
+`REPORT_REPLY`, at most about 1 s later. A device handles one at a time: a
+second while one is running is answered `busy` at once. A node with no such
+`dev` answers `ERROR` 3, and firmware before 0.5 answers `ERROR` 1 (unknown
+type).
+
+**`REPORT_REPLY`** (node → service): the answer.
+
+```text
+0  1  dev
+1  2  request      from the GET_REPORT
+3  1  status       0 = ok, 1 = refused by the device, 2 = busy,
+                   3 = no such report, 4 = timed out, 5 = couldn't send
+4  1  report_type  from the GET_REPORT
+5  n  report       only if status is 0: the report, starting with its
+                   report ID if the device uses IDs. May be empty.
+```
+
+While a Classic device is answering, BTstack holds back that device's
+`SET_REPORT`s (feature and output reports on the control channel); interrupt
+channel output reports are unaffected.
 
 ### 4.3 Diagnostics
 

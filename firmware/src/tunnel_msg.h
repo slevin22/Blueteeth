@@ -35,6 +35,8 @@ enum {
     TUNNEL_TYPE_PONG             = 0x21,
     TUNNEL_TYPE_LOG              = 0x22,
     TUNNEL_TYPE_ERROR            = 0x23,
+    TUNNEL_TYPE_GET_REPORT       = 0x60,
+    TUNNEL_TYPE_REPORT_REPLY     = 0x61,
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
@@ -43,6 +45,7 @@ enum {
     TUNNEL_ID_SOURCE_SIG     = 1,
     TUNNEL_ID_SOURCE_USB     = 2,
 
+    TUNNEL_REPORT_INPUT   = 1, // GET_REPORT only
     TUNNEL_REPORT_OUTPUT  = 2,
     TUNNEL_REPORT_FEATURE = 3,
 
@@ -59,6 +62,16 @@ enum {
     TUNNEL_MAX_NAME     = 64,
     TUNNEL_MAX_LOG_TEXT = 200,
     TUNNEL_ADDRESS_LEN  = 6,
+};
+
+// REPORT_REPLY statuses (§4.2).
+enum {
+    TUNNEL_REPLY_OK          = 0,
+    TUNNEL_REPLY_REFUSED     = 1,
+    TUNNEL_REPLY_BUSY        = 2,
+    TUNNEL_REPLY_NO_SUCH     = 3,
+    TUNNEL_REPLY_TIMED_OUT   = 4,
+    TUNNEL_REPLY_SEND_FAILED = 5,
 };
 
 // =============================================================================
@@ -107,6 +120,24 @@ typedef struct {
     const uint8_t *report;
 } tunnel_output_report_t;
 
+// GET_REPORT (§4.2).
+typedef struct {
+    uint8_t  dev;
+    uint8_t  report_type; // TUNNEL_REPORT_*
+    uint8_t  report_id;   // 0 if the device doesn't use IDs
+    uint16_t request;
+} tunnel_get_report_t;
+
+// REPORT_REPLY (§4.2). `report` is sent only when status is OK.
+typedef struct {
+    uint8_t        dev;
+    uint16_t       request;
+    uint8_t        status; // TUNNEL_REPLY_*
+    uint8_t        report_type;
+    uint16_t       length;
+    const uint8_t *report;
+} tunnel_report_reply_t;
+
 typedef struct {
     uint32_t cookie;
     uint32_t ping_time; // PONG only
@@ -137,6 +168,8 @@ size_t tunnel_input_report_encode(const tunnel_input_report_t *report, uint8_t *
                                   size_t out_size);
 // Text longer than TUNNEL_MAX_LOG_TEXT is cut short.
 size_t tunnel_log_encode(const tunnel_log_t *log, uint8_t *out, size_t out_size);
+size_t tunnel_report_reply_encode(const tunnel_report_reply_t *reply, uint8_t *out,
+                                  size_t out_size);
 
 // =============================================================================
 // Public API: service to node
@@ -144,6 +177,7 @@ size_t tunnel_log_encode(const tunnel_log_t *log, uint8_t *out, size_t out_size)
 
 bool tunnel_output_report_decode(const uint8_t *payload, size_t length,
                                  tunnel_output_report_t *report);
+bool tunnel_get_report_decode(const uint8_t *payload, size_t length, tunnel_get_report_t *request);
 
 // =============================================================================
 // Public API: either way

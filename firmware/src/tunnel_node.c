@@ -26,6 +26,10 @@ enum {
     TUNNEL_NODE_MAX_DEVICES = 6,   // matches MAX_NR_HCI_CONNECTIONS
     TUNNEL_NODE_MAX_OUTPUT  = 255, // BTstack's report length is a uint8_t
     TUNNEL_NODE_NO_ID       = -1,
+    // A GET_REPORT the device hasn't answered by then is answered "timed out"
+    // (protocol/tunnel.md §4.2: "at most about 1 s later").
+    TUNNEL_NODE_GET_TIMEOUT_MS = 1000,
+    TUNNEL_NODE_REPLY_FIXED    = 5,
 };
 
 // =============================================================================
@@ -46,11 +50,18 @@ typedef struct {
     // outlive the frame. A second report before the first has gone out
     // replaces its bytes: for LEDs and rumble the newest is what matters.
     uint8_t output[TUNNEL_NODE_MAX_OUTPUT];
+    // The GET_REPORT being answered, if any: one at a time per device.
+    bool                   get_pending;
+    uint8_t                get_type;
+    uint8_t                get_id;
+    uint16_t               get_request;
+    btstack_timer_source_t get_timer;
 } tunnel_node_device_t;
 
 static tunnel_node_device_t tunnel_node_devices[TUNNEL_NODE_MAX_DEVICES];
 static uint8_t              tunnel_node_frame[TUNNEL_MAX_FRAME];
 static uint8_t              tunnel_node_payload[TUNNEL_MAX_PAYLOAD];
+static uint8_t              tunnel_node_reply[TUNNEL_MAX_PAYLOAD - TUNNEL_NODE_REPLY_FIXED];
 static uint16_t             tunnel_node_seq;
 static uint32_t             tunnel_node_frames_sent;
 static uint32_t             tunnel_node_frames_dropped;
@@ -265,6 +276,69 @@ static void tunnel_node_on_output(const tunnel_frame_t *frame)
     }
 }
 
+static void tunnel_node_send_reply(uint8_t dev, uint16_t request, uint8_t status,
+                                   uint8_t report_type, const uint8_t *report, uint16_t length)
+{
+    tunnel_report_reply_t reply = {.dev         = dev,
+                                   .request     = request,
+                                   .status      = status,
+                                   .report_type = report_type,
+                                   .length      = length,
+                                   .report      = report};
+    size_t                size =
+        tunnel_report_reply_encode(&reply, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_REPORT_REPLY, size, time_us_32());
+}
+
+static void tunnel_node_on_get_timeout(btstack_timer_source_t *timer)
+{
+    tunnel_node_device_t *device = btstack_run_loop_get_timer_context(timer);
+    if (!device->used || !device->get_pending) {
+        return;
+    }
+    device->get_pending = false;
+    tunnel_node_send_reply((uint8_t)(device - tunnel_node_devices), device->get_request,
+                           TUNNEL_REPLY_TIMED_OUT, device->get_type, NULL, 0);
+}
+
+static void tunnel_node_on_get_report(const tunnel_frame_t *frame)
+{
+    tunnel_get_report_t request;
+    if (!tunnel_get_report_decode(frame->payload, frame->length, &request)) {
+        tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        return;
+    }
+    if (request.dev >= TUNNEL_NODE_MAX_DEVICES || !tunnel_node_devices[request.dev].used) {
+        tunnel_node_send_error(TUNNEL_ERROR_NO_DEVICE, frame);
+        return;
+    }
+    tunnel_node_device_t *device = &tunnel_node_devices[request.dev];
+    uint8_t               status;
+    if (device->get_pending) {
+        status = TUNNEL_REPLY_BUSY;
+    } else if (request.report_type < TUNNEL_REPORT_INPUT ||
+               request.report_type > TUNNEL_REPORT_FEATURE) {
+        status = TUNNEL_REPLY_NO_SUCH;
+    } else if (device->transport == TUNNEL_TRANSPORT_CLASSIC) {
+        int report_id = device->uses_report_ids ? request.report_id : TUNNEL_NODE_NO_ID;
+        status        = hid_classic_get_report(device->id, request.report_type, report_id);
+    } else {
+        status = hid_le_get_report(device->id, request.report_type, request.report_id);
+    }
+    if (status != TUNNEL_REPLY_OK) {
+        tunnel_node_send_reply(request.dev, request.request, status, request.report_type, NULL, 0);
+        return;
+    }
+    device->get_pending = true;
+    device->get_type    = request.report_type;
+    device->get_id      = request.report_id;
+    device->get_request = request.request;
+    btstack_run_loop_set_timer_handler(&device->get_timer, &tunnel_node_on_get_timeout);
+    btstack_run_loop_set_timer_context(&device->get_timer, device);
+    btstack_run_loop_set_timer(&device->get_timer, TUNNEL_NODE_GET_TIMEOUT_MS);
+    btstack_run_loop_add_timer(&device->get_timer);
+}
+
 // =============================================================================
 // Public API: device events
 // =============================================================================
@@ -337,11 +411,43 @@ void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason)
         return;
     }
     tunnel_node_devices[dev].used = false;
+    if (tunnel_node_devices[dev].get_pending) {
+        tunnel_node_devices[dev].get_pending = false; // DEV_DISCONNECTED answers it
+        btstack_run_loop_remove_timer(&tunnel_node_devices[dev].get_timer);
+    }
     printf("[tunnel] dev %d: gone\n", dev);
     tunnel_dev_disconnected_t message = {.dev = (uint8_t)dev, .reason = reason};
     size_t                    length =
         tunnel_dev_disconnected_encode(&message, tunnel_node_payload, sizeof tunnel_node_payload);
     tunnel_node_send(TUNNEL_TYPE_DEV_DISCONNECTED, length, time_us_32());
+}
+
+void tunnel_node_device_got_report(uint8_t transport, uint16_t id, uint8_t status,
+                                   const uint8_t *report, uint16_t length)
+{
+    int dev = tunnel_node_find(transport, id);
+    if (dev < 0 || !tunnel_node_devices[dev].get_pending) {
+        return; // timed out already, or gone
+    }
+    tunnel_node_device_t *device = &tunnel_node_devices[dev];
+    device->get_pending          = false;
+    btstack_run_loop_remove_timer(&device->get_timer);
+
+    uint16_t size = 0;
+    if (status == TUNNEL_REPLY_OK) {
+        if (transport == TUNNEL_TRANSPORT_LE && device->uses_report_ids) {
+            tunnel_node_reply[size++] = device->get_id;
+        }
+        if (length > sizeof tunnel_node_reply - size) {
+            length = (uint16_t)(sizeof tunnel_node_reply - size);
+        }
+        if (length > 0) {
+            memcpy(tunnel_node_reply + size, report, length);
+        }
+        size = (uint16_t)(size + length);
+    }
+    tunnel_node_send_reply((uint8_t)dev, device->get_request, status, device->get_type,
+                           tunnel_node_reply, size);
 }
 
 // =============================================================================
@@ -360,6 +466,9 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         break;
     case TUNNEL_TYPE_OUTPUT_REPORT:
         tunnel_node_on_output(frame);
+        break;
+    case TUNNEL_TYPE_GET_REPORT:
+        tunnel_node_on_get_report(frame);
         break;
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:

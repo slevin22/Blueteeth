@@ -57,6 +57,14 @@ void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *re
 // The device went away. `reason` is the HCI reason, 0 if unknown.
 void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason);
 
+// The answer to a GET_REPORT the transport started. `status` is a
+// TUNNEL_REPLY_* code; `report` is only read when it's TUNNEL_REPLY_OK.
+// Classic reports start with their report ID if the device uses IDs (as the
+// device sent them); LE reports never do (the characteristic's value), and
+// the ID is added here.
+void tunnel_node_device_got_report(uint8_t transport, uint16_t id, uint8_t status,
+                                   const uint8_t *report, uint16_t length);
+
 #else
 
 static inline void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
@@ -77,6 +85,12 @@ static inline void tunnel_node_device_report(uint8_t transport, uint16_t id, con
 static inline void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason)
 {
     (void)transport, (void)id, (void)reason;
+}
+
+static inline void tunnel_node_device_got_report(uint8_t transport, uint16_t id, uint8_t status,
+                                                 const uint8_t *report, uint16_t length)
+{
+    (void)transport, (void)id, (void)status, (void)report, (void)length;
 }
 
 #endif

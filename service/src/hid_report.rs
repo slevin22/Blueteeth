@@ -90,6 +90,11 @@ pub struct InputMap {
     pub fields: Vec<Field>,
     /// Whether reports start with a report ID byte.
     pub uses_report_ids: bool,
+    /// IDs of the input reports declared, in descriptor order, each once
+    /// (0 if the device doesn't use IDs).
+    pub input_ids: Vec<u8>,
+    /// IDs of the feature reports declared, as above.
+    pub feature_ids: Vec<u8>,
 }
 
 /// Why a descriptor couldn't be read.
@@ -210,6 +215,9 @@ impl InputMap {
             let item = prefix & 0xFC;
             match item {
                 tag::INPUT => {
+                    if !map.input_ids.contains(&globals.report_id) {
+                        map.input_ids.push(globals.report_id);
+                    }
                     let flags = unsigned(data);
                     let bits = globals.report_size * globals.report_count;
                     let offset = match offsets.iter_mut().find(|(id, _)| *id == globals.report_id) {
@@ -238,7 +246,13 @@ impl InputMap {
                     *offset += bits;
                     locals = Locals::default();
                 }
-                tag::OUTPUT | tag::FEATURE | tag::COLLECTION | tag::END_COLLECTION => {
+                tag::FEATURE => {
+                    if !map.feature_ids.contains(&globals.report_id) {
+                        map.feature_ids.push(globals.report_id);
+                    }
+                    locals = Locals::default();
+                }
+                tag::OUTPUT | tag::COLLECTION | tag::END_COLLECTION => {
                     locals = Locals::default();
                 }
                 tag::USAGE_PAGE => globals.usage_page = unsigned(data) as u16,
@@ -335,6 +349,20 @@ mod tests {
         0x81, 0x03, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95,
         0x02, 0x81, 0x06, 0xC0, 0xC0,
     ];
+
+    #[test]
+    fn lists_input_and_feature_report_ids_once() {
+        // ID 1: one input byte; ID 2: a feature byte twice; no ID 3 items.
+        let descriptor = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x75, 0x08, 0x95, 0x01, 0x85, 0x01, 0x09,
+            0x01, 0x81, 0x02, 0x85, 0x02, 0x09, 0x02, 0xB1, 0x02, 0x09, 0x03, 0xB1, 0x02, 0x85,
+            0x03, 0xC0,
+        ];
+        let map = InputMap::parse(&descriptor).unwrap();
+        assert_eq!(map.input_ids, vec![1]);
+        assert_eq!(map.feature_ids, vec![2]);
+        assert_eq!(InputMap::parse(&MOUSE).unwrap().input_ids, vec![0]);
+    }
 
     #[test]
     fn maps_buttons_padding_and_signed_axes() {

@@ -497,6 +497,31 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
         break;
     }
 
+    case HID_SUBEVENT_GET_REPORT_RESPONSE: {
+        cid = hid_subevent_get_report_response_get_hid_cid(packet);
+        uint8_t status;
+        switch (hid_subevent_get_report_response_get_handshake_status(packet)) {
+        case HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL:
+            status = TUNNEL_REPLY_OK;
+            break;
+        case HID_HANDSHAKE_PARAM_TYPE_NOT_READY:
+            status = TUNNEL_REPLY_BUSY;
+            break;
+        case HID_HANDSHAKE_PARAM_TYPE_ERR_INVALID_REPORT_ID:
+            status = TUNNEL_REPLY_NO_SUCH;
+            break;
+        default:
+            status = TUNNEL_REPLY_REFUSED;
+            break;
+        }
+        // The report as the device sent it, after the HIDP header: report
+        // ID first if it uses IDs.
+        tunnel_node_device_got_report(TUNNEL_TRANSPORT_CLASSIC, cid, status,
+                                      hid_subevent_get_report_response_get_report(packet),
+                                      hid_subevent_get_report_response_get_report_len(packet));
+        break;
+    }
+
     case HID_SUBEVENT_CONNECTION_CLOSED:
         cid = hid_subevent_connection_closed_get_hid_cid(packet);
         if (hid_classic_open > 0) {
@@ -574,4 +599,18 @@ bool hid_classic_send_report(uint16_t cid, uint8_t report_type, int report_id,
         status = hid_host_send_set_report(cid, (hid_report_type_t)report_type, id, report, length);
     }
     return status == ERROR_CODE_SUCCESS;
+}
+
+uint8_t hid_classic_get_report(uint16_t cid, uint8_t report_type, int report_id)
+{
+    uint16_t id     = report_id < 0 ? HID_REPORT_ID_UNDEFINED : (uint16_t)report_id;
+    uint8_t  status = hid_host_send_get_report(cid, (hid_report_type_t)report_type, id);
+    switch (status) {
+    case ERROR_CODE_SUCCESS:
+        return TUNNEL_REPLY_OK;
+    case ERROR_CODE_COMMAND_DISALLOWED:
+        return TUNNEL_REPLY_BUSY; // a SET_REPORT, or a stuck GET_REPORT, still running
+    default:
+        return TUNNEL_REPLY_SEND_FAILED;
+    }
 }

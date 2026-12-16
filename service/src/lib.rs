@@ -26,6 +26,7 @@ pub mod hid_report;
 pub mod latency;
 pub mod passthrough;
 pub mod profile;
+pub mod report_requests;
 pub mod server;
 pub mod tunnel;
 pub mod usbip;
