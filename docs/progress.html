@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Roam BT: after 0.1.0</h1>
-<p class="lede">16 Dec, evening. Release v0.1.0 is on GitHub (private repo slevin22/Roam-BT). Both nodes now run firmware 0.11.25. Since the release: Auto players take the player number a game or Steam gives the controller; Wi-Fi updates no longer fail with “a frame failed to open” after the restart (4 of 4 confirmed); the Nodes page can go back to older firmware after asking; the Quiet light stays on while a device is connected. Still open: in the first minute after a node restarts, its Wi-Fi link sometimes goes quiet for 5 s and reconnects. What is left needs you: the hardware tests below.</p>
+<p class="lede">16 Dec, evening. Now: ESP32 nodes. The full node firmware runs on the M5Stack ATOM U: Bluetooth up, console, and the service talks to it over its USB-serial port, under its own serial number (E53264B708000190). It fits the ESP32’s RAM after trimming (about 34 KB free with Wi-Fi on); the ATOM U’s serial path only works at 115200. Next: Wi-Fi and updates on it, the service finding and flashing ESP32 boards, the window, and the docs. Pico firmware 0.11.26 (Bluetooth-off triple flash) is ready on the Firmware page.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -122,8 +122,17 @@ const tasks=[
 ['done','Wi-Fi updates: "a frame failed to open" after the restart fixed (node 0.11.24); 4 of 4 updates of node B confirmed'],
 ['done','Go back to older node firmware from the Nodes page, always confirmed first (node 0.11.25; tested 0.11.25 → 0.11.24 → 0.11.25)'],
 ['done','Quiet status light stays on while a device is connected (node 0.11.25, both nodes)'],
-['done','Flaky node tests fixed (0 failures in 150 runs)']];
+['done','Flaky node tests fixed (0 failures in 150 runs)'],
+['done','ESP32: node firmware builds and runs on the ATOM U (Bluetooth, console, RGB light, button)'],
+['done','ESP32: the service runs it over its serial port, under its own serial number'],
+['done','Pico 0.11.26: three flashes while Bluetooth is off (Quiet: three blips)'],
+['now','ESP32: Wi-Fi, encrypted link and updates on the ATOM U'],
+['wait','Service: find ESP32 boards on their own, flash them from the Firmware page'],
+['wait','Window and docs: ESP32 boards, compatible models and their limits'],
+['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices; rename to Blueteeth']];
 const tests=[
+['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
+['ESP32: shared identity','The ATOM U kept 2 pairings from the test firmware, so it waits for you: Nodes page → use the shared identity (or forget its pairings)'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
 ['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],
 ['Go back from the window','Put an older roambt_m4.uf2 in place: the Nodes page offers Go back and asks first'],
@@ -148,6 +157,10 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['1e76d59','Serial nodes known by their own serial number (node 0.11.26)'],
+['f2f2c0b','Triple flash while Bluetooth is off'],
+['ab74b6b','ESP32 node boots on the ATOM U'],
+['be68040','ESP32 node firmware for the ATOM U'],
 ['2ef6648','Go back to older node firmware, after confirming'],
 ['34a7651','Node 0.11.25: Quiet light on while connected'],
 ['bfb1080','Node 0.11.24: each Wi-Fi record opened once'],
