@@ -4,8 +4,9 @@
  * Answers the questions that decide whether an original ESP32 can be a
  * Wi-Fi-only node, before any porting:
  *
- *   1. Classic HID: do PlayStation and Switch controllers pair, connect and
- *      reconnect by themselves (BTstack, the version the nodes run)?
+ *   1. HID: do PlayStation and Switch controllers (Classic) and Xbox
+ *      controllers (LE, HID over GATT) pair, connect and reconnect by
+ *      themselves (BTstack, the version the nodes run)?
  *   2. Shared address: can the node take another node's Bluetooth address,
  *      so a controller paired with one reconnects to the other? The ESP32's
  *      controller has no "set address" command; the Bluetooth MAC is set
@@ -64,6 +65,9 @@ enum {
     TEST_LINE_MAX        = 160,
     TEST_STATS_MS        = 5000, // how often connected controllers' report timing is printed
     TEST_INQUIRY_UNITS   = 8,    // × 1.28 s
+    TEST_LE_SCAN_MS      = 10000, // lescan
+    TEST_LE_PAIR_MS      = 30000, // lepair: how long to look for a device to pair with
+    TEST_LE_SEEN_MAX     = 16,
     TEST_LOAD_SIZE       = 64,   // bytes per load packet: about a tunnel frame
     TEST_LOAD_MAX_RATE   = 1000, // packets a second
     TEST_MAX_LINKS       = 4,
@@ -81,6 +85,7 @@ static const uint32_t TEST_GAP_LIMITS_MS[] = {10, 20, 50};
 // One connected controller and its report timing since the last print.
 typedef struct {
     bool      used;
+    bool      le;   // an LE (HID over GATT) link: `cid` is the HIDS client's
     uint16_t  cid;
     bd_addr_t address;
     int64_t   last_us;  // the last report's arrival
@@ -100,6 +105,19 @@ static uint8_t                                test_descriptors[TEST_DESCRIPTOR_S
 static test_link_t                            test_links[TEST_MAX_LINKS];
 static char                                   test_line[TEST_LINE_MAX];
 static size_t                                 test_line_length;
+
+// LE: the one controller being paired or connected, and what a scan has seen.
+static btstack_packet_callback_registration_t test_sm_registration;
+static btstack_timer_source_t                 test_le_scan_timer;
+static uint8_t                                test_le_descriptors[TEST_DESCRIPTOR_SIZE];
+static bool                                   test_le_scanning;
+static bool                                   test_le_pairing; // connect to the first HID device seen
+static bool                                   test_le_known;   // test_le_address is set
+static bd_addr_t                              test_le_address;
+static bd_addr_type_t                         test_le_type;
+static hci_con_handle_t                       test_le_handle = HCI_CON_HANDLE_INVALID;
+static bd_addr_t                              test_le_seen[TEST_LE_SEEN_MAX];
+static int                                    test_le_seen_count;
 
 // Wi-Fi, written by the event task and read by the console (single words).
 static volatile bool     test_wifi_up;
@@ -123,19 +141,19 @@ static bool test_parse_address(const char *text, bd_addr_t out)
     return text != NULL && sscanf_bd_addr(text, out) != 0;
 }
 
-static test_link_t *test_link_by_cid(uint16_t cid)
+static test_link_t *test_link_by_cid(bool le, uint16_t cid)
 {
     for (int i = 0; i < TEST_MAX_LINKS; i++) {
-        if (test_links[i].used && test_links[i].cid == cid) {
+        if (test_links[i].used && test_links[i].le == le && test_links[i].cid == cid) {
             return &test_links[i];
         }
     }
     return NULL;
 }
 
-static test_link_t *test_link_new(uint16_t cid)
+static test_link_t *test_link_new(bool le, uint16_t cid)
 {
-    test_link_t *link = test_link_by_cid(cid);
+    test_link_t *link = test_link_by_cid(le, cid);
     if (link != NULL) {
         return link;
     }
@@ -143,6 +161,7 @@ static test_link_t *test_link_new(uint16_t cid)
         if (!test_links[i].used) {
             memset(&test_links[i], 0, sizeof test_links[i]);
             test_links[i].used = true;
+            test_links[i].le   = le;
             test_links[i].cid  = cid;
             return &test_links[i];
         }
@@ -370,9 +389,10 @@ static void test_print_stats(bool always)
             continue;
         }
         any = true;
-        printf("[stats] %s: %" PRIu32 " reports in %d s (%.1f/s); gaps <=10 ms %" PRIu32
+        printf("[stats] %s%s: %" PRIu32 " reports in %d s (%.1f/s); gaps <=10 ms %" PRIu32
                ", <=20 %" PRIu32 ", <=50 %" PRIu32 ", >50 %" PRIu32 "; longest %" PRIu32 " ms\n",
-               bd_addr_to_str(link->address), link->reports, TEST_STATS_MS / 1000,
+               bd_addr_to_str(link->address), link->le ? " (LE)" : "", link->reports,
+               TEST_STATS_MS / 1000,
                link->reports * 1000.0 / TEST_STATS_MS, link->gaps[0], link->gaps[1],
                link->gaps[2], link->gaps[3], link->longest_ms);
         link->reports    = 0;
@@ -417,7 +437,7 @@ static void test_on_hid_event(const uint8_t *packet)
             break;
         }
         uint16_t     cid  = hid_subevent_connection_opened_get_hid_cid(packet);
-        test_link_t *link = test_link_new(cid);
+        test_link_t *link = test_link_new(false, cid);
         if (link != NULL) {
             bd_addr_copy(link->address, address);
         }
@@ -425,7 +445,8 @@ static void test_on_hid_event(const uint8_t *packet)
         break;
     }
     case HID_SUBEVENT_CONNECTION_CLOSED: {
-        test_link_t *link = test_link_by_cid(hid_subevent_connection_closed_get_hid_cid(packet));
+        test_link_t *link =
+            test_link_by_cid(false, hid_subevent_connection_closed_get_hid_cid(packet));
         if (link != NULL) {
             printf("[hid] %s disconnected after %" PRIu32 " reports\n",
                    bd_addr_to_str(link->address), link->total);
@@ -434,12 +455,205 @@ static void test_on_hid_event(const uint8_t *packet)
         break;
     }
     case HID_SUBEVENT_REPORT: {
-        test_link_t *link = test_link_by_cid(hid_subevent_report_get_hid_cid(packet));
+        test_link_t *link = test_link_by_cid(false, hid_subevent_report_get_hid_cid(packet));
         if (link != NULL) {
             test_note_report(link);
         }
         break;
     }
+    default:
+        break;
+    }
+}
+
+// =============================================================================
+// Bluetooth LE: HID over GATT (Xbox controllers)
+// =============================================================================
+
+static void test_le_stop_scan(void)
+{
+    if (test_le_scanning) {
+        gap_stop_scan();
+        test_le_scanning = false;
+    }
+    btstack_run_loop_remove_timer(&test_le_scan_timer);
+}
+
+static void test_on_le_scan_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    test_le_stop_scan();
+    printf("[le] scan done%s\n", test_le_pairing ? "; no HID device found to pair with" : "");
+    test_le_pairing = false;
+}
+
+static void test_le_scan(bool pair)
+{
+    test_le_stop_scan();
+    test_le_seen_count = 0;
+    test_le_pairing    = pair;
+    gap_set_scan_parameters(1, 48, 48); // active: names come in scan responses
+    gap_start_scan();
+    test_le_scanning = true;
+    uint32_t ms      = pair ? TEST_LE_PAIR_MS : TEST_LE_SCAN_MS;
+    btstack_run_loop_set_timer_handler(&test_le_scan_timer, test_on_le_scan_timer);
+    btstack_run_loop_set_timer(&test_le_scan_timer, ms);
+    btstack_run_loop_add_timer(&test_le_scan_timer);
+    printf("[le] %s for %" PRIu32 " s\n", pair ? "looking for an LE HID device to pair with" : "scanning",
+           ms / 1000);
+}
+
+static void test_le_connect(void)
+{
+    uint8_t status = gap_connect(test_le_address, test_le_type);
+    printf("[le] connecting to %s (%s): status 0x%02x\n", bd_addr_to_str(test_le_address),
+           test_le_type == BD_ADDR_TYPE_LE_PUBLIC ? "public" : "random", status);
+}
+
+static void test_on_advertising(const uint8_t *packet)
+{
+    bd_addr_t address;
+    gap_event_advertising_report_get_address(packet, address);
+    const uint8_t *data   = gap_event_advertising_report_get_data(packet);
+    uint8_t        length = gap_event_advertising_report_get_data_length(packet);
+    bool           hid    = ad_data_contains_uuid16(length, data,
+                                                    ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE);
+    if (test_le_pairing) {
+        if (!hid) {
+            return;
+        }
+        test_le_stop_scan();
+        test_le_pairing = false;
+        bd_addr_copy(test_le_address, address);
+        test_le_type  = (bd_addr_type_t)gap_event_advertising_report_get_address_type(packet);
+        test_le_known = true;
+        printf("[le] found HID device %s\n", bd_addr_to_str(address));
+        test_le_connect();
+        return;
+    }
+    char                name[32] = "";
+    ad_context_t        context;
+    for (ad_iterator_init(&context, length, data); ad_iterator_has_more(&context);
+         ad_iterator_next(&context)) {
+        uint8_t type = ad_iterator_get_data_type(&context);
+        if (type == BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME ||
+            type == BLUETOOTH_DATA_TYPE_SHORTENED_LOCAL_NAME) {
+            uint8_t size = ad_iterator_get_data_len(&context);
+            if (size > sizeof name - 1) {
+                size = sizeof name - 1;
+            }
+            memcpy(name, ad_iterator_get_data(&context), size);
+            name[size] = '\0';
+        }
+    }
+    // Each device once per scan, unless its name only comes now (scan response).
+    for (int i = 0; i < test_le_seen_count; i++) {
+        if (bd_addr_cmp(test_le_seen[i], address) == 0 && name[0] == '\0') {
+            return;
+        }
+    }
+    if (test_le_seen_count < TEST_LE_SEEN_MAX) {
+        bd_addr_copy(test_le_seen[test_le_seen_count++], address);
+    }
+    printf("[le] %s %d dBm%s %s\n", bd_addr_to_str(address),
+           (int8_t)gap_event_advertising_report_get_rssi(packet), hid ? " (HID)" : "", name);
+}
+
+static void test_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                               uint16_t size)
+{
+    (void)packet_type;
+    (void)channel;
+    (void)size;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
+        return;
+    }
+    switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
+    case GATTSERVICE_SUBEVENT_HID_SERVICE_CONNECTED: {
+        uint8_t status = gattservice_subevent_hid_service_connected_get_status(packet);
+        if (status != ERROR_CODE_SUCCESS) {
+            printf("[le] HID service not found, status 0x%02x\n", status);
+            break;
+        }
+        uint16_t     cid  = gattservice_subevent_hid_service_connected_get_hids_cid(packet);
+        test_link_t *link = test_link_new(true, cid);
+        if (link != NULL) {
+            bd_addr_copy(link->address, test_le_address);
+        }
+        printf("[le] %s connected (HID over GATT)\n", bd_addr_to_str(test_le_address));
+        // On the Pico nodes, Xbox controllers ask for 7.5 ms themselves; here
+        // that never completed (BTstack's default 30 ms, latency 4 stayed),
+        // so ask for it: 6 × 1.25 ms, no latency, 2 s supervision timeout.
+        uint8_t update = gap_update_connection_parameters(test_le_handle, 6, 6, 0, 200);
+        printf("[le] asking for a 7.5 ms interval: status 0x%02x\n", update);
+        break;
+    }
+    case GATTSERVICE_SUBEVENT_HID_SERVICE_DISCONNECTED: {
+        test_link_t *link = test_link_by_cid(
+            true, gattservice_subevent_hid_service_disconnected_get_hids_cid(packet));
+        if (link != NULL) {
+            printf("[le] %s disconnected after %" PRIu32 " reports\n",
+                   bd_addr_to_str(link->address), link->total);
+            link->used = false;
+        }
+        break;
+    }
+    case GATTSERVICE_SUBEVENT_HID_REPORT: {
+        test_link_t *link =
+            test_link_by_cid(true, gattservice_subevent_hid_report_get_hids_cid(packet));
+        if (link != NULL) {
+            test_note_report(link);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void test_le_open_hid(hci_con_handle_t handle)
+{
+    uint16_t cid    = 0;
+    uint8_t  status = hids_client_connect(handle, test_on_gatt_event, HID_PROTOCOL_MODE_REPORT, &cid);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("[le] can't look for the HID service: 0x%02x\n", status);
+    }
+}
+
+static void test_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
+{
+    (void)channel;
+    (void)size;
+    if (packet_type != HCI_EVENT_PACKET) {
+        return;
+    }
+    switch (hci_event_packet_get_type(packet)) {
+    case SM_EVENT_JUST_WORKS_REQUEST:
+        sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
+        break;
+    case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
+        sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet));
+        break;
+    case SM_EVENT_PAIRING_COMPLETE:
+        if (sm_event_pairing_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+            printf("[le] paired (bonded)\n");
+            test_le_open_hid(sm_event_pairing_complete_get_handle(packet));
+        } else {
+            printf("[le] pairing failed: status 0x%02x, reason %u\n",
+                   sm_event_pairing_complete_get_status(packet),
+                   sm_event_pairing_complete_get_reason(packet));
+        }
+        break;
+    case SM_EVENT_REENCRYPTION_COMPLETE:
+        if (sm_event_reencryption_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+            printf("[le] encrypted with the stored key\n");
+            test_le_open_hid(sm_event_reencryption_complete_get_handle(packet));
+        } else {
+            printf("[le] stored key refused (0x%02x); pairing again\n",
+                   sm_event_reencryption_complete_get_status(packet));
+            sm_request_pairing(sm_event_reencryption_complete_get_handle(packet));
+        }
+        break;
     default:
         break;
     }
@@ -489,6 +703,47 @@ static void test_on_packet(uint8_t packet_type, uint16_t channel, uint8_t *packe
     case GAP_EVENT_INQUIRY_COMPLETE:
         printf("[scan] done\n");
         break;
+    case GAP_EVENT_ADVERTISING_REPORT:
+        if (test_le_scanning) {
+            test_on_advertising(packet);
+        }
+        break;
+    case HCI_EVENT_LE_META:
+        if (hci_event_le_meta_get_subevent_code(packet) == HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE) {
+            // Devices often ask for a different interval just after connecting.
+            uint16_t interval = hci_subevent_le_connection_update_complete_get_conn_interval(packet);
+            printf("[le] interval now %u.%02u ms, latency %u (status 0x%02x)\n",
+                   (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
+                   (unsigned)hci_subevent_le_connection_update_complete_get_conn_latency(packet),
+                   hci_subevent_le_connection_update_complete_get_status(packet));
+        }
+        break;
+    case HCI_EVENT_META_GAP:
+        if (hci_event_gap_meta_get_subevent_code(packet) == GAP_SUBEVENT_LE_CONNECTION_COMPLETE &&
+            gap_subevent_le_connection_complete_get_role(packet) == HCI_ROLE_MASTER) {
+            uint8_t status = gap_subevent_le_connection_complete_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                printf("[le] connection failed: 0x%02x\n", status);
+                break;
+            }
+            test_le_handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
+            uint16_t interval = gap_subevent_le_connection_complete_get_conn_interval(packet);
+            printf("[le] connected, interval %u.%02u ms, latency %u; securing the link\n",
+                   (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
+                   (unsigned)gap_subevent_le_connection_complete_get_conn_latency(packet));
+            sm_request_pairing(test_le_handle); // re-encrypts if bonded, else pairs
+        }
+        break;
+    case HCI_EVENT_DISCONNECTION_COMPLETE:
+        if (hci_event_disconnection_complete_get_connection_handle(packet) == test_le_handle) {
+            test_le_handle = HCI_CON_HANDLE_INVALID;
+            printf("[le] link closed (reason 0x%02x); waiting for it to come back\n",
+                   hci_event_disconnection_complete_get_reason(packet));
+            if (test_le_known) {
+                test_le_connect(); // completes when the controller advertises again
+            }
+        }
+        break;
     case HCI_EVENT_HID_META:
         test_on_hid_event(packet);
         break;
@@ -505,7 +760,9 @@ static void test_help(void)
 {
     printf("Commands:\n"
            "  scan                         look for Classic devices (put a controller in pairing mode)\n"
-           "  connect <address>            pair with / connect to a controller\n"
+           "  connect <address>            pair with / connect to a Classic controller\n"
+           "  lescan                       list LE devices nearby for 10 s\n"
+           "  lepair                       pair with the first LE HID device seen (Xbox: hold its pair button)\n"
            "  stats                        report timing now (also every 5 s while connected)\n"
            "  forget                       delete all link keys\n"
            "  addr                         this ESP32's Bluetooth address\n"
@@ -535,6 +792,10 @@ static void test_command(char *line)
     } else if (strcmp(command, "scan") == 0) {
         printf("[scan] looking for %d s\n", TEST_INQUIRY_UNITS * 128 / 100);
         gap_inquiry_start(TEST_INQUIRY_UNITS);
+    } else if (strcmp(command, "lescan") == 0) {
+        test_le_scan(false);
+    } else if (strcmp(command, "lepair") == 0) {
+        test_le_scan(true);
     } else if (strcmp(command, "connect") == 0) {
         bd_addr_t address;
         uint16_t  cid = 0;
@@ -548,7 +809,11 @@ static void test_command(char *line)
         test_print_stats(true);
     } else if (strcmp(command, "forget") == 0) {
         gap_delete_all_link_keys();
-        printf("[bt] link keys deleted\n");
+        for (int i = 0; i < le_device_db_max_count(); i++) {
+            le_device_db_remove(i);
+        }
+        test_le_known = false;
+        printf("[bt] link keys deleted (Classic and LE)\n");
     } else if (strcmp(command, "addr") == 0) {
         bd_addr_t local;
         gap_local_bd_addr(local);
@@ -672,6 +937,12 @@ void app_main(void)
                                          LM_LINK_POLICY_ENABLE_SNIFF_MODE);
     hci_set_master_slave_policy(HCI_ROLE_MASTER);
     gap_connectable_control(1);
+    gatt_client_init();
+    hids_client_init(test_le_descriptors, sizeof test_le_descriptors);
+    sm_set_io_capabilities(IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
+    sm_set_authentication_requirements(SM_AUTHREQ_SECURE_CONNECTION | SM_AUTHREQ_BONDING);
+    test_sm_registration.callback = test_on_sm_event;
+    sm_add_event_handler(&test_sm_registration);
     test_hci_registration.callback = test_on_packet;
     hci_add_event_handler(&test_hci_registration);
     btstack_stdin_setup(test_on_char);

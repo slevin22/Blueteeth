@@ -55,8 +55,16 @@ ESP-IDF's coexistence settings before giving up.
 Built with ESP-IDF v5.5.7 (`C:\Users\you\esp\esp-idf`) and flashed to an M5Stack ATOM U:
 ESP32-PICO-D4 rev 1.0, FTDI FT232R USB-serial (COM9 here; flash at `-b 115200`, faster fails).
 Wi-Fi plus Classic and LE overflowed IRAM by 12.7 KB; some Wi-Fi, lwIP and FreeRTOS code now
-runs from flash (`sdkconfig.defaults`). Bluetooth comes up (Classic inquiry works); no
-controller tested yet.
+runs from flash (`sdkconfig.defaults`). Bluetooth comes up (Classic inquiry works).
+
+Xbox controller over LE (`lepair`), Wi-Fi off: paired and bonded in 2 s, reconnects with
+the stored key. The link starts at BTstack's 30 ms / latency 4 and, unlike on the Pico
+nodes, the controller's own request for 7.5 ms never completes, giving ~17 reports/s at
+60–90 ms gaps. With the ESP32 asking for 7.5 ms itself once HID is up
+(`gap_update_connection_parameters`), it gets it in 0.4 s: ~66 reports/s with sticks
+moving, mostly 10–20 ms apart. A port must make that request too. Not yet tested: Classic
+controllers, reconnect after a restart (LE bonds are not reloaded by this test), and
+anything with Wi-Fi on.
 
 ## Running it
 
