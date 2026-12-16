@@ -46,7 +46,7 @@ export default function players({ chip }) {
         h('span', { class: 'sm muted' }, assigned[n] ? 'lent out while ' + pinnedName(n) + ' is away' : 'next device to connect')];
     }
     return h('button', {
-      type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen,
+      type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen, 'data-view': '',
       'aria-label': 'Player ' + n + ': ' + aria, onclick: () => { store.ui.slot = n; emit(); },
     }, h('span', { class: 'bignum' }, n), body);
   });

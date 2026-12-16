@@ -1,5 +1,5 @@
-import { store, init, subscribe, LAN, signIn } from './api.js';
-import { h, s, morph, icon } from './dom.js';
+import { store, init, subscribe, LAN, signIn, retryNow } from './api.js';
+import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
 
 const NAV = [
@@ -44,12 +44,36 @@ function nav() {
 }
 
 function chip() {
-  return store.demo ? h('span', { class: 'chip demo', title: 'No Roamba service found: this is made-up data' }, 'Demo data') : null;
+  return store.demo ? h('span', { class: 'chip demo', title: 'Opened with ?demo: this is made-up data, not the Roamba service' }, 'Demo data') : null;
 }
 
-function message(title, body) {
+function message(title, body, ...more) {
   return h('main', { class: 'main msgmain', 'data-key': 'msg' },
-    h('section', { class: 'panel c-tl msg' }, h('h1', { class: 'h1' }, title), h('p', { class: 'muted' }, body)));
+    h('section', { class: 'panel c-tl msg' }, h('h1', { class: 'h1' }, title), h('p', { class: 'muted' }, body), more));
+}
+
+// The service didn't answer when the page started: never made-up data instead (only ?demo shows that).
+function downPage() {
+  const d = store.down;
+  return message('Can’t reach the Roamba service',
+    LAN ? 'This device couldn’t get an answer from Roamba on the PC. Check that the PC is on, Roamba is running there, and this device is on the same network.'
+      : 'The window couldn’t get an answer from the Roamba service on this PC. It may still be starting, or it has stopped: check the Roamba tray icon.',
+    h('p', { class: 'sm muted', role: 'status' }, d.busy ? 'Trying again…' : 'Trying again by itself every few seconds.'),
+    h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: !!d.busy, onclick: () => retryNow() }, 'Retry')),
+    h('p', { class: 'note mono wrapany' }, d.error));
+}
+
+// The live connection dropped after the page loaded: say so on every page, and hold edits until it's back.
+function offlineStrip() {
+  return h('div', { class: 'notice warn offline', role: 'status', 'data-key': 'offline' }, triIcon(14),
+    h('span', null, h('b', null, 'Lost the connection to the Roamba service. '), 'Reconnecting… What you see may be out of date, and changes wait until it’s back.'));
+}
+
+// Controls that change something are disabled while offline; the ones that only change the view (data-view) stay.
+function holdEdits(main) {
+  for (const el of main.querySelectorAll('button, input, select, textarea')) {
+    if (!el.closest('[data-view]')) el.setAttribute('disabled', '');
+  }
 }
 
 // Another device without a session (docs/lan-window.md): the code the PC shows signs it in.
@@ -79,6 +103,7 @@ function build() {
   if (store.unauthorized && LAN) main = signInPage();
   else if (store.unauthorized) main = message('Open Roamba from the tray icon', 'This page can only be opened from the Roamba tray icon. Double-click the tray icon, or choose Open Roamba from its menu.');
   else if (store.fatal) main = message('Roamba could not start this page', store.fatal);
+  else if (store.down) main = downPage();
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Roamba service for its state.');
   else {
     const mod = modules[route.page];
@@ -90,8 +115,14 @@ function build() {
     // An unknown device waiting for Allow or Refuse shows on every page.
     const ask = askBanner();
     if (ask) main.insertBefore(ask, main.firstChild);
+    if (!store.demo && !store.live && store.offlineSince) {
+      holdEdits(main);
+      main.insertBefore(offlineStrip(), main.firstChild);
+    }
   }
-  return h('div', { id: 'app', class: 'app' }, nav(), main);
+  // A message page (signed out, can't start, can't reach the service) has nowhere else to go: no page bar.
+  const msgPage = main.classList.contains('msgmain');
+  return h('div', { id: 'app', class: 'app' + (msgPage ? ' nonav' : '') }, msgPage ? null : nav(), main);
 }
 
 function render() {
@@ -128,5 +159,5 @@ async function go() {
 }
 
 window.addEventListener('hashchange', go);
-subscribe(() => { if (modules[route.page] || store.unauthorized || store.fatal) render(); else go(); });
+subscribe(() => { if (modules[route.page] || store.unauthorized || store.fatal || store.down) render(); else go(); });
 init().then(go);

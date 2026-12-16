@@ -90,7 +90,7 @@ export default function settings({ chip }) {
   const set = store.settings;
   const sec = store.ui.settingsSec;
   const title = Object.fromEntries(SECTIONS)[sec];
-  const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections' },
+  const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections', 'data-view': '' },
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
     SECTIONS.map(([id, l]) => h('button', { type: 'button', class: 'sbtn', 'aria-current': id === sec ? 'true' : null, onclick: () => { store.ui.settingsSec = id; emit(); } }, l)),
     h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));

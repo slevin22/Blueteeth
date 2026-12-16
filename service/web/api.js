@@ -9,6 +9,8 @@ export const store = {
   ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
   demo: false,
   live: false,        // event stream connected
+  offlineSince: null, // when the event stream dropped (null: up, or not started yet)
+  down: null,         // the service didn't answer at start: { error, next (ms), busy }
   unauthorized: false,
   signIn: null,       // another device without a session: { busy, error } for the sign-in page
   loading: true,
@@ -73,6 +75,8 @@ class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' 
 
 const real = {
   async request(method, path, body) {
+    // While the live connection is down, changes wait: the page can't show whether they took.
+    if (method !== 'GET' && store.offlineSince && !store.live) throw new HttpError(503, 'Not connected to the Roamba service. Try again when it’s back');
     const opt = { method, credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch('/api/v1' + path, opt);
@@ -174,18 +178,41 @@ async function useDemo() {
   if (backend.seedHistory) Object.assign(store.history, backend.seedHistory());
 }
 
+// Made-up data only when asked for with ?demo, and never over the network (docs/lan-window.md): a service that
+// doesn't answer shows as down, with Retry, and is asked again by itself.
+export const DEMO = !LAN && new URLSearchParams(location.search).has('demo');
+const RETRY_MS = [2000, 4000, 8000, 15000];
+let retryTimer = null;
+let retries = 0;
+
+function setOffline(up) {
+  store.live = up;
+  if (up) store.offlineSince = null;
+  else if (!store.offlineSince) store.offlineSince = Date.now();
+  emit();
+}
+
 export async function init() {
-  const wantDemo = new URLSearchParams(location.search).has('demo');
+  clearTimeout(retryTimer);
+  retryTimer = null;
   try {
-    if (wantDemo) await useDemo();
+    if (DEMO) await useDemo();
     else {
       try { store.state = await real.get('/state'); }
       catch (e) {
         if (e.status === 401) { store.unauthorized = true; if (LAN) store.signIn = {}; store.loading = false; emit(); return; }
-        if (LAN) throw e; // never made-up data on another device
-        await useDemo();
+        // Down, starting, or not the Roamba service: say so and try again shortly.
+        const wait = RETRY_MS[Math.min(retries, RETRY_MS.length - 1)];
+        retries++;
+        store.down = { error: e.message || String(e), next: Date.now() + wait };
+        store.loading = false;
+        retryTimer = setTimeout(init, wait);
+        emit();
+        return;
       }
     }
+    store.down = null;
+    retries = 0;
     if (!store.state) store.state = await backend.get('/state');
     try { store.settings = await backend.get('/settings'); applyTheme(store.settings.general?.theme); } catch (e) { store.settings = null; }
     try { const r = await backend.get('/log?after=0'); (r.lines || []).forEach((l) => addLog(l)); } catch (e) { /* log optional */ }
@@ -194,8 +221,16 @@ export async function init() {
     store.loading = false; emit(); return;
   }
   store.loading = false;
-  backend.events(applyState, addLog, (up) => { store.live = up; emit(); });
+  backend.events(applyState, addLog, setOffline);
   emit();
+}
+
+// The Retry button on "Can't reach the Roamba service": ask now rather than at the next automatic try.
+export function retryNow() {
+  if (!store.down || store.down.busy) return;
+  store.down.busy = true;
+  emit();
+  init();
 }
 
 export async function refreshState() {

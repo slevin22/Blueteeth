@@ -237,7 +237,7 @@ export default function test({ chip }) {
           : msg ? h('span', { class: 'sm bad', role: 'status' }, msg) : null));
   }
 
-  const main = h('main', { class: 'main' }, head, body);
+  const main = h('main', { class: 'main', 'data-view': '' }, head, body); // the browser's own controllers: works offline
   if (gp) { paint(main, gp); ensureLoop(); }
   return main;
 }
