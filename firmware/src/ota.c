@@ -21,7 +21,7 @@
 // Bootrom scratch space for partition lookups and the trial confirmation.
 static uint8_t __attribute__((aligned(4))) ota_workarea[4 * 1024];
 
-static bool     ota_trial;     // this boot is a trial of a new image
+static int8_t   ota_trial_state = -1; // this boot is a trial of a new image; -1 not read yet
 static bool     ota_confirmed; // ...and it has been confirmed
 static bool     ota_active;    // an update is being received
 static bool     ota_written;   // ...and verified, ready to restart into
@@ -98,15 +98,25 @@ static bool ota_write_page(uint32_t at, const uint8_t *page)
 // Public API
 // =============================================================================
 
+// Read on first use: the service's SYNC can arrive (USB runs early) before
+// ota_init(), and a trial must still be confirmed then.
+static bool ota_is_trial(void)
+{
+    if (ota_trial_state < 0) {
+        boot_info_t info;
+        ota_trial_state = rom_get_boot_info(&info) &&
+                          (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
+    }
+    return ota_trial_state == 1;
+}
+#define ota_trial ota_is_trial()
+
 void ota_init(void)
 {
     // The bootrom says whether this image still has to confirm itself; the
     // boot type alone isn't reliable (picotool's restart after a load is one
     // too).
-    boot_info_t info;
-    ota_trial = rom_get_boot_info(&info) &&
-                (info.tbyb_and_update_info & BOOT_TBYB_AND_UPDATE_FLAG_BUY_PENDING) != 0;
-    if (ota_trial) {
+    if (ota_trial && !ota_confirmed) {
         printf("[ota] running a new image on trial; confirming once the service talks to us\n");
         ota_trial_left_ms = OTA_TRIAL_MS;
         btstack_run_loop_set_timer_handler(&ota_trial_timer, ota_trial_tick);
