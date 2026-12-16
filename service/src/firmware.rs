@@ -45,6 +45,13 @@ const MAX_BLOCK_DATA: usize = 476;
 /// The UF2 family of RP2350 Arm Secure images.
 pub const RP2350_ARM_S: u32 = 0xE48B_FF59;
 
+/// The UF2 family `absolute`: written at its own flash address, whatever
+/// the partitions (the partition table's family).
+pub const ABSOLUTE: u32 = 0xE48B_FF57;
+
+/// Largest partition-table `.uf2` taken (the table fits one 4 KB sector).
+pub const MAX_TABLE_FILE: usize = 8 * BLOCK;
+
 /// Largest image: one app partition (docs/ota.md §1).
 pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
 
@@ -111,6 +118,9 @@ pub enum FirmwareError {
     /// The image has no `major.minor.patch` program version.
     #[error("the image has no firmware version in its binary info")]
     NoVersion,
+    /// It isn't a partition-table `.uf2` (a few `absolute` blocks).
+    #[error("not a partition table")]
+    NotPartitionTable,
 }
 
 // =============================================================================
@@ -231,6 +241,37 @@ pub fn binary_from_uf2(bytes: &[u8]) -> Result<(u32, Vec<u8>), FirmwareError> {
         image[at..at + data.len()].copy_from_slice(data);
     }
     Ok((base, image))
+}
+
+/// Checks that a `.uf2` is a partition table as `picotool partition
+/// create` writes it (docs/ota.md §1, §6): a few whole blocks, all of family
+/// `absolute`, for the first 4 KB of flash.
+///
+/// # Errors
+/// [`FirmwareError`] if it's damaged or something else.
+pub fn check_partition_table_uf2(bytes: &[u8]) -> Result<(), FirmwareError> {
+    if bytes.is_empty() || bytes.len() % BLOCK != 0 {
+        return Err(FirmwareError::NotUf2(
+            "its size isn't a whole number of blocks",
+        ));
+    }
+    if bytes.len() > MAX_TABLE_FILE {
+        return Err(FirmwareError::NotPartitionTable);
+    }
+    for block in bytes.chunks_exact(BLOCK) {
+        if word(block, 0) != MAGIC_START0
+            || word(block, 4) != MAGIC_START1
+            || word(block, BLOCK - 4) != MAGIC_END
+        {
+            return Err(FirmwareError::NotUf2("a block has the wrong magic numbers"));
+        }
+        let address = word(block, 12);
+        let in_first_sector = (0x1000_0000..0x1000_1000).contains(&address);
+        if word(block, 8) & FLAG_FAMILY == 0 || word(block, 28) != ABSOLUTE || !in_first_sector {
+            return Err(FirmwareError::NotPartitionTable);
+        }
+    }
+    Ok(())
 }
 
 /// `major.minor.patch`, each 0 to 255.
@@ -519,6 +560,37 @@ pub(crate) mod tests {
         assert_eq!(parse_version("1.256.0"), None);
     }
 
+    /// A partition table as picotool writes it: one `absolute` block at
+    /// the start of flash.
+    pub(crate) fn table_uf2() -> Vec<u8> {
+        block(0x1000_0000, &[0xD3; 256], ABSOLUTE, FLAG_FAMILY)
+    }
+
+    #[test]
+    fn partition_tables_are_recognised() {
+        check_partition_table_uf2(&table_uf2()).unwrap();
+        assert!(matches!(
+            check_partition_table_uf2(&[]),
+            Err(FirmwareError::NotUf2(_))
+        ));
+        let mut damaged = table_uf2();
+        damaged[0] ^= 1;
+        assert!(matches!(
+            check_partition_table_uf2(&damaged),
+            Err(FirmwareError::NotUf2(_))
+        ));
+        let firmware = uf2(&image("roamba_m4", Some("0.9.1"), 0));
+        assert!(matches!(
+            check_partition_table_uf2(&firmware),
+            Err(FirmwareError::NotPartitionTable)
+        ));
+        let elsewhere = block(0x10FF_FF00, &[0xEF; 256], ABSOLUTE, FLAG_FAMILY);
+        assert!(matches!(
+            check_partition_table_uf2(&elsewhere),
+            Err(FirmwareError::NotPartitionTable)
+        ));
+    }
+
     /// The real build, when there is one: `cargo test -- --ignored`.
     #[test]
     #[ignore = "needs the firmware build"]
@@ -527,6 +599,8 @@ pub(crate) mod tests {
             .or_else(|| std::env::var_os("HOME"))
             .unwrap();
         let path = PathBuf::from(home).join(".cache/roamba/firmware/pimoroni/roamba_m4.uf2");
+        let table = std::fs::read(path.with_file_name("roamba_pt.uf2")).unwrap();
+        check_partition_table_uf2(&table).unwrap();
         let firmware = load(&path).unwrap();
         println!(
             "{} {} {} bytes",

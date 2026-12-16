@@ -8,6 +8,7 @@
 //! - [`http`]: the web server on `127.0.0.1:47800`.
 //! - [`token`]: the window token the tray hands to the page.
 //! - [`assets`]: the page's files, built in.
+//! - [`boards`]: boards in boot mode, and flashing Roamba onto them.
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -29,6 +30,7 @@ use crate::profile::Choices;
 use crate::tunnel::message::{DevConnected, Message};
 
 pub mod assets;
+pub mod boards;
 pub mod http;
 pub mod logs;
 pub mod model;
@@ -36,6 +38,7 @@ pub mod settings;
 pub mod time;
 pub mod token;
 
+use boards::Boards;
 use logs::LogRing;
 use model::{address_text, Link, Model};
 use settings::Config;
@@ -112,6 +115,8 @@ pub struct Shared {
     update_requests: Mutex<HashMap<String, Arc<FirmwareImage>>>,
     /// The firmware file, read when it changes.
     firmware: Mutex<FirmwareCache>,
+    /// Boards in boot mode and the flash of one.
+    boards: Mutex<Boards>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -134,6 +139,7 @@ impl Shared {
             node_outputs: Mutex::new(HashMap::new()),
             update_requests: Mutex::new(HashMap::new()),
             firmware: Mutex::new(FirmwareCache::default()),
+            boards: Mutex::new(Boards::default()),
             config: Mutex::new(config),
             config_path,
             logs,
@@ -145,6 +151,11 @@ impl Shared {
     /// inconsistent enough to matter, so a poisoned lock is used anyway.
     pub fn model(&self) -> MutexGuard<'_, Model> {
         self.model.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Boards in boot mode and the flash, locked.
+    pub fn boards(&self) -> MutexGuard<'_, Boards> {
+        self.boards.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The settings, locked.

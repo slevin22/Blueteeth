@@ -1,5 +1,5 @@
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
-const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E';
+const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27';
 
 function dev(address, name, o) {
   return Object.assign({
@@ -13,7 +13,8 @@ export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
     service: { version: '0.1.0', usbip: true, started },
-    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: false },
+    features: { settings: true, pairing: false, forget: false, signal: false, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true },
+    boot_boards: [],
     firmware_available: '0.9.1',
     nodes: [
       { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.8.3', protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
@@ -80,6 +81,9 @@ export function createBackend() {
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
   }
   recompute();
+
+  // A new board turns up in boot mode a few seconds in, for the Firmware page's Flash Roamba.
+  setTimeout(() => { state.boot_boards.push({ drive: 'E', board: 'RP2350', state: 'ready', error: null, serial: null, version: null }); }, 4000);
 
   const clone = (x) => JSON.parse(JSON.stringify(x));
   const subs = { state: [], log: [] };
@@ -166,6 +170,22 @@ export function createBackend() {
           setTimeout(() => { nd.plugged_in = true; nd.firmware = version; nd.update.state = 'done'; }, 5000);
         }, 500);
         return { updating: true, version };
+      }
+      const fl = path.match(/^\/boards\/([^/]+)\/flash$/);
+      if (fl && method === 'POST') {
+        const drive = decodeURIComponent(fl[1]).toUpperCase();
+        if (state.boot_boards.some((b) => ['flashing_table', 'flashing_firmware', 'waiting_for_node'].includes(b.state))) throw Object.assign(new Error('A board is already being flashed; wait for it to finish'), { status: 409 });
+        const b = state.boot_boards.find((x) => x.drive === drive && x.state === 'ready');
+        if (!b) throw Object.assign(new Error("There's no board in boot mode on drive " + drive + ': any more. Plug it in again with BOOTSEL held'), { status: 409 });
+        const version = state.firmware_available;
+        Object.assign(b, { state: 'flashing_table', error: null, version });
+        setTimeout(() => { b.state = 'flashing_firmware'; }, 2500);
+        setTimeout(() => { b.state = 'waiting_for_node'; }, 6000);
+        setTimeout(() => {
+          state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0 });
+          Object.assign(b, { state: 'done', serial: D });
+        }, 9500);
+        return { flashing: true, drive, version };
       }
       const sc = path.match(/^\/nodes\/([^/]+)\/wifi\/scan$/);
       if (sc && method === 'POST') {

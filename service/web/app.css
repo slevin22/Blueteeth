@@ -222,6 +222,13 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .g13{font-size:13px;margin-top:2px}
 .by-hand{margin-top:4px;padding:12px 14px;border-radius:10px;border:1px solid var(--line)}
 .by-hand summary{cursor:pointer;font-weight:500}
+.flsteps{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.flstep{display:flex;align-items:flex-start;gap:10px;font-size:13px;color:var(--muted)}
+.flstep .sn{flex:none}
+.flstep.cur,.flstep.did{color:var(--text)}
+.flstep.cur{font-weight:600}
+.flstep.cur .sn{border-color:var(--live);color:var(--live)}
+.flstep.cur .muted{font-weight:400}
 .handlist{margin:10px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 .frow{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--raised);margin-bottom:8px}
 

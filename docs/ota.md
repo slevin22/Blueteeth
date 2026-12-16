@@ -98,11 +98,29 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 
 ## 6. First install (once per node, by USB)
 
-Each node needs one last ordinary flash to set up the partition table:
+Each node needs one last ordinary flash to set up the partition table. From the window (the
+usual way): hold BOOTSEL, plug the board in, open the Firmware page and press **Flash Roamba**.
+The service does it through the board's USB drive (`RP2350`), no picotool needed
+(`service/src/web/boards.rs`, gui-plan §9):
+
+1. Copies `roamba_pt.uf2` onto the drive. The bootrom writes the table (one `absolute` block at
+   the start of flash) and restarts; with nothing bootable in the new partitions it comes back
+   in BOOTSEL. The service waits for the drive to go and come back before going on, so the
+   firmware can't land in flash without the table.
+2. Copies `roamba_m4.uf2` onto the drive that came back. The bootrom puts it into partition A
+   and starts it on trial (§2); the service's USB scan (every 2 s) finds the node and sends
+   `SYNC`, which keeps it. The window shows the node when it says `HELLO`.
+
+By hand, the same two copies (drag `roamba_pt.uf2`, wait for the drive to come back, then drag
+`roamba_m4.uf2`), or with picotool:
 
 1. `picotool load roamba_pt.uf2`, then `picotool reboot -u` (installs the table, back to
    BOOTSEL).
 2. `picotool load -x roamba_m4.uf2` (goes into partition A).
+
+A board with an older, unpartitioned Roamba can't boot it after the table goes on: writing the
+table erases the first 4 KB sector of flash, where that image's start and its boot block are,
+and partition A (from 32 KB) begins mid-image. So it returns to BOOTSEL as a new board does.
 
 The end of flash isn't partitioned or written, so pairings, saved controllers, the Wi-Fi
 network and the node key all survive. A node without the table answers `UPDATE_READY` 3 and

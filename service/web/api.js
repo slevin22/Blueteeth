@@ -5,7 +5,7 @@ export const store = {
   log: [],
   history: {},        // address -> [{t, v, node}]
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {} },
+  ui: { slot: 1, devFilter: 'all', node: null, addStep: 1, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, flash: null },
   demo: false,
   live: false,        // event stream connected
   unauthorized: false,
@@ -266,6 +266,24 @@ export async function updateNode(serial) {
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     store.ui.update[serial] = { state: 'error', msg: e.message };
+    emit();
+    return false;
+  }
+}
+
+// ---------- flashing a new board ----------
+// Asks the service to install Roamba on a board in boot mode; progress arrives in `boot_boards` in the state.
+export async function flashBoard(drive) {
+  store.ui.flash = { state: 'starting', drive };
+  emit();
+  try {
+    await backend.send('POST', '/boards/' + encodeURIComponent(drive) + '/flash');
+    store.ui.flash = null;
+    await refreshState();
+    return true;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.flash = { state: 'error', drive, msg: e.message };
     emit();
     return false;
   }

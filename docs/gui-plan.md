@@ -401,11 +401,33 @@ The Network page and node "Connection" setting above are its UI.
     others, or the node talks to several services.
   - Routing per device, chosen in the window, remembered, with a default computer.
   - What happens when the chosen computer is off or asleep (fall back, or wait).
-- **Flash a new board from the Firmware page (2026-12-16).** The owner's flow for adding a node:
-  plug it in by USB, then install Roamba from the Firmware page. The page's "Flash Roamba"
-  button isn't built: the service has to notice a board in boot mode (RP2350 BOOTSEL, USB
-  2e8a:000f), install the partition table (`roamba_pt.uf2`, docs/ota.md §6), then the firmware,
-  and confirm the new node within its trial window. Also covers moving an older node to OTA.
+- **Flash a new board from the Firmware page (2026-12-16, done).** The owner's flow for adding a
+  node: hold BOOTSEL, plug the board into the PC by USB, open the Firmware page, press **Flash
+  Roamba**; Roamba installs everything and the node appears. Also how an older node moves to OTA
+  (put it in BOOTSEL and flash it the same way). How it works (`service/src/web/boards.rs`):
+  - No picotool and no driver: the service uses the board's own USB drive. Every 1.5 s it looks
+    on `C:` to `Z:` for `INFO_UF2.TXT`; text naming `RP2350` is a board to flash, `RPI-RP2` or
+    `RP2040` (a Pico 1) is listed as not supported. A drive slower than 0.5 s to answer (a
+    sleeping network share) is skipped for a minute.
+  - State: `boot_boards: [{drive, board, state, error, serial, version}]`, `state` one of
+    `ready`, `unsupported`, `flashing_table`, `flashing_firmware`, `waiting_for_node`, `done`,
+    `failed`; `features.flashing` is true. `POST /api/v1/boards/<drive>/flash` (same host,
+    origin and token checks as every API call) starts it; 409 with a plain reason if a flash is
+    running, the board is gone or an RP2040, or the firmware or table is missing or not valid.
+    Nothing is written before that.
+  - Before writing, `roamba_m4.uf2` must parse as a Roamba image (`firmware.rs`) and
+    `roamba_pt.uf2` beside it (same folder as `advanced.firmware_file` or its default) must be
+    a partition table (whole UF2 blocks, family `absolute`, first flash sector only).
+  - The flash: copy `roamba_pt.uf2` onto the drive (create, write, flush, sync); wait up to 15 s
+    for the board to restart (drive gone, or back without the file); wait up to 20 s for it to
+    come back in boot mode (same drive letter, else the only new RP2350 drive); then copy
+    `roamba_m4.uf2`, wait for the restart, and wait up to 45 s for a node to say `HELLO`. If the
+    board doesn't restart after the table, the firmware isn't written. If it turns up in boot
+    mode again instead of as a node, it didn't hear from the service in its trial window.
+  - The Firmware page's step 3 shows the board found (drive and chip), the button, then the
+    steps partition table → firmware → waiting for the node → done (with the node's name), or
+    the error in plain words. The by-hand guide stays as a fallback (now: table first, then
+    firmware). Demo mode shows a board appearing after 4 s and a simulated flash.
 - **Start + Select shows as the Xbox button on the test page (2026-12-16),** but Windows
   doesn't see a Guide press. Capture the controller's raw input to tell a controller quirk
   from a conversion bug.

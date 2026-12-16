@@ -128,6 +128,8 @@ pub struct NodeState {
     pub update: Option<NodeUpdate>,
     /// Firmware version from its `HELLO`.
     pub firmware: Option<[u8; 3]>,
+    /// When it last said `HELLO`.
+    pub hello_at: Option<Instant>,
     /// Protocol version from its `HELLO`.
     pub protocol: Option<u16>,
     /// Devices it can hold.
@@ -241,6 +243,7 @@ impl Model {
                     wifi_scan: None,
                     update: None,
                     firmware: None,
+                    hello_at: None,
                     protocol: None,
                     max_devices: DEFAULT_MAX_DEVICES,
                     frames: Rate::default(),
@@ -278,6 +281,7 @@ impl Model {
     pub fn node_hello(&mut self, serial: &str, firmware: [u8; 3], protocol: u16, max_devices: u8) {
         let node = self.node_mut(serial);
         node.firmware = Some(firmware);
+        node.hello_at = Some(Instant::now());
         node.protocol = Some(protocol);
         node.max_devices = max_devices;
         if let Some(update) = &mut node.update {
@@ -633,7 +637,7 @@ impl Model {
                 "forget": false,
                 "signal": false,
                 "network": false,
-                "flashing": false,
+                "flashing": true,
                 "wifi_setup": true,
                 "wifi_scan": true,
                 "ota": true,

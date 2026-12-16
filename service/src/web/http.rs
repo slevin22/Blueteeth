@@ -25,6 +25,7 @@ use log::{info, warn};
 use serde_json::{json, Value};
 
 use super::assets;
+use super::boards;
 use super::logs::line_json;
 use super::settings::Config;
 use super::time::rfc3339;
@@ -137,6 +138,9 @@ pub enum Route {
     ScanNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/update`: install the service's firmware.
     UpdateNode(String),
+    /// `POST /api/v1/boards/<drive>/flash`: install Roamba on a board in
+    /// boot mode (the drive ID in capitals).
+    FlashBoard(String),
     /// An API action that isn't built yet.
     NotYet,
     /// A known path with the wrong method.
@@ -162,6 +166,9 @@ pub struct Window {
 /// If the port can't be opened.
 pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     let server = tiny_http::Server::http(("127.0.0.1", port)).map_err(io::Error::other)?;
+    if let Err(e) = boards::watch(shared.clone()) {
+        warn!("window: can't look for boards in boot mode: {e}");
+    }
     let window = Arc::new(Window::new(shared, token, port));
     thread::Builder::new()
         .name("window".into())
@@ -258,6 +265,13 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
+            Route::FlashBoard(drive) => match boards::start_flash(&self.shared, &drive) {
+                Ok(version) => json_answer(
+                    202,
+                    &json!({ "flashing": true, "drive": drive, "version": version_text(version) }),
+                ),
+                Err(e) => error(409, &e.to_string()),
+            },
             Route::NotYet => error(501, "not available yet"),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
@@ -276,7 +290,9 @@ impl Window {
         let config = self.shared.config();
         let model = self.shared.model();
         let mut state = model.state_json(&config, &service, Instant::now());
+        drop(model);
         state["firmware_available"] = json!(available);
+        state["boot_boards"] = self.shared.boards().json(Instant::now());
         state
     }
 
@@ -436,6 +452,9 @@ pub fn route(method: &str, url: &str) -> Route {
                 _ => Route::WrongMethod,
             },
             ["pair"] => only("POST", Route::NotYet),
+            ["boards", drive, "flash"] if boards::valid_drive(drive) => {
+                only("POST", Route::FlashBoard(drive.to_ascii_uppercase()))
+            }
             ["nodes", serial, "update"] if valid_serial(serial) => {
                 only("POST", Route::UpdateNode((*serial).to_owned()))
             }
@@ -825,6 +844,13 @@ mod tests {
             route("POST", "/api/v1/nodes/2307/update"),
             Route::UpdateNode("2307".into())
         );
+        assert_eq!(
+            route("POST", "/api/v1/boards/e/flash"),
+            Route::FlashBoard("E".into())
+        );
+        assert_eq!(route("GET", "/api/v1/boards/E/flash"), Route::WrongMethod);
+        assert_eq!(route("POST", "/api/v1/boards/E:/flash"), Route::NotFound);
+        assert_eq!(route("POST", "/api/v1/boards/../flash"), Route::NotFound);
         assert_eq!(route("GET", "/api/v1/pair"), Route::WrongMethod);
         assert_eq!(route("GET", "/api/v1/events"), Route::Events);
         assert_eq!(route("GET", "/api/v1/other"), Route::NotFound);
@@ -1079,6 +1105,26 @@ mod tests {
         shared.node_detached("N1");
         assert!(shared.take_update_request("N1").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flashing_a_board_needs_the_token_and_a_board() {
+        let w = window();
+        let url = "/api/v1/boards/E/flash";
+        assert_eq!(answer(w.handle(&request("POST", url, &[], ""))).status, 401);
+        let cross = request("POST", url, &[AUTH, ("Origin", "http://x.example")], "");
+        assert_eq!(answer(w.handle(&cross)).status, 403);
+        let none = answer(w.handle(&request("POST", url, &[AUTH], "")));
+        assert_eq!(none.status, 409);
+        assert!(body(&none)["error"].as_str().unwrap().contains("drive E:"));
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert_eq!(state["features"]["flashing"], true);
+        assert_eq!(state["boot_boards"], json!([]));
     }
 
     #[test]
