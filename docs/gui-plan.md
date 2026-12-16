@@ -428,6 +428,14 @@ The Network page and node "Connection" setting above are its UI.
     steps partition table → firmware → waiting for the node → done (with the node's name), or
     the error in plain words. The by-hand guide stays as a fallback (now: table first, then
     firmware). Demo mode shows a board appearing after 4 s and a simulated flash.
+- **Small setup and status page on each node (2026-12-16).** Not the full window (its data
+  lives in the service), but a page the node serves itself, about 10–20 KB:
+  - First-time Wi-Fi setup without a PC: the node offers its own access point and a phone
+    picks the network.
+  - Read-only status when the PC or service is off: the node's controllers, signal, firmware,
+    Wi-Fi.
+  - To design: plain HTTP on the local network, so no settings changes without a login and
+    request-forgery protection; keep its radio use small (no live streaming).
 - **Start + Select shows as the Xbox button on the test page (2026-12-16),** but Windows
   doesn't see a Guide press. Capture the controller's raw input to tell a controller quirk
   from a conversion bug.
