@@ -615,3 +615,14 @@ The Network page and node "Connection" setting above are its UI.
 - **Start + Select shows as the Xbox button on the test page (2026-12-16),** but Windows
   doesn't see a Guide press. Capture the controller's raw input to tell a controller quirk
   from a conversion bug.
+- **MQTT control, with Home Assistant discovery (2026-12-16).** The service connects to an MQTT
+  broker (Settings: address, port, user, password in the secrets store, TLS on/off, topic
+  prefix `roamba/`) and publishes state: each node (online, link, Wi-Fi signal, firmware,
+  Bluetooth on/off, device count) and each device (connected, node and room, signal, battery,
+  player slot). Commands come back on `…/set` topics: node Bluetooth on/off, identify,
+  restart; device reconnect (Windows or Bluetooth), forget; pairing start/stop. Home Assistant
+  device declaration: retained discovery messages under `homeassistant/` so every node and
+  controller appears as an HA device with sensors (signal, battery, room), binary sensors
+  (connected), switches (node Bluetooth) and buttons (reconnect, identify), with
+  `availability` from a last-will topic. Needs an MQTT client crate (to discuss first; e.g.
+  `rumqttc`), and never publishes keys, Wi-Fi passwords or the window token.
