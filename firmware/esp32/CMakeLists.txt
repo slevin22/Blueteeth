@@ -23,6 +23,8 @@ endif()
 
 # The version is the Pico build's, so every node of a release runs the same.
 file(READ "${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt" ROAMBT_PICO_CMAKE)
+# Configure again when it changes, so a version bump reaches this build.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt")
 foreach(part MAJOR MINOR PATCH)
     string(REGEX MATCH "set\\(ROAMBT_VERSION_${part} ([0-9]+)\\)" _ "${ROAMBT_PICO_CMAKE}")
     set(number "${CMAKE_MATCH_1}") # before if(): its MATCHES would clear it

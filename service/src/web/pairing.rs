@@ -1396,7 +1396,9 @@ impl Shared {
                     self.apply_bonds(&book, outcome);
                 }
             }
-            Message::NodeBoard { features, board } => self.node_board(serial, features, board),
+            Message::NodeBoard {
+                features, board, ..
+            } => self.node_board(serial, features, board),
             Message::NodeSettings(settings) => {
                 debug!("node {serial}: {} setting(s)", settings.len());
                 self.radio().node_settings(serial, settings);

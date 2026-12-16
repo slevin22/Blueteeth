@@ -242,8 +242,20 @@ static void line_on_pending(void *context)
     while (at < used) {
         size_t length = strnlen(&lines[at], used - at);
         if (usb_link_service_present()) {
-            uint8_t      payload[1 + LINK_LINE_MAX];
-            tunnel_log_t log = {.level = TUNNEL_LOG_INFO, .length = (uint16_t)length, .text = &lines[at]};
+            // The console's prompt ends up at the start of the next line;
+            // the service's log doesn't want it.
+            const char *text = &lines[at];
+            size_t      shown = length;
+            while (shown >= 2 && text[0] == '>' && text[1] == ' ') {
+                text += 2;
+                shown -= 2;
+            }
+            if (shown == 0) {
+                at += length + 1;
+                continue;
+            }
+            uint8_t      payload[3 + LINK_LINE_MAX];
+            tunnel_log_t log = {.level = TUNNEL_LOG_INFO, .length = (uint16_t)shown, .text = text};
             size_t       size = tunnel_log_encode(&log, payload, sizeof payload);
             if (size > 0) {
                 tunnel_node_send_message(TUNNEL_TYPE_LOG, payload, size);

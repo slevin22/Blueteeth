@@ -26,6 +26,8 @@ use super::net::{NodeKey, KEY_LEN};
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Longest device name in `DEV_CONNECTED`.
 pub const MAX_NAME: usize = 64;
+/// Longest serial number in `NODE_BOARD` (firmware 0.11.26).
+pub const MAX_NODE_SERIAL: usize = 32;
 /// Longest `LOG` text.
 pub const MAX_LOG_TEXT: usize = 200;
 
@@ -602,6 +604,10 @@ pub enum Message {
         features: u8,
         /// The Pico SDK's board name, such as `pico2_w`.
         board: String,
+        /// The node's serial number (firmware 0.11.26): how a node on a
+        /// USB-serial chip (ESP32) is known, since its USB descriptor is the
+        /// chip's.
+        serial: Option<String>,
     },
     /// Node → service: a connected device's signal (firmware 0.9.5,
     /// `protocol/tunnel.md` §11), once a second for each device.
@@ -1409,7 +1415,25 @@ impl Message {
                     return Err(invalid(kind, "board name over 64 bytes"));
                 }
                 let board = String::from_utf8_lossy(c.take(usize::from(length))?).into_owned();
-                Self::NodeBoard { features, board }
+                let serial = if c.bytes.is_empty() {
+                    None
+                } else {
+                    let length = c.u8()?;
+                    if usize::from(length) > MAX_NODE_SERIAL {
+                        return Err(invalid(kind, "serial number over 32 bytes"));
+                    }
+                    let text = String::from_utf8_lossy(c.take(usize::from(length))?).into_owned();
+                    // Only plain names: it becomes a file name and a key.
+                    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        return Err(invalid(kind, "serial number not letters and digits"));
+                    }
+                    Some(text)
+                };
+                Self::NodeBoard {
+                    features,
+                    board,
+                    serial,
+                }
             }
             kind::LINK_QUALITY => Self::LinkQuality {
                 dev: c.u8()?,
@@ -1829,13 +1853,25 @@ impl Message {
             Self::BluetoothSet { enabled } | Self::BluetoothState { enabled } => {
                 out.push(u8::from(*enabled));
             }
-            Self::NodeBoard { features, board } => {
+            Self::NodeBoard {
+                features,
+                board,
+                serial,
+            } => {
                 let length = u8::try_from(board.len())
                     .ok()
                     .filter(|&n| usize::from(n) <= MAX_NAME)
                     .ok_or(invalid(kind, "board name over 64 bytes"))?;
                 out.extend_from_slice(&[*features, length]);
                 out.extend_from_slice(board.as_bytes());
+                if let Some(serial) = serial {
+                    let length = u8::try_from(serial.len())
+                        .ok()
+                        .filter(|&n| usize::from(n) <= MAX_NODE_SERIAL)
+                        .ok_or(invalid(kind, "serial number over 32 bytes"))?;
+                    out.push(length);
+                    out.extend_from_slice(serial.as_bytes());
+                }
             }
             Self::LinkQuality { dev, rssi } => {
                 out.push(*dev);
@@ -2190,15 +2226,34 @@ mod tests {
         let board = Message::NodeBoard {
             features: NODE_BOARD_UPDATES,
             board: "pico2_w".into(),
+            serial: None,
         };
         assert_eq!(board.kind(), 0x25);
         assert_eq!(Message::decode(kind::NODE_BOARD, &payload).unwrap(), board);
         assert_eq!(board.encode().unwrap(), payload);
-        // Longer payloads are fine (later fields); shorter ones aren't.
-        payload.push(9);
-        assert_eq!(Message::decode(kind::NODE_BOARD, &payload).unwrap(), board);
         assert!(Message::decode(kind::NODE_BOARD, &[0, 6, b'p']).is_err());
         assert!(Message::decode(kind::NODE_BOARD, &[0, 65]).is_err());
+        // The serial number (firmware 0.11.26), as test_tunnel.c encodes it.
+        let mut payload = vec![0, 12];
+        payload.extend_from_slice(b"esp32_atom_u");
+        payload.push(16);
+        payload.extend_from_slice(b"E53264B708000190");
+        let board = Message::NodeBoard {
+            features: 0,
+            board: "esp32_atom_u".into(),
+            serial: Some("E53264B708000190".into()),
+        };
+        assert_eq!(Message::decode(kind::NODE_BOARD, &payload).unwrap(), board);
+        assert_eq!(board.encode().unwrap(), payload);
+        // Cut short, too long, or not a plain name: refused.
+        assert!(Message::decode(kind::NODE_BOARD, &payload[..payload.len() - 1]).is_err());
+        let mut long = payload[..14].to_vec();
+        long.push(33);
+        long.extend_from_slice(&[b'A'; 33]);
+        assert!(Message::decode(kind::NODE_BOARD, &long).is_err());
+        let mut odd = payload[..14].to_vec();
+        odd.extend_from_slice(&[3, b'.', b'.', b'/']);
+        assert!(Message::decode(kind::NODE_BOARD, &odd).is_err());
     }
 
     #[test]

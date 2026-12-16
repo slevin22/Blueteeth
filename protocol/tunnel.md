@@ -156,8 +156,17 @@ do. Sent after every `HELLO`.
 0  1  features      bit 0: takes firmware updates over the tunnel (§9)
 1  1  name_len      at most 64
 2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
-                    pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w
+                    pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w; on an ESP32
+                    "esp32_" and the board (esp32_atom_u)
+…  1  serial_len    firmware 0.11.26: at most 32
+…  …  serial        the node's serial number, ASCII letters and digits (as in its USB
+                    descriptor on a Pico; "E532" and the factory MAC on an ESP32)
 ```
+
+The serial number is how the service knows a node on a USB-serial chip (an ESP32 board),
+whose USB descriptor is the chip's: it opens the port, fences (§3), reads `NODE_BOARD`, and
+then runs the node under that number, fencing again. Without it (firmware before 0.11.26) it
+uses the chip's own serial number, or the port's name.
 
 The Pico W (RP2040) clears bit 0: it has no A/B partitions or trial boot, so it is updated by
 its USB drive only (`docs/boards.md`). A node that sends no `NODE_BOARD` (before 0.11.16) is a

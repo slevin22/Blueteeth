@@ -807,12 +807,15 @@ static void unknown_device_messages_match_the_vectors(void)
 static void node_board_encodes_features_and_name(void)
 {
     uint8_t out[TUNNEL_MAX_PAYLOAD];
-    size_t  n = tunnel_node_board_encode(TUNNEL_BOARD_UPDATES, "pico2_w", out, sizeof out);
+    size_t  n = tunnel_node_board_encode(TUNNEL_BOARD_UPDATES, "pico2_w", NULL, out, sizeof out);
     CHECK(n == 9);
     CHECK(out[0] == 0x01 && out[1] == 7 && memcmp(out + 2, "pico2_w", 7) == 0);
-    n = tunnel_node_board_encode(0, "pico_w", out, sizeof out);
+    n = tunnel_node_board_encode(0, "pico_w", NULL, out, sizeof out);
     CHECK(n == 8 && out[0] == 0 && out[1] == 6);
-    CHECK(tunnel_node_board_encode(0, "pico_w", out, 4) == 0); // doesn't fit
+    CHECK(tunnel_node_board_encode(0, "pico_w", NULL, out, 4) == 0); // doesn't fit
+    // With the serial number (firmware 0.11.26), as the service decodes it.
+    n = tunnel_node_board_encode(0, "esp32_atom_u", "E53264B708000190", out, sizeof out);
+    CHECK(n == 2 + 12 + 1 + 16 && out[14] == 16 && memcmp(out + 15, "E53264B708000190", 16) == 0);
 }
 
 int main(void)

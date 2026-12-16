@@ -131,6 +131,7 @@ enum {
     TUNNEL_ERROR_REPORT_REFUSED = 4,
 
     TUNNEL_MAX_NAME     = 64,
+    TUNNEL_MAX_SERIAL   = 32, // NODE_BOARD's serial number
     TUNNEL_MAX_LOG_TEXT = 200,
     TUNNEL_ADDRESS_LEN  = 6,
 };
@@ -464,9 +465,11 @@ typedef struct {
 
 size_t tunnel_hello_encode(const tunnel_hello_t *hello, uint8_t *out, size_t out_size);
 // NODE_BOARD: features (TUNNEL_BOARD_*), then the SDK's board name
-// (PICO_BOARD) as name_len u8 + name. 0 if it doesn't fit.
-size_t tunnel_node_board_encode(uint8_t features, const char *board, uint8_t *out,
-                                size_t out_size);
+// (PICO_BOARD) as name_len u8 + name, then (firmware 0.11.26) the node's
+// serial number as serial_len u8 + serial, unless `serial` is NULL. 0 if it
+// doesn't fit.
+size_t tunnel_node_board_encode(uint8_t features, const char *board, const char *serial,
+                                uint8_t *out, size_t out_size);
 size_t tunnel_dev_connected_encode(const tunnel_dev_connected_t *dev, uint8_t *out,
                                    size_t out_size);
 size_t tunnel_dev_disconnected_encode(const tunnel_dev_disconnected_t *dev, uint8_t *out,

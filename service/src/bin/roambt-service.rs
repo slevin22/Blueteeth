@@ -2130,35 +2130,82 @@ fn serial_node_ports() -> Vec<String> {
 /// the USB-serial chip's serial number, or the port if that's unknown.
 fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
     for port in serial_node_ports() {
-        let serial = link::serial_port_number(&port).unwrap_or_else(|| port.clone());
-        let Some(stop) = claim(active, &serial, Link::Usb) else {
+        // The port is held while it's probed, so it's opened once at a time.
+        let port_key = format!("port:{port}");
+        let Some(port_stop) = claim(active, &port_key, Link::Usb) else {
             continue;
         };
         let (server, options, active) = (server.clone(), options.clone(), active.clone());
         thread::spawn(move || {
-            // Shown only once it answers, so a board running something else
-            // (tried every scan) never flickers in the window.
-            let mut found = false;
-            let result = link::open_serial(&port)
-                .map_err(Box::<dyn Error>::from)
-                .and_then(|(mut reader, mut writer)| {
-                    let stats = link::fence(&mut reader, &mut writer)?;
-                    info!("node {serial}: found on {port}");
-                    found = true;
-                    options.shared.model().node_found(&serial, Link::Usb);
-                    run_fenced(&serial, (reader, writer), stats, &server, &options, &stop)
-                });
-            match result {
-                Ok(()) => info!("node {serial}: stopped"),
-                Err(e) if found => warn!("node {serial}: stopped: {e}"),
-                Err(e) => debug!("node {serial} on {port}: {e}"),
-            }
-            if found {
-                options.shared.model().node_stopped(&serial);
-            }
-            release_node(&active, &serial, &stop);
+            run_serial_port(&port, &server, &options, &active);
+            release_node(&active, &port_key, &port_stop);
         });
     }
+}
+
+/// How long a serial node has, after the fence, to say its serial number.
+const SERIAL_NUMBER_WAIT: Duration = Duration::from_millis(1500);
+
+/// One serial port: opened, fenced, asked who it is, then run as that node.
+/// Shown only once it answers, so a board running something else (tried
+/// every scan) never flickers in the window.
+fn run_serial_port(port: &str, server: &Server, options: &Options, active: &ActiveNodes) {
+    let (mut reader, mut writer) = match link::open_serial(port) {
+        Ok(pair) => pair,
+        Err(e) => {
+            debug!("serial port {port}: {e}");
+            return;
+        }
+    };
+    if let Err(e) = link::fence(&mut reader, &mut writer) {
+        debug!("serial port {port}: {e}");
+        return;
+    }
+    // The node's serial number from its NODE_BOARD (firmware 0.11.26); before
+    // that, the USB-serial chip's, or the port's name.
+    let serial = serial_number_from_board(&mut reader)
+        .or_else(|| link::serial_port_number(port))
+        .unwrap_or_else(|| port.to_owned());
+    if computers::is_computer_id(&serial) {
+        warn_once(&format!("serial port {port} gives the computer id {serial}; ignored"));
+        return;
+    }
+    // On a serial port now: its Wi-Fi link, if any, is closed (claim) and
+    // the next scan takes it.
+    let Some(stop) = claim(active, &serial, Link::Usb) else {
+        return;
+    };
+    // Again from the start: run_fenced wants the node's HELLO and device list.
+    let result = link::fence(&mut reader, &mut writer)
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|stats| {
+            info!("node {serial}: found on {port}");
+            options.shared.model().node_found(&serial, Link::Usb);
+            let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+            options.shared.model().node_stopped(&serial);
+            result
+        });
+    match result {
+        Ok(()) => info!("node {serial}: stopped"),
+        Err(e) => warn!("node {serial}: stopped: {e}"),
+    }
+    release_node(active, &serial, &stop);
+}
+
+/// Reads the frames after a fence until the node's `NODE_BOARD`, and returns
+/// the serial number in it, if it has one.
+fn serial_number_from_board(reader: &mut LinkReader) -> Option<String> {
+    let deadline = Instant::now() + SERIAL_NUMBER_WAIT;
+    while let Ok(Some(frame)) = reader.next(deadline) {
+        if frame.kind != kind::NODE_BOARD {
+            continue;
+        }
+        return match Message::decode(frame.kind, &frame.payload) {
+            Ok(Message::NodeBoard { serial, .. }) => serial,
+            _ => None,
+        };
+    }
+    None
 }
 
 /// Starts a thread for each node not already running.

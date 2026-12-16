@@ -109,17 +109,22 @@ size_t tunnel_hello_encode(const tunnel_hello_t *hello, uint8_t *out, size_t out
     return writer_finish(&writer);
 }
 
-size_t tunnel_node_board_encode(uint8_t features, const char *board, uint8_t *out,
-                                size_t out_size)
+size_t tunnel_node_board_encode(uint8_t features, const char *board, const char *serial,
+                                uint8_t *out, size_t out_size)
 {
-    size_t length = strlen(board);
-    if (length > TUNNEL_MAX_NAME) {
+    size_t length        = strlen(board);
+    size_t serial_length = serial != NULL ? strlen(serial) : 0;
+    if (length > TUNNEL_MAX_NAME || serial_length > TUNNEL_MAX_SERIAL) {
         return 0;
     }
     writer_t writer = writer_start(out, out_size);
     put_u8(&writer, features);
     put_u8(&writer, (uint8_t)length);
     put_bytes(&writer, board, length);
+    if (serial != NULL) {
+        put_u8(&writer, (uint8_t)serial_length);
+        put_bytes(&writer, serial, serial_length);
+    }
     return writer_finish(&writer);
 }
 

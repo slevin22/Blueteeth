@@ -22,6 +22,7 @@
 #include "node_settings.h"
 #include "pairing.h"
 #include "pico/time.h"
+#include "pico/unique_id.h"
 #include "radio.h"
 #include "room.h"
 #include "switch2.h"
@@ -179,8 +180,12 @@ static void tunnel_node_send_board(void)
         features |= TUNNEL_BOARD_UPDATES;
     }
 #endif
-    size_t length = tunnel_node_board_encode(features, ROAMBT_BOARD_NAME, tunnel_node_payload,
-                                             sizeof tunnel_node_payload);
+    // The serial number too: a node on a USB-serial chip (ESP32) can't give
+    // it in its USB descriptor, so the service learns it here.
+    char serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
+    pico_get_unique_board_id_string(serial, sizeof serial);
+    size_t length = tunnel_node_board_encode(features, ROAMBT_BOARD_NAME, serial,
+                                             tunnel_node_payload, sizeof tunnel_node_payload);
     tunnel_node_send(TUNNEL_TYPE_NODE_BOARD, length, time_us_32());
 }
 
