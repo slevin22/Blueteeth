@@ -336,6 +336,26 @@ function wifiSection(st, n) {
 // The first node firmware with NODE_SETTINGS (most devices, status light, transmit power, identify, restart).
 const SETTINGS_FIRMWARE = '0.10';
 
+// The first node firmware with its own status page and room name (tunnel §13 keys 0x0C, 0x0D).
+const STATUS_PAGE_FIRMWARE = '0.11.15';
+const STATUS_PAGE_KEY = 12;
+
+// The node's own read-only page (port 80 of its Wi-Fi address): On/Off, applies now. Older nodes don't list
+// the key, so the switch is shown off with the reason; the link shows only while it's on and the address is known.
+function statusPage(n, ns, on, save) {
+  const listed = (ns.keys || []).includes(STATUS_PAGE_KEY);
+  const enabled = on && listed;
+  const pageOn = listed && ns.status_page !== false;
+  const ip = n.plugged_in && n.link === 'wifi' && n.wifi && n.wifi.state === 'connected' && n.wifi.ip ? n.wifi.ip : null;
+  const url = ip ? 'http://' + ip + '/' : null;
+  const old = ns.supported === false || (ns.supported === true && !listed);
+  return h('div', null, h('p', { class: 'lbl' }, 'Status page'),
+    group({ label: 'Status page', value: pageOn ? 'on' : 'off', disabled: !enabled, onPick: (v) => save({ status_page: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] }),
+    h('p', { class: 'note' }, 'A small read-only page' + (url ? ' at ' + url : '') + ' showing this node’s room, Wi-Fi and devices.'),
+    old ? h('p', { class: 'sm muted' }, 'Needs node firmware ' + STATUS_PAGE_FIRMWARE + ' — update it from the Firmware page.') : null,
+    enabled && pageOn && url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ' + url) : null);
+}
+
 // Room name and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
 function settingsSection(st, n, f) {
   const ns = n.settings || { supported: null, keys: [] };
@@ -375,6 +395,7 @@ function settingsSection(st, n, f) {
         slider({ id: 'txp-' + n.serial, label: 'Transmit power in dBm', min: -20, max: 20, value: ns.tx_power_dbm ?? 0,
           fmt: (v) => (v < 0 ? '−' : '') + Math.abs(v) + ' dBm', onCommit: (v) => save({ tx_power_dbm: v }) }),
         h('p', { class: 'note' }, 'The node uses the nearest step its radio supports. Lower reaches less far and keeps a node from pulling devices out of the next room.')) : null,
+      statusPage(n, ns, on, save),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { nodeAction(n.serial, 'identify'); } }, 'Identify (blink)'),
         askRestart

@@ -117,10 +117,18 @@ pub mod setting {
     pub const BOOTSEL_PAIRING: u8 = 0x09;
     /// Unknown devices that try to connect: u8 0 refuse, 1 ask (§17).
     pub const UNKNOWN_DEVICES: u8 = 0x0A;
+    /// The node's own read-only status page on port 80 of its Wi-Fi
+    /// address: u8 0 off, 1 on (default) (firmware 0.11.15).
+    pub const STATUS_PAGE: u8 = 0x0C;
+    /// The room name that page shows: UTF-8, 0 to [`super::MAX_ROOM_NAME`]
+    /// bytes, no NUL (firmware 0.11.15).
+    pub const ROOM_NAME: u8 = 0x0D;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }
 
+/// Longest room name a node keeps (`setting::ROOM_NAME`), bytes.
+pub const MAX_ROOM_NAME: usize = 32;
 /// Longest Wi-Fi network name (SSID), bytes.
 pub const MAX_SSID: usize = 32;
 /// Longest Wi-Fi password (WPA2 passphrase), bytes.
@@ -1074,6 +1082,22 @@ impl NodeSetting {
         Self {
             key,
             value: vec![value],
+        }
+    }
+
+    /// The room name for a node's own page (`setting::ROOM_NAME`): `name`
+    /// without NULs, cut to [`MAX_ROOM_NAME`] bytes where a character
+    /// starts, and without spaces left at the end by the cut.
+    #[must_use]
+    pub fn room_name(name: &str) -> Self {
+        let name: String = name.chars().filter(|c| *c != '\0').collect();
+        let mut end = name.len().min(MAX_ROOM_NAME);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self {
+            key: setting::ROOM_NAME,
+            value: name[..end].trim_end().as_bytes().to_vec(),
         }
     }
 }
@@ -2582,5 +2606,47 @@ mod tests {
         );
         assert!(Message::decode(kind::NODE_SETTINGS, &[0x01, 2, 4]).is_err());
         assert!(Message::decode(kind::NODE_SETTINGS, &[0x01]).is_err());
+    }
+
+    #[test]
+    fn room_names_fit_the_node() {
+        // Status page off, room "Hall": key, length, bytes.
+        let message = Message::NodeSettings(vec![
+            NodeSetting::byte(setting::STATUS_PAGE, 0),
+            NodeSetting::room_name("Hall"),
+        ]);
+        assert_eq!(
+            message.encode().unwrap(),
+            [0x0C, 1, 0, 0x0D, 4, b'H', b'a', b'l', b'l']
+        );
+        // No name: an empty value (the node's page says "Roamba node …").
+        assert_eq!(
+            Message::NodeSettings(vec![NodeSetting::room_name("")])
+                .encode()
+                .unwrap(),
+            [0x0D, 0]
+        );
+        // 32 bytes fit as they are; longer is cut at 32.
+        let exact = "a".repeat(MAX_ROOM_NAME);
+        assert_eq!(NodeSetting::room_name(&exact).value, exact.as_bytes());
+        let long = "b".repeat(40);
+        assert_eq!(NodeSetting::room_name(&long).value.len(), MAX_ROOM_NAME);
+        // A cut never splits a character: "é" is 2 bytes, so 31 a's and an
+        // "é" (33 bytes) keep only the a's.
+        let accented = format!("{}é", "a".repeat(31));
+        let value = NodeSetting::room_name(&accented).value;
+        assert_eq!(value, "a".repeat(31).as_bytes());
+        // 8 four-byte characters are 32 bytes; a ninth is dropped whole.
+        let wide = "\u{1F3E0}".repeat(9);
+        let value = NodeSetting::room_name(&wide).value;
+        assert_eq!(value.len(), 32);
+        assert_eq!(std::str::from_utf8(&value).unwrap(), "\u{1F3E0}".repeat(8));
+        // A space the cut leaves at the end goes; NULs never reach the node.
+        let spaced = format!("{} Room", "c".repeat(31));
+        assert_eq!(
+            NodeSetting::room_name(&spaced).value,
+            "c".repeat(31).as_bytes()
+        );
+        assert_eq!(NodeSetting::room_name("Ki\0tchen").value, b"Kitchen");
     }
 }

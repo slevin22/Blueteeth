@@ -160,6 +160,8 @@ struct NodeRadio {
     /// The pairing settings last sent to it, so a value it refuses isn't
     /// sent in a loop.
     pairing_pushed: Option<Vec<NodeSetting>>,
+    /// The room name last sent to it, likewise.
+    name_pushed: Option<NodeSetting>,
 }
 
 /// The scan, the pairing and each node's pairing support and settings.
@@ -187,6 +189,8 @@ pub struct NodeChange {
     pub status_light: Option<bool>,
     /// Bluetooth transmit power, dBm (sent to the node; after a restart).
     pub tx_power_dbm: Option<i8>,
+    /// The node's own status page on or off (sent to the node).
+    pub status_page: Option<bool>,
 }
 
 /// `Option<Option<T>>` that tells a missing field from `null`.
@@ -351,6 +355,7 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
         "max_devices": setting_u8(list, setting::MAX_DEVICES),
         "status_light": setting_u8(list, setting::STATUS_LIGHT).map(|v| v != 0),
         "tx_power_dbm": setting_u8(list, setting::TX_POWER).map(|v| i8::from_le_bytes([v])),
+        "status_page": setting_u8(list, setting::STATUS_PAGE).map(|v| v != 0),
     })
 }
 
@@ -420,6 +425,7 @@ impl Radio {
             node.settings = None;
         }
         node.settings_refused = false;
+        node.name_pushed = None;
     }
 
     /// Whether a node takes pairing messages: `None` until known.
@@ -464,6 +470,7 @@ impl Radio {
         self.asks.retain(|a| !a.nodes.is_empty());
         if let Some(node) = self.nodes.get_mut(serial) {
             node.pairing_pushed = None;
+            node.name_pushed = None;
         }
     }
 
@@ -757,6 +764,27 @@ impl Radio {
         }
         node.pairing_pushed = Some(send.clone());
         Some(Message::NodeSettings(send))
+    }
+
+    /// The room name to send a node for its own page: `wanted` if the node
+    /// lists the room name key (firmware 0.11.15) with another value, and
+    /// it wasn't just sent. Older nodes don't list it and get nothing.
+    pub fn room_name_for(&mut self, serial: &str, wanted: &NodeSetting) -> Option<Message> {
+        let node = self.nodes.get_mut(serial)?;
+        let listed = node
+            .settings
+            .as_ref()?
+            .iter()
+            .find(|s| s.key == wanted.key)?;
+        if listed.value == wanted.value {
+            node.name_pushed = None;
+            return None;
+        }
+        if node.name_pushed.as_ref() == Some(wanted) {
+            return None;
+        }
+        node.name_pushed = Some(wanted.clone());
+        Some(Message::NodeSettings(vec![wanted.clone()]))
     }
 
     fn expire_asks(&mut self, now: Instant) {
@@ -1328,6 +1356,7 @@ impl Shared {
                 self.room_settings_listed(serial);
                 let wanted = wanted_pairing_settings(&self.config().settings.pairing);
                 self.pairing_settings_listed(serial, &wanted);
+                self.room_name_listed(serial);
             }
             Message::UnknownDevice(device) => self.unknown_device(serial, &device, now),
             other => {
@@ -1360,6 +1389,22 @@ impl Shared {
         let send = self.radio().pairing_settings_for(serial, wanted);
         if let Some(message) = send {
             debug!("node {serial}: sending the pairing settings");
+            self.send_to_node(serial, message);
+        }
+    }
+
+    /// A node listed its settings, or the owner renamed it: a node that
+    /// shows a room name on its own page (§13 key `0x0D`) gets the name
+    /// the window shows for it (empty when it has none), cut to fit.
+    fn room_name_listed(&self, serial: &str) {
+        if !self.outputs().contains_key(serial) {
+            return;
+        }
+        let name = self.config().node_name(serial).unwrap_or_default();
+        let wanted = NodeSetting::room_name(&name);
+        let send = self.radio().room_name_for(serial, &wanted);
+        if let Some(message) = send {
+            debug!("node {serial}: sending its room name");
             self.send_to_node(serial, message);
         }
     }
@@ -1621,6 +1666,9 @@ impl Shared {
         if let Some(v) = change.tx_power_dbm {
             send.push(NodeSetting::byte(setting::TX_POWER, v.to_le_bytes()[0]));
         }
+        if let Some(v) = change.status_page {
+            send.push(NodeSetting::byte(setting::STATUS_PAGE, u8::from(v)));
+        }
         let restart = change.tx_power_dbm.is_some();
         if !send.is_empty() {
             self.node_can_take(serial, &send)?;
@@ -1642,6 +1690,9 @@ impl Shared {
                     .map_err(|e| refused(500, format!("couldn't save the settings: {e}")))?;
             }
             *config = next;
+        }
+        if change.name.is_some() {
+            self.room_name_listed(serial);
         }
         info!("window: node {serial}: settings changed");
         Ok(json!({ "applies": if restart { "restart" } else { "now" } }))
@@ -2206,6 +2257,46 @@ mod tests {
         assert_eq!(
             radio.pairing_settings_for("B", &back),
             Some(Message::NodeSettings(back.clone()))
+        );
+    }
+
+    #[test]
+    fn room_names_go_only_to_nodes_that_list_them() {
+        let mut radio = Radio::default();
+        let hall = NodeSetting::room_name("Hall");
+        // Before 0.11.15 the key isn't listed: nothing is sent, no error.
+        radio.node_settings("OLD", vec![NodeSetting::byte(setting::MAX_DEVICES, 8)]);
+        assert_eq!(radio.room_name_for("OLD", &hall), None);
+        assert_eq!(radio.room_name_for("NEVER", &hall), None);
+        // A node that lists it gets the name once, until it lists it back.
+        radio.node_settings(
+            "A",
+            vec![
+                NodeSetting::byte(setting::STATUS_PAGE, 1),
+                NodeSetting::room_name(""),
+            ],
+        );
+        let sent = Some(Message::NodeSettings(vec![hall.clone()]));
+        assert_eq!(radio.room_name_for("A", &hall), sent);
+        assert_eq!(radio.room_name_for("A", &hall), None, "sent already");
+        radio.node_settings("A", vec![hall.clone()]);
+        assert_eq!(radio.room_name_for("A", &hall), None, "in line");
+        // Renamed: the new name goes.
+        let den = NodeSetting::room_name("Den");
+        assert_eq!(
+            radio.room_name_for("A", &den),
+            Some(Message::NodeSettings(vec![den.clone()]))
+        );
+        // A node that skipped it isn't sent it in a loop, but gets it again
+        // after it reconnects.
+        radio.node_settings("A", vec![hall.clone()]);
+        assert_eq!(radio.room_name_for("A", &den), None);
+        radio.gone("A");
+        radio.hello("A", [0, 11, 15]);
+        radio.node_settings("A", vec![hall]);
+        assert_eq!(
+            radio.room_name_for("A", &den),
+            Some(Message::NodeSettings(vec![den]))
         );
     }
 

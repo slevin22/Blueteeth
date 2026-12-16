@@ -403,11 +403,11 @@ export function createBackend() {
   function nodeSettings(nd, body) {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
-    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm'];
+    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
-    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3 };
+    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3, status_page: 12 };
     const toNode = keys.filter((k) => k in own);
     if (toNode.length) {
       if (!nd.plugged_in) throw err(409, "The node isn't connected");

@@ -2518,6 +2518,129 @@ mod tests {
     }
 
     #[test]
+    fn room_names_and_status_pages_reach_the_nodes() {
+        use crate::tunnel::message::{kind as msg, setting, NodeSetting};
+        use crate::web::model::Link;
+        use std::sync::mpsc::{channel, Receiver};
+
+        let mut config = Config::default();
+        config.set_node_name("NEW", Some("Living room"));
+        let shared = Arc::new(Shared::new(config, None, Arc::new(LogRing::default())));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let call =
+            |url: &str, body: &str| answer(w.handle(&request("POST", url, &[AUTH], body))).status;
+        let drain = |rx: &Receiver<Message>| -> Vec<Message> { rx.try_iter().collect() };
+        let connect = |serial: &str, firmware: [u8; 3]| {
+            let (tx, rx) = channel();
+            shared.node_attached(serial, tx);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, firmware, 1, 5);
+            shared.radio_hello(serial, firmware);
+            rx
+        };
+        let page = |on: u8, name: &str| {
+            Message::NodeSettings(vec![
+                NodeSetting::byte(setting::MAX_DEVICES, 8),
+                NodeSetting::byte(setting::STATUS_PAGE, on),
+                NodeSetting::room_name(name),
+            ])
+        };
+        let settings_of = |serial: &str| {
+            w.state_json()["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["serial"] == serial)
+                .unwrap()["settings"]
+                .clone()
+        };
+
+        // A 0.11.15 node connects with no name: it gets its room once it
+        // lists its settings (after SYNC), and not again once it has it.
+        let new = connect("NEW", [0, 11, 15]);
+        drain(&new);
+        assert!(shared.radio_message("NEW", page(1, "")).is_none());
+        assert_eq!(
+            drain(&new),
+            vec![Message::NodeSettings(vec![NodeSetting::room_name(
+                "Living room"
+            )])]
+        );
+        assert!(shared
+            .radio_message("NEW", page(1, "Living room"))
+            .is_none());
+        assert!(drain(&new).is_empty());
+        assert_eq!(settings_of("NEW")["status_page"], true);
+
+        // Renamed: the new name goes now, cut to 32 bytes.
+        let long = "Upstairs landing by the big window";
+        assert_eq!(
+            call(
+                "/api/v1/nodes/NEW/settings",
+                &format!(r#"{{"name": "{long}"}}"#)
+            ),
+            200
+        );
+        let sent = drain(&new);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].encode().unwrap()[2..],
+            long.as_bytes()[..32].trim_ascii_end().to_vec()[..]
+        );
+        // Back to no name: the node is sent an empty one.
+        shared.radio_message("NEW", page(1, &long[..32]));
+        drain(&new);
+        assert_eq!(call("/api/v1/nodes/NEW/settings", r#"{"name": null}"#), 200);
+        assert_eq!(
+            drain(&new),
+            vec![Message::NodeSettings(vec![NodeSetting::room_name("")])]
+        );
+
+        // The status page switch applies now.
+        assert_eq!(
+            call("/api/v1/nodes/NEW/settings", r#"{"status_page": false}"#),
+            200
+        );
+        assert_eq!(
+            drain(&new),
+            vec![Message::NodeSettings(vec![NodeSetting::byte(
+                setting::STATUS_PAGE,
+                0
+            )])]
+        );
+        shared.radio_message("NEW", page(0, ""));
+        assert_eq!(settings_of("NEW")["status_page"], false);
+
+        // A node before 0.11.15 lists neither key: renaming it sends
+        // nothing and fails nothing; the switch is refused, not sent.
+        let old = connect("OLD", [0, 11, 14]);
+        shared.radio_message(
+            "OLD",
+            Message::NodeSettings(vec![NodeSetting::byte(setting::MAX_DEVICES, 8)]),
+        );
+        drain(&old);
+        assert_eq!(
+            call("/api/v1/nodes/OLD/settings", r#"{"name": "Garage"}"#),
+            200
+        );
+        assert_eq!(shared.config().node_name("OLD").as_deref(), Some("Garage"));
+        assert!(drain(&old).is_empty());
+        assert_eq!(
+            call("/api/v1/nodes/OLD/settings", r#"{"status_page": true}"#),
+            409
+        );
+        assert!(drain(&old).is_empty());
+        assert_eq!(settings_of("OLD")["status_page"], Value::Null);
+        // One that refuses NODE_SETTINGS altogether isn't sent its name.
+        shared.radio_refused("OLD", msg::NODE_SETTINGS);
+        assert_eq!(
+            call("/api/v1/nodes/OLD/settings", r#"{"name": "Shed"}"#),
+            200
+        );
+        assert!(drain(&old).is_empty());
+    }
+
+    #[test]
     fn rooms_are_chosen_and_their_settings_pushed() {
         use crate::tunnel::message::{setting, NodeSetting};
         use crate::web::model::Link;

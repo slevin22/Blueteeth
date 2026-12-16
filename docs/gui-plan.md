@@ -405,6 +405,18 @@ at once (1–8; the node lists its own value and cap: 0.10 nodes default to 4 an
 light On/Off (no Dim), Identify and Restart. Bluetooth transmit power shows only if the node
 lists it; Pico nodes never do (the CYW43439 can't). The rest of this table isn't built.
 
+**Status page** On/Off (built 2026-12-16, node firmware 0.11.15, §13 key `0x0C`, applies now):
+the node's own read-only page, hint "A small read-only page at http://<its Wi-Fi address>/
+showing this node's room, Wi-Fi and devices." (the address only when the node is on Wi-Fi and
+reports it), and an "Open http://…/" link while it's on. Older nodes don't list the key: the
+switch shows Off, disabled, with "Needs node firmware 0.11.15 — update it from the Firmware
+page." The **room name** also goes to the node (key `0x0D`) for that page: when it lists its
+settings (after SYNC, so at every connect) and its value differs, and at once when the owner
+renames it. No name sends an empty one (the page then says "Roamba node <last 4>"). It's cut to
+32 bytes where a character starts (and a space the cut leaves at the end dropped); a node that
+skips it isn't sent the same name again until it reconnects. Nodes before 0.11.15 don't list
+`0x0D` and are sent nothing.
+
 | Setting | Values | Default | Applies |
 |---|---|---|---|
 | Name / room | text | "Node" + serial end | now |
@@ -568,9 +580,10 @@ says "Needs node firmware 0.10 — update it from the Firmware page".
     pairing or cancels one under way.
   - `POST /api/v1/devices/<addr>/forget` → `{"forgotten", "nodes_now", "nodes_later"}`.
   - `POST /api/v1/nodes/<serial>/settings` with any of `name`, `signal_offset_db`, `max_devices`,
-    `status_light`, `tx_power_dbm` → `{"applies": "now"|"restart"}`;
+    `status_light`, `tx_power_dbm`, `status_page` → `{"applies": "now"|"restart"}`;
     `POST /api/v1/nodes/<serial>/identify` `{"seconds"?}`, `/restart`.
-  - State: `pairing: {scan, pair}`; `nodes[].pairing`, `.settings {supported, keys, …}`,
+  - State: `pairing: {scan, pair}`; `nodes[].pairing`, `.settings {supported, keys, …,
+    status_page (null when not listed)}`,
     `.signal_offset_db`; `devices[].paired {on, of}`. `features.pairing`, `.forget`,
     `.node_settings` are true.
 - **Demo** (`?demo`): seven fake devices appear during a scan with wandering signals (a speaker
@@ -784,8 +797,8 @@ The Network page and node "Connection" setting above are its UI.
     Headers: `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';
     form-action 'self'; frame-ancestors 'none'`, `no-store`, `nosniff`, `no-referrer`. Node
     setting `0x0C` (default on) turns it off, which closes the port (`protocol/tunnel.md`
-    §13). The service doesn't send `0x0C`/`0x0D` yet: a Nodes-page switch "Status page on
-    the node" and sending each node's room name are service work still to do.
+    §13). The service sends both (built 2026-12-16, §5.5): the Nodes page's **Status page**
+    switch and each node's room name.
   - **First-time Wi-Fi setup without a computer.** Hold BOOTSEL 5 s (a short press still pairs,
     2 s still cancels) when no network is stored, or the stored one hasn't been joined for
     3 minutes (otherwise the console says why not; console `wifi setup` skips that rule, for
