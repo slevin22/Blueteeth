@@ -214,9 +214,13 @@ static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
 {
     (void)timer;
     printf("[le] %s didn't answer; cancelling\n", bd_addr_to_str(hid_le_connecting_address));
-    // The cancel produces a failed connection-complete event, which resumes
-    // scanning.
+    // A cancel doesn't always produce a connection-complete event, so the
+    // state is cleared here rather than waited for; otherwise every later
+    // `pair` finds us still busy. A connection that completes anyway is
+    // still handled.
     gap_connect_cancel();
+    hid_le_connecting = false;
+    hid_le_start_scan();
 }
 
 static void hid_le_on_advertisement(const uint8_t *packet)

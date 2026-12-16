@@ -228,6 +228,20 @@ static void switch2_on_characteristic(switch2_link_t *link, const gatt_client_ch
     }
 }
 
+// Turns on notifications for `c` by writing its CCCD, which sits right
+// after the value (research §13.2). Written by handle: the controller never
+// answers the descriptor discovery that BTstack's
+// gatt_client_write_client_characteristic_configuration does first, so that
+// call waits for the 30 s ATT timeout and fails.
+static uint8_t switch2_enable_notifications(switch2_link_t                     *link,
+                                            const gatt_client_characteristic_t *c)
+{
+    static const uint8_t notify[2] = {0x01, 0x00};
+    return gatt_client_write_characteristic_descriptor_using_descriptor_handle(
+        &switch2_on_gatt_event, link->handle, (uint16_t)(c->value_handle + 1), sizeof notify,
+        (uint8_t *)notify);
+}
+
 // The step after `link->step` finished.
 static void switch2_next(switch2_link_t *link)
 {
@@ -256,15 +270,11 @@ static void switch2_next(switch2_link_t *link)
         gatt_client_listen_for_characteristic_value_updates(
             &link->response_listener, &switch2_on_gatt_event, link->handle, &link->response);
         link->step = SWITCH2_ENABLING_INPUT;
-        status     = gatt_client_write_client_characteristic_configuration(
-            &switch2_on_gatt_event, link->handle, &link->input,
-            GATT_CLIENT_CHARACTERISTICS_CONFIGURATION_NOTIFICATION);
+        status     = switch2_enable_notifications(link, &link->input);
         break;
     case SWITCH2_ENABLING_INPUT:
         link->step = SWITCH2_ENABLING_RESPONSES;
-        status     = gatt_client_write_client_characteristic_configuration(
-            &switch2_on_gatt_event, link->handle, &link->response,
-            GATT_CLIENT_CHARACTERISTICS_CONFIGURATION_NOTIFICATION);
+        status     = switch2_enable_notifications(link, &link->response);
         break;
     case SWITCH2_ENABLING_RESPONSES:
         link->step = SWITCH2_READY;
