@@ -427,7 +427,7 @@ says the node needs firmware 0.10.
 | `0x39` | `BOND_DELETE` | service → node | addr[6]; disconnects the device and forgets it (Classic link key, LE bond, Switch 2 claim) |
 | `0x3A` | `BOND_DELETED` | node → service | addr[6], status u8: 0 forgotten, 1 wasn't paired |
 | `0x3B` | `BONDS_GET` | service → node | — |
-| `0x3C` | `BOND_RECORD` | node → service | one bond, the `bond_record_t` layout (bond_text.h) in binary: see below |
+| `0x3C` | `BOND_RECORD` | node → service | one bond, binary: see "`BOND_RECORD` layout" below |
 | `0x3D` | `BONDS_END` | node → service | count u8 (records sent) |
 | `0x3E` | `BOND_PUSH` | service → node | one `BOND_RECORD` payload; the node stores it (replacing one for the same address) |
 | `0x3F` | `BOND_PUSHED` | node → service | addr[6], status u8: 0 stored, 1 table full, 2 malformed |
@@ -444,10 +444,42 @@ says the node needs firmware 0.10.
   The service keeps the master copy (secrets folder, never in logs or the window) and
   pushes records a node lacks after each SYNC, so a device paired in one room works in all
   of them. A record carries link keys: neither side logs its payload.
-- `BOND_RECORD` binary layout: transport u8, addr_type u8, addr[6], then the key fields of
-  `bond_record_t` in its declared order, little-endian, fixed sizes (the firmware's
-  `tunnel_msg.c` encode/decode and the service's `message.rs` are the reference, with a
-  shared test vector).
+- **Scan result fields:** `cod` is 3 bytes and `appearance` 2, both little-endian. `rssi` is
+  127 when not known (a Classic inquiry result without one). Names are at most 64 bytes, cut
+  at a UTF-8 character boundary; a Classic device whose inquiry response had no name is asked
+  for it in the last 4 s of a scan of 10 s or more (and sent again if it answers).
+- **Prompts and input:** a `PAIR_INPUT` for an address that isn't being paired is ignored.
+  Kind 2 (reject) ends the `PAIR` at any time with status 6, also with no prompt waiting
+  (the window's Cancel). Kind 1 (accept) answers a kind 2 prompt and kind 3 (passkey) a kind
+  3 prompt; a kind 1 prompt (shown passkey) needs no answer.
+- **`BOND_RECORD` layout** (and `BOND_PUSH`'s payload). The node never sends its identity
+  this way. Keys are in the byte order BTstack stores them (as the console's `export` line
+  prints them), not reversed; the service stores and returns them as they are.
+
+  ```text
+  0   1  transport          1 = Classic, 2 = LE
+  1   1  addr_type          LE: 0 public, 1 random. Classic: 0
+  2   6  addr               most significant byte first (an LE bond's identity address)
+  Classic (25 bytes):
+  8   1  link_key_type      0–8 (Core 5.3, Vol 4, Part E, 7.7.24)
+  9   16 link_key
+  LE (54 bytes):
+  8   16 irk
+  24  2  ediv               little-endian
+  26  8  rand
+  34  16 ltk
+  50  1  key_size           7–16
+  51  1  authenticated      0 or 1
+  52  1  authorized         0 or 1
+  53  1  secure_connection  0 or 1
+  ```
+
+  A record that is short, has another transport or has a field out of range is answered
+  `BOND_PUSHED` 2 (malformed). The node refuses a bond that would push another device's out
+  of its tables (16 Classic, 16 LE) with `BOND_PUSHED` 1, and a `PAIR` that would with
+  `PAIR_RESULT` 7. `vectors.txt` has one record of each kind (`bond_record_le`,
+  `bond_record_classic`, made-up keys), plus `scan_result`, `scan_result_classic`,
+  `pair_prompt` and `node_settings`.
 
 ## 13. Node settings and actions (firmware 0.10)
 
@@ -460,12 +492,14 @@ says the node needs firmware 0.10.
 - Service → node: the settings to change (any subset). The node stores them in flash,
   applies them, and answers with its full list. Unknown keys are skipped.
 - Keys `0x80` and up are actions, not stored: the node does them and doesn't list them.
+- A value of the wrong length or out of range is skipped like an unknown key. A list whose
+  last entry is cut off is answered `ERROR` 2, and nothing in it is applied.
 
 | Key | Setting | Value |
 |---|---|---|
-| `0x01` | Most devices at once | u8, 1–7 (default 4). Over the limit, new connections are refused. |
+| `0x01` | Most devices at once | u8, 1–7 (default 4). Over the limit, new connections are refused. A Pico node holds at most 6, so it stores and lists 7 as 6. |
 | `0x02` | Status light | u8: 0 off, 1 on (default) |
-| `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported. |
+| `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
 
