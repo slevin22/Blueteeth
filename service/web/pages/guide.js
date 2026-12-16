@@ -191,7 +191,7 @@ export default function guide({ route, chip }) {
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Guide'), chip()),
     h('div', { class: 'stabs' }, SECTIONS.map(([id, t]) => h('a', { class: 'sbtn', href: '#/guide/' + id, 'aria-current': id === cur ? 'true' : null }, t))),
     h('p', { class: 'sm muted pad10' }, 'Each page’s ? button opens the part about that page.'));
-  const text = h('div', { class: 'panel c-tr grow2 guide' },
+  const text = h('div', { class: 'panel c-tr grow2 gpage' },
     SECTIONS.map(([id, t]) => h('section', { class: 'gsec', 'aria-labelledby': 'g-' + id },
       h('h2', { id: 'g-' + id, class: 'h2', 'data-focus': id === cur ? '' : null, 'data-scroll': id === cur ? '' : null }, t),
       body(id))));
