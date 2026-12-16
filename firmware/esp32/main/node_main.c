@@ -10,9 +10,10 @@
  * every 4 s, solid while a device is connected); Identify and pairing from
  * the button flash whatever the setting.
  *
- * The Bluetooth address: the ESP32's radio reads it once per boot, before it
- * starts. So the shared identity's address (identity.c) is handed to it
- * here, and if an import changes it while running, the node restarts once.
+ * The Bluetooth address: the shared identity's address (identity.c) is
+ * handed to the radio here, before it starts. An import while running
+ * restarts Bluetooth, which usually takes the new one; if the radio still
+ * reports the old one, the node restarts.
  */
 
 #include <stdbool.h>
@@ -122,9 +123,12 @@ static void node_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pa
         identity_print_status();
         bd_addr_t wanted;
         identity_address(wanted);
-        if (memcmp(wanted, node_boot_address, BD_ADDR_LEN) != 0) {
-            // An import changed the address since boot: the radio takes a
-            // new one only when it starts, after a restart.
+        bd_addr_t actual;
+        gap_local_bd_addr(actual);
+        if (memcmp(wanted, actual, BD_ADDR_LEN) != 0) {
+            // An import changed the address and the radio didn't take it
+            // when Bluetooth restarted (it usually does: the controller
+            // reads the MAC each time it starts): restart the node.
             printf("[node] new shared address; restarting to use it\n");
             fflush(stdout);
             resets_planned(RESET_PLANNED_CONSOLE);

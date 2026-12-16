@@ -1,6 +1,7 @@
 # Boards
 
-Roam BT's node firmware builds for three boards. Day to day only the Pimoroni is built and
+Roam BT's node firmware builds for three Pico boards, below, and for ESP32 boards
+(`docs/esp32.md`: so far the M5Stack ATOM U). Day to day only the Pimoroni is built and
 tested; the other two are built for releases (`packaging/build-release.ps1` builds all three).
 All three have the CYW43439 radio (Wi-Fi, Bluetooth Classic and LE) and the same firmware
 features: the Bluetooth host, the USB and Wi-Fi tunnel, the node page and Wi-Fi setup.

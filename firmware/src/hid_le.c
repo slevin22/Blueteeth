@@ -444,6 +444,14 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
                 pairing_failed(link->address, status);
             }
         }
+#if ROAMBT_ESP32
+        // The ESP32's controller never completes a controller's own request
+        // for a 7.5 ms interval (docs/esp32.md): ask for it from this side,
+        // or reports come about every 60 ms.
+        if (status == ERROR_CODE_SUCCESS && link != NULL) {
+            gap_update_connection_parameters(link->handle, 6, 6, 0, 200);
+        }
+#endif
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
             // Only the first HID service is passed on; devices with more
             // than one are rare and handled later if needed.

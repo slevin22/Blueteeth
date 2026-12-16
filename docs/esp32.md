@@ -1,0 +1,157 @@
+# ESP32 nodes
+
+Roam BT's node firmware also runs on the original ESP32. An ESP32 node does what a Pico node
+does: it relays controllers, pairs from the window or its button, takes the shared Bluetooth
+address and the pairings, chooses rooms, joins Wi-Fi with the encrypted link, serves its node
+page, and updates from the window, signed, with rollback. It's found and flashed from the
+Firmware page like a Pico; only the details differ (below).
+
+So far one board is built: the **M5Stack ATOM U**. Other ESP32 boards need a small board entry
+each (see Other boards). How the port came about, and the radio measurements, are in
+`docs/research/esp32-test.md`.
+
+## What's been checked (2026-12-16, firmware 0.11.26, ATOM U)
+
+| | |
+|---|---|
+| Boots, console, reset report | yes |
+| Found by the service on its USB-serial port, under its own serial number (`E532…`) | yes |
+| Takes the shared Bluetooth address from the window | yes |
+| Update from the window over USB, signed, restart, kept | yes: 1 MB in 2.5 minutes |
+| First flash from the Firmware page (ROM loader) | yes: 2 minutes; pairings and settings kept |
+| Wi-Fi scan from the window | yes; joining was checked on the test firmware |
+| A controller relayed to the PC | an LE controller paired and played on the test firmware; **not yet on the node firmware** |
+| Classic controllers (PlayStation, Switch) | **not yet** |
+| Running over Wi-Fi only, update over Wi-Fi | **not yet** |
+
+## Which ESP32
+
+Only the **original ESP32** (no letter after it) has Classic Bluetooth, which PlayStation and
+Switch controllers use. The newer chips can't be Roam BT nodes:
+
+| Chip | Classic Bluetooth | Bluetooth LE | Roam BT |
+|---|---|---|---|
+| ESP32: modules WROOM-32/32D/32E/32UE, WROVER, PICO-D4, PICO-V3, MINI-1 | yes | yes | yes |
+| ESP32-S2 | no | no | no |
+| ESP32-S3, C2, C3, C5, C6, C61, H2 | no | yes | no (no PlayStation or Switch) |
+
+The Firmware page checks the chip before writing anything and refuses the others.
+
+A board also needs:
+
+- **4 MB of flash or more** (two 1.9 MB update slots, `firmware/esp32/partitions.csv`). Most
+  boards have 4 MB; 2 MB ones (some PICO-D4 boards) can't hold two slots and aren't supported.
+- **A USB-serial chip** the service looks for: FTDI, Silicon Labs CP210x, or WCH
+  CH340/CH343/CH9102. Nearly every ESP32 board has one (the original ESP32 has no USB of its
+  own). Windows 10 and 11 have drivers for all three.
+- **The usual auto-reset wiring** (DTR and RTS to IO0 and EN), so it can be flashed without
+  pressing buttons. Boards without it: hold BOOT and press RESET, then flash.
+
+PSRAM (WROVER) is not used, so it neither helps nor hurts.
+
+## Limits compared with a Pico node
+
+- **Memory.** About 34 KB is free after start-up with Wi-Fi on (a Pico 2 W has ~286 KB), about
+  30 KB at its lowest after a Bluetooth scan. To fit, the Pair page's scan keeps 32 devices
+  (64 on a Pico), and BTstack allocates connections as they come. The window still offers up
+  to 8 devices at once, but more than one at once hasn't been tried.
+- **One radio for Wi-Fi and Bluetooth.** As on the Pico, but the ESP32 squeezes Wi-Fi harder:
+  with a controller connected and Wi-Fi under heavy load, some reports came 50–100 ms late.
+  On USB the Wi-Fi radio is idle, so this matters only for nodes on Wi-Fi.
+- **The link over USB is a serial port**, through the board's USB-serial chip: 115200 baud on
+  the ATOM U, so about 11 KB/s. Plenty for controllers; an update over USB takes about
+  2.5 minutes. FTDI chips also hold small packets for up to 16 ms; the node pads each frame to
+  a full USB packet so they go at once.
+- **The ATOM U's serial path** garbles anything faster than 115200, and even at 115200 about
+  one frame in a thousand arrives damaged under load. A damaged frame is dropped and, where it
+  matters (updates, pairing), sent again; the service's log says so.
+- **The shared address** is set as the ESP32's radio starts: when the window gives a node the
+  shared address, its Bluetooth restarts (as on a Pico), and if the radio still reports the
+  old address, the whole node restarts once.
+- **LE connection speed.** Some controllers' own request for a 7.5 ms interval never completes
+  on the ESP32's controller, so the node asks for it itself once a controller's HID is up.
+- **The status light** is whatever the board has: on the ATOM U an RGB LED, with the same
+  patterns as a Pico's light. The window's On, Off and Quiet work the same.
+- **The button** is the board's own (G39 on the ATOM U, under the LED) with BOOTSEL's
+  gestures: press to pair, hold 5 s with no Wi-Fi set for the setup network.
+- **It can't be bricked by a bad flash:** the ROM loader is in the chip, so the Firmware page
+  can always flash it again.
+
+### BTstack's licence
+
+Roam BT uses BTstack (BlueKitchen) for Bluetooth. On the Pico boards it comes with the Pico SDK,
+under Raspberry Pi's licence for their chips. On an ESP32, BTstack is free for **non-commercial
+use only**; anything commercial needs a licence from BlueKitchen. Personal use at home is fine.
+
+## Finding and flashing
+
+**Found by itself.** The service tries every USB-serial port on one of the chips above as a
+node (a short `PING`). A port that doesn't answer is tried again after 5 s, then twice as long
+each time, up to every 5 minutes, so another device on such a chip is mostly left alone.
+`ROAMBT_SERIAL_NODES` (an environment variable for the service) can list the ports to try
+instead (`COM9,COM12`), tried every 2 s, or be `off`.
+
+**First install, or a board whose firmware won't run:** plug it in and open the Firmware page.
+Under **Set up an ESP32 node**, each USB-serial port without a node is listed with **Flash Roam
+BT**. The service resets the board into its ROM loader, checks the chip, writes the bootloader,
+partition table, update data and the app (checking each region's MD5), and restarts it. The
+NVS partition, which holds the pairings, the shared address, the settings, the Wi-Fi network
+and the node key, isn't written, so a board flashed again keeps all of it. A port with a node
+running isn't offered: update that node instead.
+
+**Updates:** from the Firmware or Nodes page, over USB or Wi-Fi, as for an RP2350 Pico
+(`docs/ota.md`): signed by this PC, never older than the node has run, written to the other
+app slot and started on trial. If the node doesn't hear from the service within 3 minutes, or
+restarts first, the old slot comes back by itself.
+
+**By hand,** with ESP-IDF installed: `idf.py -B <build folder> -p COMn -b 115200 flash` from
+`firmware/esp32`.
+
+## Building
+
+1. Install ESP-IDF v5.5 (Espressif's Windows installer, or `git clone` plus `install.ps1
+   esp32`).
+2. In PowerShell, run ESP-IDF's `export.ps1`, then from `firmware/esp32`:
+
+   ```powershell
+   idf.py -B $env:USERPROFILE\.cache\roambt\firmware\esp32_atom_u build
+   ```
+
+   The build folder is also where the service looks for the board's firmware
+   (`%USERPROFILE%\.cache\roambt\firmware\esp32_atom_u\`: `roambt_esp32_atom_u.bin`, plus
+   `flasher_args.json` and the files it names, for flashing). A release puts the same files
+   in `firmware\esp32_atom_u\` beside the service.
+3. The version is the Pico firmware's (`firmware/CMakeLists.txt`); changing it there
+   reconfigures this build. BTstack comes from the Pico SDK (`PICO_SDK_PATH`), copied into
+   the build folder with a few patches (`firmware/esp32/CMakeLists.txt`).
+4. After changing `sdkconfig.defaults`, delete `firmware/esp32/sdkconfig` and build again.
+
+### How the firmware is shared
+
+`firmware/esp32/` is an ESP-IDF project that compiles the node's portable sources straight
+from `firmware/src/` (Bluetooth host, pairing, rooms, identity, bonds, settings, the tunnel,
+the Wi-Fi link's crypto and records, the node page), plus ESP32 versions of the Pico-specific
+parts in `firmware/esp32/main/`:
+
+| Part | Pico (`firmware/src`) | ESP32 (`firmware/esp32/main`) |
+|---|---|---|
+| Start-up | `m1_main.c` | `node_main.c` (`app_main`), the same order |
+| Threading | one loop: CYW43, lwIP and BTstack share the async context | one big lock: BTstack's run loop holds lwIP's core lock while it runs (`big_lock.c`) |
+| Pico SDK calls in shared files | SDK | small headers of the same names in `main/include`, `platform.c` |
+| Tunnel to the PC | USB interface 3 (TinyUSB) | the console UART through the USB-serial chip (`serial_link.c`); the node's printouts go as `LOG` frames while the service is there, as text otherwise |
+| Wi-Fi | cyw43 + lwIP | esp_wifi + lwIP (`wifi_esp32.c`) |
+| Storage | BTstack TLV in flash | BTstack TLV on NVS |
+| Address | HCI command | the Bluetooth MAC set before the radio starts |
+| Updates | two partitions, RP2350 trial boot | two OTA slots, app rollback (`ota_esp32.c`); the same signature and anti-rollback |
+| Status light, button | CYW43 LED, BOOTSEL | the board's LED and button (`status_led.c`, `button.c`) |
+| Reset report | watchdog, POWMAN | `esp_reset_reason` (`resets_esp32.c`) |
+| Serial number | the flash's unique ID | `E532` and the factory MAC, sent in `NODE_BOARD` since the USB descriptor is the chip's |
+
+### Other boards
+
+A board needs, in `firmware/esp32/main/boards.h`: its LED (GPIO, RGB or plain), its button
+(GPIO), whether its USB-serial chip is an FTDI (for the padding), and the fastest baud rate its
+serial path takes reliably; and in the service (`service/src/firmware.rs`, `BOARDS`) its name,
+folder and file. Then build with `-DROAMBT_ESP32_BOARD=<name>` into
+`…\firmware\esp32_<name>`. The Firmware page asks which board it is when there's more than one,
+since the chip doesn't say. Only the ATOM U is built for now.

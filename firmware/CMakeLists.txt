@@ -226,7 +226,7 @@ target_include_directories(roambt_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBT_VERSION_MAJOR 0)
 set(ROAMBT_VERSION_MINOR 11)
-set(ROAMBT_VERSION_PATCH 26)
+set(ROAMBT_VERSION_PATCH 27)
 pico_set_program_version(roambt_m4
     "${ROAMBT_VERSION_MAJOR}.${ROAMBT_VERSION_MINOR}.${ROAMBT_VERSION_PATCH}")
 
