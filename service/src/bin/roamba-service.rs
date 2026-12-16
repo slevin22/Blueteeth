@@ -76,9 +76,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -96,7 +96,7 @@ use roamba::profile::switch::Role;
 use roamba::profile::tuning::Activity;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
-use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
+use roamba::server::{DeviceHandle, Server};
 use roamba::signing;
 use roamba::tunnel::bonds::BOND_FILE;
 use roamba::tunnel::identity::IDENTITY_FILE;
@@ -150,6 +150,23 @@ const ATTACH_CHECK: Duration = Duration::from_millis(50);
 /// usbip-win2's command-line tool, where its installer puts it. Override
 /// with the `ROAMBA_USBIP` environment variable.
 const DEFAULT_USBIP: &str = r"C:\Program Files\USBip\usbip.exe";
+
+/// usbip-win2's USB/IP port unless told otherwise.
+const DEFAULT_USBIP_PORT: u16 = 3240;
+
+/// The USB/IP server's port (`advanced.usbip_port`, set at start).
+static USBIP_PORT: AtomicU16 = AtomicU16::new(DEFAULT_USBIP_PORT);
+
+/// A `usbip` command for this service's USB/IP server: with `--tcp-port`
+/// when it isn't on the default port.
+fn usbip_command(usbip: &Path) -> Command {
+    let mut command = Command::new(usbip);
+    let port = USBIP_PORT.load(Ordering::Relaxed);
+    if port != DEFAULT_USBIP_PORT {
+        command.args(["--tcp-port", &port.to_string()]);
+    }
+    command
+}
 
 // =============================================================================
 // Types
@@ -347,7 +364,13 @@ impl Attach {
     /// server needs.
     fn start(&self, busid: &str) {
         if self.usbip.is_none() {
-            info!("{busid}: exported; attach with: usbip attach -r 127.0.0.1 -b {busid}");
+            let port = USBIP_PORT.load(Ordering::Relaxed);
+            let tcp = if port == DEFAULT_USBIP_PORT {
+                String::new()
+            } else {
+                format!("--tcp-port {port} ")
+            };
+            info!("{busid}: exported; attach with: usbip {tcp}attach -r 127.0.0.1 -b {busid}");
             return;
         }
         lock_queue(self).push(busid, Instant::now());
@@ -363,7 +386,7 @@ impl Attach {
         lock_attaching(self).begin(busid);
         // --once: don't keep trying if the first attempt fails.
         // --terse: print just the port, needed to detach.
-        let result = Command::new(usbip)
+        let result = usbip_command(usbip)
             .args([
                 "attach",
                 "-r",
@@ -443,7 +466,7 @@ impl Attach {
             .ok()
             .and_then(|mut ports| ports.remove(busid));
         if let Some(port) = port {
-            let result = Command::new(usbip)
+            let result = usbip_command(usbip)
                 .args(["detach", "-p", &port.to_string()])
                 .output();
             match result {
@@ -455,7 +478,7 @@ impl Attach {
                 Err(e) => warn!("can't run {}: {e}", usbip.display()),
             }
         }
-        let _ = Command::new(usbip)
+        let _ = usbip_command(usbip)
             .args(["attach", "-r", "127.0.0.1", "-b", busid, "--stop"])
             .output();
     }
@@ -466,7 +489,7 @@ impl Attach {
         let Some(usbip) = &self.usbip else {
             return;
         };
-        match Command::new(usbip).args(["attach", "--stop-all"]).output() {
+        match usbip_command(usbip).args(["attach", "--stop-all"]).output() {
             Ok(output) if output.status.success() => debug!("old usbip attach attempts stopped"),
             Ok(output) => debug!(
                 "usbip attach --stop-all: {}",
@@ -2297,21 +2320,38 @@ fn load_settings() -> Config {
 }
 
 /// Makes the window token, writes it where the tray reads it, and starts
-/// the web server. The service runs on without the window if that fails.
+/// the web server on `advanced.window_port`, writing that port beside the
+/// token for the tray. The service runs on without the window if that
+/// fails.
 fn start_window(shared: &Arc<Shared>) {
     let token = token::generate();
-    match token::default_path() {
+    let path = token::default_path();
+    match &path {
         Some(path) => {
-            if let Err(e) = token::write(&path, &token) {
+            if let Err(e) = token::write(path, &token) {
                 warn!("can't write the window token to {}: {e}", path.display());
             }
         }
         None => warn!("no place for the window token; the tray can't open the window"),
     }
-    let port = http::DEFAULT_PORT;
+    let port = shared.config().settings.advanced.window_port;
     match http::start(shared.clone(), token, port) {
-        Ok(()) => info!("Roamba window on http://127.0.0.1:{port}/"),
-        Err(e) => error!("can't serve the Roamba window on 127.0.0.1:{port}: {e}"),
+        Ok(()) => {
+            info!("Roamba window on http://127.0.0.1:{port}/");
+            if let Some(path) = &path {
+                if let Err(e) = token::write_port(path, port) {
+                    warn!(
+                        "can't write the window's port beside {}: {e}; the tray looks on {}",
+                        path.display(),
+                        http::DEFAULT_PORT
+                    );
+                }
+            }
+        }
+        Err(e) => error!(
+            "can't serve the Roamba window on 127.0.0.1:{port}: {e}; change Settings \u{2192} \
+             Advanced \u{2192} Window port in config.toml (advanced.window_port)"
+        ),
     }
 }
 
@@ -2413,7 +2453,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     start_window(&shared);
 
     let server = Server::new();
-    let listener = TcpListener::bind(DEFAULT_ADDRESS)?;
+    // Loopback only: USB/IP has no authentication.
+    let usbip_port = shared.config().settings.advanced.usbip_port;
+    USBIP_PORT.store(usbip_port, Ordering::Relaxed);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, usbip_port)).map_err(|e| {
+        format!(
+            "can't open the USB/IP server on 127.0.0.1:{usbip_port}: {e}; change \
+             advanced.usbip_port in config.toml"
+        )
+    })?;
     let serving = server.clone();
     thread::spawn(move || {
         if let Err(e) = serving.serve(&listener) {

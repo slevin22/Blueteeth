@@ -159,6 +159,7 @@ export function savedBadge(store, key, idleText) {
   else if (st && st.state === 'saved' && Date.now() - st.at < 8000) {
     mark = checkIcon();
     if (st.applies === 'stored') text = 'Saved · not used yet';
+    else if (st.applies === 'service_restart') text = 'Saved · applies on restart';
     else {
       const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
       text = 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);

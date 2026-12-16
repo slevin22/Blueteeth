@@ -68,12 +68,12 @@ function sectionBody(sec, set) {
   }
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
   const a = set.advanced, p = P('advanced');
-  // Both ports are fixed in the service for now (USB/IP 3240, window 47800, and 47801 for other devices):
-  // shown, not editable. Changing them needs the USB/IP server and the tray to follow.
-  const port = (key, id, label, hint) => row({ label, forId: id, hint, control: field({ id, disabled: true, mono: true, type: 'number', min: 1024, max: 65535, value: a[key], label, width: 100, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= 65535) p({ [key]: x }); else emit(); } }) });
+  // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
+  // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.
+  const port = (key, id, label, max, hint) => row({ label, forId: id, hint, control: field({ id, mono: true, type: 'number', min: 1024, max, value: a[key], label, width: 100, onCommit: (v) => { const x = Math.round(Number(v)); if (x >= 1024 && x <= max) p({ [key]: x }); else emit(); } }) });
   return [
-    port('usbip_port', 'a-usbip', 'USB/IP port', 'Fixed at 3240 for now. usbip-win2 attaches devices from here, on this PC only.'),
-    port('window_port', 'a-win', 'Window port', 'Fixed at 47800 for now, reachable only from this PC. With “Open this window from phones and tablets” on (Network), phones and tablets use 47801, over HTTPS.'),
+    port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Roamba restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
+    port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Roamba restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from phones and tablets” on (Network), phones and tablets use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
     row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated. Same as --passthrough today.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),

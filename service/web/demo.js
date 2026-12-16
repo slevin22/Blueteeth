@@ -509,7 +509,7 @@ export function createBackend() {
         walk(settings, body);
         if (body.players || body.network || body.computers) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
-        return { settings: clone(settings), applies: adv ? 'restart' : body.roaming ? 'conn' : 'now' };
+        return { settings: clone(settings), applies: adv ? 'service_restart' : body.roaming ? 'conn' : 'now' };
       }
       const id = path.match(/^\/devices\/([^/]+)\/identify$/);
       if (id && method === 'POST') {

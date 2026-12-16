@@ -63,6 +63,29 @@ pub fn default_path() -> Option<PathBuf> {
     }
 }
 
+/// The file beside the token (`path`) that holds the window's port, for
+/// the tray: `window-port`, one line.
+#[must_use]
+pub fn port_path(path: &Path) -> PathBuf {
+    path.with_file_name(PORT_FILE)
+}
+
+/// [`port_path`]'s name.
+pub const PORT_FILE: &str = "window-port";
+
+/// Writes `port` to [`port_path`] beside the token at `path`, as a private
+/// file ([`crate::private_files::write_private`]).
+///
+/// # Errors
+/// Any I/O error.
+pub fn write_port(path: &Path, port: u16) -> io::Result<()> {
+    let file = port_path(path);
+    if let Some(dir) = file.parent() {
+        crate::private_files::create_dir(dir)?;
+    }
+    crate::private_files::write_private(&file, format!("{port}\n").as_bytes())
+}
+
 /// Writes `token` to `path`, making its folder if needed.
 ///
 /// # Errors
@@ -113,6 +136,24 @@ mod tests {
         assert!(!matches("abc124", "abc123"));
         assert!(!matches("abc12", "abc123"));
         assert!(!matches("", ""), "an empty token never matches");
+    }
+
+    #[test]
+    fn the_port_is_written_beside_the_token() {
+        let dir = std::env::temp_dir().join(format!("roamba-port-{}", std::process::id()));
+        let token = dir.join("window-token");
+        assert_eq!(port_path(&token), dir.join("window-port"));
+        write_port(&token, 47_900).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("window-port")).unwrap(),
+            "47900\n"
+        );
+        write_port(&token, 47_800).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("window-port")).unwrap(),
+            "47800\n"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -4,6 +4,7 @@
 // Imports
 // =============================================================================
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use log::debug;
 
 use crate::notify::{Detail, STATE_PATH};
 use crate::settings::TraySettings;
-use crate::status::{STATUS_PATH, ServiceState, Status};
+use crate::status::{DEFAULT_PORT, STATUS_PATH, ServiceState, Status};
 use crate::token;
 
 // =============================================================================
@@ -28,6 +29,10 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 /// "Start with Windows".
 const SETTINGS_PATH: &str = "/api/v1/settings";
 
+/// The file beside the token where the service writes the window's port
+/// (Settings \u{2192} Advanced \u{2192} Window port).
+const PORT_FILE: &str = "window-port";
+
 #[derive(Debug, serde::Serialize)]
 struct AutostartPatch {
     general: AutostartGeneral,
@@ -42,15 +47,15 @@ struct AutostartGeneral {
 // Types
 // =============================================================================
 
-/// A client for one service address.
+/// A client for the service on 127.0.0.1.
 pub struct Client {
     agent: ureq::Agent,
-    status_url: String,
-    settings_url: String,
-    state_url: String,
-    page_url: String,
-    /// The window token last read from the service's file.
-    token: Mutex<Option<String>>,
+    /// A port given on the command line; `None` follows the service's
+    /// port file.
+    fixed: Option<u16>,
+    /// The window token last read from the service's file, and the port
+    /// read with it.
+    token: Mutex<Option<(String, u16)>>,
 }
 
 // =============================================================================
@@ -58,7 +63,9 @@ pub struct Client {
 // =============================================================================
 
 impl Client {
-    /// A client for the service on this port of 127.0.0.1.
+    /// A client for the service on 127.0.0.1: on `port` if it isn't the
+    /// default (`--port`), else on the port the service wrote beside its
+    /// token ([`port_from`]), or the default without that file.
     #[must_use]
     pub fn new(port: u16) -> Self {
         let agent = ureq::Agent::config_builder()
@@ -68,24 +75,33 @@ impl Client {
             .into();
         Self {
             agent,
-            status_url: format!("http://127.0.0.1:{port}{STATUS_PATH}"),
-            settings_url: format!("http://127.0.0.1:{port}{SETTINGS_PATH}"),
-            state_url: format!("http://127.0.0.1:{port}{STATE_PATH}"),
-            page_url: format!("http://127.0.0.1:{port}/"),
+            fixed: (port != DEFAULT_PORT).then_some(port),
             token: Mutex::new(None),
         }
     }
 
-    /// The cached token, reading the file if there isn't one yet.
-    fn token(&self) -> Option<String> {
+    /// The cached token and port, reading the files if there isn't one yet.
+    fn current(&self) -> Option<(String, u16)> {
         let mut cached = self.token.lock().unwrap_or_else(PoisonError::into_inner);
         if cached.is_none() {
-            *cached = token::read();
+            let port = self.fixed.unwrap_or_else(|| {
+                token::path_from(std::env::var_os("LOCALAPPDATA"))
+                    .and_then(|path| port_from(&path))
+                    .unwrap_or(DEFAULT_PORT)
+            });
+            *cached = token::read().map(|t| (t, port));
         }
         cached.clone()
     }
 
-    /// Forgets the cached token, so the next use reads the file again.
+    /// `path` on the service, with the token, if there is one.
+    fn url(&self, path: &str) -> Option<(String, String)> {
+        let (token, port) = self.current()?;
+        Some((format!("http://127.0.0.1:{port}{path}"), token))
+    }
+
+    /// Forgets the cached token and port, so the next use reads the files
+    /// again.
     fn forget_token(&self) {
         *self.token.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
@@ -95,16 +111,17 @@ impl Client {
     /// there is no token: the service isn't running.
     #[must_use]
     pub fn page(&self, route: Option<&str>) -> Option<String> {
-        Some(page_address(&self.page_url, &self.token()?, route))
+        let (page_url, token) = self.url("/")?;
+        Some(page_address(&page_url, &token, route))
     }
 
     /// The window's settings the tray acts on, if the service answers.
     #[must_use]
     pub fn settings(&self) -> Option<TraySettings> {
-        let token = self.token()?;
+        let (settings_url, token) = self.url(SETTINGS_PATH)?;
         match self
             .agent
-            .get(&self.settings_url)
+            .get(&settings_url)
             .header(TOKEN_HEADER, &token)
             .call()
             .and_then(|mut r| r.body_mut().read_json::<TraySettings>())
@@ -121,10 +138,10 @@ impl Client {
     /// service answers.
     #[must_use]
     pub fn state_detail(&self) -> Option<Detail> {
-        let token = self.token()?;
+        let (state_url, token) = self.url(STATE_PATH)?;
         match self
             .agent
-            .get(&self.state_url)
+            .get(&state_url)
             .header(TOKEN_HEADER, &token)
             .call()
             .and_then(|mut r| r.body_mut().read_json::<Detail>())
@@ -140,7 +157,7 @@ impl Client {
     /// Records a change made from the tray menu in the window's settings, so
     /// the two agree. Returns whether the service took it.
     pub fn set_autostart_setting(&self, on: bool) -> bool {
-        let Some(token) = self.token() else {
+        let Some((settings_url, token)) = self.url(SETTINGS_PATH) else {
             return false;
         };
         let patch = AutostartPatch {
@@ -148,7 +165,7 @@ impl Client {
         };
         match self
             .agent
-            .patch(&self.settings_url)
+            .patch(&settings_url)
             .header(TOKEN_HEADER, &token)
             .send_json(&patch)
         {
@@ -163,40 +180,64 @@ impl Client {
     /// Asks the service for its status. Any failure (not running, no token
     /// file, an error reply, a reply that doesn't parse) counts as
     /// unreachable; the reason is logged at debug level. A 401 means the
-    /// service has a new token, so the file is read again once.
+    /// service has a new token, so the file is read again once; when it
+    /// can't be reached, the token and port files are read again at the
+    /// next try (it may have restarted on another port).
     #[must_use]
     pub fn fetch(&self) -> ServiceState {
         for attempt in 0..2 {
-            let Some(token) = self.token() else {
+            let Some((status_url, token)) = self.url(STATUS_PATH) else {
                 debug!("no window token file; the service isn't running");
                 return ServiceState::Unreachable;
             };
             let reply = self
                 .agent
-                .get(&self.status_url)
+                .get(&status_url)
                 .header(TOKEN_HEADER, &token)
                 .call()
                 .and_then(|mut response| response.body_mut().read_json::<Status>());
             match reply {
                 Ok(status) => return ServiceState::Running(status),
                 Err(ureq::Error::StatusCode(401)) => {
-                    debug!(
-                        "status request to {} got 401; rereading the token",
-                        self.status_url
-                    );
+                    debug!("status request to {status_url} got 401; rereading the token");
                     self.forget_token();
                     if attempt == 1 {
                         break;
                     }
                 }
                 Err(e) => {
-                    debug!("status request to {} failed: {e}", self.status_url);
+                    debug!("status request to {status_url} failed: {e}");
+                    self.forget_token();
                     return ServiceState::Unreachable;
                 }
             }
         }
         ServiceState::Unreachable
     }
+}
+
+/// The window's port the service wrote beside the token at `token_path`
+/// (`window-port`), if that file is there and holds a port.
+#[must_use]
+pub fn port_from(token_path: &Path) -> Option<u16> {
+    parse_port(&std::fs::read_to_string(port_path(token_path)).ok()?)
+}
+
+/// The port file beside the token at `token_path`.
+#[must_use]
+pub fn port_path(token_path: &Path) -> PathBuf {
+    token_path.with_file_name(PORT_FILE)
+}
+
+/// A port file's text: its first line, a port from 1024 up.
+#[must_use]
+pub fn parse_port(text: &str) -> Option<u16> {
+    text.lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|p| *p >= 1024)
 }
 
 /// The page at `page_url` with `token` after the `#`, never in the path
@@ -215,8 +256,29 @@ pub fn page_address(page_url: &str, token: &str, route: Option<&str>) -> String 
 // =============================================================================
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_port_is_read_beside_the_token() {
+        assert_eq!(parse_port("47900\n"), Some(47_900));
+        assert_eq!(parse_port(" 47800 \r\nextra"), Some(47_800));
+        assert_eq!(parse_port(""), None);
+        assert_eq!(parse_port("80"), None);
+        assert_eq!(parse_port("port"), None);
+        let dir = std::env::temp_dir().join(format!("roamba-tray-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = dir.join("window-token");
+        assert_eq!(port_path(&token), dir.join("window-port"));
+        assert_eq!(port_from(&token), None, "no file: the default is used");
+        std::fs::write(dir.join("window-port"), "47900\n").unwrap();
+        assert_eq!(port_from(&token), Some(47_900));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A port given on the command line is kept.
+        assert_eq!(Client::new(47_950).fixed, Some(47_950));
+        assert_eq!(Client::new(DEFAULT_PORT).fixed, None);
+    }
 
     #[test]
     fn the_token_goes_after_the_hash() {

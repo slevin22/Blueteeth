@@ -164,9 +164,11 @@ pub struct Computers {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Advanced {
-    /// USB/IP port.
+    /// The USB/IP server's port on 127.0.0.1 (usbip-win2 attaches from
+    /// it). Used when the service starts.
     pub usbip_port: u16,
-    /// The window's port.
+    /// The window's port on 127.0.0.1; phones and tablets use the next one.
+    /// Used when the service starts.
     pub window_port: u16,
     /// Devices passed through as they are, `VID:PID` in hex.
     pub passthrough: Vec<String>,
@@ -282,6 +284,9 @@ pub enum Applies {
     Conn,
     /// Kept, but nothing uses it yet.
     Stored,
+    /// When the Roamba service next starts.
+    #[serde(rename = "service_restart")]
+    Restart,
 }
 
 /// Why a change was refused.
@@ -773,6 +778,37 @@ fn within<T: PartialOrd + std::fmt::Display>(
     }
 }
 
+/// Checks that the USB/IP port, the window's two and the nodes' port are
+/// all different: two servers can't share one.
+fn ports_apart(usbip: u16, window: u16, nodes: u16) -> Result<(), SettingsError> {
+    let lan = window.saturating_add(1);
+    let clash = |field: &str, problem: String| {
+        Err(SettingsError::Value {
+            field: field.into(),
+            problem,
+        })
+    };
+    if usbip == window || usbip == lan {
+        return clash(
+            "advanced.usbip_port",
+            format!("must differ from the window's ports ({window} and {lan})"),
+        );
+    }
+    if usbip == nodes {
+        return clash(
+            "advanced.usbip_port",
+            format!("must differ from the port nodes connect to ({nodes})"),
+        );
+    }
+    if window == nodes || lan == nodes {
+        return clash(
+            "advanced.window_port",
+            format!("it and the next port must differ from the port nodes connect to ({nodes})"),
+        );
+    }
+    Ok(())
+}
+
 const PRESENTATIONS: &[&str] = &["native", "xbox360", "passthrough"];
 const PLAYERS: &[&str] = &["auto", "1", "2", "3", "4", "5", "6", "7", "8"];
 
@@ -836,8 +872,10 @@ impl Settings {
             &["fallback", "wait"],
         )?;
         let a = &self.advanced;
-        within("advanced.usbip_port", a.usbip_port, 1, 65_535)?;
-        within("advanced.window_port", a.window_port, 1024, 65_535)?;
+        // usbip-win2 takes 1024-65535; the window needs the next port too.
+        within("advanced.usbip_port", a.usbip_port, 1024, 65_535)?;
+        within("advanced.window_port", a.window_port, 1024, 65_534)?;
+        ports_apart(a.usbip_port, a.window_port, n.port)?;
         if let Some(bad) = a.passthrough.iter().find(|t| parse_ids(t).is_none()) {
             return Err(SettingsError::Value {
                 field: "advanced.passthrough".into(),
@@ -916,10 +954,12 @@ impl DeviceSettings {
 /// latency warning apply at once; where devices play and what happens while
 /// their computer is away apply at once (devices move between computers);
 /// report reading is used when a device
-/// next connects; the rest isn't used yet.
+/// next connects; the USB/IP and window ports when the service next starts;
+/// the rest isn't used yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
     let mut used_at_connect = false;
+    let mut at_restart = false;
     if let Some(sections) = patch.as_object() {
         for (section, fields) in sections {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
@@ -944,6 +984,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | ("pairing", "bootsel_pairing" | "unknown")
                     | ("computers", "default" | "when_away") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
+                    ("advanced", "usbip_port" | "window_port") => at_restart = true,
                     _ => used_now = false,
                 }
             }
@@ -951,6 +992,8 @@ fn settings_applies(patch: &Value) -> Applies {
     }
     if !used_now {
         Applies::Stored
+    } else if at_restart {
+        Applies::Restart
     } else if used_at_connect {
         Applies::Conn
     } else {
@@ -1119,6 +1162,34 @@ mod tests {
             )
             .unwrap();
         assert_eq!(applies, Applies::Now);
+    }
+
+    #[test]
+    fn ports_apply_at_restart_and_must_not_clash() {
+        let mut config = Config::default();
+        let applies = config
+            .patch_settings(&json!({"advanced": {"usbip_port": 3250, "window_port": 47900}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Restart);
+        assert_eq!(
+            serde_json::to_value(Applies::Restart).unwrap(),
+            json!("service_restart")
+        );
+        assert_eq!(config.settings.advanced.usbip_port, 3250);
+        let before = config.clone();
+        for patch in [
+            json!({"advanced": {"usbip_port": 80}}),
+            json!({"advanced": {"window_port": 1023}}),
+            json!({"advanced": {"window_port": 65_535}}),
+            json!({"advanced": {"usbip_port": 47900}}),
+            json!({"advanced": {"usbip_port": 47901}}),
+            json!({"advanced": {"usbip_port": 47130}}),
+            json!({"advanced": {"window_port": 47129}}),
+            json!({"network": {"port": 47900}}),
+        ] {
+            assert!(config.patch_settings(&patch).is_err(), "{patch}");
+        }
+        assert_eq!(config, before);
     }
 
     #[test]
