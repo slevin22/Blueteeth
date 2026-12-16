@@ -9,7 +9,7 @@ function dev(address, name, o) {
     address, name, label: name, family: name, connected: true, node: A, transport: 'classic', vendor_id: 0, product_id: 0,
     busid: null, pair_with: null, reports_per_s: 66, latency_ms: 0.6, rssi: null, battery: null, paired: { on: 1, of: 1 },
     reconnect_bluetooth: false, bluetooth_reconnect: null,
-    settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' },
+    settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '' },
   }, o);
 }
 
@@ -31,7 +31,8 @@ export function createBackend() {
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair' } }),
       dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55 }),
-      dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -63, battery: 60 }),
+      // The right half dropped and came back through the Bedroom node: still one pair.
+      dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60 }),
       dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair' } }),
       dev('7C:BB:8A:44:90:13', 'Xbox Wireless Controller', { node: B, family: 'Xbox controller', transport: 'le', rssi: -77, battery: 45, reports_per_s: 125, latency_ms: 1.1, busid: '2-1', settings: { name: null, presentation: 'native', player: '3', joycon: 'pair' },
         room: { node: B, node_name: 'Bedroom', why: 'the room it used last; Living room wasn\'t better by the margin', ago_s: 340,
@@ -44,6 +45,7 @@ export function createBackend() {
       dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0 }),
       dev('00:22:D7:7E:41:AA', 'Wii U Pro Controller', { connected: false, node: null, family: 'Wii U Pro Controller', reports_per_s: 0, latency_ms: null, settings: { name: null, presentation: 'xbox360', player: 'auto', joycon: 'pair' } }),
       dev('A4:11:62:09:3C:5D', 'DualShock 4', { connected: false, node: null, family: 'DualShock 4', reports_per_s: 0, latency_ms: null }),
+      dev('98:B6:E9:3C:11:0F', 'Joy-Con (R)', { connected: false, node: null, family: 'Switch Pro Controller, from Joy-Con', reports_per_s: 0, latency_ms: null }),
     ],
     players: { slots: 4, assigned: { 1: null, 2: null, 3: null, 4: null } },
   };
@@ -69,18 +71,52 @@ export function createBackend() {
     [1, 'info', 'Living room', 'DualSense battery 20 %, charging.'],
     [1, 'info', 'Living room', 'Joy-Con (L) connected.'],
     [1, 'info', 'Living room', 'Joy-Con (R) connected.'],
+    [1, 'info', 'Bedroom', 'Joy-Con (R) connected again, through this node; rejoined Joy-Con (L) on Living room.'],
     [0, 'info', 'Service', 'Joy-Con (L) and Joy-Con (R) merged as one Pro Controller, player 2.'],
     [0, 'warn', 'Living room', 'Xbox Wireless Controller: link -83 dBm for 1.5 s, let go. Refusing it here for 10 s.'],
     [0, 'info', 'Bedroom', 'Xbox Wireless Controller connected (-62 dBm; Living room -71). Presented as Xbox controller, player 3.'],
   ].map(([m, level, source, text], i) => ({ seq: i + 1, time: ago(m * 20 / 3 + 1, i), level, source, text }));
 
   const isMouseKb = (d) => /keyboard|mouse|master/i.test(d.family + ' ' + d.name);
+  const joySide = (d) => { const m = /^Joy-Con (?:2 )?\((L|R)\)/.exec(d.name || ''); return m ? (m[1] === 'L' ? 'left' : 'right') : null; };
+  // Joy-Con pairs as the service makes them (profile/switch/partners.rs), through any node: a chosen
+  // partner first (a choice works both ways), then the last partner, then the most recently
+  // connected waiting half (here: the later in the list).
+  function pairJoycons() {
+    const joys = state.devices.filter(joySide);
+    const last = {};
+    for (const d of joys) if (d.pair_with) last[d.address] = d.pair_with;
+    for (const d of joys) d.pair_with = null;
+    const live = joys.filter((d) => d.connected && d.settings.joycon === 'pair');
+    const fits = (a, b) => joySide(a) !== joySide(b) && !a.pair_with && !b.pair_with;
+    const join = (a, b) => { a.pair_with = b.address; b.pair_with = a.address; };
+    for (const d of live) {
+      const p = live.find((x) => x.address === d.settings.joycon_partner);
+      if (p && fits(d, p) && (!p.settings.joycon_partner || p.settings.joycon_partner === d.address)) join(d, p);
+    }
+    for (const d of live) {
+      if (d.pair_with || d.settings.joycon_partner || live.some((y) => y.settings.joycon_partner === d.address)) continue;
+      const ok = live.filter((x) => fits(d, x) && !x.settings.joycon_partner && !live.some((y) => y !== d && y.settings.joycon_partner === x.address));
+      const pick = ok.find((x) => x.address === last[d.address]) || ok[ok.length - 1];
+      if (pick) join(d, pick);
+    }
+    let next = 30;
+    for (const d of joys) {
+      const mate = d.pair_with && state.devices.find((x) => x.address === d.pair_with);
+      d.label = d.settings.name || (mate ? (/^Joy-Con 2/.test(d.name + mate.name) ? 'Joy-Con 2 (L) + (R)' : 'Joy-Con (L) + (R)') : d.name);
+      if (d.connected && !d.busid) d.busid = '1-' + next++;
+      if (mate && joySide(d) === 'left') d.busid = mate.busid;
+      if (!d.connected) d.busid = null;
+      d.joycon = { side: joySide(d), choices: joys.filter((x) => joySide(x) !== joySide(d)).map((x) => ({ address: x.address, name: x.settings.name || x.name, connected: x.connected })) };
+    }
+  }
   function recompute() {
+    pairJoycons();
     const slots = settings.players.slots;
     state.players.slots = slots;
     const as = {};
     for (let i = 1; i <= slots; i++) as[i] = null;
-    const shown = state.devices.filter((d) => !(d.name === 'Joy-Con (L)' && d.settings.joycon === 'pair'));
+    const shown = state.devices.filter((d) => !(joySide(d) === 'left' && d.pair_with));
     for (const d of shown) {
       const p = Number(d.settings.player);
       if (p >= 1 && p <= slots && !as[p]) as[p] = d.address;
@@ -339,9 +375,12 @@ export function createBackend() {
           if (!(k in d.settings)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
           d.settings[k] = v;
         }
-        d.label = d.settings.name || (d.name.startsWith('Joy-Con') && d.settings.joycon === 'pair' ? 'Joy-Con (L) + (R)' : d.name);
-        const mate = d.pair_with && state.devices.find((x) => x.address === d.pair_with);
-        if (mate && 'joycon' in body) { mate.settings.joycon = body.joycon; mate.label = mate.settings.name || (body.joycon === 'pair' ? 'Joy-Con (L) + (R)' : mate.name); d.label = d.settings.name || (body.joycon === 'pair' ? 'Joy-Con (L) + (R)' : d.name); }
+        if (body.joycon_partner && (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(body.joycon_partner) || body.joycon_partner.toUpperCase() === d.address)) {
+          throw Object.assign(new Error('joycon_partner: must be empty (automatic) or the address of another Joy-Con'), { status: 400 });
+        }
+        if (!joySide(d)) d.label = d.settings.name || d.name;
+        // A Joy-Con's mode or partner applies at once: the pairs are made again.
+        if ('joycon' in body || 'joycon_partner' in body) { const was = d.pair_with; d.pair_with = null; const m = was && state.devices.find((x) => x.address === was); if (m) { m.pair_with = null; m.busid = null; } d.busid = null; }
         recompute();
         return { device: clone(d), applies: 'now' };
       }
@@ -546,7 +585,7 @@ export function createBackend() {
           .filter(([k]) => settings.advanced[k] !== fresh.advanced[k])
           .map(([k, label]) => ({ setting: 'advanced.' + k, label, from: settings.advanced[k], to: fresh.advanced[k] }));
         for (const k of Object.keys(settings)) settings[k] = fresh[k];
-        for (const d of state.devices) d.settings = { name: null, presentation: 'native', player: 'auto', joycon: 'pair' };
+        for (const d of state.devices) d.settings = { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '' };
         for (const nd of state.nodes) {
           nd.name = 'Node ' + nd.serial.slice(-4);
           nd.signal_offset_db = 0;

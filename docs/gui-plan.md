@@ -95,8 +95,8 @@ Signal, Network next; Settings and Log last. Home is the default page.
    then Enter". Progress shows each step (connecting, pairing, reading the device, presenting).
 5. **Set up** (only what the family needs, all skippable):
    - name (prefilled), player slot (next free), presentation (default for the family);
-   - Joy-Con: **single or pair** (if the other half is already paired, "Pair with Joy-Con (R)
-     on this node?" is the default);
+   - Joy-Con: **single or pair** (if the other half is already paired, "Pair with Joy-Con (R)?"
+     is the default, whichever node it's on);
    - keyboards and mice: nothing.
 6. Done screen: what was paired, how it's presented, "synced to 2 nodes", **Add another**.
 
@@ -118,16 +118,39 @@ Built 2026-12-16 without the undo (§6.4).
 
 ### 4.5 Joy-Con: single or pair
 - Per Joy-Con setting: **Pair with the other half** (default) or **Single, sideways**.
-- In the pair setting, choose **which half** pairs with which when there are several (by default
-  the first L and R on the same node). Pairing across nodes is offered once the network plan
-  allows it; for now it says "both halves must be on one node".
+- The two halves of a pair can be connected through **different nodes** (built 2026-12-16):
+  classic Joy-Cons page the shared Bluetooth address and the first node to answer wins, so the
+  halves of a set often land on different nodes, and a half can drop and come back through
+  another. The pair is one virtual device; each half's reports reach it from its own node, and
+  the host's output (rumble, player lights, subcommands) goes to each half through its own node.
+  A half that drops and comes back, through any node, rejoins its pair; while it's away the
+  other half keeps the device. Joy-Con pairs are never held by the grace period.
+- **Pair with** (per Joy-Con, shown when "Pair" is chosen; `joycon_partner`, built 2026-12-16):
+  **Automatic (the most recently connected)** (default), or any Joy-Con of the other side the
+  service knows, connected or remembered, labelled by name and short address and whether it's
+  connected. Below it: "Paired with Joy-Con (R) …00:D3, through Bedroom", or what it's waiting
+  for. The rule (`service/src/profile/switch/partners.rs`):
+  1. a chosen partner, its own or a Joy-Con's that chose it (a choice works both ways): it joins
+     only that one, if it's connected in pair mode and not waiting for or paired by choice with
+     a different one; if an automatic match has it, it takes that place and the displaced half
+     waits alone (or joins another by this rule);
+  2. automatic: the Joy-Con of the other side in pair mode that waits alone and has neither
+     chosen another nor been chosen by another; its last partner first, else the most recently
+     connected;
+  3. else it waits alone, as a pair device of one, for its partner to join it.
+  State: each Joy-Con in `GET /api/v1/state` has `pair_with` (its partner now, on any node) and
+  `joycon: {side: "left"|"right", choices: [{address, name, connected}]}`; the setting is
+  `PATCH /api/v1/devices/{addr}` `{"joycon_partner": "" | "AA:BB:CC:DD:EE:FF"}` (an address, not
+  its own; 400 otherwise).
 - Single sideways: SL/SR become shoulders, the stick turns 90°, presented as a Pro Controller
   (Steam: "Joy-Con (L)" layout) or Xbox 360, chosen in the presentation setting (built: the
   stick becomes the Xbox left stick, SL/SR the bumpers).
 - Same for Joy-Con 2.
-- Changing it takes effect **now**: the virtual device(s) are replaced (built 2026-12-16). Pair →
-  single: the pair device is unplugged and each half gets its own. Single → pair: each half is
-  presented as on connect, so the first makes a pair device and its partner joins it.
+- Changing the mode or the partner takes effect **now**: the virtual device(s) are replaced
+  (built 2026-12-16), on whichever nodes the halves are. Pair → single: the pair device is
+  unplugged, the half gets its own, and the other half waits alone (or joins another waiting
+  half by the rule). Single → pair: the half is presented as on connect, joining by the rule. A
+  new partner: the pair is split and both are presented again, so each pairs by the rule.
 
 ### 4.6 Add a node
 A blank board is flashed first (§4.7). Plug it in → Nodes shows "New node, not set up" → **Set up**: name/room, use the shared
@@ -182,6 +205,7 @@ Applies: now, conn (next connect), restart (node restart).
 | Presentation | D* | native (as itself / wired form) · Xbox 360 · passthrough | native for families, Xbox 360 for generics | now (a connected device is plugged in again in Windows, built 2026-12-16) |
 | Player slot | D | auto · 1-8 pinned | auto | now |
 | Joy-Con mode | D | pair · single | pair | now |
+| Joy-Con partner (pair mode) | D | automatic · a Joy-Con of the other side (address) | automatic | now |
 | Face button layout (Nintendo → Xbox) | D* | by position · by label | by position | now |
 | Stick dead zone | D* | 0-30 % | 0 (the host's own) | now |
 | Trigger as button threshold | D | 0-100 % | 50 % | now |
@@ -202,8 +226,8 @@ shown disabled, "Not built yet."
   `POST /api/v1/devices/{addr}/reconnect` → 202 `{"reconnecting": true}`, 404 if it isn't
   connected. The device's node thread removes its virtual USB device and exports a freshly built
   one (the current presentation and Joy-Con mode); either half of a Joy-Con pair rebuilds the
-  pair. For a game that lost the controller, or a stuck driver. The same rebuild runs by itself
-  for each connected device whose presentation, Joy-Con mode or pass-through changes (its own
+  pair (the other half by its own node, if it's on another). For a game that lost the controller, or a stuck driver. The same rebuild runs by itself
+  for each connected device whose presentation, Joy-Con mode or partner, or pass-through changes (its own
   setting or the defaults); devices the change doesn't affect are left alone.
 - **Reconnect Bluetooth** ("Drops the Bluetooth link so it connects again. Some controllers
   switch off instead; press their home button."): `POST /api/v1/devices/{addr}/reconnect-bluetooth`

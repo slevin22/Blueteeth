@@ -73,6 +73,36 @@ function presentation(d, set, single) {
     options: [['native', single ? 'As Joy-Con (sideways)' : 'As ' + own], ['xbox360', 'Xbox 360'], ['passthrough', 'Passthrough']] };
 }
 
+const short = (address) => '…' + String(address).slice(-5);
+
+// "Pair with": automatic, or one of the other-side Joy-Cons the service knows (connected or
+// remembered); and who it's paired with now, through which node.
+function partnerBox(st, d, set) {
+  const jc = d.joycon || { choices: [] };
+  const chosen = set.joycon_partner || '';
+  const mate = d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
+  const pick = jc.choices.find((c) => c.address === chosen);
+  let now;
+  if (mate) {
+    const through = mate.node ? nodeName(st, mate.node) : null;
+    now = 'Paired with ' + (mate.settings?.name || mate.name) + ' ' + short(mate.address) + (through ? ', through ' + through : '') + '.';
+  } else if (d.connected && chosen) {
+    const who = (pick ? pick.name : 'Joy-Con') + ' ' + short(chosen);
+    now = pick && pick.connected
+      ? 'Waiting for ' + who + ': it’s connected, but in single mode or paired by choice with another.'
+      : 'Waiting for ' + who + ' to connect.';
+  } else if (d.connected) {
+    now = 'Waiting for the other half to connect in pair mode.';
+  } else now = null;
+  return h('div', { class: 'partner' },
+    h('label', { for: 'jp', class: 'lbl block' }, 'Pair with'),
+    h('select', { id: 'jp', class: 'fld', onchange: (e) => patchDevice(d.address, { joycon_partner: e.target.value }) },
+      h('option', { value: '', selected: !chosen }, 'Automatic (the most recently connected)'),
+      jc.choices.map((c) => h('option', { value: c.address, selected: c.address === chosen },
+        c.name + ' ' + short(c.address) + (c.connected ? ' · connected' : ' · not connected')))),
+    now ? h('p', { class: 'sm nomar', role: 'status' }, now) : null);
+}
+
 const RECONNECT_HINT = 'Unplugs and plugs it back in, in Windows. Bluetooth stays connected.';
 const RECONNECT_BT_HINT = 'Drops the Bluetooth link so it connects again. Some controllers switch off instead; press their home button.';
 const BT_PHASE = {
@@ -171,7 +201,8 @@ function detail(st, d, features, weakDbm) {
           options: [['pair', 'One controller (pair)'], ['single', 'Two controllers (single)']] }),
         h('p', { class: 'note' }, single
           ? 'Each half is its own controller, held sideways: SL and SR become shoulder buttons. Each takes its own player slot.'
-          : 'Both halves act as one Pro Controller. Both must be on the same node for now.' + (d.pair_with ? ' Partner: ' + d.pair_with + '.' : ''))),
+          : 'Both halves act as one Pro Controller, through the same node or two.'),
+        single ? null : partnerBox(st, d, set)),
       joyPic(single)) : null,
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },

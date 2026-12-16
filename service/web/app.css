@@ -165,6 +165,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .cols{display:flex;flex-wrap:wrap;gap:24px}
 .colc{flex:1 1 280px;min-width:0}
 .joybox{display:flex;flex-wrap:wrap;gap:20px;align-items:center;padding:16px 18px;border-radius:12px;background:var(--raised)}
+.joybox>.grow{min-width:260px}
+.partner{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-width:420px}
+.partner .fld{width:100%}
 .trow{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;min-height:28px;border-bottom:1px solid var(--line)}
 .r84{width:60px;text-align:right}
 .sparkbox{padding:10px 12px;border-radius:12px;background:var(--page);margin-bottom:8px}
