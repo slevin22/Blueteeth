@@ -166,7 +166,8 @@ rpi-connect OTA code, Sming, the RP2350 datasheet §5.1.17 and the bootrom sourc
 
 ## Over Wi-Fi: open problem (2026-12-16)
 
-Updating over Wi-Fi is unreliable; the window warns about it (the Update button stays). Over
+Updating over Wi-Fi was unreliable, and the window warned about it until 2026-12-16 evening, when
+the warning was removed after the fixes below (0.11.24: 4 of 4 Wi-Fi updates confirmed). Over
 USB it works every time. What was found on node B, and what's fixed but not yet proven:
 
 - **Slow join after the restart.** The node tried WPA2, then WPA2/WPA3, then WPA3 (the

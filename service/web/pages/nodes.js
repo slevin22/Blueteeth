@@ -140,12 +140,11 @@ function cardUpdate(st, n) {
     h('span', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : 'muted') }, words[u.state] || u.text));
 }
 
-export const WIFI_UPDATE_RISK = 'Updating over Wi-Fi is broken right now: the node may not come back until it is plugged in by USB, and may roll back. Updating over USB works.';
 
-// An update that risks something (over Wi-Fi, or with devices connected that will drop) asks first, inline,
-// like Forget and Restart. Used here and on the Firmware page.
+// An update with devices connected (they drop while it restarts) asks first, inline, like Forget and
+// Restart. Used here and on the Firmware page.
 export function updateButton(n, label, busy) {
-  const risky = n.link === 'wifi' || n.devices > 0;
+  const risky = n.devices > 0;
   return h('button', { type: 'button', class: 'act solid', disabled: busy,
     onclick: () => { if (risky) { store.ui.updateAsk = n.serial; emit(); } else updateNode(n.serial); } }, label);
 }
@@ -154,7 +153,6 @@ export function updateAsk(st, n) {
   const name = n.name || 'this node';
   const wifi = n.link === 'wifi';
   const why = [];
-  if (wifi) why.push(WIFI_UPDATE_RISK);
   if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
   return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Update ' + name + (wifi ? ' over Wi-Fi' : '') + '?', 'aria-describedby': 'upd-why-' + n.serial },
     h('span', { id: 'upd-why-' + n.serial }, h('b', null, 'Update ' + name + ' to ' + availFor(st, n) + (wifi ? ' over Wi-Fi' : '') + '? '), why.join(' ')),
@@ -169,7 +167,6 @@ function backAsk(st, n) {
   const avail = availFor(st, n);
   const wifi = n.link === 'wifi';
   const why = ['It replaces ' + n.firmware + ' with older firmware: fixes and features added since ' + avail + ' stop working on this node until you update it again.'];
-  if (wifi) why.push(WIFI_UPDATE_RISK);
   if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
   return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Go back to ' + avail + ' on ' + name + '?', 'aria-describedby': 'back-why-' + n.serial },
     h('span', { id: 'back-why-' + n.serial }, h('b', null, 'Go back to ' + avail + ' on ' + name + '? '), why.join(' ')),
@@ -201,8 +198,6 @@ function updateSection(st, n) {
     boardUpdates(n) && !avail ? h('p', { class: 'sm muted' }, 'No node firmware ' + (n.board ? 'for the ' + n.board.name + ' ' : '') + 'to install on this PC.') : null,
     newer && !n.plugged_in ? notice('Connect the node, by USB or Wi-Fi, to update it.', 'info') : null,
     newer && n.plugged_in && tooOld ? notice('This node\'s firmware can\'t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see the Firmware page); after that, updates come from here.', 'info') : null,
-    // The Wi-Fi warning comes before the button, so it is next to it on a phone too.
-    newer && n.plugged_in && !tooOld && n.link === 'wifi' ? notice(WIFI_UPDATE_RISK, 'warn') : null,
     newer && n.plugged_in && !tooOld && st.firmware_signing && !st.firmware_signing.key && !isOlder(n.firmware, st.firmware_signing.first_signed) ? notice('Make a signing key first: run `' + st.firmware_signing.command + '` on this PC. This node takes only updates signed by it.', 'warn') : null,
     newer && n.plugged_in && !tooOld ? (updateAsk(st, n) || h('div', { class: 'wrap gap8' },
       updateButton(n, 'Update to ' + avail, running),

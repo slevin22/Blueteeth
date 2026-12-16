@@ -1,6 +1,6 @@
 import { store, emit, flashBoard, LAN, ONLY_HERE } from '../api.js';
-import { h, s, mark, notice, updateNotice, checkIcon, triIcon, nodeName, realNodes } from '../dom.js';
-import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, availFor, boardUpdates, WIFI_UPDATE_RISK } from './nodes.js';
+import { h, s, mark, notice, updateNotice, checkIcon, nodeName, realNodes } from '../dom.js';
+import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, availFor, boardUpdates } from './nodes.js';
 import { offlineText } from '../wifi.js';
 
 const STEPS = [
@@ -137,8 +137,6 @@ export default function firmware({ chip }) {
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
           h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
-          // Next to the button, so it is seen before updating, on a phone too.
-          can && n.link === 'wifi' ? h('span', { class: 'sm block warnt' }, triIcon(11), ' ' + WIFI_UPDATE_RISK) : null,
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
           : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
