@@ -19,4 +19,7 @@ bool radio_set_enabled(bool enabled);
 
 bool radio_enabled(void);
 
+// What radio_start() read from flash (get_tag result and value), for diagnostics.
+void radio_start_report(int *read, int *value);
+
 #endif

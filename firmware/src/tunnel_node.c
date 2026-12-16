@@ -380,10 +380,27 @@ static void tunnel_node_send_radio(void)
     tunnel_node_send(TUNNEL_TYPE_BLUETOOTH_STATE, 1, time_us_32());
 }
 
+void flash_bank_report(int *failures, int *last_error);
+
+static void tunnel_node_send_storage_report(void)
+{
+    int  read, value, failures, last_error;
+    char text[96];
+    radio_start_report(&read, &value);
+    flash_bank_report(&failures, &last_error);
+    if (failures == 0) {
+        return; // only worth a word when a settings write failed
+    }
+    snprintf(text, sizeof text, "storage: settings writes failed %d time(s) (last error %d); radio flag read %d value %d",
+             failures, last_error, read, value);
+    tunnel_node_send_log(TUNNEL_LOG_WARNING, text);
+}
+
 static void tunnel_node_on_sync(void)
 {
     tunnel_node_send_hello();
     tunnel_node_send_radio();
+    tunnel_node_send_storage_report();
 #if ROAMBA_OTA
     ota_service_reached(); // a new image on trial is working: keep it
 #endif

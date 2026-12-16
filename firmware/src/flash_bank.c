@@ -28,6 +28,25 @@ typedef struct {
     const uint8_t *page;
 } flash_bank_op_t;
 
+static void flash_bank_mutate(void *param);
+static int flash_bank_failures; // flash_safe_execute calls that didn't run
+static int flash_bank_last_error;
+
+static void flash_bank_run(flash_bank_op_t *op)
+{
+    int rc = flash_safe_execute(flash_bank_mutate, op, UINT32_MAX);
+    if (rc != PICO_OK) {
+        flash_bank_failures++;
+        flash_bank_last_error = rc;
+    }
+}
+
+void flash_bank_report(int *failures, int *last_error)
+{
+    *failures   = flash_bank_failures;
+    *last_error = flash_bank_last_error;
+}
+
 static void flash_bank_mutate(void *param)
 {
     const flash_bank_op_t *op = param;
@@ -57,7 +76,7 @@ static void flash_bank_erase(void *context, int bank)
         .erase  = true,
         .offset = PICO_FLASH_BANK_STORAGE_OFFSET + (uint32_t)(FLASH_BANK_SIZE * bank),
     };
-    flash_safe_execute(flash_bank_mutate, &op, UINT32_MAX);
+    flash_bank_run(&op);
 }
 
 static bool flash_bank_in_range(int bank, uint32_t offset, uint32_t size)
@@ -106,7 +125,7 @@ static void flash_bank_write(void *context, int bank, uint32_t offset, const uin
             .offset = PICO_FLASH_BANK_STORAGE_OFFSET + page_at,
             .page   = page_data,
         };
-        flash_safe_execute(flash_bank_mutate, &op, UINT32_MAX);
+        flash_bank_run(&op);
     }
 }
 
