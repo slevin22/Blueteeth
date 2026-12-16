@@ -13,6 +13,10 @@
 //!   is told to fade out its connect animation (as Linux does), and the
 //!   host's last output is sent again once that has had time to finish, so
 //!   the lightbar and player LEDs end up as the host set them.
+//! - **Player number:** when the player slot is given or changes, the
+//!   player LEDs and light bar show it ([`player_leds`],
+//!   [`super::lightbar`]), sent again after the connect animation; the
+//!   host's own output, sent later, wins.
 //! - **Rumble:** SDL picks the rumble flag from the firmware version in
 //!   feature 0x20. Firmware before 2.36 (0x0224) ignores the newer flag, so
 //!   the service also sets the older one unless it knows the firmware is new
@@ -98,14 +102,21 @@ mod report {
 #[rustfmt::skip]
 mod output {
     pub const VALID_FLAG0       : usize = 1;
+    pub const VALID_FLAG1       : usize = 2;
     pub const WEAK_MOTOR        : usize = 3;
     pub const STRONG_MOTOR      : usize = 4;
     pub const VALID_FLAG2       : usize = 39;
     pub const LIGHTBAR_SETUP    : usize = 42;
+    pub const PLAYER_LEDS       : usize = 44;
+    /// Red, green, blue.
+    pub const LIGHTBAR          : usize = 45;
     /// valid_flag0: compatible vibration (the older rumble flag), and
     /// haptics select, which older firmware wants with it.
     pub const RUMBLE_V1         : u8 = 0x01;
     pub const HAPTICS_SELECT    : u8 = 0x02;
+    /// valid_flag1: lightbar colour; player LEDs.
+    pub const LIGHTBAR_COLOUR   : u8 = 0x04;
+    pub const PLAYER_INDICATOR  : u8 = 0x10;
     /// valid_flag2: lightbar setup; and compatible vibration v2.
     pub const SETUP_LIGHTBAR    : u8 = 0x02;
     pub const RUMBLE_V2         : u8 = 0x04;
@@ -126,6 +137,12 @@ const ANIMATION: Duration = Duration::from_millis(3500);
 const SWITCH_RETRY: Duration = Duration::from_secs(1);
 /// Bluetooth CRC at the end of feature answers: cleared for USB.
 const CRC_LEN: usize = 4;
+
+/// The player LEDs (bits 0-4, left to right) for player slots 1-8: a PS5's
+/// patterns for 1-4 (centre; inner two; outer two and centre; all but the
+/// centre), then all five, the outer two, the inner three, and the left
+/// four.
+const PLAYER_LEDS: [u8; 8] = [0x04, 0x0A, 0x15, 0x1B, 0x1F, 0x11, 0x0E, 0x0F];
 
 /// Feature writes dropped with a log line: pairing, firmware update.
 const NEVER_FORWARDED: [u8; 3] = [0x0A, 0xF4, 0xF5];
@@ -185,6 +202,9 @@ struct Shared {
     firmware: Option<Vec<u8>>,
     /// The host's last USB output report, as the host sent it.
     last_output: Option<Vec<u8>>,
+    /// The output showing the player number, once there is one: sent
+    /// again after the connect animation, before the host's.
+    player: Option<Vec<u8>>,
     /// Bluetooth output sequence number, 0-15.
     seq: u8,
 }
@@ -307,6 +327,7 @@ fn new_shared(dev: &DevConnected, outputs: Sender<Message>) -> Arc<Mutex<Shared>
         calibration: None,
         firmware: None,
         last_output: None,
+        player: None,
         seq: 0,
     }))
 }
@@ -399,9 +420,31 @@ impl Converter {
         }
         self.resent_after_animation = true;
         let mut shared = lock(&self.shared);
+        if let Some(usb) = shared.player.clone() {
+            shared.send(&usb);
+        }
         if let Some(usb) = shared.last_output.clone() {
             shared.send(&usb);
         }
+    }
+
+    /// Shows player number `slot` on the player LEDs ([`player_leds`]) and
+    /// as the light bar's colour ([`super::lightbar`]), touching nothing
+    /// else (rumble and triggers stay). Not as an Xbox 360 controller,
+    /// whose lights stay as the pad sets them. Returns whether it did.
+    pub fn show_player(&mut self, slot: u8) -> bool {
+        if self.xbox360 {
+            return false;
+        }
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[output::VALID_FLAG1] = output::LIGHTBAR_COLOUR | output::PLAYER_INDICATOR;
+        usb[output::PLAYER_LEDS] = player_leds(slot);
+        usb[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&super::lightbar(slot));
+        let mut shared = lock(&self.shared);
+        shared.send(&usb);
+        shared.player = Some(usb);
+        true
     }
 
     /// Sends an output that makes the pad send full reports and fades out
@@ -425,6 +468,11 @@ impl Converter {
 // =============================================================================
 // Helpers: conversion
 // =============================================================================
+
+/// The player LEDs for player slot `slot` (1-8; more shows 8's).
+pub fn player_leds(slot: u8) -> u8 {
+    PLAYER_LEDS[usize::from(slot.clamp(1, 8)) - 1]
+}
 
 /// Bluetooth 0x31 to USB 0x01.
 fn full_to_usb(bt: &[u8]) -> Vec<u8> {
@@ -842,6 +890,43 @@ mod tests {
         for id in [0x08, 0x0A, 0xF4, 0xF5] {
             handler.set_report(0, ReportType::Feature, id, &[id; 8]);
         }
+        assert!(sent(&rx).is_empty());
+    }
+
+    #[test]
+    fn a_player_slot_sets_the_player_leds_and_light_bar_after_the_animation_too() {
+        let (_device, mut converter, mut handler, rx) = built();
+        sent(&rx);
+        assert!(converter.show_player(3));
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        // Bluetooth byte = USB byte + 2. No rumble or trigger flags.
+        let bt = &reports[0];
+        assert_eq!(
+            (bt[3], bt[4], bt[41]),
+            (0, output::LIGHTBAR_COLOUR | output::PLAYER_INDICATOR, 0)
+        );
+        assert_eq!(bt[46], 0x15, "player 3: outer two and centre");
+        assert_eq!(&bt[47..50], &[0x00, 0xC0, 0x00], "green");
+        assert!(crc_ok(seed::OUTPUT, bt));
+        assert_eq!((player_leds(1), player_leds(8)), (0x04, 0x0F));
+        // After the connect animation: the player's output again, then the
+        // host's last, which wins.
+        handler.interrupt_out(OUT_ENDPOINT, &rumble(0, 0));
+        sent(&rx);
+        converter.connected = Instant::now().checked_sub(ANIMATION).unwrap();
+        let mut full = vec![0u8; 78];
+        full[0] = 0x31;
+        converter.input(&full).unwrap();
+        let again = sent(&rx);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0][46], 0x15);
+        assert_eq!(again[1][48], 0xFF, "the host's green");
+        // As an Xbox 360 controller the lights are left alone.
+        let (tx, rx) = mpsc::channel();
+        let (_device, mut xbox) = build_xbox360(&dualsense(DUALSENSE), tx).unwrap();
+        sent(&rx);
+        assert!(!xbox.show_player(1));
         assert!(sent(&rx).is_empty());
     }
 

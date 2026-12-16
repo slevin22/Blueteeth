@@ -10,7 +10,9 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
@@ -18,6 +20,7 @@ use serde_json::{json, Value};
 use super::settings::Config;
 use super::signal::SignalHistory;
 use super::time::rfc3339;
+use crate::players::{PinnedAway, Rules, SlotTable};
 use crate::profile::switch::gen2;
 use crate::profile::xbox360_option;
 use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
@@ -235,6 +238,15 @@ pub struct Model {
     /// Each device's own Bluetooth name as last seen, by address; kept in
     /// `device-names.toml` so a pinned device that is away can be named.
     pub remembered: BTreeMap<String, String>,
+    /// Each gamepad's player slot (`crate::players`), kept up to date as
+    /// devices come and go and the settings change.
+    pub players: SlotTable,
+    /// Devices away for their grace period (`crate::grace`): still players,
+    /// so a handoff between nodes doesn't cost a slot.
+    pub parked: BTreeSet<String>,
+    /// Counts changes to the slots; node threads compare it to show a
+    /// device's new number on its lights.
+    pub players_epoch: Arc<AtomicU64>,
 }
 
 // =============================================================================
@@ -586,8 +598,9 @@ impl Model {
         node.round_trip_us = None;
         let devs: Vec<u8> = node.devs.keys().copied().collect();
         for dev in devs {
-            self.device_disconnected(serial, dev);
+            self.mark_disconnected(serial, dev);
         }
+        self.settle_players();
     }
 
     /// A device is presented through a node (exported, or joined a pair).
@@ -598,7 +611,7 @@ impl Model {
             .iter()
             .any(|n| n.serial == serial && n.devs.contains_key(&dev.dev))
         {
-            self.device_disconnected(serial, dev.dev); // announced again
+            self.mark_disconnected(serial, dev.dev); // announced again
         }
         let address = address_text(&dev.address);
         // The same device can't be on two nodes at once; the newest wins.
@@ -629,6 +642,8 @@ impl Model {
             Some(old) => *old = state,
             None => self.devices.push(state),
         }
+        self.parked.remove(&address);
+        self.settle_players();
     }
 
     /// Remembers a device's own name. Returns whether it changed (so the
@@ -644,6 +659,12 @@ impl Model {
 
     /// A device left its node.
     pub fn device_disconnected(&mut self, serial: &str, dev: u8) {
+        self.mark_disconnected(serial, dev);
+        self.settle_players();
+    }
+
+    /// [`Self::device_disconnected`] without working the slots out again.
+    fn mark_disconnected(&mut self, serial: &str, dev: u8) {
         if let Some(device) = self.device_at(serial, dev) {
             device.connected = false;
             device.node = None;
@@ -697,6 +718,87 @@ impl Model {
                 device.battery = battery;
             }
         }
+    }
+}
+
+// =============================================================================
+// Public API: players
+// =============================================================================
+
+impl Model {
+    /// The player rules from the settings changed (or were first read).
+    pub fn set_player_rules(&mut self, rules: Rules) {
+        if self.players.set_rules(rules) {
+            self.players_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A device is away for its grace period (`parked`), or no longer is
+    /// (back, or the period is over). While parked it keeps its slot.
+    pub fn device_parked(&mut self, address: &str, parked: bool) {
+        let changed = if parked {
+            self.parked.insert(address.to_owned())
+        } else {
+            self.parked.remove(address)
+        };
+        if changed {
+            self.settle_players();
+        }
+    }
+
+    /// The player slot of the device at `address` (a Joy-Con pair's halves
+    /// share one), if it has one.
+    #[must_use]
+    pub fn player_slot(&self, address: &str) -> Option<u8> {
+        self.players.slot_of(address)
+    }
+
+    /// The player slot of the connected device exported on `busid`, if it
+    /// has one.
+    #[must_use]
+    pub fn player_slot_of_busid(&self, busid: &str) -> Option<u8> {
+        self.devices
+            .iter()
+            .filter(|d| d.connected && d.busid.as_deref() == Some(busid))
+            .find_map(|d| self.players.slot_of(&d.address))
+    }
+
+    /// Works out every player's slot again from the devices there are now.
+    fn settle_players(&mut self) {
+        let live = self.player_groups();
+        if self.players.update(&live) {
+            self.players_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The players there are now, as groups of addresses in the order the
+    /// devices first connected: each connected gamepad, the halves of a
+    /// Joy-Con pair (one virtual device) together, and gamepads away for
+    /// their grace period. Keyboards, mice and other devices without a
+    /// gamepad profile are never players.
+    fn player_groups(&self) -> Vec<Vec<String>> {
+        let mut groups: Vec<Vec<String>> = Vec::new();
+        let mut by_busid: HashMap<&str, usize> = HashMap::new();
+        for device in self.devices.iter().filter(|d| is_gamepad(d)) {
+            let address = device.address.clone();
+            if !device.connected {
+                if self.parked.contains(&device.address) {
+                    groups.push(vec![address]);
+                }
+                continue;
+            }
+            match device.busid.as_deref() {
+                Some(busid) => match by_busid.get(busid) {
+                    Some(&index) => groups[index].push(address),
+                    None => {
+                        by_busid.insert(busid, groups.len());
+                        groups.push(vec![address]);
+                    }
+                },
+                None => groups.push(vec![address]),
+            }
+        }
+        groups
     }
 }
 
@@ -790,6 +892,7 @@ impl Model {
             "busid": device.busid,
             "pair_with": self.pair_with(device).map(|d| d.address.clone()),
             "joycon": self.joycon_json(device, config),
+            "player_slot": self.players.slot_of(&device.address),
             "reports_per_s": device.reports.per_s(now),
             "latency_ms": device.latency_us.map(|us| (us / 100.0).round() / 10.0),
             "rssi": device
@@ -887,7 +990,7 @@ impl Model {
             },
             "nodes": nodes,
             "devices": devices,
-            "players": players_json(config, &self.remembered),
+            "players": self.players_json(config),
         })
     }
 
@@ -1128,34 +1231,131 @@ fn joycon_side(name: &str, vendor_id: u16, product_id: u16) -> Option<&'static s
     }
 }
 
-/// Player slots and the device pinned to each, from the settings.
-///
-/// `names` gives each assigned slot's device name: the owner's own name for
-/// it, else the one it was last seen with, else null.
-fn players_json(config: &Config, remembered: &BTreeMap<String, String>) -> Value {
-    let slots = config.settings.players.slots;
-    let mut assigned = serde_json::Map::new();
-    let mut names = serde_json::Map::new();
-    for slot in 1..=slots {
-        let key = slot.to_string();
-        let address = config
-            .devices
-            .iter()
-            .find(|(_, s)| s.player == key)
-            .map(|(address, _)| Value::String(address.clone()));
-        if let Some(Value::String(address)) = &address {
-            let custom = config
+/// Whether a device is a gamepad, and so a player: it has a gamepad
+/// profile (whether or not the owner passes it through).
+fn is_gamepad(device: &DeviceState) -> bool {
+    matches!(device.xbox360, "available" | "native")
+}
+
+impl Model {
+    /// The `players` object in the state: `slots`, `on_leave`,
+    /// `pinned_away`; `assigned`, the device pinned to each slot (from the
+    /// settings) and `names`, each pinned slot's device name (the owner's
+    /// own name for it, else the one it was last seen with, else null);
+    /// `live`, who has each slot now (see [`Self::live_slot_json`], null
+    /// when free); and `unnumbered`, players with no slot (more players
+    /// than slots), in connect order.
+    #[must_use]
+    pub fn players_json(&self, config: &Config) -> Value {
+        let slots = config.settings.players.slots;
+        let mut assigned = serde_json::Map::new();
+        let mut names = serde_json::Map::new();
+        let mut live = serde_json::Map::new();
+        let away = self.players.away_pins();
+        for slot in 1..=slots {
+            let key = slot.to_string();
+            let address = config
                 .devices
-                .get(address)
-                .and_then(|s| s.name.as_deref())
-                .map(str::trim)
-                .filter(|n| !n.is_empty());
-            let name = custom.or_else(|| remembered.get(address).map(String::as_str));
-            names.insert(key.clone(), name.map_or(Value::Null, |n| json!(n)));
+                .iter()
+                .find(|(_, s)| s.player == key)
+                .map(|(address, _)| address.clone());
+            if let Some(address) = &address {
+                names.insert(
+                    key.clone(),
+                    self.pinned_name(config, address)
+                        .map_or(Value::Null, |n| json!(n)),
+                );
+            }
+            let away_pin = away.iter().find(|(n, _)| *n == slot).map(|(_, a)| a);
+            live.insert(key.clone(), self.live_slot_json(config, slot, away_pin));
+            assigned.insert(key, address.map_or(Value::Null, Value::String));
         }
-        assigned.insert(key, address.unwrap_or(Value::Null));
+        let unnumbered: Vec<Value> = self
+            .players
+            .players()
+            .iter()
+            .filter(|p| p.slot.is_none())
+            .map(|p| {
+                json!({
+                    "address": p.address(),
+                    "name": self.player_name(config, p.address()),
+                    "connected": self.player_connected(&p.members),
+                })
+            })
+            .collect();
+        json!({
+            "slots": slots,
+            "on_leave": config.settings.players.on_leave,
+            "pinned_away": config.settings.players.pinned_away,
+            "assigned": assigned,
+            "names": names,
+            "live": live,
+            "unnumbered": unnumbered,
+        })
     }
-    json!({"slots": slots, "assigned": assigned, "names": names})
+
+    /// Who has `slot` now: `{address, addresses, name, connected, pinned,
+    /// held, lent_by}`. `address` is the player's (a Joy-Con pair's first
+    /// half), `addresses` all its devices; `connected` is false while it's
+    /// away for its grace period. A slot held for a pinned device that's
+    /// away (`away_pin`, with `pinned_away = hold`) has that device, not
+    /// connected, with `held` true. `lent_by` is the pinned device whose
+    /// slot an Auto player has while it's away (`lend`). Null when free.
+    fn live_slot_json(&self, config: &Config, slot: u8, away_pin: Option<&String>) -> Value {
+        let rules = self.players.rules();
+        let lend = rules.pinned_away == PinnedAway::Lend;
+        if let Some(player) = self.players.players().iter().find(|p| p.slot == Some(slot)) {
+            let pinned = player.members.iter().any(|a| rules.pin(a) == Some(slot));
+            return json!({
+                "address": player.address(),
+                "addresses": player.members,
+                "name": self.player_name(config, player.address()),
+                "connected": self.player_connected(&player.members),
+                "pinned": pinned,
+                "held": false,
+                "lent_by": away_pin.filter(|_| lend && !pinned),
+            });
+        }
+        match away_pin.filter(|_| !lend) {
+            Some(address) => json!({
+                "address": address,
+                "addresses": [address],
+                "name": self.pinned_name(config, address),
+                "connected": false,
+                "pinned": true,
+                "held": true,
+                "lent_by": null,
+            }),
+            None => Value::Null,
+        }
+    }
+
+    /// The name shown for a player: its device's label.
+    fn player_name(&self, config: &Config, address: &str) -> String {
+        self.devices
+            .iter()
+            .find(|d| d.address == address)
+            .map_or_else(|| address.to_owned(), |d| self.label(d, config))
+    }
+
+    /// Whether any of a player's devices is connected now.
+    fn player_connected(&self, members: &[String]) -> bool {
+        self.devices
+            .iter()
+            .any(|d| d.connected && members.contains(&d.address))
+    }
+
+    /// A pinned device's name: the owner's, else the one it was last seen
+    /// with.
+    fn pinned_name<'a>(&'a self, config: &'a Config, address: &str) -> Option<&'a str> {
+        let custom = config
+            .devices
+            .get(address)
+            .and_then(|s| s.name.as_deref())
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        custom.or_else(|| self.remembered.get(address).map(String::as_str))
+    }
 }
 
 // =============================================================================
@@ -1416,7 +1616,7 @@ mod tests {
         assert!(model.remember_name("AA:00:00:00:00:02", "DualSense"));
         assert!(!model.remember_name("AA:00:00:00:00:02", "DualSense"));
         assert!(model.remember_name("AA:00:00:00:00:02", "DualSense Edge"));
-        let players = players_json(&config, &model.remembered);
+        let players = model.players_json(&config);
         assert_eq!(players["names"]["1"], "Dad's pad");
         assert_eq!(players["names"]["2"], "DualSense Edge");
         assert_eq!(players["names"]["3"], Value::Null);
@@ -1439,7 +1639,7 @@ mod tests {
         config
             .patch_device("AA:00:00:00:00:02", &json!({"player": "7"}))
             .unwrap();
-        let players = players_json(&config, &BTreeMap::new());
+        let players = Model::default().players_json(&config);
         assert_eq!(players["slots"], 4);
         assert_eq!(players["assigned"]["1"], Value::Null);
         assert_eq!(players["assigned"]["2"], "AA:00:00:00:00:01");
@@ -1448,6 +1648,99 @@ mod tests {
             4,
             "7 is past the slots"
         );
+    }
+
+    #[test]
+    fn live_slots_follow_connects_pairs_and_the_grace_period() {
+        let mut config = Config::default();
+        let pinned = "AA:BB:CC:DD:EE:05";
+        config
+            .patch_device(pinned, &json!({"player": "4", "name": "Gran's pad"}))
+            .unwrap();
+        let mut model = Model::default();
+        model.set_player_rules(config.player_rules());
+        model.node_found("N1", Link::Usb);
+        let epoch = |m: &Model| m.players_epoch.load(Ordering::Relaxed);
+        let start = epoch(&model);
+        connect(
+            &mut model,
+            "N1",
+            &announced(0, 1, "Pro Controller", 0x2009),
+            "1-1",
+        );
+        connect(
+            &mut model,
+            "N1",
+            &announced(1, 2, "Joy-Con (L)", 0x2006),
+            "1-2",
+        );
+        connect(
+            &mut model,
+            "N1",
+            &announced(2, 3, "Joy-Con (R)", 0x2007),
+            "1-2",
+        );
+        connect(&mut model, "N1", &announced(3, 4, "Keyboard", 0), "1-3");
+        assert!(epoch(&model) > start);
+        let state = model.state_json(&config, &service(), Instant::now());
+        let slots: Vec<&Value> = state["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| &d["player_slot"])
+            .collect();
+        assert_eq!(slots, [&json!(1), &json!(2), &json!(2), &Value::Null]);
+        let players = &state["players"];
+        assert_eq!(
+            (&players["on_leave"], &players["pinned_away"]),
+            (&json!("keep"), &json!("hold"))
+        );
+        let live = &players["live"];
+        assert_eq!(
+            live["1"],
+            json!({"address": "AA:BB:CC:DD:EE:01", "addresses": ["AA:BB:CC:DD:EE:01"],
+                   "name": "Pro Controller", "connected": true, "pinned": false,
+                   "held": false, "lent_by": null})
+        );
+        assert_eq!(
+            live["2"]["addresses"],
+            json!(["AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:03"])
+        );
+        assert_eq!(live["2"]["name"], "Joy-Con (L) + (R)");
+        assert_eq!(live["3"], Value::Null);
+        assert_eq!(
+            live["4"],
+            json!({"address": pinned, "addresses": [pinned], "name": "Gran's pad",
+                   "connected": false, "pinned": true, "held": true, "lent_by": null})
+        );
+        assert_eq!(players["unnumbered"], json!([]));
+
+        // Away for its grace period: the Pro Controller keeps slot 1.
+        model.device_parked("AA:BB:CC:DD:EE:01", true);
+        model.device_disconnected("N1", 0);
+        assert_eq!(model.player_slot("AA:BB:CC:DD:EE:01"), Some(1));
+        assert_eq!(model.players_json(&config)["live"]["1"]["connected"], false);
+        model.device_parked("AA:BB:CC:DD:EE:01", false);
+        assert_eq!(model.player_slot("AA:BB:CC:DD:EE:01"), None);
+        assert_eq!(model.players_json(&config)["live"]["1"], Value::Null);
+
+        // Lent out: an Auto player in slot 4 says whose it is.
+        config
+            .patch_settings(&json!({"players": {"pinned_away": "lend"}}))
+            .unwrap();
+        model.set_player_rules(config.player_rules());
+        for dev in [5, 6, 7] {
+            connect(
+                &mut model,
+                "N1",
+                &announced(dev, dev + 1, "Pro Controller", 0x2009),
+                &format!("1-{dev}"),
+            );
+        }
+        assert_eq!(model.player_slot_of_busid("1-7"), Some(4));
+        let live = &model.players_json(&config)["live"];
+        assert_eq!(live["4"]["lent_by"], pinned);
+        assert_eq!(live["4"]["address"], "AA:BB:CC:DD:EE:08");
     }
 
     #[test]

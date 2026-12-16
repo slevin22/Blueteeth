@@ -50,6 +50,7 @@ impl Shared {
         let devices = config.devices.len();
         let nodes = config.nodes.len();
         let before = std::mem::replace(&mut *config, next).settings.roaming;
+        self.player_rules_changed(&config);
         info!(
             "window: settings reset to defaults ({devices} device(s) and {nodes} node(s) had their own); pairings, node keys and Wi-Fi setups kept"
         );

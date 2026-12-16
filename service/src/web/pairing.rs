@@ -1232,7 +1232,10 @@ impl Shared {
                 next.devices.remove(&text);
                 let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
                 match saved {
-                    Ok(()) => *config = next,
+                    Ok(()) => {
+                        *config = next;
+                        self.player_rules_changed(&config); // its pin is gone
+                    }
                     Err(e) => warn!("window: can't save the settings: {e}"),
                 }
             }

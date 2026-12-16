@@ -18,6 +18,8 @@
 //! - [`ota`]: sending a firmware update to a node over its tunnel.
 //! - [`grace`]: keeping a device's virtual USB device through a short gap
 //!   (a handoff between nodes, or a lost link).
+//! - [`players`]: player numbers: each gamepad's slot, and attaching
+//!   virtual devices in slot order.
 //! - [`web`]: the Roamba window: settings, live state, log lines and the
 //!   local web server for the page.
 
@@ -34,6 +36,7 @@ pub mod hid_report;
 pub mod latency;
 pub mod ota;
 pub mod passthrough;
+pub mod players;
 pub mod profile;
 pub mod report_requests;
 pub mod server;

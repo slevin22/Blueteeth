@@ -9,6 +9,9 @@
 //! - **Output:** USB report 0x05 (rumble, lightbar) becomes Bluetooth report
 //!   0x11 with its hw_control byte and CRC32, sent only when it changes. An
 //!   output at connect switches the pad to full reports.
+//! - **Player number:** the light bar takes the player slot's colour
+//!   ([`super::lightbar`]) when the slot is given or changes; the host's
+//!   own colour, sent later, wins.
 //! - **Features:** 0x02 (motion calibration) is built from the pad's own
 //!   Bluetooth 0x05, read with `GET_REPORT` at connect, and from ideal values
 //!   until then. 0x12 and 0x81 (addresses) are answered locally, 0xA3
@@ -96,6 +99,9 @@ const HW_CONTROL: u8 = 0xC0 | 4;
 /// Output valid flags: rumble, lightbar colour, lightbar blink.
 const VALID_ALL: u8 = 0x07;
 const VALID_RUMBLE: u8 = 0x01;
+const VALID_LIGHTBAR: u8 = 0x02;
+/// USB output offset of the light bar colour (red, green, blue).
+const LIGHTBAR_AT: usize = 6;
 /// USB output offsets of the right (weak) and left (strong) motors.
 const WEAK_MOTOR: usize = 4;
 const STRONG_MOTOR: usize = 5;
@@ -176,6 +182,9 @@ pub struct Converter {
     last_switch: Option<Instant>,
     /// Presented as an Xbox 360 controller, not the wired DS4.
     xbox360: bool,
+    /// The light bar colour Roamba gives the pad: its player slot's, else
+    /// dim blue.
+    lightbar: [u8; 3],
 }
 
 /// The virtual Xbox 360 controller's rumble, for a DS4 presented as one.
@@ -258,6 +267,7 @@ pub fn build(
         features,
         last_switch: None,
         xbox360: false,
+        lightbar: DEFAULT_LIGHTBAR,
     };
     converter.switch_to_full_reports(Instant::now());
     Ok((
@@ -291,6 +301,7 @@ pub fn build_xbox360(
         features: Arc::default(),
         last_switch: None,
         xbox360: true,
+        lightbar: DEFAULT_LIGHTBAR,
     };
     converter.switch_to_full_reports(Instant::now());
     Ok((device, converter))
@@ -374,12 +385,33 @@ impl Converter {
         let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
         usb[0] = report::USB_OUTPUT;
         usb[1] = VALID_ALL;
-        usb[6..9].copy_from_slice(&DEFAULT_LIGHTBAR);
+        usb[LIGHTBAR_AT..LIGHTBAR_AT + 3].copy_from_slice(&self.lightbar);
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
             report: output_to_bt(&usb),
         });
+    }
+
+    /// Shows player number `slot` as the light bar's colour
+    /// ([`super::lightbar`]), touching nothing else (rumble stays). Not as
+    /// an Xbox 360 controller, whose light bar stays as the pad sets it.
+    /// Returns whether it did.
+    pub fn show_player(&mut self, slot: u8) -> bool {
+        if self.xbox360 {
+            return false;
+        }
+        self.lightbar = super::lightbar(slot);
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[1] = VALID_LIGHTBAR;
+        usb[LIGHTBAR_AT..LIGHTBAR_AT + 3].copy_from_slice(&self.lightbar);
+        let _ = self.outputs.send(Message::OutputReport {
+            dev: self.dev,
+            report_type: 2,
+            report: output_to_bt(&usb),
+        });
+        true
     }
 }
 
@@ -665,6 +697,33 @@ mod tests {
         assert_eq!(&bt[..4], &[0x11, 0xC4, 0x00, 0x07]);
         assert_eq!(&bt[8..11], &DEFAULT_LIGHTBAR);
         assert!(crc_ok(seed::OUTPUT, bt));
+    }
+
+    #[test]
+    fn a_player_slot_sets_only_the_light_bar_colour() {
+        let (_device, mut converter, rx) = built();
+        sent(&rx); // the switch to full reports
+        assert!(converter.show_player(2));
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        // Light bar colour flag only: the motors aren't touched.
+        assert_eq!(
+            &reports[0][..11],
+            &[0x11, 0xC4, 0, VALID_LIGHTBAR, 0, 0, 0, 0, 0xC0, 0x00, 0x00]
+        );
+        assert!(crc_ok(seed::OUTPUT, &reports[0]));
+        // Asking again for full reports keeps the player's colour.
+        converter.last_switch = None;
+        converter.input(&[0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0]);
+        let reports = sent(&rx);
+        assert_eq!(reports[0][3], VALID_ALL);
+        assert_eq!(&reports[0][8..11], &[0xC0, 0x00, 0x00]);
+        // As an Xbox 360 controller the light bar is left alone.
+        let (tx, rx) = mpsc::channel();
+        let (_device, mut xbox) = build_xbox360(&ds4(), tx).unwrap();
+        sent(&rx);
+        assert!(!xbox.show_player(1));
+        assert!(sent(&rx).is_empty());
     }
 
     #[test]

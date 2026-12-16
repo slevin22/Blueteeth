@@ -43,6 +43,13 @@
 //! once. "Reconnect Bluetooth" has the node drop the link (firmware 0.11.1,
 //! `DEV_DROP`), and the disconnect that follows gets the grace period
 //! (`roamba::web::reconnect`).
+//!
+//! Each gamepad gets a player slot (`roamba::players`, kept in the window's
+//! model). When a device's slot is given or changes, its node's thread
+//! shows it on the device's own lights where the presentation has them
+//! (`Converter::show_player`). Virtual devices are attached a moment after
+//! they're exported, several at once in slot order, so XInput's numbers
+//! usually follow the slots.
 
 #![forbid(unsafe_code)]
 
@@ -66,6 +73,7 @@ use roamba::grace::{self, GraceBook, Relay};
 use roamba::hid_report::InputMap;
 use roamba::latency::{ClockSync, LatencyStats, Summary};
 use roamba::ota::{self, Updater};
+use roamba::players::AttachQueue;
 use roamba::profile::switch::partners::{Member, Partners};
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
@@ -111,6 +119,9 @@ const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
 /// How often devices in their grace period are checked for running out.
 const GRACE_CHECK: Duration = Duration::from_millis(250);
 
+/// How often virtual devices waiting to be attached are checked.
+const ATTACH_CHECK: Duration = Duration::from_millis(50);
+
 /// usbip-win2's command-line tool, where its installer puts it. Override
 /// with the `ROAMBA_USBIP` environment variable.
 const DEFAULT_USBIP: &str = r"C:\Program Files\USBip\usbip.exe";
@@ -126,6 +137,9 @@ struct Attach {
     usbip: Option<PathBuf>,
     /// usbip-win2's port for each attached bus ID, for detaching.
     ports: Arc<Mutex<HashMap<String, u8>>>,
+    /// Virtual devices waiting to be attached, in slot order
+    /// ([`run_attacher`]).
+    queue: Arc<Mutex<AttachQueue>>,
 }
 
 /// Command-line options.
@@ -240,52 +254,80 @@ fn address(bytes: &[u8; 6]) -> String {
         .join(":")
 }
 
+fn lock_queue(attach: &Attach) -> MutexGuard<'_, AttachQueue> {
+    attach.queue.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Attach {
-    /// Attaches `busid` in the background: usbip connects back to our server,
-    /// so this must not run on a thread the server needs.
+    /// Attaches `busid` shortly, on [`run_attacher`]'s thread: usbip
+    /// connects back to our server, so this must not run on a thread the
+    /// server needs.
     fn start(&self, busid: &str) {
-        let Some(usbip) = self.usbip.clone() else {
+        if self.usbip.is_none() {
             info!("{busid}: exported; attach with: usbip attach -r 127.0.0.1 -b {busid}");
             return;
+        }
+        lock_queue(self).push(busid, Instant::now());
+    }
+
+    /// Attaches `busid` to Windows now, waiting for usbip to finish.
+    fn attach_now(&self, busid: &str) {
+        let Some(usbip) = &self.usbip else {
+            return;
         };
-        let busid = busid.to_owned();
-        let ports = self.ports.clone();
-        thread::spawn(move || {
-            // --once: don't keep trying if the first attempt fails.
-            // --terse: print just the port, needed to detach.
-            let result = Command::new(&usbip)
-                .args([
-                    "attach",
-                    "-r",
-                    "127.0.0.1",
-                    "-b",
-                    &busid,
-                    "--once",
-                    "--terse",
-                ])
-                .output();
-            match result {
-                Ok(output) if output.status.success() => {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    match text.trim().parse::<u8>() {
-                        Ok(port) => {
-                            info!("{busid}: attached to Windows on port {port}");
-                            if let Ok(mut ports) = ports.lock() {
-                                ports.insert(busid, port);
-                            }
+        // --once: don't keep trying if the first attempt fails.
+        // --terse: print just the port, needed to detach.
+        let result = Command::new(usbip)
+            .args([
+                "attach",
+                "-r",
+                "127.0.0.1",
+                "-b",
+                busid,
+                "--once",
+                "--terse",
+            ])
+            .output();
+        match result {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                match text.trim().parse::<u8>() {
+                    Ok(port) => {
+                        info!("{busid}: attached to Windows on port {port}");
+                        if let Ok(mut ports) = self.ports.lock() {
+                            ports.insert(busid.to_owned(), port);
                         }
-                        Err(_) => warn!("{busid}: attached, but no port in {:?}", text.trim()),
                     }
+                    Err(_) => warn!("{busid}: attached, but no port in {:?}", text.trim()),
                 }
-                Ok(output) => warn!(
-                    "{busid}: usbip attach failed ({}): {} {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stdout).trim(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-                Err(e) => warn!("{busid}: can't run {}: {e}", usbip.display()),
             }
-        });
+            Ok(output) => warn!(
+                "{busid}: usbip attach failed ({}): {} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            Err(e) => warn!("{busid}: can't run {}: {e}", usbip.display()),
+        }
+    }
+}
+
+/// Attaches exported virtual devices to Windows, one at a time: those
+/// exported around the same time (service start, a node coming up) wait a
+/// moment together and go in player slot order, so XInput, which numbers
+/// controllers as they arrive, usually agrees (`roamba::players`). Runs for
+/// the life of the service.
+fn run_attacher(attach: &Attach, shared: &Shared) {
+    loop {
+        thread::sleep(ATTACH_CHECK);
+        let due =
+            lock_queue(attach).take_due(Instant::now(), |busid| shared.player_slot_of_busid(busid));
+        if due.len() > 1 {
+            debug!("attaching {} in slot order: {}", due.len(), due.join(", "));
+        }
+        for busid in due {
+            attach.attach_now(&busid);
+        }
     }
 }
 
@@ -299,6 +341,9 @@ impl Attach {
         let Some(usbip) = &self.usbip else {
             return;
         };
+        if lock_queue(self).remove(busid) {
+            debug!("{busid}: removed before it was attached");
+        }
         let port = self
             .ports
             .lock()
@@ -429,6 +474,11 @@ fn depart(
         grace.as_secs()
     );
     let address = held.address;
+    // Still a player while it's away: it keeps its slot.
+    options
+        .shared
+        .model()
+        .device_parked(&self::address(&address), true);
     let parked = Parked {
         node: node.to_owned(),
         dev,
@@ -492,6 +542,10 @@ fn reap_grace(server: &Server, options: &Options) {
                 "{}: didn't come back within the grace period",
                 address(&bytes)
             );
+            options
+                .shared
+                .model()
+                .device_parked(&address(&bytes), false);
             remove_device(
                 server,
                 &options.attach,
@@ -734,6 +788,35 @@ impl Presenting {
     }
 }
 
+/// Shows each presented device's player slot on its own lights when the
+/// slot is new to it (it has just connected, or its slot changed):
+/// `shown` is what each device was last given. Sent once, so a game that
+/// sets the lights afterwards wins (`Converter::show_player`).
+fn show_players(
+    node: &str,
+    presenting: &mut Presenting,
+    shown: &mut HashMap<u8, u8>,
+    shared: &Shared,
+) {
+    for (dev, (_, converter)) in &mut presenting.devices {
+        let Some((announced, _)) = presenting.announced.get(dev) else {
+            continue;
+        };
+        let Some(slot) = shared.player_slot(&address(&announced.address)) else {
+            shown.remove(dev);
+            continue;
+        };
+        if shown.insert(*dev, slot) == Some(slot) {
+            continue;
+        }
+        if converter.show_player(slot) {
+            info!("node {node} dev {dev}: player {slot}, shown on its lights");
+        } else {
+            debug!("node {node} dev {dev}: player {slot}");
+        }
+    }
+}
+
 /// Tells the window a device is presented.
 fn show_connected(
     options: &Options,
@@ -949,6 +1032,10 @@ fn run_session(
     let mut last_frame = Instant::now();
     // A firmware update being sent (docs/ota.md), alongside everything else.
     let mut update: Option<Updater> = None;
+    // The player slot each device's lights were given, and the slot table
+    // they're from (`None`: look again).
+    let mut shown_players: HashMap<u8, u8> = HashMap::new();
+    let mut players_epoch: Option<u64> = None;
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
@@ -1016,7 +1103,9 @@ fn run_session(
             for dev in &rebuild {
                 requests.forget(*dev);
                 latency.remove(dev);
+                shown_players.remove(dev); // a fresh device: show it again
             }
+            players_epoch = None;
             for dev in presenting.rebuild(server, options, node, &rebuild, &outputs) {
                 if let (Some((announced, _)), Some((_, converter))) =
                     (presenting.announced.get(&dev), presenting.devices.get(&dev))
@@ -1028,6 +1117,11 @@ fn run_session(
                     }
                 }
             }
+        }
+        let epoch = options.shared.players_epoch();
+        if players_epoch != Some(epoch) {
+            players_epoch = Some(epoch);
+            show_players(node, &mut presenting, &mut shown_players, &options.shared);
         }
         if now >= next_ping {
             options.shared.identity_tick(now);
@@ -1181,6 +1275,9 @@ fn run_session(
                 }
             }
             Ok(Message::DevConnected(dev)) => {
+                // Its lights are shown its player number once it's in.
+                shown_players.remove(&dev.dev);
+                players_epoch = None;
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
                 lock_joycons(&options.joycons).connected(dev.address);
@@ -1238,6 +1335,7 @@ fn run_session(
                 info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
                 presenting.disconnected(server, options, node, dev, reason);
                 options.shared.model().device_disconnected(node, dev);
+                shown_players.remove(&dev);
                 latency.remove(&dev);
                 requests.forget(dev);
             }
@@ -1537,6 +1635,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
         attach: Attach {
             usbip,
             ports: Arc::default(),
+            queue: Arc::default(),
         },
         stats,
         read_reports,
@@ -1612,6 +1711,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let reaping = (server.clone(), options.clone());
     thread::spawn(move || reap_grace(&reaping.0, &reaping.1));
+    let attaching = (options.attach.clone(), shared.clone());
+    thread::spawn(move || run_attacher(&attaching.0, &attaching.1));
     Shared::start_rooms(&shared);
 
     options.attach.clear_leftovers();
@@ -1645,6 +1746,7 @@ mod tests {
             attach: Attach {
                 usbip: None,
                 ports: Arc::default(),
+                queue: Arc::default(),
             },
             stats: false,
             read_reports: false,
@@ -1779,6 +1881,54 @@ mod tests {
             .patch_device(&address, patch)
             .unwrap();
         options.shared.presentation_changed();
+    }
+
+    #[test]
+    fn player_slots_reach_the_lights_once_per_change() {
+        let (server, options) = (Server::new(), options());
+        let (outputs, sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let mut shown = HashMap::new();
+        // Output goes through each device's relay thread: let it arrive.
+        let lights = |sent: &mpsc::Receiver<Message>| -> Vec<(u8, Vec<u8>)> {
+            thread::sleep(Duration::from_millis(100));
+            sent.try_iter()
+                .filter_map(|m| match m {
+                    Message::OutputReport { dev, report, .. } => Some((dev, report)),
+                    _ => None,
+                })
+                .collect()
+        };
+        connect(&mut presenting, &server, &options, &ds4(), &outputs);
+        let [left, right] = joycons();
+        connect(&mut presenting, &server, &options, &left, &outputs);
+        connect(&mut presenting, &server, &options, &right, &outputs);
+        lights(&sent);
+        show_players(NODE, &mut presenting, &mut shown, &options.shared);
+        // The DS4 is player 1 (its light bar goes blue), the pair 2.
+        let ds4_out: Vec<Vec<u8>> = lights(&sent)
+            .into_iter()
+            .filter(|(dev, _)| *dev == 0)
+            .map(|(_, r)| r)
+            .collect();
+        assert_eq!(ds4_out.len(), 1);
+        assert_eq!(&ds4_out[0][8..11], &[0x00, 0x00, 0xC0], "player 1: blue");
+        assert_eq!(shown, HashMap::from([(0, 1), (1, 2), (2, 2)]));
+        // Nothing changed: nothing sent.
+        show_players(NODE, &mut presenting, &mut shown, &options.shared);
+        assert!(lights(&sent).is_empty());
+        // Pinned to 3: shown again, once.
+        let address = roamba::web::model::address_text(&ds4().address);
+        let mut config = options.shared.config();
+        config
+            .patch_device(&address, &json!({"player": "3"}))
+            .unwrap();
+        options.shared.player_rules_changed(&config);
+        drop(config);
+        show_players(NODE, &mut presenting, &mut shown, &options.shared);
+        let out = lights(&sent);
+        assert_eq!(out.len(), 1);
+        assert_eq!(&out[0].1[8..11], &[0x00, 0xC0, 0x00], "player 3: green");
     }
 
     #[test]

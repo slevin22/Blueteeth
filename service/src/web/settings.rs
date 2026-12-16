@@ -495,7 +495,12 @@ impl Config {
                 }
             }
         }
-        let applies = device_applies(patch);
+        // Everything a device has applies at once: the name shows, a
+        // connected device whose presentation, Joy-Con mode or partner
+        // changes is unplugged and plugged in again, in Windows
+        // (`roamba::web::reconnect`), and a player number moves the device
+        // to its slot and sets its lights (`crate::players`).
+        let applies = Applies::Now;
         self.devices.insert(address.to_owned(), next.clone());
         Ok((next, applies))
     }
@@ -509,6 +514,21 @@ impl Config {
         next.check()?;
         self.settings = next;
         Ok(settings_applies(patch))
+    }
+
+    /// The rules player slots are given by (`crate::players`): the
+    /// `players` settings and each device's pinned slot.
+    #[must_use]
+    pub fn player_rules(&self) -> crate::players::Rules {
+        let p = &self.settings.players;
+        crate::players::Rules::from_settings(
+            p.slots,
+            &p.on_leave,
+            &p.pinned_away,
+            self.devices
+                .iter()
+                .map(|(address, s)| (address.as_str(), s.player.as_str())),
+        )
     }
 
     /// The name shown for a node.
@@ -762,27 +782,13 @@ impl DeviceSettings {
     }
 }
 
-/// The name shows at once, and a connected device whose presentation,
-/// Joy-Con mode or Joy-Con partner changes is unplugged and plugged in again at once, in
-/// Windows (`roamba::web::reconnect`); player numbers aren't used yet.
-fn device_applies(patch: &Value) -> Applies {
-    let keys: Vec<&str> = patch
-        .as_object()
-        .map(|o| o.keys().map(String::as_str).collect())
-        .unwrap_or_default();
-    if keys.contains(&"player") {
-        Applies::Stored
-    } else {
-        Applies::Now
-    }
-}
-
 /// The theme shows at once, and Wi-Fi nodes and their port within the
 /// service's 2-second check (the listener starts, stops or moves; a node on
 /// USB gets the new port at its next plug-in); the default presentation,
 /// Joy-Con mode and pass-through list apply at once (connected devices they
-/// change are unplugged and plugged in again, in Windows); report reading
-/// is used when a device next connects; the rest isn't used yet.
+/// change are unplugged and plugged in again, in Windows); the player
+/// settings move players between slots at once; report reading is used
+/// when a device next connects; the rest isn't used yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
     let mut used_at_connect = false;
@@ -799,7 +805,8 @@ fn settings_applies(patch: &Value) -> Applies {
                         | "grace_s",
                     )
                     | ("advanced", "firmware_file" | "passthrough")
-                    | ("controllers", "presentation" | "joycon") => {}
+                    | ("controllers", "presentation" | "joycon")
+                    | ("players", "slots" | "on_leave" | "pinned_away") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
                     _ => used_now = false,
                 }
@@ -987,7 +994,7 @@ mod tests {
         let (a, _) = config.patch_device("A", &json!({"player": "1"})).unwrap();
         assert_eq!(a.player, "1");
         let (_, applies) = config.patch_device("B", &json!({"player": "1"})).unwrap();
-        assert_eq!(applies, Applies::Stored);
+        assert_eq!(applies, Applies::Now);
         assert_eq!(config.device("A").player, "auto", "B took player 1");
 
         let (named, applies) = config

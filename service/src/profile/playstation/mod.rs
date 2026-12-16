@@ -37,6 +37,20 @@ use crate::xbox360::{button, State};
 /// Sony's USB vendor ID.
 pub const SONY_VENDOR_ID: u16 = 0x054C;
 
+/// The light bar colour (red, green, blue) for player slots 1-8: a
+/// PlayStation's blue, red, green and pink, then yellow, cyan, purple and
+/// white.
+const LIGHTBAR: [[u8; 3]; 8] = [
+    [0x00, 0x00, 0xC0], // blue
+    [0xC0, 0x00, 0x00], // red
+    [0x00, 0xC0, 0x00], // green
+    [0xC0, 0x00, 0x60], // pink
+    [0xC0, 0xA0, 0x00], // yellow
+    [0x00, 0xC0, 0xC0], // cyan
+    [0x60, 0x00, 0xC0], // purple
+    [0xC0, 0xC0, 0xC0], // white
+];
+
 /// CRC32 seeds: the HIDP transaction header the CRC starts with (research §2).
 #[rustfmt::skip]
 pub mod seed {
@@ -51,6 +65,11 @@ pub mod seed {
 // =============================================================================
 // Public API
 // =============================================================================
+
+/// The light bar colour for player slot `slot` (1-8; more shows 8's).
+pub fn lightbar(slot: u8) -> [u8; 3] {
+    LIGHTBAR[usize::from(slot.clamp(1, 8)) - 1]
+}
 
 /// The CRC32 of a Bluetooth report: zlib's CRC-32 over `seed` and then
 /// `bytes` (the report from its ID, without the CRC itself).

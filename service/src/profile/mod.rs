@@ -165,6 +165,27 @@ impl Converter {
         }
     }
 
+    /// Shows player number `slot` (1-8) on the device's own player
+    /// indicator, where its presentation has one Roamba sets: a Switch
+    /// controller's player lights, a DualSense's player LEDs and light bar,
+    /// a DualShock 4's light bar. As an Xbox 360 controller (and for Wii U
+    /// Pro Controllers, always presented as one) the lights follow the
+    /// number Windows gives instead, and the rest have none. Returns
+    /// whether it showed it. Sent once per change: a game that sets the
+    /// lights afterwards wins.
+    pub fn show_player(&mut self, slot: u8) -> bool {
+        match self {
+            Self::Ds4(converter) => converter.show_player(slot),
+            Self::DualSense(converter) => converter.show_player(slot),
+            Self::Switch(converter) => converter.show_player(slot),
+            Self::Passthrough
+            | Self::Xbox(_)
+            | Self::Generic(_)
+            | Self::Steam(_)
+            | Self::Wii(_) => false,
+        }
+    }
+
     /// The device's battery charge in percent, where its profile knows it.
     pub fn battery(&self) -> Option<u8> {
         match self {
@@ -514,6 +535,33 @@ mod tests {
                     crate::xbox360::IN_ENDPOINT,
                     crate::xbox360::State::default().report().to_vec()
                 ))
+            );
+        }
+    }
+
+    #[test]
+    fn player_numbers_go_to_native_presentations_only() {
+        for (dev, native) in [
+            (dev(0x054C, 0x09CC, "Wireless Controller", &GAMEPAD), true),
+            (
+                dev(0x054C, 0x0CE6, "DualSense Wireless Controller", &GAMEPAD),
+                true,
+            ),
+            (dev(0x057E, 0x2009, "Pro Controller", &GAMEPAD), true),
+            (dev(0x057E, 0x2006, "Joy-Con (L)", &GAMEPAD), true),
+            (
+                dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD),
+                false,
+            ),
+            (dev(0x046D, 0xB35B, "Keyboard", &KEYBOARD), false),
+        ] {
+            let mut own = presented(&dev, false);
+            assert_eq!(own.converter.show_player(2), native, "{}", dev.name);
+            let mut xbox = presented(&dev, true);
+            assert!(
+                !xbox.converter.show_player(2),
+                "{}: Windows' number",
+                dev.name
             );
         }
     }

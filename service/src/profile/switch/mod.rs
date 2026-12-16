@@ -54,6 +54,10 @@ const JOYCON_R: u16 = 0x2007;
 /// The Pro Controller, over Bluetooth and USB.
 pub const PRO_CONTROLLER: u16 = 0x2009;
 
+/// The player lights (bits 0-3, light 1 first) for player slots 1-8, as a
+/// Switch shows them: 1-4 light the first n, 5-8 are its own patterns.
+const PLAYER_LIGHTS: [u8; 8] = [0x01, 0x03, 0x07, 0x0F, 0x09, 0x05, 0x0D, 0x06];
+
 /// Rumble that doesn't move the motors, for both actuators.
 pub const NEUTRAL_RUMBLE: [u8; 8] = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
 
@@ -173,6 +177,11 @@ pub fn role(dev: &DevConnected) -> Option<Role> {
         PRO_CONTROLLER => Some(Role::Whole),
         _ => None,
     }
+}
+
+/// The player lights for player slot `slot` (1-8; 0 or more shows 8's).
+pub fn player_lights(slot: u8) -> u8 {
+    PLAYER_LIGHTS[usize::from(slot.clamp(1, 8)) - 1]
 }
 
 /// The virtual wired Pro Controller for `dev` and its converter, or with
@@ -324,6 +333,19 @@ impl Converter {
     /// rejoins the presented controller it left, in the same role.
     pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Converter {
         Pair(self.pad.clone()).join(dev, self.role, outputs)
+    }
+
+    /// Shows player number `slot` on this controller's player lights
+    /// ([`player_lights`]; a Joy-Con pair's halves each show it). Not as an
+    /// Xbox 360 controller, whose lights follow the number Windows gives
+    /// it (see [`pro`]). Returns whether it did.
+    pub fn show_player(&mut self, slot: u8) -> bool {
+        let mut pad = lock(&self.pad);
+        if pad.is_xbox360() || !pad.holds(self.token) {
+            return false;
+        }
+        pad.show_player(self.role, player_lights(slot));
+        true
     }
 
     /// The Joy-Con pair this is part of, if it's a Joy-Con.

@@ -345,6 +345,16 @@ impl Pad {
             half.link.pump(now);
         }
     }
+
+    /// Sets the `role` controller's player lights to `lights` (bits 0-3
+    /// on), as the host's player lights subcommand would. The host's own
+    /// lights, sent later, win.
+    pub fn show_player(&mut self, role: Role, lights: u8) {
+        if let Some(half) = self.half_mut(role) {
+            half.link
+                .request_latest(sub::PLAYER_LIGHTS, &[lights & 0x0F]);
+        }
+    }
 }
 
 // =============================================================================
@@ -1155,6 +1165,32 @@ mod tests {
         }
         rig.run();
         assert!(rig.outputs(Role::Whole).is_empty());
+    }
+
+    #[test]
+    fn a_player_number_lights_the_half_it_is_shown_on() {
+        let mut rig = Rig::new(true);
+        rig.add(Role::Left, 1, 0x01, left_flash);
+        rig.add(Role::Right, 2, 0x02, right_flash);
+        rig.run();
+        rig.outputs(Role::Left);
+        rig.outputs(Role::Right);
+        rig.pad
+            .show_player(Role::Left, super::super::player_lights(3));
+        rig.pad
+            .pump(Role::Left, rig.now + Duration::from_millis(60));
+        rig.pad
+            .pump(Role::Right, rig.now + Duration::from_millis(60));
+        let out = rig.outputs(Role::Left);
+        assert_eq!((out[0][0], out[0][10], out[0][11]), (0x01, 0x30, 0x07));
+        assert!(
+            rig.outputs(Role::Right).is_empty(),
+            "its own number, its own call"
+        );
+        assert_eq!(
+            (1..=8).map(super::super::player_lights).collect::<Vec<_>>(),
+            [0x01, 0x03, 0x07, 0x0F, 0x09, 0x05, 0x0D, 0x06]
+        );
     }
 
     #[test]

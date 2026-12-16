@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
@@ -159,6 +159,9 @@ pub struct Shared {
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
+    /// The model's count of player slot changes ([`Model::players_epoch`]),
+    /// read without locking the model.
+    players_epoch: Arc<AtomicU64>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -176,12 +179,14 @@ impl Shared {
     /// Shared state with these settings, saved to `config_path`.
     #[must_use]
     pub fn new(config: Config, config_path: Option<PathBuf>, logs: Arc<LogRing>) -> Self {
-        let model = Model {
+        let mut model = Model {
             remembered: names_path(config_path.as_deref())
                 .map(|p| load_names(&p))
                 .unwrap_or_default(),
             ..Model::default()
         };
+        model.set_player_rules(config.player_rules());
+        let players_epoch = model.players_epoch.clone();
         Self {
             model: Mutex::new(model),
             node_outputs: Mutex::new(HashMap::new()),
@@ -197,6 +202,7 @@ impl Shared {
             room_wake: Mutex::new(None),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             presentation_epoch: AtomicU64::new(0),
+            players_epoch,
             config: Mutex::new(config),
             config_path,
             logs,
@@ -407,6 +413,33 @@ impl Shared {
         self.model()
             .node_bluetooth_state(serial, enabled, wanted)
             .then_some(Message::BluetoothSet { enabled: wanted })
+    }
+
+    /// The settings changed: the player slots follow the new rules (slot
+    /// count, the rules, pinned devices). Takes the settings already
+    /// locked, as the caller has them.
+    pub fn player_rules_changed(&self, config: &Config) {
+        self.model().set_player_rules(config.player_rules());
+    }
+
+    /// How many times the player slots have changed: node threads compare
+    /// it to show new numbers on the devices' lights.
+    #[must_use]
+    pub fn players_epoch(&self) -> u64 {
+        self.players_epoch.load(Ordering::Relaxed)
+    }
+
+    /// The player slot of the device at `address`, if it has one.
+    #[must_use]
+    pub fn player_slot(&self, address: &str) -> Option<u8> {
+        self.model().player_slot(address)
+    }
+
+    /// The player slot of the connected device exported on `busid`, if it
+    /// has one: the order virtual devices are attached in.
+    #[must_use]
+    pub fn player_slot_of_busid(&self, busid: &str) -> Option<u8> {
+        self.model().player_slot_of_busid(busid)
     }
 
     /// Whether the settings ask for every report to be read at connect.

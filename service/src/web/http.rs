@@ -416,6 +416,7 @@ impl Window {
             return answer;
         }
         *config = next;
+        self.shared.player_rules_changed(&config);
         info!("window: settings of {address} changed ({})", keys(&patch));
         // Connected devices whose presentation changed are rebuilt now.
         self.shared.presentation_changed();
@@ -441,6 +442,7 @@ impl Window {
             return answer;
         }
         let before = std::mem::replace(&mut *config, next).settings.roaming;
+        self.shared.player_rules_changed(&config);
         info!("window: settings changed ({})", keys(&patch));
         self.shared.presentation_changed();
         let answer = json!({ "settings": config.settings, "applies": applies });
@@ -1195,7 +1197,7 @@ mod tests {
         )));
         assert_eq!(device.status, 200);
         let device = body(&device);
-        assert_eq!(device["applies"], "stored");
+        assert_eq!(device["applies"], "now");
         assert_eq!(device["device"]["address"], "AA:BB:CC:DD:EE:01");
         assert_eq!(device["device"]["settings"]["player"], "1");
         let state = body(&answer(w.handle(&request(
