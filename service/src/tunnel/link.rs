@@ -3,8 +3,9 @@
 //!
 //! [`open`] gives a [`LinkReader`] and a [`LinkWriter`] for USB, which can
 //! live on different threads; [`from_streams`] gives the same pair over any
-//! byte stream (the tunnel over Wi-Fi, `net`). [`fence`] does the opening
-//! handshake, the same on both.
+//! byte stream (the tunnel over Wi-Fi, `net`); [`open_serial`] over a serial
+//! port (an ESP32 node behind a USB-serial chip, docs/esp32.md). [`fence`]
+//! does the opening handshake, the same on all of them.
 
 // =============================================================================
 // Imports
@@ -36,6 +37,10 @@ const TUNNEL_OUT: u8 = 0x03;
 const TUNNEL_IN: u8 = 0x83;
 const PACKET_SIZE: usize = 64;
 
+/// A serial node's line speed: the ESP32's console speed, which its boot
+/// messages also use (docs/esp32.md).
+pub const SERIAL_BAUD: u32 = 115_200;
+
 /// Reads return at least this often, so callers' deadlines are kept.
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -58,6 +63,9 @@ pub enum LinkError {
     /// The network link failed: the node went away or sent a bad record.
     #[error("Wi-Fi link: {0}")]
     Net(std::io::Error),
+    /// A serial port couldn't be opened or set up.
+    #[error("serial port: {0}")]
+    Serial(#[from] serialport::Error),
     /// Opening the device or claiming the interface failed.
     #[error("can't open the node: {0}")]
     Open(#[from] nusb::Error),
@@ -176,6 +184,40 @@ pub fn open(node: &nusb::DeviceInfo) -> Result<(LinkReader, LinkWriter), LinkErr
         .with_num_transfers(4)
         .with_read_timeout(READ_TIMEOUT);
     Ok(pair(Box::new(reader), Box::new(writer), false))
+}
+
+/// A serial node: a COM port (`COM9`) or device path (`/dev/ttyUSB0`)
+/// carrying plain tunnel frames, with the node's own text in between,
+/// which [`fence`] and the frame reader skip (protocol/tunnel.md §3).
+///
+/// DTR and RTS stay off: on ESP32 boards they drive the chip's reset and
+/// boot pins, so raising them would restart it or hold it in its loader.
+///
+/// Its errors read as USB ones: to the owner the node is on a USB cable.
+///
+/// # Errors
+/// [`LinkError::Serial`] if the port can't be opened.
+pub fn open_serial(port: &str) -> Result<(LinkReader, LinkWriter), LinkError> {
+    let mut reader = serialport::new(port, SERIAL_BAUD)
+        .timeout(READ_TIMEOUT)
+        .dtr_on_open(false)
+        .open()?;
+    reader.write_request_to_send(false)?;
+    let writer = reader.try_clone()?;
+    Ok(pair(Box::new(reader), Box::new(writer), false))
+}
+
+/// The USB serial number behind a serial port, when the system knows it
+/// (the USB-serial chip's own), so a serial node keeps one name.
+pub fn serial_port_number(port: &str) -> Option<String> {
+    serialport::available_ports()
+        .ok()?
+        .into_iter()
+        .find(|p| p.port_name.eq_ignore_ascii_case(port))
+        .and_then(|p| match p.port_type {
+            serialport::SerialPortType::UsbPort(usb) => usb.serial_number,
+            _ => None,
+        })
 }
 
 /// A tunnel over the network: plain tunnel bytes from `reader` and to

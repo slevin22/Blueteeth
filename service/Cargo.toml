@@ -89,6 +89,10 @@ if-addrs = "0.16.0"
 # trusted certificates; nothing is downloaded or run. Approved by the owner
 # 2026-12-16.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+# ESP32 nodes on USB, behind a USB-serial chip (docs/esp32.md): the tunnel
+# over a COM port. No libudev, so nothing extra to install on Linux (ports
+# are opened by name). Approved by the owner 2026-12-16.
+serialport = { version = "4.10.1", default-features = false }
 
 [profile.release]
 opt-level = 3

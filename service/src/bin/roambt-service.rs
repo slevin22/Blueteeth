@@ -2110,6 +2110,57 @@ fn wifi_only(serial: &str) -> bool {
     std::env::var("ROAMBT_WIFI_ONLY").is_ok_and(|list| list.split(',').any(|s| s.trim() == serial))
 }
 
+/// Serial ports to run as nodes (ESP32 boards behind a USB-serial chip,
+/// docs/esp32.md), from `ROAMBT_SERIAL_NODES`: a comma-separated list such
+/// as `COM9`. Only while ESP32 nodes are being tried out; nothing finds
+/// them by itself yet.
+fn serial_node_ports() -> Vec<String> {
+    std::env::var("ROAMBT_SERIAL_NODES")
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Starts a thread for each serial node not already running. Its name is
+/// the USB-serial chip's serial number, or the port if that's unknown.
+fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
+    for port in serial_node_ports() {
+        let serial = link::serial_port_number(&port).unwrap_or_else(|| port.clone());
+        let Some(stop) = claim(active, &serial, Link::Usb) else {
+            continue;
+        };
+        let (server, options, active) = (server.clone(), options.clone(), active.clone());
+        thread::spawn(move || {
+            // Shown only once it answers, so a board running something else
+            // (tried every scan) never flickers in the window.
+            let mut found = false;
+            let result = link::open_serial(&port)
+                .map_err(Box::<dyn Error>::from)
+                .and_then(|(mut reader, mut writer)| {
+                    let stats = link::fence(&mut reader, &mut writer)?;
+                    info!("node {serial}: found on {port}");
+                    found = true;
+                    options.shared.model().node_found(&serial, Link::Usb);
+                    run_fenced(&serial, (reader, writer), stats, &server, &options, &stop)
+                });
+            match result {
+                Ok(()) => info!("node {serial}: stopped"),
+                Err(e) if found => warn!("node {serial}: stopped: {e}"),
+                Err(e) => debug!("node {serial} on {port}: {e}"),
+            }
+            if found {
+                options.shared.model().node_stopped(&serial);
+            }
+            release_node(&active, &serial, &stop);
+        });
+    }
+}
+
 /// Starts a thread for each node not already running.
 fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
     let nodes = match link::find_nodes() {
@@ -2605,6 +2656,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         update_wifi_listener(&mut listening, &server, &options, &active);
         start_new_nodes(&server, &options, &active);
+        start_serial_nodes(&server, &options, &active);
         thread::sleep(NODE_SCAN_INTERVAL);
     }
 }
