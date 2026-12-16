@@ -417,8 +417,10 @@ bool net_link_send(const uint8_t *frame, size_t length)
         return false;
     }
     size_t record_length = length + NET_TAG_SIZE;
-    if (tcp_sndbuf(net_pcb) < 2 + record_length) {
-        return false; // the link is backed up; drop, as USB does when full
+    // The link is backed up (no buffer or too many queued segments): drop
+    // this frame, as USB does when full. Never a reason to close.
+    if (tcp_sndbuf(net_pcb) < 2 + record_length || tcp_sndqueuelen(net_pcb) + 2 >= TCP_SND_QUEUELEN) {
+        return false;
     }
     uint8_t nonce[12];
     net_nonce(net_tx_counter, nonce);
@@ -429,7 +431,14 @@ bool net_link_send(const uint8_t *frame, size_t length)
         return false;
     }
     net_tx_counter++;
-    if (tcp_write(net_pcb, net_record, 2 + record_length, TCP_WRITE_FLAG_COPY) != ERR_OK) {
+    err_t err = tcp_write(net_pcb, net_record, 2 + record_length, TCP_WRITE_FLAG_COPY);
+    if (err == ERR_MEM) {
+        // Out of memory for now. The record's counter is spent, though, so
+        // the service would fail to open the next one: reconnect cleanly.
+        net_close("out of send memory");
+        return false;
+    }
+    if (err != ERR_OK) {
         net_close("send failed");
         return false;
     }
