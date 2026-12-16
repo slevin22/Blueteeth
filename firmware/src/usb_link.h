@@ -40,6 +40,10 @@ bool usb_link_send(const uint8_t *frame, size_t length);
 // pings several times a second), so the Wi-Fi link should stay off.
 bool usb_link_service_present(void);
 
+// Troubleshooting (console "link wifi" / "link usb"): ignore the service on
+// USB until the next restart, so the tunnel goes over Wi-Fi.
+void usb_link_set_ignored(bool ignored);
+
 // Prints the tunnel's state and counts (console `usb`).
 void usb_link_print_status(void);
 

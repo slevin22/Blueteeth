@@ -48,6 +48,10 @@ static uint32_t                    usb_link_bytes_out;
 // (protocol/tunnel.md §3), so nothing piles up while no one is reading.
 static bool usb_link_active;
 static uint32_t usb_link_last_frame_ms; // when the service last sent a frame
+// "link wifi" on the console: the service's USB frames are dropped and none
+// are sent, so the node talks over Wi-Fi with its console still on USB.
+// RAM only; a restart ends it.
+static bool usb_link_ignored;
 
 // Outgoing frames, whole frames only. A ring: `queue_start` is the oldest
 // byte, `queue_used` how many are waiting.
@@ -106,7 +110,10 @@ static void usb_link_receive(void)
             bool           found = false;
             tunnel_frame_t frame;
             while (tunnel_reader_next(&usb_link_reader, &frame)) {
-                found           = true;
+                found = true;
+                if (usb_link_ignored) {
+                    continue;
+                }
                 usb_link_active        = true;
                 usb_link_last_frame_ms = to_ms_since_boot(get_absolute_time());
                 tunnel_node_on_frame(&frame);
@@ -195,8 +202,19 @@ void usb_link_start(void)
     async_context_set_work_pending(usb_link_context, &usb_link_worker);
 }
 
+void usb_link_set_ignored(bool ignored)
+{
+    usb_link_ignored = ignored;
+    if (ignored) {
+        usb_link_active = false;
+    }
+}
+
 bool usb_link_service_present(void)
 {
+    if (usb_link_ignored) {
+        return false;
+    }
     enum { USB_LINK_PRESENT_MS = 3000 };
     return usb_link_active &&
            to_ms_since_boot(get_absolute_time()) - usb_link_last_frame_ms < USB_LINK_PRESENT_MS;
@@ -204,6 +222,9 @@ bool usb_link_service_present(void)
 
 bool usb_link_send(const uint8_t *frame, size_t length)
 {
+    if (usb_link_ignored) {
+        return false;
+    }
     if (!usb_link_active || length > USB_LINK_QUEUE_SIZE - usb_link_queue_used) {
         return false;
     }

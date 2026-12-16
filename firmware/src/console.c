@@ -70,6 +70,7 @@ static const char CONSOLE_HELP[] =
     "  wifi forget          forget the stored network\n"
     "  wifi scan            list the 2.4 GHz networks the node can see\n"
     "  net                  tunnel-over-Wi-Fi status\n"
+    "  link wifi | link usb ignore the service on USB until restart (troubleshooting)\n"
 #endif
     "  reboot               restart the node\n";
 
@@ -213,6 +214,12 @@ static void console_execute(const char *line)
         }
     } else if (strcmp(line, "net") == 0) {
         net_link_print_status();
+    } else if (strcmp(line, "link wifi") == 0) {
+        usb_link_set_ignored(true);
+        printf("ignoring the service on USB until restart; the tunnel goes over Wi-Fi\n");
+    } else if (strcmp(line, "link usb") == 0) {
+        usb_link_set_ignored(false);
+        printf("the service on USB is used again\n");
     } else if (strcmp(line, "wifi forget") == 0) {
         wifi_forget();
         printf("Wi-Fi network forgotten\n");
