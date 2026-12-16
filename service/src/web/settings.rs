@@ -105,7 +105,8 @@ pub struct Roaming {
     pub handoff: bool,
 }
 
-/// Nodes over the network (proposed; plan §7).
+/// Nodes over the network (gui-plan §7.1). `wifi_nodes` and `port` are
+/// used; the rest is kept for later.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Network {
@@ -647,8 +648,11 @@ fn device_applies(patch: &Value) -> Applies {
     }
 }
 
-/// The theme shows at once; the pass-through list and report reading are
-/// used when a device next connects; the rest isn't used yet.
+/// The theme shows at once, and Wi-Fi nodes and their port within the
+/// service's 2-second check (the listener starts, stops or moves; a node on
+/// USB gets the new port at its next plug-in); the pass-through list and
+/// report reading are used when a device next connects; the rest isn't used
+/// yet.
 fn settings_applies(patch: &Value) -> Applies {
     let mut used_now = true;
     let mut used_at_connect = false;
@@ -656,7 +660,7 @@ fn settings_applies(patch: &Value) -> Applies {
         for (section, fields) in sections {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
-                    ("general", "theme") => {}
+                    ("general", "theme") | ("network", "wifi_nodes" | "port") => {}
                     ("advanced", "passthrough" | "read_reports") => used_at_connect = true,
                     _ => used_now = false,
                 }
@@ -731,6 +735,15 @@ mod tests {
             .patch_settings(&json!({"roaming": {"margin_db": 8}}))
             .unwrap();
         assert_eq!(applies, Applies::Stored);
+
+        let applies = config
+            .patch_settings(&json!({"network": {"wifi_nodes": true, "port": 47131}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Now);
+        let applies = config
+            .patch_settings(&json!({"network": {"wifi_nodes": false, "discovery": "manual"}}))
+            .unwrap();
+        assert_eq!(applies, Applies::Stored, "discovery isn't used yet");
     }
 
     #[test]

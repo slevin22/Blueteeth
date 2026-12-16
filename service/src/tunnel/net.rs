@@ -1,0 +1,1010 @@
+//! The tunnel over Wi-Fi (protocol/tunnel.md §8): the node's hello, the
+//! session keys, sealed records, and the listener nodes connect to.
+//!
+//! A node that was set up over USB (`NET_SETUP`) connects to the service's
+//! port and sends a 37-byte hello: `RMBA`, link version 1, its serial and a
+//! random nonce. The service answers with its own nonce; both make one key
+//! per direction with HMAC-SHA256 over both nonces. From then on each
+//! direction is a stream of records: a u16 LE length and ChaCha20-Poly1305
+//! ciphertext with its tag, the nonce being the record count. The plaintext
+//! is tunnel bytes, read with the same frame reader as USB.
+//!
+//! [`RecordRead`] and [`RecordWrite`] turn a TCP stream into plain tunnel
+//! bytes, so `link::from_streams` gives the same reader and writer as USB.
+//!
+//! Keys, nonces and session keys are never logged: the types holding them
+//! don't show them in `Debug`.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::fmt;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use hmac::{Hmac, Mac};
+use log::{debug, warn};
+use sha2::Sha256;
+use thiserror::Error;
+
+use super::frame::{MAX_PAYLOAD, OVERHEAD};
+use super::keys::KeyStore;
+use super::link::{self, LinkReader, LinkWriter};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// The first four bytes of a node's hello.
+pub const HELLO_MAGIC: [u8; 4] = *b"RMBA";
+/// The link version this code speaks.
+pub const LINK_VERSION: u8 = 1;
+/// A node's serial in its hello: its USB serial number, ASCII hex.
+pub const SERIAL_LEN: usize = 16;
+/// Each side's nonce.
+pub const NONCE_LEN: usize = 16;
+/// The node's hello: magic, version, serial, nonce.
+pub const HELLO_LEN: usize = 4 + 1 + SERIAL_LEN + NONCE_LEN;
+/// A node key and a session key.
+pub const KEY_LEN: usize = 32;
+/// The Poly1305 tag at the end of each record.
+pub const TAG_LEN: usize = 16;
+/// The most plaintext in one record: the largest frame. The node's buffer
+/// for one opened record is this size.
+pub const MAX_PLAINTEXT: usize = OVERHEAD + MAX_PAYLOAD;
+/// The largest record length: the largest frame plus the tag.
+pub const MAX_RECORD: usize = MAX_PLAINTEXT + TAG_LEN;
+/// How long a node has to send its hello.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The labels the two session keys are made with.
+const LABEL_NODE_TO_SERVICE: &[u8] = b"roamba n2s";
+const LABEL_SERVICE_TO_NODE: &[u8] = b"roamba s2n";
+
+/// Reads return at least this often, as on USB, so callers' deadlines are kept.
+const READ_TIMEOUT: Duration = Duration::from_millis(50);
+/// A write that can't finish in this long fails: the node is gone.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often the listener checks whether it should stop.
+const ACCEPT_POLL: Duration = Duration::from_millis(100);
+/// Connections still in their handshake at once; more are closed at once.
+const MAX_HANDSHAKES: usize = 8;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// Why a connection or record failed.
+#[derive(Debug, Error)]
+pub enum NetError {
+    /// The socket failed or the other end closed it.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// The hello doesn't start with `RMBA`.
+    #[error("not a Roamba node (bad hello)")]
+    BadMagic,
+    /// The hello's link version isn't one this code speaks.
+    #[error("link version {0} isn't supported (this service speaks 1)")]
+    BadVersion(u8),
+    /// The hello's serial isn't ASCII letters and digits.
+    #[error("the hello's serial isn't valid")]
+    BadSerial,
+    /// A record's length is outside what the protocol allows.
+    #[error("a record of {0} bytes is outside the allowed 16 to {MAX_RECORD}")]
+    BadLength(usize),
+    /// A record failed to open: wrong key, tampered, or out of order.
+    #[error("a record failed to open (wrong key?)")]
+    BadRecord,
+    /// The record counter ran out (after 2^64 records: never in practice).
+    #[error("record counter exhausted")]
+    CounterExhausted,
+    /// The system's random numbers aren't available.
+    #[error("no random numbers: {0}")]
+    Random(String),
+}
+
+/// A node's key: 32 random bytes, made by the service and given to the node
+/// over USB. `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NodeKey([u8; KEY_LEN]);
+
+/// A node's hello. `Debug` shows only the serial.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NodeHello {
+    /// The node's serial (its USB serial number).
+    pub serial: String,
+    /// The node's random nonce.
+    pub nonce: [u8; NONCE_LEN],
+}
+
+/// The two keys of one connection. `Debug` doesn't show them.
+pub struct SessionKeys {
+    node_to_service: [u8; KEY_LEN],
+    service_to_node: [u8; KEY_LEN],
+}
+
+/// Seals records in one direction, counting them for the nonce.
+pub struct Sealer {
+    cipher: ChaCha20Poly1305,
+    counter: u64,
+}
+
+/// Opens records in one direction, counting them for the nonce.
+pub struct Opener {
+    cipher: ChaCha20Poly1305,
+    counter: u64,
+}
+
+/// Plain tunnel bytes from a stream of records. A read returns
+/// [`ErrorKind::TimedOut`] when no whole record has arrived yet, and an error
+/// when the stream ends or a record is bad: the connection is then done.
+pub struct RecordRead<R> {
+    inner: R,
+    opener: Opener,
+    /// Received bytes not yet opened: at most one record and a bit.
+    raw: Vec<u8>,
+    /// Opened bytes not yet read.
+    plain: Vec<u8>,
+    /// How much of `plain` has been read.
+    plain_at: usize,
+    /// Set once the connection has failed; every later read fails.
+    broken: bool,
+}
+
+/// Tunnel bytes written as records: what is written is held until `flush`,
+/// then sealed as records of at most [`MAX_PLAINTEXT`] bytes.
+pub struct RecordWrite<W: Write> {
+    inner: W,
+    sealer: Sealer,
+    pending: Vec<u8>,
+}
+
+/// A node that has sent a valid hello and has a key here, waiting to be
+/// let in ([`Incoming::accept`]) or turned away (drop it).
+pub struct Incoming {
+    stream: TcpStream,
+    hello: NodeHello,
+    key: NodeKey,
+    peer: SocketAddr,
+}
+
+/// Listens for nodes on a TCP port, each connection on its own thread.
+/// Dropping it stops listening (connections already let in carry on).
+pub struct Listener {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn random<const N: usize>() -> Result<[u8; N], NetError> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|e| NetError::Random(e.to_string()))?;
+    Ok(bytes)
+}
+
+/// HMAC-SHA256(key, label ‖ node nonce ‖ service nonce).
+fn session_key(
+    key: &NodeKey,
+    label: &[u8],
+    node_nonce: &[u8; NONCE_LEN],
+    service_nonce: &[u8; NONCE_LEN],
+) -> [u8; KEY_LEN] {
+    // HMAC takes a key of any length, so this can't fail.
+    let Ok(mut mac) = <Hmac<Sha256> as KeyInit>::new_from_slice(&key.0) else {
+        return [0; KEY_LEN];
+    };
+    mac.update(label);
+    mac.update(node_nonce);
+    mac.update(service_nonce);
+    mac.finalize().into_bytes().into()
+}
+
+/// The 96-bit nonce: the record count (u64 LE), then four zero bytes.
+fn record_nonce(counter: u64) -> Nonce {
+    let mut nonce = [0; 12];
+    nonce[..8].copy_from_slice(&counter.to_le_bytes());
+    Nonce::from(nonce)
+}
+
+fn cipher(key: &[u8; KEY_LEN]) -> ChaCha20Poly1305 {
+    ChaCha20Poly1305::new(&Key::from(*key))
+}
+
+/// Reads exactly `buffer.len()` bytes by `deadline`, however slowly they
+/// come: a per-read timeout alone would let a slow sender hold the thread.
+fn read_exact_by(stream: &mut TcpStream, buffer: &mut [u8], deadline: Instant) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(ErrorKind::TimedOut, "no hello in time"));
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(&mut buffer[filled..]) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(count) => filled += count,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn invalid_data(error: NetError) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, error)
+}
+
+// =============================================================================
+// Public API: keys and the hello
+// =============================================================================
+
+impl NodeKey {
+    /// A key from its bytes.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// A new random key.
+    ///
+    /// # Errors
+    /// [`NetError::Random`] if the system has no random numbers.
+    pub fn generate() -> Result<Self, NetError> {
+        Ok(Self(random()?))
+    }
+
+    /// The key's bytes, to store or send over USB. Never log them.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for NodeKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NodeKey(..)")
+    }
+}
+
+impl fmt::Debug for NodeHello {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeHello")
+            .field("serial", &self.serial)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for SessionKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionKeys(..)")
+    }
+}
+
+/// Reads a node's hello.
+///
+/// # Errors
+/// [`NetError::BadMagic`], [`NetError::BadVersion`] or
+/// [`NetError::BadSerial`].
+pub fn parse_hello(bytes: &[u8; HELLO_LEN]) -> Result<NodeHello, NetError> {
+    let (magic, rest) = bytes.split_at(4);
+    if magic != HELLO_MAGIC {
+        return Err(NetError::BadMagic);
+    }
+    let (version, rest) = rest.split_at(1);
+    if version[0] != LINK_VERSION {
+        return Err(NetError::BadVersion(version[0]));
+    }
+    let (serial, nonce) = rest.split_at(SERIAL_LEN);
+    if !serial.iter().all(u8::is_ascii_alphanumeric) {
+        return Err(NetError::BadSerial);
+    }
+    Ok(NodeHello {
+        serial: String::from_utf8_lossy(serial).into_owned(),
+        nonce: nonce.try_into().map_err(|_| NetError::BadSerial)?,
+    })
+}
+
+/// A node's hello, as the node sends it (for tests and tools).
+///
+/// # Errors
+/// [`NetError::BadSerial`] if the serial isn't 16 ASCII letters and digits.
+pub fn encode_hello(serial: &str, nonce: &[u8; NONCE_LEN]) -> Result<[u8; HELLO_LEN], NetError> {
+    if serial.len() != SERIAL_LEN || !serial.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(NetError::BadSerial);
+    }
+    let mut hello = [0; HELLO_LEN];
+    hello[..4].copy_from_slice(&HELLO_MAGIC);
+    hello[4] = LINK_VERSION;
+    hello[5..5 + SERIAL_LEN].copy_from_slice(serial.as_bytes());
+    hello[5 + SERIAL_LEN..].copy_from_slice(nonce);
+    Ok(hello)
+}
+
+impl SessionKeys {
+    /// Both session keys, from the node's key and the two nonces.
+    #[must_use]
+    pub fn derive(
+        key: &NodeKey,
+        node_nonce: &[u8; NONCE_LEN],
+        service_nonce: &[u8; NONCE_LEN],
+    ) -> Self {
+        Self {
+            node_to_service: session_key(key, LABEL_NODE_TO_SERVICE, node_nonce, service_nonce),
+            service_to_node: session_key(key, LABEL_SERVICE_TO_NODE, node_nonce, service_nonce),
+        }
+    }
+
+    /// The key for records from the node (label `roamba n2s`).
+    #[must_use]
+    pub fn node_to_service(&self) -> &[u8; KEY_LEN] {
+        &self.node_to_service
+    }
+
+    /// The key for records to the node (label `roamba s2n`).
+    #[must_use]
+    pub fn service_to_node(&self) -> &[u8; KEY_LEN] {
+        &self.service_to_node
+    }
+}
+
+// =============================================================================
+// Public API: records
+// =============================================================================
+
+/// The length in a record's first two bytes, checked: at least the tag, at
+/// most [`MAX_RECORD`].
+///
+/// # Errors
+/// [`NetError::BadLength`] if it's outside those.
+pub fn record_length(prefix: [u8; 2]) -> Result<usize, NetError> {
+    let length = usize::from(u16::from_le_bytes(prefix));
+    if (TAG_LEN..=MAX_RECORD).contains(&length) {
+        Ok(length)
+    } else {
+        Err(NetError::BadLength(length))
+    }
+}
+
+impl Sealer {
+    /// A sealer with this session key, its counter at 0.
+    #[must_use]
+    pub fn new(key: &[u8; KEY_LEN]) -> Self {
+        Self {
+            cipher: cipher(key),
+            counter: 0,
+        }
+    }
+
+    /// One whole record (length and ciphertext) for `plain`.
+    ///
+    /// # Errors
+    /// [`NetError::BadLength`] if `plain` is over [`MAX_PLAINTEXT`], or
+    /// [`NetError::CounterExhausted`].
+    pub fn seal(&mut self, plain: &[u8]) -> Result<Vec<u8>, NetError> {
+        if plain.len() > MAX_PLAINTEXT {
+            return Err(NetError::BadLength(plain.len() + TAG_LEN));
+        }
+        let next = self
+            .counter
+            .checked_add(1)
+            .ok_or(NetError::CounterExhausted)?;
+        let sealed = self
+            .cipher
+            .encrypt(&record_nonce(self.counter), plain)
+            .map_err(|_| NetError::BadRecord)?;
+        self.counter = next;
+        let length = u16::try_from(sealed.len()).map_err(|_| NetError::BadLength(sealed.len()))?;
+        let mut record = Vec::with_capacity(2 + sealed.len());
+        record.extend_from_slice(&length.to_le_bytes());
+        record.extend_from_slice(&sealed);
+        Ok(record)
+    }
+}
+
+impl Opener {
+    /// An opener with this session key, its counter at 0.
+    #[must_use]
+    pub fn new(key: &[u8; KEY_LEN]) -> Self {
+        Self {
+            cipher: cipher(key),
+            counter: 0,
+        }
+    }
+
+    /// The plaintext of the next record's ciphertext (without its length).
+    ///
+    /// # Errors
+    /// [`NetError::BadLength`], [`NetError::BadRecord`] if it fails to open
+    /// (the counter then stays: the connection is done), or
+    /// [`NetError::CounterExhausted`].
+    pub fn open(&mut self, sealed: &[u8]) -> Result<Vec<u8>, NetError> {
+        if !(TAG_LEN..=MAX_RECORD).contains(&sealed.len()) {
+            return Err(NetError::BadLength(sealed.len()));
+        }
+        let next = self
+            .counter
+            .checked_add(1)
+            .ok_or(NetError::CounterExhausted)?;
+        let plain = self
+            .cipher
+            .decrypt(&record_nonce(self.counter), sealed)
+            .map_err(|_| NetError::BadRecord)?;
+        self.counter = next;
+        Ok(plain)
+    }
+}
+
+impl<R: Read> RecordRead<R> {
+    /// Reads records from `inner`, opening them with `key`. Give `inner` a
+    /// read timeout so reads return when nothing arrives.
+    pub fn new(inner: R, key: &[u8; KEY_LEN]) -> Self {
+        Self {
+            inner,
+            opener: Opener::new(key),
+            raw: Vec::new(),
+            plain: Vec::new(),
+            plain_at: 0,
+            broken: false,
+        }
+    }
+
+    /// Opens every whole record in `raw` into `plain`.
+    fn open_records(&mut self) -> Result<(), NetError> {
+        loop {
+            let Some(prefix) = self.raw.get(..2) else {
+                return Ok(());
+            };
+            let length = record_length([prefix[0], prefix[1]])?;
+            let Some(sealed) = self.raw.get(2..2 + length) else {
+                return Ok(());
+            };
+            let plain = self.opener.open(sealed)?;
+            self.raw.drain(..2 + length);
+            self.plain.extend_from_slice(&plain);
+        }
+    }
+
+    fn fail(&mut self, error: io::Error) -> io::Error {
+        self.broken = true;
+        error
+    }
+}
+
+impl<R: Read> Read for RecordRead<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.broken {
+            return Err(ErrorKind::NotConnected.into());
+        }
+        if self.plain_at == self.plain.len() {
+            self.plain.clear();
+            self.plain_at = 0;
+            let mut incoming = [0; 4096];
+            let count = match self.inner.read(&mut incoming) {
+                Ok(0) => {
+                    let closed =
+                        io::Error::new(ErrorKind::UnexpectedEof, "the node closed the link");
+                    return Err(self.fail(closed));
+                }
+                Ok(count) => count,
+                // Windows says TimedOut, others WouldBlock; LinkReader waits on TimedOut.
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => return Err(e),
+                Err(e) => return Err(self.fail(e)),
+            };
+            self.raw.extend_from_slice(&incoming[..count]);
+            if let Err(e) = self.open_records() {
+                return Err(self.fail(invalid_data(e)));
+            }
+            if self.plain.is_empty() {
+                return Err(ErrorKind::TimedOut.into()); // no whole record yet
+            }
+        }
+        let available = &self.plain[self.plain_at..];
+        let count = available.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&available[..count]);
+        self.plain_at += count;
+        Ok(count)
+    }
+}
+
+impl<W: Write> RecordWrite<W> {
+    /// Writes records to `inner`, sealed with `key`.
+    pub fn new(inner: W, key: &[u8; KEY_LEN]) -> Self {
+        Self {
+            inner,
+            sealer: Sealer::new(key),
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl<W: Write> Write for RecordWrite<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.pending.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut records = Vec::new();
+        for chunk in self.pending.chunks(MAX_PLAINTEXT) {
+            records.extend(self.sealer.seal(chunk).map_err(invalid_data)?);
+        }
+        self.pending.fill(0); // it may hold a secret (see LinkWriter::send_raw)
+        self.pending.clear();
+        self.inner.write_all(&records)?;
+        self.inner.flush()
+    }
+}
+
+// =============================================================================
+// Public API: connections
+// =============================================================================
+
+/// This computer's IPv4 address on the LAN: the one the system would send
+/// from to reach the internet. Nothing is sent (`192.0.2.1` is a
+/// documentation address). `None` if there is no route, or only loopback.
+#[must_use]
+pub fn lan_ipv4() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Reads a new connection's hello (within [`HANDSHAKE_TIMEOUT`]).
+///
+/// # Errors
+/// An I/O error or timeout, or a bad hello.
+pub fn read_hello(stream: &mut TcpStream) -> Result<NodeHello, NetError> {
+    let mut hello = [0; HELLO_LEN];
+    read_exact_by(stream, &mut hello, Instant::now() + HANDSHAKE_TIMEOUT)?;
+    parse_hello(&hello)
+}
+
+impl Incoming {
+    /// A connection whose hello was read and whose key was found.
+    #[must_use]
+    pub fn new(stream: TcpStream, hello: NodeHello, key: NodeKey, peer: SocketAddr) -> Self {
+        Self {
+            stream,
+            hello,
+            key,
+            peer,
+        }
+    }
+
+    /// The node's serial, from its hello.
+    #[must_use]
+    pub fn serial(&self) -> &str {
+        &self.hello.serial
+    }
+
+    /// Where it connected from.
+    #[must_use]
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+
+    /// Lets the node in: sends the service's nonce and gives the tunnel's
+    /// reader and writer, as `link::open` does for USB. Run `link::fence`
+    /// next, as for USB.
+    ///
+    /// # Errors
+    /// An I/O error, or no random numbers.
+    pub fn accept(self) -> Result<(LinkReader, LinkWriter), NetError> {
+        let service_nonce: [u8; NONCE_LEN] = random()?;
+        let keys = SessionKeys::derive(&self.key, &self.hello.nonce, &service_nonce);
+        let mut stream = self.stream;
+        stream.set_nodelay(true)?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        stream.write_all(&service_nonce)?;
+        stream.set_read_timeout(Some(READ_TIMEOUT))?;
+        let reader = RecordRead::new(stream.try_clone()?, keys.node_to_service());
+        let writer = RecordWrite::new(stream, keys.service_to_node());
+        Ok(link::from_streams(reader, writer))
+    }
+}
+
+impl fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Incoming")
+            .field("serial", &self.hello.serial)
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One connection: reads the hello and finds the key, then hands it on.
+fn greet(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    keys: &KeyStore,
+    handler: &(dyn Fn(Incoming) + Send + Sync),
+) {
+    let hello = match stream
+        .set_nonblocking(false)
+        .map_err(NetError::from)
+        .and_then(|()| read_hello(&mut stream))
+    {
+        Ok(hello) => hello,
+        Err(e) => {
+            warn!("Wi-Fi connection from {peer}: {e}; closed");
+            return;
+        }
+    };
+    let key = match keys.key(&hello.serial) {
+        Ok(Some(key)) => key,
+        Ok(None) => {
+            warn!(
+                "Wi-Fi connection from {peer} as node {}: no key for it here; \
+                 plug it in by USB once with Wi-Fi nodes on to set it up",
+                hello.serial
+            );
+            return;
+        }
+        Err(e) => {
+            warn!(
+                "Wi-Fi connection from {peer} as node {}: can't read its key: {e}",
+                hello.serial
+            );
+            return;
+        }
+    };
+    debug!("Wi-Fi connection from {peer}: node {}", hello.serial);
+    handler(Incoming::new(stream, hello, key, peer));
+}
+
+impl Listener {
+    /// Listens on `address`. Each connection gets a thread that reads its
+    /// hello and looks up its key in `keys` (closing it if either fails),
+    /// then calls `handler`, which lets it in or drops it.
+    ///
+    /// # Errors
+    /// If the address can't be bound (in use, or not allowed).
+    pub fn start(
+        address: SocketAddr,
+        keys: Arc<KeyStore>,
+        handler: Arc<dyn Fn(Incoming) + Send + Sync>,
+    ) -> io::Result<Self> {
+        let listener = TcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = thread::spawn(move || {
+            let greeting = Arc::new(AtomicUsize::new(0));
+            while !stopping.load(Ordering::Relaxed) {
+                let (stream, peer) = match listener.accept() {
+                    Ok(accepted) => accepted,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(ACCEPT_POLL);
+                        continue;
+                    }
+                    Err(e) => {
+                        warn!("Wi-Fi listener: {e}");
+                        thread::sleep(ACCEPT_POLL);
+                        continue;
+                    }
+                };
+                if greeting.fetch_add(1, Ordering::Relaxed) >= MAX_HANDSHAKES {
+                    greeting.fetch_sub(1, Ordering::Relaxed);
+                    warn!("Wi-Fi connection from {peer}: too many at once; closed");
+                    continue;
+                }
+                let (keys, handler, greeting) = (keys.clone(), handler.clone(), greeting.clone());
+                thread::spawn(move || {
+                    // The handshake count drops once the handler takes over.
+                    let counted = Arc::new(AtomicBool::new(true));
+                    let release = {
+                        let (counted, greeting) = (counted.clone(), greeting.clone());
+                        move || {
+                            if counted.swap(false, Ordering::Relaxed) {
+                                greeting.fetch_sub(1, Ordering::Relaxed);
+                            }
+                        }
+                    };
+                    let release_in_handler = release.clone();
+                    let wrapped = move |incoming: Incoming| {
+                        release_in_handler();
+                        handler(incoming);
+                    };
+                    greet(stream, peer, &keys, &wrapped);
+                    release();
+                });
+            }
+        });
+        Ok(Self {
+            address,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// The address it listens on (with the port given when started on 0).
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn to_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The test vectors in protocol/tunnel.md §8.1.
+    const KEY: [u8; 32] = {
+        let mut key = [0; 32];
+        let mut i = 0;
+        while i < 32 {
+            key[i] = i as u8;
+            i += 1;
+        }
+        key
+    };
+    const NODE_NONCE: [u8; 16] = [0xA0; 16];
+    const SERVICE_NONCE: [u8; 16] = [0xB0; 16];
+    const N2S: &str = "867785b9a452a5dd7a65020b6b22806485cdc57108cb8ed6c908c0125fbe576d";
+    const S2N: &str = "b7c143e598cf69f895a5f1a10dcab9d5cf0e8080e11bf8fa21d6951157c25111";
+    /// A PING frame (cookie 0x12345678, seq 0, timestamp 0).
+    const PLAIN: &str = "524d2000000004000000000078563412435d";
+    const RECORD_0: &str =
+        "22002682d549afe860438bbaf6ff3620fc3b93e0934865a60bb52e28f95484c5a2c7656f";
+    const RECORD_1: &str =
+        "2200e9a4c145fec7552ecddcef54266ff6c5a8c1b58f630955adbb57863ec1d330b35851";
+
+    #[test]
+    fn the_vectors_are_in_the_protocol_text() {
+        let text = include_str!("../../../protocol/tunnel.md");
+        for vector in [N2S, S2N, PLAIN, RECORD_0, RECORD_1, &to_hex(&KEY)] {
+            assert!(
+                text.contains(vector),
+                "{vector} missing from tunnel.md §8.1"
+            );
+        }
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231_case_2() {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(b"Jefe").unwrap();
+        mac.update(b"what do ya want for nothing?");
+        assert_eq!(
+            to_hex(&mac.finalize().into_bytes()),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn session_keys_match_the_vectors() {
+        let keys = SessionKeys::derive(&NodeKey::from_bytes(KEY), &NODE_NONCE, &SERVICE_NONCE);
+        assert_eq!(to_hex(keys.node_to_service()), N2S);
+        assert_eq!(to_hex(keys.service_to_node()), S2N);
+        assert_ne!(keys.node_to_service(), keys.service_to_node());
+        let other = SessionKeys::derive(&NodeKey::from_bytes(KEY), &SERVICE_NONCE, &NODE_NONCE);
+        assert_ne!(
+            other.node_to_service(),
+            keys.node_to_service(),
+            "order matters"
+        );
+    }
+
+    #[test]
+    fn records_match_the_vectors_and_count_their_nonces() {
+        let keys = SessionKeys::derive(&NodeKey::from_bytes(KEY), &NODE_NONCE, &SERVICE_NONCE);
+        let mut frames = crate::tunnel::frame::Reader::new();
+        frames.push(&hex(PLAIN));
+        assert_eq!(
+            frames.next_frame().unwrap().kind,
+            0x20,
+            "the plaintext is a PING frame"
+        );
+        let mut sealer = Sealer::new(keys.node_to_service());
+        let first = sealer.seal(&hex(PLAIN)).unwrap();
+        let second = sealer.seal(&hex(PLAIN)).unwrap();
+        assert_eq!(to_hex(&first), RECORD_0);
+        assert_eq!(to_hex(&second), RECORD_1);
+        assert_ne!(first, second, "the counter changes the nonce");
+
+        let mut opener = Opener::new(keys.node_to_service());
+        assert_eq!(opener.open(&first[2..]).unwrap(), hex(PLAIN));
+        assert_eq!(opener.open(&second[2..]).unwrap(), hex(PLAIN));
+    }
+
+    #[test]
+    fn records_out_of_order_or_tampered_fail() {
+        let key = [7; 32];
+        let mut sealer = Sealer::new(&key);
+        let first = sealer.seal(b"one").unwrap();
+        let second = sealer.seal(b"two").unwrap();
+        assert!(matches!(
+            Opener::new(&key).open(&second[2..]),
+            Err(NetError::BadRecord)
+        ));
+        for at in 2..first.len() {
+            let mut tampered = first.clone();
+            tampered[at] ^= 0x01;
+            assert!(
+                matches!(
+                    Opener::new(&key).open(&tampered[2..]),
+                    Err(NetError::BadRecord)
+                ),
+                "byte {at}"
+            );
+        }
+        assert!(
+            Opener::new(&[8; 32]).open(&first[2..]).is_err(),
+            "wrong key"
+        );
+        let mut opener = Opener::new(&key);
+        assert!(opener.open(&first[2..]).is_ok());
+        assert!(opener.open(&second[2..]).is_ok());
+    }
+
+    #[test]
+    fn record_lengths_are_checked() {
+        assert_eq!(record_length([16, 0]).unwrap(), 16);
+        assert_eq!(record_length(2078u16.to_le_bytes()).unwrap(), MAX_RECORD);
+        assert!(matches!(
+            record_length(2079u16.to_le_bytes()),
+            Err(NetError::BadLength(2079))
+        ));
+        assert!(record_length([15, 0]).is_err());
+        assert!(record_length([0xFF, 0xFF]).is_err());
+        assert!(Sealer::new(&[0; 32]).seal(&[0; MAX_PLAINTEXT]).is_ok());
+        assert!(Sealer::new(&[0; 32]).seal(&[0; MAX_PLAINTEXT + 1]).is_err());
+    }
+
+    #[test]
+    fn record_streams_read_across_splits_and_refuse_oversize() {
+        let key = [3; 32];
+        let mut sealer = Sealer::new(&key);
+        let mut stream = sealer.seal(b"hello ").unwrap();
+        stream.extend(sealer.seal(b"world").unwrap());
+        // One byte per read: every split point.
+        struct Drip(Vec<u8>, usize);
+        impl Read for Drip {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                match self.0.get(self.1) {
+                    Some(&b) if !buffer.is_empty() => {
+                        buffer[0] = b;
+                        self.1 += 1;
+                        Ok(1)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let mut reader = RecordRead::new(Drip(stream.clone(), 0), &key);
+        let mut got = Vec::new();
+        let mut buffer = [0; 3];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(n) => got.extend_from_slice(&buffer[..n]),
+                Err(e) if e.kind() == ErrorKind::TimedOut => {}
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, b"hello world");
+
+        let mut oversize = 2079u16.to_le_bytes().to_vec();
+        oversize.extend([0; 64]);
+        let mut reader = RecordRead::new(&oversize[..], &key);
+        assert_eq!(
+            reader.read(&mut buffer).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(
+            reader.read(&mut buffer).unwrap_err().kind(),
+            ErrorKind::NotConnected,
+            "a broken link stays broken"
+        );
+
+        let mut tampered = stream;
+        tampered[5] ^= 0x80;
+        let mut reader = RecordRead::new(&tampered[..], &key);
+        assert_eq!(
+            reader.read(&mut buffer).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn writes_are_sealed_on_flush_in_frame_sized_records() {
+        let key = [5; 32];
+        let mut writer = RecordWrite::new(Vec::new(), &key);
+        writer.write_all(&[1; MAX_PLAINTEXT + 10]).unwrap();
+        assert!(writer.inner.is_empty(), "held until flush");
+        writer.flush().unwrap();
+        let out = writer.inner.clone();
+        let first = record_length([out[0], out[1]]).unwrap();
+        assert_eq!(first, MAX_RECORD);
+        let rest = &out[2 + first..];
+        assert_eq!(record_length([rest[0], rest[1]]).unwrap(), 10 + TAG_LEN);
+        let mut reader = RecordRead::new(&out[..], &key);
+        let mut all = Vec::new();
+        let mut buffer = [0; 512];
+        while let Ok(n) = reader.read(&mut buffer) {
+            all.extend_from_slice(&buffer[..n]);
+        }
+        assert_eq!(all, vec![1; MAX_PLAINTEXT + 10]);
+    }
+
+    #[test]
+    fn hellos_are_parsed_and_checked() {
+        let nonce = [9; 16];
+        let bytes = encode_hello("E6614C311B7A8B2C", &nonce).unwrap();
+        assert_eq!(&bytes[..5], b"RMBA\x01");
+        let hello = parse_hello(&bytes).unwrap();
+        assert_eq!(hello.serial, "E6614C311B7A8B2C");
+        assert_eq!(hello.nonce, nonce);
+        assert!(!format!("{hello:?}").contains("09"), "no nonce in Debug");
+
+        let mut bad = bytes;
+        bad[0] = b'X';
+        assert!(matches!(parse_hello(&bad), Err(NetError::BadMagic)));
+        let mut bad = bytes;
+        bad[4] = 2;
+        assert!(matches!(parse_hello(&bad), Err(NetError::BadVersion(2))));
+        let mut bad = bytes;
+        bad[7] = b'/';
+        assert!(matches!(parse_hello(&bad), Err(NetError::BadSerial)));
+        assert!(encode_hello("SHORT", &nonce).is_err());
+    }
+
+    #[test]
+    fn secrets_stay_out_of_debug() {
+        let key = NodeKey::from_bytes([0xAB; 32]);
+        assert_eq!(format!("{key:?}"), "NodeKey(..)");
+        let keys = SessionKeys::derive(&key, &[0; 16], &[0; 16]);
+        assert_eq!(format!("{keys:?}"), "SessionKeys(..)");
+    }
+
+    #[test]
+    fn the_lan_address_is_never_loopback() {
+        if let Some(ip) = lan_ipv4() {
+            assert!(!ip.is_loopback());
+        }
+    }
+}

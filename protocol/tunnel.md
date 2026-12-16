@@ -341,3 +341,30 @@ reconnect from scratch, with fresh nonces, every time.
   without an address, 3 up, -1 failed, -2 network not found, -3 wrong password), rssi i8 (dBm,
   0 if unknown), IPv4 [4], net u8 (0 idle, 1 connecting, 2 handshake, 3 connected), ssid_len
   u8, ssid.
+
+### 8.1 Test vectors
+
+Known answers for the key derivation and the records, computed by the service
+(`service/src/tunnel/net.rs`, RustCrypto) and checked against OpenSSL. All hex.
+
+```text
+node key        000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+node nonce      a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
+service nonce   b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0
+n2s key         867785b9a452a5dd7a65020b6b22806485cdc57108cb8ed6c908c0125fbe576d
+s2n key         b7c143e598cf69f895a5f1a10dcab9d5cf0e8080e11bf8fa21d6951157c25111
+plaintext       524d2000000004000000000078563412435d
+record 0 (n2s)  22002682d549afe860438bbaf6ff3620fc3b93e0934865a60bb52e28f95484c5a2c7656f
+record 1 (n2s)  2200e9a4c145fec7552ecddcef54266ff6c5a8c1b58f630955adbb57863ec1d330b35851
+```
+
+The plaintext is a `PING` frame (seq 0, timestamp 0, cookie `0x12345678`). Records 0 and 1 are
+that same plaintext sealed with the n2s key as the node's first and second records (counter 0
+and 1), length prefix included: the same plaintext gives different ciphertext because the
+counter is the nonce.
+
+Notes on the service side (clarifications, not format changes): it seals each frame as its own
+record, never more than one largest frame (2062 bytes) of plaintext per record, which is what
+the node's buffer holds. It closes a connection that sends nothing for 5 s once open (the node
+answers its `PING`s every 200 ms), and refuses a connection from a node that is already
+connected, by USB or Wi-Fi.

@@ -14,12 +14,14 @@
 // Imports
 // =============================================================================
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use crate::profile::Choices;
-use crate::tunnel::message::DevConnected;
+use crate::tunnel::message::{DevConnected, Message};
 
 pub mod assets;
 pub mod http;
@@ -30,16 +32,38 @@ pub mod time;
 pub mod token;
 
 use logs::LogRing;
-use model::{address_text, Model};
+use model::{address_text, Link, Model};
 use settings::Config;
 
 // =============================================================================
 // Types
 // =============================================================================
 
+/// The first firmware that takes `WIFI_SETUP`.
+pub const WIFI_SETUP_FIRMWARE: [u8; 3] = [0, 8, 2];
+
+/// Why a message for a node's Wi-Fi wasn't sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NodeWifiError {
+    /// The node isn't connected by USB (Wi-Fi is set up only over USB).
+    #[error("Plug the node into this PC by USB to set up Wi-Fi")]
+    NotOnUsb,
+    /// The node hasn't said `HELLO` yet.
+    #[error("The node hasn't said which firmware it runs yet; try again in a moment")]
+    FirmwareUnknown,
+    /// The node's firmware is too old.
+    #[error(
+        "This node's firmware ({}.{}.{}) can't set up Wi-Fi; update it to 0.8.2 or later",
+        .0[0], .0[1], .0[2]
+    )]
+    OldFirmware([u8; 3]),
+}
+
 /// Everything the window and the node threads share.
 pub struct Shared {
     model: Mutex<Model>,
+    /// Each running node's channel for frames to it, by serial.
+    node_outputs: Mutex<HashMap<String, Sender<Message>>>,
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
@@ -59,6 +83,7 @@ impl Shared {
     pub fn new(config: Config, config_path: Option<PathBuf>, logs: Arc<LogRing>) -> Self {
         Self {
             model: Mutex::new(Model::default()),
+            node_outputs: Mutex::new(HashMap::new()),
             config: Mutex::new(config),
             config_path,
             logs,
@@ -83,6 +108,43 @@ impl Shared {
     #[must_use]
     pub fn choices_for(&self, cli: &Choices, dev: &DevConnected) -> Choices {
         choices_for(&self.config(), cli, dev)
+    }
+
+    /// A node's thread is running: frames for it go to `outputs`.
+    pub fn node_attached(&self, serial: &str, outputs: Sender<Message>) {
+        self.outputs().insert(serial.to_owned(), outputs);
+    }
+
+    /// A node's thread stopped.
+    pub fn node_detached(&self, serial: &str) {
+        self.outputs().remove(serial);
+    }
+
+    fn outputs(&self) -> MutexGuard<'_, HashMap<String, Sender<Message>>> {
+        self.node_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sends a `WIFI_SETUP` to a node, if it's on USB with firmware that
+    /// takes it. The message (and the password in it) is dropped, zeroed,
+    /// once sent or refused.
+    ///
+    /// # Errors
+    /// [`NodeWifiError`] says why it wasn't sent.
+    pub fn send_wifi_setup(&self, serial: &str, message: Message) -> Result<(), NodeWifiError> {
+        let Some((Link::Usb, firmware)) = self.model().node_link(serial) else {
+            return Err(NodeWifiError::NotOnUsb);
+        };
+        let firmware = firmware.ok_or(NodeWifiError::FirmwareUnknown)?;
+        if firmware < WIFI_SETUP_FIRMWARE {
+            return Err(NodeWifiError::OldFirmware(firmware));
+        }
+        let outputs = self.outputs().get(serial).cloned();
+        match outputs.map(|o| o.send(message)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err(NodeWifiError::NotOnUsb), // it has just stopped
+        }
     }
 
     /// Whether the settings ask for every report to be read at connect.

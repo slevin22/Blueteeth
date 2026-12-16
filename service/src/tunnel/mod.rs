@@ -2,12 +2,17 @@
 //!
 //! - [`frame`]: frames, their checksum, and finding them in a byte stream.
 //! - [`message`]: the message payloads.
-//! - [`link`]: a node's USB tunnel: opening it, the opening handshake, and
-//!   sending and receiving frames.
+//! - [`link`]: a node's tunnel: opening it on USB, the opening handshake,
+//!   and sending and receiving frames.
+//! - [`net`]: the tunnel over Wi-Fi: the hello, session keys, sealed records
+//!   and the listener (§8).
+//! - [`keys`]: the nodes' keys for it, kept on this computer.
 //!
 //! `frame` and `message` do no I/O, and are tested against the shared vectors
 //! in `protocol/vectors.txt`, as is the firmware's C codec.
 
 pub mod frame;
+pub mod keys;
 pub mod link;
 pub mod message;
+pub mod net;

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use super::settings::Config;
 use crate::profile::switch::gen2;
-use crate::tunnel::message::{DevConnected, Transport};
+use crate::tunnel::message::{DevConnected, Transport, WifiStatus};
 
 // =============================================================================
 // Constants
@@ -51,13 +51,26 @@ pub struct Rate {
     per_s: f64,
 }
 
+/// How a node reaches the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// The USB cable.
+    Usb,
+    /// The encrypted tunnel over Wi-Fi.
+    Wifi,
+}
+
 /// One node.
 #[derive(Debug, Clone)]
 pub struct NodeState {
     /// USB serial number.
     pub serial: String,
-    /// On USB with a running tunnel.
+    /// Connected with a running tunnel, by USB or Wi-Fi.
     pub plugged_in: bool,
+    /// How it's connected now, or was last.
+    pub link: Link,
+    /// Its last `WIFI_STATUS`, if it ever sent one.
+    pub wifi: Option<WifiStatus>,
     /// Firmware version from its `HELLO`.
     pub firmware: Option<[u8; 3]>,
     /// Protocol version from its `HELLO`.
@@ -168,6 +181,8 @@ impl Model {
                 self.nodes.push(NodeState {
                     serial: serial.to_owned(),
                     plugged_in: false,
+                    link: Link::Usb,
+                    wifi: None,
                     firmware: None,
                     protocol: None,
                     max_devices: DEFAULT_MAX_DEVICES,
@@ -192,10 +207,12 @@ impl Model {
         self.device_mut(&address)
     }
 
-    /// A node was found on USB and its tunnel is being opened.
-    pub fn node_found(&mut self, serial: &str) {
+    /// A node was found (on USB, or connected over Wi-Fi) and its tunnel is
+    /// being opened.
+    pub fn node_found(&mut self, serial: &str, link: Link) {
         let node = self.node_mut(serial);
         node.plugged_in = true;
+        node.link = link;
         node.frames = Rate::default();
     }
 
@@ -205,6 +222,18 @@ impl Model {
         node.firmware = Some(firmware);
         node.protocol = Some(protocol);
         node.max_devices = max_devices;
+    }
+
+    /// A node sent its Wi-Fi state.
+    pub fn node_wifi(&mut self, serial: &str, status: WifiStatus) {
+        self.node_mut(serial).wifi = Some(status);
+    }
+
+    /// A node's firmware and how it's connected, while it's connected.
+    #[must_use]
+    pub fn node_link(&self, serial: &str) -> Option<(Link, Option<[u8; 3]>)> {
+        let node = self.nodes.iter().find(|n| n.serial == serial)?;
+        node.plugged_in.then_some((node.link, node.firmware))
     }
 
     /// A frame arrived from a node.
@@ -421,6 +450,8 @@ impl Model {
                     "frames_per_s": n.frames.per_s(now),
                     "dropped": n.dropped,
                     "round_trip_ms": n.round_trip_us.map(micros_to_ms),
+                    "link": link_text(n.link),
+                    "wifi": n.wifi.as_ref().map(wifi_json),
                 })
             })
             .collect();
@@ -438,6 +469,7 @@ impl Model {
                 "signal": false,
                 "network": false,
                 "flashing": false,
+                "wifi_setup": true,
             },
             "nodes": nodes,
             "devices": devices,
@@ -466,6 +498,47 @@ impl Model {
             .collect();
         json!({"nodes": nodes, "devices": devices})
     }
+}
+
+/// `usb` or `wifi`.
+#[must_use]
+pub fn link_text(link: Link) -> &'static str {
+    match link {
+        Link::Usb => "usb",
+        Link::Wifi => "wifi",
+    }
+}
+
+/// A node's `wifi` object in the state: what it last said of its Wi-Fi.
+#[must_use]
+pub fn wifi_json(status: &WifiStatus) -> Value {
+    let state = if !status.configured {
+        "not_set"
+    } else {
+        match status.link_status {
+            1 => "joining",
+            2 => "no_address",
+            3 => "connected",
+            -2 => "not_found",
+            -3 => "wrong_password",
+            s if s < 0 => "failed",
+            _ => "down",
+        }
+    };
+    let net = match status.net {
+        1 => "connecting",
+        2 => "handshake",
+        3 => "connected",
+        _ => "idle",
+    };
+    json!({
+        "configured": status.configured,
+        "state": state,
+        "ssid": (status.configured && !status.ssid.is_empty()).then_some(&status.ssid),
+        "ip": (!status.ipv4.is_unspecified()).then(|| status.ipv4.to_string()),
+        "rssi": (status.rssi != 0).then_some(status.rssi),
+        "net": net,
+    })
 }
 
 /// `AA:BB:CC:DD:EE:FF` from the address bytes, most significant first.
@@ -554,7 +627,7 @@ mod tests {
     #[test]
     fn a_merged_pair_points_both_ways_and_is_labelled() {
         let mut model = Model::default();
-        model.node_found("N1");
+        model.node_found("N1", Link::Usb);
         connect(
             &mut model,
             "N1",
@@ -684,6 +757,68 @@ mod tests {
             model.devices[0].reports.per_s(later) < 1.0,
             "stops count as 0"
         );
+    }
+
+    #[test]
+    fn nodes_show_their_link_and_wifi() {
+        let mut model = Model::default();
+        let config = Config::default();
+        model.node_found("N1", Link::Wifi);
+        let state = model.state_json(&config, &service(), Instant::now());
+        assert_eq!(state["nodes"][0]["link"], "wifi");
+        assert_eq!(state["nodes"][0]["plugged_in"], true);
+        assert_eq!(state["nodes"][0]["wifi"], Value::Null);
+        assert_eq!(state["features"]["wifi_setup"], true);
+        assert_eq!(model.node_link("N1"), Some((Link::Wifi, None)));
+
+        model.node_wifi(
+            "N1",
+            WifiStatus {
+                configured: true,
+                link_status: 3,
+                rssi: -61,
+                ipv4: std::net::Ipv4Addr::new(192, 168, 1, 40),
+                net: 3,
+                ssid: "Home".into(),
+            },
+        );
+        let state = model.state_json(&config, &service(), Instant::now());
+        assert_eq!(
+            state["nodes"][0]["wifi"],
+            json!({"configured": true, "state": "connected", "ssid": "Home",
+                   "ip": "192.168.1.40", "rssi": -61, "net": "connected"})
+        );
+
+        let unset = WifiStatus {
+            configured: false,
+            link_status: 0,
+            rssi: 0,
+            ipv4: std::net::Ipv4Addr::UNSPECIFIED,
+            net: 0,
+            ssid: String::new(),
+        };
+        assert_eq!(
+            wifi_json(&unset),
+            json!({"configured": false, "state": "not_set", "ssid": null,
+                   "ip": null, "rssi": null, "net": "idle"})
+        );
+        for (code, state) in [
+            (-3, "wrong_password"),
+            (-2, "not_found"),
+            (-1, "failed"),
+            (0, "down"),
+            (1, "joining"),
+            (2, "no_address"),
+        ] {
+            let status = WifiStatus {
+                configured: true,
+                link_status: code,
+                ..unset.clone()
+            };
+            assert_eq!(wifi_json(&status)["state"], state);
+        }
+        model.node_stopped("N1");
+        assert_eq!(model.node_link("N1"), None);
     }
 
     #[test]

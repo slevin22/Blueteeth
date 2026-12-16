@@ -10,9 +10,13 @@
 // Imports
 // =============================================================================
 
+use std::fmt;
+use std::net::Ipv4Addr;
+
 use thiserror::Error;
 
 use super::frame::MAX_PAYLOAD;
+use super::net::{NodeKey, KEY_LEN};
 
 // =============================================================================
 // Constants
@@ -40,7 +44,17 @@ pub mod kind {
     pub const ERROR: u8 = 0x23;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
+    pub const NET_SETUP: u8 = 0x70;
+    pub const NET_SETUP_DONE: u8 = 0x71;
+    pub const WIFI_SETUP: u8 = 0x72;
+    pub const WIFI_SETUP_DONE: u8 = 0x73;
+    pub const WIFI_STATUS: u8 = 0x74;
 }
+
+/// Longest Wi-Fi network name (SSID), bytes.
+pub const MAX_SSID: usize = 32;
+/// Longest Wi-Fi password (WPA2 passphrase), bytes.
+pub const MAX_WIFI_PASSWORD: usize = 63;
 
 // =============================================================================
 // Types
@@ -155,6 +169,29 @@ pub struct DevConnected {
     pub descriptor: Vec<u8>,
 }
 
+/// A Wi-Fi password on its way to a node. `Debug` doesn't show it, and its
+/// bytes are overwritten with zeros when it's dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiPassword(Vec<u8>);
+
+/// `WIFI_STATUS`: the node's Wi-Fi and network-link state (firmware 0.8.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiStatus {
+    /// A network is stored.
+    pub configured: bool,
+    /// CYW43 link status: 0 down, 1 joining, 2 joined without an address,
+    /// 3 up, -1 failed, -2 network not found, -3 wrong password.
+    pub link_status: i8,
+    /// Signal, dBm; 0 when unknown.
+    pub rssi: i8,
+    /// The node's address; 0.0.0.0 when it has none.
+    pub ipv4: Ipv4Addr,
+    /// The tunnel over Wi-Fi: 0 idle, 1 connecting, 2 handshake, 3 connected.
+    pub net: u8,
+    /// The stored network's name.
+    pub ssid: String,
+}
+
 /// A message (§4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -240,6 +277,36 @@ pub enum Message {
         /// Seq of the frame that caused it.
         frame_seq: u16,
     },
+    /// Service → node, over USB only: the key and address for the tunnel
+    /// over Wi-Fi (§8). Its `Debug` doesn't show the key.
+    NetSetup {
+        /// The node's key.
+        key: NodeKey,
+        /// The service's IPv4 address on the LAN.
+        address: Ipv4Addr,
+        /// The TCP port the service listens on.
+        port: u16,
+    },
+    /// Node → service: the answer to `NET_SETUP`.
+    NetSetupDone {
+        /// 0 stored, 1 refused.
+        status: u8,
+    },
+    /// Service → node, over USB only: join this Wi-Fi network (an empty
+    /// SSID forgets the stored one). Its `Debug` doesn't show the password.
+    WifiSetup {
+        /// The network's name; empty to forget.
+        ssid: Vec<u8>,
+        /// Its password: empty for an open network, else 8 to 63 bytes.
+        password: WifiPassword,
+    },
+    /// Node → service: the answer to `WIFI_SETUP`.
+    WifiSetupDone {
+        /// 0 stored and joining, 1 refused.
+        status: u8,
+    },
+    /// Node → service: its Wi-Fi state, on each change and after `SYNC`.
+    WifiStatus(WifiStatus),
     /// A type this version doesn't know; kept so it can be logged (§4).
     Unknown {
         /// The frame's type.
@@ -364,6 +431,39 @@ fn invalid(kind: u8, reason: &'static str) -> MessageError {
     MessageError::Invalid { kind, reason }
 }
 
+impl WifiPassword {
+    /// A password from its bytes (taken, not copied).
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// Its length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether it's empty (an open network).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for WifiPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WifiPassword(..)")
+    }
+}
+
+impl Drop for WifiPassword {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -385,6 +485,11 @@ impl Message {
             Self::Pong { .. } => kind::PONG,
             Self::Log { .. } => kind::LOG,
             Self::Error { .. } => kind::ERROR,
+            Self::NetSetup { .. } => kind::NET_SETUP,
+            Self::NetSetupDone { .. } => kind::NET_SETUP_DONE,
+            Self::WifiSetup { .. } => kind::WIFI_SETUP,
+            Self::WifiSetupDone { .. } => kind::WIFI_SETUP_DONE,
+            Self::WifiStatus(_) => kind::WIFI_STATUS,
             Self::Unknown { kind, .. } => *kind,
         }
     }
@@ -489,6 +594,37 @@ impl Message {
                 frame_type: c.u8()?,
                 frame_seq: c.u16()?,
             },
+            kind::NET_SETUP => Self::NetSetup {
+                key: NodeKey::from_bytes(c.array::<KEY_LEN>()?),
+                address: Ipv4Addr::from(c.array::<4>()?),
+                port: c.u16()?,
+            },
+            kind::NET_SETUP_DONE => Self::NetSetupDone { status: c.u8()? },
+            kind::WIFI_SETUP => {
+                let ssid_length = usize::from(c.u8()?);
+                let ssid = c.take(ssid_length)?.to_vec();
+                let password_length = usize::from(c.u8()?);
+                let password = WifiPassword::new(c.take(password_length)?.to_vec());
+                Self::WifiSetup { ssid, password }
+            }
+            kind::WIFI_SETUP_DONE => Self::WifiSetupDone { status: c.u8()? },
+            kind::WIFI_STATUS => {
+                let configured = c.u8()? != 0;
+                let link_status = i8::from_le_bytes([c.u8()?]);
+                let rssi = i8::from_le_bytes([c.u8()?]);
+                let ipv4 = Ipv4Addr::from(c.array::<4>()?);
+                let net = c.u8()?;
+                let ssid_length = usize::from(c.u8()?);
+                let ssid = String::from_utf8_lossy(c.take(ssid_length)?).into_owned();
+                Self::WifiStatus(WifiStatus {
+                    configured,
+                    link_status,
+                    rssi,
+                    ipv4,
+                    net,
+                    ssid,
+                })
+            }
             other => Self::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -597,11 +733,107 @@ impl Message {
                 out.extend_from_slice(&[*code, *frame_type]);
                 out.extend_from_slice(&frame_seq.to_le_bytes());
             }
+            Self::NetSetup { key, address, port } => {
+                out.extend_from_slice(key.as_bytes());
+                out.extend_from_slice(&address.octets());
+                out.extend_from_slice(&port.to_le_bytes());
+            }
+            Self::NetSetupDone { status } => out.push(*status),
+            Self::WifiSetup { ssid, password } => {
+                if ssid.len() > MAX_SSID {
+                    return Err(invalid(kind, "SSID over 32 bytes"));
+                }
+                if password.0.len() > MAX_WIFI_PASSWORD {
+                    return Err(invalid(kind, "password over 63 bytes"));
+                }
+                out.push(u8::try_from(ssid.len()).unwrap_or(0));
+                out.extend_from_slice(ssid);
+                out.push(u8::try_from(password.0.len()).unwrap_or(0));
+                out.extend_from_slice(&password.0);
+            }
+            Self::WifiSetupDone { status } => out.push(*status),
+            Self::WifiStatus(status) => {
+                let ssid_length = u8::try_from(status.ssid.len())
+                    .ok()
+                    .filter(|&n| usize::from(n) <= MAX_SSID)
+                    .ok_or(invalid(kind, "SSID over 32 bytes"))?;
+                out.push(u8::from(status.configured));
+                out.extend_from_slice(&status.link_status.to_le_bytes());
+                out.extend_from_slice(&status.rssi.to_le_bytes());
+                out.extend_from_slice(&status.ipv4.octets());
+                out.push(status.net);
+                out.push(ssid_length);
+                out.extend_from_slice(status.ssid.as_bytes());
+            }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
         if out.len() > MAX_PAYLOAD {
             return Err(invalid(kind, "payload over 2048 bytes"));
         }
         Ok(out)
+    }
+}
+
+// =============================================================================
+// Tests (the shared vectors are in tests/tunnel_vectors.rs)
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_messages_round_trip_and_hide_secrets() {
+        let setup = Message::NetSetup {
+            key: NodeKey::from_bytes([0x11; 32]),
+            address: Ipv4Addr::new(192, 168, 1, 20),
+            port: 47_130,
+        };
+        let payload = setup.encode().unwrap();
+        assert_eq!(payload.len(), 38);
+        assert_eq!(&payload[32..], &[192, 168, 1, 20, 0x1A, 0xB8]);
+        assert_eq!(Message::decode(kind::NET_SETUP, &payload).unwrap(), setup);
+        assert!(!format!("{setup:?}").contains("17"), "no key in Debug");
+
+        let status = Message::WifiStatus(WifiStatus {
+            configured: true,
+            link_status: -3,
+            rssi: -70,
+            ipv4: Ipv4Addr::UNSPECIFIED,
+            net: 1,
+            ssid: "Home".into(),
+        });
+        let payload = status.encode().unwrap();
+        assert_eq!(
+            payload,
+            [1, 0xFD, 0xBA, 0, 0, 0, 0, 1, 4, b'H', b'o', b'm', b'e']
+        );
+        assert_eq!(
+            Message::decode(kind::WIFI_STATUS, &payload).unwrap(),
+            status
+        );
+        assert!(Message::decode(kind::WIFI_STATUS, &payload[..8]).is_err());
+
+        let join = Message::WifiSetup {
+            ssid: b"Home".to_vec(),
+            password: WifiPassword::new(b"password1".to_vec()),
+        };
+        let payload = join.encode().unwrap();
+        assert_eq!(Message::decode(kind::WIFI_SETUP, &payload).unwrap(), join);
+        assert!(!format!("{join:?}").contains("password1"));
+        let too_long = Message::WifiSetup {
+            ssid: vec![b'x'; 33],
+            password: WifiPassword::new(Vec::new()),
+        };
+        assert!(too_long.encode().is_err());
+        assert_eq!(
+            Message::decode(kind::NET_SETUP_DONE, &[0]).unwrap(),
+            Message::NetSetupDone { status: 0 }
+        );
+        assert_eq!(
+            Message::decode(kind::WIFI_SETUP_DONE, &[1]).unwrap(),
+            Message::WifiSetupDone { status: 1 }
+        );
     }
 }

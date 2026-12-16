@@ -1,8 +1,10 @@
-//! A node's USB tunnel: finding nodes, opening the tunnel interface, and
+//! A node's tunnel: finding nodes on USB, opening the tunnel interface, and
 //! sending and receiving frames over it (protocol/tunnel.md §3).
 //!
-//! [`open`] gives a [`LinkReader`] and a [`LinkWriter`], which can live on
-//! different threads. [`fence`] does the opening handshake.
+//! [`open`] gives a [`LinkReader`] and a [`LinkWriter`] for USB, which can
+//! live on different threads; [`from_streams`] gives the same pair over any
+//! byte stream (the tunnel over Wi-Fi, `net`). [`fence`] does the opening
+//! handshake, the same on both.
 
 // =============================================================================
 // Imports
@@ -53,6 +55,9 @@ pub enum LinkError {
     /// USB failed: the node was unplugged, or the interface is in use.
     #[error("USB: {0}")]
     Usb(#[from] std::io::Error),
+    /// The network link failed: the node went away or sent a bad record.
+    #[error("Wi-Fi link: {0}")]
+    Net(std::io::Error),
     /// Opening the device or claiming the interface failed.
     #[error("can't open the node: {0}")]
     Open(#[from] nusb::Error),
@@ -69,7 +74,9 @@ pub enum LinkError {
 
 /// The receiving half of a tunnel.
 pub struct LinkReader {
-    reader: nusb::io::EndpointRead<Bulk>,
+    reader: Box<dyn Read + Send>,
+    /// Over the network (errors say so) rather than USB.
+    net: bool,
     frames: Reader,
     expected_seq: Option<u16>,
     lost: u64,
@@ -79,7 +86,8 @@ pub struct LinkReader {
 
 /// The sending half of a tunnel.
 pub struct LinkWriter {
-    writer: nusb::io::EndpointWrite<Bulk>,
+    writer: Box<dyn Write + Send>,
+    net: bool,
     next_seq: u16,
 }
 
@@ -104,6 +112,36 @@ fn now_us() -> u32 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_micros() as u32
+}
+
+fn io_error(net: bool, error: std::io::Error) -> LinkError {
+    if net {
+        LinkError::Net(error)
+    } else {
+        LinkError::Usb(error)
+    }
+}
+
+fn pair(
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    net: bool,
+) -> (LinkReader, LinkWriter) {
+    (
+        LinkReader {
+            reader,
+            net,
+            frames: Reader::new(),
+            expected_seq: None,
+            lost: 0,
+            fenced: false,
+        },
+        LinkWriter {
+            writer,
+            net,
+            next_seq: 0,
+        },
+    )
 }
 
 // =============================================================================
@@ -137,19 +175,18 @@ pub fn open(node: &nusb::DeviceInfo) -> Result<(LinkReader, LinkWriter), LinkErr
         .reader(PACKET_SIZE)
         .with_num_transfers(4)
         .with_read_timeout(READ_TIMEOUT);
-    Ok((
-        LinkReader {
-            reader,
-            frames: Reader::new(),
-            expected_seq: None,
-            lost: 0,
-            fenced: false,
-        },
-        LinkWriter {
-            writer,
-            next_seq: 0,
-        },
-    ))
+    Ok(pair(Box::new(reader), Box::new(writer), false))
+}
+
+/// A tunnel over the network: plain tunnel bytes from `reader` and to
+/// `writer` (`net::RecordRead` and `net::RecordWrite`). Reads must return
+/// [`ErrorKind::TimedOut`] when nothing has arrived, and fail when the link
+/// is gone; each frame is written then flushed.
+pub fn from_streams(
+    reader: impl Read + Send + 'static,
+    writer: impl Write + Send + 'static,
+) -> (LinkReader, LinkWriter) {
+    pair(Box::new(reader), Box::new(writer), true)
 }
 
 /// The opening handshake (protocol/tunnel.md §3): `PING` with a fresh
@@ -209,7 +246,7 @@ impl LinkReader {
             match self.reader.read(&mut buffer) {
                 Ok(count) => self.frames.push(&buffer[..count]),
                 Err(e) if e.kind() == ErrorKind::TimedOut => {}
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(io_error(self.net, e)),
             }
             if let Some(frame) = self.frames.next_frame() {
                 self.track_seq(frame.seq);
@@ -219,6 +256,11 @@ impl LinkReader {
                 return Ok(None);
             }
         }
+    }
+
+    /// Whether this tunnel runs over the network rather than USB.
+    pub fn is_net(&self) -> bool {
+        self.net
     }
 
     /// Frames lost since the fence, from gaps in the node's seq.
@@ -270,8 +312,17 @@ impl LinkWriter {
             payload,
         };
         self.next_seq = self.next_seq.wrapping_add(1);
-        self.writer.write_all(&frame.encode()?)?;
-        self.writer.flush()?;
-        Ok(())
+        let mut frame = frame;
+        let mut bytes = frame.encode()?;
+        let sent = self
+            .writer
+            .write_all(&bytes)
+            .and_then(|()| self.writer.flush())
+            .map_err(|e| io_error(self.net, e));
+        // A payload may hold a secret (NET_SETUP, WIFI_SETUP): don't leave it about.
+        bytes.fill(0);
+        frame.payload.fill(0);
+        std::hint::black_box((&mut bytes, &mut frame.payload));
+        sent
     }
 }

@@ -30,6 +30,7 @@ use super::settings::Config;
 use super::time::rfc3339;
 use super::token;
 use super::Shared;
+use crate::tunnel::message::{Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
 
 // =============================================================================
 // Constants
@@ -127,6 +128,10 @@ pub enum Route {
     Log(u64),
     /// `GET /api/v1/events`.
     Events,
+    /// `POST /api/v1/nodes/<serial>/wifi`: join a Wi-Fi network.
+    SetNodeWifi(String),
+    /// `DELETE /api/v1/nodes/<serial>/wifi`: forget it.
+    ForgetNodeWifi(String),
     /// An API action that isn't built yet.
     NotYet,
     /// A known path with the wrong method.
@@ -224,6 +229,15 @@ impl Window {
                 ok(&json!({ "lines": lines }))
             }
             Route::Events => return Reply::Events,
+            Route::SetNodeWifi(serial) => self.set_node_wifi(&serial, &request.body),
+            Route::ForgetNodeWifi(serial) => self.send_wifi(
+                &serial,
+                Message::WifiSetup {
+                    ssid: Vec::new(),
+                    password: WifiPassword::new(Vec::new()),
+                },
+                "forget its Wi-Fi network",
+            ),
             Route::NotYet => error(501, "not available yet"),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
@@ -309,6 +323,46 @@ impl Window {
         ok(&json!({ "settings": config.settings, "applies": applies }))
     }
 
+    /// Checks the network and password, and sends them to the node. The
+    /// password is never logged or kept: it goes into the message, which is
+    /// zeroed once sent.
+    fn set_node_wifi(&self, serial: &str, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize)]
+        struct Join {
+            ssid: String,
+            password: String,
+        }
+        let join: Join = match serde_json::from_slice(body) {
+            Ok(join) => join,
+            Err(_) => return error(400, "send {\"ssid\": \"…\", \"password\": \"…\"}"),
+        };
+        let password = WifiPassword::new(join.password.into_bytes());
+        if join.ssid.is_empty() || join.ssid.len() > MAX_SSID {
+            return error(400, "The network name must be 1 to 32 bytes");
+        }
+        if !password.is_empty() && !(8..=MAX_WIFI_PASSWORD).contains(&password.len()) {
+            return error(
+                400,
+                "The password must be 8 to 63 characters (or empty for an open network)",
+            );
+        }
+        let message = Message::WifiSetup {
+            ssid: join.ssid.into_bytes(),
+            password,
+        };
+        self.send_wifi(serial, message, "join a Wi-Fi network")
+    }
+
+    fn send_wifi(&self, serial: &str, message: Message, what: &str) -> Answer {
+        match self.shared.send_wifi_setup(serial, message) {
+            Ok(()) => {
+                info!("window: asked node {serial} to {what}");
+                json_answer(202, &json!({ "sent": true }))
+            }
+            Err(e) => error(409, &e.to_string()),
+        }
+    }
+
     /// Saves the settings; nothing changes if that fails.
     fn save(&self, config: &Config) -> Result<(), Answer> {
         let Some(path) = &self.shared.config_path else {
@@ -360,6 +414,11 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["pair"] => only("POST", Route::NotYet),
             ["nodes", serial, "update"] if !serial.is_empty() => only("POST", Route::NotYet),
+            ["nodes", serial, "wifi"] if valid_serial(serial) => match method {
+                "POST" => Route::SetNodeWifi((*serial).to_owned()),
+                "DELETE" => Route::ForgetNodeWifi((*serial).to_owned()),
+                _ => Route::WrongMethod,
+            },
             _ => Route::NotFound,
         };
     }
@@ -451,6 +510,11 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// A node serial as the URL gives it: 1 to 32 ASCII letters and digits.
+fn valid_serial(text: &str) -> bool {
+    (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn ok(value: &Value) -> Answer {
     json_answer(200, value)
 }
@@ -516,7 +580,7 @@ fn serve(window: &Window, mut request: tiny_http::Request) {
         incoming.body_too_large = true;
         incoming.body.clear();
     }
-    match window.handle(&incoming) {
+    match handle_and_wipe(window, &mut incoming) {
         Reply::Answer(answer) => {
             let mut response = tiny_http::Response::from_data(answer.body)
                 .with_status_code(tiny_http::StatusCode(answer.status));
@@ -533,6 +597,15 @@ fn serve(window: &Window, mut request: tiny_http::Request) {
         }
         Reply::Events => stream_events(window, request.into_writer()),
     }
+}
+
+/// Answers one request, then zeroes its body: it may have held a Wi-Fi
+/// password.
+fn handle_and_wipe(window: &Window, incoming: &mut Incoming) -> Reply {
+    let reply = window.handle(incoming);
+    incoming.body.fill(0);
+    std::hint::black_box(&mut incoming.body);
+    reply
 }
 
 /// Sends the state about once a second and each new log line, until the
@@ -776,6 +849,79 @@ mod tests {
             "",
         ))));
         assert_eq!(state["players"]["assigned"]["1"], "AA:BB:CC:DD:EE:01");
+    }
+
+    #[test]
+    fn node_wifi_is_sent_only_to_a_node_on_usb_with_new_firmware() {
+        use crate::web::model::Link;
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let url = "/api/v1/nodes/N1/wifi";
+        let join = r#"{"ssid": "Home", "password": "secret-pass"}"#;
+        let post = |body: &str| answer(w.handle(&request("POST", url, &[AUTH], body)));
+
+        assert_eq!(route("POST", url), Route::SetNodeWifi("N1".into()));
+        assert_eq!(route("DELETE", url), Route::ForgetNodeWifi("N1".into()));
+        assert_eq!(route("GET", url), Route::WrongMethod);
+        assert_eq!(route("POST", "/api/v1/nodes/a.b/wifi"), Route::NotFound);
+
+        let away = post(join);
+        assert_eq!(away.status, 409);
+        assert_eq!(
+            body(&away)["error"],
+            "Plug the node into this PC by USB to set up Wi-Fi"
+        );
+
+        let (outputs, sent) = std::sync::mpsc::channel();
+        shared.node_attached("N1", outputs);
+        shared.model().node_found("N1", Link::Usb);
+        assert_eq!(post(join).status, 409, "no HELLO yet");
+        shared.model().node_hello("N1", [0, 8, 1], 1, 5);
+        let old = post(join);
+        assert_eq!(old.status, 409);
+        assert!(body(&old)["error"].as_str().unwrap().contains("0.8.2"));
+
+        shared.model().node_hello("N1", [0, 8, 2], 1, 5);
+        assert_eq!(post("{").status, 400);
+        assert_eq!(post(r#"{"ssid": "Home"}"#).status, 400);
+        assert_eq!(post(r#"{"ssid": "", "password": ""}"#).status, 400);
+        assert_eq!(post(r#"{"ssid": "Home", "password": "short"}"#).status, 400);
+        assert!(
+            sent.try_recv().is_err(),
+            "nothing sent for refused requests"
+        );
+
+        let ok = post(join);
+        assert_eq!(ok.status, 202);
+        assert_eq!(body(&ok), json!({"sent": true}));
+        assert!(!String::from_utf8_lossy(&ok.body).contains("secret"));
+        let message = sent.try_recv().unwrap();
+        assert!(!format!("{message:?}").contains("secret"), "not in Debug");
+        let mut payload = vec![4];
+        payload.extend_from_slice(b"Home");
+        payload.push(11);
+        payload.extend_from_slice(b"secret-pass");
+        assert_eq!(message.kind(), 0x72);
+        assert_eq!(message.encode().unwrap(), payload);
+        assert_eq!(
+            post(r#"{"ssid": "Cafe", "password": ""}"#).status,
+            202,
+            "open network"
+        );
+        let _ = sent.try_recv();
+
+        let forget = answer(w.handle(&request("DELETE", url, &[AUTH], "")));
+        assert_eq!(forget.status, 202);
+        assert_eq!(sent.try_recv().unwrap().encode().unwrap(), vec![0, 0]);
+
+        shared.model().node_found("N1", Link::Wifi);
+        assert_eq!(post(join).status, 409, "only over USB");
+        let unauthorised = answer(w.handle(&request("POST", url, &[], join)));
+        assert_eq!(unauthorised.status, 401);
     }
 
     #[test]

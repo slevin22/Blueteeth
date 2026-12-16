@@ -16,6 +16,14 @@
 //! It also serves the Roamba window (docs/gui-plan.md) on
 //! `127.0.0.1:47800`: the page, live state, the log and the settings file,
 //! which add to the command line's choices when a device connects.
+//!
+//! With `network.wifi_nodes` on, nodes can also connect over Wi-Fi
+//! (protocol/tunnel.md §8): the service listens on `0.0.0.0:<network.port>`
+//! (checked every 2 s, so turning it on or off takes effect at once), and
+//! gives each node on USB with firmware 0.8.1 or later its key and the
+//! service's address (`NET_SETUP`). A node on Wi-Fi runs exactly as on USB.
+//! USB always wins: a Wi-Fi connection from a node already connected is
+//! refused, and a node found on USB while on Wi-Fi has its Wi-Fi link closed.
 
 #![forbid(unsafe_code)]
 
@@ -23,9 +31,9 @@
 // Imports
 // =============================================================================
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::error::Error;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,10 +49,12 @@ use roamba::profile::switch::Pair;
 use roamba::profile::{self, Choices, Converter};
 use roamba::report_requests::{Asked, ReportRequests};
 use roamba::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
-use roamba::tunnel::link::{self, LinkWriter};
+use roamba::tunnel::keys::KeyStore;
+use roamba::tunnel::link::{self, LinkReader, LinkWriter};
 use roamba::tunnel::message::{DevConnected, Message, ReplyStatus};
+use roamba::tunnel::net::{self, Incoming, Listener};
 use roamba::web::logs::{Capture, LogRing};
-use roamba::web::model::Presented;
+use roamba::web::model::{Link, Presented};
 use roamba::web::settings::{self, Config};
 use roamba::web::{http, token, Shared};
 
@@ -64,6 +74,14 @@ const PING_INTERVAL: Duration = Duration::from_millis(200);
 
 /// How often `--stats` prints.
 const STATS_INTERVAL: Duration = Duration::from_secs(10);
+
+/// A node on Wi-Fi that sends nothing for this long is gone (it answers the
+/// 200 ms PINGs, so this is many missed answers). USB notices unplugging
+/// itself; TCP may not notice a node that lost power for minutes.
+const WIFI_SILENCE: Duration = Duration::from_secs(5);
+
+/// The first firmware that takes `NET_SETUP`.
+const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
 
 /// usbip-win2's command-line tool, where its installer puts it. Override
 /// with the `ROAMBA_USBIP` environment variable.
@@ -95,10 +113,27 @@ struct Options {
     choices: Choices,
     /// What the window shows, and the settings.
     shared: Arc<Shared>,
+    /// The nodes' keys for Wi-Fi, or `None` if there's no place for them.
+    keys: Option<Arc<KeyStore>>,
+}
+
+/// A node with a running thread.
+struct ActiveNode {
+    link: Link,
+    /// Set to end the node's session (its Wi-Fi link, when it's found on USB).
+    stop: Arc<AtomicBool>,
 }
 
 /// Nodes with a running thread, by USB serial number.
-type ActiveNodes = Arc<Mutex<HashSet<String>>>;
+type ActiveNodes = Arc<Mutex<HashMap<String, ActiveNode>>>;
+
+/// The Wi-Fi listener as last set up from the settings.
+#[derive(Default)]
+struct WifiListening {
+    /// The settings it was set up for: on, and the port.
+    wanted: Option<(bool, u16)>,
+    listener: Option<Listener>,
+}
 
 /// Latencies of one device: Bluetooth → service, and → USB/IP client.
 #[derive(Default)]
@@ -397,22 +432,83 @@ fn run_writer(
     }
 }
 
-/// Runs one node until it's unplugged or its tunnel fails.
+/// The `NET_SETUP` for a node on USB, if Wi-Fi nodes are on and it isn't
+/// already set up for this address and port. Logs why not when it can't.
+fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4)> {
+    let network = options.shared.config().settings.network.clone();
+    if !network.wifi_nodes {
+        return None;
+    }
+    let keys = options.keys.as_ref()?;
+    let Some(address) = net::lan_ipv4() else {
+        warn!("node {node}: no LAN address found for this PC; not setting up its Wi-Fi link");
+        return None;
+    };
+    let target = SocketAddrV4::new(address, network.port);
+    if keys.set_up_with(node) == Some(target) {
+        debug!("node {node}: Wi-Fi link already set up for {target}");
+        return None;
+    }
+    match keys.key_or_new(node) {
+        Ok(key) => Some((
+            Message::NetSetup {
+                key,
+                address,
+                port: network.port,
+            },
+            target,
+        )),
+        Err(e) => {
+            warn!("node {node}: no key for its Wi-Fi link: {e}");
+            None
+        }
+    }
+}
+
+/// Runs one node until it's unplugged, its tunnel fails, or `stop` is set.
 fn run_node(
     node: &str,
-    info: &nusb::DeviceInfo,
+    (mut reader, mut writer): (LinkReader, LinkWriter),
     server: &Server,
     options: &Options,
+    stop: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
-    let attach = &options.attach;
-    let (mut reader, mut writer) = link::open(info)?;
+    let wifi = reader.is_net();
     let stats = link::fence(&mut reader, &mut writer)?;
     info!(
-        "node {node}: tunnel open ({} old frame(s), {} junk byte(s) dropped)",
-        stats.old_frames, stats.junk_bytes
+        "node {node}: tunnel open{} ({} old frame(s), {} junk byte(s) dropped)",
+        if wifi { " over Wi-Fi" } else { "" },
+        stats.old_frames,
+        stats.junk_bytes
     );
 
     let (outputs, outputs_rx) = mpsc::channel();
+    options.shared.node_attached(node, outputs.clone());
+    let result = run_session(
+        node,
+        reader,
+        writer,
+        (outputs, outputs_rx),
+        server,
+        options,
+        stop,
+    );
+    options.shared.node_detached(node);
+    result
+}
+
+/// [`run_node`] once the tunnel is open.
+fn run_session(
+    node: &str,
+    mut reader: LinkReader,
+    writer: LinkWriter,
+    (outputs, outputs_rx): (Sender<Message>, mpsc::Receiver<Message>),
+    server: &Server,
+    options: &Options,
+    stop: &AtomicBool,
+) -> Result<(), Box<dyn Error>> {
+    let attach = &options.attach;
+    let wifi = reader.is_net();
     let sync = Arc::new(Mutex::new(ClockSync::default()));
     let writer_node = node.to_owned();
     let writer_sync = sync.clone();
@@ -428,11 +524,21 @@ fn run_node(
     let mut cookie: u32 = 0;
     let mut requests = ReportRequests::default();
     let mut can_get_reports = false;
+    let mut net_setup_sent = false;
+    let mut net_setup_target: Option<SocketAddrV4> = None;
+    let mut last_frame = Instant::now();
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
         }
+        if stop.load(Ordering::Relaxed) {
+            info!("node {node}: closing its Wi-Fi link");
+            break Ok(());
+        }
         let now = Instant::now();
+        if wifi && now.duration_since(last_frame) > WIFI_SILENCE {
+            break Err("nothing from it over Wi-Fi for 5 s".into());
+        }
         if now >= next_ping {
             cookie = cookie.wrapping_add(1);
             let _ = outputs.send(Message::Ping { cookie });
@@ -481,7 +587,8 @@ fn run_node(
             Err(e) => break Err(e.into()),
         };
         let received = host_us();
-        options.shared.model().node_frame(node, Instant::now());
+        last_frame = Instant::now();
+        options.shared.model().node_frame(node, last_frame);
         match Message::decode(frame.kind, &frame.payload) {
             Ok(Message::Hello(hello)) => {
                 options.shared.model().node_hello(
@@ -498,6 +605,37 @@ fn run_node(
                 if !can_get_reports {
                     warn!("node {node}: firmware before 0.5 can't read reports; update it");
                 }
+                if !wifi && !net_setup_sent && hello.firmware >= NET_SETUP_FIRMWARE {
+                    if let Some((setup, target)) = net_setup_for(node, options) {
+                        info!("node {node}: setting up its Wi-Fi link to {target}");
+                        let _ = outputs.send(setup);
+                        net_setup_sent = true;
+                        net_setup_target = Some(target);
+                    }
+                }
+            }
+            Ok(Message::NetSetupDone { status }) => {
+                if status == 0 {
+                    info!("node {node}: Wi-Fi link set up");
+                    if let (Some(keys), Some(target)) = (&options.keys, net_setup_target) {
+                        if let Err(e) = keys.remember_set_up(node, target) {
+                            warn!("node {node}: can't note its Wi-Fi setup: {e}");
+                        }
+                    }
+                } else {
+                    info!("node {node}: Wi-Fi link setup refused (status {status})");
+                }
+            }
+            Ok(Message::WifiSetupDone { status }) => match status {
+                0 => info!("node {node}: Wi-Fi network stored; joining"),
+                _ => info!("node {node}: Wi-Fi network refused (status {status})"),
+            },
+            Ok(Message::WifiStatus(status)) => {
+                debug!(
+                    "node {node}: Wi-Fi status {}, link {}",
+                    status.link_status, status.net
+                );
+                options.shared.model().node_wifi(node, status);
             }
             Ok(Message::DevConnected(dev)) => {
                 if let Some(old) = devices.remove(&dev.dev) {
@@ -627,27 +765,142 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
         let Some(serial) = info.serial_number().map(str::to_owned) else {
             continue;
         };
-        let Ok(mut running) = active.lock() else {
-            return;
-        };
-        if !running.insert(serial.clone()) {
+        let Some(stop) = claim(active, &serial, Link::Usb) else {
             continue;
-        }
-        drop(running);
+        };
 
         let (server, options, active) = (server.clone(), options.clone(), active.clone());
         thread::spawn(move || {
             info!("node {serial}: found");
-            options.shared.model().node_found(&serial);
-            match run_node(&serial, &info, &server, &options) {
+            options.shared.model().node_found(&serial, Link::Usb);
+            let result = link::open(&info)
+                .map_err(Box::<dyn Error>::from)
+                .and_then(|tunnel| run_node(&serial, tunnel, &server, &options, &stop));
+            match result {
                 Ok(()) => info!("node {serial}: stopped"),
                 Err(e) => warn!("node {serial}: stopped: {e}"),
             }
             options.shared.model().node_stopped(&serial);
-            if let Ok(mut running) = active.lock() {
-                running.remove(&serial);
-            }
+            release_node(&active, &serial, &stop);
         });
+    }
+}
+
+/// Marks a node as running over `link`, giving its stop flag; `None` if
+/// it's already running. A node found on USB while on Wi-Fi has its Wi-Fi
+/// session stopped, so the next scan opens it on USB (USB wins).
+fn claim(active: &ActiveNodes, serial: &str, link: Link) -> Option<Arc<AtomicBool>> {
+    let mut running = active.lock().ok()?;
+    if let Some(current) = running.get(serial) {
+        if link == Link::Usb
+            && current.link == Link::Wifi
+            && !current.stop.swap(true, Ordering::Relaxed)
+        {
+            info!("node {serial}: on USB now; closing its Wi-Fi link");
+        }
+        return None;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    running.insert(
+        serial.to_owned(),
+        ActiveNode {
+            link,
+            stop: stop.clone(),
+        },
+    );
+    Some(stop)
+}
+
+/// A node's thread has finished.
+fn release_node(active: &ActiveNodes, serial: &str, stop: &Arc<AtomicBool>) {
+    if let Ok(mut running) = active.lock() {
+        if running
+            .get(serial)
+            .is_some_and(|n| Arc::ptr_eq(&n.stop, stop))
+        {
+            running.remove(serial);
+        }
+    }
+}
+
+/// A node connecting over Wi-Fi, its hello read and key found: let it in
+/// unless it's already connected, and run it like a node on USB.
+fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active: &ActiveNodes) {
+    let serial = incoming.serial().to_owned();
+    let peer = incoming.peer();
+    let Some(stop) = claim(active, &serial, Link::Wifi) else {
+        warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
+        return;
+    };
+    info!("node {serial}: connecting over Wi-Fi from {peer}");
+    let result = incoming
+        .accept()
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|tunnel| {
+            options.shared.model().node_found(&serial, Link::Wifi);
+            let result = run_node(&serial, tunnel, server, options, &stop);
+            options.shared.model().node_stopped(&serial);
+            result
+        });
+    match result {
+        Ok(()) => info!("node {serial}: Wi-Fi link closed"),
+        Err(e) => warn!("node {serial}: Wi-Fi link closed: {e}"),
+    }
+    release_node(active, &serial, &stop);
+}
+
+/// Starts, stops or moves the Wi-Fi listener to match the settings. When
+/// Wi-Fi nodes are turned off, nodes on Wi-Fi are disconnected too.
+fn update_wifi_listener(
+    listening: &mut WifiListening,
+    server: &Server,
+    options: &Options,
+    active: &ActiveNodes,
+) {
+    let network = options.shared.config().settings.network.clone();
+    let wanted = (network.wifi_nodes, network.port);
+    if listening.wanted == Some(wanted) {
+        return;
+    }
+    let was_on = listening.wanted.is_some_and(|(on, _)| on);
+    listening.wanted = Some(wanted);
+    listening.listener = None; // stops the old one
+    if !network.wifi_nodes {
+        if was_on {
+            info!("Wi-Fi nodes off: not listening on the network");
+            if let Ok(running) = active.lock() {
+                for node in running.values().filter(|n| n.link == Link::Wifi) {
+                    node.stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        return;
+    }
+    let Some(keys) = options.keys.clone() else {
+        warn!("Wi-Fi nodes on, but there's no place for their keys; not listening");
+        return;
+    };
+    let (server, handler_options, active) = (server.clone(), options.clone(), active.clone());
+    let handler = Arc::new(move |incoming: Incoming| {
+        run_wifi_node(incoming, &server, &handler_options, &active);
+    });
+    let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
+    match Listener::start(address, keys, handler) {
+        Ok(listener) => {
+            info!(
+                "Wi-Fi nodes on: listening on {} (keys in {})",
+                listener.local_addr(),
+                options
+                    .keys
+                    .as_ref()
+                    .map_or_else(String::new, |k| k.dir().display().to_string())
+            );
+            listening.listener = Some(listener);
+        }
+        Err(e) => error!(
+            "Wi-Fi nodes on, but can't listen on port {}: {e}; change network.port",
+            network.port
+        ),
     }
 }
 
@@ -683,6 +936,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     let usbip = attach.then(|| {
         std::env::var_os("ROAMBA_USBIP").map_or_else(|| PathBuf::from(DEFAULT_USBIP), PathBuf::from)
     });
+    let keys = KeyStore::default_dir().map(|dir| Arc::new(KeyStore::new(dir)));
     Ok(Options {
         attach: Attach {
             usbip,
@@ -692,6 +946,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
         read_reports,
         choices,
         shared,
+        keys,
     })
 }
 
@@ -758,7 +1013,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     options.attach.clear_leftovers();
     info!("Roamba service running; waiting for nodes");
     let active = ActiveNodes::default();
+    let mut listening = WifiListening::default();
     loop {
+        update_wifi_listener(&mut listening, &server, &options, &active);
         start_new_nodes(&server, &options, &active);
         thread::sleep(NODE_SCAN_INTERVAL);
     }
