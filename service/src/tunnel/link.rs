@@ -218,6 +218,8 @@ pub fn serial_port_number(port: &str) -> Option<String> {
             serialport::SerialPortType::UsbPort(usb) => usb.serial_number,
             _ => None,
         })
+        // FTDI ports through their own driver can give an empty one.
+        .filter(|number| !number.trim().is_empty())
 }
 
 /// A tunnel over the network: plain tunnel bytes from `reader` and to
