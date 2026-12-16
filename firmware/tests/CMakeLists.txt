@@ -66,8 +66,8 @@ target_include_directories(test_rx_buffer PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_rx_buffer PRIVATE ${TEST_WARNINGS})
 add_test(NAME rx_buffer COMMAND test_rx_buffer)
 
-# fw_sign against the shared vectors, with the Pico SDK's mbedtls built for
-# the host under the firmware's own mbedtls_config.h.
+# fw_sign and net_kx against the shared vectors, with the Pico SDK's mbedtls
+# built for the host under the firmware's own mbedtls_config.h.
 if(NOT ROAMBA_MBEDTLS_PATH)
     if(DEFINED ENV{PICO_MBEDTLS_PATH})
         set(ROAMBA_MBEDTLS_PATH $ENV{PICO_MBEDTLS_PATH})
@@ -82,12 +82,17 @@ if(ROAMBA_MBEDTLS_PATH AND EXISTS ${ROAMBA_MBEDTLS_PATH}/library/ecdsa.c)
         ${MBEDTLS_LIBRARY}/asn1write.c
         ${MBEDTLS_LIBRARY}/bignum.c
         ${MBEDTLS_LIBRARY}/bignum_core.c
+        ${MBEDTLS_LIBRARY}/chacha20.c
+        ${MBEDTLS_LIBRARY}/chachapoly.c
         ${MBEDTLS_LIBRARY}/constant_time.c
+        ${MBEDTLS_LIBRARY}/ecdh.c
         ${MBEDTLS_LIBRARY}/ecdsa.c
         ${MBEDTLS_LIBRARY}/ecp.c
         ${MBEDTLS_LIBRARY}/ecp_curves.c
+        ${MBEDTLS_LIBRARY}/md.c
         ${MBEDTLS_LIBRARY}/platform.c
         ${MBEDTLS_LIBRARY}/platform_util.c
+        ${MBEDTLS_LIBRARY}/poly1305.c
         ${MBEDTLS_LIBRARY}/sha256.c)
     target_include_directories(host_mbedtls PUBLIC ${ROAMBA_MBEDTLS_PATH}/include ${MBEDTLS_LIBRARY})
     # By full path: a bare "mbedtls_config.h" finds mbedtls's own full config
@@ -103,7 +108,18 @@ if(ROAMBA_MBEDTLS_PATH AND EXISTS ${ROAMBA_MBEDTLS_PATH}/library/ecdsa.c)
         TUNNEL_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/vectors.txt")
     target_link_libraries(test_fw_sign PRIVATE host_mbedtls)
     add_test(NAME fw_sign COMMAND test_fw_sign)
+
+    # Link version 2 (X25519 and the session keys) against tunnel.md §8.1,
+    # also read by the service's Rust tests.
+    add_executable(test_net_kx test_net_kx.c ${FIRMWARE_SRC}/net_kx.c)
+    target_include_directories(test_net_kx PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_compile_options(test_net_kx PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_net_kx PRIVATE
+        TUNNEL_MD_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/tunnel.md"
+        _CRT_SECURE_NO_WARNINGS) # fopen and sscanf are fine in a test
+    target_link_libraries(test_net_kx PRIVATE host_mbedtls)
+    add_test(NAME net_kx COMMAND test_net_kx)
 else()
     message(WARNING "No mbedtls found (set ROAMBA_MBEDTLS_PATH, PICO_MBEDTLS_PATH or "
-        "PICO_SDK_PATH): the fw_sign test is skipped")
+        "PICO_SDK_PATH): the fw_sign and net_kx tests are skipped")
 endif()

@@ -1,0 +1,69 @@
+/*
+ * The key exchange of the tunnel over Wi-Fi, link version 2
+ * (protocol/tunnel.md §8, firmware 0.11.14): an ephemeral X25519 exchange per
+ * connection with mbedtls, and the session keys made from it, so a node key
+ * that leaks later opens no recorded session. No SDK beyond mbedtls, so the
+ * host tests build it against the §8.1 vectors.
+ *
+ * Secrets are never logged. Callers wipe the secrets they pass in once used;
+ * everything this module holds on the way is wiped before it returns.
+ */
+
+#ifndef NET_KX_H
+#define NET_KX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    NET_KX_SIZE       = 32, // an X25519 secret, public key or shared secret; a key
+    NET_KX_NONCE_SIZE = 16,
+};
+
+// The labels of the version 2 session keys (version 1's are "roamba n2s" and
+// "roamba s2n").
+#define NET_KX_LABEL_N2S "roamba v2 n2s"
+#define NET_KX_LABEL_S2N "roamba v2 s2n"
+
+// =============================================================================
+// Types
+// =============================================================================
+
+// Random bytes for mbedtls's blinding of the scalar multiplication (not for
+// the secret itself). Returns 0 on success, as mbedtls's f_rng.
+typedef int (*net_kx_random_t)(void *context, unsigned char *out, size_t length);
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+// X25519(secret, 9): the public key of a 32-byte secret (clamped here, as RFC
+// 7748 says). False if mbedtls fails.
+bool net_kx_public(const uint8_t secret[NET_KX_SIZE], uint8_t public_key[NET_KX_SIZE],
+                   net_kx_random_t random, void *random_context);
+
+// X25519(secret, their public key). False if mbedtls fails, or refuses their
+// key (a low-order point), or the result is all zeros: the caller closes the
+// connection.
+bool net_kx_shared(const uint8_t secret[NET_KX_SIZE], const uint8_t their_public[NET_KX_SIZE],
+                   uint8_t shared[NET_KX_SIZE], net_kx_random_t random, void *random_context);
+
+// Both version 2 session keys: HMAC-SHA256(node key, label || node nonce ||
+// service nonce || shared || node public || service public) with
+// NET_KX_LABEL_N2S and NET_KX_LABEL_S2N.
+bool net_kx_session_keys(const uint8_t node_key[NET_KX_SIZE],
+                         const uint8_t node_nonce[NET_KX_NONCE_SIZE],
+                         const uint8_t service_nonce[NET_KX_NONCE_SIZE],
+                         const uint8_t shared[NET_KX_SIZE], const uint8_t node_public[NET_KX_SIZE],
+                         const uint8_t service_public[NET_KX_SIZE], uint8_t n2s[NET_KX_SIZE],
+                         uint8_t s2n[NET_KX_SIZE]);
+
+// Wipes `length` bytes so the compiler can't drop it.
+void net_kx_wipe(void *buffer, size_t length);
+
+#endif // NET_KX_H

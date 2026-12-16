@@ -1,6 +1,6 @@
 /*
  * mbedTLS for the node's network link (gui-plan §7.1): only what the link
- * needs: ChaCha20-Poly1305 and HMAC-SHA256. No TLS, no certificates.
+ * needs: ChaCha20-Poly1305, HMAC-SHA256 and X25519. No TLS, no certificates.
  * And for signed updates (docs/ota.md §9): ECDSA P-256 verification only.
  */
 
@@ -24,5 +24,10 @@
 #define MBEDTLS_ECDSA_C
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C
+
+// Forward secrecy on the network link (src/net_kx.c, link version 2): an
+// ephemeral X25519 exchange per connection.
+#define MBEDTLS_ECP_DP_CURVE25519_ENABLED
+#define MBEDTLS_ECDH_C
 
 #endif // MBEDTLS_CONFIG_H

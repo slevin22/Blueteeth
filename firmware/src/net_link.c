@@ -19,8 +19,10 @@
 #include "lwip/udp.h"
 #include "mbedtls/chachapoly.h"
 #include "mbedtls/md.h"
+#include "net_kx.h"
 #include "pico/cyw43_arch.h"
 #include "pico/rand.h"
+#include "pico/time.h"
 #include "pico/unique_id.h"
 #include "node_settings.h"
 #include "rx_buffer.h"
@@ -38,7 +40,11 @@ enum {
     NET_NONCE_SIZE    = 16,
     NET_TAG_SIZE      = 16,
     NET_SERIAL_SIZE   = 16, // the board ID in hex, as the USB serial number
-    NET_HELLO_SIZE    = 4 + 1 + NET_SERIAL_SIZE + NET_NONCE_SIZE,
+    NET_PUBLIC_SIZE   = NET_KX_SIZE, // an ephemeral X25519 public key
+    // The hello, then (link version 2) the node's ephemeral public key.
+    NET_HELLO_SIZE    = 4 + 1 + NET_SERIAL_SIZE + NET_NONCE_SIZE + NET_PUBLIC_SIZE,
+    // The service's answer: its nonce and ephemeral public key.
+    NET_ANSWER_SIZE   = NET_NONCE_SIZE + NET_PUBLIC_SIZE,
     NET_SETUP_SIZE    = NET_KEY_SIZE + 4 + 2,
     NET_RECORD_MAX    = TUNNEL_MAX_FRAME + NET_TAG_SIZE,
     NET_RX_SIZE       = 2 * (2 + NET_RECORD_MAX),
@@ -49,7 +55,9 @@ enum {
     // (it PINGs every 200 ms): a half-open TCP connection, the PC asleep or
     // moved, is closed, so the node reconnects and listens to beacons.
     NET_SILENCE_MS    = 5000,
-    NET_PROTOCOL      = 1,
+    // Link version 2 (forward secrecy, firmware 0.11.14). Never 1: a node
+    // that fell back would let a man in the middle choose the weaker one.
+    NET_LINK_VERSION  = 2,
 
     // The service's beacon (protocol/tunnel.md §18).
     NET_LOOK_AFTER_MS     = 10000, // link down this long: listen to beacons
@@ -80,7 +88,7 @@ static const uint8_t NET_MAGIC[4] = {'R', 'M', 'B', 'A'};
 typedef enum {
     NET_IDLE,       // no connection
     NET_CONNECTING, // TCP connecting
-    NET_HANDSHAKE,  // hello sent, waiting for the service's nonce
+    NET_HANDSHAKE,  // hello sent, waiting for the service's nonce and public key
     NET_READY,      // sealed frames both ways
 } net_state_t;
 
@@ -95,6 +103,14 @@ static struct tcp_pcb        *net_pcb;
 static uint32_t               net_next_try_ms;
 static uint32_t               net_state_since_ms;
 static uint8_t                net_node_nonce[NET_NONCE_SIZE];
+// This connection's ephemeral X25519 key pair: made before connecting, the
+// secret wiped once the session keys are made (or the link closes).
+static uint8_t                net_ephemeral[NET_KX_SIZE];
+static uint8_t                net_node_public[NET_PUBLIC_SIZE];
+static bool                   net_have_ephemeral;
+// How long the last key exchange's two X25519 operations took (status).
+static uint32_t               net_kx_public_us;
+static uint32_t               net_kx_shared_us;
 static mbedtls_chachapoly_context net_tx;
 static mbedtls_chachapoly_context net_rx;
 static uint64_t               net_tx_counter;
@@ -179,12 +195,47 @@ static bool net_load(void)
                               (int)sizeof net_setup;
 }
 
+static void net_wipe_ephemeral(void)
+{
+    net_kx_wipe(net_ephemeral, sizeof net_ephemeral);
+    net_have_ephemeral = false;
+}
+
 static void net_wipe_keys(void)
 {
     mbedtls_chachapoly_free(&net_tx);
     mbedtls_chachapoly_free(&net_rx);
+    net_wipe_ephemeral();
     net_tx_counter = 0;
     net_rx_counter = 0;
+}
+
+// Random bytes from the RP2350's TRNG-seeded generator (pico_rand), as for
+// the nonces: for the ephemeral secrets and mbedtls's blinding.
+static int net_random(void *context, unsigned char *out, size_t length)
+{
+    (void)context;
+    while (length > 0) {
+        uint32_t random = get_rand_32();
+        size_t   count  = length < sizeof random ? length : sizeof random;
+        memcpy(out, &random, count);
+        out += count;
+        length -= count;
+    }
+    return 0;
+}
+
+// A fresh ephemeral key pair for the next connection. False if mbedtls failed.
+static bool net_make_ephemeral(void)
+{
+    net_random(NULL, net_ephemeral, sizeof net_ephemeral);
+    uint32_t started    = time_us_32();
+    net_have_ephemeral  = net_kx_public(net_ephemeral, net_node_public, net_random, NULL);
+    net_kx_public_us    = time_us_32() - started;
+    if (!net_have_ephemeral) {
+        net_wipe_ephemeral();
+    }
+    return net_have_ephemeral;
 }
 
 static void net_note(const char *why)
@@ -242,13 +293,6 @@ static bool net_hmac(const uint8_t *key, size_t key_length, const uint8_t *a, si
     return ok;
 }
 
-// HMAC-SHA256(key, label || node nonce || service nonce).
-static bool net_derive(const char *label, const uint8_t *service_nonce, uint8_t out[32])
-{
-    return net_hmac(net_setup, NET_KEY_SIZE, (const uint8_t *)label, strlen(label), net_node_nonce,
-                    NET_NONCE_SIZE, service_nonce, NET_NONCE_SIZE, out);
-}
-
 // The beacon key (§18): HMAC-SHA256(node key, "roamba discovery").
 static void net_make_beacon_key(void)
 {
@@ -263,16 +307,34 @@ static void net_make_beacon_key(void)
     }
 }
 
-static bool net_start_session(const uint8_t *service_nonce)
+// Link version 2 (§8): the X25519 shared secret with the service's public
+// key, then the session keys from it, the node key, both nonces and both
+// public keys. The ephemeral secret and the shared secret are wiped here, so
+// a node key that leaks later opens no recorded session. False if the
+// service's key is refused (a low-order point: an all-zero shared secret)
+// or mbedtls fails.
+static bool net_start_session(const uint8_t answer[NET_ANSWER_SIZE])
 {
-    uint8_t key[32];
+    const uint8_t *service_nonce  = answer;
+    const uint8_t *service_public = &answer[NET_NONCE_SIZE];
+    uint8_t        shared[NET_KX_SIZE];
+    uint8_t        n2s[NET_KX_SIZE];
+    uint8_t        s2n[NET_KX_SIZE];
     mbedtls_chachapoly_init(&net_tx);
     mbedtls_chachapoly_init(&net_rx);
-    bool ok = net_derive("roamba n2s", service_nonce, key) &&
-              mbedtls_chachapoly_setkey(&net_tx, key) == 0 &&
-              net_derive("roamba s2n", service_nonce, key) &&
-              mbedtls_chachapoly_setkey(&net_rx, key) == 0;
-    memset(key, 0, sizeof key);
+    uint32_t started = time_us_32();
+    bool     ok      = net_have_ephemeral &&
+              net_kx_shared(net_ephemeral, service_public, shared, net_random, NULL);
+    net_kx_shared_us = time_us_32() - started;
+    net_wipe_ephemeral();
+    ok = ok &&
+         net_kx_session_keys(net_setup, net_node_nonce, service_nonce, shared, net_node_public,
+                             service_public, n2s, s2n) &&
+         mbedtls_chachapoly_setkey(&net_tx, n2s) == 0 &&
+         mbedtls_chachapoly_setkey(&net_rx, s2n) == 0;
+    net_kx_wipe(shared, sizeof shared);
+    net_kx_wipe(n2s, sizeof n2s);
+    net_kx_wipe(s2n, sizeof s2n);
     net_tx_counter = 0;
     net_rx_counter = 0;
     return ok;
@@ -297,9 +359,10 @@ static void net_send_hello(void)
     memcpy(net_node_nonce, &random, NET_NONCE_SIZE);
 
     memcpy(hello, NET_MAGIC, 4);
-    hello[4] = NET_PROTOCOL;
+    hello[4] = NET_LINK_VERSION;
     memcpy(&hello[5], serial, NET_SERIAL_SIZE);
     memcpy(&hello[5 + NET_SERIAL_SIZE], net_node_nonce, NET_NONCE_SIZE);
+    memcpy(&hello[5 + NET_SERIAL_SIZE + NET_NONCE_SIZE], net_node_public, NET_PUBLIC_SIZE);
     if (tcp_write(net_pcb, hello, sizeof hello, TCP_WRITE_FLAG_COPY) != ERR_OK) {
         net_close("can't send the hello");
         return;
@@ -359,14 +422,14 @@ static void net_consume(size_t count)
 static void net_process(void)
 {
     if (net_state == NET_HANDSHAKE) {
-        if (net_rx_used < NET_NONCE_SIZE) {
+        if (net_rx_used < NET_ANSWER_SIZE) {
             return;
         }
         if (!net_start_session(net_rx_buffer)) {
-            net_close("can't make session keys");
+            net_close("key exchange refused (bad service key?)");
             return;
         }
-        net_consume(NET_NONCE_SIZE);
+        net_consume(NET_ANSWER_SIZE);
         tunnel_reader_init(&net_reader);
         net_set_state(NET_READY);
         net_record_ms = net_now_ms();
@@ -493,8 +556,17 @@ static void net_connect(void)
              net_setup[NET_KEY_SIZE + 2], net_setup[NET_KEY_SIZE + 3]);
     uint16_t port = (uint16_t)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8));
 
+    // The key pair first, so the hello and public key go out together the
+    // moment the connection is up (the service allows 1 s for them).
+    if (!net_make_ephemeral()) {
+        net_note("can't make a key exchange key");
+        net_failures++;
+        net_next_try_ms = net_now_ms() + NET_RETRY_MS;
+        return;
+    }
     net_pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
     if (net_pcb == NULL) {
+        net_wipe_ephemeral();
         net_next_try_ms = net_now_ms() + NET_RETRY_MS;
         return;
     }
@@ -838,6 +910,10 @@ void net_link_print_status(void)
            net_setup[NET_KEY_SIZE + 3],
            (unsigned)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8)),
            names[net_state], (unsigned long)net_connections, (unsigned long)net_failures);
+    printf("net: link version %d; last key exchange %lu ms (X25519: %lu us key pair, %lu us "
+           "shared)\n",
+           NET_LINK_VERSION, (unsigned long)((net_kx_public_us + net_kx_shared_us + 500) / 1000),
+           (unsigned long)net_kx_public_us, (unsigned long)net_kx_shared_us);
     printf("net: beacons %s%s; %lu accepted, %lu moved it, %lu refused\n",
            node_settings_find_service() ? "on" : "off",
            net_looking() ? " (listening: the link is down)" : "",

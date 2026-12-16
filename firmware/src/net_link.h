@@ -5,8 +5,10 @@
  * The service gives the node a 256-bit key and its address while the node is
  * on USB (NET_SETUP). On Wi-Fi, the node connects to that address whenever
  * the service isn't talking to it over USB. Each connection starts with a
- * nonce exchange; both directions then carry tunnel frames sealed with
- * ChaCha20-Poly1305 under keys made from the shared key and both nonces.
+ * nonce and ephemeral X25519 exchange (link version 2, firmware 0.11.14:
+ * net_kx.h); both directions then carry tunnel frames sealed with
+ * ChaCha20-Poly1305 under keys made from the shared key, both nonces and the
+ * X25519 shared secret, so a key that leaks later opens no recorded session.
  */
 
 #ifndef NET_LINK_H
