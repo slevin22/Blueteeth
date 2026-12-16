@@ -433,6 +433,8 @@ static void tunnel_node_send_settings(void)
         {TUNNEL_SETTING_HANDOFF_BELOW, (uint8_t)room->handoff_below},
         {TUNNEL_SETTING_HANDOFF_FOR, room->handoff_s},
         {TUNNEL_SETTING_HANDOFF_COOL, room->cooldown_s},
+        {TUNNEL_SETTING_BOOTSEL_PAIRING, node_settings_bootsel_pairing() ? 1 : 0},
+        {TUNNEL_SETTING_UNKNOWN_DEVICES, node_settings_unknown_devices()},
     };
     size_t used = 0;
     for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
@@ -481,6 +483,16 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
         case TUNNEL_SETTING_HANDOFF_COOL:
             if (length == 1) {
                 node_settings_set_room(key, value[0]); // out of range: skipped
+            }
+            break;
+        case TUNNEL_SETTING_BOOTSEL_PAIRING:
+            if (length == 1 && value[0] <= 1) {
+                node_settings_set_bootsel_pairing(value[0] == 1);
+            }
+            break;
+        case TUNNEL_SETTING_UNKNOWN_DEVICES:
+            if (length == 1) {
+                node_settings_set_unknown_devices(value[0]); // out of range: skipped
             }
             break;
         case TUNNEL_ACTION_IDENTIFY:
@@ -991,7 +1003,8 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_BOND_DELETE:
     case TUNNEL_TYPE_DEV_DROP:
     case TUNNEL_TYPE_BONDS_GET:
-    case TUNNEL_TYPE_BOND_PUSH: {
+    case TUNNEL_TYPE_BOND_PUSH:
+    case TUNNEL_TYPE_UNKNOWN_ANSWER: {
         uint8_t error = pairing_on_frame(frame);
         if (error != 0) {
             tunnel_node_send_error(error, frame);

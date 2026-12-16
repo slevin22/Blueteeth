@@ -56,6 +56,10 @@ uint8_t ota_on_end(void);
 // Restarts into the newly written partition. Doesn't return.
 void ota_restart(void);
 
+// Whether an update is being received or waits for its restart (the
+// BOOTSEL button isn't read meanwhile: reading it pauses flash access).
+bool ota_busy(void);
+
 // Console: partition and update state.
 void ota_print_status(void);
 

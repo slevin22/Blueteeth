@@ -30,6 +30,11 @@
 #define NODE_SETTINGS_ROOM_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'C' << 8) | 'H')
 enum { NODE_SETTINGS_ROOM_LEN = 5 };
+// "Roamba BOOTSEL Pairing" and "Roamba Unknown Devices" (§17).
+#define NODE_SETTINGS_BOOTSEL_TAG                                                                  \
+    (((uint32_t)'R' << 24) | ((uint32_t)'B' << 16) | ((uint32_t)'S' << 8) | 'P')
+#define NODE_SETTINGS_UNKNOWN_TAG                                                                  \
+    (((uint32_t)'R' << 24) | ((uint32_t)'U' << 16) | ((uint32_t)'N' << 8) | 'K')
 
 // =============================================================================
 // State
@@ -38,6 +43,8 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
 static bool     node_settings_loaded;
 static uint8_t  node_settings_devices = NODE_SETTINGS_DEFAULT_DEVICES;
 static bool     node_settings_light_on = true;
+static bool     node_settings_bootsel_on = true;
+static uint8_t  node_settings_unknown_mode = TUNNEL_UNKNOWN_DEVICES_REFUSE;
 static uint32_t node_settings_identify_until_ms;
 static bool     node_settings_identify_on;
 static node_settings_room_t node_settings_room_limits = {
@@ -116,6 +123,13 @@ static void node_settings_load(void)
     if (tlv->get_tag(context, NODE_SETTINGS_LIGHT_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_light_on = value == 1;
     }
+    if (tlv->get_tag(context, NODE_SETTINGS_BOOTSEL_TAG, &value, 1) == 1 && value <= 1) {
+        node_settings_bootsel_on = value == 1;
+    }
+    if (tlv->get_tag(context, NODE_SETTINGS_UNKNOWN_TAG, &value, 1) == 1 &&
+        value <= TUNNEL_UNKNOWN_DEVICES_ASK) {
+        node_settings_unknown_mode = value;
+    }
     uint8_t room[NODE_SETTINGS_ROOM_LEN];
     if (tlv->get_tag(context, NODE_SETTINGS_ROOM_TAG, room, sizeof room) == (int)sizeof room) {
         // Each checked as if it came from the service; a bad one keeps its default.
@@ -172,6 +186,43 @@ void node_settings_set_light(bool on)
         node_settings_store(NODE_SETTINGS_LIGHT_TAG, on ? 1 : 0);
         printf("[settings] status light %s\n", on ? "on" : "off");
     }
+}
+
+bool node_settings_bootsel_pairing(void)
+{
+    node_settings_load();
+    return node_settings_bootsel_on;
+}
+
+void node_settings_set_bootsel_pairing(bool on)
+{
+    node_settings_load();
+    if (on != node_settings_bootsel_on) {
+        node_settings_bootsel_on = on;
+        node_settings_store(NODE_SETTINGS_BOOTSEL_TAG, on ? 1 : 0);
+        printf("[settings] pairing from the BOOTSEL button %s\n", on ? "on" : "off");
+    }
+}
+
+uint8_t node_settings_unknown_devices(void)
+{
+    node_settings_load();
+    return node_settings_unknown_mode;
+}
+
+bool node_settings_set_unknown_devices(uint8_t mode)
+{
+    if (mode > TUNNEL_UNKNOWN_DEVICES_ASK) {
+        return false;
+    }
+    node_settings_load();
+    if (mode != node_settings_unknown_mode) {
+        node_settings_unknown_mode = mode;
+        node_settings_store(NODE_SETTINGS_UNKNOWN_TAG, mode);
+        printf("[settings] unknown devices: %s\n",
+               mode == TUNNEL_UNKNOWN_DEVICES_ASK ? "ask the owner" : "refuse");
+    }
+    return true;
 }
 
 void node_settings_identify(uint8_t seconds)

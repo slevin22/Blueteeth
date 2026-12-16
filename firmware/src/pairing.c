@@ -28,6 +28,21 @@ enum {
     // this long after it (or after the last prompt went out).
     PAIRING_TIMEOUT_MS        = 30000,
     PAIRING_PROMPT_TIMEOUT_MS = 60000,
+
+    // §17: how long the BOOTSEL button looks for a device, how long an
+    // unknown device waits for the owner, and how long one refused (or not
+    // answered) is refused without asking again.
+    PAIRING_BUTTON_SECONDS = 20,
+    PAIRING_ASK_MS         = TUNNEL_UNKNOWN_HOLD_SECONDS * 1000,
+    PAIRING_REFUSED_MS     = 60000,
+};
+
+// Who started a pairing. All of them report it the same way (PAIR_PROGRESS,
+// PAIR_RESULT, the new BOND_RECORD).
+enum {
+    PAIRING_FROM_WINDOW = 0, // PAIR
+    PAIRING_FROM_BUTTON = 1, // BOOTSEL: nobody to answer a prompt
+    PAIRING_FROM_ASKED  = 2, // an unknown device the owner allowed (UNKNOWN_ANSWER)
 };
 
 // =============================================================================
@@ -41,10 +56,26 @@ typedef struct {
     bd_addr_t              address;
     hci_con_handle_t       handle; // the link, once there is one
     uint8_t                prompt; // TUNNEL_PROMPT_* waiting for PAIR_INPUT, or 0
+    uint8_t                origin; // PAIRING_FROM_*
     btstack_timer_source_t timer;
 } pairing_session_t;
 
+// The unknown device the owner is being asked about (one at a time), and the
+// last one refused.
+typedef struct {
+    bool                   active;
+    uint8_t                transport;
+    uint8_t                address_type;
+    bd_addr_t              address;
+    btstack_timer_source_t timer;
+    bool                   refused;
+    bd_addr_t              refused_address;
+    uint32_t               refused_until_ms;
+} pairing_ask_t;
+
 static pairing_session_t                      pairing;
+static pairing_ask_t                          pairing_asked;
+static bool                                   pairing_button_looking;
 static uint8_t                                pairing_payload[TUNNEL_MAX_PAYLOAD];
 static bool                                   pairing_registered;
 static btstack_packet_callback_registration_t pairing_hci_registration;
@@ -121,8 +152,9 @@ static void pairing_finish(uint8_t status)
     }
     pairing.active = false;
     pairing.prompt = 0;
-    printf("[pair] %s: %s (%u)\n", bd_addr_to_str(pairing.address),
-           status == TUNNEL_PAIR_OK ? "paired" : "not paired", (unsigned)status);
+    printf("[pair] %s: %s (%u)%s\n", bd_addr_to_str(pairing.address),
+           status == TUNNEL_PAIR_OK ? "paired" : "not paired", (unsigned)status,
+           pairing.origin == PAIRING_FROM_BUTTON ? ", from the BOOTSEL button" : "");
     pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, pairing.address, status);
 }
 
@@ -203,27 +235,10 @@ static void pairing_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t 
 // Helpers: frames from the service
 // =============================================================================
 
-static void pairing_on_pair(const tunnel_pair_t *pair)
+// Sets up the session (no link yet, unless `handle` is one).
+static void pairing_session_start(uint8_t transport, uint8_t address_type,
+                                  const uint8_t address[6], uint8_t origin, hci_con_handle_t handle)
 {
-    if (pairing.active) {
-        pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, pair->address, TUNNEL_PAIR_BUSY);
-        return;
-    }
-    bool is_le = pair->transport == TUNNEL_TRANSPORT_LE;
-    uint8_t status = TUNNEL_PAIR_OK;
-    if (hci_get_state() != HCI_STATE_WORKING) {
-        status = TUNNEL_PAIR_RADIO_OFF;
-    } else if (!node_settings_device_allowed()) {
-        status = TUNNEL_PAIR_TABLE_FULL; // the node holds its most devices
-    } else if (!bonds_room_for(is_le, pair->address_type, pair->address)) {
-        status = TUNNEL_PAIR_TABLE_FULL; // a new bond would push out another
-    }
-    if (status != TUNNEL_PAIR_OK) {
-        pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, pair->address, status);
-        return;
-    }
-    discovery_stop(TUNNEL_SCAN_DONE_PAIRING);
-
     if (!pairing_registered) {
         pairing_registered                = true;
         pairing_hci_registration.callback = &pairing_on_hci_event;
@@ -231,14 +246,52 @@ static void pairing_on_pair(const tunnel_pair_t *pair)
         btstack_run_loop_set_timer_handler(&pairing.timer, &pairing_on_timeout);
     }
     pairing.active       = true;
-    pairing.transport    = pair->transport;
-    pairing.address_type = is_le ? pair->address_type : 0;
-    memcpy(pairing.address, pair->address, BD_ADDR_LEN);
-    pairing.handle = HCI_CON_HANDLE_INVALID;
+    pairing.transport    = transport;
+    pairing.address_type = transport == TUNNEL_TRANSPORT_LE ? address_type : 0;
+    memcpy(pairing.address, address, BD_ADDR_LEN);
+    pairing.handle = handle;
     pairing.prompt = 0;
+    pairing.origin = origin;
     pairing_set_timer(PAIRING_TIMEOUT_MS);
-    printf("[pair] the window pairs %s (%s)\n", bd_addr_to_str(pairing.address),
-           is_le ? "le" : "classic");
+}
+
+// Why the node can't pair `address` now (TUNNEL_PAIR_*), or TUNNEL_PAIR_OK.
+static uint8_t pairing_refusal(bool is_le, uint8_t address_type, const uint8_t address[6])
+{
+    if (pairing.active) {
+        return TUNNEL_PAIR_BUSY;
+    }
+    if (hci_get_state() != HCI_STATE_WORKING) {
+        return TUNNEL_PAIR_RADIO_OFF;
+    }
+    if (!node_settings_device_allowed()) {
+        return TUNNEL_PAIR_TABLE_FULL; // the node holds its most devices
+    }
+    if (!bonds_room_for(is_le, address_type, address)) {
+        return TUNNEL_PAIR_TABLE_FULL; // a new bond would push out another
+    }
+    return TUNNEL_PAIR_OK;
+}
+
+// Pairs a device that is in pairing mode, as PAIR does: connects to it and
+// pairs. A refusal is answered with PAIR_RESULT.
+static void pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t address[6],
+                          uint8_t origin)
+{
+    bool    is_le  = transport == TUNNEL_TRANSPORT_LE;
+    uint8_t status = pairing_refusal(is_le, address_type, address);
+    if (status != TUNNEL_PAIR_OK) {
+        pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, address, status);
+        return;
+    }
+    discovery_stop(TUNNEL_SCAN_DONE_PAIRING);
+
+    pairing_session_start(transport, address_type, address, origin, HCI_CON_HANDLE_INVALID);
+    printf("[pair] pairing %s (%s), from %s\n", bd_addr_to_str(pairing.address),
+           is_le ? "le" : "classic",
+           origin == PAIRING_FROM_BUTTON  ? "the BOOTSEL button"
+           : origin == PAIRING_FROM_ASKED ? "the window (an unknown device, allowed)"
+                                          : "the window");
     pairing_progress(TUNNEL_PAIR_STEP_CONNECTING);
 
     uint8_t started = is_le ? hid_le_pair(pairing.address_type, pairing.address)
@@ -246,6 +299,11 @@ static void pairing_on_pair(const tunnel_pair_t *pair)
     if (started != ERROR_CODE_SUCCESS) {
         pairing_finish(pairing_result_for(started));
     }
+}
+
+static void pairing_on_pair(const tunnel_pair_t *pair)
+{
+    pairing_begin(pair->transport, pair->address_type, pair->address, PAIRING_FROM_WINDOW);
 }
 
 static void pairing_on_input(const tunnel_pair_prompt_t *input)
@@ -361,6 +419,98 @@ static void pairing_on_bond_push(const tunnel_frame_t *frame)
 }
 
 // =============================================================================
+// Helpers: unknown devices (§17)
+// =============================================================================
+
+static bool pairing_asked_is(const uint8_t address[6])
+{
+    return pairing_asked.active && memcmp(pairing_asked.address, address, BD_ADDR_LEN) == 0;
+}
+
+// Ends the question. Not allowed: the device is refused, and not asked
+// about again for a minute.
+static void pairing_ask_end(bool allowed)
+{
+    if (!pairing_asked.active) {
+        return;
+    }
+    btstack_run_loop_remove_timer(&pairing_asked.timer);
+    pairing_asked.active = false;
+    if (!allowed) {
+        pairing_asked.refused = true;
+        memcpy(pairing_asked.refused_address, pairing_asked.address, BD_ADDR_LEN);
+        pairing_asked.refused_until_ms = btstack_run_loop_get_time_ms() + PAIRING_REFUSED_MS;
+        printf("[pair] %s: refused, not paired here\n", bd_addr_to_str(pairing_asked.address));
+        if (pairing_asked.transport == TUNNEL_TRANSPORT_CLASSIC) {
+            hid_classic_unknown_answer(pairing_asked.address, false);
+        }
+    }
+}
+
+static void pairing_on_ask_timeout(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    printf("[pair] %s: no answer from the owner\n", bd_addr_to_str(pairing_asked.address));
+    pairing_ask_end(false);
+}
+
+// The owner allowed it: pair it. A Classic device is already connected and
+// waiting in the middle of pairing, so the session takes over its link; an
+// LE device is connected to, as for PAIR.
+static void pairing_on_allowed(void)
+{
+    uint8_t   transport    = pairing_asked.transport;
+    uint8_t   address_type = pairing_asked.address_type;
+    bd_addr_t address;
+    memcpy(address, pairing_asked.address, BD_ADDR_LEN);
+    bool is_le = transport == TUNNEL_TRANSPORT_LE;
+
+    if (is_le) {
+        pairing_ask_end(true);
+        pairing_begin(transport, address_type, address, PAIRING_FROM_ASKED);
+        return;
+    }
+    // Its link already counts against the device limit, checked when it was
+    // let in, so only the bond table is checked here.
+    hci_connection_t *link   = hci_connection_for_bd_addr_and_type(address, BD_ADDR_TYPE_ACL);
+    uint8_t           status = TUNNEL_PAIR_OK;
+    if (link == NULL) {
+        status = TUNNEL_PAIR_NOT_FOUND;
+    } else if (pairing.active) {
+        status = TUNNEL_PAIR_BUSY;
+    } else if (!bonds_room_for(false, 0, address)) {
+        status = TUNNEL_PAIR_TABLE_FULL;
+    }
+    if (status != TUNNEL_PAIR_OK) {
+        pairing_ask_end(false);
+        pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, address, status);
+        return;
+    }
+    pairing_ask_end(true);
+    pairing_session_start(transport, 0, address, PAIRING_FROM_ASKED, link->con_handle);
+    printf("[pair] %s: the owner allowed it; pairing (classic)\n", bd_addr_to_str(address));
+    pairing_progress(TUNNEL_PAIR_STEP_PAIRING);
+    hid_classic_unknown_answer(address, true);
+}
+
+static void pairing_on_unknown_answer(const uint8_t address[6], uint8_t answer)
+{
+    if (!pairing_asked_is(address)) {
+        // Gone, timed out, or never asked: an Allow still gets an answer,
+        // so the window doesn't wait for a pairing that won't come.
+        if (answer == TUNNEL_UNKNOWN_ALLOW) {
+            pairing_send_address_status(TUNNEL_TYPE_PAIR_RESULT, address, TUNNEL_PAIR_TIMED_OUT);
+        }
+        return;
+    }
+    if (answer == TUNNEL_UNKNOWN_ALLOW) {
+        pairing_on_allowed();
+    } else {
+        pairing_ask_end(false);
+    }
+}
+
+// =============================================================================
 // Public API: frames from the service
 // =============================================================================
 
@@ -429,6 +579,16 @@ uint8_t pairing_on_frame(const tunnel_frame_t *frame)
         pairing_on_bond_push(frame);
         return 0;
 
+    case TUNNEL_TYPE_UNKNOWN_ANSWER: {
+        uint8_t address[TUNNEL_ADDRESS_LEN];
+        uint8_t answer;
+        if (!tunnel_unknown_answer_decode(frame->payload, frame->length, address, &answer)) {
+            return TUNNEL_ERROR_TOO_SHORT;
+        }
+        pairing_on_unknown_answer(address, answer);
+        return 0;
+    }
+
     default:
         return TUNNEL_ERROR_UNKNOWN_TYPE; // node → service types
     }
@@ -437,6 +597,146 @@ uint8_t pairing_on_frame(const tunnel_frame_t *frame)
 bool pairing_busy(void)
 {
     return pairing.active;
+}
+
+// =============================================================================
+// Public API: the BOOTSEL button
+// =============================================================================
+
+bool pairing_button_start(void)
+{
+    if (!node_settings_bootsel_pairing()) {
+        printf("[pair] BOOTSEL pressed; pairing from it is turned off (Settings, Pairing)\n");
+        return false;
+    }
+    if (pairing.active) {
+        printf("[pair] BOOTSEL pressed; already pairing %s\n", bd_addr_to_str(pairing.address));
+        return false;
+    }
+    if (hci_get_state() != HCI_STATE_WORKING) {
+        printf("[pair] BOOTSEL pressed, but Bluetooth is off\n");
+        return false;
+    }
+    if (!node_settings_device_allowed()) {
+        printf("[pair] BOOTSEL pressed, but the node holds its most devices\n");
+        return false;
+    }
+    // A scan the window started stops (SCAN_DONE 1); so does an earlier press's.
+    pairing_button_looking = discovery_start_for_button(PAIRING_BUTTON_SECONDS);
+    if (pairing_button_looking) {
+        printf("[pair] BOOTSEL: looking for a device in pairing mode for %u s "
+               "(hold BOOTSEL 2 s to stop)\n",
+               (unsigned)PAIRING_BUTTON_SECONDS);
+    }
+    return pairing_button_looking;
+}
+
+bool pairing_button_cancel(void)
+{
+    if (pairing_button_looking) {
+        discovery_stop(TUNNEL_SCAN_DONE_STOPPED); // pairing_button_ended follows
+        return true;
+    }
+    if (pairing.active && pairing.origin == PAIRING_FROM_BUTTON) {
+        if (pairing.transport == TUNNEL_TRANSPORT_LE && pairing.handle != HCI_CON_HANDLE_INVALID) {
+            sm_bonding_decline(pairing.handle);
+        }
+        printf("[pair] BOOTSEL held: cancelling\n");
+        pairing_finish(TUNNEL_PAIR_CANCELLED);
+        return true;
+    }
+    return false;
+}
+
+bool pairing_button_busy(void)
+{
+    return pairing_button_looking || (pairing.active && pairing.origin == PAIRING_FROM_BUTTON);
+}
+
+void pairing_button_found(uint8_t transport, uint8_t address_type, const uint8_t address[6])
+{
+    pairing_button_looking = false;
+    pairing_begin(transport, address_type, address, PAIRING_FROM_BUTTON);
+}
+
+void pairing_button_ended(uint8_t status)
+{
+    pairing_button_looking = false;
+    switch (status) {
+    case TUNNEL_SCAN_DONE_TIME_UP:
+        printf("[pair] BOOTSEL: no device in pairing mode found\n");
+        break;
+    case TUNNEL_SCAN_DONE_RADIO_OFF:
+        printf("[pair] BOOTSEL: stopped, Bluetooth went off\n");
+        break;
+    default:
+        printf("[pair] BOOTSEL: stopped looking\n");
+        break;
+    }
+}
+
+// =============================================================================
+// Public API: unknown devices
+// =============================================================================
+
+bool pairing_expects(const uint8_t address[6])
+{
+    return pairing_is(address);
+}
+
+bool pairing_unknown_may_ask(const uint8_t address[6])
+{
+    if (node_settings_unknown_devices() != TUNNEL_UNKNOWN_DEVICES_ASK ||
+        !tunnel_node_service_present() || pairing.active) {
+        return false;
+    }
+    if (pairing_asked.active) {
+        return pairing_asked_is(address); // one question at a time
+    }
+    if (pairing_asked.refused && memcmp(pairing_asked.refused_address, address, BD_ADDR_LEN) == 0) {
+        if ((int32_t)(btstack_run_loop_get_time_ms() - pairing_asked.refused_until_ms) < 0) {
+            return false;
+        }
+        pairing_asked.refused = false;
+    }
+    return true;
+}
+
+bool pairing_unknown_ask(const tunnel_unknown_device_t *device)
+{
+    if (!pairing_unknown_may_ask(device->address)) {
+        return false;
+    }
+    if (pairing_asked.active) {
+        return true; // this device, asked already
+    }
+    tunnel_unknown_device_t asking = *device;
+    asking.seconds                 = TUNNEL_UNKNOWN_HOLD_SECONDS;
+    size_t length = tunnel_unknown_device_encode(&asking, pairing_payload, sizeof pairing_payload);
+    if (length == 0) {
+        return false;
+    }
+    pairing_asked.active       = true;
+    pairing_asked.transport    = device->transport;
+    pairing_asked.address_type = device->address_type;
+    memcpy(pairing_asked.address, device->address, BD_ADDR_LEN);
+    btstack_run_loop_set_timer_handler(&pairing_asked.timer, &pairing_on_ask_timeout);
+    btstack_run_loop_set_timer(&pairing_asked.timer, PAIRING_ASK_MS);
+    btstack_run_loop_add_timer(&pairing_asked.timer);
+    printf("[pair] %s (%s) isn't paired here and wants to connect; asking the owner\n",
+           bd_addr_to_str(device->address),
+           device->transport == TUNNEL_TRANSPORT_LE ? "le" : "classic");
+    tunnel_node_send_message(TUNNEL_TYPE_UNKNOWN_DEVICE, pairing_payload, length);
+    return true;
+}
+
+void pairing_unknown_gone(const uint8_t address[6])
+{
+    if (pairing_asked_is(address)) {
+        btstack_run_loop_remove_timer(&pairing_asked.timer);
+        pairing_asked.active = false;
+        printf("[pair] %s left before the owner answered\n", bd_addr_to_str(address));
+    }
 }
 
 // =============================================================================
@@ -494,8 +794,8 @@ bool pairing_prompt(const uint8_t address[6], hci_con_handle_t handle, uint8_t k
 {
     bool ours = pairing_is(address) ||
                 (pairing.active && handle != HCI_CON_HANDLE_INVALID && handle == pairing.handle);
-    if (!ours) {
-        return false;
+    if (!ours || pairing.origin == PAIRING_FROM_BUTTON) {
+        return false; // the button's pairing has nobody to ask: the caller answers
     }
     if (handle != HCI_CON_HANDLE_INVALID) {
         pairing.handle = handle;

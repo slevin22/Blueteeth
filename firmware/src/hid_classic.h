@@ -23,6 +23,11 @@ void hid_classic_init(void);
 // the Bluetooth status of starting it (0: connecting).
 uint8_t hid_classic_pair(const uint8_t address[6]);
 
+// The owner's answer about an unknown device (§17) that asked to pair and
+// waits: allowed, its request is answered as for any device; refused, it's
+// turned down and disconnected. Nothing if `address` isn't one.
+void hid_classic_unknown_answer(const uint8_t address[6], bool allow);
+
 // The new link `handle` passed room.c's weak-link check: announce the
 // device once everything else about it is in.
 void hid_classic_signal_ok(hci_con_handle_t handle);

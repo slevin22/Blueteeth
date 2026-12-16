@@ -11,7 +11,8 @@
  *
  * LED: slow blink = idle, fast blink = scanning, solid = a device connected;
  * off if the Nodes page turned the status light off, and a fast blink while
- * it asks the node to identify itself.
+ * it asks the node to identify itself, or while pairing from the BOOTSEL
+ * button looks for a device and pairs it (shown even with the light off).
  */
 
 // =============================================================================
@@ -39,6 +40,8 @@
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #if ROAMBA_USB_LINK
+#include "bootsel.h"
+#include "pairing.h"
 #include "usb_link.h"
 #if ROAMBA_OTA
 #include "ota.h"
@@ -73,7 +76,11 @@ static bool                                   m1_led_on;
 static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
-    if (node_settings_identifying()) {
+    bool fast = node_settings_identifying();
+#if ROAMBA_USB_LINK
+    fast = fast || pairing_button_busy();
+#endif
+    if (fast) {
         m1_led_on = !m1_led_on;
         next_ms   = M1_LED_FAST_MS;
     } else if (!node_settings_light()) {
@@ -173,6 +180,9 @@ int main(void)
     console_init();
 #if ROAMBA_OTA
     ota_init();
+#endif
+#if ROAMBA_USB_LINK
+    bootsel_init(); // a short press pairs, a long one cancels (§17)
 #endif
     radio_start(); // Bluetooth on, unless switched off from the Nodes page
 #if ROAMBA_WIFI

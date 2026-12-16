@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bonds.h"
 #include "btstack.h"
 #include "node_settings.h"
 #include "pairing.h"
@@ -44,6 +45,16 @@ enum {
 
 // Remote name request: page scan repetition mode R1, no clock offset.
 enum { HID_CLASSIC_PAGE_SCAN_R1 = 0x01 };
+
+// What an unknown device asked while the owner is asked about it (§17): the
+// request it waits on an answer to.
+enum {
+    HID_CLASSIC_HELD_NONE    = 0,
+    HID_CLASSIC_HELD_PIN     = 1, // legacy PIN request
+    HID_CLASSIC_HELD_CONFIRM = 2, // user confirmation (Just Works or a number)
+    HID_CLASSIC_HELD_PASSKEY = 3, // the device's passkey, to type in
+    HID_CLASSIC_HELD_SHOWN   = 4, // a passkey to type on the device (nothing to answer)
+};
 
 // Legacy (pre-2.1) devices that ask for a PIN almost always expect this one.
 static const char HID_CLASSIC_LEGACY_PIN[] = "0000";
@@ -90,6 +101,12 @@ typedef struct {
     bool                                    pin_pending; // PIN asked for before the name came
     bool                                    announced;
     bool                                    signal_ok; // passed (or skipped) the weak-link check
+    // §17: an unknown device (no link key here) let in to ask the owner.
+    bool                                    unknown;
+    bool                                    allowed; // ...and the owner allowed it
+    uint8_t                                 held;    // HID_CLASSIC_HELD_* waiting for the answer
+    uint32_t                                held_value;
+    uint32_t                                class_of_device; // from its connection request
     tunnel_node_ids_t                       ids;
     char                                    name[HID_CLASSIC_NAME_MAX + 1];
     btstack_context_callback_registration_t sdp_request;
@@ -103,6 +120,10 @@ static int                hid_classic_open;
 // incoming one whose signal is checked (room.h).
 static bd_addr_t hid_classic_incoming;
 static bool      hid_classic_incoming_pending;
+// ...and whether it's an unknown device let in to ask the owner (§17), with
+// the class of device from its request.
+static bool      hid_classic_incoming_unknown;
+static uint32_t  hid_classic_incoming_class;
 
 // The one outgoing connection being retried with the boot fallback.
 static bd_addr_t              hid_classic_fallback_address;
@@ -167,6 +188,11 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
             link->pin_pending      = false;
             link->announced        = false;
             link->signal_ok        = true;
+            link->unknown          = false;
+            link->allowed          = false;
+            link->held             = HID_CLASSIC_HELD_NONE;
+            link->held_value       = 0;
+            link->class_of_device  = 0;
             memset(&link->ids, 0, sizeof link->ids);
             link->name[0] = '\0';
             return link;
@@ -186,6 +212,9 @@ static void hid_classic_maybe_announce(hid_classic_link_t *link)
     if (!link->used || link->announced || !link->descriptor_ready || !link->ids_done ||
         !link->name_done || !link->signal_ok) {
         return;
+    }
+    if (link->unknown && !link->allowed) {
+        return; // never without the owner's yes (it can't get this far unpaired anyway)
     }
     link->announced = true;
     btstack_run_loop_remove_timer(&link->name_timer);
@@ -385,6 +414,52 @@ static bool hid_classic_is_comparison(const bd_addr_t address)
            (link->io_cap_response_auth_req & 1) != 0;
 }
 
+// Whether a link key for `address` is stored here.
+static bool hid_classic_is_bonded(const bd_addr_t address)
+{
+    bond_record_t record;
+    bool          bonded = bonds_classic_record(address, &record);
+    memset(&record, 0, sizeof record); // holds a key
+    return bonded;
+}
+
+// An unknown device asks to pair (§17): `what` (HID_CLASSIC_HELD_*) waits
+// while the owner is asked. Returns true if the caller mustn't answer it:
+// held, or refused here and now. False: not an unknown device, or allowed.
+static bool hid_classic_hold(const bd_addr_t address, uint8_t what, uint32_t value)
+{
+    hid_classic_link_t *link = hid_classic_link_by_address(address);
+    if (link == NULL || !link->unknown || link->allowed) {
+        return false;
+    }
+    bool asked       = link->held != HID_CLASSIC_HELD_NONE;
+    link->held       = what;
+    link->held_value = value;
+    if (asked) {
+        return true; // still waiting; the latest request is the one answered
+    }
+    // The name as far as it's known, cut to the tunnel's 64 bytes without
+    // splitting a UTF-8 character.
+    size_t length = strnlen(link->name, sizeof link->name);
+    if (length > TUNNEL_MAX_NAME) {
+        length = TUNNEL_MAX_NAME;
+        while (length > 0 && ((uint8_t)link->name[length] & 0xC0) == 0x80) {
+            length--;
+        }
+    }
+    tunnel_unknown_device_t device = {
+        .transport       = TUNNEL_TRANSPORT_CLASSIC,
+        .class_of_device = link->class_of_device,
+        .name_length     = (uint8_t)length,
+        .name            = link->name,
+    };
+    memcpy(device.address, link->address, BD_ADDR_LEN);
+    if (!pairing_unknown_ask(&device)) {
+        hid_classic_unknown_answer(link->address, false);
+    }
+    return true;
+}
+
 // =============================================================================
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
@@ -404,8 +479,17 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
     if (room_refusing(TUNNEL_TRANSPORT_CLASSIC, address)) {
         return 0;
     }
+    // Not paired here (§17): refused, unless the owner is to be asked, in
+    // which case it's let in and held when it asks to pair.
+    bool unknown = !hid_classic_is_bonded(address) && !pairing_expects(address);
+    if (unknown && !pairing_unknown_may_ask(address)) {
+        printf("[classic] %s: refused, not paired here\n", bd_addr_to_str(address));
+        return 0;
+    }
     memcpy(hid_classic_incoming, address, BD_ADDR_LEN);
     hid_classic_incoming_pending = true;
+    hid_classic_incoming_unknown = unknown;
+    hid_classic_incoming_class   = 0;
     return 1;
 }
 
@@ -453,6 +537,15 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
 
     bd_addr_t address;
     switch (hci_event_packet_get_type(packet)) {
+    case HCI_EVENT_CONNECTION_REQUEST:
+        // After the filter above: the class of device, for asking the owner.
+        hci_event_connection_request_get_bd_addr(packet, address);
+        if (hid_classic_incoming_pending &&
+            memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0) {
+            hid_classic_incoming_class = hci_event_connection_request_get_class_of_device(packet);
+        }
+        break;
+
     case HCI_EVENT_CONNECTION_COMPLETE:
         hci_event_connection_complete_get_bd_addr(packet, address);
         if (hci_event_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
@@ -464,6 +557,12 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
                             memcmp(hid_classic_incoming, address, BD_ADDR_LEN) == 0;
             if (incoming) {
                 hid_classic_incoming_pending = false;
+                if (link != NULL && hid_classic_incoming_unknown) {
+                    link->unknown         = true;
+                    link->class_of_device = hid_classic_incoming_class;
+                    printf("[classic] %s isn't paired here; the owner is asked if it pairs\n",
+                           bd_addr_to_str(address));
+                }
             }
             if (link != NULL && incoming && room_classic_check_start(handle, address)) {
                 link->signal_ok = false;
@@ -486,6 +585,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     case HCI_EVENT_PIN_CODE_REQUEST: {
         hci_event_pin_code_request_get_bd_addr(packet, address);
         hid_classic_mark_pairing(address);
+        if (hid_classic_hold(address, HID_CLASSIC_HELD_PIN, 0)) {
+            break;
+        }
         // The PIN depends on what the device is: wait for its name if the
         // request for it (sent at connection) hasn't come back yet.
         hid_classic_link_t *link = hid_classic_link_by_address(address);
@@ -502,6 +604,10 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         // device; Just Works, and everything else, is accepted here.
         hci_event_user_confirmation_request_get_bd_addr(packet, address);
         hid_classic_mark_pairing(address);
+        if (hid_classic_hold(address, HID_CLASSIC_HELD_CONFIRM,
+                             hci_event_user_confirmation_request_get_numeric_value(packet))) {
+            break;
+        }
         if (!hid_classic_is_comparison(address) ||
             !pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_CONFIRM,
                             hci_event_user_confirmation_request_get_numeric_value(packet))) {
@@ -513,6 +619,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         // Only the window can type the device's passkey in.
         hci_event_user_passkey_request_get_bd_addr(packet, address);
         hid_classic_mark_pairing(address);
+        if (hid_classic_hold(address, HID_CLASSIC_HELD_PASSKEY, 0)) {
+            break;
+        }
         if (!pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_ENTER_PASSKEY, 0)) {
             printf("[classic] %s wants a passkey typed in; pair it from the window\n",
                    bd_addr_to_str(address));
@@ -523,6 +632,10 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     case HCI_EVENT_USER_PASSKEY_NOTIFICATION:
         hci_event_user_passkey_notification_get_bd_addr(packet, address);
         hid_classic_mark_pairing(address);
+        if (hid_classic_hold(address, HID_CLASSIC_HELD_SHOWN,
+                             hci_event_user_passkey_notification_get_numeric_value(packet))) {
+            break;
+        }
         printf("[classic] type %06" PRIu32 " on the keyboard, then press Enter\n",
                hci_event_user_passkey_notification_get_numeric_value(packet));
         pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_SHOW_PASSKEY,
@@ -554,6 +667,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         hid_classic_link_t *link = hid_classic_link_by_handle(
             hci_event_disconnection_complete_get_connection_handle(packet));
         room_classic_link_gone(hci_event_disconnection_complete_get_connection_handle(packet));
+        if (link != NULL && link->unknown && !link->allowed) {
+            pairing_unknown_gone(link->address);
+        }
         if (link != NULL) {
             link->used = false;
             btstack_run_loop_remove_timer(&link->name_timer);
@@ -766,6 +882,59 @@ uint8_t hid_classic_pair(const uint8_t address[6])
     }
     printf("[classic] connecting to %s (id %u)...\n", bd_addr_to_str(target), (unsigned)cid);
     return ERROR_CODE_SUCCESS;
+}
+
+void hid_classic_unknown_answer(const uint8_t address[6], bool allow)
+{
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+    hid_classic_link_t *link = hid_classic_link_by_address(target);
+    if (link == NULL || !link->unknown || link->allowed) {
+        return;
+    }
+    uint8_t  held  = link->held;
+    uint32_t value = link->held_value;
+    link->held     = HID_CLASSIC_HELD_NONE;
+    if (!allow) {
+        // Say no to what it asked, and drop it.
+        if (held == HID_CLASSIC_HELD_PIN) {
+            gap_pin_code_negative(target);
+        } else if (held == HID_CLASSIC_HELD_CONFIRM) {
+            gap_ssp_confirmation_negative(target);
+        } else if (held == HID_CLASSIC_HELD_PASSKEY) {
+            gap_ssp_passkey_negative(target);
+        }
+        gap_disconnect(link->handle);
+        return;
+    }
+    // Allowed: answer it as for any device (pairing.c runs a session for it,
+    // so prompts go to the window).
+    link->allowed = true;
+    switch (held) {
+    case HID_CLASSIC_HELD_PIN:
+        if (!link->name_done) {
+            link->pin_pending = true;
+        } else {
+            hid_classic_answer_pin(target, link->name);
+        }
+        break;
+    case HID_CLASSIC_HELD_CONFIRM:
+        if (!hid_classic_is_comparison(target) ||
+            !pairing_prompt(target, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_CONFIRM, value)) {
+            gap_ssp_confirmation_response(target);
+        }
+        break;
+    case HID_CLASSIC_HELD_PASSKEY:
+        if (!pairing_prompt(target, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_ENTER_PASSKEY, 0)) {
+            gap_ssp_passkey_negative(target);
+        }
+        break;
+    case HID_CLASSIC_HELD_SHOWN:
+        pairing_prompt(target, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_SHOW_PASSKEY, value);
+        break;
+    default:
+        break; // nothing asked yet: it pairs when it asks
+    }
 }
 
 void hid_classic_signal_ok(hci_con_handle_t handle)

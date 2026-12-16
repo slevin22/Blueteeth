@@ -125,6 +125,10 @@ static btstack_packet_callback_registration_t hid_le_sm_registration;
 // same place and overwrite each other's descriptors (seen on hardware when
 // two devices reconnected together, 2026-12-15).
 static hci_con_handle_t hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
+// A private address advertising directed at us, being looked up among the
+// bonds: if it isn't one, it's an unknown device (§17).
+static bool      hid_le_directed_lookup;
+static bd_addr_t hid_le_directed_address;
 
 // =============================================================================
 // Helpers: link table
@@ -247,6 +251,19 @@ static void hid_le_connect_own(uint8_t address_type, const uint8_t address[6],
     hid_le_connect(address_type, address, switch2, why);
 }
 
+// An LE device that isn't bonded here advertises directed at this node: it
+// wants to connect. Refused (ignored), as before, unless the owner is asked
+// (§17); allowed, pairing.c pairs it as PAIR would.
+static void hid_le_unknown_directed(uint8_t address_type, const uint8_t address[6])
+{
+    tunnel_unknown_device_t device = {
+        .transport    = TUNNEL_TRANSPORT_LE,
+        .address_type = address_type,
+    };
+    memcpy(device.address, address, BD_ADDR_LEN);
+    (void)pairing_unknown_ask(&device); // false: ignored, as unknown devices always were
+}
+
 static void hid_le_on_advertisement(const uint8_t *packet)
 {
     bd_addr_t address;
@@ -296,12 +313,17 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     bool resolvable = address_type == BD_ADDR_TYPE_LE_RANDOM &&
                       (address[0] & HID_LE_ADDRESS_SUBTYPE_MASK) == HID_LE_RESOLVABLE_PRIVATE;
     if (!resolvable || bonds_le_count() == 0) {
+        if (kind == TUNNEL_ADV_DIRECTED) {
+            hid_le_unknown_directed(address_type, address);
+        }
         return;
     }
     if (decides ? room_le_heard_private(address_type, address, rssi, kind)
                 : (hid_le_connecting || !node_settings_device_allowed())) {
         return; // reported already (known private address), or can't connect anyway
     }
+    hid_le_directed_lookup = kind == TUNNEL_ADV_DIRECTED;
+    memcpy(hid_le_directed_address, address, BD_ADDR_LEN);
     sm_address_resolution_lookup(address_type, address);
 }
 
@@ -660,6 +682,12 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
     case SM_EVENT_IDENTITY_RESOLVING_FAILED:
         sm_event_identity_resolving_failed_get_address(packet, address);
         room_le_not_ours(sm_event_identity_resolving_failed_get_addr_type(packet), address);
+        if (hid_le_directed_lookup &&
+            memcmp(hid_le_directed_address, address, BD_ADDR_LEN) == 0) {
+            hid_le_directed_lookup = false;
+            hid_le_unknown_directed(sm_event_identity_resolving_failed_get_addr_type(packet),
+                                    address);
+        }
         break;
 
     case SM_EVENT_PAIRING_STARTED:

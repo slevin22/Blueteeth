@@ -287,6 +287,25 @@ size_t tunnel_scan_result_encode(const tunnel_scan_result_t *result, uint8_t *ou
     return writer_finish(&writer);
 }
 
+size_t tunnel_unknown_device_encode(const tunnel_unknown_device_t *device, uint8_t *out,
+                                    size_t out_size)
+{
+    if (device->name_length > TUNNEL_MAX_NAME) {
+        return 0;
+    }
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, device->transport);
+    put_u8(&writer, device->address_type);
+    put_bytes(&writer, device->address, TUNNEL_ADDRESS_LEN);
+    put_u16(&writer, (uint16_t)device->class_of_device);
+    put_u8(&writer, (uint8_t)(device->class_of_device >> 16));
+    put_u16(&writer, device->appearance);
+    put_u8(&writer, device->seconds);
+    put_u8(&writer, device->name_length);
+    put_bytes(&writer, device->name, device->name_length);
+    return writer_finish(&writer);
+}
+
 size_t tunnel_pair_prompt_encode(const tunnel_pair_prompt_t *prompt, uint8_t *out,
                                  size_t out_size)
 {
@@ -315,6 +334,17 @@ bool tunnel_pair_decode(const uint8_t *payload, size_t length, tunnel_pair_t *pa
     pair->address_type = payload[1];
     memcpy(pair->address, payload + 2, TUNNEL_ADDRESS_LEN);
     return pair->transport == TUNNEL_TRANSPORT_CLASSIC || pair->transport == TUNNEL_TRANSPORT_LE;
+}
+
+bool tunnel_unknown_answer_decode(const uint8_t *payload, size_t length,
+                                  uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t *answer)
+{
+    if (length < TUNNEL_UNKNOWN_ANSWER_LEN || payload[6] > TUNNEL_UNKNOWN_ALLOW) {
+        return false;
+    }
+    memcpy(address, payload, TUNNEL_ADDRESS_LEN);
+    *answer = payload[6];
+    return true;
 }
 
 bool tunnel_pair_input_decode(const uint8_t *payload, size_t length, tunnel_pair_prompt_t *input)

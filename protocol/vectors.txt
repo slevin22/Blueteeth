@@ -82,6 +82,16 @@ frame dev_drop 75 38 108 3cfa060000c2 524d4b00260006006c0000003cfa060000c2e9d7
 # DEV_DROPPED: 3C:FA:06:00:00:C2, status 1 (not connected on this node)
 frame dev_dropped 76 39 109 3cfa060000c201 524d4c00270007006d0000003cfa060000c201c303
 
+# §17 (firmware 0.11.10): unknown devices and the BOOTSEL button
+# UNKNOWN_DEVICE: Classic 28:CD:C1:00:00:A1, class 0x002508 (gamepad), held 20 s, "Pro Controller"
+frame unknown_device 77 40 110 010028cdc10000a10825000000140e50726f20436f6e74726f6c6c6572 524d4d0028001d006e000000010028cdc10000a10825000000140e50726f20436f6e74726f6c6c65724b41
+# UNKNOWN_DEVICE: LE random C0:11:22:33:44:55, no appearance, held 20 s, no name
+frame unknown_device_le 77 41 111 0201c0112233445500000000001400 524d4d0029000f006f0000000201c0112233445500000000001400e11b
+# UNKNOWN_ANSWER: 28:CD:C1:00:00:A1, allow
+frame unknown_answer 78 42 112 28cdc10000a101 524d4e002a0007007000000028cdc10000a101d455
+# NODE_SETTINGS with the §17 keys: BOOTSEL pairing on, unknown devices: ask
+frame node_settings_pairing 127 43 113 0901010a0101 524d7f002b000600710000000901010a0101f1b0
+
 # Frames back to back
 stream back_to_back 524d01000100080040420f0001000004000500086ef4524d120001020900efcdab89000180807f7f000000a630524d02000000000000000000dcd9 hello,input,sync
 # Junk first, including a lone 0x52 and a magic with no valid header after it

@@ -77,6 +77,9 @@ enum {
     // Reconnect a device over Bluetooth (protocol/tunnel.md §16).
     TUNNEL_TYPE_DEV_DROP    = 0x4B, // service → node: addr[6]
     TUNNEL_TYPE_DEV_DROPPED = 0x4C, // node → service: addr[6], status u8 (TUNNEL_DEV_DROP_*)
+    // Unknown devices: ask the owner (§17, firmware 0.11.10).
+    TUNNEL_TYPE_UNKNOWN_DEVICE = 0x4D, // node → service: tunnel_unknown_device_t
+    TUNNEL_TYPE_UNKNOWN_ANSWER = 0x4E, // service → node: addr[6], answer u8 (TUNNEL_UNKNOWN_*)
     // Network link setup, over USB only (gui-plan §7.1).
     TUNNEL_TYPE_NET_SETUP        = 0x70, // service → node: key[32], IPv4[4], port u16
     TUNNEL_TYPE_NET_SETUP_DONE   = 0x71, // node → service: status u8 (0 = stored)
@@ -229,6 +232,19 @@ enum {
     TUNNEL_IDENTITY_RECORD_LEN = 38,
 };
 
+// §17 answers, values and sizes.
+enum {
+    TUNNEL_UNKNOWN_REFUSE = 0, // UNKNOWN_ANSWER
+    TUNNEL_UNKNOWN_ALLOW  = 1,
+
+    TUNNEL_UNKNOWN_DEVICES_REFUSE = 0, // key 0x0A
+    TUNNEL_UNKNOWN_DEVICES_ASK    = 1,
+
+    TUNNEL_UNKNOWN_HOLD_SECONDS  = 20, // how long a node waits for the answer
+    TUNNEL_UNKNOWN_DEVICE_FIXED  = 15, // everything but the name
+    TUNNEL_UNKNOWN_ANSWER_LEN    = 7,
+};
+
 // §13 setting keys.
 enum {
     TUNNEL_SETTING_MAX_DEVICES = 0x01, // u8, 1–8
@@ -240,6 +256,9 @@ enum {
     TUNNEL_SETTING_HANDOFF_BELOW = 0x06, // i8 dBm, 0 = off (the default)
     TUNNEL_SETTING_HANDOFF_FOR   = 0x07, // u8 seconds (default 3)
     TUNNEL_SETTING_HANDOFF_COOL  = 0x08, // u8 seconds (default 30)
+    // Pairing (§17).
+    TUNNEL_SETTING_BOOTSEL_PAIRING = 0x09, // u8, 0 off, 1 on (default)
+    TUNNEL_SETTING_UNKNOWN_DEVICES = 0x0A, // u8, TUNNEL_UNKNOWN_DEVICES_* (default refuse)
     TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30
     TUNNEL_ACTION_RESTART      = 0x81, // no value
@@ -339,6 +358,18 @@ typedef struct {
     const char *name;            // UTF-8, not NUL-terminated
 } tunnel_scan_result_t;
 
+// UNKNOWN_DEVICE (§17): a device that isn't paired here wants to connect.
+typedef struct {
+    uint8_t     transport;
+    uint8_t     address_type;
+    uint8_t     address[TUNNEL_ADDRESS_LEN];
+    uint32_t    class_of_device; // u24 on the wire; 0 if not known (and for LE)
+    uint16_t    appearance;      // 0 if none (and for Classic)
+    uint8_t     seconds;         // how long the node waits for UNKNOWN_ANSWER
+    uint8_t     name_length;     // at most TUNNEL_MAX_NAME
+    const char *name;            // UTF-8, not NUL-terminated
+} tunnel_unknown_device_t;
+
 // PAIR (§12).
 typedef struct {
     uint8_t transport;
@@ -415,6 +446,10 @@ size_t tunnel_pair_prompt_encode(const tunnel_pair_prompt_t *prompt, uint8_t *ou
 size_t tunnel_address_status_encode(const uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t status,
                                     uint8_t *out, size_t out_size);
 
+// Names over TUNNEL_MAX_NAME are refused (0); the caller cuts them first.
+size_t tunnel_unknown_device_encode(const tunnel_unknown_device_t *device, uint8_t *out,
+                                    size_t out_size);
+
 // Choosing a room (§14).
 size_t tunnel_adv_seen_encode(const tunnel_adv_seen_t *seen, uint8_t *out, size_t out_size);
 size_t tunnel_connect_failed_encode(const tunnel_connect_t *device, uint8_t status, uint8_t *out,
@@ -437,6 +472,9 @@ bool tunnel_get_report_decode(const uint8_t *payload, size_t length, tunnel_get_
 // PAIR: false if short or the transport isn't Classic or LE.
 bool tunnel_pair_decode(const uint8_t *payload, size_t length, tunnel_pair_t *pair);
 bool tunnel_pair_input_decode(const uint8_t *payload, size_t length, tunnel_pair_prompt_t *input);
+// UNKNOWN_ANSWER: false if short or the answer isn't TUNNEL_UNKNOWN_*.
+bool tunnel_unknown_answer_decode(const uint8_t *payload, size_t length,
+                                  uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t *answer);
 // BOND_DELETE: the address.
 bool tunnel_address_decode(const uint8_t *payload, size_t length,
                            uint8_t address[TUNNEL_ADDRESS_LEN]);

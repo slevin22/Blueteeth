@@ -696,6 +696,54 @@ static void room_messages_match_the_vectors(void)
     CHECK(payload_is(out, used, "node_settings_room"));
 }
 
+static void unknown_device_messages_match_the_vectors(void)
+{
+    uint8_t       out[TUNNEL_MAX_PAYLOAD];
+    const uint8_t pad[6] = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1};
+
+    static const char name[] = "Pro Controller";
+    tunnel_unknown_device_t device = {.transport       = TUNNEL_TRANSPORT_CLASSIC,
+                                      .class_of_device = 0x002508,
+                                      .seconds         = TUNNEL_UNKNOWN_HOLD_SECONDS,
+                                      .name_length     = sizeof name - 1,
+                                      .name            = name};
+    memcpy(device.address, pad, 6);
+    size_t n = tunnel_unknown_device_encode(&device, out, sizeof out);
+    CHECK(n == TUNNEL_UNKNOWN_DEVICE_FIXED + sizeof name - 1 && payload_is(out, n, "unknown_device"));
+    CHECK(tunnel_unknown_device_encode(&device, out, n - 1) == 0); // doesn't fit
+    device.name_length = TUNNEL_MAX_NAME + 1;
+    CHECK(tunnel_unknown_device_encode(&device, out, sizeof out) == 0); // name too long
+
+    tunnel_unknown_device_t le = {.transport    = TUNNEL_TRANSPORT_LE,
+                                  .address_type = 1,
+                                  .address      = {0xC0, 0x11, 0x22, 0x33, 0x44, 0x55},
+                                  .seconds      = 20};
+    n = tunnel_unknown_device_encode(&le, out, sizeof out);
+    CHECK(n == TUNNEL_UNKNOWN_DEVICE_FIXED && payload_is(out, n, "unknown_device_le"));
+
+    const vector_frame_t *f = vector("unknown_answer");
+    uint8_t               address[6];
+    uint8_t               answer = 0xFF;
+    CHECK(tunnel_unknown_answer_decode(f->payload, f->payload_length, address, &answer));
+    CHECK(memcmp(address, pad, 6) == 0 && answer == TUNNEL_UNKNOWN_ALLOW);
+    CHECK(!tunnel_unknown_answer_decode(f->payload, TUNNEL_UNKNOWN_ANSWER_LEN - 1, address, &answer));
+    uint8_t bad[TUNNEL_UNKNOWN_ANSWER_LEN];
+    memcpy(bad, f->payload, sizeof bad);
+    bad[6] = 2;
+    CHECK(!tunnel_unknown_answer_decode(bad, sizeof bad, address, &answer));
+
+    // NODE_SETTINGS with the §17 keys.
+    const uint8_t values[][2] = {
+        {TUNNEL_SETTING_BOOTSEL_PAIRING, 1},
+        {TUNNEL_SETTING_UNKNOWN_DEVICES, TUNNEL_UNKNOWN_DEVICES_ASK},
+    };
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        CHECK(tunnel_settings_put(out, sizeof out, &used, values[i][0], &values[i][1], 1));
+    }
+    CHECK(payload_is(out, used, "node_settings_pairing"));
+}
+
 // =============================================================================
 // Entry point
 // =============================================================================
@@ -723,5 +771,6 @@ int main(void)
     RUN_TEST(settings_lists_read_and_write);
     RUN_TEST(identity_messages_match_the_vectors);
     RUN_TEST(room_messages_match_the_vectors);
+    RUN_TEST(unknown_device_messages_match_the_vectors);
     return test_harness_summary();
 }

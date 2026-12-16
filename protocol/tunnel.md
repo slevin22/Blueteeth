@@ -117,7 +117,8 @@ than its layout is an error.
 | `0x40`–`0x45` | choosing a room | | §14 (firmware 0.11) |
 | `0x46`–`0x4A` | the shared identity | | §15 (firmware 0.10.1) |
 | `0x4B`–`0x4C` | reconnect a device (§16) | | |
-| `0x4D`–`0x4F` | coordination | | reserved |
+| `0x4D`–`0x4E` | unknown devices (§17) | | firmware 0.11.10 |
+| `0x4F` | coordination | | reserved |
 | `0x50`–`0x5F` | fallback mode | | reserved (M5) |
 | `0x62`–`0x6F` | feature reports | | reserved |
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
@@ -502,6 +503,7 @@ says the node needs firmware 0.10.
 |---|---|---|
 | `0x01` | Most devices at once | u8, 1–8 (default 8; firmware 0.10 allowed 1–7, default 4, and a node keeps a value it already stored). Over the limit, new connections are refused. Classic Bluetooth allows at most 7 active links per node; an 8th Classic device is refused by the controller (it can still be the 8th device if one of them is LE). |
 | `0x04`–`0x08` | Choosing a room | see §14 (firmware 0.11) |
+| `0x09`–`0x0A` | Pairing from the BOOTSEL button, unknown devices | see §17 (firmware 0.11.10) |
 | `0x02` | Status light | u8: 0 off, 1 on (default) |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; applies after a restart. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
@@ -674,3 +676,66 @@ another (§14 decides which).
 - Nodes before 0.11.1 ignore `DEV_DROP` (an `ERROR` for an unknown type); the service offers
   the button only for devices on 0.11.1 or later.
 - `vectors.txt`: `dev_drop`, `dev_dropped`.
+
+## 17. Pairing from the BOOTSEL button, and unknown devices (firmware 0.11.10)
+
+Two ways to pair without the Pair page's scan: a press of a node's BOOTSEL button, and saying yes
+when a device that isn't paired tries to connect. Both end in the same pairing as `PAIR` (§12), and
+are reported the same way, unasked: `PAIR_PROGRESS`, `PAIR_RESULT`, then the new `BOND_RECORD`, so
+the service keeps the bond and copies it to the other nodes. `addr` is 6 bytes, most significant
+first.
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x4D` | `UNKNOWN_DEVICE` | node → service | transport u8, addr_type u8, addr[6], cod u24 (Classic class of device; 0 if not known, and for LE), appearance u16 (0 if none), seconds u8 (how long the node waits for the answer), name_len u8, name — 15 bytes plus the name |
+| `0x4E` | `UNKNOWN_ANSWER` | service → node | addr[6], answer u8: 0 refuse, 1 allow — 7 bytes |
+
+**Node settings** (§13 keys, stored in flash, listed in every `NODE_SETTINGS`; a value out of
+range is skipped like an unknown key):
+
+| Key | Setting | Value |
+|---|---|---|
+| `0x09` | Pair from the BOOTSEL button | u8: 0 off, 1 on (default) |
+| `0x0A` | Unknown devices that try to connect | u8: 0 refuse (default), 1 ask the owner |
+
+- **The BOOTSEL button.** Read every 100 ms while the node runs (not while it receives a firmware
+  update: reading it pauses flash access for a few microseconds). A short press (released within
+  2 s) looks for 20 s, like a scan, and pairs the first device found that is in pairing mode, isn't
+  paired on this node already, and looks like an input device: a Classic device of the
+  Peripheral major class (keyboards, mice, gamepads) that answers the inquiry, or an LE device
+  advertising connectable and discoverable (limited or general) with the HID service (`0x1812`)
+  or a HID appearance (`0x03C0`–`0x03FF`). A press held 2 s stops the looking, or the pairing the
+  button started (`PAIR_RESULT` 6); it leaves a `PAIR` from the window alone. The light blinks fast
+  while it looks and pairs, even when the status light is off. A press does nothing with key
+  `0x09` off, with Bluetooth off, at the device limit, or while a pairing runs. A scan the service
+  started stops (`SCAN_DONE` 1), and a `PAIR` arriving while the button looks stops the looking
+  and goes ahead. The button's pairing has no window to show a prompt to: a number to compare is
+  accepted, as Just Works is, and a device that wants a passkey typed (some keyboards) fails;
+  pair those from the window. It works without the service too: its bond reaches the service at
+  the next `BONDS_GET`.
+- **Unknown devices.** A device is unknown on a node that has no bond for it (and isn't pairing
+  it). Classic: its connection request is refused (HCI reason 0x0E, rejected for security
+  reasons; firmware before 0.11.10 accepted it and paired it by Just Works). LE: the node never
+  connects to it; only an advertisement directed at the node's address counts as trying, after
+  resolving a private address against the node's bonds fails.
+  - With key `0x0A` = 1, the service connected, no pairing running and no other device being
+    asked about, the node asks instead: Classic devices are let in, and held when they ask to
+    pair (PIN, confirmation or passkey request), then `UNKNOWN_DEVICE` is sent with the class of
+    device from the connection request and the name if the node has read it; LE devices are sent
+    with no class, appearance or name (a directed advertisement carries none). The node waits up
+    to `seconds` (20) for `UNKNOWN_ANSWER`.
+  - Allow: Classic pairing carries on over the held link (a prompt, if the device shows a number
+    or wants a passkey, goes to the window as `PAIR_PROMPT`, answered with `PAIR_INPUT`); LE is
+    connected to and paired as `PAIR` does. Then `PAIR_PROGRESS`, `PAIR_RESULT` and `BOND_RECORD`
+    as for `PAIR`. An allow the node can't act on is answered `PAIR_RESULT`: 4 busy, 7 table full,
+    1 the Classic link has gone, 2 nothing is being asked about that address any more.
+  - Refuse, or no answer in time: the request is turned down and a Classic device disconnected,
+    as without asking; the same device isn't asked about again for 60 s (refused at once). A
+    device that leaves while asked about ends the question; its next try asks again.
+  - Never allowed without an answer: the node doesn't announce an unknown Classic device that
+    the owner didn't allow, even if it got that far.
+  - `UNKNOWN_ANSWER` with a payload under 7 bytes or another answer is answered `ERROR` 2. Older
+    nodes answer it `ERROR` 1 and never send `UNKNOWN_DEVICE`; the service sends keys `0x09` and
+    `0x0A` only to nodes that list them.
+- `vectors.txt`: `unknown_device`, `unknown_device_le`, `unknown_answer` and
+  `node_settings_pairing`.

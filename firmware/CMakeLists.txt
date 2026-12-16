@@ -140,6 +140,7 @@ pico_add_extra_outputs(roamba_m1)
 
 set(M4_SOURCES
     ${M1_SOURCES}
+    src/bootsel.c
     src/tunnel_frame.c
     src/tunnel_msg.c
     src/tunnel_node.c
@@ -164,7 +165,7 @@ target_include_directories(roamba_m4 PRIVATE config/usb src config)
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(ROAMBA_VERSION_MAJOR 0)
 set(ROAMBA_VERSION_MINOR 11)
-set(ROAMBA_VERSION_PATCH 9)
+set(ROAMBA_VERSION_PATCH 10)
 pico_set_program_version(roamba_m4
     "${ROAMBA_VERSION_MAJOR}.${ROAMBA_VERSION_MINOR}.${ROAMBA_VERSION_PATCH}")
 

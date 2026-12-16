@@ -3,7 +3,8 @@
  * meanwhile. Started by the console's `scan` (printed, remembered so
  * `pair <address>` knows each device's transport and LE address type) or by
  * the service's SCAN_START (each device also sent as a SCAN_RESULT,
- * protocol/tunnel.md §12).
+ * protocol/tunnel.md §12), or by the BOOTSEL button (§17), which stops at the
+ * first device it may pair and hands it to pairing_button_found.
  */
 
 #ifndef DISCOVERY_H
@@ -26,6 +27,14 @@ void discovery_start(void);
 // (SCAN_DONE "stopped"). With Bluetooth off it ends at once (SCAN_DONE
 // "Bluetooth off").
 void discovery_start_for_service(uint8_t seconds);
+
+// BOOTSEL: looks for `seconds` for the first device in pairing mode that
+// isn't paired here and looks like an input device: a Classic device of the
+// Peripheral major class that answers the inquiry, or an LE device
+// advertising connectable and discoverable with the HID service or a HID
+// appearance. A scan already running ends first. Returns false (nothing
+// started) with Bluetooth off.
+bool discovery_start_for_button(uint8_t seconds);
 
 // Ends a running scan; a service scan reports `status`
 // (TUNNEL_SCAN_DONE_*). Nothing if none is running.

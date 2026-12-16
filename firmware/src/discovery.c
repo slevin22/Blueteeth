@@ -48,6 +48,22 @@ enum {
 
     // LE Limited / General Discoverable Mode flags (CSS v11, Part A, 1.3).
     DISCOVERY_LE_DISCOVERABLE = 0x03,
+
+    // BOOTSEL: what counts as an input device. Classic: the Peripheral major
+    // device class (keyboards, mice, gamepads; Assigned Numbers 2.8.2). LE:
+    // the HID appearance category (0x03C0–0x03FF) or the HID service.
+    DISCOVERY_MAJOR_SHIFT      = 8,
+    DISCOVERY_MAJOR_MASK       = 0x1F,
+    DISCOVERY_MAJOR_PERIPHERAL = 0x05,
+    DISCOVERY_APPEARANCE_SHIFT = 6,
+    DISCOVERY_APPEARANCE_HID   = 0x0F,
+};
+
+// Who a scan is for.
+enum {
+    DISCOVERY_FOR_CONSOLE = 0,
+    DISCOVERY_FOR_SERVICE = 1,
+    DISCOVERY_FOR_BUTTON  = 2,
 };
 
 // =============================================================================
@@ -63,6 +79,7 @@ typedef struct {
     uint32_t  class_of_device;
     uint16_t  appearance;
     uint8_t   flags;
+    bool      hid; // LE: advertises the HID service or a HID appearance
     uint8_t   name_length;
     char      name[DISCOVERY_MAX_NAME];
     // Classic: for a remote name request.
@@ -77,11 +94,13 @@ typedef struct {
 
 static discovery_device_t                     discovery_devices[DISCOVERY_MAX_DEVICES];
 static bool                                   discovery_running;
-static bool                                   discovery_for_service;
+static uint8_t                                discovery_for; // DISCOVERY_FOR_*
 static bool                                   discovery_inquiring;
 static discovery_device_t                    *discovery_name_pending;
 static btstack_timer_source_t                 discovery_timer;
 static btstack_packet_callback_registration_t discovery_hci_registration;
+
+static void discovery_button_check(const discovery_device_t *device);
 
 // =============================================================================
 // Helpers: the device table
@@ -164,7 +183,7 @@ static void discovery_print_name(const discovery_device_t *device, char *out)
 // learned, and then for signal changes (see the constants).
 static void discovery_report(discovery_device_t *device, bool name_new)
 {
-    if (!discovery_for_service) {
+    if (discovery_for != DISCOVERY_FOR_SERVICE) {
         return;
     }
     uint32_t now  = btstack_run_loop_get_time_ms();
@@ -252,6 +271,7 @@ static void discovery_on_inquiry_result(const uint8_t *packet)
                device->class_of_device, name);
     }
     discovery_report(device, name_new && !first);
+    discovery_button_check(device);
 }
 
 static void discovery_on_name(const uint8_t *packet)
@@ -280,7 +300,8 @@ static void discovery_on_name(const uint8_t *packet)
 // Helpers: running
 // =============================================================================
 
-static void discovery_finish(uint8_t status)
+// Stops looking; returns who the scan was for.
+static uint8_t discovery_halt(void)
 {
     btstack_run_loop_remove_timer(&discovery_timer);
     if (discovery_inquiring) {
@@ -288,12 +309,53 @@ static void discovery_finish(uint8_t status)
         discovery_inquiring = false;
     }
     discovery_running = false;
-    if (discovery_for_service) {
-        discovery_for_service = false;
+    uint8_t was       = discovery_for;
+    discovery_for     = DISCOVERY_FOR_CONSOLE;
+    return was;
+}
+
+static void discovery_finish(uint8_t status)
+{
+    switch (discovery_halt()) {
+    case DISCOVERY_FOR_SERVICE:
         pairing_scan_done(status);
-    } else {
+        break;
+    case DISCOVERY_FOR_BUTTON:
+        pairing_button_ended(status);
+        break;
+    default:
         printf("[scan] done. Pair with: pair <address>\n");
+        break;
     }
+}
+
+// BOOTSEL: whether to pair this device (see discovery_start_for_button).
+static bool discovery_button_wants(const discovery_device_t *device)
+{
+    if ((device->flags & TUNNEL_SCAN_FLAG_PAIRING_MODE) == 0 ||
+        (device->flags & TUNNEL_SCAN_FLAG_PAIRED) != 0) {
+        return false;
+    }
+    if (device->is_le) {
+        return device->hid; // only connectable adverts make an entry
+    }
+    return ((device->class_of_device >> DISCOVERY_MAJOR_SHIFT) & DISCOVERY_MAJOR_MASK) ==
+           DISCOVERY_MAJOR_PERIPHERAL;
+}
+
+// BOOTSEL: the first device worth pairing stops the scan and is paired.
+static void discovery_button_check(const discovery_device_t *device)
+{
+    if (discovery_for != DISCOVERY_FOR_BUTTON || !discovery_button_wants(device)) {
+        return;
+    }
+    uint8_t   transport    = device->is_le ? TUNNEL_TRANSPORT_LE : TUNNEL_TRANSPORT_CLASSIC;
+    uint8_t   address_type = device->is_le ? device->address_type : 0;
+    bd_addr_t address;
+    memcpy(address, device->address, BD_ADDR_LEN);
+    (void)discovery_halt();
+    printf("[scan] BOOTSEL: pairing the first device found, %s\n", bd_addr_to_str(address));
+    pairing_button_found(transport, address_type, address);
 }
 
 static void discovery_on_timer(btstack_timer_source_t *timer)
@@ -302,12 +364,12 @@ static void discovery_on_timer(btstack_timer_source_t *timer)
     discovery_finish(TUNNEL_SCAN_DONE_TIME_UP);
 }
 
-static void discovery_begin(uint8_t inquiry_units, uint32_t duration_ms, bool for_service)
+static void discovery_begin(uint8_t inquiry_units, uint32_t duration_ms, uint8_t for_whom)
 {
     memset(discovery_devices, 0, sizeof discovery_devices);
     discovery_name_pending = NULL;
     discovery_running      = true;
-    discovery_for_service  = for_service;
+    discovery_for          = for_whom;
 
     uint8_t status      = gap_inquiry_start(inquiry_units);
     discovery_inquiring = status == ERROR_CODE_SUCCESS;
@@ -371,7 +433,7 @@ void discovery_start(void)
         printf("[scan] already scanning\n");
         return;
     }
-    discovery_begin(DISCOVERY_CONSOLE_UNITS, DISCOVERY_CONSOLE_MS, false);
+    discovery_begin(DISCOVERY_CONSOLE_UNITS, DISCOVERY_CONSOLE_MS, DISCOVERY_FOR_CONSOLE);
     printf("[scan] scanning for about 10 s; put the device in pairing mode now\n");
 }
 
@@ -396,8 +458,27 @@ void discovery_start_for_service(uint8_t seconds)
     } else if (units > DISCOVERY_MAX_UNITS) {
         units = DISCOVERY_MAX_UNITS;
     }
-    discovery_begin((uint8_t)units, (uint32_t)seconds * 1000u, true);
+    discovery_begin((uint8_t)units, (uint32_t)seconds * 1000u, DISCOVERY_FOR_SERVICE);
     printf("[scan] the window is scanning for %u s\n", (unsigned)seconds);
+}
+
+bool discovery_start_for_button(uint8_t seconds)
+{
+    if (discovery_running) {
+        discovery_finish(TUNNEL_SCAN_DONE_STOPPED);
+    }
+    if (hci_get_state() != HCI_STATE_WORKING || seconds == 0) {
+        return false;
+    }
+    // The whole time is inquiry: names don't matter for picking a device.
+    unsigned units = (unsigned)seconds * 100 / 128;
+    if (units < 1) {
+        units = 1;
+    } else if (units > DISCOVERY_MAX_UNITS) {
+        units = DISCOVERY_MAX_UNITS;
+    }
+    discovery_begin((uint8_t)units, (uint32_t)seconds * 1000u, DISCOVERY_FOR_BUTTON);
+    return true;
 }
 
 void discovery_stop(uint8_t status)
@@ -447,6 +528,16 @@ void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint
             device->flags |= TUNNEL_SCAN_FLAG_PAIRING_MODE;
         } else if (type == BLUETOOTH_DATA_TYPE_APPEARANCE && length >= 2) {
             device->appearance = little_endian_read_16(data, 0);
+            if ((device->appearance >> DISCOVERY_APPEARANCE_SHIFT) == DISCOVERY_APPEARANCE_HID) {
+                device->hid = true;
+            }
+        } else if (type == BLUETOOTH_DATA_TYPE_INCOMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS ||
+                   type == BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS) {
+            for (uint8_t i = 0; i + 1 < length; i += 2) {
+                if (little_endian_read_16(data, i) == ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE) {
+                    device->hid = true;
+                }
+            }
         }
     }
     if (first || name_new) {
@@ -456,6 +547,7 @@ void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint
                address_type == BD_ADDR_TYPE_LE_PUBLIC ? "public" : "random", rssi, name);
     }
     discovery_report(device, name_new && !first);
+    discovery_button_check(device);
 }
 
 bool discovery_lookup(const uint8_t address[6], bool *is_le, uint8_t *address_type)

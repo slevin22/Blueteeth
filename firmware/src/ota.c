@@ -304,6 +304,11 @@ size_t ota_on_data(const uint8_t *payload, size_t length, uint8_t *reply)
     return 5;
 }
 
+bool ota_busy(void)
+{
+    return ota_active || ota_written;
+}
+
 uint8_t ota_on_end(void)
 {
     if (!ota_active) {

@@ -1,7 +1,8 @@
 /*
  * The node's own settings and actions from the Nodes page (protocol/tunnel.md
  * §13): how many devices it holds at once, its status light, and the
- * signal limits for choosing a room (§14). Kept in
+ * signal limits for choosing a room (§14), and pairing from the BOOTSEL
+ * button and what to do with unknown devices (§17). Kept in
  * BTstack's TLV flash store and read on first use, like radio.c: the
  * service's SYNC can be answered before any start-up code has run.
  *
@@ -58,6 +59,15 @@ bool node_settings_set_max_devices(uint8_t count);
 // Whether the status light is on (the default).
 bool node_settings_light(void);
 void node_settings_set_light(bool on);
+
+// Whether a short press of the BOOTSEL button starts pairing (the default).
+bool node_settings_bootsel_pairing(void);
+void node_settings_set_bootsel_pairing(bool on);
+
+// Unknown devices that try to connect: TUNNEL_UNKNOWN_DEVICES_REFUSE (the
+// default) or _ASK. Setting another value is refused (false).
+uint8_t node_settings_unknown_devices(void);
+bool    node_settings_set_unknown_devices(uint8_t mode);
 
 // Blinks the light fast for `seconds` (1–30), even if it's off.
 void node_settings_identify(uint8_t seconds);
