@@ -27,7 +27,7 @@ use roamba_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -42,8 +42,8 @@ const USAGE: &str = "usage: roamba-tray [--demo] [--port N]";
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Web page path of the pairing screen.
-const ADD_DEVICE_PATH: &str = "add-device";
+/// The web page's route for the pairing screen (after the `#`).
+const ADD_DEVICE_ROUTE: &str = "/add";
 
 // =============================================================================
 // Types
@@ -63,7 +63,7 @@ enum UserEvent {
 
 struct App {
     options: Options,
-    client: Client,
+    client: Arc<Client>,
     proxy: EventLoopProxy<UserEvent>,
     tray: Option<TrayIcon>,
     state: ServiceState,
@@ -144,12 +144,11 @@ fn make_menu(entries: &[Entry]) -> Result<Menu, tray_icon::menu::Error> {
 
 /// Asks the service for its status every `POLL_INTERVAL`, until the event
 /// loop has gone. In demo mode, sends the demo status once instead.
-fn start_polling(options: &Options, proxy: EventLoopProxy<UserEvent>) {
+fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<UserEvent>) {
     if options.demo {
         let _ = proxy.send_event(UserEvent::State(ServiceState::Running(Status::demo())));
         return;
     }
-    let client = Client::new(options.port);
     thread::spawn(move || {
         loop {
             if proxy.send_event(UserEvent::State(client.fetch())).is_err() {
@@ -171,10 +170,9 @@ impl App {
             .with_icon(make_icon(IconKind::for_state(&self.state))?)
             .with_tooltip(menu_model::summary(&self.state, self.options.demo))
             .with_menu(Box::new(make_menu(&entries)?))
-            .with_menu_on_left_click(false) // left click opens the page
             .build()?;
         self.tray = Some(tray);
-        start_polling(&self.options, self.proxy.clone());
+        start_polling(&self.options, Arc::clone(&self.client), self.proxy.clone());
         Ok(())
     }
 
@@ -190,20 +188,25 @@ impl App {
         Ok(())
     }
 
-    fn open_page(&self, path: &str) {
+    /// Opens the page (at `route`, if any) in an app window.
+    fn open_page(&self, route: Option<&str>) {
         if !matches!(self.state, ServiceState::Running(_)) {
             return; // nothing to open; the menu already says why
         }
-        let url = self.client.page(path);
-        if let Err(e) = platform::open_url(&url) {
-            error!("couldn't open {url} in the browser: {e}");
+        let Some(url) = self.client.page(route) else {
+            warn!("no window token yet; can't open the page");
+            return;
+        };
+        // The address holds the token, so it is never logged.
+        if let Err(e) = platform::open_app_window(&url) {
+            error!("couldn't open the Roamba window: {e}");
         }
     }
 
     fn on_action(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
-            Action::Open => self.open_page(""),
-            Action::AddDevice => self.open_page(ADD_DEVICE_PATH),
+            Action::Open => self.open_page(None),
+            Action::AddDevice => self.open_page(Some(ADD_DEVICE_ROUTE)),
             Action::ToggleAutostart => {
                 let wanted = !self.autostart;
                 match platform::set_autostart(wanted) {
@@ -241,11 +244,11 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::Tray(TrayIconEvent::Click {
+            // Left and right clicks show the menu (tray-icon does that itself).
+            UserEvent::Tray(TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
                 ..
-            }) => self.open_page(""),
+            }) => self.open_page(None),
             UserEvent::Tray(_) => {}
             UserEvent::Menu(event) => match Action::from_id(&event.id.0) {
                 Some(action) => self.on_action(event_loop, action),
@@ -285,7 +288,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     })));
 
     let mut app = App {
-        client: Client::new(options.port),
+        client: Arc::new(Client::new(options.port)),
         options,
         proxy,
         tray: None,

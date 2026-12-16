@@ -14,3 +14,4 @@ pub mod icon;
 pub mod menu_model;
 pub mod platform;
 pub mod status;
+pub mod token;

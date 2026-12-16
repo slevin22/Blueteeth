@@ -9,7 +9,7 @@
 //! Devices  ▸                              each device and where it's connected
 //! Nodes    ▸                              each node and what it carries
 //! ──────────
-//! Open Roamba                            the web page (also a left click)
+//! Open Roamba                            the Roamba window (also a double click)
 //! Add device…
 //! ──────────
 //! ✓ Start tray icon with Windows

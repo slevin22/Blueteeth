@@ -37,7 +37,8 @@ says it in words.
 | Checking (just started) | Faint grey ring |
 | Service not running, or no node plugged in | Red ring with a gap at the top right |
 
-**Left click** opens the web page. **Right click** opens the menu:
+**Left or right click** shows the menu. **Double click** opens the Roamba window, the
+same as the menu's "Open Roamba":
 
 ```text
 Roamba: 2 devices connected

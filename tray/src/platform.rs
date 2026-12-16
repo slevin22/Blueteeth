@@ -7,6 +7,7 @@
 // =============================================================================
 
 use std::io;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 // =============================================================================
@@ -24,6 +25,54 @@ const RUN_VALUE: &str = "Roamba tray";
 // =============================================================================
 // Public API
 // =============================================================================
+
+/// Where Microsoft Edge may be, given the `ProgramFiles(x86)` and
+/// `ProgramFiles` folders, in the order to try them.
+#[must_use]
+pub fn edge_candidates(
+    program_files_x86: Option<&str>,
+    program_files: Option<&str>,
+) -> Vec<PathBuf> {
+    [program_files_x86, program_files]
+        .into_iter()
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| {
+            PathBuf::from(dir)
+                .join("Microsoft")
+                .join("Edge")
+                .join("Application")
+                .join("msedge.exe")
+        })
+        .collect()
+}
+
+/// Opens a web address in an app-style window (Edge with `--app`) when
+/// Edge is installed, otherwise in the default browser.
+///
+/// # Errors
+///
+/// If neither could be started.
+pub fn open_app_window(url: &str) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let x86 = std::env::var("ProgramFiles(x86)").ok();
+        let native = std::env::var("ProgramFiles").ok();
+        let edge = edge_candidates(x86.as_deref(), native.as_deref())
+            .into_iter()
+            .find(|path| path.is_file());
+        if let Some(edge) = edge {
+            if Command::new(edge)
+                .arg(format!("--app={url}"))
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
+    open_url(url)
+}
 
 /// Opens a web address in the default browser.
 ///
@@ -94,5 +143,24 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
             io::ErrorKind::Unsupported,
             "only on Windows for now",
         ))
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_is_looked_for_in_both_program_files_folders() {
+        let found = edge_candidates(Some("x86"), Some("pf"));
+        assert_eq!(found.len(), 2);
+        assert!(found[0].starts_with("x86"));
+        assert!(found[1].starts_with("pf"));
+        assert!(found[0].ends_with("msedge.exe"));
+        assert_eq!(edge_candidates(None, Some("")), Vec::<PathBuf>::new());
     }
 }
