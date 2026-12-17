@@ -23,6 +23,9 @@
 #include "room.h"
 #include "switch2.h"
 #include "tunnel_node.h"
+#if BLUETEETH_PC
+#include "pc_connect.h"
+#endif
 
 // =============================================================================
 // Constants
@@ -82,6 +85,7 @@ typedef struct {
 enum {
     HID_LE_ADDRESS_SUBTYPE_MASK = 0xC0,
     HID_LE_RESOLVABLE_PRIVATE   = 0x40,
+    HID_LE_STATIC_RANDOM        = 0xC0, // top two bits 0b11 (Core 5.3, Vol 6, Part B, 1.3.2.1)
 };
 
 // Legacy advertising event type for ADV_DIRECT_IND (Core 5.3, Vol 4, Part E,
@@ -121,6 +125,11 @@ static bool                                   hid_le_radio_working;
 static bool                                   hid_le_connecting;
 static bool                                   hid_le_connecting_switch2;
 static bd_addr_t                              hid_le_connecting_address;
+// `pair` is waiting for this device's connection: its old bond goes when the link is up, so an attempt that never
+// connects (or is refused) leaves the bond as it was. Cleared whenever the attempt ends.
+static bool                                   hid_le_fresh;
+static uint8_t                                hid_le_fresh_type;
+static bd_addr_t                              hid_le_fresh_address;
 static btstack_timer_source_t                 hid_le_connect_timer;
 static btstack_packet_callback_registration_t hid_le_hci_registration;
 static btstack_packet_callback_registration_t hid_le_sm_registration;
@@ -210,11 +219,22 @@ static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bo
                bd_addr_to_str(hid_le_connecting_address));
         return ERROR_CODE_COMMAND_DISALLOWED;
     }
+#if BLUETEETH_PC
+    if (pc_connect_ignores((bd_addr_type_t)address_type, address)) {
+        return ERROR_CODE_COMMAND_DISALLOWED; // a test switch: keep scanning, answer nothing
+    }
+    pc_connect_wait_stop(); // the standing connect would block a connection of ours; it starts again after
+#endif
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
 
     gap_stop_scan();
+#if BLUETEETH_PC
+    // The PC node connects by the method chosen at run time (firmware/pc/pc_connect.c).
+    uint8_t status = pc_connect_start((bd_addr_type_t)address_type, target);
+#else
     uint8_t status = gap_connect(target, (bd_addr_type_t)address_type);
+#endif
     if (status != ERROR_CODE_SUCCESS) {
         printf("[le] can't connect to %s (status 0x%02x)\n", bd_addr_to_str(target), status);
         hid_le_start_scan();
@@ -223,7 +243,11 @@ static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bo
     hid_le_connecting         = true;
     hid_le_connecting_switch2 = switch2;
     memcpy(hid_le_connecting_address, target, BD_ADDR_LEN);
+#if BLUETEETH_PC
+    btstack_run_loop_set_timer(&hid_le_connect_timer, pc_connect_limit_ms());
+#else
     btstack_run_loop_set_timer(&hid_le_connect_timer, HID_LE_CONNECT_TIMEOUT_MS);
+#endif
     btstack_run_loop_add_timer(&hid_le_connect_timer);
     printf("[le] %s %s...\n", why, bd_addr_to_str(target));
     return ERROR_CODE_SUCCESS;
@@ -239,6 +263,7 @@ static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
     // still handled.
     gap_connect_cancel();
     hid_le_connecting = false;
+    hid_le_fresh      = false;
     hid_le_start_scan();
     pairing_failed(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT); // didn't answer
     room_le_connect_result(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT);
@@ -254,6 +279,11 @@ static void hid_le_connect_own(uint8_t address_type, const uint8_t address[6],
         room_refusing(TUNNEL_TRANSPORT_LE, identity)) {
         return;
     }
+#if BLUETEETH_PC
+    if (pc_connect_wait_covers(address_type, address)) {
+        return; // the standing connect is waiting for this device already
+    }
+#endif
     hid_le_connect(address_type, address, switch2, why);
 }
 
@@ -335,8 +365,22 @@ static void hid_le_on_advertisement(const uint8_t *packet)
 
 static void hid_le_on_connection_complete(const uint8_t *packet)
 {
+#if BLUETEETH_PC
+    // The PC node's standing connect (pc_connect.c): its end by our own cancel isn't a failed connection, and its
+    // success is a connection to a bonded device that this module didn't start.
+    bool from_wait = false;
+    if (pc_connect_wait_event(packet, &from_wait)) {
+        return;
+    }
+    if (from_wait) {
+        gap_subevent_le_connection_complete_get_peer_address(packet, hid_le_connecting_address);
+        hid_le_connecting_switch2 = false;
+    }
+#endif
     btstack_run_loop_remove_timer(&hid_le_connect_timer);
     hid_le_connecting = false;
+    bool    fresh     = hid_le_fresh;
+    hid_le_fresh      = false; // this attempt's connection is over, one way or the other
 
     uint8_t status = gap_subevent_le_connection_complete_get_status(packet);
     if (status != ERROR_CODE_SUCCESS) {
@@ -375,6 +419,11 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
         pairing_secured(address);
         switch2_connected(handle, link->address_type, address);
     } else if (link != NULL) {
+        if (fresh && memcmp(address, hid_le_fresh_address, BD_ADDR_LEN) == 0) {
+            // A fresh pairing was asked for: the old bond goes now that this device's link is up, so that it can't
+            // be used to encrypt (a device in pairing mode has usually forgotten us).
+            bonds_le_forget(hid_le_fresh_type, address);
+        }
         // Encrypts with stored keys if bonded, otherwise starts pairing.
         sm_request_pairing(handle);
     }
@@ -455,10 +504,11 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
                 pairing_failed(link->address, status);
             }
         }
-#if BLUETEETH_ESP32
+#if BLUETEETH_ESP32 || BLUETEETH_PC
         // The ESP32's controller never completes a controller's own request
         // for a 7.5 ms interval (docs/esp32.md): ask for it from this side,
-        // or reports come about every 60 ms.
+        // or reports come about every 60 ms. The PC node's adapter does the
+        // same (docs/pc-adapter-plan.md, tools/adapter-test).
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
             gap_update_connection_parameters(link->handle, 6, 6, 0, 200);
         }
@@ -823,6 +873,7 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
         } else {
             btstack_run_loop_remove_timer(&hid_le_connect_timer);
             hid_le_connecting   = false;
+            hid_le_fresh        = false;
             hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
             hid_trace_link(HCI_CON_HANDLE_INVALID);
             memset(hid_le_links, 0, sizeof hid_le_links);
@@ -887,10 +938,22 @@ uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6])
     if (switch2_claim(address)) {
         return hid_le_connect(address_type, address, true, "connecting (Switch 2, no pairing) to");
     }
+    // Already connected: refused without touching the bond, which a refused `pair` must never cost.
+    if (hid_le_is_connected(address)) {
+        printf("[le] %s is connected already; not paired again (disconnect it first)\n", bd_addr_to_str(address));
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
     // `pair` means a fresh pairing, as for Classic: a device in pairing mode
-    // has usually forgotten us, so old keys would only be refused.
-    bonds_le_forget(address_type, address);
-    return hid_le_connect(address_type, address, false, "pairing with");
+    // has usually forgotten us, so old keys would only be refused. The old
+    // bond is forgotten when the link is up (hid_le_on_connection_complete),
+    // not before: a connect that fails leaves it as it was.
+    uint8_t status = hid_le_connect(address_type, address, false, "pairing with");
+    if (status == ERROR_CODE_SUCCESS) {
+        hid_le_fresh      = true;
+        hid_le_fresh_type = address_type;
+        memcpy(hid_le_fresh_address, address, BD_ADDR_LEN);
+    }
+    return status;
 }
 
 uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bool switch2)
@@ -922,8 +985,36 @@ void hid_le_cancel_connect(const uint8_t address[6])
     btstack_run_loop_remove_timer(&hid_le_connect_timer);
     gap_connect_cancel();
     hid_le_connecting = false;
+    hid_le_fresh      = false;
     hid_le_start_scan();
 }
+
+#if BLUETEETH_PC
+int hid_le_pc_wanted(uint8_t address_types[], uint8_t addresses[][6], int max)
+{
+    if (!hid_le_radio_working || hid_le_connecting || !node_settings_device_allowed()) {
+        return 0;
+    }
+    int count = 0;
+    for (int i = 0; i < le_device_db_max_count() && count < max; i++) {
+        int       type = BD_ADDR_TYPE_UNKNOWN;
+        bd_addr_t address;
+        sm_key_t  irk;
+        le_device_db_info(i, &type, address, irk);
+        memset(irk, 0, sizeof irk);
+        bool fixed = type == BD_ADDR_TYPE_LE_PUBLIC ||
+                     (type == BD_ADDR_TYPE_LE_RANDOM && (address[0] & HID_LE_ADDRESS_SUBTYPE_MASK) == HID_LE_STATIC_RANDOM);
+        // Devices with a private address stay on the scan path: a white list can't hold an address that changes.
+        if (!fixed || hid_le_is_connected(address) || room_refusing(TUNNEL_TRANSPORT_LE, address)) {
+            continue;
+        }
+        address_types[count] = (uint8_t)type;
+        memcpy(addresses[count], address, BD_ADDR_LEN);
+        count++;
+    }
+    return count;
+}
+#endif
 
 int hid_le_link_count(void)
 {

@@ -315,6 +315,19 @@ static uint8_t discovery_halt(void)
         gap_inquiry_stop();
         discovery_inquiring = false;
     }
+#if BLUETEETH_PC
+    // A name request still out keeps the radio paging that device for seconds, and a connection waits for it (the
+    // PC's ENABLE_HCI_SERIALIZED_CONTROLLER_OPERATIONS) or is refused with status 0x0c: cancelled here, so the `pair`
+    // that follows the scan doesn't wait.
+    if (discovery_name_pending != NULL) {
+        if (hci_can_send_command_packet_now()) {
+            hci_send_cmd(&hci_remote_name_request_cancel, discovery_name_pending->address);
+        } else {
+            printf("[scan] name request not cancelled (the adapter was busy); a connection may wait for it\n");
+        }
+        discovery_name_pending = NULL;
+    }
+#endif
     discovery_running = false;
     uint8_t was       = discovery_for;
     discovery_for     = DISCOVERY_FOR_CONSOLE;

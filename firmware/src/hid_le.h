@@ -42,6 +42,13 @@ bool hid_le_has_link(const uint8_t address[6]);
 // Stops connecting to `address`, if that's what's happening.
 void hid_le_cancel_connect(const uint8_t address[6]);
 
+#if BLUETEETH_PC
+// The PC node's standing connect (firmware/pc/pc_connect.c, method "wait") waits for these: the bonded LE devices
+// with a fixed address (public or static random) that are not connected, when this node may take a device now (not
+// connecting already, under the device limit, not one just handed off). Fills at most `max` entries; returns how many.
+int hid_le_pc_wanted(uint8_t address_types[], uint8_t addresses[][6], int max);
+#endif
+
 // Number of connected LE devices.
 int hid_le_connected_count(void);
 

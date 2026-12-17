@@ -133,6 +133,9 @@ static classic_pending_t hid_classic_incoming;
 static bd_addr_t              hid_classic_fallback_address;
 static bool                   hid_classic_fallback_pending;
 static bool                   hid_classic_fallback_tried;
+// `pair` is waiting for this device's connection, and the old link key goes when it is up (hid_classic_pair).
+static bool                   hid_classic_fresh;
+static bd_addr_t              hid_classic_fresh_address;
 static btstack_timer_source_t hid_classic_fallback_timer;
 // The link whose Device ID SDP query is running (BTstack runs one at a time).
 static hid_classic_link_t *hid_classic_ids_link;
@@ -452,6 +455,22 @@ static void hid_classic_on_unknown_timeout(btstack_timer_source_t *timer)
     }
 }
 
+#if BLUETEETH_PC && !BLUETEETH_USB_LINK
+// A PC build without the service link has nothing to start a pairing, so the console's `pair` stands in for it: the
+// device it names is expected, as pairing_expects() says for one paired from the window, until the next `pair`. With
+// the link, pairing depends on pairing_expects() alone.
+static bd_addr_t hid_classic_console_target;
+static bool      hid_classic_console_target_set;
+
+static bool hid_classic_expects(const uint8_t address[6])
+{
+    return pairing_expects(address) ||
+           (hid_classic_console_target_set && memcmp(address, hid_classic_console_target, BD_ADDR_LEN) == 0);
+}
+#else
+#define hid_classic_expects(address) pairing_expects(address)
+#endif
+
 // An unknown device asks to pair (§17): `what` (HID_CLASSIC_HELD_*) waits
 // while the owner is asked. Returns true if the caller mustn't answer it:
 // held, or refused here and now. False: not an unknown device, or allowed.
@@ -460,7 +479,7 @@ static bool hid_classic_hold(const bd_addr_t address, uint8_t what, uint32_t val
     hid_classic_link_t *link = hid_classic_link_by_address(address);
     // A link not tracked here (the table full), or one not let in: it never
     // pairs, unless it's the device being paired from the window.
-    if ((link == NULL || link->refused) && !pairing_expects(address)) {
+    if ((link == NULL || link->refused) && !hid_classic_expects(address)) {
         hid_classic_refuse(address, what);
         if (link != NULL) {
             gap_disconnect(link->handle);
@@ -520,7 +539,7 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
     }
     // Not paired here (§17): refused, unless the owner is to be asked, in
     // which case it's let in and held when it asks to pair.
-    bool unknown = !hid_classic_is_bonded(address) && !pairing_expects(address);
+    bool unknown = !hid_classic_is_bonded(address) && !hid_classic_expects(address);
     if (unknown && !pairing_unknown_may_ask(address)) {
         printf("[classic] %s: refused, not paired here\n", bd_addr_to_str(address));
         return 0;
@@ -577,6 +596,12 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
 
     bd_addr_t address;
     switch (hci_event_packet_get_type(packet)) {
+    case BTSTACK_EVENT_STATE:
+        if (btstack_event_state_get_state(packet) != HCI_STATE_WORKING) {
+            hid_classic_fresh = false; // the radio went off: a pairing that was waiting is over
+        }
+        break;
+
     case HCI_EVENT_CONNECTION_REQUEST:
         // After the filter above: the class of device, for asking the owner.
         hci_event_connection_request_get_bd_addr(packet, address);
@@ -591,9 +616,17 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         classic_pending_entry_t entry;
         bool incoming = classic_pending_take(&hid_classic_incoming, address,
                                              btstack_run_loop_get_time_ms(), &entry);
+        bool fresh = hid_classic_fresh && memcmp(address, hid_classic_fresh_address, BD_ADDR_LEN) == 0;
+        if (fresh) {
+            hid_classic_fresh = false; // this attempt's connection is over, one way or the other
+        }
         if (hci_event_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
             pairing_failed(address, hci_event_connection_complete_get_status(packet));
             break;
+        }
+        if (fresh) {
+            // Before the device asks for the key: it's the new pairing's turn.
+            gap_drop_link_key_for_bd_addr(address);
         }
         hci_con_handle_t    handle = hci_event_connection_complete_get_connection_handle(packet);
         hid_classic_link_t *link   = hid_classic_link_add(handle, address);
@@ -613,7 +646,7 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
             btstack_run_loop_set_timer_context(&link->unknown_timer, link);
             btstack_run_loop_set_timer(&link->unknown_timer, HID_CLASSIC_UNKNOWN_WAIT_MS);
             btstack_run_loop_add_timer(&link->unknown_timer);
-        } else if (!incoming && !pairing_expects(address) && !hid_classic_is_bonded(address)) {
+        } else if (!incoming && !hid_classic_expects(address) && !hid_classic_is_bonded(address)) {
             // Not a request we accepted (or it went stale), nor our own
             // connection to a device being paired: it may not pair.
             link->refused = true;
@@ -919,11 +952,16 @@ uint8_t hid_classic_pair(const uint8_t address[6])
 {
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
-    // `pair` means a fresh pairing. A device put into pairing mode has
-    // usually forgotten us (a Joy-Con does when its sync button is held),
-    // so an old link key would only fail authentication, and the device then
-    // refuses the HID channel (L2CAP 0x66).
-    gap_drop_link_key_for_bd_addr(target);
+    // Already connected: refused without touching the bond, which a refused `pair` must never cost.
+    if (hid_classic_link_by_address(target) != NULL) {
+        printf("[classic] %s is connected already; not paired again (disconnect it first)\n",
+               bd_addr_to_str(target));
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+#if BLUETEETH_PC && !BLUETEETH_USB_LINK
+    memcpy(hid_classic_console_target, target, BD_ADDR_LEN);
+    hid_classic_console_target_set = true;
+#endif
     hid_classic_fallback_tried = false;
     uint16_t cid               = 0;
     uint8_t  status            = hid_host_connect(target, HID_CLASSIC_PROTOCOL_OUTGOING, &cid);
@@ -932,6 +970,14 @@ uint8_t hid_classic_pair(const uint8_t address[6])
                status);
         return status;
     }
+    // `pair` means a fresh pairing. A device put into pairing mode has
+    // usually forgotten us (a Joy-Con does when its sync button is held),
+    // so an old link key would only fail authentication, and the device then
+    // refuses the HID channel (L2CAP 0x66). The key is dropped when this
+    // link is up (HCI_EVENT_CONNECTION_COMPLETE), so an attempt that never
+    // connects leaves the bond as it was.
+    memcpy(hid_classic_fresh_address, target, BD_ADDR_LEN);
+    hid_classic_fresh = true;
     printf("[classic] connecting to %s (id %u)...\n", bd_addr_to_str(target), (unsigned)cid);
     return ERROR_CODE_SUCCESS;
 }
