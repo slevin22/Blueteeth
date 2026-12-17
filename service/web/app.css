@@ -144,6 +144,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .homemain>.panel:first-child{flex:1 1 auto}
 .rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
 .room{background:var(--page);border-radius:12px;padding:10px;min-width:0}
+.roomlink{color:inherit;text-decoration:none;border-radius:8px}
+.roomlink:hover{background:var(--raised)}
+.roomlink:focus-visible{outline:2px solid var(--focus,var(--live));outline-offset:2px}
 .roomhead{display:flex;align-items:center;gap:8px;padding:4px 6px 10px;border-bottom:1px solid var(--line);margin-bottom:8px}
 .dev{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;align-items:center;padding:8px 10px;border-radius:10px;background:var(--raised)}
 .dev:hover{background:var(--line)}

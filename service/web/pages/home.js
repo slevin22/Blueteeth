@@ -40,7 +40,8 @@ function where(d) {
 function nodeColumn(st, n, devs, weakDbm) {
   const mine = devs.filter((d) => d.connected && d.node === n.serial);
   return h('div', { class: 'room' },
-    h('div', { class: 'roomhead' },
+    // The heading opens the Nodes page with this node selected (owner, 2026-12-16).
+    h('a', { class: 'roomhead roomlink', href: '#/nodes/' + encodeURIComponent(n.serial) },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
         h('div', { class: 'sm muted' }, n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),

@@ -911,11 +911,11 @@ The Network page and node "Connection" setting above are its UI.
   PWM pin, and the plain on/off blinks where only the Pico W's radio-chip LED exists. Needs a
   per-board light description (pin, kind, colour order) and the Nodes page's light settings to
   match.
-- **Home links to the right screen (2026-12-16, not started).** Clicking a node on the Home page
+- **Home links to the right screen (2026-12-16, built 2026-12-17).** Clicking a node on the Home page
   opens the Nodes page with that node selected; clicking a device opens the Devices page with that
   device selected.
-- **A joined computer shows offline while it plays devices (owner, 2026-12-16, bug, not
-  started).** On the main computer's Home page a joined computer's room said "Blueteeth computer
+- **A joined computer shows offline while it plays devices (owner, 2026-12-16, bug, fixed
+  2026-12-17: Home's Servers panel shows each server's link state, not the node entry).** On the main computer's Home page a joined computer's room said "Blueteeth computer
   · offline" with a dashed light, while a mouse routed to it ("Plays on" that computer) was
   working there. The computer's state on Home doesn't follow the link that carries the devices.
   Check what sets a computer's online state (`service/src/computers/`, the link to it as a node)

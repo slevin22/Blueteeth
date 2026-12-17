@@ -173,15 +173,16 @@ const tasks=[
 ['done','Both PCs run the build with notifications by kind and servers found by name'],
 ['done','Home: servers have their own panel under Rooms (in the next build)'],
 ['done','Refresh on "Open Blueteeth from the tray icon" opens the page as the tray would (in the next build)'],
+['done','Home: a room opens the Nodes page with that node selected (devices already open theirs)'],
+['done','Old per-server Home Assistant values are removed from the cluster'],
 ['wait','To do: make the window token optional'],
 ['wait','To do: a sign-in page with LDAP, OIDC and SAML, for other devices; optional on this PC, off by default'],
 ['wait','To do: Home Assistant hub named just "Blueteeth", with a "Connected through" sensor'],
 ['wait','To do: a "Server" sensor on each node and device in Home Assistant'],
 ['wait','Later: a client program that connects to the cluster and has no controls'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
-['wait','Later: a joined computer shows offline while it plays devices (bug, fixed by clustering)'],
 ['wait','Later: separate Blueteeth server and client installers'],
-['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices']];
+['wait','Later: RGB and dimmable lights on all boards']];
 const tests=[
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],

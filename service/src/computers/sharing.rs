@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use log::{info, warn};
+use log::{debug, info, warn};
 use serde_json::Value;
 
 use crate::share::{self, Change, Clock, Session, Share, Table};
@@ -55,6 +55,11 @@ pub const MQTT_ID_KEY: &str = "secret/mqtt/id_key";
 pub const PER_SERVER: &str = "per_server/";
 /// The "server" holding the cluster defaults under [`PER_SERVER`].
 pub const DEFAULT_ID: &str = "default";
+/// Fields that were once per server and no longer are: their per-server
+/// values are removed ([`Sharing::tick`]). Home Assistant became one setup
+/// for the cluster on 2026-12-17.
+const RETIRED: &[&str] = &["mqtt/"];
+
 /// Per-server fields never shared at all: paths on that PC, which another
 /// server could otherwise point at its own files (a firmware image to sign,
 /// a certificate authority to trust with the MQTT password).
@@ -463,9 +468,10 @@ impl Sharing {
         let Some(state) = guard.as_mut() else {
             return Vec::new();
         };
-        let changes = Self::stamp_local(state, &local, now_ms);
+        let mut changes = Self::stamp_local(state, &local, now_ms);
         if now_ms.saturating_sub(state.pruned_ms) >= PRUNE_EVERY_MS {
             state.pruned_ms = now_ms;
+            changes.extend(Self::drop_old_per_server(state, &local.config, now_ms));
             if state.table.prune(now_ms) > 0 {
                 state.dirty = true;
             }
@@ -484,6 +490,35 @@ impl Sharing {
         } else {
             as_parts(&Share::Changes(changes))
         }
+    }
+
+    /// Deletes per-server values for fields that are no longer per server
+    /// (such as the Home Assistant ones, one setup for the cluster since
+    /// 2026-12-17): they were ignored, now they're gone everywhere.
+    /// Only fields in [`RETIRED`] are removed, so a server on an older
+    /// build never deletes a newer build's fields.
+    fn drop_old_per_server(state: &mut State, config: &Config, now_ms: u64) -> Vec<Change> {
+        let fields: Vec<String> = per_server_fields(config)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        let old: Vec<String> = state
+            .table
+            .live_under(PER_SERVER)
+            .filter(|(rest, _)| {
+                rest.split_once('/').is_some_and(|(_, field)| {
+                    RETIRED.iter().any(|r| field.starts_with(r))
+                        && !fields.iter().any(|f| f == field)
+                })
+            })
+            .map(|(rest, _)| format!("{PER_SERVER}{rest}"))
+            .collect();
+        old.iter()
+            .filter_map(|key| {
+                debug!("sharing: {key} is no longer per server; removed");
+                state.table.delete(key, &mut state.clock, now_ms)
+            })
+            .collect()
     }
 
     /// One received share message part from computer `id`, on the
@@ -1202,6 +1237,44 @@ mod tests {
                 books.1 = Some(key.to_owned());
             }
         }
+    }
+
+    #[test]
+    fn old_home_assistant_overrides_are_removed_and_real_ones_kept() {
+        let (a, _store) = computer("RC0000000000000A", false);
+        let now = share::now_ms();
+        a.tick(now);
+        {
+            let mut guard = lock(&a.state);
+            let state = guard.as_mut().unwrap();
+            for (key, value) in [
+                ("per_server/RC0000000000000B/mqtt/base_topic", json!("old")),
+                (
+                    "per_server/RC0000000000000B/general/autostart",
+                    json!(false),
+                ),
+                ("per_server/RC0000000000000B/future/thing", json!(1)),
+            ] {
+                state.table.set(key, value, &mut state.clock, now);
+            }
+        }
+        let changes = a.tick(now + PRUNE_EVERY_MS);
+        assert!(!changes.is_empty(), "the removal is sent on");
+        let guard = lock(&a.state);
+        let table = &guard.as_ref().unwrap().table;
+        assert_eq!(
+            table.get("per_server/RC0000000000000B/mqtt/base_topic"),
+            None
+        );
+        assert_eq!(
+            table.get("per_server/RC0000000000000B/general/autostart"),
+            Some(&json!(false))
+        );
+        assert_eq!(
+            table.get("per_server/RC0000000000000B/future/thing"),
+            Some(&json!(1)),
+            "a newer build's field"
+        );
     }
 
     #[test]
