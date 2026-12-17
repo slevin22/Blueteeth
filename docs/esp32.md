@@ -49,6 +49,18 @@ A board also needs:
 
 PSRAM (WROVER) is not used, so it neither helps nor hurts.
 
+## USB or Wi-Fi
+
+ESP32 nodes keep both (the owner's decision, 2026-12-16).
+
+- **USB** when the board is near the PC, and always for the first setup and for recovery. On the
+  ATOM U an Xbox controller ran at 67 reports/s with about 7 ms delay.
+- **Wi-Fi** for a board elsewhere, close to where the controllers are used and with a good
+  network. The ESP32 shares one radio between Wi-Fi and Bluetooth, so weak signals hurt twice:
+  with Wi-Fi at -75 dBm and the controller at -69 to -80 dBm, the delay was 28-58 ms and the link
+  dropped twice in two minutes. Not yet measured with strong signals.
+- **A Pico** suits a room with weak Wi-Fi better: it has far more memory to spare.
+
 ## Limits compared with a Pico node
 
 - **Memory.** About 34 KB is free after start-up with Wi-Fi on (a Pico 2 W has ~286 KB), about
