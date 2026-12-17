@@ -918,6 +918,9 @@ The Network page and node "Connection" setting above are its UI.
   - To work out with the owner first: what the client is underneath (today's join code flow and
     the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
     names and branding (ask the branding side chat), and one installer with a choice or two.
+- **Servers apart from Rooms on Home (owner, 2026-12-17, built 2026-12-17).** Rooms lists only
+  nodes; a Servers panel under it lists every server in the cluster (this PC first), each with
+  its state and the devices it sends to this PC.
 - **Cluster first on the Network page (owner, 2026-12-17, built 2026-12-17).** The cluster
   section (servers, key slots, join and remove) is at the top of the Network page; the node map
   says "How each node reaches its server", each node drawn from the server holding it. The

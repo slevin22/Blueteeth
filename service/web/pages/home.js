@@ -43,16 +43,46 @@ function nodeColumn(st, n, devs, weakDbm) {
     h('div', { class: 'roomhead' },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
-        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Server · ' + n.devices + ' playing here' : 'Server · offline')
-          : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
+        h('div', { class: 'sm muted' }, n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,
           // Clusters: a node another server holds.
           n.held_by ? ' · held by ' + n.held_by.name : null))),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),
-      !n.plugged_in ? h('div', { class: 'dashed' }, n.computer ? 'Offline. It sends the devices it plays here when it is back.' : offlineText(n) + '. Its devices connect in the other rooms.') : null,
-      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, n.computer ? 'It sends no devices to this PC now.' : 'No devices connected in this room.') : null));
+      !n.plugged_in ? h('div', { class: 'dashed' }, offlineText(n) + '. Its devices connect in the other rooms.') : null,
+      n.plugged_in && !mine.length ? h('div', { class: 'dashed' }, 'No devices connected in this room.') : null));
+}
+
+// Servers have their own area on Home (owner, 2026-12-17), not a column among the rooms: every server in the cluster,
+// this PC first, with the devices another server sends here. Outside a cluster, the computers this PC links to.
+function serverCards(st, devs, weakDbm) {
+  const links = st.nodes.filter((n) => n.computer);
+  const members = st.computers?.cluster?.members || [];
+  const list = members.length > 1
+    ? members.map((m) => ({ m, n: links.find((n) => n.serial === m.id) }))
+    : links.map((n) => ({ m: null, n }));
+  if (!list.length) return null;
+  const STATE = { connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
+  return list.map(({ m, n }) => {
+    if (m?.this) {
+      return h('div', { class: 'room' },
+        h('div', { class: 'roomhead' }, mark('nodeok'),
+          h('div', { class: 'grow' }, h('div', { class: 'strong' }, m.name), h('div', { class: 'sm muted' }, 'This PC'))));
+    }
+    const id = m ? m.id : n.serial;
+    const name = m ? m.name : (n.name || '…' + n.serial.slice(-4));
+    const up = m ? m.state === 'connected' : n.plugged_in;
+    const mine = devs.filter((d) => d.connected && d.node === id);
+    const status = (m ? STATE[m.state] || 'Connecting' : up ? 'Connected' : 'Offline') + (up ? ' · ' + mine.length + ' playing here' : '');
+    return h('div', { class: 'room' },
+      h('div', { class: 'roomhead' }, mark(up ? 'nodeok' : 'nodeoff'),
+        h('div', { class: 'grow' }, h('div', { class: 'strong' }, name), h('div', { class: 'sm muted' }, status))),
+      h('div', { class: 'stack6' },
+        mine.map((d) => deviceRow(st, d, weakDbm)),
+        !up ? h('div', { class: 'dashed' }, 'Offline. It sends the devices it plays here when it is back.') : null,
+        up && !mine.length ? h('div', { class: 'dashed' }, 'It sends no devices to this PC now.') : null));
+  });
 }
 
 function ring(taken, total) {
@@ -102,13 +132,19 @@ export default function home({ chip }) {
   const rooms = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),
       h('span', { class: 'sm muted' }, 'Where each device is connected now. Signal bars show −100 to −40 dBm, as on the Signal page; the tick is the weak-link limit (−' + Math.abs(weakDbm) + ' dBm).')),
-    boards.length === 0 && st.nodes.length === 0
+    boards.length === 0
       ? notice('No nodes yet. Plug a node in by USB. The Firmware page shows how to set up a new board.', 'info')
       : h('div', { class: 'rooms' },
-        st.nodes.map((n) => nodeColumn(st, n, devs, weakDbm)),
+        boards.map((n) => nodeColumn(st, n, devs, weakDbm)),
         strays.length ? h('div', { class: 'room' }, h('div', { class: 'roomhead' }, mark('nodeoff'), h('div', { class: 'strong' }, 'Elsewhere')), h('div', { class: 'stack6' }, strays.map((d) => deviceRow(st, d, weakDbm)))) : null),
     h('div', { class: 'sleepers' }, h('span', { class: 'sm muted' }, asleep.length ? 'Paired, asleep:' : 'No sleeping devices.'),
       asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 4.5, fill: 'none', stroke: 'var(--skipped)', 'stroke-width': 1.5 })), devLabel(d)))));
+
+  const cards = serverCards(st, devs, weakDbm);
+  const servers = cards ? h('section', { class: 'panel', 'aria-labelledby': 'srv-h' },
+    h('div', { class: 'phead' }, h('h2', { id: 'srv-h', class: 'h2' }, 'Servers'),
+      h('span', { class: 'sm muted' }, 'The PCs running Blueteeth. Each lists the devices it sends to this PC.')),
+    h('div', { class: 'rooms' }, cards)) : null;
 
   const players = h('section', { class: 'panel c-br players', 'aria-labelledby': 'pl-h' },
     h('h2', { id: 'pl-h', class: 'h2' }, 'Players'),
@@ -136,5 +172,5 @@ export default function home({ chip }) {
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
   return h('main', { class: 'main' }, header, updateNotice(st),
-    h('div', { class: 'row grow' }, rooms, h('aside', { class: 'col side homeside' }, players, recent)));
+    h('div', { class: 'row grow' }, h('div', { class: 'col grow2 homemain' }, rooms, servers), h('aside', { class: 'col side homeside' }, players, recent)));
 }

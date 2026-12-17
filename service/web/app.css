@@ -141,6 +141,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .disc.sm22.on{box-shadow:none}
 
 /* Home */
+.homemain>.panel:first-child{flex:1 1 auto}
 .rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
 .room{background:var(--page);border-radius:12px;padding:10px;min-width:0}
 .roomhead{display:flex;align-items:center;gap:8px;padding:4px 6px 10px;border-bottom:1px solid var(--line);margin-bottom:8px}
