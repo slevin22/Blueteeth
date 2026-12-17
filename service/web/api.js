@@ -477,11 +477,12 @@ export async function updateNode(serial, older = false) {
 // ---------- node Bluetooth on/off ----------
 // Keeps the owner's wish in the service; the node's own state arrives in its `bluetooth` in the state.
 export async function setNodeBluetooth(serial, enabled) {
-  store.ui.bluetooth[serial] = { state: 'sending' };
+  store.ui.bluetooth[serial] = { state: 'sending', enabled, at: Date.now() };
   emit();
   try {
     await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/bluetooth', { enabled });
-    store.ui.bluetooth[serial] = undefined;
+    // Kept until the state shows it (nodes.js bluetoothInfo), so the button doesn't flip back meanwhile.
+    store.ui.bluetooth[serial] = { state: 'sent', enabled, at: Date.now() };
     await refreshState();
     return true;
   } catch (e) {

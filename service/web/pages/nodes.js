@@ -53,7 +53,15 @@ function progress(percent, label) {
 // A node's Bluetooth switch as the window shows it.
 // -> { wanted, enabled (true | false | null), unsupported, off (it is or will be off), waiting }
 export function bluetoothInfo(n) {
-  const bt = n.bluetooth || { enabled: null, wanted: true, supported: null };
+  const bt = { ...(n.bluetooth || { enabled: null, wanted: true, supported: null }) };
+  // Shown as pressed at once: the choice just made counts until the state says so (a node on another server
+  // reaches it with the next shared status, up to a few seconds later).
+  const pending = store.ui.bluetooth[n.serial];
+  if (pending && typeof pending.enabled === 'boolean') {
+    if (pending.enabled === bt.wanted || (pending.state !== 'sending' && Date.now() - pending.at > 8000)) {
+      if (pending.state !== 'sending') store.ui.bluetooth[n.serial] = undefined;
+    } else bt.wanted = pending.enabled;
+  }
   const unsupported = bt.supported === false || (!!n.firmware && isOlder(n.firmware, BLUETOOTH_FIRMWARE));
   const enabled = unsupported ? null : bt.enabled;
   const waiting = !unsupported && enabled !== bt.wanted && !(enabled === null && bt.wanted);
@@ -216,18 +224,47 @@ function updateSection(st, n) {
 }
 
 // Bluetooth on or off for the whole node; the service remembers it and the node keeps it across restarts.
+const andNames = (list) => {
+  const xs = list.map((o) => o.name || '…' + String(o.serial || '').slice(-4));
+  return xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
+};
+
 function bluetoothSection(st, n) {
   const bt = bluetoothInfo(n);
   const local = store.ui.bluetooth[n.serial];
   const sending = !!(local && local.state === 'sending');
   const ask = store.ui.btAsk === n.serial;
+  const askSolo = store.ui.soloAsk === n.serial;
+  // Solo: Bluetooth on here and off on every other node (of every server), so devices connect only through this one.
+  const others = (st.nodes || []).filter((o) => o.serial !== n.serial && o.link !== 'computer' && !bluetoothInfo(o).unsupported);
+  const othersOn = others.filter((o) => bluetoothInfo(o).wanted);
+  // Nodes too old to turn Bluetooth off still take devices while soloing.
+  const stuck = (st.nodes || []).filter((o) => o.serial !== n.serial && o.link !== 'computer' && bluetoothInfo(o).unsupported);
+  const solo = bt.wanted && others.length > 0 && othersOn.length === 0;
+  const dropping = othersOn.reduce((sum, o) => sum + (o.plugged_in ? o.devices || 0 : 0), 0);
+  const goSolo = () => {
+    store.ui.soloAsk = null;
+    if (!bt.wanted) setNodeBluetooth(n.serial, true);
+    for (const o of othersOn) setNodeBluetooth(o.serial, false);
+  };
   // Off with devices connected through it disconnects them: ask first.
   const pick = (v) => {
-    if ((v === 'on') === bt.wanted) return;
+    if (v === 'solo') {
+      if (solo) return;
+      if (dropping > 0) { store.ui.soloAsk = n.serial; emit(); return; }
+      goSolo();
+      return;
+    }
+    if ((v === 'on') === bt.wanted) return; // On while soloing: it's on already
     if (v === 'off' && n.plugged_in && n.devices > 0) { store.ui.btAsk = n.serial; emit(); return; }
     setNodeBluetooth(n.serial, v === 'on');
   };
   const name = n.name || 'this node';
+  const confirmSolo = askSolo ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Solo ' + name + '?', 'aria-describedby': 'solo-why-' + n.serial },
+    h('span', { id: 'solo-why-' + n.serial }, h('b', null, 'Solo ' + name + '? '),
+      'Bluetooth goes off on ' + (othersOn.length === 1 ? (othersOn[0].name || 'the other node') : othersOn.length + ' other nodes') + ', and the ' + (dropping === 1 ? 'device' : dropping + ' devices') + ' connected through ' + (othersOn.length === 1 ? 'it' : 'them') + ' disconnect now.'),
+    h('button', { type: 'button', class: 'act danger', onclick: goSolo }, 'Solo'),
+    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.soloAsk = null; emit(); } }, 'Cancel')) : null;
   const confirm = ask ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Turn Bluetooth off on ' + name + '?', 'aria-describedby': 'bt-why-' + n.serial },
     h('span', { id: 'bt-why-' + n.serial }, h('b', null, 'Turn Bluetooth off on ' + name + '? '),
       'The ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it disconnect now, and no controllers connect through it until you turn it back on.'),
@@ -242,9 +279,14 @@ function bluetoothSection(st, n) {
     ? ' Turning it off disconnects the ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it now.' : '';
   return h('div', { class: 'wifibox', 'data-key': 'bt-' + n.serial, 'aria-labelledby': 'bt-h' },
     h('h3', { id: 'bt-h', class: 'h3' }, 'Bluetooth'),
-    group({ label: 'Bluetooth', disabled: bt.unsupported || sending, value: bt.wanted ? 'on' : 'off', onPick: pick, options: [['on', 'On'], ['off', 'Off']] }),
+    group({ label: 'Bluetooth', disabled: bt.unsupported || sending, value: solo ? 'solo' : bt.wanted ? 'on' : 'off', onPick: pick,
+      options: others.length ? [['on', 'On'], ['off', 'Off'], ['solo', 'Solo']] : [['on', 'On'], ['off', 'Off']] }),
     confirm,
-    h('p', { class: 'sm muted' }, 'Off: no controllers connect through this node. It stays off after restarts.' + drops),
+    confirmSolo,
+    h('p', { class: 'sm muted' }, 'Off: no controllers connect through this node. It stays off after restarts.' + drops +
+      (others.length ? ' Solo: on here and off on every other node, so devices connect only through this one.' : '')),
+    solo && stuck.length ? h('p', { class: 'sm bad', role: 'status' }, andNames(stuck) + ' can’t' +
+      ' turn Bluetooth off (firmware before ' + BLUETOOTH_FIRMWARE + '), so devices may still connect through ' + (stuck.length === 1 ? 'it' : 'them') + '.') : null,
     bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware page.', 'info') : null,
     status);
 }
@@ -540,8 +582,8 @@ export default function nodes({ route, chip }) {
     h('div', { class: 'between wrap gap12' },
       h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
-    f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
+    f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.identity ? identitySection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
     f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));

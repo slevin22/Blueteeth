@@ -1957,6 +1957,36 @@ fn run_session(
                     );
                     let _ = outputs.send(set);
                 }
+                // A radio that's off holds no links: end them here, as if
+                // each had reported DEV_DISCONNECTED (a node may not, and a
+                // device left "connected" is never chosen a room again).
+                if !enabled {
+                    let mut held: Vec<u8> = presenting
+                        .devices
+                        .keys()
+                        .chain(routing.devices.keys())
+                        .copied()
+                        .collect();
+                    held.sort_unstable();
+                    held.dedup();
+                    for dev in held {
+                        // 0x16: ended by this side.
+                        let reason = 0x16;
+                        info!("node {node} dev {dev}: its Bluetooth is off; disconnected");
+                        routing.note_right(options, dev, None);
+                        if routing.take(options, dev, reason).is_some() {
+                            options.shared.model().device_disconnected(node, dev);
+                            continue;
+                        }
+                        presenting.disconnected(server, options, node, dev, reason);
+                        options.shared.model().device_disconnected(node, dev);
+                        shown_players.lights.remove(&dev);
+                        latency.remove(&dev);
+                        requests.forget(dev);
+                        idle.forget(dev);
+                        identifying.remove(&dev);
+                    }
+                }
             }
             Ok(Message::WifiStatus(status)) => {
                 debug!(
