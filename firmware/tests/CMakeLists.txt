@@ -31,6 +31,11 @@ target_include_directories(test_bond_text PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_bond_text PRIVATE ${TEST_WARNINGS})
 add_test(NAME bond_text COMMAND test_bond_text)
 
+add_executable(test_tx_power test_tx_power.c)
+target_include_directories(test_tx_power PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_tx_power PRIVATE ${TEST_WARNINGS})
+add_test(NAME tx_power COMMAND test_tx_power)
+
 add_executable(test_report_stats test_report_stats.c ${FIRMWARE_SRC}/report_stats.c)
 target_include_directories(test_report_stats PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_report_stats PRIVATE ${TEST_WARNINGS})

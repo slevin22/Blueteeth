@@ -58,6 +58,45 @@ enum {
 
 static btstack_timer_source_t                 node_led_timer;
 static btstack_packet_callback_registration_t node_hci_registration;
+#if ROAMBT_HCI_TRACE
+// The HCI trace (-DROAMBT_HCI_TRACE=ON): BTstack's text dump, less the
+// advertising reports and packet-count events, which would swamp the
+// serial link.
+#include "hci_dump.h"
+#include "hci_dump_embedded_stdout.h"
+
+static const hci_dump_t *node_trace_base;
+
+static void node_trace_packet(uint8_t type, uint8_t in, uint8_t *packet, uint16_t len)
+{
+    if (type == HCI_EVENT_PACKET && len >= 3) {
+        if (packet[0] == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS ||
+            (packet[0] == HCI_EVENT_LE_META &&
+             (packet[2] == HCI_SUBEVENT_LE_ADVERTISING_REPORT ||
+              packet[2] == HCI_SUBEVENT_LE_EXTENDED_ADVERTISING_REPORT))) {
+            return;
+        }
+    }
+    node_trace_base->log_packet(type, in, packet, len);
+}
+
+static void node_trace_message(int level, const char *format, va_list args)
+{
+    node_trace_base->log_message(level, format, args);
+}
+
+static void node_trace_start(void)
+{
+    static hci_dump_t trace;
+    node_trace_base  = hci_dump_embedded_stdout_get_instance();
+    trace            = *node_trace_base;
+    trace.log_packet = &node_trace_packet;
+    trace.log_message = &node_trace_message;
+    hci_dump_init(&trace);
+    printf("[node] HCI trace on\n");
+}
+#endif
+
 static bd_addr_t                              node_boot_address; // given to the radio at boot
 
 // =============================================================================
@@ -173,6 +212,9 @@ void app_main(void)
 
     // BTstack's run loop, the ESP32 radio's transport and the TLV store (NVS).
     btstack_init();
+#if ROAMBT_HCI_TRACE
+    node_trace_start();
+#endif
 
     // Everything below may touch lwIP; the run loop takes the lock itself.
     roambt_big_lock();

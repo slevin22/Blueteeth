@@ -24,6 +24,14 @@ bool radio_enabled(void);
 // is switched off or not started yet (it starts with the stored identity).
 bool radio_restart(void);
 
+#if ROAMBT_TX_POWER
+// Gives the radio the stored transmit power (node_settings_tx_power()):
+// right after it starts, for everything, and when the setting changes, for
+// LE (Classic takes a new power only before it first transmits, so after a
+// restart). In the platform code (esp32/main/tx_power_esp32.c).
+void radio_tx_power_apply(bool starting);
+#endif
+
 // What radio_start() read from flash (get_tag result and value), for diagnostics.
 void radio_start_report(int *read, int *value);
 

@@ -7,6 +7,7 @@
 // =============================================================================
 
 #include "node_settings.h"
+#include "tx_power_step.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +48,9 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
     (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'P' << 8) | 'G')
 #define NODE_SETTINGS_ROOM_NAME_TAG                                                                \
     (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'N' << 8) | 'M')
+// "Roam TX Power" (§13 key 0x03): present once changed.
+#define NODE_SETTINGS_TX_POWER_TAG                                                                 \
+    (((uint32_t)'R' << 24) | ((uint32_t)'T' << 16) | ((uint32_t)'X' << 8) | 'P')
 
 // =============================================================================
 // State
@@ -61,6 +65,7 @@ static bool     node_settings_find_on = true;
 static bool     node_settings_page_on = true;
 static char     node_settings_room_text[TUNNEL_MAX_ROOM_NAME + 1];
 static uint8_t  node_settings_unknown_mode = TUNNEL_UNKNOWN_DEVICES_REFUSE;
+static int8_t   node_settings_tx_dbm = TX_POWER_DEFAULT;
 static uint32_t node_settings_identify_until_ms;
 static bool     node_settings_identify_on;
 static node_settings_room_t node_settings_room_limits = {
@@ -154,6 +159,9 @@ static void node_settings_load(void)
     if (tlv->get_tag(context, NODE_SETTINGS_PAGE_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_page_on = value == 1;
     }
+    if (tlv->get_tag(context, NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
+        node_settings_tx_dbm = tx_power_step((int8_t)value);
+    }
     char room_name[TUNNEL_MAX_ROOM_NAME];
     int  room_length = tlv->get_tag(context, NODE_SETTINGS_ROOM_NAME_TAG, (uint8_t *)room_name,
                                     sizeof room_name);
@@ -228,6 +236,24 @@ bool node_settings_set_light(uint8_t mode)
                                                                             : "off");
     }
     return true;
+}
+
+int8_t node_settings_tx_power(void)
+{
+    node_settings_load();
+    return node_settings_tx_dbm;
+}
+
+int8_t node_settings_set_tx_power(int8_t dbm)
+{
+    node_settings_load();
+    int8_t step = tx_power_step(dbm);
+    if (step != node_settings_tx_dbm) {
+        node_settings_tx_dbm = step;
+        node_settings_store(NODE_SETTINGS_TX_POWER_TAG, (uint8_t)step);
+        printf("[settings] Bluetooth transmit power %d dBm\n", step);
+    }
+    return step;
 }
 
 uint8_t node_settings_handoff_kinds(void)

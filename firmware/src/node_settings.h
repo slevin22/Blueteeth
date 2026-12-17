@@ -94,6 +94,14 @@ bool node_settings_set_room_name(const char *name, uint8_t length);
 uint8_t node_settings_unknown_devices(void);
 bool    node_settings_set_unknown_devices(uint8_t mode);
 
+// Bluetooth transmit power (key 0x03), for radios that can set it (the
+// ESP32: ROAMBT_TX_POWER): dBm, one of the radio's steps, -12 to +9 in
+// 3 dB steps; +3 until changed (the ESP32's own default).
+int8_t node_settings_tx_power(void);
+// Stores the step nearest `dbm` (tx_power_step.h) and returns it. The
+// radio takes it from radio_tx_power_apply().
+int8_t node_settings_set_tx_power(int8_t dbm);
+
 // Blinks the light fast for `seconds` (1–30), even if it's off.
 void node_settings_identify(uint8_t seconds);
 bool node_settings_identifying(void);

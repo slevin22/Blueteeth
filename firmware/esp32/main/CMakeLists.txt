@@ -16,7 +16,7 @@ endforeach()
 
 idf_component_register(
     SRCS node_main.c big_lock.c serial_link.c wifi_esp32.c ota_esp32.c resets_esp32.c
-         button.c status_led.c platform.c ${ROAMBT_SHARED_SRCS}
+         button.c status_led.c platform.c tx_power_esp32.c ${ROAMBT_SHARED_SRCS}
     INCLUDE_DIRS include . "${ROAMBT_SRC}" "${CMAKE_BINARY_DIR}/generated"
     REQUIRES btstack bt nvs_flash esp_wifi esp_netif esp_event esp_timer lwip
              esp_driver_uart esp_driver_rmt esp_driver_gpio app_update esp_partition
@@ -31,8 +31,12 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ROAMBT_WIFI=1
     ROAMBT_OTA=1
     ROAMBT_ESP32=1
+    ROAMBT_TX_POWER=1
     ROAMBT_VERSION_MAJOR=${ROAMBT_VERSION_MAJOR}
     ROAMBT_VERSION_MINOR=${ROAMBT_VERSION_MINOR}
     ROAMBT_VERSION_PATCH=${ROAMBT_VERSION_PATCH})
+if(ROAMBT_HCI_TRACE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ROAMBT_HCI_TRACE=1)
+endif()
 # The shared code is written for the Pico's compiler settings.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function)

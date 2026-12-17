@@ -17,6 +17,9 @@ cmake_minimum_required(VERSION 3.16)
 
 set(ROAMBT_ESP32_BOARD atom_u CACHE STRING "ESP32 board (main/boards.h)")
 set(ROAMBT_ESP32_BOARDS atom_u)
+# A debugging build: every Bluetooth message to and from the radio in the
+# node's log (docs/esp32.md). Off for releases.
+option(ROAMBT_HCI_TRACE "Log HCI traffic (not advertising reports)" OFF)
 if(NOT ROAMBT_ESP32_BOARD IN_LIST ROAMBT_ESP32_BOARDS)
     message(FATAL_ERROR "ROAMBT_ESP32_BOARD must be one of: ${ROAMBT_ESP32_BOARDS}")
 endif()

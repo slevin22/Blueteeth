@@ -449,8 +449,9 @@ static void tunnel_node_send_radio(void)
 enum { TUNNEL_NODE_RESTART_MS = 300 };
 static btstack_timer_source_t tunnel_node_restart_timer;
 
-// Every setting this node supports, with its value. No transmit power: the
-// CYW43439 has no documented way to set it (see protocol/tunnel.md §13).
+// Every setting this node supports, with its value. Transmit power only
+// where the radio can set it (the ESP32): the CYW43439 has no documented
+// way to (see protocol/tunnel.md §13).
 static void tunnel_node_send_settings(void)
 {
     const node_settings_room_t *room = node_settings_room();
@@ -468,6 +469,9 @@ static void tunnel_node_send_settings(void)
         {TUNNEL_SETTING_FIND_SERVICE, node_settings_find_service() ? 1 : 0},
 #if ROAMBT_WIFI
         {TUNNEL_SETTING_STATUS_PAGE, node_settings_status_page() ? 1 : 0},
+#endif
+#if ROAMBT_TX_POWER
+        {TUNNEL_SETTING_TX_POWER, (uint8_t)node_settings_tx_power()},
 #endif
     };
     size_t used = 0;
@@ -566,8 +570,16 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
         case TUNNEL_ACTION_RESTART:
             restart = true;
             break;
+#if ROAMBT_TX_POWER
+        case TUNNEL_SETTING_TX_POWER:
+            if (length == 1) {
+                node_settings_set_tx_power((int8_t)value[0]); // the nearest step
+                radio_tx_power_apply(false);
+            }
+            break;
+#endif
         default:
-            break; // unknown, or transmit power, which this node doesn't support
+            break; // unknown, or transmit power where the radio can't set it
         }
     }
     tunnel_node_send_settings();
