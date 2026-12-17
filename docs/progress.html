@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth 0.2.0</h1>
-<p class="lede">17 Dec. Clustering has started: nodes on firmware 0.12.0 hold 8 key slots, one per server, and the service speaks the new link. The sharing engine is built too (no database), servers link both ways, and settings and pairings changed on one reach the others, and servers join, leave and change keys as a cluster. The window has a Servers panel and shows every server's nodes, held by whichever server has them, with their actions passed on to it. Next: settings that differ per server. The new service is installed, and Den runs 0.12.0: it links with its key slot, and an update signed for slot 0 went through.</p>
+<p class="lede">17 Dec. Clustering has started: nodes on firmware 0.12.0 hold 8 key slots, one per server, and the service speaks the new link. The sharing engine is built too (no database), servers link both ways, and settings and pairings changed on one reach the others, and servers join, leave and change keys as a cluster. The window has a Servers panel and shows every server's nodes, held by whichever server has them, with their actions passed on to it. Settings that differ per server have a cluster default and each server's own value. Nodes can have a home server they go back to. Next: step 8, the security review. The new service is installed, and Den runs 0.12.0: it links with its key slot, and an update signed for slot 0 went through.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -154,7 +154,9 @@ const tasks=[
 ['done','Window: every server\'s nodes and devices, with "Held by"; node actions passed on to the server holding the node'],
 ['done','Version number at the bottom of the nav bar'],
 ['done','No "went away" pop-ups while a node restarts for its update (tray)'],
-['now','Window: settings that differ per server (cluster default, per-server overrides)'],
+['done','Settings that differ per server: a cluster default and each server\'s own value (General and Advanced in the window; MQTT and Network edit This PC\'s own)'],
+['done','Clustering step 7: main/joined pairs become a cluster on their own; node homes (Home server on the Nodes page)'],
+['now','Clustering step 8: security review of the whole'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['wait','Later: a joined computer shows offline while it plays devices (bug, fixed by clustering)'],
 ['wait','Later: separate Blueteeth server and client installers'],
@@ -185,6 +187,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['a3e04f4','Per-server settings (cluster default, each server\'s own) and node homes'],
 ['17ed941','Every server\'s nodes in each window; actions passed on to the holder'],
 ['31219e2','Tray: no "went away" toast while a node restarts for its update'],
 ['0bc5714','Window: servers panel, joining a cluster, key slots'],
