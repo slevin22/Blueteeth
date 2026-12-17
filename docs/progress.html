@@ -131,10 +131,11 @@ const tasks=[
 ['done','Window and docs: ESP32 boards, compatible models and their limits'],
 ['done','Refresh button on the tray-only page; red Bluetooth-off badge'],
 ['done','Installer and Linux packages ship the ESP32 firmware'],
+['now','ESP32: controllers dropped right after connecting; fix in 0.11.29 waits for a controller test'],
 ['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices; rename to Blueteeth']];
 const tests=[
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
-['ESP32: a controller','Pair a controller on the ATOM U (Xbox, then a DualSense or Switch Pro): it should play like on a Pico'],
+['ESP32: a controller','Wake the Xbox controller near the ATOM U (node 0.11.29): it should connect and stay. Up to 0.11.28 it dropped a second after connecting'],
 ['ESP32: Wi-Fi only','Enter Wi-Fi for the ATOM U on the Nodes page, then power it from a charger: it should come back over Wi-Fi'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
 ['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],
@@ -160,6 +161,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['6338f90','ESP32: scan less while connected, Wi-Fi radio off when unused (0.11.29)'],
 ['672edac','Installer and Linux packages ship the ESP32 firmware'],
 ['89719a7','ESP32 boards and their limits in the window’s guide'],
 ['d84c7db','Node 0.11.27 (ESP32 LE speed, address); docs/esp32.md'],
