@@ -33,8 +33,8 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Blueteeth: after 0.1.0</h1>
-<p class="lede">16 Dec, night. ESP32 nodes work end to end from the window on the M5Stack ATOM U: the service finds the board by itself, flashes a blank one from the Firmware page (2 minutes), updates it with signed firmware and rollback (about 2.5 minutes over USB), and gives it the shared Bluetooth address. docs/esp32.md and the window’s guide list the compatible ESP32 models and their limits. An Xbox controller now pairs with the ATOM U and stays connected. It also runs and updates over Wi-Fi, from a charger. Still to try on the ESP32: Classic controllers. Node firmware is 0.11.36 (an ESP32-only change; updating the Picos is optional).</p>
+<h1>Blueteeth 0.2.0</h1>
+<p class="lede">16 Dec, late night. Roam BT is now Blueteeth, under GPL 3.0. The project review's findings are fixed, update checks are on by default, and the ATOM U runs node 0.11.37 over Wi-Fi. Release 0.2.0 carries all of it.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -132,7 +132,13 @@ const tasks=[
 ['done','Refresh button on the tray-only page; red Bluetooth-off badge'],
 ['done','Installer and Linux packages ship the ESP32 firmware'],
 ['done','ESP32: controllers dropped right after connecting; fixed in 0.11.33 (receive buffers were too small)'],
-['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices; rename to Blueteeth']];
+['done','Review of bugs, interface and security: every reported finding fixed (node 0.11.37)'],
+['done','Slider numbers follow the drag; long lines in Recently wrap'],
+['done','Looks for new versions on GitHub by default (tells you, never installs)'],
+['done','Renamed from Roam BT to Blueteeth; data, sign-ins and settings carry over'],
+['done','Licence: GPL 3.0; README says the project is vibecoded'],
+['now','Release 0.2.0 on GitHub'],
+['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices']];
 const tests=[
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
@@ -140,12 +146,12 @@ const tests=[
 ['Go back from the window','Put an older blueteeth_m4.uf2 in place: the Nodes page offers Go back and asks first'],
 ['Moving mid-session by type','Turn moving on, switch Keyboards off: a weak keyboard stays; check each device shows the right Type'],
 ['Quiet status light','Short blink every 4 s; fast blink for Identify and pairing'],
-['Installer on a clean PC','Run Blueteeth-0.1.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
+['Installer on a clean PC','Run Blueteeth-0.2.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
 ['Paired controllers on 0.11.18','Check each still reconnects on both nodes (unknown devices are now refused)'],
 ['Node status page','Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone'],
 ['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join Blueteeth-setup-XXXX from a phone'],
 ['Home Assistant','Point Settings → Home Assistant at your broker; check nodes and devices appear'],
-['Installer','Run Blueteeth-0.1.0-setup.exe on a PC (installs for you only)'],
+['Installer','Run Blueteeth-0.2.0-setup.exe on a PC (installs for you only)'],
 ['Window from a phone','Turn it on in Network, add the firewall rule, check the fingerprint, sign in with the code'],
 ['Wi-Fi link','Unplug a node: it should connect over Wi-Fi with the new link version'],
 ['Player numbers and lights','2-3 pads: lights per slot, XInput order, close the gap'],
@@ -159,6 +165,11 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['c6e0cc1','Long lines in Recently wrap'],
+['c220962','GPL 3.0, and the vibecoded note in the README'],
+['ed491eb','Renamed to Blueteeth'],
+['632ef6a','Review findings fixed; update checks on GitHub by default (node 0.11.37)'],
+['85d9105','Slider numbers follow the drag'],
 ['40f0ef5','ESP32 over Wi-Fi: fewer lost reports, updates work; no hand-off with nowhere to go (0.11.36)'],
 ['7ae1565','ESP32: controllers stay connected (receive buffers, 0.11.34)'],
 ['6338f90','ESP32: scan less while connected, Wi-Fi radio off when unused (0.11.29)'],
@@ -180,8 +191,8 @@ const commits=[
 ['dcc846d','Wi-Fi updates get the node’s trial time to come back'],
 ['1b24b83','Auto players take the number the computer gives'],
 ['26c9881','Node tests wait for relayed output'],
-['58c8525','Node 0.11.17: Blueteeth strings and setup network'],
-['7987941','Renamed to Blueteeth; data moves on first start'],
+['58c8525','Node 0.11.17: Roam BT strings and setup network'],
+['7987941','Renamed to Roam BT; data moves on first start'],
 ['3d1cbf5','Packaging: Windows installer, .deb/.rpm, container tests'],
 ['0091a85','Room name and Status page switch per node'],
 ['bd71d67','Each node’s board; Pico W updates by USB drive'],
