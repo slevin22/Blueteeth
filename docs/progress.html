@@ -162,7 +162,7 @@ const tasks=[
 ['wait','Failover with a Wi-Fi node'],
 ['done','The service starts at boot as a Windows service; the tray starts, stops and restarts it (installer built)'],
 ['done','Fixed: a server joining could replace the cluster\'s per-server defaults'],
-['wait','Install the new build on this PC and DESK-PC (administrator approval)'],
+['done','Both PCs run Blueteeth as a Windows service; a firewall rule lets nodes and servers reach it (installer adds it from 8c33ff3)'],
 ['wait','Next for clusters: Network page cluster first, device shows its server, node reach per server, quiet down notices, address changes (DNS, mDNS), editable server addresses'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['wait','Later: a joined computer shows offline while it plays devices (bug, fixed by clustering)'],
@@ -194,6 +194,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['8c33ff3','Installer adds the firewall rule'],
 ['3955418','Windows service at boot; tray service controls'],
 ['e63b2e5','Joining never replaces the cluster defaults'],
 ['3bf3fd6','Fix a hang between sharing and the window'],
