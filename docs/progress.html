@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth 0.3.0</h1>
-<p class="lede">17 Dec. Blueteeth 0.3.0 is out on GitHub: clusters, the Windows service at boot, notifications by kind. Since then: the Home Assistant hub is one "Blueteeth" with Connected through and Server sensors; the window token is optional (Advanced), with other sites refused either way; on Linux the service is a system service started at boot; Pico nodes can drive a fitted LED, red/green/blue LEDs or a WS2812 with brightness (firmware 0.13.0, not tried on hardware); and a server can be joined by its name. Next: the client program and installer choice, then sign-in for other devices.</p>
+<p class="lede">17 Dec. Blueteeth 0.3.0 is out on GitHub. Since then: on Linux the service is a system service started at boot; a PC can be a <b>client</b> (it plays controllers and runs its nodes but manages nothing; the installer asks Server or client); other devices can <b>sign in with an account</b> (OpenID Connect, such as Authentik or Entra ID), besides the code; the Home Assistant hub, the optional window token, Pico fitted lights (firmware 0.13.0) and joining by name. The three-computer container test passes. A build with all of it is being made to install. Waiting on the owner: which LDAP and SAML options (docs/sign-in.md).</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -180,10 +180,11 @@ const tasks=[
 ['done','The window token is optional: Settings → Advanced → Only open from the tray icon; other sites are refused either way'],
 ['done','Linux: a system service started at boot, as its own blueteeth user; the window token shared like on Windows'],
 ['done','Pico lights: a fitted LED, red/green/blue pins or a WS2812/SK6812, with brightness (firmware 0.13.0; not tried on hardware)'],
-['wait','To do: a sign-in page with LDAP, OIDC and SAML, for other devices; optional on this PC, off by default'],
-['wait','Later: a client program that connects to the cluster and has no controls'],
+['done','Other devices sign in with an OpenID Connect account (Settings → Sign-in); not yet tried with a real provider'],
+['wait','Sign-in with LDAP and SAML: owner to choose (docs/sign-in.md); "Sign in on this PC too"'],
+['done','Blueteeth clients: play controllers and run their nodes, manage nothing'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
-['wait','Later: separate Blueteeth server and client installers'],
+['done','One installer that asks Server or client'],
 ['wait','Later: RGB and dimmable lights on ESP32 boards (ESP32 firmware tabled)']];
 const tests=[
 ['Pico fitted light (0.13.0)','Wire an LED, RGB LED or WS2812 to a free GPIO, pick it under Light fitted on the Nodes page: blue pulse standing by, flashing blue pairing, dim green connected; Brightness dims it'],
@@ -214,6 +215,10 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['e021049','Sign in other devices with an OpenID Connect account'],
+['7930093','Three-computer container test runs as a cluster'],
+['4c5f85c','Blueteeth clients: play and run nodes, manage nothing'],
+['e4c941f','Progress page: 0.3.0 released'],
 ['248ed6c','A typed server name is looked up when joining'],
 ['d889c82','Join a cluster by the server\'s name; clearer joining steps'],
 ['5da1d28','Linux: a system service started at boot'],
