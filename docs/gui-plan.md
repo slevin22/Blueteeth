@@ -925,20 +925,12 @@ The Network page and node "Connection" setting above are its UI.
   working there. The computer's state on Home doesn't follow the link that carries the devices.
   Check what sets a computer's online state (`service/src/computers/`, the link to it as a node)
   against what Devices and routing use.
-- **Separate installers: Blueteeth server and Blueteeth client (owner, 2026-12-16, plan only,
-  later).**
-  - **Server:** what is built today: nodes, pairing, every setting, the window. Servers that
-    join each other act as one cluster (today's several computers, `docs/multi-computer.md`).
-  - **Client:** for a computer that uses Blueteeth without managing it. Full functionality for
-    the nodes joined to it and the devices mapped to it (owner, 2026-12-17); no management: no
-    settings, pairing or node control. A small window for joining and for status (which server,
-    connected or not, its nodes, which devices are playing here). Design: `docs/clustering.md`.
-  - **Client program (owner, 2026-12-17: "at some point").** A client exe that connects to the
-    cluster and has no controls: it joins once, then only plays the devices sent to it and
-    shows its status. To do after the server work in hand.
-  - To work out with the owner first: what the client is underneath (today's join code flow and
-    the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
-    names and branding (ask the branding side chat), and one installer with a choice or two.
+- **Blueteeth server and Blueteeth client (owner, 2026-12-16 and 2026-12-17; built
+  2026-12-17).** One program and one installer, with a "Server or client" choice (the owner was
+  told the defaults: one installer, a client takes a key slot, Wi-Fi nodes fail over to a
+  client). A server is what was built before; a client plays the devices sent to it and runs
+  its nodes in full, and manages nothing: its window shows Home, Devices, Test, Signal,
+  Network, Log and Guide, with only joining and leaving. How: `docs/clustering.md`, Clients.
 - **Servers apart from Rooms on Home (owner, 2026-12-17, built 2026-12-17).** Rooms lists only
   nodes; a Servers panel under it lists every server in the cluster (this PC first), each with
   its state and the devices it sends to this PC.

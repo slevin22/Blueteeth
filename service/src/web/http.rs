@@ -256,6 +256,24 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
 /// passed on again.
 const FORWARDED: &str = "X-Blueteeth-Forwarded";
 
+/// What a client's window answers a change (`crate::role`).
+pub const CLIENT_ONLY_SHOWS: &str =
+    "This PC is a Blueteeth client: change things from one of the cluster's servers";
+
+/// What a client's window may do besides looking (`crate::role`): join a
+/// cluster, leave it, and sign out. Node actions other servers pass on
+/// don't come this way (they come through `forwarded`).
+#[must_use]
+pub fn client_may_ask(method: &str, path: &str) -> bool {
+    matches!(method, "GET" | "HEAD")
+        || !path.starts_with("/api/")
+        || (method == "POST"
+            && matches!(
+                path,
+                "/api/v1/computers" | "/api/v1/computers/leave" | "/api/v1/lan/sign-out"
+            ))
+}
+
 /// The page without the token asks here for it (its Refresh on "Open
 /// Blueteeth from the tray icon", owner, 2026-12-17): only by `POST`, with
 /// an `Origin` that is this window's own (a browser always sends it on a
@@ -554,6 +572,9 @@ impl Window {
         if path == SIGN_IN {
             return Reply::Answer(self.sign_in(request, peer));
         }
+        if crate::role::is_client() && !client_may_ask(&request.method, path) {
+            return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
+        }
         match session {
             Some(id) => self.dispatch(request, &Asker::Lan(id)),
             None => self.dispatch(request, &Asker::Pc).only_files(),
@@ -604,6 +625,9 @@ impl Window {
         }
         if path == TOKEN_FOR_PAGE {
             return Reply::Answer(self.token_for_page(request));
+        }
+        if crate::role::is_client() && !client_may_ask(&request.method, path) {
+            return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
         }
         self.dispatch(request, &Asker::Pc)
     }
@@ -773,6 +797,7 @@ impl Window {
             "version": VERSION,
             "usbip": true,
             "started": rfc3339(self.shared.started),
+            "role": crate::role::current().word(),
         });
         let available = self.shared.firmware().ok().map(|f| f.version_text());
         let config = self.shared.config();
@@ -1584,6 +1609,30 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clients_window_only_looks_joins_and_leaves() {
+        for (method, path) in [
+            ("GET", "/api/v1/state"),
+            ("GET", "/api/v1/events"),
+            ("GET", "/app.js"),
+            ("POST", "/api/v1/computers"),
+            ("POST", "/api/v1/computers/leave"),
+            ("POST", "/api/v1/lan/sign-out"),
+        ] {
+            assert!(client_may_ask(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("PATCH", "/api/v1/settings"),
+            ("PATCH", "/api/v1/devices/AA:BB:CC:DD:EE:FF"),
+            ("POST", "/api/v1/pair/start"),
+            ("DELETE", "/api/v1/computers/RC0000000000000B"),
+            ("POST", "/api/v1/computers/RC0000000000000B/lost"),
+            ("POST", "/api/v1/lan/code"),
+        ] {
+            assert!(!client_may_ask(method, path), "{method} {path}");
+        }
+    }
     use crate::web::logs::LogRing;
     use std::io::BufRead;
     use std::net::TcpStream;

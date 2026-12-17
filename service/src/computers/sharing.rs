@@ -566,6 +566,14 @@ impl Sharing {
         let session = sessions
             .entry((id.to_owned(), dialled))
             .or_insert_with(|| Session::new(false));
+        // A client (its member item says so) writes only what running its
+        // nodes needs (`crate::share::client_may_write`).
+        let is_client = table
+            .get(&format!("{}{id}", crate::share::MEMBER_PREFIX))
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("client");
+        session.set_client(is_client.then(|| id.to_owned()));
         let caught_up_by_digest = matches!(part, Message::Share { kind, more: false, body, .. }
                 if *kind == crate::tunnel::message::kind::SHARE_DIGEST && body.0 == table.digest());
         let reply = match session.receive(part, table, clock) {

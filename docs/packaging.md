@@ -37,6 +37,12 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   - hands the data folder `%ProgramData%\Blueteeth` to SYSTEM (`icacls /setowner *S-1-5-18 /T`),
     because the service's planted-file check only trusts files owned by its own account, SYSTEM or
     Administrators.
+- **Server or client** (`docs/clustering.md`, Clients): a wizard page after the folder, defaulting
+  to what this PC was (`%ProgramData%\Blueteeth\role`); silent installs take `/ROLE=server` or
+  `/ROLE=client`. The installer runs `blueteeth-service.exe --set-role <role>` before starting the
+  service. On Linux there is no question: run
+  `sudo -u blueteeth HOME=/var/lib/blueteeth blueteeth-service --set-role client` and restart the
+  service.
 
   It also adds a Windows Firewall rule, "Blueteeth service", that lets connections in to
   `blueteeth-service.exe` on every network profile, as the old per-user copy's "allow access"

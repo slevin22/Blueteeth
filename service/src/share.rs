@@ -49,6 +49,10 @@ pub const SECRETS_FILE: &str = "shared-secrets.json";
 pub const SLOT_PREFIX: &str = "slots/";
 /// Key prefix of the member list's entries (`members/<id>`).
 pub const MEMBER_PREFIX: &str = "members/";
+/// Key prefix of the cluster's known nodes (`nodes/<serial>`).
+pub const NODE_PREFIX: &str = "nodes/";
+/// Key prefix of the shared pairings (`secret/bonds/<address>`).
+pub const BOND_PREFIX: &str = "secret/bonds/";
 /// Key prefix of secret items (pairings, the shared Bluetooth identity):
 /// saved to [`SECRETS_FILE`], never logged.
 pub const SECRET_PREFIX: &str = "secret/";
@@ -586,9 +590,6 @@ pub enum ShareError {
     /// Parts of one kind interrupted by another.
     #[error("a share message's parts were interleaved with another's")]
     Interleaved,
-    /// Changes sent by a client (clients receive changes, never send them).
-    #[error("changes from a client refused")]
-    FromClient,
     /// Not a share message's kind.
     #[error("not a share message")]
     NotShare,
@@ -609,7 +610,9 @@ pub struct Reply {
 /// One link's side of the sharing: joins parts and answers messages.
 #[derive(Debug, Default)]
 pub struct Session {
-    peer_is_client: bool,
+    /// The peer is a client: its id. A client's changes are taken only
+    /// where [`client_may_write`] allows (`docs/clustering.md`, Clients).
+    client: Option<String>,
     joining: Option<(u8, Vec<u8>)>,
 }
 
@@ -684,13 +687,19 @@ fn kind_name(kind: u8) -> &'static str {
 }
 
 impl Session {
-    /// A session with a server (`peer_is_client` false) or a client.
+    /// A session with a server (`peer_is_client` false) or a client
+    /// whose id isn't known yet.
     #[must_use]
     pub fn new(peer_is_client: bool) -> Self {
         Self {
-            peer_is_client,
+            client: peer_is_client.then(String::new),
             joining: None,
         }
+    }
+
+    /// Whether the peer is a client: `Some(its id)`, else a server.
+    pub fn set_client(&mut self, client: Option<String>) {
+        self.client = client;
     }
 
     /// The first message on a new link, and every 60 s: this table's digest.
@@ -738,7 +747,6 @@ impl Session {
     /// Answers a whole message against `table`.
     ///
     /// # Errors
-    /// [`ShareError::FromClient`] for changes from a client.
     pub fn answer(
         &mut self,
         message: Share,
@@ -752,20 +760,25 @@ impl Session {
                     reply.send.push(Share::Index(table.index()));
                 }
             }
-            // Nothing is taken from a client, so nothing is asked of one.
-            Share::Index(_) if self.peer_is_client => {}
             Share::Index(theirs) => {
-                let wanted = table.wanted(&theirs);
+                let mut wanted = table.wanted(&theirs);
+                if let Some(client) = &self.client {
+                    // Only what a client may write is asked of one.
+                    wanted.retain(|key| client_may_write_key(client, key));
+                }
                 if !wanted.is_empty() {
                     reply.send.push(Share::Fetch(wanted));
                 }
             }
             Share::Fetch(keys) => reply.send.push(Share::Changes(table.changes_for(&keys))),
             Share::Changes(changes) => {
-                if self.peer_is_client {
-                    return Err(ShareError::FromClient);
-                }
                 for change in changes {
+                    if let Some(client) = &self.client {
+                        if !client_may_write(client, &change, table) {
+                            reply.refused += 1;
+                            continue;
+                        }
+                    }
                     match table.apply(&change, clock) {
                         Applied::Taken => reply.taken.push(change),
                         Applied::Stale => {}
@@ -776,6 +789,55 @@ impl Session {
         }
         Ok(reply)
     }
+}
+
+/// Whether a client may write `key` at all (see [`client_may_write`]).
+fn client_may_write_key(client: &str, key: &str) -> bool {
+    key.strip_prefix(MEMBER_PREFIX) == Some(client)
+        || key.starts_with(SLOT_PREFIX)
+        || key.starts_with(NODE_PREFIX)
+        || key.starts_with(BOND_PREFIX)
+}
+
+/// Whether a change from client `client` is taken. A client manages
+/// nothing (owner, 2026-12-17), so it writes only what running its own
+/// nodes needs:
+/// - its own member item, still a client (a removed one may come back as
+///   a server only with a new join);
+/// - a key slot that is free, disabled, or the one its member item holds;
+/// - a node the cluster doesn't know yet;
+/// - a pairing made on one of its nodes (added or updated, never deleted).
+#[must_use]
+pub fn client_may_write(client: &str, change: &Change, table: &Table) -> bool {
+    let key = change.key.as_str();
+    if client.is_empty() || !client_may_write_key(client, key) {
+        return false;
+    }
+    let value = change.item.value.as_ref();
+    let held = table.get(key);
+    if key.starts_with(MEMBER_PREFIX) {
+        let still_client =
+            value.is_some_and(|v| v.get("role").and_then(Value::as_str) == Some("client"));
+        let rejoined = held.is_some_and(|h| {
+            h.get("removed").and_then(Value::as_bool) == Some(true)
+                && value.is_some_and(|v| v.get("join") != h.get("join"))
+        });
+        return still_client || rejoined;
+    }
+    if let Some(n) = key.strip_prefix(SLOT_PREFIX) {
+        let free = held.is_none_or(|h| h.get("state").and_then(Value::as_str) == Some("disabled"));
+        let its_own = table
+            .get(&format!("{MEMBER_PREFIX}{client}"))
+            .and_then(|m| m.get("slot"))
+            .and_then(Value::as_u64)
+            .is_some_and(|slot| n.parse::<u64>().ok() == Some(slot));
+        return free || its_own;
+    }
+    if key.starts_with(NODE_PREFIX) {
+        return held.is_none() && value.is_some();
+    }
+    // A pairing: added or updated.
+    value.is_some()
 }
 
 /// Wipes a buffer that may have held shared secrets.
@@ -1280,14 +1342,96 @@ mod tests {
             Some(json!("x")),
             stamp(9, 0, "client"),
         );
-        assert_eq!(
-            server
-                .2
-                .answer(Share::Changes(vec![change]), &mut server.0, &mut server.1)
-                .unwrap_err(),
-            ShareError::FromClient
-        );
+        let reply = server
+            .2
+            .answer(Share::Changes(vec![change]), &mut server.0, &mut server.1)
+            .unwrap();
+        assert_eq!(reply.refused, 1);
         assert!(server.0.is_empty());
+    }
+
+    #[test]
+    fn a_client_writes_only_what_running_its_nodes_needs() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("S");
+        table.set(
+            "slots/0",
+            json!({"state": "in_use", "signing": "aa"}),
+            &mut clock,
+            1,
+        );
+        let c = |key: &str, value: Option<Value>| change(key, value, stamp(9, 0, "client"));
+        let may = |change: &Change, table: &Table| client_may_write("RC01", change, table);
+        // Its own member item, as a client only.
+        let me = json!({"name": "LAPTOP", "role": "client", "join": "j1", "slot": 2});
+        assert!(may(&c("members/RC01", Some(me.clone())), &table));
+        assert!(
+            !may(
+                &c(
+                    "members/RC01",
+                    Some(json!({"name": "LAPTOP", "join": "j1"}))
+                ),
+                &table
+            ),
+            "not a server"
+        );
+        assert!(
+            !may(&c("members/RC02", Some(me.clone())), &table),
+            "not another's"
+        );
+        table.set("members/RC01", me, &mut clock, 2);
+        // Slots: free, or its own; never another server's.
+        assert!(
+            may(&c("slots/2", Some(json!({"state": "in_use"}))), &table),
+            "its own"
+        );
+        assert!(
+            may(&c("slots/5", Some(json!({"state": "in_use"}))), &table),
+            "free"
+        );
+        assert!(!may(
+            &c("slots/0", Some(json!({"state": "in_use", "signing": "bb"}))),
+            &table
+        ));
+        assert!(!may(
+            &c("slots/0", Some(json!({"state": "disabled"}))),
+            &table
+        ));
+        // Nodes: new ones only. Pairings: added, not deleted.
+        assert!(may(&c("nodes/N1", Some(json!({"since": 1}))), &table));
+        table.set("nodes/N1", json!({"since": 1}), &mut clock, 3);
+        assert!(!may(&c("nodes/N1", None), &table));
+        assert!(may(&c("secret/bonds/AA", Some(json!("k"))), &table));
+        assert!(!may(&c("secret/bonds/AA", None), &table));
+        // Nothing else.
+        for key in [
+            "settings/general/theme",
+            "per_server/RC01/general/autostart",
+            "secret/identity",
+        ] {
+            assert!(!may(&c(key, Some(json!(1))), &table), "{key}");
+        }
+        // A removed client may come back as a server only with a new join.
+        table.set(
+            "members/RC01",
+            json!({"name": "LAPTOP", "role": "client", "join": "j1", "removed": true}),
+            &mut clock,
+            4,
+        );
+        assert!(may(
+            &c(
+                "members/RC01",
+                Some(json!({"name": "LAPTOP", "join": "j2"}))
+            ),
+            &table
+        ));
+        assert!(!may(
+            &c(
+                "members/RC01",
+                Some(json!({"name": "LAPTOP", "join": "j1"}))
+            ),
+            &table
+        ));
     }
 
     #[test]

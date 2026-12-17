@@ -391,16 +391,36 @@ A client is a PC that plays devices and can hold nodes, without managing anythin
   joined to, connected or not, its nodes, and which devices are playing on it; plus joining and
   leaving.
 - **Joins a server** with a code, the same steps as a server joining (Network → "Join a
-  server" on the client). It gets the shared state it needs to run (read-only) and never sends
-  changes; servers refuse any change that comes from a client.
+  cluster" on the client). It gets the whole shared state, and servers take from it only
+  what running its own nodes needs (below).
 - Servers manage the client's nodes and devices from their windows like any other; requests for
   the client's nodes are forwarded to it as to a server.
-- **Open questions for the owner:**
-  - A client that holds Wi-Fi nodes needs a key slot. Does it take one of the 8 (shared with
-    others when they run out), or should clients only hold USB nodes?
-  - When every server is off, should Wi-Fi nodes fail over to a client (it can run them, but
-    nobody can manage them until a server is back), or wait for a server?
-  - Is it one installer with a choice, or two (names and branding: ask the branding side chat)?
+- **Decided (defaults the owner was told, 2026-12-17; each can be changed):** a client takes a
+  key slot like a server; Wi-Fi nodes fail over to a client when no server is up; one
+  installer with a Server/Client choice.
+
+### As built
+
+- **The role** is a file beside the settings (`role`: `client`, else a server), written by
+  `blueteeth-service --set-role server|client` and read once as the service starts. It is never
+  shared, so no other server can change it. The Windows installer asks (a "Server or client"
+  page, defaulting to what the PC was; `/ROLE=client` when silent). On Linux:
+  `sudo -u blueteeth HOME=/var/lib/blueteeth blueteeth-service --set-role client`, then
+  restart the service.
+- **The member item** says `"role": "client"`, so every server knows.
+- **What servers take from a client** (`share::client_may_write`): its own member item, still a
+  client (it becomes a server again only by joining with a new code); a key slot that is free,
+  disabled or already its own; a node the cluster doesn't know yet; a pairing made on one of its
+  nodes (added or updated, never deleted). Anything else is refused and counted, never applied
+  or passed on, and nothing else is asked of a client when catching up.
+- **The window** (`?demo&client` shows it): Home, Devices, Test, Signal, Network, Log and
+  Guide, under a note that the PC is a client; controls are greyed except joining and leaving
+  on Network. The service refuses every other change from the window (`client_may_ask`:
+  looking, joining, leaving and signing out), from this PC or another device.
+- **Home Assistant:** a client connects to the broker only while no server is online.
+- **Trust:** the role is the client's own word. It keeps a well-behaved client from changing
+  the cluster by mistake; it is no defence against a PC that was let join and then lies (only
+  the join code is). A removed client is refused like a removed server.
 
 ## Moving from the main/joined model
 
@@ -418,8 +438,7 @@ its per-server values as its own; and each node's holder fills the new slots aft
 ## Not in this version
 
 A node linked to two servers at once; more than one hop between servers; discovery of
-servers without typing an address; building the client installer itself (designed
-above, built after the servers work).
+servers without typing an address.
 
 ## Security review (step 8, 2026-12-17)
 

@@ -21,6 +21,10 @@ const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a con
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between rooms'],
   network: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between rooms'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.map((n) => [n[0], n[1]]));
+// A client (docs/clustering.md, Clients) shows these pages, and changes nothing but joining and leaving.
+const CLIENT_PAGES = ['home', 'devices', 'test', 'signal', 'network', 'log', 'guide'];
+const isClient = () => store.state?.service?.role === 'client';
+const navPages = () => (isClient() ? NAV.filter((n) => CLIENT_PAGES.includes(n[0])) : NAV);
 const loaders = Object.fromEntries(NAV.map((n) => [n[0], () => import('./pages/' + n[0] + '.js')]));
 const modules = {};
 
@@ -67,11 +71,12 @@ function moreKeys(e) {
 
 function nav() {
   const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === route.page ? 'page' : null }, icon(d), h('span', null, label));
-  const rest = NAV.filter((n) => !PRIMARY.includes(n[0]));
+  const pages = navPages();
+  const rest = pages.filter((n) => !PRIMARY.includes(n[0]));
   const inMore = rest.some((n) => n[0] === route.page);
   return h('nav', { class: 'nav', 'aria-label': 'Blueteeth', 'data-key': 'nav', 'data-view': '' },
     h('a', { class: 'logo', href: '#/', 'aria-label': 'Blueteeth home' }, logo()),
-    NAV.map(link),
+    pages.map(link),
     h('button', { type: 'button', id: 'morebtn', class: 'navi navmore' + (inMore ? ' cur' : ''), 'aria-expanded': moreOpen ? 'true' : 'false', 'aria-controls': 'moremenu',
       'aria-label': inMore ? 'More pages, now on ' + TITLES[route.page] : 'More pages',
       onkeydown: (e) => { if (e.key === 'Escape') closeMore(true); },
@@ -111,6 +116,11 @@ function downPage() {
 }
 
 // The live connection dropped after the page loaded: say so on every page, and hold edits until it's back.
+function clientStrip() {
+  return h('div', { class: 'notice', role: 'note', 'data-key': 'client' },
+    h('span', null, h('b', null, 'This PC is a Blueteeth client. '), 'It plays controllers and runs its nodes, but changes are made from one of the cluster’s servers.'));
+}
+
 function offlineStrip() {
   return h('div', { class: 'notice warn offline', role: 'status', 'data-key': 'offline' }, triIcon(14),
     h('span', null, h('b', null, 'Lost the connection to the Blueteeth service. '), 'Reconnecting… What you see may be out of date, and changes wait until it’s back.'));
@@ -177,14 +187,23 @@ function build() {
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Blueteeth service for its state.');
   else {
     const mod = modules[route.page];
-    if (!mod) main = message('Loading…', '');
+    if (isClient() && !CLIENT_PAGES.includes(route.page)) {
+      main = message('Not on a client', 'This PC is a Blueteeth client. Open this page on one of the cluster’s servers.', h('a', { class: 'btn', href: '#/' }, 'Home'));
+      main.classList.remove('msgmain');
+    }
+    else if (!mod) main = message('Loading…', '');
     else {
       try { main = mod.default({ route, chip }); main.setAttribute('data-key', route.page); helpLink(main); }
       catch (e) { console.error(e); main = message('This page hit a problem', String(e.message || e)); }
     }
     // An unknown device waiting for Allow or Refuse shows on every page.
-    const ask = askBanner();
+    const ask = isClient() ? null : askBanner();
     if (ask) main.insertBefore(ask, main.firstChild);
+    if (isClient() && CLIENT_PAGES.includes(route.page) && !main.classList.contains('msgmain')) {
+      // Joining and leaving stay (Network); everything else only shows.
+      if (route.page !== 'network') holdEdits(main);
+      main.insertBefore(clientStrip(), main.firstChild);
+    }
     if (!store.demo && !store.live && store.offlineSince) {
       holdEdits(main);
       main.insertBefore(offlineStrip(), main.firstChild);

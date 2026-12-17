@@ -129,6 +129,8 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; Va
 ; old rule is removed first, so upgrades don't stack copies.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile=any"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
+; Server or client (docs/clustering.md, Clients), read by the service as it starts.
+Filename: "{app}\blueteeth-service.exe"; Parameters: "--set-role {code:RoleWord}"; Flags: runhidden waituntilterminated
 ; Registers (or updates) the Windows service and starts it (docs/packaging.md).
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
 Filename: "{app}\blueteeth-tray.exe"; Description: "Show the Blueteeth tray icon now"; Flags: postinstall nowait skipifsilent runasoriginaluser
@@ -153,6 +155,27 @@ var
   UsbipResultCode: Integer;
   UsbipNeedsRestart: Boolean;
   UsbipMissingPage: TOutputMsgWizardPage;
+  RolePage: TInputOptionWizardPage;
+
+{ The role this PC had: its role file says client, else a server. }
+function WasClient: Boolean;
+var
+  Text: AnsiString;
+begin
+  Result := LoadStringFromFile(ExpandConstant('{commonappdata}\Blueteeth\role'), Text) and
+    (Pos('client', Lowercase(String(Text))) = 1);
+end;
+
+{ What --set-role gets: the page's choice, or /ROLE=server|client when
+  silent (else the role this PC had). }
+function RoleWord(Param: String): String;
+begin
+  Result := Lowercase(ExpandConstant('{param:ROLE|}'));
+  if (Result <> 'server') and (Result <> 'client') then
+  begin
+    if RolePage.Values[1] then Result := 'client' else Result := 'server';
+  end;
+end;
 
 function UsbipPresent: Boolean;
 var
@@ -202,6 +225,17 @@ end;
 
 procedure InitializeWizard;
 begin
+  RolePage := CreateInputOptionPage(wpSelectDir,
+    'Server or client',
+    'What should this PC do?',
+    'A client uses Blueteeth without managing it: it plays the controllers sent to it and runs ' +
+    'the nodes plugged into it, and its window only shows how things are. You can change this ' +
+    'by running this setup again.',
+    True, False);
+  RolePage.Add('Server: manages the nodes, controllers and settings (choose this for your first PC)');
+  RolePage.Add('Client: joins a cluster of servers and is managed from them');
+  RolePage.Values[0] := not WasClient;
+  RolePage.Values[1] := WasClient;
   { Shown after installing, only when usbip-win2 still isn't there. }
   UsbipMissingPage := CreateOutputMsgPage(wpInstalling,
     'usbip-win2 isn''t installed',

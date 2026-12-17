@@ -2873,6 +2873,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             _ => Err("usage: blueteeth-service --sign-release-manifest FILE".into()),
         };
     }
+    if all.first().map(String::as_str) == Some("--set-role") {
+        // The installer's Server/Client choice (docs/clustering.md, Clients).
+        let role = match all.get(1).map(String::as_str) {
+            Some("server") if all.len() == 2 => blueteeth::role::Role::Server,
+            Some("client") if all.len() == 2 => blueteeth::role::Role::Client,
+            _ => return Err("usage: blueteeth-service --set-role server|client".into()),
+        };
+        let file = blueteeth::role::set(role)?;
+        println!(
+            "This PC is a Blueteeth {} ({})",
+            role.word(),
+            file.display()
+        );
+        return Ok(());
+    }
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--make-signing-key") {
         let copy = args.next().map(PathBuf::from);

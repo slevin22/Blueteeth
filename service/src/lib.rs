@@ -60,6 +60,7 @@ pub mod players;
 pub mod private_files;
 pub mod profile;
 pub mod report_requests;
+pub mod role;
 pub mod server;
 pub mod share;
 pub mod signing;

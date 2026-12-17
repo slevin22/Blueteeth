@@ -155,6 +155,9 @@ pub struct Member {
     pub join: String,
     /// Removed from the cluster.
     pub removed: bool,
+    /// A client: manages nothing, and its changes are limited
+    /// (`crate::share::client_may_write`).
+    pub client: bool,
 }
 
 impl Member {
@@ -181,17 +184,22 @@ impl Member {
                 .unwrap_or_default()
                 .to_owned(),
             removed: value.get("removed").and_then(Value::as_bool) == Some(true),
+            client: value.get("role").and_then(Value::as_str) == Some("client"),
         }
     }
 
     fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "name": self.name,
             "slot": self.slot,
             "since": self.since,
             "join": self.join,
             "removed": self.removed,
-        })
+        });
+        if self.client {
+            value["role"] = json!("client");
+        }
+        value
     }
 
     /// Whether this member's claim comes before `other`'s.
@@ -632,7 +640,7 @@ impl Computers {
         if all.get(&own_id).is_none_or(|m| m.removed) {
             return None;
         }
-        let others: Vec<(&str, Option<u8>, &str)> = all
+        let online: Vec<&Member> = all
             .values()
             .filter(|m| !m.removed && m.id != own_id)
             .filter(|m| {
@@ -641,6 +649,20 @@ impl Computers {
                     .get(&m.id)
                     .is_some_and(|p| p.state != LinkState::Refused && !p.away(now, grace))
             })
+            .collect();
+        // Clients connect only while no server is online.
+        let own_client = all.get(&own_id).is_some_and(|m| m.client);
+        let servers_online = online.iter().any(|m| !m.client);
+        if own_client && servers_online {
+            let first = online
+                .iter()
+                .filter(|m| !m.client)
+                .min_by_key(|m| (m.slot.unwrap_or(u8::MAX), m.id.clone()))?;
+            return Some(first.name.clone());
+        }
+        let others: Vec<(&str, Option<u8>, &str)> = online
+            .iter()
+            .filter(|m| own_client || !m.client)
             .map(|m| (m.id.as_str(), m.slot, m.name.as_str()))
             .collect();
         mqtt_pick(&own_id, all.get(&own_id).and_then(|m| m.slot), &others)
@@ -768,8 +790,10 @@ impl Computers {
             },
             join: new_join_id(),
             removed: false,
+            client: crate::role::is_client(),
         });
         me.name.clone_from(&own_name);
+        me.client = crate::role::is_client();
         let uses = self.slot_uses();
         let mut slot = keys.own_slot();
         match &uses[usize::from(slot)] {
@@ -1169,6 +1193,8 @@ impl Computers {
                 since: crate::share::now_ms(),
                 join: new_join_id(),
                 removed: false,
+                // It says itself, in its own item.
+                client: false,
             };
             self.publish(&format!("{MEMBERS}{id}"), Some(member.to_value()));
         }

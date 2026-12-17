@@ -18,7 +18,8 @@ function dev(address, name, o) {
 export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const state = {
-    service: { version: '0.1.0', usbip: true, started },
+    // ?demo&client shows a client's window.
+    service: { version: '0.1.0', usbip: true, started, role: new URLSearchParams(location.search).has('client') ? 'client' : 'server' },
     features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
