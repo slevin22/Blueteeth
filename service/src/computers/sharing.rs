@@ -578,7 +578,7 @@ impl Sharing {
             info!("sharing: caught up from {id}; settings shared from now on");
             // This server's own values stay: those that differ from the
             // cluster's defaults become its overrides.
-            let kept = Self::stamp_per_server(state, &here.config, share::now_ms());
+            let kept = Self::stamp_per_server(state, &here.config, share::now_ms(), true);
             if !kept.is_empty() {
                 let parts = as_parts(&Share::Changes(kept));
                 received.replies.extend(parts.iter().cloned());
@@ -617,14 +617,22 @@ impl Sharing {
                 now_ms,
             ));
         }
-        changes.extend(Self::stamp_per_server(state, &here.config, now_ms));
+        changes.extend(Self::stamp_per_server(state, &here.config, now_ms, false));
         changes
     }
 
     /// Records this server's per-server values: an edit here changes its
     /// override (made if its value now differs from the default); a field
-    /// with no default yet seeds the default.
-    fn stamp_per_server(state: &mut State, config: &Config, now_ms: u64) -> Vec<Change> {
+    /// with no default yet seeds the default, except when `joining`: a
+    /// server that just caught up may not have every default yet (the first
+    /// changes can come before them), and its newer seed would replace the
+    /// cluster's, so it makes its own override instead.
+    fn stamp_per_server(
+        state: &mut State,
+        config: &Config,
+        now_ms: u64,
+        joining: bool,
+    ) -> Vec<Change> {
         let mut changes = Vec::new();
         for (path, value) in per_server_fields(config) {
             let own = per_server_key(&state.own_id, &path);
@@ -632,6 +640,7 @@ impl Sharing {
             let key = match (state.table.get(&own), state.table.get(&default)) {
                 (Some(o), _) if *o == value => None,
                 (Some(_), _) => Some(own),
+                (None, None) if joining => Some(own),
                 (None, None) => Some(default),
                 (None, Some(d)) if *d == value => None,
                 (None, Some(_)) => Some(own),
@@ -1169,6 +1178,35 @@ mod tests {
                 .is_err(),
             "shared, not per server"
         );
+    }
+
+    #[test]
+    fn a_server_joining_before_the_defaults_arrive_never_replaces_them() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        let (a, a_store) = computer(A, false);
+        let (b, b_store) = computer(B, true);
+        b_store.edit(|c| c.settings.network.port = 50001);
+        a.tick(1_000); // A seeds the defaults
+                       // B's first news from A is one later change, without the defaults:
+                       // B is caught up by it, and its own value must stay its own.
+        a_store.edit(|c| c.settings.controllers.rumble = 1);
+        let first = a.tick(2_000);
+        deliver((A, &a), (B, &b), first);
+        link((A, &a), (B, &b));
+        assert_eq!(
+            a_store.get().settings.network.port,
+            47130,
+            "A keeps its own"
+        );
+        assert_eq!(
+            b_store.get().settings.network.port,
+            50001,
+            "B keeps its own"
+        );
+        let json = a.per_server_json();
+        assert_eq!(json["defaults"]["network/port"], json!(47130));
+        assert_eq!(json["servers"][B]["network/port"], json!(50001));
     }
 
     #[test]
