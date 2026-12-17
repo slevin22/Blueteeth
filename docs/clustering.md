@@ -140,12 +140,10 @@ manage every slot.
 - Settings (the whole settings file: device names, "Plays on", profiles, rooms, node names and
   settings), the bonds master copy, the member list and the slot table (who has which slot,
   which are disabled; no secrets) are shared by every member.
-- Each change carries a time and the id of the server that made it. When two servers change
-  the same item, the newer change wins; on a tie the higher server id wins. Different items
-  never conflict. One exception: a
-  disabled slot stays disabled whatever arrives later, until it is refilled with new keys.
-- A server that was off catches up from the others when it comes back. A cluster split in
-  two (a network fault) keeps working on both sides and merges by the same rule when it heals.
+- How it's kept and copied: [Sharing: how it works](#sharing-how-it-works) below. In short,
+  each change is stamped, the newest change to an item wins, and servers catch up with each
+  other when they reconnect. A cluster split in two (a network fault) keeps working on both
+  sides and merges when it heals.
 - **Per-server settings: a shared default, overridable per server** (owner,
   2026-12-17). Settings that can differ between servers (the window's port, "Phone access",
   starting with the PC, and any other setting that is about one server rather than the
@@ -159,6 +157,93 @@ manage every slot.
     that server only, and only if the port is free there; if not, it keeps its current port
     and the window says why).
 - Not settings, so never shared: logs and the server's own USB/IP state.
+
+## Sharing: how it works
+
+**No database** (owner, 2026-12-17). The shared data is small (today's settings, device names
+and pairings come to under 3 KB; a large cluster stays in the tens of KB), and no embedded
+database copies data between machines, so one would add a crate and its upkeep without doing
+the hard part. A database is for later only if something needs long histories (statistics),
+and then on one server, outside the sharing.
+
+**Why every server accepts changes on its own (no leader, no majority vote).** Leader and
+majority schemes (Raft and the like) need more than half the servers up to change anything: in
+a two-server cluster, nothing could change while either was off. Instead every server applies
+changes at once and the servers reconcile.
+
+**Items.** The shared data is a table of items, each with a key, a value and a stamp:
+
+- One item per setting field, keyed by a path: `devices/<address>/plays_on`,
+  `devices/<address>/name`, `nodes/<serial>/home`, `servers/<id>/name`,
+  `overrides/<server id>/window_port`, and so on. Two servers editing different fields of the
+  same device never conflict; only the same field can.
+- One item per pairing (by device address), per member (server or client), per slot entry
+  (state and key fingerprints, no secrets), and the shared Bluetooth address.
+- Values are JSON. An item can be **deleted** (see below).
+
+**Stamps.** Every change carries a stamp: (time in ms, a counter, the id of the server that
+made it), from a **hybrid logical clock**: a server that receives a stamp later than its own
+clock moves its clock past it, so a change made after seeing another always sorts after it,
+even on a server whose clock runs slow. For each item the **higher stamp wins** (time, then
+counter, then server id, so every server picks the same winner).
+
+**Sending changes live.**
+
+- A change made in a window is stamped, applied and saved on that server, then sent at once to
+  every connected server and client over the encrypted links they already share (§19.2), as
+  new service-only messages: `SHARE_CHANGES` (a batch of items with stamps).
+- A server that applies a change it didn't already have passes it on once to the others, so a
+  change still spreads when one link is down. Duplicates are recognised by their stamp and
+  dropped.
+- Clients receive changes but never send them; a server refuses changes from a client.
+
+**Catching up.**
+
+- When two servers link up, each sends `SHARE_DIGEST`: a SHA-256 fingerprint of its whole
+  table (keys and stamps). Equal fingerprints: done.
+- Otherwise each sends `SHARE_INDEX` (every key with its stamp, no values), and each asks the
+  other with `SHARE_FETCH` for the items where the other's stamp is higher. No change log is
+  kept: comparing the whole table is cheap at this size.
+- The digest is also exchanged every 60 s on every link, to repair anything missed.
+
+**Deletions.** A deleted item (an unpaired device, a removed server) stays as a **deleted
+marker** with its stamp, so a server that was off doesn't bring it back. Markers are dropped
+after 90 days. A server that rejoins after more than 90 days away takes the cluster's table for
+every item it holds that the others don't, instead of reviving them; the window says it did.
+
+**Exceptions to "newest wins".**
+
+- A **disabled slot** stays disabled whatever the stamps say, until it is refilled with new keys
+  (a new key fingerprint).
+- A **removed member** stays removed; it can only come back by joining again with a code.
+
+**Storage, on every server and client.**
+
+- In memory: the table. On disk: `shared.json` in the data folder (`C:\ProgramData\Blueteeth`,
+  or the Linux equivalent), written by writing a temporary file and renaming it over the old
+  one (as the secrets files are written today), so a crash or power cut never leaves half a
+  file. Saved within 1 s of a change (changes in that second are saved together).
+- Shared secrets (pairings, the shared Bluetooth address and its keys) are items whose values
+  go to `shared-secrets.json` in the secrets folder instead, with its permissions. They travel
+  only over the encrypted links and are never logged, as today.
+- Each server's slot secret and signing key, and its link keys to the others, are never
+  shared and stay in the secrets folder as today.
+- The first time the new service runs, today's `config.toml`, `device-names.toml`, `bonds.bin`
+  and `identity.bin` become the starting table (stamped with that moment), and the old files are
+  kept as they are, unused, for going back.
+
+**Mixed versions.** Every share message carries a sharing version. A server keeps and passes on
+items it doesn't understand, untouched, so a newer server's settings survive an older one. A
+server whose sharing version is too old for the cluster is told so, and its window and the
+others' say it needs updating.
+
+**What the owner sees.** If two servers change the same field while they can't reach each
+other, the later edit wins when they reconnect, and the window shows a note: the change that
+was replaced, and on which server it was made. That's the only case where an edit is lost.
+
+**Tests.** Three services in one test process over loopback: changes spread; a server off
+during changes catches up; a split cluster merges as the rules say; a slow clock still orders
+changes it has seen; deleted markers keep items deleted; unknown items survive an older server.
 
 ## Managing from any window
 
