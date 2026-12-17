@@ -9,6 +9,46 @@ Read this first, then `docs/plan.md`, which holds the full design.
 - **Open:** the hardware tests on the progress page (`docs/progress.html`); the copyright line in `packaging/LICENSE.txt`; an app icon; an installer signing certificate (optional).
 - The sections below are the build log in order, kept for the reasoning behind decisions.
 
+## Fix 1: false "not signed by this PC's key" update error (2026-12-16, 23:15)
+
+**Asked for:** the owner said "Fix it" to: have the node tell "couldn't check the signature" apart from "wrong key" and log its free memory, and have the service retry by itself, with a clearer message if it still fails. Nothing here is committed; the owner hasn't asked for a commit of this fix.
+
+**The problem.** Node 0190 (M5Stack ATOM U, ESP32, on Wi-Fi) sometimes refuses a good update with "The update isn't signed by this PC's Blueteeth key… flash it once over USB". The key is right: the same file and key went through on a second try at 21:33 and 23:00. The signature check returned false for any failure, out of memory included.
+- Likely cause: too little memory with Wi-Fi and Bluetooth both on. A comment in `ota_esp32.c` says the same check ran out of memory when it ran at the end of an update. **Not yet seen on the node itself.**
+
+**Done (in the working tree):**
+- `firmware/src/fw_sign.c/.h`: `fw_sign_verify` (bool) is now `fw_sign_check`, returning `FW_SIGN_BAD`, `FW_SIGN_GOOD` or `FW_SIGN_UNCHECKED`. Only `FW_SIGN_GOOD` may be installed. Renamed so an old caller can't compile and read it backwards.
+- `firmware/src/ota.c/.h`, `firmware/esp32/main/ota_esp32.c`: new `UPDATE_READY` status 8 and `UPDATE_DONE` status 7, "couldn't check". With status 8 the chunk field holds the node's largest free memory block (ESP32; 0 on a Pico).
+- `service/src/ota.rs`, `service/src/bin/blueteeth-service.rs` (`apply_update`), `service/src/tunnel/message.rs` (comment): on status 8 the service sends `UPDATE_BEGIN` again, up to 5 times, 2 s apart, and logs the free block. After that it shows `NOT_CHECKED`, which is about memory, not keys.
+- `firmware/tests/test_fw_sign.c`, `firmware/tests/CMakeLists.txt`: a test that fails each of the check's 1,558 allocations in turn.
+- `protocol/tunnel.md` §9, `docs/ota.md`; firmware version 0.11.40 in `firmware/CMakeLists.txt`.
+
+**Checked:** 13 of 13 C test programs, all Rust tests and clippy pass. Built: Pimoroni and ATOM U firmware 0.11.40 in `%USERPROFILE%\.cache\blueteeth\firmware\` (`pimoroni`, `esp32_atom_u`), and the service at `%USERPROFILE%\.cache\blueteeth\service-target\release\blueteeth-service.exe`. Pico 2 W and Pico W were not built.
+
+**Result (2026-12-17, 09:56 to 10:01):** the cause is confirmed. In the second of five repeat updates, Node 0190 answered the update request with "couldn't check" and the service logged "too short of memory to check the update (largest free block 432 bytes); asking again". The request sent again 2 s later was accepted and the image started sending, where 0.11.39 would have reported the false key error. One of the five ran all the way through (sent, checked, restarted, confirmed). The others failed only because the Wi-Fi link dropped (see below), never with a key error. No `NOT_CHECKED` (5 retries used up) was seen.
+
+**State now:**
+- Node 0190 and Den run 0.11.40 (the owner updated Den from the window at 09:57, which also confirmed the restored signing key works). The living room Pico is on 0.11.39.
+- The installed Blueteeth (`%LOCALAPPDATA%\Programs\Blueteeth`) now runs this fix's service build; the 0.2.0 exe is kept beside it as `blueteeth-service-0.2.0.exe`. The `run\` copy is no longer used.
+- **Signing key:** the Claude app gives programs it starts a private copy of `%LOCALAPPDATA%`, and the original key lived only there. The installed service, started outside the app, had made a new key (refused by every node). The original key pair was copied into the real `%LOCALAPPDATA%\Blueteeth\signing` on 2026-12-17; the new one is kept as `*.unused-caf0`. The owner should back the key up.
+- **Wi-Fi dropouts on Node 0190:** its link dropped every 20 to 30 s (both ends logged 5 s of silence at once; the node counted about 2,700 link failures starting about 4 h after boot). A power cycle at 09:58 helped for a while. Noted as a to-do in `docs/gui-plan.md` §9, not looked into.
+
+**Left to do (the owner tabled the M5/ESP32 firmware on 2026-12-17; pick these up only when asked):**
+1. Commit this fix (the owner hasn't asked yet).
+2. Optional: more free memory for the check on the ESP32, so it seldom needs a retry (432 bytes free at the worst point). Not started.
+3. The living room Pico can take 0.11.40 (the owner does Picos from the window).
+
+**Building:** service with `CARGO_TARGET_DIR=%USERPROFILE%\.cache\blueteeth\service-target` (never inside this synced folder). ESP32: run `%USERPROFILE%\esp\esp-idf\export.ps1`, then `idf.py -B %USERPROFILE%\.cache\blueteeth\firmware\esp32_atom_u build` in `firmware/esp32`.
+
+**Git:** the original session ("Resume from handoff") finished swapping in the cleaned history, so commits work here again; `main` was at `d94e663` after it, and every older commit ID changed. `origin` is `slevin22/Blueteeth`. Commits are authored as the owner's GitHub no-reply address (repo-local config). The checks in `.githooks` refuse real device addresses, node serials, home network addresses, the user folder name and e-mail. That session was also asked to keep off the files above until this fix is done.
+
+**Related, from the same evening:**
+- The keyboard fix (BTstack's other CCC search, 0.11.39) is committed and on all three nodes. "BT5.0 KB" pairs in under 4 s through the living room node; not tested through Node 0190.
+- The living room node refused two output reports just after that keyboard connected, so its Caps Lock light may not work. Not looked into.
+- Nodes print samples of device reports, key presses included, to their USB console. Turning that off was recommended, not decided.
+- "Back to the list" on the Pair page didn't respond once after a timed-out pairing. Clearing it through the service worked; cause not found.
+- `tools/adapter-test/` (untracked) is the test program for the desktop's Realtek adapter; waiting for the owner to run it there and send `result.txt`.
+
 ## What the project is
 A Bluetooth "roaming" system for a stationary PC. Each room has a USB extender to the PC, with a **Pimoroni Pico Plus 2 W** ("node") plugged into it. All nodes share one Bluetooth identity, so a keyboard, mouse or controller paired once connects in either room. Nodes tunnel raw HID data over USB to a service on the PC, which creates one virtual device per Bluetooth device.
 

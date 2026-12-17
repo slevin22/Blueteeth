@@ -1405,6 +1405,10 @@ fn apply_update(
             ota::Action::Send(message) => {
                 let _ = outputs.send(message);
             }
+            ota::Action::Waiting(free) => info!(
+                "node {node}: too short of memory to check the update (largest free block \
+                 {free} bytes); asking again"
+            ),
             ota::Action::Progress(sent) => shared.model().update_progress(node, sent),
             ota::Action::Verifying => {
                 info!("node {node}: firmware sent; the node is checking it");

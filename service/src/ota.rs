@@ -39,6 +39,12 @@ pub const DONE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How many times one chunk is sent again before giving up.
 pub const RETRIES: u8 = 3;
 
+/// How many times `UPDATE_BEGIN` is sent again to a node that had no memory
+/// to check the signature, and how long to wait before each.
+pub const UNCHECKED_RETRIES: u8 = 5;
+/// See [`UNCHECKED_RETRIES`].
+pub const UNCHECKED_WAIT: Duration = Duration::from_secs(2);
+
 /// The first firmware that takes updates over the tunnel.
 pub const OTA_FIRMWARE: [u8; 3] = [0, 9, 0];
 
@@ -81,11 +87,18 @@ pub const NOT_SIGNED: &str = "The update isn't signed by this PC's Blueteeth key
      firmware was built with another PC's key (or none): flash it once over USB (a Pico by \
      BOOTSEL, an ESP32 from the Firmware page) with firmware built on this PC";
 
+/// The error shown when a node had no memory to check an update's signature.
+pub const NOT_CHECKED: &str = "The node was too short of memory to check the update, so nothing \
+     changed. Try again; if it keeps happening, turn off this node's Bluetooth while it updates";
+
 /// What the session should do or note after an [`Updater`] step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Send this to the node.
     Send(Message),
+    /// The node couldn't check the signature; `UPDATE_BEGIN` goes out again
+    /// after a pause. Its largest free memory block in bytes, 0 if not known.
+    Waiting(u16),
     /// This many bytes are written so far.
     Progress(u32),
     /// Everything is sent; the node is checking the image.
@@ -101,6 +114,8 @@ pub enum Action {
 enum Step {
     /// `UPDATE_BEGIN` sent.
     Begin,
+    /// Waiting to send `UPDATE_BEGIN` again (the node was short of memory).
+    Pause,
     /// Sending data; an `UPDATE_DATA` from this offset is unanswered.
     Data { offset: u32 },
     /// `UPDATE_END` sent.
@@ -113,6 +128,10 @@ enum Step {
 #[derive(Debug)]
 pub struct Updater {
     image: Arc<FirmwareImage>,
+    /// The `UPDATE_BEGIN`, to send again.
+    begin: Message,
+    /// Times it was sent again.
+    begin_retries: u8,
     /// Going back to an older version (the node's refusal reads differently).
     older: bool,
     step: Step,
@@ -141,6 +160,8 @@ impl Updater {
         };
         let updater = Self {
             image,
+            begin: begin.clone(),
+            begin_retries: 0,
             older: request.older,
             step: Step::Begin,
             chunk: 0,
@@ -161,6 +182,7 @@ impl Updater {
     pub fn wake_at(&self) -> Option<Instant> {
         match self.step {
             Step::Begin | Step::Data { .. } => Some(self.sent_at + ANSWER_TIMEOUT),
+            Step::Pause => Some(self.sent_at + UNCHECKED_WAIT),
             Step::End => Some(self.sent_at + DONE_TIMEOUT),
             Step::Finished => None,
         }
@@ -179,6 +201,11 @@ impl Updater {
                 self.retries += 1;
                 self.sent_at = now;
                 vec![Action::Send(self.data(offset))]
+            }
+            Step::Pause => {
+                self.step = Step::Begin;
+                self.sent_at = now;
+                vec![Action::Send(self.begin.clone())]
             }
             Step::Begin => self.fail("The node didn't answer the update request"),
             Step::Data { .. } => self.fail("The node stopped answering during the update"),
@@ -265,6 +292,13 @@ impl Updater {
                 )
             }
             7 => return self.fail(crate::firmware::NO_UPDATES_WHY),
+            8 if self.begin_retries < UNCHECKED_RETRIES => {
+                self.begin_retries += 1;
+                self.step = Step::Pause;
+                self.sent_at = now;
+                return vec![Action::Waiting(chunk)];
+            }
+            8 => return self.fail(NOT_CHECKED),
             other => return self.fail(&format!("The node refused the update (status {other})")),
         }
         // Whole pages, within a frame (the offset takes 4 bytes).
@@ -319,6 +353,7 @@ impl Updater {
             4 => "The node lost the update (did it restart?); try again",
             5 => NOT_SIGNED,
             6 => "The image was built for another board; nothing changed",
+            7 => NOT_CHECKED,
             _ => "The node didn't accept the image; nothing changed",
         })
     }
@@ -546,6 +581,40 @@ mod tests {
             u.poll(t + ANSWER_TIMEOUT).as_slice(),
             [Action::Failed(_)]
         ));
+    }
+
+    #[test]
+    fn a_node_short_of_memory_is_asked_again() {
+        let mut now = Instant::now();
+        let (mut u, begin) = Updater::start(image(100), now);
+        let unchecked = Message::UpdateReady {
+            status: 8,
+            chunk: 900,
+        };
+        for _ in 0..UNCHECKED_RETRIES {
+            assert_eq!(u.on_message(&unchecked, now), vec![Action::Waiting(900)]);
+            assert!(u.poll(now).is_empty(), "not before the pause is over");
+            now += UNCHECKED_WAIT;
+            assert_eq!(u.poll(now), vec![Action::Send(begin.clone())]);
+        }
+        // An answer that the check passed goes on as usual.
+        let (mut good, _) = Updater::start(image(100), now);
+        good.on_message(&unchecked, now);
+        good.poll(now + UNCHECKED_WAIT);
+        let a = good.on_message(
+            &Message::UpdateReady {
+                status: 0,
+                chunk: 1024,
+            },
+            now + UNCHECKED_WAIT,
+        );
+        assert_eq!(data_at(&a), (0, 100));
+        // Still short after the last try: a message that isn't about keys.
+        assert_eq!(
+            u.on_message(&unchecked, now),
+            vec![Action::Failed(NOT_CHECKED.into())]
+        );
+        assert!(u.finished());
     }
 
     #[test]

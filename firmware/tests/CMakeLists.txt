@@ -131,7 +131,8 @@ if(BLUETEETH_MBEDTLS_PATH AND EXISTS ${BLUETEETH_MBEDTLS_PATH}/library/ecdsa.c)
     # beside build_info.h first.
     get_filename_component(BLUETEETH_MBEDTLS_CONFIG ${FIRMWARE_SRC}/../config/mbedtls_config.h ABSOLUTE)
     target_compile_definitions(host_mbedtls PUBLIC MBEDTLS_CONFIG_FILE="${BLUETEETH_MBEDTLS_CONFIG}"
-        _CRT_SECURE_NO_WARNINGS)
+        _CRT_SECURE_NO_WARNINGS
+        MBEDTLS_PLATFORM_MEMORY) # lets test_fw_sign run it out of memory
 
     add_executable(test_fw_sign test_fw_sign.c ${FIRMWARE_SRC}/fw_sign.c)
     target_include_directories(test_fw_sign PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})

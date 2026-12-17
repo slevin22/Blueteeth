@@ -379,10 +379,17 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
         printf("[ota] update to %u.%u.%u refused: older than this node takes%s\n", payload[36],
                payload[37], payload[38], older ? " (never below the downgrade floor)" : "");
     }
-    if (status == OTA_READY_OK && !fw_sign_verify(FW_SIGNING_PUBLIC_KEY, payload + 36, ota_size,
-                                                  payload + 4, payload + OTA_BEGIN_UNSIGNED_SIZE)) {
-        status = OTA_READY_UNSIGNED;
-        printf("[ota] update refused: not signed by this node's key\n");
+    if (status == OTA_READY_OK) {
+        fw_sign_result_t checked =
+            fw_sign_check(FW_SIGNING_PUBLIC_KEY, payload + 36, ota_size, payload + 4,
+                          payload + OTA_BEGIN_UNSIGNED_SIZE);
+        if (checked == FW_SIGN_UNCHECKED) {
+            status = OTA_READY_UNCHECKED;
+            printf("[ota] update refused: no memory to check its signature\n");
+        } else if (checked != FW_SIGN_GOOD) {
+            status = OTA_READY_UNSIGNED;
+            printf("[ota] update refused: not signed by this node's key\n");
+        }
     }
     if (status == OTA_READY_OK) {
         memcpy(ota_hash, payload + 4, sizeof ota_hash);
@@ -470,8 +477,17 @@ uint8_t ota_on_end(void)
     }
     // The signature over the hash of what is in flash, and the version
     // rule, before anything can restart into it.
-    if (!ota_version_allowed(ota_version, ota_older) ||
-        !fw_sign_verify(FW_SIGNING_PUBLIC_KEY, ota_version, ota_size, hash, ota_signature)) {
+    if (!ota_version_allowed(ota_version, ota_older)) {
+        printf("[ota] image too old for this node; not restarting\n");
+        return OTA_DONE_BAD_SIGNATURE;
+    }
+    fw_sign_result_t checked =
+        fw_sign_check(FW_SIGNING_PUBLIC_KEY, ota_version, ota_size, hash, ota_signature);
+    if (checked == FW_SIGN_UNCHECKED) {
+        printf("[ota] no memory to check the image's signature; not restarting\n");
+        return OTA_DONE_UNCHECKED;
+    }
+    if (checked != FW_SIGN_GOOD) {
         printf("[ota] image not signed by this node's key; not restarting\n");
         return OTA_DONE_BAD_SIGNATURE;
     }

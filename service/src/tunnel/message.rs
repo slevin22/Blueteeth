@@ -558,9 +558,11 @@ pub enum Message {
     /// Node → service: the answer to `UPDATE_BEGIN`.
     UpdateReady {
         /// 0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request,
-        /// 5 not signed by this node's key, 6 older than the node accepts.
+        /// 5 not signed by this node's key, 6 older than the node accepts,
+        /// 7 no updates on this board, 8 couldn't check the signature.
         status: u8,
-        /// The largest data chunk it accepts, bytes.
+        /// The largest data chunk it accepts, bytes. With status 8, the
+        /// node's largest free memory block (0 if not known).
         chunk: u16,
     },
     /// Service → node: part of the image.

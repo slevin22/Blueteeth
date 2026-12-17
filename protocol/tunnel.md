@@ -511,6 +511,11 @@ back to an older version; the node then takes any version from 0.11.13 up instea
 older than it runs or has run (status 6 below 0.11.13). Other bits are 0. The service sends the
 byte only when going back; nodes before 0.11.25 answer a 104-byte request with status 4.
 
+From 0.11.40, `UPDATE_READY` status 8 and `UPDATE_DONE` status 7 mean the node couldn't check
+the signature (it was out of memory), so it refused the update; before, it said status 5. In
+`UPDATE_READY` status 8 the chunk field is the node's largest free memory block in bytes (0 if
+not known). The service sends `UPDATE_BEGIN` again, 2 s apart, up to 5 times.
+
 ### 9.2 Boards (firmware 0.11.16)
 
 - `UPDATE_READY` status 7: this board takes no updates over the tunnel (the Pico W; its

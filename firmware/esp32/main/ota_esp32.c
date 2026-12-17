@@ -22,6 +22,7 @@
 #include "btstack_run_loop.h"
 #include "btstack_tlv.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -235,7 +236,8 @@ void ota_session_started(void)
 
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
 {
-    uint8_t status = OTA_READY_OK;
+    uint8_t  status = OTA_READY_OK;
+    uint16_t chunk  = OTA_CHUNK;
     if (length == OTA_BEGIN_UNSIGNED_SIZE) {
         status = OTA_READY_UNSIGNED;
         printf("[ota] update refused: not signed\n");
@@ -262,10 +264,22 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
         printf("[ota] update to %u.%u.%u refused: older than this node takes%s\n", payload[36],
                payload[37], payload[38], older ? " (never below the downgrade floor)" : "");
     }
-    if (status == OTA_READY_OK && !fw_sign_verify(FW_SIGNING_PUBLIC_KEY, payload + 36, ota_size,
-                                                  payload + 4, payload + OTA_BEGIN_UNSIGNED_SIZE)) {
-        status = OTA_READY_UNSIGNED;
-        printf("[ota] update refused: not signed by this node's key\n");
+    if (status == OTA_READY_OK) {
+        fw_sign_result_t checked =
+            fw_sign_check(FW_SIGNING_PUBLIC_KEY, payload + 36, ota_size, payload + 4,
+                          payload + OTA_BEGIN_UNSIGNED_SIZE);
+        if (checked == FW_SIGN_UNCHECKED) {
+            // Seen with Wi-Fi and Bluetooth both on. The service asks again,
+            // and logs how little was left.
+            size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+            status         = OTA_READY_UNCHECKED;
+            chunk          = largest > UINT16_MAX ? UINT16_MAX : (uint16_t)largest;
+            printf("[ota] update refused: no memory to check its signature (largest block %u)\n",
+                   (unsigned)largest);
+        } else if (checked != FW_SIGN_GOOD) {
+            status = OTA_READY_UNSIGNED;
+            printf("[ota] update refused: not signed by this node's key\n");
+        }
     }
     if (status == OTA_READY_OK) {
         // Erased as it's written: a whole slot at once would hold the run
@@ -290,8 +304,8 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
                ota_version[1], ota_version[2], (unsigned long)ota_size, ota_target->label);
     }
     reply[0] = status;
-    reply[1] = (uint8_t)OTA_CHUNK;
-    reply[2] = (uint8_t)(OTA_CHUNK >> 8);
+    reply[1] = (uint8_t)chunk;
+    reply[2] = (uint8_t)(chunk >> 8);
     return 3;
 }
 

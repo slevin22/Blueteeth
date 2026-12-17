@@ -29,6 +29,9 @@ enum {
     OTA_READY_UNSIGNED = 5, // no signature, or not by the embedded key
     OTA_READY_TOO_OLD  = 6, // older than the node runs or has run
     OTA_READY_UNSUPPORTED = 7, // this board takes updates by USB drive only (Pico W)
+    // The signature check couldn't run (out of memory): nothing installed, try
+    // again. The chunk field holds the largest free memory block, or 0.
+    OTA_READY_UNCHECKED = 8,
 
     OTA_ACK_OK          = 0,
     OTA_ACK_OUT_OF_ORDER = 1,
@@ -42,6 +45,7 @@ enum {
     OTA_DONE_NOT_STARTED = 4,
     OTA_DONE_BAD_SIGNATURE = 5,
     OTA_DONE_WRONG_BOARD   = 6, // built for another board (fw_image.h)
+    OTA_DONE_UNCHECKED     = 7, // the signature check couldn't run (out of memory)
 };
 
 // Whether this board takes updates over the tunnel: the RP2350's A/B

@@ -45,11 +45,11 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 | ID | Name | Direction | Payload |
 |---|---|---|---|
 | 0x77 | `UPDATE_BEGIN` | service → node | size u32 LE, sha256 [32], version major/minor/patch u8×3, signature [64], then from 0.11.25 an optional flags u8 (bit 0: going back confirmed, §9) (103 or 104 bytes; before 0.11.13 without the signature, 39 bytes) |
-| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request, 5 not signed by this node's key, 6 older than the node takes, 7 this board takes no updates over the tunnel), chunk u16 LE (largest data chunk it accepts) |
+| 0x78 | `UPDATE_READY` | node → service | status u8 (0 ok, 1 busy, 2 too big, 3 no partition table, 4 bad request, 5 not signed by this node's key, 6 older than the node takes, 7 this board takes no updates over the tunnel, 8 couldn't check the signature: ask again), chunk u16 LE (largest data chunk it accepts) |
 | 0x79 | `UPDATE_DATA` | service → node | offset u32, data (≤ chunk bytes) |
 | 0x7A | `UPDATE_ACK` | node → service | offset u32 LE of the next byte it wants, status u8 (0 ok, 1 out of order, 2 flash error, 3 not started) |
 | 0x7B | `UPDATE_END` | service → node | none |
-| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started; 5 signature or version refused; 6 built for another board) |
+| 0x7C | `UPDATE_DONE` | node → service | status u8 (0 verified, restarting; 1 hash mismatch; 2 size mismatch; 3 flash error; 4 not started; 5 signature or version refused; 6 built for another board; 7 couldn't check the signature) |
 
 - The image sent is the binary for partition A/B, taken from the build's UF2 (family
   `rp2350-arm-s`, blocks in address order, gaps filled with 0xFF). The service checks the UF2's
@@ -349,7 +349,8 @@ With a key, the Firmware page shows "Signed by this PC" and the key's fingerprin
 1. `UPDATE_BEGIN` of 39 bytes (unsigned) → `UPDATE_READY` 5; any other length but 103 → 4.
 2. Version older than the running version, or than the stored minimum → `UPDATE_READY` 6.
 3. Signature not by the embedded key → `UPDATE_READY` 5 (checked up front so a refused image
-   isn't sent first).
+   isn't sent first). A check that couldn't run for lack of memory → 8, and the service asks
+   again up to 5 times, 2 s apart (`protocol/tunnel.md` §9).
 4. `UPDATE_END`: after the hash of what was written matches, the signature (over that hash)
    and the version rule are checked again before `ota_written` is set and before any
    restart; a failure answers `UPDATE_DONE` 5 and nothing changes.

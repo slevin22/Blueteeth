@@ -229,7 +229,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
 set(BLUETEETH_VERSION_MINOR 11)
-set(BLUETEETH_VERSION_PATCH 39)
+set(BLUETEETH_VERSION_PATCH 40)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
 

@@ -38,11 +38,18 @@ enum {
 void fw_sign_message(const uint8_t version[3], uint32_t size, const uint8_t sha256[32],
                      uint8_t out[FW_SIGN_MESSAGE_SIZE]);
 
-// Whether `signature` is `public_key`'s over this image's message (ECDSA
-// P-256 over its SHA-256). False for a malformed key or signature.
-bool fw_sign_verify(const uint8_t public_key[FW_SIGN_PUBLIC_KEY_SIZE], const uint8_t version[3],
-                    uint32_t size, const uint8_t sha256[32],
-                    const uint8_t signature[FW_SIGN_SIGNATURE_SIZE]);
+// What a signature check found. Only FW_SIGN_GOOD may be installed.
+typedef enum {
+    FW_SIGN_BAD = 0,   // not this key's signature, or a malformed key or signature
+    FW_SIGN_GOOD,
+    FW_SIGN_UNCHECKED, // the check couldn't run (out of memory): worth another try
+} fw_sign_result_t;
+
+// Checks that `signature` is `public_key`'s over this image's message (ECDSA
+// P-256 over its SHA-256). Needs a few KB of heap while it runs.
+fw_sign_result_t fw_sign_check(const uint8_t public_key[FW_SIGN_PUBLIC_KEY_SIZE],
+                               const uint8_t version[3], uint32_t size, const uint8_t sha256[32],
+                               const uint8_t signature[FW_SIGN_SIGNATURE_SIZE]);
 
 // <0, 0, >0 as a is older than, the same as, or newer than b.
 int fw_version_compare(const uint8_t a[3], const uint8_t b[3]);
