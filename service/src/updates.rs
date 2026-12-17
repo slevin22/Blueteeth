@@ -47,7 +47,7 @@ pub const MESSAGE_TAG: &str = "roamba-release-v1";
 /// empty. GitHub answers 404 while the repository is private; the check
 /// then just tries again later.
 pub const DEFAULT_URL: &str =
-    "https://github.com/slevin22/Roam-BT/releases/latest/download/release-manifest.json";
+    "https://github.com/slevin22/Blueteeth/releases/latest/download/release-manifest.json";
 
 /// How often a manifest is fetched while checking is on.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);

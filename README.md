@@ -57,7 +57,7 @@ Details are in [docs/boards.md](docs/boards.md).
 
 ## Install
 
-Releases are on [GitHub](https://github.com/slevin22/Roam-BT/releases). Upgrading from a Roamba
+Releases are on [GitHub](https://github.com/slevin22/Blueteeth/releases). Upgrading from a Roamba
 build (the project's name before 2026-12-16)? Your settings, pairings and keys move to the new
 folders by themselves; see [docs/rename.md](docs/rename.md).
 

@@ -20,10 +20,12 @@ How Blueteeth learns that a newer version of itself exists. Code: `service/src/u
   once per version (at every Notifications level but Off).
 - **Nothing is downloaded, installed or run.** The manifest only says that a version exists.
   Updating stays a manual step (the installer).
-- **GitHub releases.** Releases are published at <https://github.com/slevin22/Roam-BT/releases>.
+- **GitHub releases.** Releases are published at <https://github.com/slevin22/Blueteeth/releases>.
   The latest one's manifest is at
-  `https://github.com/slevin22/Roam-BT/releases/latest/download/release-manifest.json`. GitHub
+  `https://github.com/slevin22/Blueteeth/releases/latest/download/release-manifest.json`. GitHub
   answers 404 for it while the repository is private, as the check sends no credentials.
+  Version 0.2.0 asks at the repository's earlier address,
+  `https://github.com/slevin22/Roam-BT/...`, which GitHub forwards here; later versions ask here.
 - The result is in `GET /api/v1/state` as `update`:
   `{"on", "current", "available": {"version", "notes_url", "firmware_version"} | null, "checked", "error"}`.
 

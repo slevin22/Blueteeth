@@ -43,9 +43,9 @@ AppName=Blueteeth
 AppVersion={#AppVersion}
 AppVerName=Blueteeth {#AppVersion}
 AppPublisher=Blueteeth
-AppPublisherURL=https://github.com/slevin22/Roam-BT
-AppSupportURL=https://github.com/slevin22/Roam-BT
-AppUpdatesURL=https://github.com/slevin22/Roam-BT/releases
+AppPublisherURL=https://github.com/slevin22/Blueteeth
+AppSupportURL=https://github.com/slevin22/Blueteeth
+AppUpdatesURL=https://github.com/slevin22/Blueteeth/releases
 VersionInfoVersion={#AppVersion}
 ; Per user, no admin: %LOCALAPPDATA%\Programs\Blueteeth. Only usbip-win2's own
 ; setup, if the user picks it, asks for administrator approval.

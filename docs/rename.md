@@ -33,7 +33,10 @@ colour.
   `ota_esp32.c`, `service/src/firmware.rs`). A node takes only an update with the project name it
   runs, so a renamed image would be refused by every ESP32 node in use.
 - The MQTT base topic of a setup made before: it's in the settings file. New ones get `blueteeth`.
-- The repository, <https://github.com/slevin22/Roam-BT>, until the owner renames it (GitHub then
+- Nothing else: the repository became <https://github.com/slevin22/Blueteeth> the same day.
+  GitHub forwards the old address (Roam-BT), which the 0.2.0 programs still use to look for
+  updates. The forwarding stops if a new repository named Roam-BT is ever made under this
+  account. (Old note: the repository kept its name until the owner renamed it; GitHub then
   redirects the old address).
 
 Everything in "What kept the old name, and why" below still keeps `roamba`.

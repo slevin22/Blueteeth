@@ -67,7 +67,7 @@ deb)
         echo "Version: $version-1"
         echo "Architecture: amd64"
         echo "Maintainer: Blueteeth <packaging@blueteeth.invalid>"
-        echo "Homepage: https://github.com/slevin22/Roam-BT"
+        echo "Homepage: https://github.com/slevin22/Blueteeth"
         # The package was called roambt, and roamba before that
         # (docs/rename.md): this one replaces them on upgrade.
         echo "Replaces: roambt, roamba"

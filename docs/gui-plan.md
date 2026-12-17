@@ -894,3 +894,19 @@ The Network page and node "Connection" setting above are its UI.
 - **Home links to the right screen (2026-12-16, not started).** Clicking a node on the Home page
   opens the Nodes page with that node selected; clicking a device opens the Devices page with that
   device selected.
+- **A joined computer shows offline while it plays devices (owner, 2026-12-16, bug, not
+  started).** On the main computer's Home page a joined computer's room said "Blueteeth computer
+  · offline" with a dashed light, while a mouse routed to it ("Plays on" that computer) was
+  working there. The computer's state on Home doesn't follow the link that carries the devices.
+  Check what sets a computer's online state (`service/src/computers/`, the link to it as a node)
+  against what Devices and routing use.
+- **Separate installers: Blueteeth server and Blueteeth client (owner, 2026-12-16, plan only,
+  later).**
+  - **Server:** what is built today: nodes, pairing, every setting, the window. Servers that
+    join each other act as one cluster (today's several computers, `docs/multi-computer.md`).
+  - **Client:** for a computer that only plays devices. No controls except choosing which
+    server to join; a small window for joining and for status (which server, connected or not,
+    which devices are playing here). No nodes, no pairing, no settings of its own.
+  - To work out with the owner first: what the client is underneath (today's join code flow and
+    the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
+    names and branding (ask the branding side chat), and one installer with a choice or two.
