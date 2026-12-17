@@ -252,6 +252,12 @@ pub struct Advanced {
     /// Where Blueteeth looks for new versions: an `https://` address of a
     /// signed release manifest; empty: Blueteeth's own (`crate::updates`).
     pub update_url: String,
+    /// The window on this PC needs the token the tray icon opens it with
+    /// (owner, 2026-12-17: optional). Off: `http://127.0.0.1:<port>` opens
+    /// in any browser on this PC; the `Host`, `Origin` and
+    /// `Sec-Fetch-Site` checks still keep other sites out. Phones and
+    /// tablets sign in either way.
+    pub tray_only: bool,
 }
 
 /// Every global setting, as `GET /api/v1/settings` returns them.
@@ -502,6 +508,7 @@ impl Default for Advanced {
             keep_logs_days: 7,
             firmware_file: String::new(),
             update_url: String::new(),
+            tray_only: true,
         }
     }
 }

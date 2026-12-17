@@ -34,11 +34,12 @@ DNS rebinding:
   `POST`; `Host` checked as always; never over the network), and the page reloads with it. No
   tray step (owner, 2026-12-17): the token file is readable by every user of the PC, so the tray
   added no protection. A web page elsewhere can't ask.
-- **To do (owner, 2026-12-17): the token optional.** A setting to turn the window token off on
-  this PC, leaving the `Host` and `Origin` checks: `127.0.0.1:47800` then opens in any browser.
-- **Other devices: HTTPS only (owner, 2026-12-17).** Everything from the network is HTTPS
-  (`https://<pc>:47801`, built: `docs/lan-window.md`); there is no plain-HTTP way in, and no
-  setting to allow one (owner, 2026-12-17).
+- **The token optional (owner, 2026-12-17, built 2026-12-17).** Settings → Advanced → "Only open
+  from the tray icon" (`advanced.tray_only`, per server, on by default). Off: the API needs no
+  token from this PC and `http://127.0.0.1:<port>` opens in any browser. Kept either way: the
+  `Host` and `Origin` checks, and `Sec-Fetch-Site` (which browsers send on every request): only
+  `same-origin` and `none` pass, so another site's request is refused even when it couldn't read
+  the answer (an image or a link firing a GET).
 - **To do (owner, 2026-12-17): a sign-in page with LDAP, OIDC and SAML.** Sign-in to the window
   (owner, 2026-12-17) for other devices: other PCs, phones and tablets on the network. On this
   PC it is optional and off by default (then the token, or nothing when the token is off). Through

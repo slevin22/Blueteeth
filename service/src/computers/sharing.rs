@@ -82,6 +82,7 @@ pub const LOCAL: &[&str] = &[
     "advanced/keep_logs_days",
     "advanced/firmware_file",
     "advanced/update_url",
+    "advanced/tray_only",
 ];
 /// Deleted markers are pruned this often.
 const PRUNE_EVERY_MS: u64 = 60 * 60 * 1000;

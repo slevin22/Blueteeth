@@ -565,14 +565,20 @@ impl Window {
     #[must_use]
     pub fn screen(&self, request: &Incoming) -> Option<Answer> {
         let header = |name: &str| header(&request.headers, name);
-        if !host_ok(header("Host"), self.port) || !origin_ok(header("Origin"), self.port) {
+        if !host_ok(header("Host"), self.port)
+            || !origin_ok(header("Origin"), self.port)
+            || !fetch_site_ok(header("Sec-Fetch-Site"))
+        {
             return Some(error(403, "not allowed from here"));
         }
         let path = request
             .url
             .split_once('?')
             .map_or(&*request.url, |(p, _)| p);
-        if path.starts_with("/api/") && path != TOKEN_FOR_PAGE && !self.authorized(&request.headers)
+        if path.starts_with("/api/")
+            && path != TOKEN_FOR_PAGE
+            && self.shared.config().settings.advanced.tray_only
+            && !self.authorized(&request.headers)
         {
             return Some(error(401, "open Blueteeth from the tray icon"));
         }
@@ -1327,6 +1333,16 @@ pub fn origin_ok(origin: Option<&str>, port: u16) -> bool {
     })
 }
 
+/// `Sec-Fetch-Site`, which browsers put on every request: only this
+/// window's own pages (`same-origin`) and what the person typed or opened
+/// (`none`). Another site's request, even one it can't read the answer of
+/// (an image, a link), is refused. Programs that aren't browsers don't send
+/// it.
+#[must_use]
+pub fn fetch_site_ok(site: Option<&str>) -> bool {
+    site.is_none_or(|s| matches!(s.trim(), "same-origin" | "none"))
+}
+
 /// A Bluetooth address, `AA:BB:CC:DD:EE:FF` (either case), in capitals.
 #[must_use]
 pub fn parse_address(text: &str) -> Option<String> {
@@ -1632,6 +1648,42 @@ mod tests {
             "",
         );
         assert_eq!(answer(w.handle(&cross)).status, 403);
+    }
+
+    #[test]
+    fn the_token_can_be_turned_off_and_other_sites_stay_out() {
+        let w = window();
+        let state = || request("GET", "/api/v1/state", &[], "");
+        assert_eq!(answer(w.handle(&state())).status, 401, "on by default");
+        let off = request(
+            "PATCH",
+            "/api/v1/settings",
+            &[AUTH],
+            r#"{"advanced":{"tray_only":false}}"#,
+        );
+        assert_eq!(answer(w.handle(&off)).status, 200);
+        assert_eq!(answer(w.handle(&state())).status, 200, "no token needed");
+        // A browser says where a request comes from: another site is refused
+        // even for a request it couldn't read the answer of.
+        for site in ["cross-site", "same-site"] {
+            let blind = request("GET", "/api/v1/state", &[("Sec-Fetch-Site", site)], "");
+            assert_eq!(answer(w.handle(&blind)).status, 403, "{site}");
+            let with_token = request(
+                "GET",
+                "/api/v1/state",
+                &[AUTH, ("Sec-Fetch-Site", site)],
+                "",
+            );
+            assert_eq!(
+                answer(w.handle(&with_token)).status,
+                403,
+                "{site}, token or not"
+            );
+        }
+        for site in ["same-origin", "none"] {
+            let own = request("GET", "/api/v1/state", &[("Sec-Fetch-Site", site)], "");
+            assert_eq!(answer(w.handle(&own)).status, 200, "{site}");
+        }
     }
 
     #[test]
