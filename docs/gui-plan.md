@@ -37,8 +37,9 @@ DNS rebinding:
 - **To do (owner, 2026-12-17): the token optional.** A setting to turn the window token off on
   this PC, leaving the `Host` and `Origin` checks: `127.0.0.1:47800` then opens in any browser.
 - **To do (owner, 2026-12-17): a sign-in page with LDAP, OIDC and SAML.** Sign-in to the window
-  (from this PC when the token is off, and from phones and tablets on the network) through a
-  directory (LDAP), an OpenID Connect provider, or a SAML identity provider. To work out first:
+  from other devices only (owner, 2026-12-17): other PCs, phones and tablets on the network,
+  never this PC (it has the token, or nothing when the token is off), through a directory
+  (LDAP), an OpenID Connect provider, or a SAML identity provider. To work out first:
   which crates (each needs the owner's approval), where the settings and secrets live (shared
   across the cluster), and how it sits beside today's sign-in code for phones and tablets.
 - Strict CSP (`default-src 'self'`), no CDN, fonts served locally. Device names are shown
