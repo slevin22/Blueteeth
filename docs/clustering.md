@@ -136,8 +136,19 @@ manage every slot.
   disabled slot stays disabled whatever arrives later, until it is refilled with new keys.
 - A computer that was off catches up from the others when it comes back. A cluster split in
   two (a network fault) keeps working on both sides and merges by the same rule when it heals.
-- Per-computer items stay local: the window's port, the "Phone access" setting, autostart,
-  logs, and the computer's own USB/IP state.
+- **Per-computer settings: a shared default, overridable per computer** (owner,
+  2026-12-17). Settings that can differ between computers (the window's port, "Phone access",
+  starting with the computer, and any other setting that is about one computer rather than the
+  cluster) have one **cluster default**, shared like everything else. Each computer can **enter
+  its own value** to override the default; **clearing the field** goes back to the default. A
+  change to the default reaches every computer that hasn't overridden it.
+  - Stored as the default plus, per computer, an optional override: the effective value is the
+    override if set, else the default. Both are shared, so any window can see and change any
+    computer's overrides.
+  - A computer applies only its own effective values (a window port change takes effect on
+    that computer only, and only if the port is free there; if not, it keeps its current port
+    and the window says why).
+- Not settings, so never shared: logs and the computer's own USB/IP state.
 
 ## Managing from any window
 
@@ -164,6 +175,10 @@ computer is fine: the node stays with whichever computer it reached until that l
 - Network → Computers: every member, online or offline, with its address, link quality and
   slot; "Add a computer" (shows the code), "Leave the cluster", "Remove", "New keys", "Lost or
   compromised". A slot overview shows the 8 slots and which computers share each.
+- Settings that can differ per computer show the cluster default, and under it a field per
+  computer ("This PC" first): empty means "uses the default", shown as the default greyed out;
+  typing a value overrides it; clearing it returns to the default. A small mark shows which
+  computers override.
 - Joining steps written as numbered steps that say which computer you're on, with the code shown
   large and a countdown.
 
