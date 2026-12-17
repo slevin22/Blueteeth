@@ -5,6 +5,8 @@
 #   check-private staged        the lines about to be committed
 #   check-private all           every tracked file
 #   check-private text <file>   one file (a commit message)
+#   check-private push          the commits a push sends: their messages and
+#                               who wrote them (pre-push gives them on stdin)
 #   check-private learn         refresh the list of this PC's own details
 #
 # General rules are below. The details themselves (this PC's nodes, devices,
@@ -79,6 +81,20 @@ staged)
         '+'*) printf '%s\t%s\n' "$file" "${line:1}" ;;
         esac
     done > "$tmp" ;;
+push)
+    # The pushed files are checked whole; then each new commit's text and names.
+    "$0" all || exit 1
+    while read -r _ local_sha _ remote_sha; do
+        [[ $local_sha =~ ^0+$ ]] && continue
+        if [[ $remote_sha =~ ^0+$ ]]; then range=("$local_sha" --not --remotes)
+        else range=("$remote_sha..$local_sha"); fi
+        git log --format='%H%n%an <%ae>%n%cn <%ce>%n%B' "${range[@]}"
+    done | tr -d '\r' | sed 's/^/a commit\t/' > "$tmp"
+    if grep -aE "$emails" "$tmp" | grep -oaE "$emails" | grep -qvE "$emails_ok|@[u]sers[.]noreply[.]github[.]com"; then
+        echo "a commit's author, committer or message has a personal e-mail address:" >&2
+        echo "  git config user.email <your GitHub no-reply address (Settings, Emails)>" >&2
+        exit 1
+    fi ;;
 all) git grep -aI --no-color --full-name -e '' | sed 's/:/\t/' | tr -d '\r\0' > "$tmp" ;;
 text) sed 's/^/the message\t/' "$2" | grep -vE '^the message	#' > "$tmp" ;;
 *) echo "usage: check-private staged | all | text <file> | learn" >&2; exit 2 ;;
