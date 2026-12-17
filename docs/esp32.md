@@ -70,8 +70,12 @@ PSRAM (WROVER) is not used, so it neither helps nor hurts.
   old address, the whole node restarts once.
 - **Scanning while connected.** A node keeps scanning for Bluetooth devices while it has
   some connected, to measure signal for choosing rooms. A Pico scans continuously; the ESP32
-  lost every new LE link that way, so it scans 30 ms of every 100 ms. Room choice still sees
-  a controller's adverts when it wakes, a little more slowly.
+  scans 30 ms of every 100 ms, which leaves its radio more time for connected devices. Room
+  choice still sees a controller's adverts when it wakes, a little more slowly.
+- **Receive buffers.** The radio must be told it may send the node packets of up to 1024 bytes
+  (`HCI_HOST_ACL_PACKET_LEN`, `firmware/esp32/config/btstack_config.h`). With 259, set to save
+  memory up to 0.11.32, no data from a controller ever arrived and every link timed out. There
+  is room for three such packets; BTstack's own ESP32 setup has 20.
 - **Wi-Fi radio off when not used.** With no network set (a node on USB), the ESP32's Wi-Fi
   radio is off, so Bluetooth has the whole radio; it comes on to scan or join and for the
   setup network.

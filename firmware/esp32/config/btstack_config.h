@@ -33,7 +33,9 @@
 #define ENABLE_LE_CENTRAL
 #define ENABLE_LE_PERIPHERAL
 #define ENABLE_LE_SECURE_CONNECTIONS
-#define ENABLE_LE_PRIVACY_ADDRESS_RESOLUTION
+// Not ENABLE_LE_PRIVACY_ADDRESS_RESOLUTION (the Pico has it): BTstack's own
+// ESP32 setup leaves the radio's address resolution off. BTstack still
+// resolves private addresses itself.
 #define ENABLE_LE_DATA_LENGTH_EXTENSION
 #define ENABLE_GATT_CLIENT_PAIRING
 #define ENABLE_L2CAP_LE_CREDIT_BASED_FLOW_CONTROL_MODE
@@ -55,11 +57,14 @@
 #define MAX_NR_WHITELIST_ENTRIES    16
 #define MAX_NR_LE_DEVICE_DB_ENTRIES 16
 
-// The radio hands the host ACL packets of at most 259 bytes, ten at a time
-// (the port's receive ring: ~3 KB instead of ~22 KB at 1024 x 20).
+// The largest ACL packet the radio may hand the host, and how many at a time
+// (the port's receive ring, ~3 KB). Don't shrink the length to save memory:
+// with 259 the radio never delivered a controller's data and every link timed
+// out (up to 0.11.32). BTstack's own ESP32 setup has 1024 x 20, ~22 KB, for
+// which there is no room.
 #define ENABLE_HCI_CONTROLLER_TO_HOST_FLOW_CONTROL
-#define HCI_HOST_ACL_PACKET_LEN (255 + 4)
-#define HCI_HOST_ACL_PACKET_NUM 10
+#define HCI_HOST_ACL_PACKET_LEN 1024
+#define HCI_HOST_ACL_PACKET_NUM 3
 #define HCI_HOST_SCO_PACKET_LEN 60
 #define HCI_HOST_SCO_PACKET_NUM 0
 

@@ -67,6 +67,43 @@ static btstack_packet_callback_registration_t node_hci_registration;
 
 static const hci_dump_t *node_trace_base;
 
+// How much of a packet may be printed: never key material (the trace goes
+// to the service's log) nor what a device sends (a keyboard's keys).
+static uint16_t node_trace_length(uint8_t type, const uint8_t *packet, uint16_t len)
+{
+    uint16_t keep = len;
+    if (type == HCI_ACL_DATA_PACKET) {
+        // Headers and the ATT or L2CAP opcode; for pairing (SMP, channels 6
+        // and 7) the headers alone.
+        bool smp = len >= 8 && (packet[6] == 6 || packet[6] == 7) && packet[7] == 0;
+        keep     = smp ? 8 : 9;
+    } else if (type == HCI_COMMAND_DATA_PACKET && len >= 2) {
+        switch (packet[0] | packet[1] << 8) {
+        case 0x2017: // LE Encrypt (an IRK)
+        case 0x2019: // LE Enable Encryption (the LTK)
+        case 0x201A: // LE Long Term Key Request Reply
+        case 0x2027: // LE Add Device To Resolving List (IRKs)
+        case 0x040B: // Link Key Request Reply
+        case 0x040D: // PIN Code Request Reply
+        case 0x0C11: // Write Stored Link Key
+            keep = 3;
+            break;
+        default:
+            break;
+        }
+    } else if (type == HCI_EVENT_PACKET && len >= 2) {
+        bool encrypted = len >= 5 && packet[0] == HCI_EVENT_COMMAND_COMPLETE && packet[3] == 0x17 &&
+                         packet[4] == 0x20;
+        if (encrypted) {
+            keep = 6;
+        } else if (packet[0] == HCI_EVENT_LINK_KEY_NOTIFICATION ||
+                   packet[0] == HCI_EVENT_RETURN_LINK_KEYS) {
+            keep = 2;
+        }
+    }
+    return keep < len ? keep : len;
+}
+
 static void node_trace_packet(uint8_t type, uint8_t in, uint8_t *packet, uint16_t len)
 {
     if (type == HCI_EVENT_PACKET && len >= 3) {
@@ -77,7 +114,7 @@ static void node_trace_packet(uint8_t type, uint8_t in, uint8_t *packet, uint16_
             return;
         }
     }
-    node_trace_base->log_packet(type, in, packet, len);
+    node_trace_base->log_packet(type, in, packet, node_trace_length(type, packet, len));
 }
 
 static void node_trace_message(int level, const char *format, va_list args)

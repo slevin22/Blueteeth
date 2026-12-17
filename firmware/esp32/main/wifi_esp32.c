@@ -112,8 +112,7 @@ static const char *wifi_status_text(int status)
 
 // The radio is shared with Bluetooth: started only while a network is set,
 // a scan runs or the setup network is up, so a node on USB with no Wi-Fi
-// gives Bluetooth all of it (a started, idle Wi-Fi radio made new LE links
-// time out on the ATOM U).
+// gives Bluetooth all of it.
 static void wifi_radio(bool on)
 {
     if (on == wifi_radio_on) {

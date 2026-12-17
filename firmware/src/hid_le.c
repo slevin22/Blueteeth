@@ -35,9 +35,8 @@ enum {
     HID_LE_NAME_MAX = 68,
 
     // Scan continuously (window == interval), in 0.625 ms units:
-    // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10). The ESP32's controller
-    // can't keep a new link alive under a continuous scan (it timed out
-    // right after encrypting), so there it scans 30 ms of every 100 ms.
+    // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10). The ESP32 scans 30 ms of
+    // every 100 ms, to leave its one radio more time for the links.
 #if ROAMBT_ESP32
     HID_LE_SCAN_INTERVAL = 160,
 #else
