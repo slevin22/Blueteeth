@@ -1,5 +1,11 @@
 # MQTT control and Home Assistant
 
+**In a cluster** (docs/clustering.md): one Home Assistant setup for the whole cluster, shared
+with its password and device ids. One server connects at a time, the lowest key slot not
+offline; the others stand by and take over when it goes offline. It publishes every node and
+device of the cluster, and passes commands on to the server holding the node or device. The CA
+file is each PC's own.
+
 The Blueteeth service can connect to an MQTT broker, publish what each node and device is doing,
 and take commands back. With Home Assistant discovery on, every node and paired device appears in
 Home Assistant by itself. Code: `service/src/mqtt/`. Settings: **Settings → Home Assistant** in

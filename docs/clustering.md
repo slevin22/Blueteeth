@@ -246,7 +246,7 @@ every item it holds that the others don't, instead of reviving them; the window 
 - **Adopting:** a server that joins a cluster takes the cluster's settings: it drops its own
   items and publishes nothing of its own until it has caught up once from a server already in
   it. In a pair joined before clusters, the joined computer is the one that adopts.
-- **Per-server settings (built 2026-12-17):** all of General and MQTT, and Network's Wi-Fi
+- **Per-server settings (built 2026-12-17):** all of General, and Network's Wi-Fi
   nodes, discovery, port and phone access, and Advanced's USB/IP and window ports, log detail,
   log days and update address. Each field has a cluster default (`per_server/default/<field>`)
   and optional per-server values (`per_server/<server id>/<field>`); a server applies its own
@@ -254,9 +254,31 @@ every item it holds that the others don't, instead of reviving them; the window 
   it differs from the default. The first server to share a field seeds its default; a PC
   joining a cluster keeps its values, those that differ becoming its own. If two linked servers
   seed one default at once, the one whose seed loses keeps its value as its own. Advanced's
-  firmware file (a path on that PC) is never shared. Window: Settings → General and Advanced
-  show the cluster default and each server under it ("Set its own", "Use the default"); MQTT
-  and Network still edit This PC's own value only.
+  firmware file (a path on that PC) is never shared. Window (owner, 2026-12-17): Settings →
+  General and Advanced, and Network's settings, start with **Change settings for**: the whole
+  cluster (the default) or one server. Each per-server row shows the picked server's value,
+  marked "Per server" with whose it is; a server with its own has "Use the cluster default".
+  Every server's window shows the same choices and values.
+- **Home Assistant is one setup for the cluster (owner, 2026-12-17).** The `mqtt` settings are
+  shared like any other (only `mqtt/ca_file`, a path on that PC, stays each server's). The broker
+  password record and the device-id key are secret items (`secret/mqtt/password`,
+  `secret/mqtt/id_key`), so every server can connect and names devices alike; a removed password
+  is removed everywhere, and the id key is only ever replaced (a joining server takes the
+  cluster's). **One server connects at a time:** of this server and the members not offline (link
+  down past the grace period), the one with the lowest key slot, then id
+  (`Computers::mqtt_elsewhere`). The others stand by (the window says which server connects) and
+  take over when it goes offline; when it's back it takes over again. A server stepping down
+  disconnects without saying `offline`, and the connected server answers a late `offline` on
+  `<base>/status` (an old connection's last will) with `online`. It publishes every node and
+  device of the cluster, and passes Home Assistant's node commands (Bluetooth, restart,
+  identify) and device Bluetooth reconnects to the server holding them, as the window does.
+- **Known nodes:** each server records the nodes it sees under `nodes/<serial>`, so every
+  server's Nodes page lists every node, offline when no server holds it (2026-12-17: a server
+  with Wi-Fi nodes off and no link listed none).
+- **One turn at a time:** a tick, a received share message and a per-server edit each hold the
+  sharing's turn lock from reading this server's settings to applying the table's changes, so a
+  tick can't stamp settings read before another server's change over it. The window never takes
+  it (it holds the settings while reading the table).
 - **"This PC"** (`this` in the default computer and a device's computer) is shared as the
   server's id and read back as `this` on that server.
 - **Pairings** are shared as secret items `secret/bonds/<address>/record` (hex) and `.../name`;
@@ -347,10 +369,9 @@ for 10 minutes before trying again, so a home that can't reach the node never st
 - Network → Servers: every member, online or offline, with its address, link quality and
   slot; "Add a server" (shows the code), "Leave the cluster", "Remove", "New keys", "Lost or
   compromised". A slot overview shows the 8 slots and which servers share each.
-- Settings that can differ per server show the cluster default, and under it a field per
-  server ("This PC" first): empty means "uses the default", shown as the default greyed out;
-  typing a value overrides it; clearing it returns to the default. A small mark shows which
-  servers override.
+- Settings that can differ per server follow **Change settings for** at the top of the page:
+  the whole cluster or one server ("This PC" first). Each such row is marked "Per server" and
+  says whose value it shows; "Use the cluster default" clears a server's own.
 - Joining steps written as numbered steps that say which server you're on, with the code shown
   large and a countdown.
 
@@ -418,8 +439,8 @@ Known and kept:
 - Every member can get every slot's link key for a node it holds (`check`), and holds the
   pairings and the shared Bluetooth identity. A lost or compromised server therefore makes
   every member make new keys, and the window says to pair controllers again if it was stolen.
-- Members are trusted with each other's per-server settings (MQTT host, update address);
-  updates are still signature-checked.
+- Members are trusted with each other's per-server settings (update address) and with the
+  cluster's MQTT setup, password included; updates are still signature-checked.
 - Wrong join codes from anyone on the network can trip the overall lockout, blocking joins
   and introductions for its duration.
 

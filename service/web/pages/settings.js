@@ -1,4 +1,5 @@
-import { store, patchSettings, emit, LAN, ONLY_HERE, setPerServer } from '../api.js';
+import { store, patchSettings, emit, LAN, ONLY_HERE } from '../api.js';
+import { scopePicker, scoped } from '../scope.js';
 import { h, group, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
@@ -36,37 +37,15 @@ function roomRows(r, p) {
   ];
 }
 
-// Over the network the service refuses changes to these sections. A disabled fieldset disables every input,
-// select and button inside it, and it is rebuilt with the page, so nothing can be missed.
-// A setting that can differ per server. Outside a cluster the row is this PC's value, as before. In a cluster the row
-// is the cluster default, and under it each server ("This PC" first): the default greyed out with "Set its own", or
-// its own value with "Use the default". make({ value, onPick, id, disabled }) draws the control.
+// A setting that can differ per server: in a cluster it follows "Change settings for" (scope.js), and says whose
+// value it shows. make({ value, onPick, id, disabled }) draws the control.
 function perServer(path, { label, hint, mine, setMine, make, id }) {
-  const cl = store.state?.computers?.cluster;
-  const ps = cl?.per_server;
-  if (!ps || !ps.fields?.includes(path)) return row({ label, forId: id, hint, control: make({ value: mine, onPick: setMine, id }) });
-  const def = path in ps.defaults ? ps.defaults[path] : mine;
-  const members = (cl.members || []).filter((m) => m.state !== 'removed').sort((a, b) => (b.this ? 1 : 0) - (a.this ? 1 : 0));
-  const own = members.filter((m) => path in (ps.servers[m.id] || {}));
-  const lines = members.map((m) => {
-    const name = m.this ? 'This PC' : m.name;
-    const mineHere = ps.servers[m.id] || {};
-    const sub = id ? id + '-' + m.id : null;
-    if (!(path in mineHere)) {
-      return h('div', { class: 'psrow' }, h('span', { class: 'psname' }, name),
-        h('span', { class: 'psdef', title: 'Uses the cluster default' }, make({ value: def, onPick: () => {}, id: sub, disabled: true })),
-        h('button', { type: 'button', class: 'act', 'aria-label': 'Set its own ' + label.toLowerCase() + ' for ' + name, onclick: () => setPerServer(m.id, path, def) }, 'Set its own'));
-    }
-    return h('div', { class: 'psrow own' }, h('span', { class: 'psname' }, name, h('span', { class: 'psmark', title: 'Its own value' }, ' •')),
-      make({ value: mineHere[path], onPick: (v) => setPerServer(m.id, path, v), id: sub }),
-      h('button', { type: 'button', class: 'act', 'aria-label': 'Use the default ' + label.toLowerCase() + ' on ' + name, onclick: () => setPerServer(m.id, path, null) }, 'Use the default'));
-  });
-  return h('div', { class: 'psset' },
-    row({ label, forId: id, hint: (hint ? hint + ' ' : '') + 'Cluster default' + (own.length ? '; ' + own.length + ' of ' + members.length + ' servers use their own.' : ', used by every server.'),
-      control: make({ value: def, onPick: (v) => setPerServer('default', path, v), id }) }),
-    h('div', { class: 'pslist', role: 'group', 'aria-label': label + ' on each server' }, lines));
+  const x = scoped(path, mine, setMine);
+  return row({ label, forId: id, hint: x.tag ? [hint ? hint + ' ' : null, x.tag] : hint, control: make({ value: x.value, onPick: x.onPick, id }) });
 }
 
+// Over the network the service refuses changes to these sections. A disabled fieldset disables every input,
+// select and button inside it, and it is rebuilt with the page, so nothing can be missed.
 function lock(rows, said = false) {
   if (!LAN) return rows;
   return [said ? null : notice(ONLY_HERE + ': change these in Blueteeth on the computer.', 'info'), h('fieldset', { class: 'locked', disabled: true }, rows)];
@@ -119,7 +98,7 @@ function sectionBody(sec, set) {
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
   if (sec === 'mqtt') {
     const inCluster = store.state?.computers?.cluster?.in_cluster;
-    return [inCluster ? notice('In a cluster, these are this PC’s own: each server keeps its own Home Assistant settings.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
+    return [inCluster ? notice('One Home Assistant setup for the whole cluster. One server connects to the broker at a time; if it goes offline, another takes over. Only the CA file is each PC’s own.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
   }
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
@@ -155,6 +134,7 @@ export default function settings({ chip }) {
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     folderNotice(store.state),
+    sec === 'general' || sec === 'advanced' ? scopePicker('settings') : null,
     set ? h('div', { class: 'setlist' }, sectionBody(sec, set)) : notice("The service didn't send its settings. Try reloading this page."));
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, navp, body));
 }

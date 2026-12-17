@@ -183,8 +183,11 @@ impl Shared {
         secrets: Option<std::path::PathBuf>,
         signing_dir: Option<std::path::PathBuf>,
     ) {
-        let files = crate::private_files::data_folder().zip(secrets);
-        let io = SharedSettings(Arc::downgrade(self));
+        let files = crate::private_files::data_folder().zip(secrets.clone());
+        let io = SharedSettings(
+            Arc::downgrade(self),
+            crate::mqtt::secrets::Secrets::new(secrets.clone()),
+        );
         let weak = Arc::downgrade(self);
         let weak_status = Arc::downgrade(self);
         self.computers.set_cluster_io(
@@ -401,6 +404,31 @@ impl Shared {
         }
     }
 
+    /// Adds the cluster's nodes that no server holds now, offline, so every
+    /// server lists the same nodes.
+    fn add_known_nodes(&self, state: &mut Value, now: Instant) {
+        let known = self.computers.known_nodes();
+        let Some(nodes) = state["nodes"].as_array() else {
+            return;
+        };
+        let missing: Vec<String> = known
+            .into_iter()
+            .filter(|s| !nodes.iter().any(|n| n["serial"] == s.as_str()))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let config = self.config();
+        let extra: Vec<Value> = missing
+            .iter()
+            .map(|s| super::model::offline_node_json(s, &config, now))
+            .collect();
+        drop(config);
+        if let Some(nodes) = state["nodes"].as_array_mut() {
+            nodes.extend(extra);
+        }
+    }
+
     /// Adds `computers` to the state, names main computers' links (and
     /// marks them, so the window never offers them node actions), and
     /// names where each routed device plays.
@@ -420,6 +448,7 @@ impl Shared {
                 .json(&|id| connected.iter().any(|c| c == id), port, now);
         state["computers"]["cluster"] = self.computers.cluster_json(now);
         self.merge_remote(state);
+        self.add_known_nodes(state, now);
         if let Some(nodes) = state["nodes"].as_array_mut() {
             for node in nodes {
                 let serial = node["serial"].as_str().unwrap_or_default().to_owned();
@@ -445,7 +474,9 @@ impl Shared {
 }
 
 /// The window's settings, as the sharing reads and writes them.
-struct SharedSettings(std::sync::Weak<Shared>);
+/// The window's settings, and the MQTT secrets in the same secrets folder
+/// as the shared table's.
+struct SharedSettings(std::sync::Weak<Shared>, crate::mqtt::secrets::Secrets);
 
 impl computers::sharing::SettingsIo for SharedSettings {
     fn read(&self) -> Config {
@@ -539,6 +570,33 @@ impl computers::sharing::SettingsIo for SharedSettings {
         if let Some(outcome) = book.adopt(identity, Instant::now()) {
             info!("sharing: the shared Bluetooth address is the cluster's now");
             shared.apply_imported_identity(&book, outcome);
+        }
+    }
+
+    fn read_mqtt(&self) -> computers::sharing::MqttSecrets {
+        computers::sharing::MqttSecrets {
+            password: self.1.password_record(),
+            id_key: self.1.id_key_hex(),
+        }
+    }
+
+    fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) {
+        let mut changed = false;
+        if let Some(record) = password {
+            match self.1.set_password_record(record) {
+                Ok(c) => changed |= c,
+                Err(e) => warn!("sharing: can't keep the cluster's MQTT password: {e}"),
+            }
+        }
+        if let Some(key) = id_key {
+            match self.1.set_id_key_hex(key) {
+                Ok(c) => changed |= c,
+                Err(e) => warn!("sharing: can't keep the cluster's MQTT device-id key: {e}"),
+            }
+        }
+        if changed {
+            info!("sharing: the Home Assistant (MQTT) secrets are the cluster's now");
+            crate::mqtt::client::password_changed();
         }
     }
 }

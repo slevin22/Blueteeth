@@ -14,6 +14,13 @@
 //! retried after 1 s, doubling to a minute. Changed settings or a new
 //! password reconnect at once; turning it off says `offline` first.
 //!
+//! **Clusters** (owner, 2026-12-17): Home Assistant is one setup for the
+//! cluster, and one server connects at a time ([`Service::connects_elsewhere`]);
+//! the others stand by and take over when it goes offline. Stepping down
+//! disconnects without saying `offline`, as the next server says `online`;
+//! a late `offline` (an old connection's last will) is answered with
+//! `online` again.
+//!
 //! Its connection state and last error are kept for the window
 //! ([`status`]). The password is given to `rumqttc` only; nothing here logs
 //! it or puts it in the status.
@@ -85,9 +92,12 @@ const KEEP_ALIVE: Duration = Duration::from_secs(30);
 /// What the window shows in its Home Assistant panel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
-    /// `off`, `no_broker`, `connecting`, `connected` or `waiting` (to try
-    /// again after an error).
+    /// `off`, `no_broker`, `connecting`, `connected`, `waiting` (to try
+    /// again after an error) or `standby` (another server of the cluster
+    /// connects).
     pub state: &'static str,
+    /// The server that connects for the cluster, while standing by.
+    pub by: Option<String>,
     /// The broker, `host:port`.
     pub broker: Option<String>,
     /// The last error, as people read it.
@@ -106,6 +116,11 @@ pub trait Service: Actions + Send + Sync + 'static {
     fn mqtt_settings(&self) -> MqttSettings;
     /// The state as the window has it.
     fn state(&self) -> Value;
+    /// In a cluster, the name of the server that connects instead of this
+    /// one; `None` when this one connects.
+    fn connects_elsewhere(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Stops a client started with [`spawn`] (tests).
@@ -240,6 +255,7 @@ impl Status {
     /// Off.
     pub const OFF: Self = Self {
         state: "off",
+        by: None,
         broker: None,
         error: None,
         error_at: None,
@@ -255,6 +271,10 @@ impl Service for Shared {
 
     fn state(&self) -> Value {
         snapshot::read_state(self)
+    }
+
+    fn connects_elsewhere(&self) -> Option<String> {
+        self.computers().mqtt_elsewhere()
     }
 }
 
@@ -278,9 +298,28 @@ impl<S: Service> Runner<S> {
                 }
             }
         };
-        let hub_id = ids.hub_id();
+        let mut ids = ids;
+        let mut hub_id = ids.hub_id();
         while !self.stop.stopped() {
             let settings = self.service.mqtt_settings();
+            if settings.enabled && !settings.host.trim().is_empty() {
+                if let Some(by) = self.service.connects_elsewhere() {
+                    if let Some(session) = self.session.take() {
+                        info!("mqtt: {by} connects for the cluster now; this server stands by");
+                        session.close(false);
+                    }
+                    self.update(|s| {
+                        *s = Status {
+                            state: "standby",
+                            by: Some(by),
+                            broker: Some(settings.broker()),
+                            ..Status::OFF
+                        }
+                    });
+                    thread::sleep(IDLE);
+                    continue;
+                }
+            }
             if !settings.enabled || settings.host.trim().is_empty() {
                 self.close();
                 let state = if settings.enabled { "no_broker" } else { "off" };
@@ -294,6 +333,17 @@ impl<S: Service> Runner<S> {
                 continue;
             }
             let epoch = PASSWORD_EPOCH.load(Ordering::Relaxed);
+            if epoch != self.epoch {
+                // The cluster's id key may have come: devices are named by it.
+                if let Ok(now) = self.secrets.id_key() {
+                    if now.hub_id() != hub_id {
+                        info!("mqtt: device ids are the cluster's now");
+                        hub_id = now.hub_id();
+                        ids = now;
+                        self.close();
+                    }
+                }
+            }
             let same = self
                 .session
                 .as_ref()
@@ -403,6 +453,14 @@ impl<S: Service> Runner<S> {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        if topic == session.topics.status() {
+            if payload == OFFLINE.as_bytes() {
+                session
+                    .outbox
+                    .push(topic, ONLINE.into(), true, QoS::AtLeastOnce);
+            }
+            return;
+        }
         if let Some(id) = session.topics.device_state_id(topic) {
             if retained && !payload.is_empty() && session.cleanup_until.is_some() {
                 session.on_broker.insert(id.to_owned());
@@ -444,7 +502,7 @@ impl<S: Service> Runner<S> {
     fn close(&mut self) {
         if let Some(session) = self.session.take() {
             info!("mqtt: disconnecting from {}", session.broker);
-            session.close();
+            session.close(true);
         }
     }
 
@@ -581,6 +639,10 @@ impl Session {
         let _ = self
             .client
             .try_subscribe(self.topics.device_states_filter(), QoS::AtLeastOnce);
+        // A late `offline` from another server's old connection is answered.
+        let _ = self
+            .client
+            .try_subscribe(self.topics.status(), QoS::AtLeastOnce);
         self.on_broker.clear();
         self.cleanup_until = Some(Instant::now() + CLEANUP);
     }
@@ -711,13 +773,17 @@ impl Session {
             .push(&result, payload.into_bytes(), false, QoS::AtMostOnce);
     }
 
-    fn close(mut self) {
+    /// Disconnects, saying `offline` first if `say_offline` (not when
+    /// another server of the cluster takes over).
+    fn close(mut self, say_offline: bool) {
         if !self.connected {
             return;
         }
-        let _ = self
-            .client
-            .try_publish(self.topics.status(), QoS::AtLeastOnce, true, OFFLINE);
+        if say_offline {
+            let _ = self
+                .client
+                .try_publish(self.topics.status(), QoS::AtLeastOnce, true, OFFLINE);
+        }
         let _ = self.client.try_disconnect();
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {

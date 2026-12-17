@@ -911,10 +911,13 @@ The Network page and node "Connection" setting above are its UI.
   - To work out with the owner first: what the client is underneath (today's join code flow and
     the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
     names and branding (ask the branding side chat), and one installer with a choice or two.
-- **Cluster first on the Network page (owner, 2026-12-17, not started).** Next time the window
-  changes, the cluster section (servers, key slots, join and remove) moves to the top of the
-  Network page.
-- **Which server a device connects through (owner, 2026-12-17, not started).** On the Devices
+- **Cluster first on the Network page (owner, 2026-12-17, built 2026-12-17).** The cluster
+  section (servers, key slots, join and remove) is at the top of the Network page; the node map
+  says "How each node reaches its server", each node drawn from the server holding it. The
+  Servers table keeps each row on one line, columns as wide as their contents, the actions
+  right-aligned (owner's look, 2026-12-17).
+- **Which server a device connects through (owner, 2026-12-17, built 2026-12-17):** "Connected in
+  <room> through <server>" in a cluster. On the Devices
   page, each device says which server in the cluster it connects through (with the node), for this
   server's devices too, not only other servers' ("held by"). With the cluster-first Network page.
 - **Tray: start, stop and restart the service (owner, 2026-12-17, built 2026-12-17).** A "Service"

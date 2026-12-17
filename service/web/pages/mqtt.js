@@ -49,9 +49,10 @@ function statusLine(m, v) {
     connecting: 'Connecting to ' + broker + '…',
     connected: 'Connected to ' + broker + (v.connected_since ? ' since ' + hhmm(v.connected_since) : '') + '.',
     waiting: 'Not connected to ' + broker + '.' + (v.retry_s != null ? ' Trying again in ' + v.retry_s + ' s.' : ''),
+    standby: (v.by || 'Another server') + ' connects to ' + broker + ' for the cluster. This PC takes over if it goes offline.',
   }[v.state] || v.state;
   const lines = [h('p', { class: 'nomar', role: 'status', 'aria-live': 'polite' }, h('b', null, 'Connection: '), text)];
-  if (v.error && v.state !== 'connected' && v.state !== 'off') {
+  if (v.error && v.state !== 'connected' && v.state !== 'off' && v.state !== 'standby') {
     lines.push(h('p', { class: 'note nomar' }, h('b', null, 'Last error' + (v.error_at ? ' (' + hhmm(v.error_at) + ')' : '') + ': '), v.error));
   }
   return h('div', { class: 'mqstatus' }, lines);
@@ -69,7 +70,9 @@ function passwordRow(v) {
       h('input', { id: 'mq-pw', class: 'fld', type: 'password', autocomplete: 'new-password', 'aria-label': 'Password', 'data-keep': '1', maxlength: 256, style: { width: '180px', maxWidth: '100%' } }),
       h('button', { type: 'button', class: 'act', disabled: u.busy, onclick: () => savePassword(false) }, 'Save password'),
       has === 'set' || has === 'other_broker' ? h('button', { type: 'button', class: 'act', disabled: u.busy, onclick: () => savePassword(true) }, 'Remove') : null),
-    hint: (u.pwMsg ? u.pwMsg + ' ' : '') + now + ' Kept in Blueteeth’s secrets folder on this PC, never in the settings file or the log, and sent only to this broker.' });
+    hint: (u.pwMsg ? u.pwMsg + ' ' : '') + now + (store.state?.computers?.cluster?.in_cluster
+      ? ' Kept in Blueteeth’s secrets folder on each server of the cluster (passed between them only over their encrypted links), never in the settings file or the log, and sent only to this broker.'
+      : ' Kept in Blueteeth’s secrets folder on this PC, never in the settings file or the log, and sent only to this broker.') });
 }
 
 export function mqttRows(set) {
@@ -88,12 +91,12 @@ export function mqttRows(set) {
       control: h('div', null, field({ id: 'mq-port', mono: true, type: 'number', min: 1, max: 65535, value: m.port, label: 'Port', width: 100, onCommit: (x) => { const n = num(x); if (!badInput(store.ui.portErr, 'mqtt', x.trim() !== '' && n >= 1 && n <= 65535, 'Use a number from 1 to 65535.')) p({ port: n }); else emit(); } }), inputNote(store.ui.portErr, 'mqtt')) }),
     row({ label: 'TLS', control: group({ label: 'TLS', value: !!m.tls, onPick: (x) => p(Object.assign({ tls: x }, x && m.port === 1883 ? { port: 8883 } : !x && m.port === 8883 ? { port: 1883 } : {})), options: onOff }),
       hint: 'Encrypts the connection and checks the broker’s certificate against the ones this PC trusts, or a CA file you give.' }),
-    m.tls ? row({ label: 'CA file', forId: 'mq-ca', hint: 'Only for a broker with its own certificate authority: its PEM file on this PC. Empty trusts the certificates Windows trusts.',
+    m.tls ? row({ label: 'CA file', forId: 'mq-ca', hint: 'Only for a broker with its own certificate authority: its PEM file on this PC. Empty trusts the certificates Windows trusts.' + (store.state?.computers?.cluster?.in_cluster ? ' Each server keeps its own: set it on each.' : ''),
       control: field({ id: 'mq-ca', mono: true, value: m.ca_file, label: 'CA file', width: 260, placeholder: 'C:\\certs\\broker-ca.pem', onCommit: (x) => p({ ca_file: x.trim() }) }) }) : null,
     row({ label: 'User name', forId: 'mq-user', hint: 'If the broker wants one. In Home Assistant’s Mosquitto add-on, a Home Assistant user.',
       control: field({ id: 'mq-user', value: m.username, label: 'User name', width: 180, onCommit: (x) => p({ username: x }) }) }),
     passwordRow(v),
-    row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Blueteeth topic starts with this, such as blueteeth/node/…/state. Give each server its own.',
+    row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Blueteeth topic starts with this, such as blueteeth/node/…/state.' + (store.state?.computers?.cluster?.in_cluster ? ' One for the whole cluster.' : ''),
       control: field({ id: 'mq-base', mono: true, value: m.base_topic, label: 'Base topic', width: 160, onCommit: (x) => p({ base_topic: x.trim() }) }) }),
     row({ label: 'Home Assistant discovery', control: group({ label: 'Home Assistant discovery', value: !!m.discovery, onPick: (x) => p({ discovery: x }), options: onOff }),
       hint: 'Each node and paired device appears in Home Assistant by itself, with its sensors and buttons. Off removes them from Home Assistant.' }),

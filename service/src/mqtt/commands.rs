@@ -298,6 +298,16 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
 
 impl Actions for Shared {
     fn node_bluetooth(&self, serial: &str, on: bool) -> Result<String, String> {
+        if let Some(id) = node_elsewhere(self, serial) {
+            let body = serde_json::json!({ "enabled": on }).to_string();
+            return pass_on(
+                self,
+                &id,
+                &format!("/api/v1/nodes/{serial}/bluetooth"),
+                body.as_bytes(),
+            )
+            .map(|()| format!("Bluetooth {}", if on { "on" } else { "off" }));
+        }
         // As `Window::set_node_bluetooth`: refused for a node that can't
         // turn it off; the wish is saved, then sent now or at connect.
         if !on && self.model().bluetooth_supported(serial) == Some(false) {
@@ -322,7 +332,16 @@ impl Actions for Shared {
     }
 
     fn node_action(&self, serial: &str, action: u8) -> Result<String, String> {
-        Shared::node_action(self, serial, action, None).map_err(refusal)?;
+        if let Some(id) = node_elsewhere(self, serial) {
+            let what = if action == setting::RESTART {
+                "restart"
+            } else {
+                "identify"
+            };
+            pass_on(self, &id, &format!("/api/v1/nodes/{serial}/{what}"), b"{}")?;
+        } else {
+            Shared::node_action(self, serial, action, None).map_err(refusal)?;
+        }
         Ok(if action == setting::RESTART {
             "Restarting".into()
         } else {
@@ -336,6 +355,22 @@ impl Actions for Shared {
     }
 
     fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
+        let here = self
+            .model()
+            .devices
+            .iter()
+            .any(|d| d.address == address && d.connected);
+        if !here {
+            if let Some(id) = self.computers().holder_of_device(address) {
+                pass_on(
+                    self,
+                    &id,
+                    &format!("/api/v1/devices/{address}/reconnect-bluetooth"),
+                    b"{}",
+                )?;
+                return Ok("Reconnecting".into());
+            }
+        }
         Shared::reconnect_bluetooth(self, address).map_err(refusal)?;
         Ok("Reconnecting".into())
     }
@@ -387,6 +422,35 @@ enum Kind<'a> {
 
 fn refusal(refused: Refused) -> String {
     refused.text
+}
+
+/// The other server of the cluster holding node `serial`, when this one
+/// doesn't (commands from Home Assistant reach every node, as one server
+/// connects for the cluster).
+fn node_elsewhere(shared: &Shared, serial: &str) -> Option<String> {
+    let here = shared
+        .model()
+        .nodes
+        .iter()
+        .any(|n| n.serial == serial && n.plugged_in);
+    if here {
+        None
+    } else {
+        shared.computers().holder_of_node(serial)
+    }
+}
+
+/// Passes a command on to server `id` as its window takes it.
+fn pass_on(shared: &Shared, id: &str, path: &str, body: &[u8]) -> Result<(), String> {
+    let (status, answer) = shared.computers().forward_request(id, "POST", path, body)?;
+    if status < 300 {
+        return Ok(());
+    }
+    let why = serde_json::from_slice::<Value>(&answer)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("the other server answered {status}"));
+    Err(why)
 }
 
 // =============================================================================

@@ -69,6 +69,9 @@ use crate::tunnel::net::NodeKey;
 pub const MEMBERS: &str = "members/";
 /// Where the slot table is.
 pub const SLOTS: &str = "slots/";
+/// Every node a server of the cluster has seen: `nodes/<serial>`, so each
+/// server lists it, offline if none holds it now.
+pub const KNOWN_NODES: &str = "nodes/";
 /// The cluster request version.
 pub const VERSION: u8 = 1;
 /// How long an introduction waits for the new server's join code.
@@ -400,6 +403,30 @@ pub(crate) struct State {
     homing: HashMap<String, Homing>,
 }
 
+/// Of this server (`own_id`, `own_slot`) and the others not offline
+/// (id, slot, name), the one that connects to the MQTT broker: the lowest
+/// key slot, then id. Its name, or `None` when it's this one.
+fn mqtt_pick(
+    own_id: &str,
+    own_slot: Option<u8>,
+    others: &[(&str, Option<u8>, &str)],
+) -> Option<String> {
+    let rank = |slot: Option<u8>, id: &str| (slot.unwrap_or(u8::MAX), id.to_owned());
+    let mine = rank(own_slot, own_id);
+    others
+        .iter()
+        .filter(|(id, slot, _)| rank(*slot, id) < mine)
+        .min_by_key(|(id, slot, _)| rank(*slot, id))
+        .map(|(_, _, name)| (*name).to_owned())
+}
+
+/// A node serial fit to list: what the window accepts, never a server.
+fn known_serial(serial: &str) -> bool {
+    (1..=32).contains(&serial.len())
+        && serial.bytes().all(|b| b.is_ascii_alphanumeric())
+        && !is_computer_id(serial)
+}
+
 /// A cluster message as parts, each small enough for one frame.
 fn request(body: &Value) -> Vec<Message> {
     let text = body.to_string().into_bytes();
@@ -545,6 +572,12 @@ impl Computers {
             cluster.status_out.clone()
         };
         let Some(status_out) = status_out else { return };
+        let all = self.members();
+        if all.values().filter(|m| !m.removed).count() < 2 {
+            return; // no cluster
+        }
+        let mut status = status_out();
+        self.remember_nodes(&status);
         let ids: Vec<String> = {
             let inner = self.inner();
             inner
@@ -557,12 +590,71 @@ impl Computers {
         if ids.is_empty() {
             return;
         }
-        let mut status = status_out();
         status["t"] = json!("status");
         let parts = request(&status);
         for id in ids {
             self.send_to(&id, parts.clone());
         }
+    }
+
+    /// Records the nodes in `status` (this server's) that the cluster
+    /// doesn't know yet.
+    fn remember_nodes(&self, status: &Value) {
+        let serials = status["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n["serial"].as_str())
+            .filter(|s| known_serial(s));
+        for serial in serials {
+            let key = format!("{KNOWN_NODES}{serial}");
+            if self.sharing.get(&key).is_none() {
+                self.publish(&key, Some(json!({ "since": crate::share::now_ms() })));
+            }
+        }
+    }
+
+    /// In a cluster, the name of the server that connects to the MQTT
+    /// broker instead of this one (Home Assistant is one setup for the
+    /// cluster; owner, 2026-12-17): of this server and the others not
+    /// offline, the one with the lowest key slot. `None`: this one connects.
+    ///
+    /// A server that goes offline (its link down past the grace period) is
+    /// passed over, so the next takes over; when it's back, it takes over
+    /// again and the other stands by.
+    #[must_use]
+    pub fn mqtt_elsewhere(&self) -> Option<String> {
+        let now = Instant::now();
+        let grace = self.grace();
+        let all = self.members();
+        let inner = self.inner();
+        let own_id = inner.id.clone();
+        if all.get(&own_id).is_none_or(|m| m.removed) {
+            return None;
+        }
+        let others: Vec<(&str, Option<u8>, &str)> = all
+            .values()
+            .filter(|m| !m.removed && m.id != own_id)
+            .filter(|m| {
+                inner
+                    .joined
+                    .get(&m.id)
+                    .is_some_and(|p| p.state != LinkState::Refused && !p.away(now, grace))
+            })
+            .map(|m| (m.id.as_str(), m.slot, m.name.as_str()))
+            .collect();
+        mqtt_pick(&own_id, all.get(&own_id).and_then(|m| m.slot), &others)
+    }
+
+    /// Every node the cluster has seen, by serial.
+    #[must_use]
+    pub fn known_nodes(&self) -> Vec<String> {
+        self.sharing
+            .under(KNOWN_NODES)
+            .into_iter()
+            .map(|(serial, _)| serial)
+            .filter(|s| known_serial(s))
+            .collect()
     }
 
     fn signing_public(&self) -> Option<[u8; 65]> {
@@ -1615,6 +1707,32 @@ fn replace_signing_key(dir: &Path) -> Result<(), String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lowest_key_slot_not_offline_connects_to_the_broker() {
+        // Slot 0 connects; slot 1 stands by while slot 0 is there.
+        assert_eq!(mqtt_pick("A", Some(0), &[("B", Some(1), "Desk")]), None);
+        assert_eq!(
+            mqtt_pick("B", Some(1), &[("A", Some(0), "Laptop")]),
+            Some("Laptop".into())
+        );
+        // Slot 0 offline (not listed): slot 1 takes over.
+        assert_eq!(mqtt_pick("B", Some(1), &[]), None);
+        // No slot yet ranks last; the same slot falls to the id.
+        assert_eq!(
+            mqtt_pick("C", None, &[("B", Some(3), "Den"), ("A", Some(2), "Hall")]),
+            Some("Hall".into())
+        );
+        assert_eq!(mqtt_pick("A", None, &[("B", None, "Den")]), None);
+    }
+
+    #[test]
+    fn only_node_serials_are_listed_as_known_nodes() {
+        assert!(known_serial("E6614C311B7A8E2D"));
+        assert!(!known_serial(""));
+        assert!(!known_serial("../settings"));
+        assert!(!known_serial(&"A".repeat(33)));
+    }
 
     fn key(byte: u8) -> [u8; 65] {
         [byte; 65]

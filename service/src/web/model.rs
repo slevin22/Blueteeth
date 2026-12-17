@@ -338,31 +338,38 @@ impl Rate {
 // Public API: changes from the node threads
 // =============================================================================
 
+impl NodeState {
+    /// A node never heard from here.
+    fn new(serial: &str) -> Self {
+        Self {
+            serial: serial.to_owned(),
+            plugged_in: false,
+            link: Link::Usb,
+            wifi: None,
+            wifi_scan: None,
+            update: None,
+            firmware: None,
+            board: None,
+            hello_at: None,
+            protocol: None,
+            max_devices: DEFAULT_MAX_DEVICES,
+            frames: Rate::default(),
+            dropped: 0,
+            round_trip_us: None,
+            devs: BTreeMap::new(),
+            bluetooth: None,
+            bluetooth_refused: false,
+            bluetooth_sent: None,
+        }
+    }
+}
+
 impl Model {
     fn node_mut(&mut self, serial: &str) -> &mut NodeState {
         let index = match self.nodes.iter().position(|n| n.serial == serial) {
             Some(index) => index,
             None => {
-                self.nodes.push(NodeState {
-                    serial: serial.to_owned(),
-                    plugged_in: false,
-                    link: Link::Usb,
-                    wifi: None,
-                    wifi_scan: None,
-                    update: None,
-                    firmware: None,
-                    board: None,
-                    hello_at: None,
-                    protocol: None,
-                    max_devices: DEFAULT_MAX_DEVICES,
-                    frames: Rate::default(),
-                    dropped: 0,
-                    round_trip_us: None,
-                    devs: BTreeMap::new(),
-                    bluetooth: None,
-                    bluetooth_refused: false,
-                    bluetooth_sent: None,
-                });
+                self.nodes.push(NodeState::new(serial));
                 self.nodes.len() - 1
             }
         };
@@ -1148,30 +1155,7 @@ impl Model {
         let nodes: Vec<Value> = self
             .nodes
             .iter()
-            .map(|n| {
-                json!({
-                    "serial": n.serial,
-                    "name": super::node_name(config, &n.serial),
-                    "plugged_in": n.plugged_in,
-                    "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),
-                    "protocol": n.protocol,
-                    "devices": n.devs.len(),
-                    "max_devices": n.max_devices,
-                    "frames_per_s": n.frames.per_s(now),
-                    "dropped": n.dropped,
-                    "round_trip_ms": n.round_trip_us.map(micros_to_ms),
-                    "latency_warning": super::devtools::latency_warning(
-                        n.round_trip_us,
-                        config.settings.network.latency_warn_ms,
-                    ),
-                    "link": link_text(n.link),
-                    "wifi": n.wifi.as_ref().map(wifi_json),
-                    "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
-                    "update": update_json(n, now),
-                    "board": n.board.as_ref().map(board_json),
-                    "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
-                })
-            })
+            .map(|n| node_json(n, config, now))
             .collect();
         let devices: Vec<Value> = self
             .devices
@@ -1627,11 +1611,61 @@ impl Model {
 // Tests
 // =============================================================================
 
+/// One node in `GET /api/v1/state`.
+fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
+    json!({
+        "serial": n.serial,
+        "name": super::node_name(config, &n.serial),
+        "plugged_in": n.plugged_in,
+        "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),
+        "protocol": n.protocol,
+        "devices": n.devs.len(),
+        "max_devices": n.max_devices,
+        "frames_per_s": n.frames.per_s(now),
+        "dropped": n.dropped,
+        "round_trip_ms": n.round_trip_us.map(micros_to_ms),
+        "latency_warning": super::devtools::latency_warning(
+            n.round_trip_us,
+            config.settings.network.latency_warn_ms,
+        ),
+        "link": link_text(n.link),
+        "wifi": n.wifi.as_ref().map(wifi_json),
+        "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
+        "update": update_json(n, now),
+        "board": n.board.as_ref().map(board_json),
+        "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
+    })
+}
+
+/// A node no server holds now, known from the cluster (it was seen by
+/// one), as `GET /api/v1/state` lists an offline node.
+#[must_use]
+pub fn offline_node_json(serial: &str, config: &Config, now: Instant) -> Value {
+    node_json(&NodeState::new(serial), config, now)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
     use crate::tunnel::message::IdSource;
+
+    #[test]
+    fn a_node_known_only_from_the_cluster_is_listed_offline_with_its_name() {
+        let mut config = Config::default();
+        config.nodes.insert(
+            "ABCD1234".into(),
+            crate::web::settings::NodeSettings {
+                name: Some("Den".into()),
+                ..Default::default()
+            },
+        );
+        let node = offline_node_json("ABCD1234", &config, Instant::now());
+        assert_eq!(node["serial"], "ABCD1234");
+        assert_eq!(node["name"], "Den");
+        assert_eq!(node["plugged_in"], false);
+        assert_eq!(node["firmware"], Value::Null);
+    }
 
     fn announced(dev: u8, last: u8, name: &str, product_id: u16) -> DevConnected {
         DevConnected {

@@ -43,6 +43,12 @@ pub const SETTINGS: &str = "settings/";
 pub const BONDS: &str = "secret/bonds/";
 /// The shared Bluetooth identity (hex), a secret item.
 pub const IDENTITY: &str = "secret/identity";
+/// The Home Assistant (MQTT) broker password with the broker it's for, as
+/// the secrets folder keeps it: one setup for the cluster (secret item).
+pub const MQTT_PASSWORD: &str = "secret/mqtt/password";
+/// The key device ids in MQTT topics are made with (hex), so every server
+/// names devices alike (secret item).
+pub const MQTT_ID_KEY: &str = "secret/mqtt/id_key";
 /// Where per-server fields are in the table: `per_server/default/<field>`
 /// for the cluster default, `per_server/<server id>/<field>` for a server's
 /// override.
@@ -58,7 +64,9 @@ pub const ONLY_HERE: &[&str] = &["advanced/firmware_file", "mqtt/ca_file"];
 /// never as plain settings.
 pub const LOCAL: &[&str] = &[
     "general",
-    "mqtt",
+    // Home Assistant is one setup for the cluster (owner, 2026-12-17); only
+    // a CA file, a path on that PC, stays each server's.
+    "mqtt/ca_file",
     "network/wifi_nodes",
     "network/discovery",
     "network/port",
@@ -100,6 +108,22 @@ pub trait SettingsIo: Send + Sync {
     }
     /// Another computer's shared Bluetooth identity (hex): adopt it.
     fn identity(&self, _identity: &str) {}
+    /// The MQTT password record and id key (hex) now, if stored.
+    fn read_mqtt(&self) -> MqttSecrets {
+        MqttSecrets::default()
+    }
+    /// Another computer's MQTT secrets: the password record (`Some(None)`:
+    /// removed) and the id key, each if it changed.
+    fn mqtt(&self, _password: Option<Option<&str>>, _id_key: Option<&str>) {}
+}
+
+/// The MQTT secrets as kept (`crate::mqtt::secrets`).
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct MqttSecrets {
+    /// The password record: the password and the broker it's for.
+    pub password: Option<zeroize::Zeroizing<String>>,
+    /// The id key, hex.
+    pub id_key: Option<zeroize::Zeroizing<String>>,
 }
 
 /// This computer's side of the sharing.
@@ -110,6 +134,11 @@ pub struct Sharing {
     /// after it's let go, never under it (2026-12-17: the window held the
     /// settings while reading the table, and the tick the other way round).
     io: Mutex<Option<Arc<dyn SettingsIo>>>,
+    /// Held from reading this computer's settings to applying the table's
+    /// changes, so a tick can't stamp settings read before a change from
+    /// another computer over it (2026-12-17). Only these threads take it;
+    /// never the window, which holds the settings while reading the table.
+    turn: Mutex<()>,
 }
 
 /// This computer's settings, pairings and identity, read before the table
@@ -118,6 +147,7 @@ struct Local {
     config: Config,
     bonds: Value,
     identity: Option<String>,
+    mqtt: MqttSecrets,
 }
 
 impl Local {
@@ -126,6 +156,7 @@ impl Local {
             config: io.read(),
             bonds: io.read_bonds(),
             identity: io.read_identity(),
+            mqtt: io.read_mqtt(),
         }
     }
 }
@@ -136,6 +167,9 @@ struct Effects {
     settings: Option<Config>,
     bonds: Vec<(String, Option<Value>)>,
     identity: Option<String>,
+    /// The MQTT password record (`Some(None)`: removed), if it changed.
+    mqtt_password: Option<Option<zeroize::Zeroizing<String>>>,
+    mqtt_id_key: Option<zeroize::Zeroizing<String>>,
 }
 
 impl Effects {
@@ -148,6 +182,14 @@ impl Effects {
         }
         if let Some(identity) = self.identity {
             io.identity(&identity);
+        }
+        if self.mqtt_password.is_some() || self.mqtt_id_key.is_some() {
+            io.mqtt(
+                self.mqtt_password
+                    .as_ref()
+                    .map(|p| p.as_deref().map(String::as_str)),
+                self.mqtt_id_key.as_deref().map(String::as_str),
+            );
         }
     }
 }
@@ -415,6 +457,7 @@ impl Sharing {
         let Some(io) = self.io() else {
             return Vec::new();
         };
+        let _turn = lock(&self.turn);
         let local = Local::read(&*io);
         let mut guard = lock(&self.state);
         let Some(state) = guard.as_mut() else {
@@ -449,6 +492,7 @@ impl Sharing {
         let Some(io) = self.io() else {
             return Received::default();
         };
+        let _turn = lock(&self.turn);
         let here = Local::read(&*io);
         let mut effects = Effects::default();
         let received = match lock(&self.state).as_mut() {
@@ -617,6 +661,23 @@ impl Sharing {
                 now_ms,
             ));
         }
+        let mqtt = [
+            (MQTT_PASSWORD, &here.mqtt.password),
+            (MQTT_ID_KEY, &here.mqtt.id_key),
+        ];
+        for (key, value) in mqtt {
+            changes.extend(match value {
+                Some(value) => state.table.set(
+                    key,
+                    Value::String(value.to_string()),
+                    &mut state.clock,
+                    now_ms,
+                ),
+                // Removed here. An id key is never removed, only replaced.
+                None if key == MQTT_PASSWORD => state.table.delete(key, &mut state.clock, now_ms),
+                None => None,
+            });
+        }
         changes.extend(Self::stamp_per_server(state, &here.config, now_ms, false));
         changes
     }
@@ -673,6 +734,17 @@ impl Sharing {
         if taken.iter().any(|c| c.key == IDENTITY) {
             if let Some(Value::String(identity)) = state.table.get(IDENTITY) {
                 effects.identity = Some(identity.clone());
+            }
+        }
+        if taken.iter().any(|c| c.key == MQTT_PASSWORD) {
+            effects.mqtt_password = Some(match state.table.get(MQTT_PASSWORD) {
+                Some(Value::String(record)) => Some(zeroize::Zeroizing::new(record.clone())),
+                _ => None,
+            });
+        }
+        if taken.iter().any(|c| c.key == MQTT_ID_KEY) {
+            if let Some(Value::String(key)) = state.table.get(MQTT_ID_KEY) {
+                effects.mqtt_id_key = Some(zeroize::Zeroizing::new(key.clone()));
             }
         }
     }
@@ -741,6 +813,7 @@ impl Sharing {
         value: Option<Value>,
     ) -> Result<Vec<Message>, String> {
         let io = self.io().ok_or("Sharing hasn't started")?;
+        let _turn = lock(&self.turn);
         let here = Local::read(&*io);
         let mut effects = Effects::default();
         let result = {
@@ -1096,6 +1169,89 @@ mod tests {
             .changes()
             .iter()
             .filter(|c| c.key.contains("record"))
+            .all(|c| c.key.starts_with(crate::share::SECRET_PREFIX)));
+    }
+
+    /// The MQTT secrets as a store keeps them (password record, id key).
+    type MqttState = (Option<String>, Option<String>);
+    #[derive(Clone, Default)]
+    struct MqttBooks(Arc<Mutex<MqttState>>);
+
+    struct WithMqtt(Store, MqttBooks);
+
+    impl SettingsIo for WithMqtt {
+        fn read(&self) -> Config {
+            self.0.read()
+        }
+        fn write(&self, next: Config) {
+            self.0.write(next);
+        }
+        fn read_mqtt(&self) -> MqttSecrets {
+            let books = lock(&self.1 .0);
+            MqttSecrets {
+                password: books.0.clone().map(zeroize::Zeroizing::new),
+                id_key: books.1.clone().map(zeroize::Zeroizing::new),
+            }
+        }
+        fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) {
+            let mut books = lock(&self.1 .0);
+            if let Some(password) = password {
+                books.0 = password.map(str::to_owned);
+            }
+            if let Some(key) = id_key {
+                books.1 = Some(key.to_owned());
+            }
+        }
+    }
+
+    #[test]
+    fn home_assistant_is_one_setup_for_the_cluster() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        let (a_store, b_store) = (Store::default(), Store::default());
+        let (a_books, b_books) = (MqttBooks::default(), MqttBooks::default());
+        let (a, b) = (Sharing::default(), Sharing::default());
+        a.start(
+            A,
+            None,
+            Box::new(WithMqtt(a_store.clone(), a_books.clone())),
+            false,
+        );
+        b.start(
+            B,
+            None,
+            Box::new(WithMqtt(b_store.clone(), b_books.clone())),
+            true,
+        );
+        a_store.edit(|c| c.settings.mqtt.host = "broker.lan".into());
+        a_store.edit(|c| c.settings.mqtt.ca_file = "C:\\a.pem".into());
+        *lock(&a_books.0) = (Some("record".into()), Some("aa".into()));
+        // B made its own id key before joining: the cluster's wins.
+        lock(&b_books.0).1 = Some("bb".into());
+        a.tick(1_000);
+        link((A, &a), (B, &b));
+        assert_eq!(b_store.get().settings.mqtt.host, "broker.lan", "shared");
+        assert_eq!(b_store.get().settings.mqtt.ca_file, "", "a path on A only");
+        assert_eq!(
+            *lock(&b_books.0),
+            (Some("record".into()), Some("aa".into()))
+        );
+        // The password removed on A: removed on B.
+        lock(&a_books.0).0 = None;
+        for part in &a.tick(2_000) {
+            b.receive(A, false, part);
+        }
+        assert_eq!(lock(&b_books.0).0, None);
+        assert_eq!(
+            lock(&b_books.0).1.as_deref(),
+            Some("aa"),
+            "the id key stays"
+        );
+        assert!(a
+            .changes()
+            .iter()
+            .filter(|c| c.key.contains("mqtt/"))
+            .filter(|c| !c.key.starts_with(SETTINGS))
             .all(|c| c.key.starts_with(crate::share::SECRET_PREFIX)));
     }
 

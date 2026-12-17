@@ -3,9 +3,15 @@ import { roomLine, roomEvents } from './signal.js';
 import { KIND, ROOM } from '../rooms.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
+// In a cluster: which server the device connects through (its node's), owner 2026-12-17.
+function viaServer(st, d) {
+  if (!d.connected || !st.computers?.cluster?.in_cluster) return '';
+  return ' through ' + (d.held_by ? d.held_by.name : 'this PC');
+}
+
 function listRow(st, d, cur, weakDbm) {
   const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
-  const where = d.connected ? (nodeName(st, d.node) ? 'Connected in ' + nodeName(st, d.node) : 'Connected') + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
+  const where = d.connected ? (nodeName(st, d.node) ? 'Connected in ' + nodeName(st, d.node) : 'Connected') + viaServer(st, d) + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
   const slot = slotOf(st, d);
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
@@ -292,7 +298,7 @@ function detail(st, d, features, weakDbm) {
   const nm = set.name == null ? own : set.name;
   const nodeN = nodeName(st, d.node);
   const status = d.connected
-    ? 'Connected in ' + (nodeN || 'a room') + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(d)
+    ? 'Connected in ' + (nodeN || 'a room') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   const stats = [

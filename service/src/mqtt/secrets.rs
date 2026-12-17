@@ -191,6 +191,81 @@ impl Secrets {
         }
     }
 
+    /// The stored password with the broker it's for, as kept (clusters
+    /// share it so any server can connect): `None` if none is stored.
+    #[must_use]
+    pub fn password_record(&self) -> Option<Zeroizing<String>> {
+        let text = Zeroizing::new(
+            private_files::read_to_string(&self.dir.as_ref()?.join(PASSWORD_FILE)).ok()?,
+        );
+        serde_json::from_str::<Stored>(&text).ok()?;
+        Some(text)
+    }
+
+    /// Keeps another server's password record ([`Self::password_record`]);
+    /// `None` removes the stored password. Returns whether it changed.
+    ///
+    /// # Errors
+    /// No secrets folder, a record that isn't one, or the write failed.
+    pub fn set_password_record(&self, record: Option<&str>) -> io::Result<bool> {
+        let dir = self
+            .dir
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no secrets folder"))?;
+        let path = dir.join(PASSWORD_FILE);
+        if self.password_record().as_deref().map(String::as_str) == record {
+            return Ok(false);
+        }
+        match record {
+            None => match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(true),
+            },
+            Some(record) => {
+                serde_json::from_str::<Stored>(record)
+                    .map_err(|_| io::Error::other("not a password record"))?;
+                private_files::create_dir(dir)?;
+                private_files::write_private(&path, record.as_bytes())?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// The id key as hex, if one is stored (never makes one).
+    #[must_use]
+    pub fn id_key_hex(&self) -> Option<Zeroizing<String>> {
+        let bytes =
+            Zeroizing::new(private_files::read(&self.dir.as_ref()?.join(ID_KEY_FILE)).ok()?);
+        (bytes.len() == 32)
+            .then(|| Zeroizing::new(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    }
+
+    /// Keeps another server's id key (hex), so every server of a cluster
+    /// names devices alike. Returns whether it changed.
+    ///
+    /// # Errors
+    /// No secrets folder, not 32 bytes of hex, or the write failed.
+    pub fn set_id_key_hex(&self, hex: &str) -> io::Result<bool> {
+        let dir = self
+            .dir
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no secrets folder"))?;
+        if self.id_key_hex().as_deref().map(String::as_str) == Some(hex) {
+            return Ok(false);
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        if hex.len() != 64 {
+            return Err(io::Error::other("an id key is 32 bytes"));
+        }
+        for (i, byte) in key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2).unwrap_or("zz"), 16)
+                .map_err(|_| io::Error::other("an id key is hex"))?;
+        }
+        private_files::create_dir(dir)?;
+        private_files::write_private(&dir.join(ID_KEY_FILE), key.as_slice())?;
+        Ok(true)
+    }
+
     /// The id key, made and stored on first use.
     ///
     /// # Errors
@@ -316,6 +391,33 @@ fn broker_host(settings: &MqttSettings) -> String {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_clusters_password_record_and_id_key_carry_over() {
+        let (a, b) = (
+            Secrets::new(Some(temp_dir("share-a"))),
+            Secrets::new(Some(temp_dir("share-b"))),
+        );
+        let settings = MqttSettings {
+            host: "broker.lan".into(),
+            ..MqttSettings::default()
+        };
+        a.set_password(&settings, "pw").unwrap();
+        let record = a.password_record().unwrap();
+        assert!(b.set_password_record(Some(&record)).unwrap());
+        assert!(!b.set_password_record(Some(&record)).unwrap());
+        assert_eq!(b.password_for(&settings), a.password_for(&settings));
+        assert!(b.set_password_record(Some("{}")).is_err());
+        assert!(b.set_password_record(None).unwrap());
+        assert_eq!(b.password_for(&settings), PasswordState::None);
+
+        let key = a.id_key().unwrap();
+        let hex = a.id_key_hex().unwrap();
+        assert!(b.id_key_hex().is_none());
+        assert!(b.set_id_key_hex(&hex).unwrap());
+        assert_eq!(b.id_key().unwrap().hub_id(), key.hub_id());
+        assert!(b.set_id_key_hex("zz").is_err());
+    }
 
     pub(crate) fn temp_dir(name: &str) -> PathBuf {
         let dir =
