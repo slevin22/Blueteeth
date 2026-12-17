@@ -55,6 +55,78 @@ flowchart LR
 
 Details are in [docs/boards.md](docs/boards.md).
 
+### A PC's own Bluetooth adapter as a node (preview)
+
+A spare USB Bluetooth adapter on a PC that runs Blueteeth can be a node too, with no Pico. A small
+program, the **software node** (`blueteeth-pc`), runs the adapter, and the service starts it like
+any other node. Windows keeps its own Bluetooth on the PC's other adapter.
+
+**Tried with** this Realtek RTL8761BU adapter, USB ID `2C0A:8761`:
+[amazon.com/dp/B0F1G6XT38](https://www.amazon.com/dp/B0F1G6XT38). Listings can change the chip
+inside, so check the USB ID when it arrives. On its own, the software node pairs and reconnects an
+Xbox controller (Bluetooth LE) and a Switch Pro controller (Classic), at about 67 reports a second.
+Running it under the Blueteeth service is new and still being tested. One adapter per PC has
+been tried, and it's set up by hand, not from the window.
+
+Update the controller's own firmware first. Before an update, the Xbox controller tested advertised
+too briefly to reconnect reliably through this adapter.
+
+**Windows**
+
+1. If you use Bluetooth on this PC, keep it on the PC's other adapter. Windows can't use the one
+   you give to Blueteeth.
+2. Switch the adapter to the WinUSB driver: run [Zadig](https://zadig.akeo.ie), pick
+   **Options → List All Devices**, choose the device whose USB ID reads `2C0A 8761` (check it:
+   changing the wrong device can stop it working), choose **WinUSB** and **Replace Driver**.
+3. Get Realtek's two firmware files from the
+   [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/rtl_bt)
+   collection: `rtl_bt/rtl8761bu_fw.bin` and `rtl_bt/rtl8761bu_config.bin`. Rename them to
+   `rtl8761bu_fw` and `rtl8761bu_config` and put them in one folder. They aren't included with
+   Blueteeth. Our tests used firmware version 0x09A98A6B (linux-firmware commit `45dc5f0b8e2f`);
+   the current file is 0xDFC6D922, which some report causes frequent reconnects with Xbox
+   controllers. Neither was clearly better in our tests.
+4. Build the software node. It isn't in the installer yet: its Bluetooth library (BTstack) is
+   licensed for non-commercial use only, and shipping a built copy hasn't been decided. Build it
+   from `firmware/pc` with the Visual Studio build tools and BTstack at the Pico SDK 2.2.0 commit,
+   with `-DBLUETEETH_PC_TUNNEL=ON`; the commands are in `firmware/pc/README.md`. Run
+   `blueteeth-pc` with no options: it lists the adapters it can use, with each one's device path.
+5. Add the adapter to `adapters.toml`, beside the service's `config.toml`, and restart the
+   service. The file is read only when the service starts, and a misspelt key stops every adapter
+   from starting.
+
+   ```toml
+   [[adapter]]
+   program  = 'C:\path\to\blueteeth-pc.exe'
+   device   = '<the device path it listed>'
+   data     = 'C:\path\to\its\own\data\folder'
+   firmware = 'C:\path\to\the\realtek\files'
+   log      = 'C:\path\to\node.log'          # optional
+   ```
+
+   - **The data folder** holds the adapter's pairings. It must be new or empty; the program makes
+     it private to the account that creates it. Each adapter needs its own.
+   - **When Blueteeth runs as the Windows service**, the program, the firmware folder and the data
+     folder must be usable by the service's account.
+
+   It should then appear on the Nodes page like a node on USB, take the shared address and pair
+   like any other node: this is the part still being tested.
+
+To give the adapter back to Windows: in Device Manager, find it under **Universal Serial Bus
+devices**, **Uninstall device** with "remove the driver" ticked, then **Action → Scan for hardware
+changes**.
+
+**Linux:** not yet. The software node is built for Windows only for now. On Linux the adapter
+still works as an ordinary Bluetooth adapter, with the kernel's `btusb` driver and the
+`rtl8761bu` files from linux-firmware (most distributions install them already).
+
+**Other adapters.** Only `2C0A:8761` is accepted today; any other adapter needs its USB ID added
+and a test first. Our best guess at what will work: other RTL8761B-family adapters (RTL8761BU,
+RTL8761BUV), sold as "Bluetooth 5.0" or "5.1" USB adapters, such as the TP-Link UB500, because
+they use the same chip and firmware. Newer RTL8761CU adapters ("Bluetooth 5.3") need different
+firmware and are untested. Adapters with Broadcom, CSR, Intel or other chips aren't supported.
+
+Details: [docs/pc-adapter-plan.md](docs/pc-adapter-plan.md).
+
 ## Install
 
 Releases are on [GitHub](https://github.com/slevin22/Blueteeth/releases). Upgrading from a Roamba
