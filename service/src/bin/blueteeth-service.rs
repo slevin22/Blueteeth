@@ -2446,6 +2446,10 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         );
         return;
     }
+    if computer {
+        // Clusters: link back to it, or follow it to a new address.
+        options.shared.computers().note_incoming(&serial, peer.ip());
+    }
     if !computer && !options.shared.config().settings.network.wifi_nodes {
         net::warn_refused(
             peer.ip(),
@@ -3597,6 +3601,12 @@ mod tests {
                 Some(join),
             )
             .unwrap();
+            // Dialled back here, never on the default port (a real
+            // service may be listening there).
+            options
+                .shared
+                .computers()
+                .set_listen_port(listener.local_addr().port());
             Self {
                 options,
                 listener,
@@ -3760,9 +3770,11 @@ mod tests {
         assert!(desk.shared().computers().is_used_by(&main_id));
         assert!(main.keys.computer_key(&desk_id).unwrap().is_some());
         assert!(
-            main.keys.key(&desk_id).unwrap().is_none(),
-            "not a node key on main"
+            main.keys.key(&desk_id).unwrap().is_some(),
+            "clusters: the desk can link to main too"
         );
+        assert!(main.shared().computers().is_used_by(&desk_id));
+        assert!(desk.keys.computer_key(&main_id).unwrap().is_some());
         assert!(
             desk.keys.key(&main_id).unwrap().is_some(),
             "main is a node to the desk"
@@ -3774,9 +3786,13 @@ mod tests {
                 .is_some_and(|(link, firmware)| link == Link::Computer && firmware.is_some())
         });
 
-        // The desk can't use its key to be a node to main.
-        let link_key = main.keys.computer_key(&desk_id).unwrap().unwrap();
-        assert!(net::connect_as_node(main.listener.local_addr(), &desk_id, &link_key).is_err());
+        // Clusters: the desk links back to main, as a node to it.
+        wait_until("the desk's link back to main", || {
+            main.shared()
+                .model()
+                .node_link(&desk_id)
+                .is_some_and(|(link, firmware)| link == Link::Computer && firmware.is_some())
+        });
 
         // The DS4 plays on the desk; a node brings it to main.
         let dev = ds4();

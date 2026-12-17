@@ -151,6 +151,9 @@ pub struct Offer {
     pub key: NodeKey,
     /// Main's name.
     pub name: String,
+    /// The port main's node listener is on, where the joined computer links
+    /// back to it (clusters); `None` from a main before clusters.
+    pub port: Option<u16>,
 }
 
 /// What the joined computer answers in step 6.
@@ -423,6 +426,9 @@ pub fn seal_offer(seal_m2j: &[u8; KEY_LEN], offer: &Offer) -> Result<Vec<u8>, Jo
     let name = clean_name(&offer.name);
     plain.push(u8::try_from(name.len()).map_err(|_| JoinError::Malformed)?);
     plain.extend_from_slice(name.as_bytes());
+    if let Some(port) = offer.port {
+        plain.extend_from_slice(&port.to_le_bytes());
+    }
     if !is_computer_id(&offer.id) {
         return Err(JoinError::Malformed);
     }
@@ -444,13 +450,16 @@ pub fn parse_offer(plain: &[u8]) -> Result<Offer, JoinError> {
     let mut rest = id.to_vec();
     rest.extend_from_slice(plain.get(ID_LEN + KEY_LEN..).ok_or(JoinError::Malformed)?);
     let (id, name, used) = id_and_name(&rest)?;
-    if used != rest.len() {
-        return Err(JoinError::Malformed);
-    }
+    let port = match rest.get(used..) {
+        Some([]) => None,
+        Some(&[low, high]) => Some(u16::from_le_bytes([low, high])).filter(|p| *p != 0),
+        _ => return Err(JoinError::Malformed),
+    };
     Ok(Offer {
         id,
         key: NodeKey::from_bytes(key),
         name,
+        port,
     })
 }
 
@@ -820,7 +829,25 @@ mod tests {
             id: MAIN_ID.into(),
             key: NodeKey::from_bytes(LINK_KEY),
             name: "Living room".into(),
+            port: None,
         }
+    }
+
+    #[test]
+    fn an_offer_carries_mains_port_when_it_has_one() {
+        let (_, [_, _, m2j, _]) = vectors();
+        let with_port = Offer {
+            port: Some(47130),
+            ..offer()
+        };
+        let record = seal_offer(&m2j, &with_port).unwrap();
+        let plain = Opener::new(&m2j).open(&record[2..]).unwrap();
+        assert_eq!(&plain[plain.len() - 2..], &47130u16.to_le_bytes());
+        assert_eq!(parse_offer(&plain).unwrap(), with_port);
+        assert!(
+            parse_offer(&[&plain[..], &[0]].concat()).is_err(),
+            "3 extra bytes"
+        );
     }
 
     #[test]

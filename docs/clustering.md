@@ -128,9 +128,12 @@ manage every slot.
 
 ## Links between servers
 
-- Every pair of servers keeps one link, the existing server link (§19.2, link version 2,
-  ChaCha20-Poly1305), now both ways. Each side can send devices to the other (today only main
-  can).
+- Every pair of servers keeps the existing server link (§19.2, link version 2,
+  ChaCha20-Poly1305) **both ways: one connection dialled by each side**, each side a node to
+  the other on the connection it dialled, so either can send devices to the other (built
+  2026-12-17; one connection carrying both roles would have needed every node message to work
+  both ways on it). A pair joined before this links back by itself: the joined side dials main
+  when main next links in.
 - A device's reports go from its node's holder straight to the server it plays on; outputs
   (rumble, lights) come back the same way. No chains: at most one hop between servers.
 - New service-only messages on that link carry the shared state (below) and forward requests from

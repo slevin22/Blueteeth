@@ -95,6 +95,8 @@ impl Shared {
     /// and starts main's links (`crate::computers::Computers::start`).
     pub fn start_computers(&self, keys: Option<Arc<KeyStore>>) {
         self.computers.set_grace(self.grace_period());
+        self.computers
+            .set_listen_port(self.config().settings.network.port);
         self.computers.start(keys);
     }
 

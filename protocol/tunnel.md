@@ -1061,7 +1061,7 @@ X25519 step) is refused: the joined computer closes the connection.
 | 2 | joined → main | 17 or 49 | status, joined nonce Nj (16, random); if status 0, Ej (32) |
 | 3 | main → joined | 32 | main proof = HMAC-SHA256(code, `roamba join v2 main` ‖ Nm ‖ Nj ‖ Em ‖ Ej) |
 | 4 | joined → main | 1 or 33 | status; if 0, joined proof = HMAC-SHA256(code, `roamba join v2 joined` ‖ Nm ‖ Nj ‖ Em ‖ Ej) |
-| 5 | main → joined | record | sealed with K_m2j: main id (16) ‖ link key (32) ‖ name length (1) ‖ name |
+| 5 | main → joined | record | sealed with K_m2j: main id (16) ‖ link key (32) ‖ name length (1) ‖ name ‖ listener port (u16 LE, optional) |
 | 6 | joined → main | record | sealed with K_j2m: status 0 (1) ‖ joined id (16) ‖ name length (1) ‖ name |
 
 - `RMBJ` is how the listener tells a join from a node's hello (`RMBA`).
@@ -1088,15 +1088,20 @@ X25519 step) is refused: the joined computer closes the connection.
 - A computer's **id** is `RC` and 14 hex digits in capitals (7 random bytes), made once per
   computer and kept. It can't be a node serial (those are hex). Names are UTF-8, at most 64
   bytes, control characters removed.
-- The **link key** is 32 random bytes made by main for this joined computer. The joined
-  computer stores it as main's node key (`node-<main id>.key` in its secrets folder); main
-  stores it as `computer-<joined id>.key`, never as a node key, so a joined computer can't
-  connect to main as a node. Codes and keys are never logged or shown again.
+- The **link key** is 32 random bytes made by main for this joined computer. **Both ways
+  (clusters):** each side stores it as the other's node key (`node-<id>.key`, to let it in)
+  and as `computer-<id>.key` (to link to it), and each links to the other as a node (§19.2):
+  two connections per pair, one dialled by each side. Main's step 5 gives its listener port;
+  the joined computer links back to the address the join came from on that port (without
+  one, on its own listener port), and follows main to a new address when main links in from
+  one. Codes and keys are never logged or shown again.
 - Removing the other computer, on either side, deletes the key there.
 
-### 19.2 Main as a node
+### 19.2 A computer as a node
 
-Main connects with the §8 hello, link version 2 (the joined computer refuses version 1 from a
+Since clusters, both computers of a pair do this toward each other (§19.1); "main" below is
+whichever side dialled. A device that arrives from a computer always plays on the computer it
+arrived at: it is never sent on to a third (no chains). Main connects with the §8 hello, link version 2 (the joined computer refuses version 1 from a
 computer id), its id as the serial, and the link key; reconnects with backoff (1 s doubling to
 15 s). Over the link it is a node with firmware **0.11.11**:
 

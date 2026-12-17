@@ -1151,7 +1151,11 @@ mod tests {
         let reply =
             b.2.answer(Share::Changes(vec![change.clone()]), &mut b.0, &mut b.1)
                 .unwrap();
-        assert_eq!(reply.taken, std::slice::from_ref(&change), "taken: pass it on");
+        assert_eq!(
+            reply.taken,
+            std::slice::from_ref(&change),
+            "taken: pass it on"
+        );
         let again =
             b.2.answer(Share::Changes(vec![change]), &mut b.0, &mut b.1)
                 .unwrap();

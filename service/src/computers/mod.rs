@@ -195,6 +195,10 @@ struct Inner {
     rights: Vec<([u8; 6], Instant)>,
     /// Whether peer threads may start (not in tests that don't want them).
     running: bool,
+    /// The port this computer's node listener is on: where a computer that
+    /// joined this one is dialled back (`network.port`, the same default
+    /// on every computer).
+    listen_port: u16,
 }
 
 /// What [`Computers::remove`] removed.
@@ -374,6 +378,7 @@ impl Computers {
             }
         }
         inner.keys = keys;
+        Self::both_ways(&mut inner);
         if inner.id.is_empty() {
             match join::new_computer_id() {
                 Ok(id) => inner.id = id,
@@ -386,6 +391,101 @@ impl Computers {
         for id in ids {
             self.spawn_peer(&id);
         }
+    }
+
+    /// Clusters (docs/clustering.md): every pair of computers links both
+    /// ways. A computer joined from here is also let in as a node (its key
+    /// kept as a node key too); one that joined this one gets dialled back
+    /// once its address is known ([`Computers::note_incoming`]).
+    fn both_ways(inner: &mut Inner) {
+        let Some(keys) = inner.keys.clone() else {
+            return;
+        };
+        let joined: Vec<(String, String)> = inner
+            .joined
+            .iter()
+            .map(|(id, peer)| (id.clone(), peer.name.clone()))
+            .collect();
+        for (id, name) in joined {
+            let std::collections::btree_map::Entry::Vacant(slot) = inner.used_by.entry(id.clone())
+            else {
+                continue;
+            };
+            match keys.computer_key(&id) {
+                Ok(Some(key)) => match keys.set_key(&id, &key) {
+                    Ok(()) => {
+                        slot.insert(name);
+                    }
+                    Err(e) => warn!("computers: can't let {id} link back: {e}"),
+                },
+                Ok(None) => {}
+                Err(e) => warn!("computers: the key for {id}: {e}"),
+            }
+        }
+        let mains: Vec<String> = inner.used_by.keys().cloned().collect();
+        for id in mains {
+            if inner.joined.contains_key(&id) {
+                continue;
+            }
+            match (keys.computer_key(&id), keys.key(&id)) {
+                (Ok(Some(_)), _) => {}
+                (_, Ok(Some(key))) => {
+                    if let Err(e) = keys.set_computer_key(&id, &key) {
+                        warn!("computers: can't keep the key to link to {id}: {e}");
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self::save(inner);
+    }
+
+    /// The port this computer's node listener is on (see `listen_port`).
+    pub fn set_listen_port(&self, port: u16) {
+        self.inner().listen_port = port;
+    }
+
+    /// A computer linked in as a node from `ip`: dials it back if this
+    /// computer doesn't yet (one that joined this one, before clusters), or
+    /// follows it to a new address.
+    pub fn note_incoming(self: &Arc<Self>, id: &str, ip: std::net::IpAddr) {
+        self.link_back(id, ip, None);
+    }
+
+    /// [`Computers::note_incoming`], with the port it listens on if known;
+    /// else the one it was dialled on before, else this computer's own
+    /// (the same default everywhere).
+    fn link_back(self: &Arc<Self>, id: &str, ip: std::net::IpAddr, port: Option<u16>) {
+        let mut inner = self.inner();
+        let Some(name) = inner.used_by.get(id).cloned() else {
+            return;
+        };
+        let known = inner.joined.get(id).map(|peer| peer.address.port());
+        let Some(port) = port
+            .or(known)
+            .or(Some(inner.listen_port))
+            .filter(|p| *p != 0)
+        else {
+            return;
+        };
+        let address = SocketAddr::new(ip, port);
+        match inner.joined.get_mut(id) {
+            Some(peer) if peer.address == address => return,
+            Some(peer) => {
+                info!("computers: {name} ({id}) is at {address} now");
+                peer.address = address;
+            }
+            None => {
+                info!("computers: linking back to {name} ({id}) at {address}");
+                inner
+                    .joined
+                    .insert(id.to_owned(), Self::new_peer(name, address));
+            }
+        }
+        Self::save(&inner);
+        drop(inner);
+        self.spawn_peer(id);
+        self.bump();
     }
 
     fn new_peer(name: String, address: SocketAddr) -> Peer {
@@ -702,9 +802,14 @@ impl Computers {
         address: SocketAddr,
         code: &JoinCode,
     ) -> Result<(String, String), String> {
-        let (keys, id, name) = {
+        let (keys, id, name, port) = {
             let inner = self.inner();
-            (inner.keys.clone(), inner.id.clone(), inner.name.clone())
+            (
+                inner.keys.clone(),
+                inner.id.clone(),
+                inner.name.clone(),
+                inner.listen_port,
+            )
         };
         let Some(keys) = keys else {
             return Err("This PC has no place to keep the link key".into());
@@ -717,6 +822,7 @@ impl Computers {
             id: id.clone(),
             key: key.clone(),
             name,
+            port: Some(port).filter(|p| *p != 0),
         };
         let accepted = join::join(address, code, &offer).map_err(|e| e.to_string())?;
         if accepted.id == id {
@@ -734,11 +840,16 @@ impl Computers {
             return Err(ALREADY_JOINED.into());
         }
         keys.set_computer_key(&accepted.id, &key)
+            .and_then(|()| keys.set_key(&accepted.id, &key))
             .map_err(|e| format!("can't keep the link key: {e}"))?;
         inner.joined.insert(
             accepted.id.clone(),
             Self::new_peer(accepted.name.clone(), address),
         );
+        // Both ways (clusters): it links to this computer as well.
+        inner
+            .used_by
+            .insert(accepted.id.clone(), accepted.name.clone());
         Self::save(&inner);
         drop(inner);
         info!(
@@ -789,11 +900,12 @@ impl Computers {
     /// A main computer is joining (the listener read `RMBJ` from `stream`):
     /// runs the exchange, and on a right code keeps main's key as a node
     /// key, so it can connect as a node from now on.
-    pub fn serve_join(&self, stream: TcpStream, from: SocketAddr) {
+    pub fn serve_join(self: &Arc<Self>, stream: TcpStream, from: SocketAddr) {
         let (keys, this_id, this_name) = {
             let inner = self.inner();
             (inner.keys.clone(), inner.id.clone(), inner.name.clone())
         };
+        let offered_port = Mutex::new(None);
         let result = join::serve(stream, &self.desk, |offer| {
             let Some(keys) = &keys else {
                 return Err(JoinError::Malformed);
@@ -802,7 +914,9 @@ impl Computers {
                 return Err(JoinError::Malformed);
             }
             keys.set_key(&offer.id, &offer.key)
+                .and_then(|()| keys.set_computer_key(&offer.id, &offer.key))
                 .map_err(|e| JoinError::Io(std::io::Error::other(e.to_string())))?;
+            *lock(&offered_port) = offer.port;
             Ok(join::Accepted {
                 id: this_id.clone(),
                 name: this_name.clone(),
@@ -812,9 +926,13 @@ impl Computers {
             Ok((id, name)) => {
                 info!("computers: {name} ({id}) at {from} can use this PC now");
                 let mut inner = self.inner();
-                inner.used_by.insert(id, name);
+                inner.used_by.insert(id.clone(), name);
                 Self::save(&inner);
                 drop(inner);
+                // Both ways (clusters): link back to it, on the port it
+                // gave.
+                let port = *lock(&offered_port);
+                self.link_back(&id, from.ip(), port);
                 self.bump();
             }
             Err(JoinError::WrongCode) => crate::tunnel::net::warn_refused(
@@ -843,8 +961,10 @@ impl Computers {
         let removed = if let Some(peer) = inner.joined.remove(id) {
             peer.stop.store(true, Ordering::Relaxed);
             let _ = peer.tx.send(Out::Stop);
+            // Both ways: it can't link in any more either.
+            inner.used_by.remove(id);
             if let Some(keys) = &keys {
-                if let Err(e) = keys.forget_computer(id) {
+                if let Err(e) = keys.forget_computer(id).and_then(|()| keys.forget(id)) {
                     warn!("computers: can't delete the key for {id}: {e}");
                 }
             }
@@ -853,7 +973,7 @@ impl Computers {
         } else {
             let name = inner.used_by.remove(id)?;
             if let Some(keys) = &keys {
-                if let Err(e) = keys.forget(id) {
+                if let Err(e) = keys.forget(id).and_then(|()| keys.forget_computer(id)) {
                     warn!("computers: can't delete the key for {id}: {e}");
                 }
             }
