@@ -217,6 +217,123 @@ pub fn start_service() -> io::Result<bool> {
     }
 }
 
+/// The Windows service's name (the installer registers it; see the
+/// service's `winservice` module).
+pub const SERVICE_NAME: &str = "Blueteeth";
+
+/// What the tray's Service menu asks of the Windows service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceOp {
+    /// Start it.
+    Start,
+    /// Stop it.
+    Stop,
+    /// Stop it, wait until it has, and start it again.
+    Restart,
+}
+
+/// The state number in `sc.exe query` output (`STATE : 4  RUNNING`): 1
+/// stopped, 2 starting, 3 stopping, 4 running.
+#[must_use]
+pub fn parse_sc_state(text: &str) -> Option<u32> {
+    text.lines()
+        .find(|line| line.trim_start().starts_with("STATE"))?
+        .split(':')
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "windows")]
+fn sc(args: &[&str]) -> io::Result<std::process::Output> {
+    Command::new("sc.exe")
+        .args(args)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+}
+
+/// Whether the Windows service is installed (the installer's; a
+/// development build runs without one). False elsewhere.
+#[must_use]
+pub fn service_installed() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sc(&["query", SERVICE_NAME]).is_ok_and(|o| o.status.success())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Does `op` to the Windows service and waits (up to 30 s) until it's
+/// done. Anyone signed in may (the installer allows it).
+///
+/// # Errors
+/// What `sc.exe` said, or that the service didn't stop or start in time.
+pub fn control_service(op: ServiceOp) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let state = || {
+            sc(&["query", SERVICE_NAME])
+                .ok()
+                .and_then(|o| parse_sc_state(&String::from_utf8_lossy(&o.stdout)))
+        };
+        let wait_for = |wanted: u32| {
+            for _ in 0..120 {
+                if state() == Some(wanted) {
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(io::Error::other("the service didn't change in time"))
+        };
+        let run = |verb: &str, already: u32| {
+            let output = sc(&[verb, SERVICE_NAME])?;
+            if output.status.success() || state() == Some(already) {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .map(str::trim)
+                        .rfind(|l| !l.is_empty())
+                        .unwrap_or("sc.exe failed")
+                        .to_owned(),
+                ))
+            }
+        };
+        match op {
+            ServiceOp::Start => {
+                run("start", 4)?;
+                wait_for(4)
+            }
+            ServiceOp::Stop => {
+                run("stop", 1)?;
+                wait_for(1)
+            }
+            ServiceOp::Restart => {
+                if state() != Some(1) {
+                    run("stop", 1)?;
+                    wait_for(1)?;
+                }
+                run("start", 4)?;
+                wait_for(4)
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = op;
+        Err(io::Error::other(
+            "the tray controls the Windows service only",
+        ))
+    }
+}
+
 /// The first `name` in the folders of a `PATH` value that is a file.
 #[must_use]
 pub fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
@@ -558,6 +675,14 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sc_query_state_is_read() {
+        let text = "SERVICE_NAME: Blueteeth\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        STATE              : 4  RUNNING\r\n";
+        assert_eq!(parse_sc_state(text), Some(4));
+        assert_eq!(parse_sc_state("STATE : 1  STOPPED"), Some(1));
+        assert_eq!(parse_sc_state("no such service"), None);
+    }
 
     #[test]
     fn edge_is_looked_for_in_both_program_files_folders() {

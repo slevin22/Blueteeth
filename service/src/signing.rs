@@ -205,13 +205,15 @@ pub fn verify(
         .is_ok()
 }
 
-/// The key's folder: `%LOCALAPPDATA%\Blueteeth\signing` on Windows,
-/// `~/.local/share/blueteeth/signing` elsewhere.
+/// The key's folder: `%ProgramData%\Blueteeth\signing` on Windows (in the
+/// private data folder, so the service finds it whichever account it runs
+/// as; it was `%LOCALAPPDATA%\Blueteeth\signing` until 2026-12-17, and
+/// [`crate::migrate`] moves it), `~/.local/share/blueteeth/signing`
+/// elsewhere.
 #[must_use]
 pub fn default_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(base).join("Blueteeth").join("signing"))
+        Some(crate::private_files::data_folder()?.join("signing"))
     } else {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
         Some(PathBuf::from(home).join(".local/share/blueteeth/signing"))

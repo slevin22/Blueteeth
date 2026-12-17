@@ -85,7 +85,7 @@ impl Client {
         let mut cached = self.token.lock().unwrap_or_else(PoisonError::into_inner);
         if cached.is_none() {
             let port = self.fixed.unwrap_or_else(|| {
-                token::path_from(std::env::var_os("LOCALAPPDATA"))
+                token::default_path()
                     .and_then(|path| port_from(&path))
                     .unwrap_or(DEFAULT_PORT)
             });

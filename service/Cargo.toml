@@ -97,3 +97,6 @@ serialport = { version = "4.10.1", default-features = false }
 [profile.release]
 opt-level = 3
 lto = true
+
+[target."cfg(windows)".dependencies]
+windows-service = "0.8"

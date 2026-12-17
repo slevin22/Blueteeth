@@ -1,6 +1,7 @@
 //! The service's window token: a random line the service writes at start to
-//! `%LOCALAPPDATA%\Blueteeth\window-token` (`~/.local/share/blueteeth/window-token`
-//! on Linux). The tray sends it with its status
+//! `%ProgramData%\Blueteeth Window\window-token` as the Windows service
+//! (readable by everyone signed in), or `%LOCALAPPDATA%\Blueteeth\window-token`
+//! run as a program (`~/.local/share/blueteeth/window-token` on Linux). The tray sends it with its status
 //! requests and puts it in the page address it opens. It is never logged.
 
 // =============================================================================
@@ -50,13 +51,44 @@ pub fn read() -> Option<String> {
     read_from(&default_path()?)
 }
 
-/// Where the service writes the token: [`path_from`] `%LOCALAPPDATA%` on
-/// Windows, `~/.local/share/blueteeth/window-token` elsewhere
-/// ([`crate::platform::data_dir`]).
+/// The Windows service's token folder, under `%ProgramData%`.
+const SERVICE_DIR: &str = "Blueteeth Window";
+
+/// Where the Windows service writes the token, given `%ProgramData%`.
+#[must_use]
+pub fn service_path_from(program_data: Option<OsString>) -> Option<PathBuf> {
+    let base = PathBuf::from(program_data.filter(|v| !v.is_empty())?);
+    Some(base.join(SERVICE_DIR).join(TOKEN_FILE))
+}
+
+/// Of the service's and the program run's token files, the one written
+/// last (the service that's running now wrote it at start); the first
+/// given if neither is there.
+#[must_use]
+pub fn newest(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|p| Some((fs::metadata(p).ok()?.modified().ok()?, p)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, p)| p.clone())
+        .or_else(|| paths.first().cloned())
+}
+
+/// Where the service writes the token: on Windows the newer of the Windows
+/// service's ([`service_path_from`] `%ProgramData%`) and a program run's
+/// ([`path_from`] `%LOCALAPPDATA%`); `~/.local/share/blueteeth/window-token`
+/// elsewhere ([`crate::platform::data_dir`]).
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
-        path_from(std::env::var_os("LOCALAPPDATA"))
+        let paths: Vec<PathBuf> = [
+            service_path_from(std::env::var_os("ProgramData")),
+            path_from(std::env::var_os("LOCALAPPDATA")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        newest(&paths)
     } else {
         Some(crate::platform::data_dir()?.join(TOKEN_FILE))
     }
@@ -85,6 +117,29 @@ pub fn url_encode(token: &str) -> String {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_token_file_wins() {
+        let dir = std::env::temp_dir().join(format!("bt-token-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (old, new, none) = (dir.join("old"), dir.join("new"), dir.join("none"));
+        fs::write(&old, "a\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&new, "b\n").unwrap();
+        assert_eq!(newest(&[old.clone(), new.clone()]), Some(new.clone()));
+        assert_eq!(newest(&[new.clone(), old.clone()]), Some(new));
+        assert_eq!(newest(&[none.clone(), old.clone()]), Some(old));
+        assert_eq!(newest(std::slice::from_ref(&none)), Some(none));
+        assert_eq!(
+            service_path_from(Some(OsString::from("pd"))),
+            Some(
+                Path::new("pd")
+                    .join("Blueteeth Window")
+                    .join("window-token")
+            )
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn path_is_built_from_the_env_value() {

@@ -69,7 +69,7 @@ use the same key.
 The same key pair as node firmware updates (`docs/ota.md`):
 
 - the public key the build embeds, `firmware/signing/firmware-signing.pub`, and
-- this PC's own, `%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.pub`, if there is one (a
+- this PC's own, `%ProgramData%\Blueteeth\signing\firmware-signing.pub`, if there is one (a
   developer's own builds).
 
 ## Signing a release

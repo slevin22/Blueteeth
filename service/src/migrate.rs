@@ -173,6 +173,26 @@ pub fn default_moves() -> Vec<Move> {
         if let Some(base) = var("LOCALAPPDATA") {
             moves.extend(windows_moves(&base, &[PathBuf::from("signing")]));
         }
+        // The signing key moved into the data folder (2026-12-17), so the
+        // Windows service (LocalSystem) finds it: from this user's folder,
+        // or as the service from the one user folder that has a key.
+        if let Some(new) = crate::signing::default_dir() {
+            let own = var("LOCALAPPDATA").map(|base| base.join(NEW_NAME_WINDOWS).join("signing"));
+            let users = var("PUBLIC").and_then(|public| public.parent().map(Path::to_path_buf));
+            let old = if crate::winservice::as_service() {
+                users.and_then(|users| one_users_signing(&users))
+            } else {
+                own
+            };
+            if let Some(old) = old {
+                moves.push(Move {
+                    old,
+                    new,
+                    private: vec![PathBuf::new()],
+                    required: true,
+                });
+            }
+        }
         moves
     } else {
         let mut moves = Vec::new();
@@ -330,6 +350,39 @@ fn windows_moves(base: &Path, private: &[PathBuf]) -> Vec<Move> {
             required: true,
         })
         .collect()
+}
+
+/// The signing folder of the one user under `users` (`C:\Users`) that has
+/// a signing key in `AppData\Local\Blueteeth\signing`; `None` if none or
+/// more than one (the service then makes or keeps its own, and says so).
+#[must_use]
+pub fn one_users_signing(users: &Path) -> Option<PathBuf> {
+    let found: Vec<PathBuf> = fs::read_dir(users)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|user| {
+            user.path()
+                .join("AppData")
+                .join("Local")
+                .join(NEW_NAME_WINDOWS)
+                .join("signing")
+        })
+        .filter(|dir| is_dir(dir) && dir.join(crate::signing::KEY_FILE).is_file())
+        .collect();
+    match found.as_slice() {
+        [one] => Some(one.clone()),
+        [] => None,
+        more => {
+            warn!(
+                "{} user folders have a firmware signing key; none moved to the service's                  folder (move the right one to {} by hand)",
+                more.len(),
+                crate::signing::default_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default()
+            );
+            None
+        }
+    }
 }
 
 fn unix_moves(base: &Path, private: &str, required: bool) -> Vec<Move> {
@@ -749,8 +802,34 @@ mod tests {
     }
 
     #[test]
+    fn the_service_takes_the_one_users_signing_key() {
+        let users = std::env::temp_dir().join(format!("bt-users-{}", std::process::id()));
+        let key_dir = |user: &str| {
+            users
+                .join(user)
+                .join("AppData")
+                .join("Local")
+                .join(NEW_NAME_WINDOWS)
+                .join("signing")
+        };
+        fs::create_dir_all(key_dir("a")).unwrap();
+        fs::create_dir_all(key_dir("b")).unwrap(); // a folder, no key
+        assert_eq!(one_users_signing(&users), None);
+        fs::write(key_dir("a").join(crate::signing::KEY_FILE), "k").unwrap();
+        assert_eq!(one_users_signing(&users), Some(key_dir("a")));
+        fs::write(key_dir("b").join(crate::signing::KEY_FILE), "k").unwrap();
+        assert_eq!(one_users_signing(&users), None, "two: neither");
+        fs::remove_dir_all(&users).unwrap();
+    }
+
+    #[test]
     fn the_default_moves_are_the_old_folders() {
         for m in default_moves() {
+            // The signing key's move into the data folder (2026-12-17).
+            if cfg!(windows) && m.old.ends_with("signing") {
+                assert_eq!(Some(m.new.clone()), crate::signing::default_dir());
+                continue;
+            }
             let (old, new) = (m.old.file_name().unwrap(), m.new.file_name().unwrap());
             if cfg!(windows) {
                 assert!(OLD_NAMES_WINDOWS.iter().any(|n| old == *n));

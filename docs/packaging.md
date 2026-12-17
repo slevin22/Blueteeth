@@ -17,23 +17,58 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   and the service compare firmware versions, not app versions. A release bundles whatever
   firmware version the tree builds, and says so (manifest `firmware_version`).
 
-## Windows: Inno Setup, per user
+## Windows: Inno Setup, for the whole PC
 
 `packaging/windows/blueteeth.iss` → `Blueteeth-<version>-setup.exe`.
 
-- **Inno Setup 6, not MSI/WiX.** WiX v4+ needs the .NET SDK (an admin install here) and per-user
-  MSIs are awkward; Inno Setup installs per user without admin (`winget --scope user`), builds one
-  `.exe`, has a scripting step to detect and install usbip-win2, and its licence allows any use.
-- **Per user, no admin** (`PrivilegesRequired=lowest`, into
-  `%LOCALAPPDATA%\Programs\Blueteeth`): the service runs as the signed-in user, as it does today
-  (data in `%ProgramData%\Blueteeth` locked to that user, token in `%LOCALAPPDATA%\Blueteeth`). A
-  per-machine install would add nothing until the service becomes a Windows service (M9).
-- **Start with Windows**: a task (on by default) writes the tray's own `Run` value
-  (`HKCU\…\Run`, "Blueteeth tray"), the same one the tray's menu toggles. **The tray starts the
-  service**: when it doesn't answer at tray start, the tray runs `blueteeth-service.exe` from its own
-  folder with no console window (development builds have no service beside the tray, so nothing
-  changes there).
+- **Inno Setup 6, not MSI/WiX.** WiX v4+ needs the .NET SDK (an admin install here) and MSIs are
+  awkward to build and test; Inno Setup installs per user without admin (`winget --scope user`),
+  builds one `.exe`, has a scripting step to detect and install usbip-win2, and its licence allows
+  any use. (Blueteeth's own install is now per machine; see below.)
+- **For the whole PC, with administrator approval once** (`PrivilegesRequired=admin`, into
+  `{autopf}\Blueteeth`, so Program Files). The service is a Windows service named "Blueteeth"
+  (`service/src/winservice.rs`), started at boot as LocalSystem, so nodes and devices work before
+  anyone signs in. Before installing, the installer:
+  - stops the service (`net stop Blueteeth`) and the tray;
+  - removes the per-user install from before (it silently runs
+    `%LOCALAPPDATA%\Programs\Blueteeth\unins000.exe`, which keeps the data);
+  - moves the firmware signing key to `%ProgramData%\Blueteeth\signing` (from the installing
+    user's `%LOCALAPPDATA%\Blueteeth\signing`);
+  - hands the data folder `%ProgramData%\Blueteeth` to SYSTEM (`icacls /setowner *S-1-5-18 /T`),
+    because the service's planted-file check only trusts files owned by its own account, SYSTEM or
+    Administrators.
+
+  After installing it runs `blueteeth-service.exe --install-service`, which creates or updates the
+  service: automatic start; restarted by Windows on failure (after 5 s, 10 s and 60 s, the count
+  reset after a day); and permissions (`sc sdset`) that let anyone signed in on the PC start, stop
+  and query it. Then it starts the service. `--uninstall-service` stops and removes it. Windows runs
+  the service with `--service`; without that flag the same program runs as a plain program
+  (development runs).
+- **The window token** lives in `%ProgramData%\Blueteeth Window\window-token`, with `window-port`
+  beside it. Everyone signed in (the Users group) can read that folder; only SYSTEM and
+  Administrators can change it. At each start the service takes the folder over (owner SYSTEM,
+  permissions reset) so no one else keeps rights to it. Any signed-in user may open the window
+  (owner decision). Run as a program, the token is still in `%LOCALAPPDATA%\Blueteeth`; the tray
+  reads whichever file was written last.
+- **The signing key** is in `%ProgramData%\Blueteeth\signing`, inside the private data folder. It
+  moved there from `%LOCALAPPDATA%\Blueteeth\signing` on 2026-12-17. The installer moves it, and the
+  service also moves it at start: as a program, from the user's own folder; as the service, from
+  the one user folder under `C:\Users` that has a key (none if more than one, with a warning).
+- **The service crate**: `windows-service` (Mullvad, MIT OR Apache-2.0; owner approved). The
+  project's own code still has no `unsafe`: the service entry function ignores its raw-pointer
+  arguments instead of using the crate's macro.
+- **Start with Windows**: the service always starts with Windows. The task (on by default) now
+  only means the tray icon at sign-in: it writes the tray's own `Run` value (`HKCU\…\Run`,
+  "Blueteeth tray"), the same one the tray's menu toggles. **The tray no longer starts the service
+  itself** when the Windows service is installed (Windows starts it at boot; if it is stopped,
+  someone stopped it). A development build with no installed service still starts
+  `blueteeth-service.exe` from beside the tray, as before. When the service is installed, the tray
+  menu has a "Service" submenu with "Start the service", "Stop the service" and "Restart the
+  service" (`sc.exe start/stop Blueteeth`, waiting up to 30 s). The post-install checkbox shows the
+  tray icon, run as the original user.
 - **usbip-win2 is bundled, pinned, and installed only if missing** (owner decision, 2026-12-16).
+  It installs the same way as before; devices attach without anyone signed in, because the service
+  is SYSTEM.
   - *Pinned*: `packaging/windows/usbip-win2.lock` names one release (now 0.9.8.1, x64): its URL,
     SHA-256 and the thumbprint of the certificate that signs it. `build-release.ps1` downloads it
     once to `%USERPROFILE%\.cache\blueteeth\downloads\usbip-win2-<version>\` and refuses to build
@@ -86,14 +121,16 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   update data), which the Firmware page writes to a new board (`docs/esp32.md`).
 - **Shortcuts**: Start menu "Blueteeth" runs `blueteeth-tray.exe --open` (opens the window) and "Blueteeth
   tray". The uninstaller stops both programs, removes the `Run` value and the program folder;
-  settings and keys in `%ProgramData%\Blueteeth` and `%LOCALAPPDATA%\Blueteeth` stay (as with the
-  Linux packages), and the uninstaller says where they are.
+  settings and keys in `%ProgramData%\Blueteeth` stay (as with the Linux packages), and the
+  uninstaller says where they are. It runs `--uninstall-service` first.
 - **Icons**: none yet (Windows' default); a `.ico` from the brand mark is for the branding session.
 - **Signing (later, not now)**: sign `blueteeth-service.exe`, `blueteeth-tray.exe` and the setup with
   `signtool` through Inno Setup's `SignTool=` directive (it signs the uninstaller too), with an
   OV/EV code-signing certificate or Azure Trusted Signing, timestamped. Until then SmartScreen
   warns on first run. Release manifests are already signed with the release key
   (`docs/releases.md`); that is independent of Authenticode.
+
+**Not done yet:** Linux still uses the per-user systemd unit. A system unit is a later step.
 
 ## Linux: one .deb, one .rpm
 

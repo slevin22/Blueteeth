@@ -44,6 +44,9 @@ pub const SYSTEM_SID: &str = "S-1-5-18";
 /// The Administrators group.
 pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
+/// The Users group (everyone signed in on this PC).
+pub const USERS_SID: &str = "S-1-5-32-545";
+
 /// Marks a name moved aside as untrusted; such items are never read again.
 #[cfg_attr(not(windows), allow(dead_code))]
 const UNTRUSTED_MARK: &str = ".untrusted-";
@@ -175,6 +178,12 @@ pub fn restrict_folder(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         let sid = windows::user_sid().ok_or("can't tell this user's SID (whoami)")?;
+        // As the service (SYSTEM), what it moves in from a user's folder
+        // (the signing key) becomes SYSTEM's too, or the owner check would
+        // set it aside as planted.
+        if crate::winservice::as_service() {
+            windows::icacls(icacls_owner_args(dir))?;
+        }
         windows::apply(dir, &sid)
     }
     #[cfg(unix)]
@@ -235,6 +244,58 @@ pub fn icacls_protect_args(root: &Path, user_sid: &str) -> Vec<OsString> {
         grant(ADMINISTRATORS_SID),
         "/Q".into(),
     ]
+}
+
+/// The `icacls` arguments that give `root` and everything in it to
+/// SYSTEM, so no one else keeps the rights an owner has.
+#[must_use]
+pub fn icacls_owner_args(root: &Path) -> Vec<OsString> {
+    vec![
+        root.as_os_str().to_owned(),
+        "/setowner".into(),
+        format!("*{SYSTEM_SID}").into(),
+        "/T".into(),
+        "/C".into(),
+        "/Q".into(),
+    ]
+}
+
+/// The `icacls` arguments that make `root` stop inheriting and let SYSTEM
+/// and Administrators change it and everyone signed in read it.
+#[must_use]
+pub fn icacls_readable_args(root: &Path) -> Vec<OsString> {
+    let grant = |sid: &str, rights: &str| OsString::from(format!("*{sid}:(OI)(CI){rights}"));
+    vec![
+        root.as_os_str().to_owned(),
+        "/inheritance:r".into(),
+        "/grant:r".into(),
+        grant(SYSTEM_SID, "F"),
+        grant(ADMINISTRATORS_SID, "F"),
+        grant(USERS_SID, "RX"),
+        "/Q".into(),
+    ]
+}
+
+/// Makes `dir` (created if needed) readable by everyone signed in on this
+/// PC and changeable by SYSTEM and Administrators only: the Windows
+/// service's window-token folder. Anything someone else put there first is
+/// taken over (owner SYSTEM, permissions reset), so they can't keep a way to
+/// change it. Elsewhere nothing changes.
+///
+/// # Errors
+/// Why it couldn't be done.
+pub fn readable_folder(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        windows::icacls(icacls_owner_args(dir))?;
+        windows::icacls(icacls_reset_args(dir))?;
+        windows::icacls(icacls_readable_args(dir))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
 }
 
 /// The SID in `whoami /user /fo csv /nh` output (`"pc\name","S-1-5-…"`).

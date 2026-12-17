@@ -914,10 +914,19 @@ The Network page and node "Connection" setting above are its UI.
 - **Cluster first on the Network page (owner, 2026-12-17, not started).** Next time the window
   changes, the cluster section (servers, key slots, join and remove) moves to the top of the
   Network page.
-- **Tray: start, stop and restart the service (owner, 2026-12-17, not started).** Menu items in
-  the tray, built before the next build; with the boot-time service they control that service.
-- **The service starts at boot, as the system (owner, 2026-12-16, not started).** Today the
-  host service only runs once someone signs in, so nodes and devices wait for a sign-in. It
+- **Which server a device connects through (owner, 2026-12-17, not started).** On the Devices
+  page, each device says which server in the cluster it connects through (with the node), for this
+  server's devices too, not only other servers' ("held by"). With the cluster-first Network page.
+- **Tray: start, stop and restart the service (owner, 2026-12-17, built 2026-12-17).** A "Service"
+  submenu in the tray, shown only when the Windows service is installed: "Start the service"
+  (enabled when it doesn't answer), "Stop the service" and "Restart the service" (enabled when it
+  answers). They run `sc.exe start/stop Blueteeth` and wait up to 30 s.
+- **The service starts at boot, as the system (owner, 2026-12-16, built 2026-12-17 on Windows).**
+  Built: a Windows service named "Blueteeth" (LocalSystem, automatic start, restarted on failure),
+  with the window token in `%ProgramData%\Blueteeth Window\` readable by any signed-in user, the
+  signing key in `%ProgramData%\Blueteeth\signing`, and a per-machine installer (docs/packaging.md).
+  The system unit on Linux is still to do. The text below is the original brief: the host service
+  only ran once someone signed in, so nodes and devices waited for a sign-in. It
   should run as a system service that starts at boot: a Windows service (LocalSystem) instead of
   the sign-in start, and a system unit on Linux instead of the per-user one. To settle when it's
   built: where the window token and data folders live (today per user, `%LOCALAPPDATA%`), how the

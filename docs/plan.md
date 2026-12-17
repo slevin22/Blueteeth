@@ -183,17 +183,28 @@ blueteeth/
 - **Later option (owner request, 2026-12-15): nodes on Wi-Fi instead of USB.** The tunnel protocol already suits it: frames carry their own length and CRC and the receiver resyncs, so the same frames can run over TCP. Open questions to settle first: Wi-Fi/Bluetooth coexistence on the shared CYW43439 antenna (measure M3a capacity and M3b latency with Wi-Fi on), power (a USB charger still needed), pairing the node to the PC securely (TLS or a pre-shared key; the tunnel must not be open to the LAN unauthenticated), and how the service finds nodes (mDNS). Not before v1 works over USB.
 
 ### 4.2 Service (Windows and Linux)
-- One Rust codebase. **Today it runs as the signed-in user, from sign-in, not from boot** (2026-12-16):
-  - **Windows:** `blueteeth-service.exe` is an ordinary program in the user's session, not a Windows service.
+- One Rust codebase. **Built (2026-12-17) on Windows: the service is a Windows service named
+  "Blueteeth", started at boot as LocalSystem** (`service/src/winservice.rs`), so nodes and devices
+  work before anyone signs in. What was chosen from the plan below: the window token and port file
+  are in `%ProgramData%\Blueteeth Window\`, readable by the Users group and changeable only by
+  SYSTEM and Administrators (any signed-in user may open the window; owner decision); the signing
+  key moved into the data folder, `%ProgramData%\Blueteeth\signing`, under the service; the
+  Windows service uses the `windows-service` crate (owner approved). The installer registers the
+  service, and the tray no longer starts it when the service is installed (docs/packaging.md). Run
+  without `--service` it is still an ordinary program (development runs). Linux still uses the
+  per-user unit; a system unit is not built yet. The text below is the plan and reasoning, and the
+  "Today" bullets describe how it ran before 2026-12-17 and how Linux runs now.
+- **Before 2026-12-17 it ran as the signed-in user, from sign-in, not from boot** (2026-12-16):
+  - **Windows:** `blueteeth-service.exe` was an ordinary program in the user's session, not a Windows service.
     The tray icon starts at sign-in from this user's `Run` key (Settings → General → Start with Windows) and
-    starts the service installed beside it if that isn't answering when the tray starts. Nothing runs before someone signs in, and
-    signing out stops it.
+    started the service installed beside it if that wasn't answering when the tray started. Nothing ran before someone signed in, and
+    signing out stopped it.
   - **Linux:** a **systemd user service** (`blueteeth.service` in `/usr/lib/systemd/user/`), enabled for every
     user by the package; attaching as root goes through a separate system unit (docs/packaging.md).
-  - Why: the service needs the user's session for the window token (`%LOCALAPPDATA%\Blueteeth\window-token`,
+  - Why (before the Windows service): the service needed the user's session for the window token (`%LOCALAPPDATA%\Blueteeth\window-token`,
     beside it the `window-port` file), the signing key (`%LOCALAPPDATA%\Blueteeth\signing`), and running
     usbip-win2 so devices attach for that user.
-- **Moving to a Windows service** (running from boot, under its own account) would need:
+- **Moving to a Windows service** (running from boot, under its own account) needed (built 2026-12-17 on Windows):
   - **Token location.** A service account has its own `%LOCALAPPDATA%` (under `C:\Windows\ServiceProfiles\…`
     or `system32\config\systemprofile`), which the tray can't read. The token and port file would move to a
     folder the service writes and only the intended users can read, such as `%ProgramData%\Blueteeth\window`

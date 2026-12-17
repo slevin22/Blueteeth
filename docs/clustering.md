@@ -423,6 +423,20 @@ Known and kept:
 - Wrong join codes from anyone on the network can trip the overall lockout, blocking joins
   and introductions for its duration.
 
+## Asked for next (owner, 2026-12-17)
+
+- **How each node reaches this PC, for clusters.** The window's section on how nodes reach this
+  PC shows each node's links to every server (slot, USB or Wi-Fi, which server holds it).
+- **Down is quiet.** A server or node going away (a laptop closed, a PC asleep) is a quiet status
+  line and a dot, never a large notice or a pop-up; laptops come and go.
+- **Addresses that change.** Servers and nodes keep finding each other when an IP address changes.
+  Nodes already find servers by the signed beacons; server links dial the address saved at join.
+  To do: also find a server by name (DNS), then by mDNS (`_blueteeth._tcp`) when DNS doesn't
+  answer, and learn a member's new address from its beacon.
+- **Servers' addresses editable.** On the Network page, each server in the cluster shows the
+  address it's reached at (IP or host name, and port), and it can be changed there; a name is
+  looked up each time the link is dialled.
+
 ## Build order
 
 1. Firmware: slot record, link version 3, beacon version 2, signed updates by slot, slot

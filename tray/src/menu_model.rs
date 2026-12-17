@@ -11,6 +11,7 @@
 //! ──────────
 //! Open Blueteeth                            the Blueteeth window (also a double click)
 //! Add device…
+//! Service  ▸                              start, stop, restart (installed service only)
 //! ──────────
 //! ✓ Start tray icon with Windows
 //! Quit tray icon                          the service keeps running
@@ -37,6 +38,12 @@ pub enum Action {
     Open,
     /// Open the web page's pairing screen.
     AddDevice,
+    /// Start the Windows service.
+    StartService,
+    /// Stop the Windows service.
+    StopService,
+    /// Restart the Windows service.
+    RestartService,
     /// Turn starting the tray at sign-in on or off.
     ToggleAutostart,
     /// Close the tray icon (not the service).
@@ -83,9 +90,12 @@ pub enum Entry {
 // Constants
 // =============================================================================
 
-const ACTIONS: [(Action, &str); 4] = [
+const ACTIONS: [(Action, &str); 7] = [
     (Action::Open, "open"),
     (Action::AddDevice, "add-device"),
+    (Action::StartService, "service-start"),
+    (Action::StopService, "service-stop"),
+    (Action::RestartService, "service-restart"),
     (Action::ToggleAutostart, "autostart"),
     (Action::Quit, "quit"),
 ];
@@ -190,9 +200,27 @@ pub fn summary(state: &ServiceState, demo: bool) -> String {
     if demo { text + DEMO_SUFFIX } else { text }
 }
 
-/// Every line of the menu, top to bottom.
+/// The Service submenu's lines: Start while the service doesn't answer,
+/// Stop and Restart while it does.
+fn service_entries(state: &ServiceState) -> Vec<Entry> {
+    let up = matches!(state, ServiceState::Running(_));
+    let down = matches!(state, ServiceState::Unreachable);
+    let item = |action, label: &str, enabled| Entry::Item {
+        action,
+        label: label.to_owned(),
+        enabled,
+    };
+    vec![
+        item(Action::StartService, "Start the service", down),
+        item(Action::StopService, "Stop the service", up),
+        item(Action::RestartService, "Restart the service", up),
+    ]
+}
+
+/// Every line of the menu, top to bottom; with `service`, the Windows
+/// service's Start, Stop and Restart.
 #[must_use]
-pub fn build(state: &ServiceState, autostart: bool, demo: bool) -> Vec<Entry> {
+pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -> Vec<Entry> {
     let running = match state {
         ServiceState::Running(status) => Some(status),
         ServiceState::Checking | ServiceState::Unreachable => None,
@@ -210,7 +238,7 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool) -> Vec<Entry> {
         enabled: running.is_some(),
     };
 
-    vec![
+    let mut entries = vec![
         Entry::Info(summary(state, demo)),
         Entry::Separator,
         Entry::Submenu {
@@ -226,6 +254,15 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool) -> Vec<Entry> {
         Entry::Separator,
         item(Action::Open, "Open Blueteeth"),
         item(Action::AddDevice, "Add device…"),
+    ];
+    if service {
+        entries.push(Entry::Submenu {
+            label: "Service".to_owned(),
+            enabled: !matches!(state, ServiceState::Checking),
+            entries: service_entries(state),
+        });
+    }
+    entries.extend([
         Entry::Separator,
         Entry::Check {
             action: Action::ToggleAutostart,
@@ -237,7 +274,8 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool) -> Vec<Entry> {
             label: "Quit tray icon".to_owned(),
             enabled: true,
         },
-    ]
+    ]);
+    entries
 }
 
 // =============================================================================
@@ -321,7 +359,7 @@ mod tests {
 
     #[test]
     fn running_menu_lists_devices_and_nodes() {
-        let menu = build(&ServiceState::Running(Status::demo()), false, false);
+        let menu = build(&ServiceState::Running(Status::demo()), false, false, false);
         assert_eq!(
             info(submenu(&menu, "Devices")),
             [
@@ -348,7 +386,7 @@ mod tests {
             }],
             devices: vec![],
         };
-        let menu = build(&ServiceState::Running(status), false, false);
+        let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(info(submenu(&menu, "Devices")), ["No devices paired yet"]);
         assert_eq!(
             info(submenu(&menu, "Nodes")),
@@ -365,7 +403,7 @@ mod tests {
                 node: Some("S9".to_owned()),
             }],
         };
-        let menu = build(&ServiceState::Running(status), false, false);
+        let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(
             info(submenu(&menu, "Devices")),
             ["Pad: connected through S9"]
@@ -374,8 +412,8 @@ mod tests {
 
     #[test]
     fn unreachable_keeps_items_in_place_and_says_why() {
-        let running = build(&ServiceState::Running(Status::demo()), true, false);
-        let down = build(&ServiceState::Unreachable, true, false);
+        let running = build(&ServiceState::Running(Status::demo()), true, false, false);
+        let down = build(&ServiceState::Unreachable, true, false, false);
         assert_eq!(running.len(), down.len());
         assert!(!enabled(&down, Action::Open));
         assert!(down.contains(&Entry::Item {
@@ -390,5 +428,25 @@ mod tests {
             label: "Start tray icon with Windows".to_owned(),
             checked: true,
         }));
+    }
+
+    #[test]
+    fn the_service_menu_offers_what_fits_and_only_with_the_service() {
+        let without = build(&ServiceState::Unreachable, false, false, false);
+        assert!(
+            !without
+                .iter()
+                .any(|e| matches!(e, Entry::Submenu { label, .. } if label == "Service"))
+        );
+        let down = build(&ServiceState::Unreachable, false, false, true);
+        let items = submenu(&down, "Service");
+        assert!(enabled(items, Action::StartService));
+        assert!(!enabled(items, Action::StopService));
+        assert!(!enabled(items, Action::RestartService));
+        let up = build(&ServiceState::Running(Status::demo()), false, false, true);
+        let items = submenu(&up, "Service");
+        assert!(!enabled(items, Action::StartService));
+        assert!(enabled(items, Action::StopService));
+        assert!(enabled(items, Action::RestartService));
     }
 }

@@ -1,5 +1,6 @@
-; Blueteeth installer for Windows (docs/packaging.md): Inno Setup 6, per user,
-; no admin. Built by packaging\build-release.ps1, which passes:
+; Blueteeth installer for Windows (docs/packaging.md): Inno Setup 6, for the
+; whole PC (administrator approval once): the service is a Windows service that
+; starts at boot as LocalSystem; the tray runs for whoever signs in. Built by packaging\build-release.ps1, which passes:
 ;   /DAppVersion=<service version>  /DStageDir=<folder with the programs,
 ;   licences and firmware\<board>\*.uf2>  /DOutputDir=<where the setup goes>
 ; and, to bundle usbip-win2 (packaging\windows\usbip-win2.lock):
@@ -47,10 +48,13 @@ AppPublisherURL=https://github.com/slevin22/Blueteeth
 AppSupportURL=https://github.com/slevin22/Blueteeth
 AppUpdatesURL=https://github.com/slevin22/Blueteeth/releases
 VersionInfoVersion={#AppVersion}
-; Per user, no admin: %LOCALAPPDATA%\Programs\Blueteeth. Only usbip-win2's own
-; setup, if the user picks it, asks for administrator approval.
-PrivilegesRequired=lowest
+; For the whole PC: Program Files, and the Blueteeth Windows service (registered
+; by blueteeth-service.exe --install-service). Until 2026-12-17 it installed per
+; user in %LOCALAPPDATA%\Programs\Blueteeth; that copy is removed on upgrade.
+PrivilegesRequired=admin
 DefaultDirName={autopf}\Blueteeth
+; The tray's start-up value is the signed-in user's own (HKCU), as its menu's.
+UsedUserAreasWarning=no
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 ArchitecturesAllowed=x64compatible
@@ -74,7 +78,7 @@ CloseApplications=yes
 ; and the uninstaller; build-release.ps1 would sign the two programs first.
 
 [Tasks]
-Name: "autostart"; Description: "Start Blueteeth when I sign in to Windows"; GroupDescription: "Start-up:"
+Name: "autostart"; Description: "Show the Blueteeth tray icon when I sign in (the service itself always starts with Windows)"; GroupDescription: "Start-up:"
 #ifdef UsbipSetup
 Name: "usbip"; Description: "Install usbip-win2 {#UsbipVersion}, which shows Blueteeth's devices in Windows. Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Check: UsbipOffer(0)
 Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an older version is installed). Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Flags: unchecked; Check: UsbipOffer(1)
@@ -117,9 +121,14 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "{#OlderRunValue}";
 Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\blueteeth-tray.exe"""; Tasks: autostart
 
 [Run]
-; The tray starts the service when it doesn't answer (docs/packaging.md).
-Filename: "{app}\blueteeth-tray.exe"; Description: "Start Blueteeth now"; Flags: postinstall nowait skipifsilent
+; Registers (or updates) the Windows service and starts it (docs/packaging.md).
+Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
+Filename: "{app}\blueteeth-tray.exe"; Description: "Show the Blueteeth tray icon now"; Flags: postinstall nowait skipifsilent runasoriginaluser
 Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (needed to attach devices)"; Flags: postinstall shellexec skipifsilent; Check: not UsbipPresent
+
+[UninstallRun]
+; Stops and removes the Windows service before its program goes.
+Filename: "{app}\blueteeth-service.exe"; Parameters: "--uninstall-service"; RunOnceId: "RemoveService"; Flags: runhidden waituntilterminated
 
 [UninstallDelete]
 Type: files; Name: "{app}\usbip-win2-setup.log"
@@ -154,12 +163,14 @@ begin
 #endif
 end;
 
-{ Stops this user's Blueteeth tray and service, so their files can be replaced
-  or removed. }
+{ Stops the Blueteeth service (the Windows service, waiting until it has; a
+  per-user one from before is ended) and the tray, so their files can be
+  replaced or removed. }
 procedure StopBlueteeth;
 var
   Code: Integer;
 begin
+  Exec(ExpandConstant('{sys}\net.exe'), 'stop Blueteeth', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   { The programs' names from before the renames. }
@@ -215,9 +226,57 @@ begin
   Result := (PageID = UsbipMissingPage.ID) and UsbipPresent;
 end;
 
+{ The per-user install from before 2026-12-17, in this user's
+  %LOCALAPPDATA%\Programs\Blueteeth: removed quietly (its uninstaller keeps
+  the data), so only this copy is left. }
+procedure RemovePerUserInstall;
+var
+  Uninstaller: String;
+  Code: Integer;
+begin
+  Uninstaller := ExpandConstant('{localappdata}\Programs\Blueteeth\unins000.exe');
+  if (CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\Blueteeth')) <> 0)
+    and FileExists(Uninstaller) then
+  begin
+    Log('Removing the per-user install in ' + ExtractFileDir(Uninstaller));
+    Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Log('Its uninstaller ended with ' + IntToStr(Code));
+  end;
+end;
+
+{ The data folder and the signing key belong to the service's account now
+  (SYSTEM). The signing key moves from this user's folder into the data
+  folder, and everything in the data folder (made by this user's service
+  until now, and readable only by this user, SYSTEM and Administrators) is
+  handed to SYSTEM, which the service's planted-file check expects. }
+procedure HandOverData;
+var
+  Data, OldSigning, NewSigning: String;
+  Code: Integer;
+begin
+  Data := ExpandConstant('{commonappdata}\Blueteeth');
+  OldSigning := ExpandConstant('{localappdata}\Blueteeth\signing');
+  NewSigning := Data + '\signing';
+  if DirExists(OldSigning) and not DirExists(NewSigning) and DirExists(Data) then
+  begin
+    if RenameFile(OldSigning, NewSigning) then
+      Log('Moved the firmware signing key into ' + NewSigning)
+    else
+      Log('Couldn''t move the firmware signing key; the service moves it at start');
+  end;
+  if DirExists(Data) then
+  begin
+    Exec(ExpandConstant('{sys}\icacls.exe'), '"' + Data + '" /setowner *S-1-5-18 /T /C /Q', '',
+      SW_HIDE, ewWaitUntilTerminated, Code);
+    Log('Data folder handed to SYSTEM (icacls ' + IntToStr(Code) + ')');
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopBlueteeth;
+  RemovePerUserInstall;
+  HandOverData;
   Result := '';
 end;
 
@@ -279,8 +338,8 @@ begin
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin
     Text := 'Blueteeth is removed. Your settings, pairings and keys are kept in ' +
-      ExpandConstant('{commonappdata}') + '\Blueteeth and ' + ExpandConstant('{localappdata}') +
-      '\Blueteeth; delete those folders to remove them too.';
+      ExpandConstant('{commonappdata}') + '\Blueteeth; delete that folder (as an ' +
+      'administrator) to remove them too.';
     { usbip-win2 is left installed: other programs may use it. }
     if UsbipPresent then
       Text := Text + #13#10#13#10 + 'usbip-win2 is still installed; remove it from ' +

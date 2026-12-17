@@ -91,6 +91,9 @@ struct App {
     /// Whether "Open the window when it starts" has been dealt with: once
     /// per tray start, at the first poll the service answers.
     start_handled: bool,
+    /// Whether the Windows service is installed: the menu then has its
+    /// Start, Stop and Restart.
+    service: bool,
 }
 
 // =============================================================================
@@ -186,6 +189,11 @@ fn start_service_if_down(client: &Client) {
     if !cfg!(target_os = "windows") || matches!(client.fetch(), ServiceState::Running(_)) {
         return;
     }
+    // Windows starts the installed service at boot; if it's stopped,
+    // someone stopped it (the menu's Start brings it back).
+    if platform::service_installed() {
+        return;
+    }
     thread::sleep(POLL_INTERVAL);
     if matches!(client.fetch(), ServiceState::Running(_)) {
         return;
@@ -252,7 +260,8 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
 
 impl App {
     fn create_tray(&mut self) -> Result<(), Box<dyn Error>> {
-        let entries = menu_model::build(&self.state, self.autostart, self.options.demo);
+        let entries =
+            menu_model::build(&self.state, self.autostart, self.options.demo, self.service);
         let tray = TrayIconBuilder::new()
             .with_icon(make_icon(IconKind::for_state(&self.state))?)
             .with_tooltip(menu_model::summary(&self.state, self.options.demo))
@@ -271,7 +280,8 @@ impl App {
         let Some(tray) = &self.tray else {
             return Ok(());
         };
-        let entries = menu_model::build(&self.state, self.autostart, self.options.demo);
+        let entries =
+            menu_model::build(&self.state, self.autostart, self.options.demo, self.service);
         tray.set_icon(Some(make_icon(IconKind::for_state(&self.state))?))?;
         tray.set_tooltip(Some(menu_model::summary(&self.state, self.options.demo)))?;
         tray.set_menu(Some(Box::new(make_menu(&entries)?)));
@@ -379,6 +389,18 @@ impl App {
                     error!("couldn't update the tray icon: {e}");
                 }
             }
+            Action::StartService | Action::StopService | Action::RestartService => {
+                let (op, doing) = match action {
+                    Action::StartService => (platform::ServiceOp::Start, "starting"),
+                    Action::StopService => (platform::ServiceOp::Stop, "stopping"),
+                    _ => (platform::ServiceOp::Restart, "restarting"),
+                };
+                info!("{doing} the Blueteeth service");
+                thread::spawn(move || match platform::control_service(op) {
+                    Ok(()) => info!("{doing} the Blueteeth service: done"),
+                    Err(e) => error!("{doing} the Blueteeth service failed: {e}"),
+                });
+            }
             Action::Quit => {
                 self.tray = None; // removes the icon now, not at process exit
                 event_loop.exit();
@@ -465,6 +487,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let _ = menu_proxy.send_event(UserEvent::Menu(event));
     })));
 
+    let service = !options.demo && platform::service_installed();
     let mut app = App {
         client: Arc::new(Client::new(options.port)),
         options,
@@ -476,6 +499,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         synced: false,
         window: WindowMode::default(),
         start_handled: false,
+        service,
     };
     event_loop.run_app(&mut app)?;
     Ok(())

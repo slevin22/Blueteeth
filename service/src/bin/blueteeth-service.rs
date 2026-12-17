@@ -2646,7 +2646,8 @@ fn parse_ids(text: &str) -> Option<(u16, u16)> {
 
 fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     const USAGE: &str = "usage: blueteeth-service [--no-attach] [--stats] [--read-reports] \
-        [--passthrough VID:PID]...";
+        [--passthrough VID:PID]...\n       blueteeth-service --install-service | --uninstall-service \
+        (Windows, elevated)";
     let mut attach = true;
     let mut stats = false;
     let mut read_reports = false;
@@ -2655,6 +2656,8 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-attach" => attach = false,
+            // Running as the Windows service (handled in main).
+            "--service" => {}
             "--stats" => stats = true,
             "--read-reports" => read_reports = true,
             "--passthrough" => {
@@ -2839,8 +2842,27 @@ fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let first = std::env::args().nth(1);
+    // As the Windows service, before any path that depends on it is read.
+    if first.as_deref() == Some("--service") {
+        blueteeth::winservice::mark_as_service();
+    }
     let logs = Arc::new(LogRing::default());
     Capture::install(logs.clone())?;
+    match first.as_deref() {
+        Some("--install-service") => {
+            let exe = std::env::current_exe()?;
+            blueteeth::winservice::install(&exe)?;
+            info!("the Blueteeth service is installed and running");
+            return Ok(());
+        }
+        Some("--uninstall-service") => {
+            blueteeth::winservice::uninstall()?;
+            info!("the Blueteeth service is removed");
+            return Ok(());
+        }
+        _ => {}
+    }
     // Before anything in the data folders is read or written: folders from
     // before the rename to Blueteeth move to their new names (docs/rename.md).
     blueteeth::migrate::run_default()?;
@@ -2859,6 +2881,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         return make_signing_key(copy);
     }
+    if blueteeth::winservice::as_service() {
+        return blueteeth::winservice::run(Box::new(move || {
+            serve(logs.clone()).map_err(|e| e.to_string())
+        }))
+        .map_err(Into::into);
+    }
+    serve(logs)
+}
+
+/// The service itself: until Windows asks the service to stop
+/// ([`blueteeth::winservice::stopping`]), or for ever when run as a
+/// program.
+fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     // Before anything in the data folder is read or written.
     blueteeth::private_files::protect_data_folder();
     let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
@@ -2903,12 +2938,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     info!("Blueteeth service running; waiting for nodes");
     let active = ActiveNodes::default();
     let mut listening = WifiListening::default();
-    loop {
+    while !blueteeth::winservice::stopping() {
         update_wifi_listener(&mut listening, &server, &options, &active);
         start_new_nodes(&server, &options, &active);
         start_serial_nodes(&server, &options, &active);
         thread::sleep(NODE_SCAN_INTERVAL);
     }
+    info!("Blueteeth service stopping");
+    Ok(())
 }
 
 // =============================================================================

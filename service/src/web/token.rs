@@ -50,9 +50,15 @@ pub fn generate() -> String {
 
 /// Where the token file goes: `%LOCALAPPDATA%\Blueteeth\window-token` on
 /// Windows (as the tray expects), `~/.local/share/blueteeth/window-token`
-/// elsewhere.
+/// elsewhere. As the Windows service (LocalSystem), in
+/// [`SERVICE_DIR`] under `%ProgramData%` instead, where everyone signed in
+/// can read it (the window is theirs too; owner, 2026-12-17).
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
+    if cfg!(windows) && crate::winservice::as_service() {
+        let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
+        return Some(PathBuf::from(base).join(SERVICE_DIR).join("window-token"));
+    }
     if cfg!(windows) {
         let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
         Some(PathBuf::from(base).join("Blueteeth").join("window-token"))
@@ -71,6 +77,10 @@ pub fn port_path(path: &Path) -> PathBuf {
 
 /// [`port_path`]'s name.
 pub const PORT_FILE: &str = "window-port";
+
+/// The Windows service's token folder, under `%ProgramData%` (the data
+/// folder itself is private to the service).
+pub const SERVICE_DIR: &str = "Blueteeth Window";
 
 /// Writes `port` to [`port_path`] beside the token at `path`, as a private
 /// file ([`crate::private_files::write_private`]).
@@ -92,7 +102,11 @@ pub fn write_port(path: &Path, port: u16) -> io::Result<()> {
 /// Any I/O error.
 pub fn write(path: &Path, token: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        crate::private_files::create_dir(dir)?;
+        if crate::winservice::as_service() {
+            crate::private_files::readable_folder(dir).map_err(io::Error::other)?;
+        } else {
+            crate::private_files::create_dir(dir)?;
+        }
     }
     crate::private_files::write_private(path, format!("{token}\n").as_bytes())
 }

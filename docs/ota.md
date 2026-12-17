@@ -314,8 +314,9 @@ any image, older ones included. From 0.11.13 the node also checks a signature an
 
 **Keys.** One ECDSA P-256 key pair per PC that builds and sends firmware:
 
-- private: `%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.key` (the 32-byte scalar; the
-  folder is made usable by this user, SYSTEM and Administrators only, `icacls` by SID; on
+- private: `%ProgramData%\Blueteeth\signing\firmware-signing.key` (the 32-byte scalar; moved
+  there from `%LOCALAPPDATA%\Blueteeth\signing` on 2026-12-17; the folder is inside the private
+  data folder, usable by SYSTEM and Administrators only, `icacls` by SID; on
   Linux/macOS `~/.local/share/blueteeth/signing/`, 0700/0600). Made once, never replaced, never
   logged.
 - public: `firmware-signing.pub` beside it, and a copy in `firmware/signing/firmware-signing.pub`
