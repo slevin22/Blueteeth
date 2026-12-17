@@ -249,6 +249,8 @@ pub struct Rooms {
     /// Other servers' nodes that reported here (this server chooses for
     /// the cluster): their server, how they were, and when last heard.
     remote: BTreeMap<String, (String, NodeView, Instant)>,
+    /// `CONNECT`s given up on since the last look: device and node.
+    gave_up: Vec<(Address, String)>,
 }
 
 /// How long another server's node counts as there after its last report.
@@ -472,14 +474,18 @@ impl Rooms {
         views: &BTreeMap<String, NodeView>,
     ) -> Vec<Decided> {
         let mut out = Vec::new();
-        let Self { devices, nodes, .. } = self;
+        let Self {
+            devices,
+            nodes,
+            gave_up,
+            ..
+        } = self;
         for (address, device) in devices {
-            if device
+            if let Some(pending) = device
                 .pending
-                .as_ref()
-                .is_some_and(|p| now.saturating_duration_since(p.sent) >= CONNECT_GIVE_UP)
+                .take_if(|p| now.saturating_duration_since(p.sent) >= CONNECT_GIVE_UP)
             {
-                device.pending = None;
+                gave_up.push((*address, pending.node));
             }
             let due = device.burst.as_ref().is_some_and(|b| {
                 now.saturating_duration_since(b.started) >= rules.window
@@ -629,6 +635,11 @@ impl Rooms {
         let device = self.devices.entry(address).or_default();
         device.handoff_at = Some(now);
         push_event(device, "handoff", node, Some(rssi), seconds, now);
+    }
+
+    /// The `CONNECT`s given up on since the last call: device and node.
+    pub fn take_gave_up(&mut self) -> Vec<(Address, String)> {
+        std::mem::take(&mut self.gave_up)
     }
 
     /// Another server's node reported (this server chooses for the
@@ -940,11 +951,21 @@ impl Shared {
         self.identity_tick(now);
         let rules = self.room_rules();
         let views = self.node_views();
-        let (decided, next) = {
+        let (decided, gave_up, next) = {
             let mut rooms = self.rooms();
             let decided = rooms.tick(now, &rules, &views);
-            (decided, rooms.next_due(&rules))
+            (decided, rooms.take_gave_up(), rooms.next_due(&rules))
         };
+        for (address, node) in gave_up {
+            let name = views
+                .get(&node)
+                .map_or_else(|| node.clone(), |v| v.name.clone());
+            info!(
+                "rooms: {} didn't connect through {name} within {} s, and the node said nothing; given up",
+                self.device_label(&address),
+                CONNECT_GIVE_UP.as_secs()
+            );
+        }
         for decision in decided {
             self.carry_out(&decision, &views);
         }
@@ -1641,6 +1662,10 @@ mod tests {
             Some("B"),
             "kept: A isn't 6 dB better"
         );
+        // A CONNECT nobody answers is given up on, and said.
+        assert!(rooms.take_gave_up().is_empty());
+        rooms.tick(later + CONNECT_GIVE_UP, &r, &all);
+        assert_eq!(rooms.take_gave_up(), vec![(PAD, "B".to_owned())]);
         // A server's node that stopped reporting drops out.
         assert!(rooms
             .remote_views(later + REMOTE_NODE_FRESH + Duration::from_secs(1))
