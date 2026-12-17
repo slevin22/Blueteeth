@@ -19,7 +19,7 @@ list=$(git rev-parse --git-path private-details.txt)
 # E-mail addresses other than example, .invalid and the known ones; home
 # folders other than the examples' "you".
 emails='[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|io|dev|me|blue|edu|gov|uk|ca)\b'
-emails_ok='@example\.(com|net|org)|noreply@anthropic\.com|contact@bluekitchen-gmbh\.com|contact@georgerobotics\.com|vadimgrn@gmail\.com'
+emails_ok='@example\.(com|net|org)|noreply@anthropic\.com|contact@bluekitchen-gmbh\.com|contact@georgerobotics\.com|vadimgrn@gmail\.com|@[u]sers[.]noreply[.]github[.]com'
 homes='([Uu]sers(\\\\|\\|/)|/home/)[A-Za-z0-9._-]+'
 homes_ok='([Uu]sers(\\\\|\\|/)|/home/)(you|x|user|me|build|builder|blueteeth|roambt|roamba|Public)$'
 
