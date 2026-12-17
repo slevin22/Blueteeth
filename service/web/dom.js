@@ -134,12 +134,25 @@ export function group({ label, options, value, onPick, disabled, view }) {
     options.map(([v, l, why]) => h('button', { type: 'button', 'aria-pressed': v === value, disabled: !!disabled || !!why, title: why || null, onclick: () => onPick(v) }, l)));
 }
 
+// The slider being moved: { id, value }. The page is rebuilt every second, also during a drag, and morph() keeps
+// the old elements: so the number is found by its id, and a rebuild shows this value rather than the saved one.
+let sliding = null;
+
 export function slider({ id, label, min, max, step, value, fmt, onCommit, disabled }) {
-  const out = h('span', { class: 'mono val', id: id + '-out' }, fmt(value));
+  const moving = sliding && sliding.id === id;
+  const out = h('span', { class: 'mono val', id: id + '-out' }, fmt(moving ? sliding.value : value));
   const input = h('input', {
     id, type: 'range', min, max, step: step || 1, value, 'aria-label': label, disabled: !!disabled,
-    oninput: (e) => { out.textContent = fmt(Number(e.target.value)); },
-    onchange: (e) => onCommit(Number(e.target.value)),
+    oninput: (e) => {
+      const v = Number(e.target.value);
+      sliding = { id, value: v };
+      const shown = document.getElementById(id + '-out');
+      if (shown) shown.textContent = fmt(v);
+    },
+    onchange: (e) => { sliding = null; onCommit(Number(e.target.value)); },
+    // Moved and put back where it was: no change event comes.
+    onpointerup: () => { setTimeout(() => { if (sliding && sliding.id === id) sliding = null; }); },
+    onblur: () => { if (sliding && sliding.id === id) sliding = null; },
   });
   return h('div', { class: 'slider' }, input, out);
 }
