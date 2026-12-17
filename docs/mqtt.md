@@ -90,6 +90,13 @@ A forgotten device's configs and state are cleared (empty retained messages). De
 while the service was off are cleared the next time it connects. Turning discovery off removes
 Blueteeth's entities from Home Assistant.
 
+### To do (owner, 2026-12-17)
+
+- **A fixed hub name.** The hub is "Blueteeth" (not "Blueteeth on <computer>"), so its name
+  doesn't change when another server takes over, with a "Connected through" sensor naming the
+  server connected to the broker now.
+- **A "Server" sensor on each node and device,** naming the server that holds it.
+
 ## Security
 
 - **Never published:** keys, Wi-Fi passwords or network names, the window token, join codes,
