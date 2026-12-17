@@ -160,7 +160,10 @@ const tasks=[
 ['done','Clustering on the real PCs: both run the new build; DESK-PC has key slot 1 and filled it on the Wi-Fi Pico'],
 ['done','Fixed a service hang: the sharing thread and the window waited on each other'],
 ['wait','Failover with a Wi-Fi node'],
-['now','The service starts at boot as a Windows service; the tray starts, stops and restarts it'],
+['done','The service starts at boot as a Windows service; the tray starts, stops and restarts it (installer built)'],
+['done','Fixed: a server joining could replace the cluster\'s per-server defaults'],
+['wait','Install the new build on this PC and DESK-PC (administrator approval)'],
+['wait','Next for clusters: Network page cluster first, device shows its server, node reach per server, quiet down notices, address changes (DNS, mDNS), editable server addresses'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['wait','Later: a joined computer shows offline while it plays devices (bug, fixed by clustering)'],
 ['wait','Later: separate Blueteeth server and client installers'],
@@ -191,6 +194,8 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['3955418','Windows service at boot; tray service controls'],
+['e63b2e5','Joining never replaces the cluster defaults'],
 ['3bf3fd6','Fix a hang between sharing and the window'],
 ['c69902e','Security review fixes for clusters'],
 ['1f56b7c','Only node actions run for another server'],
