@@ -47,6 +47,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(250);
 /// How often main checks the round trip.
 const PING_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the share digest is sent on a link (clusters), to repair
+/// anything missed.
+const DIGEST_INTERVAL: Duration = Duration::from_secs(60);
 /// A link that brings nothing for this long is closed.
 const SILENCE: Duration = Duration::from_secs(5);
 /// The largest payload main takes, as a node says it in `HELLO`.
@@ -133,6 +136,8 @@ pub(crate) fn run(
         match net::connect_as_node(address, &serial, &key) {
             Ok((reader, writer, stream)) => {
                 generation += 1;
+                // A new connection: its share messages start afresh.
+                hub.sharing().forget_link(id, true);
                 backoff = FIRST_BACKOFF;
                 debug!("computers: connected to {id} at {address}");
                 let result = session(hub, id, generation, (reader, writer), rx, tx, stop);
@@ -199,6 +204,8 @@ fn write(
 ) -> Result<(), String> {
     let mut synced: Option<u64> = None;
     let mut next_ping = Instant::now() + PING_INTERVAL;
+    // The share digest goes when synced, then every minute (clusters).
+    let mut next_digest: Option<Instant> = None;
     let send = |writer: &mut LinkWriter, message: &Message| {
         writer.send(message).map_err(|e| e.to_string())
     };
@@ -216,6 +223,12 @@ fn write(
                 },
             )?;
             next_ping = now + PING_INTERVAL;
+        }
+        if next_digest.is_some_and(|at| now >= at) {
+            for part in hub.sharing().greeting() {
+                send(writer, &part)?;
+            }
+            next_digest = Some(now + DIGEST_INTERVAL);
         }
         let item = match rx.recv_timeout(TICK) {
             Ok(item) => item,
@@ -247,10 +260,16 @@ fn write(
                 }
                 if synced.is_none() {
                     hub.set_state(id, LinkState::Connected);
+                    next_digest = Some(Instant::now());
                 }
                 synced = Some(covered);
             }
             Out::Control(g, message) if g == generation => send(writer, &message)?,
+            Out::Share(message) => {
+                if synced.is_some() {
+                    send(writer, &message)?;
+                }
+            }
             Out::Closed(g) if g == generation => return Err("the link closed".into()),
             Out::Stop => return Ok(()),
             Out::Pong(..) | Out::Sync(_) | Out::Control(..) | Out::Closed(_) => {} // an old link's
@@ -291,6 +310,12 @@ fn read(
             Ok(Message::Pong { cookie, .. }) => {
                 let round_trip = micros_since(start).wrapping_sub(cookie);
                 hub.round_trip(id, u64::from(round_trip));
+                None
+            }
+            Ok(message @ Message::Share { .. }) => {
+                for reply in hub.share_in(id, true, &message) {
+                    let _ = tx.send(Out::Control(generation, reply));
+                }
                 None
             }
             Ok(Message::Error {

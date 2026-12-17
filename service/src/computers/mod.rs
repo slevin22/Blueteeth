@@ -47,6 +47,7 @@ use crate::web::settings::Config;
 
 pub mod join;
 pub mod peer;
+pub mod sharing;
 
 pub use join::{is_computer_id, JoinCode, JoinDesk, JoinError};
 
@@ -112,6 +113,8 @@ pub(crate) enum Out {
     Control(u64, Message),
     /// The reader of connection `.0` stopped.
     Closed(u64),
+    /// A share message part (clusters): sent once the link is synced.
+    Share(Message),
     /// The computer was removed: stop.
     Stop,
 }
@@ -195,6 +198,10 @@ struct Inner {
     rights: Vec<([u8; 6], Instant)>,
     /// Whether peer threads may start (not in tests that don't want them).
     running: bool,
+    /// At start, before linking both ways: only computers using this one
+    /// (it was joined to a main). Such a computer adopts the cluster's
+    /// settings when sharing starts.
+    joined_only: bool,
     /// The port this computer's node listener is on: where a computer that
     /// joined this one is dialled back (`network.port`, the same default
     /// on every computer).
@@ -220,6 +227,8 @@ pub struct Computers {
     /// The last [`Route::token`] handed out.
     tokens: AtomicU64,
     grace_ms: AtomicU64,
+    /// The shared settings (clusters).
+    sharing: sharing::Sharing,
 }
 
 // =============================================================================
@@ -334,6 +343,7 @@ impl Default for Computers {
             seq: AtomicU64::new(0),
             tokens: AtomicU64::new(0),
             grace_ms: AtomicU64::new(5000),
+            sharing: sharing::Sharing::default(),
         }
     }
 }
@@ -378,6 +388,7 @@ impl Computers {
             }
         }
         inner.keys = keys;
+        inner.joined_only = !inner.used_by.is_empty() && inner.joined.is_empty();
         Self::both_ways(&mut inner);
         if inner.id.is_empty() {
             match join::new_computer_id() {
@@ -438,6 +449,68 @@ impl Computers {
             }
         }
         Self::save(inner);
+    }
+
+    /// Starts sharing the settings with the other computers (see
+    /// [`sharing`]): the table in `files` (data folder, secrets folder),
+    /// the settings through `io`, and a thread that stamps local changes
+    /// every second and sends them on. Run after [`Computers::start`].
+    pub fn start_sharing(
+        self: &Arc<Self>,
+        files: Option<(std::path::PathBuf, std::path::PathBuf)>,
+        io: Box<dyn sharing::SettingsIo>,
+    ) {
+        let (id, adopting) = {
+            let inner = self.inner();
+            (inner.id.clone(), inner.joined_only)
+        };
+        if !is_computer_id(&id) || self.sharing.started() {
+            return;
+        }
+        self.sharing.start(&id, files, io, adopting);
+        let hub = self.clone();
+        let spawned = thread::Builder::new()
+            .name("sharing".into())
+            .spawn(move || loop {
+                let parts = hub.sharing.tick(sharing::now_ms());
+                hub.share_out(&parts, None);
+                thread::sleep(Duration::from_secs(1));
+            });
+        if let Err(e) = spawned {
+            warn!("sharing: can't start its thread: {e}");
+        }
+    }
+
+    /// The shared settings.
+    #[must_use]
+    pub fn sharing(&self) -> &sharing::Sharing {
+        &self.sharing
+    }
+
+    /// Sends share message parts to every linked computer but `except`.
+    pub(crate) fn share_out(&self, parts: &[Message], except: Option<&str>) {
+        if parts.is_empty() {
+            return;
+        }
+        let inner = self.inner();
+        for (id, peer) in &inner.joined {
+            if Some(id.as_str()) == except {
+                continue;
+            }
+            for part in parts {
+                let _ = peer.tx.send(Out::Share(part.clone()));
+            }
+        }
+    }
+
+    /// A share message part from computer `id`, on the connection this
+    /// computer dialled (`dialled`) or the one it took: passes on what it
+    /// changed to the others, and returns what to send back on the same
+    /// connection.
+    pub fn share_in(&self, id: &str, dialled: bool, part: &Message) -> Vec<Message> {
+        let received = self.sharing.receive(id, dialled, part);
+        self.share_out(&received.pass_on, Some(id));
+        received.replies
     }
 
     /// The port this computer's node listener is on (see `listen_port`).
@@ -929,6 +1002,8 @@ impl Computers {
                 inner.used_by.insert(id.clone(), name);
                 Self::save(&inner);
                 drop(inner);
+                // It takes the cluster's settings (clusters).
+                self.sharing.join_cluster();
                 // Both ways (clusters): link back to it, on the port it
                 // gave.
                 let port = *lock(&offered_port);
@@ -982,6 +1057,8 @@ impl Computers {
         };
         Self::save(&inner);
         drop(inner);
+        self.sharing.forget_link(id, true);
+        self.sharing.forget_link(id, false);
         self.bump();
         Some(removed)
     }

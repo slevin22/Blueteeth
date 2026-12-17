@@ -1575,6 +1575,14 @@ fn run_session(
     let mut routes_epoch = options.shared.computers().epoch();
     // A main computer connected as a node: no node actions for it.
     let computer = options.shared.is_computer_link(node);
+    if computer {
+        // A new connection: its share messages start afresh.
+        options
+            .shared
+            .computers()
+            .sharing()
+            .forget_link(node, false);
+    }
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -1848,6 +1856,12 @@ fn run_session(
             Err(e) => Err(e),
         };
         match message {
+            // Sharing between computers (clusters): answered on this link.
+            Ok(message @ Message::Share { .. }) if computer => {
+                for reply in options.shared.computers().share_in(node, false, &message) {
+                    let _ = outputs.send(reply);
+                }
+            }
             Ok(Message::Hello(hello)) => {
                 let event = options.shared.model().node_hello(
                     node,
@@ -2832,6 +2846,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
     shared.load_identity(options.keys.as_ref().map(|k| k.dir().join(IDENTITY_FILE)));
     shared.start_computers(options.keys.clone());
+    shared.start_sharing(options.keys.as_ref().map(|keys| keys.dir().to_path_buf()));
     ensure_signing_key(&shared);
     host_us(); // starts the clock
     start_window(&shared);
@@ -3585,6 +3600,7 @@ mod tests {
                 .patch_settings(&json!({"network": {"wifi_nodes": wifi_nodes}}))
                 .unwrap();
             options.shared.start_computers(Some(keys.clone()));
+            options.shared.start_sharing(None);
             let (server, active) = (Server::new(), ActiveNodes::default());
             let handler = {
                 let options = options.clone();
@@ -3793,6 +3809,27 @@ mod tests {
                 .node_link(&desk_id)
                 .is_some_and(|(link, firmware)| link == Link::Computer && firmware.is_some())
         });
+
+        // Clusters: settings changed on either computer reach the other.
+        main.shared()
+            .config()
+            .patch_settings(&json!({"controllers": {"rumble": 37}}))
+            .unwrap();
+        wait_until("main's setting on the desk", || {
+            desk.shared().config().settings.controllers.rumble == 37
+        });
+        desk.shared()
+            .config()
+            .patch_settings(&json!({"players": {"on_leave": "close"}}))
+            .unwrap();
+        wait_until("the desk's setting on main", || {
+            main.shared().config().settings.players.on_leave == "close"
+        });
+        assert_eq!(
+            desk.shared().config().settings.controllers.rumble,
+            37,
+            "main's change kept"
+        );
 
         // The DS4 plays on the desk; a node brings it to main.
         let dev = ds4();

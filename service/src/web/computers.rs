@@ -100,6 +100,40 @@ impl Shared {
         self.computers.start(keys);
     }
 
+    /// Starts sharing the settings with the other computers of the
+    /// cluster (`crate::computers::sharing`): the table in the data folder
+    /// and `secrets` (`None`: in memory only). Run after
+    /// [`Shared::start_computers`].
+    pub fn start_sharing(self: &Arc<Self>, secrets: Option<std::path::PathBuf>) {
+        let files = crate::private_files::data_folder().zip(secrets);
+        let io = SharedSettings(Arc::downgrade(self));
+        self.computers.start_sharing(files, Box::new(io));
+    }
+
+    /// Replaces the settings with `next` from another computer: saved, and
+    /// applied as a change from the window would be.
+    fn settings_from_cluster(&self, next: Config) {
+        if let Some(path) = &self.config_path {
+            if let Err(e) = next.save(path) {
+                warn!("sharing: can't save {}: {e}", path.display());
+                return;
+            }
+        }
+        let mut config = self.config();
+        if *config == next {
+            return;
+        }
+        let before = std::mem::replace(&mut *config, next).settings.roaming;
+        self.player_rules_changed(&config);
+        drop(config);
+        info!("sharing: settings changed on another computer");
+        self.presentation_changed();
+        self.handoff_choices_changed();
+        if before != self.config().settings.roaming {
+            self.roaming_changed(&before);
+        }
+    }
+
     /// Whether `serial` is a main computer connected as a node, rather
     /// than a node.
     #[must_use]
@@ -227,6 +261,24 @@ impl Shared {
                     device["plays_on_name"] = json!(self.computers.name_of(&id));
                 }
             }
+        }
+    }
+}
+
+/// The window's settings, as the sharing reads and writes them.
+struct SharedSettings(std::sync::Weak<Shared>);
+
+impl computers::sharing::SettingsIo for SharedSettings {
+    fn read(&self) -> Config {
+        self.0
+            .upgrade()
+            .map(|shared| shared.config().clone())
+            .unwrap_or_default()
+    }
+
+    fn write(&self, next: Config) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.settings_from_cluster(next);
         }
     }
 }

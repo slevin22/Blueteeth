@@ -237,6 +237,23 @@ every item it holds that the others don't, instead of reviving them; the window 
   and `identity.bin` become the starting table (stamped with that moment), and the old files are
   kept as they are, unused, for going back.
 
+**As built (2026-12-17, `service/src/computers/sharing.rs`).**
+
+- Every second each server compares its settings file with the table and stamps what changed
+  (also just before taking changes from another server, so an edit not yet stamped is never
+  undone by one); the changes go to every linked server at once. Share messages travel on
+  both connections of a pair; a digest is sent when a link syncs and every 60 s.
+- **Adopting:** a server that joins a cluster takes the cluster's settings: it drops its own
+  items and publishes nothing of its own until it has caught up once from a server already in
+  it. In a pair joined before clusters, the joined computer is the one that adopts.
+- **Kept on each server until per-server overrides are built:** all of General and MQTT, and
+  Network's Wi-Fi nodes, discovery, port and phone access, and Advanced's USB/IP and window
+  ports, log detail, log days, firmware file and update address.
+- **"This PC"** (`this` in the default computer and a device's computer) is shared as the
+  server's id and read back as `this` on that server.
+- Not yet shared: pairings (the bonds master copy) and the shared Bluetooth identity; the slot
+  table and member list items.
+
 **Mixed versions.** Every share message carries a sharing version. A server keeps and passes on
 items it doesn't understand, untouched, so a newer server's settings survive an older one. A
 server whose sharing version is too old for the cluster is told so, and its window and the
