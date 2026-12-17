@@ -185,6 +185,10 @@ const tasks=[
 ['wait','Later: "Sign in on this PC too" (SAML left out)'],
 ['done','The service chooses a room sooner and no longer skips a node after one miss'],
 ['done','Pairing again no longer loses a working pairing (not yet tried on a controller)'],
+['done','Blueteeth\'s own sign-in accounts, beside LDAP and OpenID Connect'],
+['done','A node on USB has no home server: it stays with its PC'],
+['done','Pairing works the same from every PC\'s window, with every node of the cluster; each PC remembers its picked node'],
+['done','The search list groups controllers and other devices, and rows no longer jump around'],
 ['done','Blueteeth clients: play controllers and run their nodes, manage nothing'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['done','One installer that asks Server or client'],
@@ -218,6 +222,10 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['22b5031','Every window pairs through every node of the cluster'],
+['721991a','Pairing messages name the node'],
+['76a6625','Blueteeth\'s own sign-in accounts'],
+['8007401','A node on USB has no home server'],
 ['26c1a5d','Sign in other devices with an LDAP account'],
 ['3665385','Pairing again keeps the old pairing until the new one works'],
 ['d6b13f5','Rooms chosen as soon as every node has reported'],
