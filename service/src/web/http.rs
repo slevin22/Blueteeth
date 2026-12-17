@@ -1738,9 +1738,18 @@ mod tests {
             "POST",
             "/api/v1/computers",
             &[AUTH],
-            r#"{"code":"KQ7M-2XPA-9RTV-HC4D-W8NB","address":"pc.example"}"#,
+            r#"{"code":"KQ7M-2XPA-9RTV-HC4D-W8NB","address":"pc.invalid"}"#,
         );
-        assert_eq!(answer(w.handle(&host)).status, 400);
+        let not_found = answer(w.handle(&host));
+        assert_eq!(not_found.status, 409, "a name is looked up");
+        assert!(String::from_utf8_lossy(&not_found.body).contains("No server called pc.invalid"));
+        let not_a_name = request(
+            "POST",
+            "/api/v1/computers",
+            &[AUTH],
+            r#"{"code":"KQ7M-2XPA-9RTV-HC4D-W8NB","address":"desk pc"}"#,
+        );
+        assert_eq!(answer(w.handle(&not_a_name)).status, 400);
         let gone = request("DELETE", "/api/v1/computers/RC00112233445566", &[AUTH], "");
         assert_eq!(answer(w.handle(&gone)).status, 404);
         let stranger = request("POST", "/api/v1/computers/join-code", &[], "");
