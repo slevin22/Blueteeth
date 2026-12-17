@@ -61,7 +61,6 @@ static uint32_t               ota_next;
 static uint8_t                ota_hash[32];
 static uint8_t                ota_version[3];
 static bool                   ota_older;
-static uint8_t                ota_signature[FW_SIGN_SIGNATURE_SIZE];
 
 static btstack_timer_source_t ota_trial_timer;
 static btstack_timer_source_t ota_watchdog_timer;
@@ -261,7 +260,6 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
     if (status == OTA_READY_OK) {
         memcpy(ota_hash, payload + 4, sizeof ota_hash);
         memcpy(ota_version, payload + 36, sizeof ota_version);
-        memcpy(ota_signature, payload + OTA_BEGIN_UNSIGNED_SIZE, sizeof ota_signature);
         ota_older  = older;
         ota_active = true;
         ota_next   = 0;
@@ -332,9 +330,12 @@ uint8_t ota_on_end(void)
         printf("[ota] image hash doesn't match; not restarting\n");
         return OTA_DONE_BAD_HASH;
     }
-    if (!ota_version_allowed(ota_version, ota_older) ||
-        !fw_sign_verify(FW_SIGNING_PUBLIC_KEY, ota_version, ota_size, hash, ota_signature)) {
-        printf("[ota] image not signed by this node's key; not restarting\n");
+    // The signature was checked in ota_on_begin(), over this version, size and
+    // hash, and the image has just matched that hash: it is the signed one.
+    // Not checked again: with Wi-Fi and Bluetooth on, the check ran out of
+    // memory here and good updates were refused.
+    if (!ota_version_allowed(ota_version, ota_older)) {
+        printf("[ota] image too old for this node; not restarting\n");
         return OTA_DONE_BAD_SIGNATURE;
     }
     esp_app_desc_t description;

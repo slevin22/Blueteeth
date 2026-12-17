@@ -84,7 +84,10 @@ CONFIG_ESP_WIFI_MGMT_SBUF_NUM=12
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n
 CONFIG_ESP_WIFI_NVS_ENABLED=n
-CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2920
+# Also sets how many frames may wait for the PC's acknowledgement (4 per
+# segment of buffer): at 2920 the node dropped a fifth of a controller's
+# reports on a weak link.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
 CONFIG_LWIP_TCP_WND_DEFAULT=2920
 # The controller's list of LE advertisers already reported in a scan.
 CONFIG_BTDM_SCAN_DUPL_CACHE_SIZE=40

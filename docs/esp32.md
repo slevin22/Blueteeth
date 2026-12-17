@@ -57,10 +57,13 @@ PSRAM (WROVER) is not used, so it neither helps nor hurts.
   to 8 devices at once, but more than one at once hasn't been tried.
 - **One radio for Wi-Fi and Bluetooth.** As on the Pico, but the ESP32 squeezes Wi-Fi harder:
   with a controller connected and Wi-Fi under heavy load, some reports came 50–100 ms late.
-  On USB the Wi-Fi radio is off, so this matters only for nodes on Wi-Fi.
+  On USB the Wi-Fi radio is off, so this matters only for nodes on Wi-Fi. On a weak network
+  (-76 dBm) with an Xbox controller, 0.11.34 dropped about 20% of its frames; 0.11.35, with a
+  larger send queue (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), about 3% in a 13 s run.
 - **The link over USB is a serial port**, through the board's USB-serial chip: 115200 baud on
-  the ATOM U, so about 11 KB/s. Plenty for controllers; an update over USB takes about
-  2.5 minutes. FTDI chips also hold small packets for up to 16 ms; the node pads each frame to
+  the ATOM U, so about 11 KB/s. An Xbox controller in use (67 reports/s) takes about a third
+  of it, so two should fit; a controller sending 250 reports/s (a DualSense) would not. An
+  update takes about 2.5 minutes (about 1 over Wi-Fi). FTDI chips also hold small packets for up to 16 ms; the node pads each frame to
   a full USB packet so they go at once.
 - **The ATOM U's serial path** garbles anything faster than 115200, and even at 115200 about
   one frame in a thousand arrives damaged under load. A damaged frame is dropped and, where it

@@ -2849,6 +2849,62 @@ mod tests {
     }
 
     #[test]
+    fn weak_devices_are_handed_off_only_while_another_node_could_take_them() {
+        use crate::tunnel::message::{setting, NodeSetting};
+        use crate::web::model::Link;
+        use std::sync::mpsc::{channel, Receiver};
+
+        let mut config = Config::default();
+        config.settings.roaming.handoff = true;
+        let shared = Arc::new(Shared::new(config, None, Arc::new(LogRing::default())));
+        let connect = |serial: &str| {
+            let (tx, rx) = channel();
+            shared.node_attached(serial, tx);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, [0, 11, 18], 1, 8);
+            shared.radio_hello(serial, [0, 11, 18]);
+            rx
+        };
+        // The hand-off level last sent, if any was.
+        let sent = |rx: &Receiver<Message>| -> Option<NodeSetting> {
+            rx.try_iter()
+                .filter_map(|m| match m {
+                    Message::NodeSettings(list) => {
+                        list.into_iter().find(|s| s.key == setting::HANDOFF_BELOW)
+                    }
+                    _ => None,
+                })
+                .last()
+        };
+        let level = |value| NodeSetting::byte(setting::HANDOFF_BELOW, value);
+        let says = |serial: &str, value| {
+            assert!(shared
+                .radio_message(serial, Message::NodeSettings(vec![level(value)]))
+                .is_none());
+        };
+
+        let a = connect("A");
+        says("A", 0xB0);
+        assert_eq!(sent(&a), Some(level(0)), "the only node keeps weak devices");
+        says("A", 0);
+        assert_eq!(sent(&a), None);
+
+        let _b = connect("B");
+        assert_eq!(sent(&a), Some(level(0xB0)), "B could take them");
+        says("A", 0xB0);
+
+        let _ = shared.bluetooth_state("B", false);
+        assert_eq!(sent(&a), Some(level(0)), "not with its Bluetooth off");
+        says("A", 0);
+        let _ = shared.bluetooth_state("B", true);
+        assert_eq!(sent(&a), Some(level(0xB0)));
+        says("A", 0xB0);
+
+        shared.radio_gone("B");
+        assert_eq!(sent(&a), Some(level(0)), "nor once it's gone");
+    }
+
+    #[test]
     fn rooms_are_chosen_and_their_settings_pushed() {
         use crate::tunnel::message::{setting, NodeSetting};
         use crate::web::model::Link;

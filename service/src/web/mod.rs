@@ -556,9 +556,9 @@ impl Shared {
     #[must_use]
     pub fn bluetooth_state(&self, serial: &str, enabled: bool) -> Option<Message> {
         let wanted = self.config().node_bluetooth(serial);
-        self.model()
-            .node_bluetooth_state(serial, enabled, wanted)
-            .then_some(Message::BluetoothSet { enabled: wanted })
+        let send = self.model().node_bluetooth_state(serial, enabled, wanted);
+        self.room_nodes_changed();
+        send.then_some(Message::BluetoothSet { enabled: wanted })
     }
 
     /// The settings changed: the player slots follow the new rules (slot

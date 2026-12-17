@@ -953,6 +953,7 @@ impl Shared {
     /// by signal is off).
     pub fn room_hello(&self, serial: &str, firmware: [u8; 3]) {
         let capable = self.rooms().node_hello(serial, firmware);
+        self.room_nodes_changed();
         if capable && self.config().settings.roaming.by_signal {
             debug!("node {serial}: the service chooses its LE connections");
             self.send_to_node(serial, Message::Arbitration { mode: 1 });
@@ -962,12 +963,44 @@ impl Shared {
     /// A node's session ended.
     pub fn room_gone(&self, serial: &str) {
         self.rooms().node_gone(serial);
+        self.room_nodes_changed();
+    }
+
+    /// A node came, went or switched its Bluetooth: each node may hand weak
+    /// devices off only while another could take them.
+    pub fn room_nodes_changed(&self) {
+        let nodes: Vec<String> = self.outputs().keys().cloned().collect();
+        for node in &nodes {
+            self.room_settings_listed(node);
+        }
+    }
+
+    /// Whether another connected node could take a device `serial` hands
+    /// off: one that lets the service choose, with its Bluetooth on.
+    fn another_could_take(&self, serial: &str) -> bool {
+        let others: Vec<String> = self
+            .outputs()
+            .keys()
+            .filter(|n| *n != serial)
+            .cloned()
+            .collect();
+        others.iter().any(|other| {
+            let off = self
+                .model()
+                .nodes
+                .iter()
+                .any(|n| n.serial == *other && n.bluetooth == Some(false));
+            !off && self.rooms().capable(other)
+        })
     }
 
     /// A node sent its settings: the room settings it lists are brought in
-    /// line with the service's.
+    /// line with the service's. With no other node to take them, devices
+    /// aren't handed off whatever the settings say: it would only drop them.
     pub fn room_settings_listed(&self, serial: &str) {
-        let wanted = wanted_settings(&self.config().settings.roaming);
+        let mut roaming = self.config().settings.roaming.clone();
+        roaming.handoff = roaming.handoff && self.another_could_take(serial);
+        let wanted = wanted_settings(&roaming);
         let Some(listed) = self.radio().settings(serial) else {
             return;
         };

@@ -497,7 +497,8 @@ A node on 0.11.13 or later checks it with the public key built into its firmware
 `UPDATE_READY` status 5 to a 39-byte (unsigned) request or a bad signature, and status 6 to a
 version older than it runs or has run (anti-rollback). After `UPDATE_END` it checks the
 signature again over the hash of what it wrote, and answers `UPDATE_DONE` status 5 if that
-fails. Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
+fails. (An ESP32 node checks it only at the start, over the hash the request gives, and after
+`UPDATE_END` that what it wrote has that hash.) Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
 the 39-byte form. Keys, the rule and the recovery path (BOOTSEL): `docs/ota.md` §9.
 
 From 0.11.25 a flags byte may follow the signature (104 bytes). Bit 0: the owner confirmed going
@@ -730,7 +731,8 @@ range is skipped like an unknown key):
   connection requests, and doesn't connect an LE device by itself (in mode 0); a `CONNECT`
   for it ends that early. It never hands the same device off twice within the cooldown (a
   device that came back keeps its link even if still weak), and needs key-`0x07` readings
-  after each connection before the first handoff.
+  after each connection before the first handoff. The service sets key `0x06` to 0 on a node
+  while no other connected node could take its devices (firmware 0.11, Bluetooth on).
 - **Which devices a handoff may move** (firmware 0.11.18). The node gives each device a
   kind when it announces it, from the top-level collections of its report descriptor
   (HID 1.11 §6.2.2; Push/Pop followed, long items skipped, a descriptor cut short judged on

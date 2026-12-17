@@ -78,8 +78,8 @@ impl Deref for UpdateRequest {
 
 /// The error shown when a node refuses an update's signature.
 pub const NOT_SIGNED: &str = "The update isn't signed by this PC's Roam BT key. This node's \
-     firmware was built with another PC's key (or none): flash it once by USB drive (BOOTSEL) \
-     with firmware built on this PC";
+     firmware was built with another PC's key (or none): flash it once over USB (a Pico by \
+     BOOTSEL, an ESP32 from the Firmware page) with firmware built on this PC";
 
 /// What the session should do or note after an [`Updater`] step.
 #[derive(Debug, Clone, PartialEq, Eq)]
