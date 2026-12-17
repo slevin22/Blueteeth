@@ -3472,7 +3472,6 @@ mod tests {
         use crate::tunnel::message::{setting, NodeSetting};
         use crate::web::model::Link;
         use std::sync::mpsc::{channel, Receiver};
-        use std::time::Duration;
 
         let shared = Arc::new(Shared::new(
             Config::default(),
@@ -3555,13 +3554,15 @@ mod tests {
         drain(&b);
 
         // Both hear the pad; B by more than the margin: B connects it.
-        assert!(shared.radio_message("A", seen(-71)).is_none());
-        shared.radio_message("B", seen(-60));
+        // It is decided as soon as both have reported, not at the end of the
+        // window.
+        assert!(shared.radio_message("B", seen(-60)).is_none());
         shared.radio_message("B", seen(-56));
         let now = Instant::now();
         shared.rooms_tick(now);
-        assert!(drain(&b).is_empty(), "the window isn't over yet");
-        shared.rooms_tick(now + Duration::from_millis(200));
+        assert!(drain(&b).is_empty(), "A hasn't reported yet");
+        shared.radio_message("A", seen(-71));
+        shared.rooms_tick(now);
         let connect_msg = Message::Connect {
             address_type: 0,
             address: PAD,

@@ -3,14 +3,16 @@
 //!
 //! Nodes on firmware 0.11 are put in mode 1 (`ARBITRATION`) after each SYNC:
 //! they report bonded LE devices advertising (`ADV_SEEN`) instead of
-//! connecting them. The service collects every node's readings for a short
-//! window from the first report of a burst, averages them per node, adds
+//! connecting them. The service collects every node's readings from the
+//! first report of a burst, until every node that could take the device has
+//! reported it or a short window is over, averages them per node, adds
 //! each node's signal correction, and sends `CONNECT` to one node:
 //!
 //! - the node the device used last, unless another beats it by the margin;
 //! - otherwise the strongest; ties go to the last node, then USB over Wi-Fi;
 //! - skipping nodes with Bluetooth off, at their device limit, or that
-//!   refused the device (`LINK_WEAK`, `CONNECT_FAILED`) recently;
+//!   refused the device (`LINK_WEAK`, `CONNECT_FAILED`) recently (a node
+//!   that only timed out: from its second timeout in a row);
 //! - on `CONNECT_FAILED`, the next best at once if the device still
 //!   advertises.
 //!
@@ -59,8 +61,20 @@ use crate::tunnel::message::{
 /// The first firmware that lets the service choose (§14).
 pub const ROOM_FIRMWARE: [u8; 3] = [0, 11, 0];
 
-/// A node that answered `CONNECT_FAILED` is skipped for this long.
+/// A node that answered `CONNECT_FAILED` is skipped for this long. A node
+/// that only timed out is skipped from [`TIMEOUTS_BEFORE_SKIP`] in a row.
 pub const REFUSED_AFTER_FAILURE: Duration = Duration::from_secs(10);
+
+/// `CONNECT_FAILED` status 1: the device stopped advertising before the node
+/// reached it (§14).
+pub const FAILED_TIMED_OUT: u8 = 1;
+
+/// A device can stop advertising within half a second of a press, so one
+/// timeout says little about the node: the next press should go to the best
+/// node again. This many in a row and the node is skipped like any other
+/// that failed, so a node that hears a device but can't reach it doesn't
+/// keep it from the others.
+pub const TIMEOUTS_BEFORE_SKIP: u8 = 2;
 
 /// A node that heard the device this recently counts as still hearing it,
 /// for trying the next node after a failure (nodes report every 100 ms
@@ -205,6 +219,8 @@ struct DeviceRoom {
     pending: Option<Pending>,
     /// Nodes refusing it, until when.
     refused: BTreeMap<String, Instant>,
+    /// Timeouts in a row on each node, since the device last connected.
+    timeouts: BTreeMap<String, u8>,
     /// When each node last heard it advertise.
     heard: BTreeMap<String, Instant>,
     choice: Option<Choice>,
@@ -392,8 +408,9 @@ impl Rooms {
     }
 
     /// A node heard a device advertise. `connected`: the device is
-    /// connected somewhere, so nothing is decided. Returns whether a new
-    /// burst started (the caller wakes the timer).
+    /// connected somewhere, so nothing is decided. Returns whether a burst
+    /// is open (the caller wakes the chooser: this reading may be the last
+    /// one it was waiting for).
     pub fn advert(
         &mut self,
         node: &str,
@@ -408,7 +425,6 @@ impl Rooms {
         if connected || device.pending.is_some() {
             return false;
         }
-        let started = device.burst.is_none();
         let burst = device.burst.get_or_insert_with(|| Burst {
             address_type,
             started: now,
@@ -419,7 +435,7 @@ impl Rooms {
             .entry(node.to_owned())
             .or_default()
             .push(rssi);
-        started
+        true
     }
 
     /// When something is next due: a burst's window ending or a `CONNECT`
@@ -436,9 +452,13 @@ impl Rooms {
             .min()
     }
 
-    /// Decides every burst whose window is over, and gives up on old
-    /// `CONNECT`s. `views` has every connected node. Returns the `CONNECT`s
-    /// to send, and the decisions to log.
+    /// Decides every burst that is ready, and gives up on old `CONNECT`s. A
+    /// burst is ready when its window is over, or sooner once every node
+    /// that could take the device has reported it: a device may advertise
+    /// for well under a second, so time spent waiting for readings that
+    /// can't come is time the chosen node doesn't have to connect. `views`
+    /// has every connected node. Returns the `CONNECT`s to send, and the
+    /// decisions to log.
     pub fn tick(
         &mut self,
         now: Instant,
@@ -446,7 +466,8 @@ impl Rooms {
         views: &BTreeMap<String, NodeView>,
     ) -> Vec<Decided> {
         let mut out = Vec::new();
-        for (address, device) in &mut self.devices {
+        let Self { devices, nodes, .. } = self;
+        for (address, device) in devices {
             if device
                 .pending
                 .as_ref()
@@ -454,10 +475,16 @@ impl Rooms {
             {
                 device.pending = None;
             }
-            let due = device
-                .burst
-                .as_ref()
-                .is_some_and(|b| now.saturating_duration_since(b.started) >= rules.window);
+            let due = device.burst.as_ref().is_some_and(|b| {
+                now.saturating_duration_since(b.started) >= rules.window
+                    || views.iter().all(|(node, view)| {
+                        b.readings.contains_key(node)
+                            || view.bluetooth_off
+                            || view.full
+                            || !nodes.get(node).is_some_and(|n| n.capable)
+                            || device.refused.get(node).is_some_and(|until| *until > now)
+                    })
+            });
             if !due {
                 continue;
             }
@@ -516,8 +543,9 @@ impl Rooms {
         out
     }
 
-    /// A node answered `CONNECT_FAILED`: it's skipped for a while, and the
-    /// next best node is tried at once if it still hears the device.
+    /// A node answered `CONNECT_FAILED`: it's skipped for a while (after a
+    /// timeout, only from the second in a row), and the next best node is
+    /// tried at once if it still hears the device.
     pub fn connect_failed(
         &mut self,
         node: &str,
@@ -527,9 +555,19 @@ impl Rooms {
         views: &BTreeMap<String, NodeView>,
     ) -> Option<Decided> {
         let device = self.devices.entry(address).or_default();
-        device
-            .refused
-            .insert(node.to_owned(), now + REFUSED_AFTER_FAILURE);
+        let timeouts = if status == FAILED_TIMED_OUT {
+            let count = device.timeouts.entry(node.to_owned()).or_default();
+            *count = count.saturating_add(1);
+            *count
+        } else {
+            TIMEOUTS_BEFORE_SKIP
+        };
+        if timeouts >= TIMEOUTS_BEFORE_SKIP {
+            device.timeouts.remove(node);
+            device
+                .refused
+                .insert(node.to_owned(), now + REFUSED_AFTER_FAILURE);
+        }
         push_event(device, "connect_failed", node, None, status, now);
         let pending = device.pending.take_if(|p| p.node == node)?;
         let next = pending.rest.iter().find(|n| {
@@ -591,6 +629,7 @@ impl Rooms {
     pub fn connected(&mut self, node: &str, address: Address, now: Instant) {
         let device = self.devices.entry(address).or_default();
         device.last_node = Some(node.to_owned());
+        device.timeouts.clear();
         device.pending = None;
         device.burst = None;
         if device.choice.as_ref().is_some_and(|c| {
@@ -1126,10 +1165,10 @@ impl Shared {
                         .iter()
                         .any(|d| d.address == text && d.connected)
                 };
-                let started =
-                    self.rooms()
-                        .advert(serial, address_type, address, rssi, connected, now);
-                if started {
+                let open = self
+                    .rooms()
+                    .advert(serial, address_type, address, rssi, connected, now);
+                if open {
                     self.wake_rooms();
                 }
             }
@@ -1372,11 +1411,14 @@ mod tests {
         let t0 = Instant::now();
         let r = rules();
         let mut rooms = Rooms::default();
-        for n in ["A", "B", "C", "D"] {
+        for n in ["A", "B", "C", "D", "E"] {
             rooms.node_hello(n, [0, 11, 0]);
         }
         assert!(rooms.advert("A", 0, PAD, -70, false, t0));
-        assert!(!rooms.advert("A", 0, PAD, -61, false, t0), "same burst");
+        assert!(
+            rooms.advert("A", 0, PAD, -61, false, t0),
+            "burst still open"
+        );
         rooms.advert("B", 0, PAD, -60, false, t0);
         rooms.advert("C", 0, PAD, -40, false, t0);
         rooms.advert("D", 0, PAD, -45, false, t0);
@@ -1389,7 +1431,14 @@ mod tests {
             bluetooth_off: true,
             ..view(0)
         };
-        let v = views(&[("A", view(5)), ("B", view(0)), ("C", full), ("D", off)]);
+        // E could take it but never reports: the whole window is used.
+        let v = views(&[
+            ("A", view(5)),
+            ("B", view(0)),
+            ("C", full),
+            ("D", off),
+            ("E", view(0)),
+        ]);
         assert!(
             rooms
                 .tick(t0 + Duration::from_millis(100), &r, &v)
@@ -1463,6 +1512,83 @@ mod tests {
         assert_eq!(events[0]["kind"], "link_weak");
         assert_eq!(events[0]["seconds"], 10);
         assert_eq!(events[2]["status"], "the node is full");
+    }
+
+    #[test]
+    fn a_burst_is_decided_as_soon_as_every_node_that_could_take_it_has_reported() {
+        let t0 = Instant::now();
+        let r = rules();
+        let soon = t0 + Duration::from_millis(5);
+        let mut rooms = Rooms::default();
+        for n in ["A", "B", "C", "D"] {
+            rooms.node_hello(n, [0, 11, 0]);
+        }
+        rooms.node_hello("Old", [0, 10, 0]);
+        let full = NodeView {
+            full: true,
+            ..view(0)
+        };
+        let off = NodeView {
+            bluetooth_off: true,
+            ..view(0)
+        };
+        // Old never reports (it connects by itself), C is full and D is off:
+        // only A and B are waited for.
+        let v = views(&[
+            ("A", view(0)),
+            ("B", view(0)),
+            ("C", full),
+            ("D", off),
+            ("Old", view(0)),
+        ]);
+        assert!(rooms.advert("A", 0, PAD, -70, false, t0));
+        assert!(rooms.tick(soon, &r, &v).is_empty(), "B hasn't reported");
+        assert!(rooms.advert("B", 0, PAD, -50, false, soon));
+        let decided = rooms.tick(soon, &r, &v);
+        assert_eq!(decided.len(), 1, "long before the window ends");
+        assert_eq!(decided[0].node.as_deref(), Some("B"));
+        // One node: its first report decides.
+        let mut rooms = Rooms::default();
+        rooms.node_hello("A", [0, 11, 0]);
+        let v = views(&[("A", view(0))]);
+        rooms.advert("A", 0, PAD, -70, false, t0);
+        let decided = rooms.tick(t0, &r, &v);
+        assert_eq!(
+            (decided[0].node.as_deref(), &decided[0].why),
+            (Some("A"), &Why::Only)
+        );
+    }
+
+    #[test]
+    fn a_node_that_timed_out_is_skipped_only_from_the_second_time_in_a_row() {
+        let t0 = Instant::now();
+        let r = rules();
+        let mut rooms = Rooms::default();
+        let v = views(&[("A", view(0)), ("B", view(0))]);
+        let press = |rooms: &mut Rooms, at: Instant| {
+            rooms.advert("A", 0, PAD, -50, false, at);
+            rooms.advert("B", 0, PAD, -70, false, at);
+            rooms.tick(at + r.window, &r, &v)[0].node.clone()
+        };
+        // The device went quiet before A reached it: A is still the best
+        // choice for the next press.
+        assert_eq!(press(&mut rooms, t0).as_deref(), Some("A"));
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(rooms
+            .connect_failed("A", PAD, FAILED_TIMED_OUT, t1, &v)
+            .is_none());
+        assert_eq!(press(&mut rooms, t1).as_deref(), Some("A"));
+        // Twice in a row: B gets its turn.
+        let t2 = t1 + Duration::from_secs(5);
+        rooms.connect_failed("A", PAD, FAILED_TIMED_OUT, t2, &v);
+        assert_eq!(press(&mut rooms, t2).as_deref(), Some("B"));
+        // A connection starts the count again.
+        let t3 = t2 + REFUSED_AFTER_FAILURE + Duration::from_secs(1);
+        rooms.connected("B", PAD, t3);
+        assert_eq!(press(&mut rooms, t3).as_deref(), Some("A"));
+        let t4 = t3 + Duration::from_secs(5);
+        rooms.connect_failed("A", PAD, FAILED_TIMED_OUT, t4, &v);
+        assert_eq!(press(&mut rooms, t4).as_deref(), Some("A"));
     }
 
     #[test]

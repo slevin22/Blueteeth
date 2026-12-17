@@ -33,13 +33,17 @@ connections, never mid-session.
 
 ## Service rules
 
-- Collect `ADV_SEEN` for 150 ms from the first report of a burst (configurable 50–500 ms),
-  then pick. Use the average of each node's readings in the window, plus that node's
+- Collect `ADV_SEEN` from the first report of a burst, then pick: as soon as every node that
+  could take the device has reported it (firmware 0.11, Bluetooth on, under its device limit,
+  not refusing it), otherwise after 150 ms (configurable 50–500 ms). A device may advertise
+  for under half a second per press, so waiting longer than needed costs connections. Use the average of each node's readings in the window, plus that node's
   "signal correction for this spot" (Nodes page).
 - Prefer the node the device used last unless another is better by the margin (default
   6 dB, configurable 0–20 dB). Ties go to the last node, then USB-linked over Wi-Fi.
 - Skip nodes with Bluetooth switched off, at their device limit, or that refused the device
-  (`LINK_WEAK` / `CONNECT_FAILED`) in the last 10 s; if `CONNECT_FAILED` comes back, try
+  (`LINK_WEAK` / `CONNECT_FAILED`) in the last 10 s. A `CONNECT_FAILED` 1 (timed out) counts
+  only from the second in a row since the device last connected: one says little about the
+  node, and the next press should go to the best node again. If `CONNECT_FAILED` comes back, try
   the next best node at once if the device is still advertising.
 - Log each decision at info level: device, each node's reading, the choice and why. The Log
   page and the device's detail show "Connected through Living room (−58 dBm; Bedroom −71)".
