@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, retryNow, reopenFromTray, emit } from './api.js';
+import { store, init, subscribe, LAN, signIn, signInAccount, retryNow, reopenFromTray, emit } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
 
@@ -158,10 +158,30 @@ function signInPage() {
 
 // "Sign in with …" for each account sign-in the PC has set up (Settings → Access).
 function accountButtons() {
-  const accounts = (store.accounts || []).filter((a) => typeof a.start === 'string' && a.start.startsWith('/api/v1/lan/'));
-  if (!accounts.length) return null;
-  return h('div', { class: 'wrap gap8' }, h('p', { class: 'muted sm', style: { width: '100%' } }, 'Or:'),
-    accounts.map((a) => h('a', { class: 'btn', href: a.start }, String(a.label || 'Sign in with your account'))));
+  const all = store.accounts || [];
+  const links = all.filter((a) => typeof a.start === 'string' && a.start.startsWith('/api/v1/lan/'));
+  const form = all.find((a) => a.form === '/api/v1/lan/ldap/sign-in');
+  if (!links.length && !form) return null;
+  const as = store.accountSignIn || {};
+  const submit = (e) => {
+    e.preventDefault();
+    const user = document.getElementById('acuser'), pw = document.getElementById('acpass');
+    const u = (user.value || '').trim(), p = pw.value || '';
+    pw.value = '';
+    if (!u || !p) { store.accountSignIn = { error: 'Type your user name and password.' }; render(); return; }
+    signInAccount(u, p);
+  };
+  return h('div', { class: 'stack6' }, h('p', { class: 'muted sm' }, 'Or:'),
+    links.length ? h('div', { class: 'wrap gap8' }, links.map((a) => h('a', { class: 'btn', href: a.start }, String(a.label || 'Sign in with your account')))) : null,
+    form ? h('form', { class: 'stack6', onsubmit: submit, 'aria-label': String(form.label) },
+      h('b', null, String(form.label)),
+      h('div', { class: 'wrap gap12 endalign' },
+        h('div', null, h('label', { for: 'acuser', class: 'lbl block' }, 'User name'),
+          h('input', { id: 'acuser', class: 'fld', 'data-keep': '', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', maxlength: 128, style: { width: '180px' } })),
+        h('div', null, h('label', { for: 'acpass', class: 'lbl block' }, 'Password'),
+          h('input', { id: 'acpass', class: 'fld', type: 'password', 'data-keep': '', autocomplete: 'current-password', maxlength: 256, style: { width: '180px' } })),
+        h('button', { type: 'submit', class: 'pri', disabled: !!as.busy }, as.busy ? 'Signing in\u2026' : 'Sign in')),
+      as.error ? h('p', { class: 'bad sm', role: 'alert' }, as.error) : null) : null);
 }
 
 // The page's ? link, beside its heading (on Home, whose heading is hidden, beside the name).

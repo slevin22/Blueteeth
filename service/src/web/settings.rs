@@ -293,6 +293,8 @@ pub struct Settings {
 pub struct Access {
     /// OpenID Connect.
     pub oidc: super::oidc::OidcSettings,
+    /// LDAP.
+    pub ldap: super::ldap::LdapSettings,
 }
 
 // =============================================================================
@@ -1035,6 +1037,7 @@ impl Settings {
         within("advanced.keep_logs_days", a.keep_logs_days, 0, 365)?;
         self.mqtt.check()?;
         self.access.oidc.check()?;
+        self.access.ldap.check()?;
         if !crate::updates::url_ok(&a.update_url) {
             return Err(SettingsError::Value {
                 field: "advanced.update_url".into(),

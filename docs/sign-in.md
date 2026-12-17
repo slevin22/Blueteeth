@@ -76,11 +76,35 @@ and the installer would have to carry.
   cookie is sent on the next load.
 - Refused sign-ins (a bad token, an account not let in) count with wrong codes towards the
   pause. A session remembers "account via provider", shown under Network → Signed-in devices.
-- Not yet: "Sign in on this PC too" (`access.here`), LDAP, SAML.
+- Not yet: "Sign in on this PC too" (`access.here`).
+
+## As built (2026-12-17): LDAP, option 2 (owner's choice)
+
+- `service/src/web/ldap.rs`, no crate: BER for a simple bind, one search and an unbind, over
+  the service's rustls (`aws-lc-rs`), LDAPS only (`ldaps://host[:port]`, 636 by default).
+  Trusts the system's certificates, or `ca_file` (PEM).
+- Settings `access.ldap`: `on`, `name`, `url`, `user_dn` (with `{user}` once: a DN pattern, or
+  `{user}@domain` for Active Directory), `search_base`, `ca_file`, `allowed`. Changed only on
+  this PC; shared with the cluster.
+- The sign-in page shows a user name and password form; `POST /api/v1/lan/ldap/sign-in`
+  (network only, needs the HTTPS `Origin`). User names are letters, digits and `. _ - @`, so
+  nothing in them needs escaping in a DN or filter. An empty password is refused before
+  anything is sent (an empty simple bind is "unauthenticated" and succeeds for anyone).
+- Tries count with codes (10 per device per 10 minutes); wrong passwords and accounts not let
+  in count towards the pause. The password is wiped after the bind and never logged.
+- Groups: only when `allowed` has `group:` entries, from `memberOf` (the user's own entry for
+  a DN, else `userPrincipalName` under `search_base`); `group:family` matches the group's DN
+  or its first value (`cn=family,...`). Nested groups and directories without `memberOf` are
+  not read.
+- Not yet tried against a real directory.
+
+## SAML
+
+Left out (owner, 2026-12-17).
 
 ## Order
 
 1. OIDC, with the Access settings, the sign-in buttons and account sessions (no new crates;
    built 2026-12-17, not yet tried against a real provider).
-2. LDAP, once the owner picks option 1 or 2.
-3. SAML only if the owner wants it despite the above.
+2. LDAP, option 2 (built 2026-12-17).
+3. SAML: left out.

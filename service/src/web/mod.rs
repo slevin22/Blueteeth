@@ -59,6 +59,7 @@ pub mod identity;
 pub mod lan;
 pub mod lan_cert;
 pub mod lan_tls;
+pub mod ldap;
 pub mod logs;
 pub mod model;
 pub mod oidc;

@@ -789,6 +789,19 @@ export async function signIn(code) {
   }
 }
 
+// LDAP (docs/sign-in.md): the password goes in this one request and is kept nowhere in the page.
+export async function signInAccount(user, password) {
+  store.accountSignIn = { busy: true };
+  emit();
+  try {
+    await real.send('POST', '/lan/ldap/sign-in', { user, password });
+    location.reload();
+  } catch (e) {
+    store.accountSignIn = { error: e.message || String(e) };
+    emit();
+  }
+}
+
 export async function signOut() {
   try { await backend.send('POST', '/lan/sign-out'); } catch (e) { /* signed out or gone either way */ }
   location.reload();

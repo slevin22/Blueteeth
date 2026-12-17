@@ -347,33 +347,7 @@ impl Lan {
         wall: SystemTime,
     ) -> Result<String, SignInError> {
         let mut inner = self.inner();
-        // The throttle: every try counts, right or wrong.
-        if inner.tries.len() >= MAX_TRACKED {
-            inner
-                .tries
-                .retain(|_, t| now.saturating_duration_since(t.since) < IP_WINDOW);
-        }
-        if inner.tries.len() >= MAX_TRACKED && !inner.tries.contains_key(&ip) {
-            return Err(SignInError::Throttled(IP_WINDOW.as_secs()));
-        }
-        let tries = inner.tries.entry(ip).or_insert(Tries {
-            since: now,
-            count: 0,
-        });
-        if now.saturating_duration_since(tries.since) >= IP_WINDOW {
-            *tries = Tries {
-                since: now,
-                count: 0,
-            };
-        }
-        if tries.count >= IP_TRIES {
-            let left = IP_WINDOW.saturating_sub(now.saturating_duration_since(tries.since));
-            return Err(SignInError::Throttled(left.as_secs().max(1)));
-        }
-        tries.count += 1;
-        if let Some(left) = paused_s(&inner, now) {
-            return Err(SignInError::Paused(left));
-        }
+        count_try(&mut inner, ip, now)?;
 
         let Some(code) = inner.code.as_mut().filter(|c| c.until > now) else {
             inner.code = None;
@@ -440,8 +414,17 @@ impl Lan {
         Some(secret)
     }
 
-    /// A failed account sign-in from `ip` (a wrong LDAP password, an
-    /// account not let in): counts towards the same limits as wrong codes.
+    /// Counts an account sign-in try from `ip` (LDAP), with the same
+    /// limits as codes.
+    ///
+    /// # Errors
+    /// Too many tries from `ip`, or signing in is paused.
+    pub fn account_try(&self, ip: IpAddr, now: Instant) -> Result<(), SignInError> {
+        count_try(&mut self.inner(), ip, now)
+    }
+
+    /// A failed account sign-in (a wrong LDAP password, an account not
+    /// let in): counts towards the pause like a wrong code.
     pub fn account_refused(&self, now: Instant) {
         let mut inner = self.inner();
         let _ = failed(&mut inner, now, SignInError::NoCode);
@@ -754,6 +737,40 @@ pub fn agent_summary(agent: &str) -> String {
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// Counts a sign-in try from `ip` (every one counts, right or wrong).
+///
+/// # Errors
+/// Too many from `ip`, or signing in is paused.
+fn count_try(inner: &mut Inner, ip: IpAddr, now: Instant) -> Result<(), SignInError> {
+    if inner.tries.len() >= MAX_TRACKED {
+        inner
+            .tries
+            .retain(|_, t| now.saturating_duration_since(t.since) < IP_WINDOW);
+    }
+    if inner.tries.len() >= MAX_TRACKED && !inner.tries.contains_key(&ip) {
+        return Err(SignInError::Throttled(IP_WINDOW.as_secs()));
+    }
+    let tries = inner.tries.entry(ip).or_insert(Tries {
+        since: now,
+        count: 0,
+    });
+    if now.saturating_duration_since(tries.since) >= IP_WINDOW {
+        *tries = Tries {
+            since: now,
+            count: 0,
+        };
+    }
+    if tries.count >= IP_TRIES {
+        let left = IP_WINDOW.saturating_sub(now.saturating_duration_since(tries.since));
+        return Err(SignInError::Throttled(left.as_secs().max(1)));
+    }
+    tries.count += 1;
+    if let Some(left) = paused_s(inner, now) {
+        return Err(SignInError::Paused(left));
+    }
+    Ok(())
+}
 
 /// Seconds left of the pause, if sign-in is paused at `now`.
 fn paused_s(inner: &Inner, now: Instant) -> Option<u64> {

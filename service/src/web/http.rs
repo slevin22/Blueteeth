@@ -48,6 +48,7 @@ use super::boards;
 use super::computers;
 use super::front::{self, Conn, Limits, Side};
 use super::lan::{self, Lan, SignInError};
+use super::ldap;
 use super::logs::line_json;
 use super::oidc;
 use super::pairing::{self, NodeChange, Refused};
@@ -577,7 +578,7 @@ impl Window {
         if lan::local_only(path) {
             return Err(error(403, lan::ONLY_HERE));
         }
-        if path == SIGN_IN || path == oidc::START || path == oidc::BACK {
+        if path == SIGN_IN || path == oidc::START || path == oidc::BACK || path == ldap::SIGN_IN {
             return Ok(None);
         }
         let cookies: Vec<&str> = request
@@ -607,11 +608,96 @@ impl Window {
 
     /// The account sign-ins the sign-in page offers: `[{label, start}]`.
     fn accounts(&self) -> Value {
-        let oidc = self.shared.config().settings.access.oidc.clone();
-        if oidc.on {
-            json!([{ "label": oidc.label(), "start": oidc::START }])
-        } else {
-            json!([])
+        let access = self.shared.config().settings.access.clone();
+        let mut accounts = Vec::new();
+        if access.oidc.on {
+            accounts.push(json!({ "label": access.oidc.label(), "start": oidc::START }));
+        }
+        if access.ldap.on {
+            accounts.push(json!({ "label": access.ldap.label(), "form": ldap::SIGN_IN }));
+        }
+        Value::Array(accounts)
+    }
+
+    /// `POST /api/v1/lan/ldap/sign-in` `{"user", "password"}`: a session if
+    /// the directory takes them and the user is let in.
+    fn ldap_sign_in(&self, request: &Incoming, peer: IpAddr) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SignIn {
+            user: String,
+            password: String,
+        }
+        let settings = self.shared.config().settings.access.ldap.clone();
+        if !settings.on {
+            return error(404, "not found");
+        }
+        if request.method != "POST" {
+            return error(405, "method not allowed");
+        }
+        let Ok(SignIn { user, password }) = serde_json::from_slice::<SignIn>(&request.body) else {
+            return error(400, "send {\"user\": \"…\", \"password\": \"…\"}");
+        };
+        let password = zeroize::Zeroizing::new(password);
+        let user = user.trim().to_owned();
+        if !ldap::user_ok(&user) || !ldap::password_ok(&password) {
+            return error(400, "Type your user name and password.");
+        }
+        let now = Instant::now();
+        if let Err(refused) = self.lan.account_try(peer, now) {
+            let seconds = match refused {
+                SignInError::Throttled(s) | SignInError::Paused(s) => s,
+                _ => 60,
+            };
+            let minutes = seconds.div_ceil(60);
+            let mut answer = error(
+                429,
+                &format!(
+                    "Too many tries. Try again in {minutes} minute{}.",
+                    if minutes == 1 { "" } else { "s" }
+                ),
+            );
+            answer.headers.push(("Retry-After", seconds.to_string()));
+            return answer;
+        }
+        let name = settings.name.trim().to_owned();
+        let groups = match ldap::sign_in(&settings, &user, &password) {
+            Ok(groups) => groups,
+            Err(ldap::LdapError::Wrong) => {
+                self.lan.account_refused(now);
+                return error(403, "That user name or password isn't right.");
+            }
+            Err(ldap::LdapError::Failed(why)) => {
+                warn!("window: can't sign {user} in with {name}: {why}");
+                return error(502, &format!("Couldn't ask {name}: {why}."));
+            }
+        };
+        drop(password);
+        let bind = settings.bind_name(&user);
+        if !ldap::allowed(&settings.allowed, &user, &bind, &groups) {
+            warn!("window: {user} signed in with {name} but isn't let in (Settings → Sign-in)");
+            self.lan.account_refused(now);
+            return error(
+                403,
+                &format!("{user} can't open Blueteeth. Its owner can let this account in under Settings → Sign-in on the PC."),
+            );
+        }
+        let agent = header(&request.headers, "User-Agent");
+        match self.lan.add_session(
+            peer,
+            agent,
+            Some(format!("{user} via {name}")),
+            now,
+            SystemTime::now(),
+        ) {
+            Some(secret) => {
+                let mut answer = ok(&json!({ "signed_in": true }));
+                answer
+                    .headers
+                    .push(("Set-Cookie", lan::session_cookie(&secret)));
+                answer
+            }
+            None => error(500, "Couldn't make a session."),
         }
     }
 
@@ -732,6 +818,9 @@ impl Window {
         }
         if path == oidc::BACK {
             return Reply::Answer(self.oidc_back(request, peer));
+        }
+        if path == ldap::SIGN_IN {
+            return Reply::Answer(self.ldap_sign_in(request, peer));
         }
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
@@ -2121,6 +2210,42 @@ mod tests {
         assert_eq!(body(&refused)["accounts"], json!([]));
         assert_eq!(get(oidc::START).status, 404);
         assert_eq!(get(oidc::BACK).status, 404);
+        let post = |body: &str| {
+            answer(w.handle_lan(
+                &lan_request("POST", ldap::SIGN_IN, &[LAN_ORIGIN], body),
+                peer,
+            ))
+        };
+        assert_eq!(post(r#"{"user": "ana", "password": "pw"}"#).status, 404);
+        let ldap_on = r#"{"access": {"ldap": {"on": true, "name": "Home directory",
+            "url": "ldaps://dir.invalid", "user_dn": "uid={user},dc=example,dc=com",
+            "allowed": ["ana"]}}}"#;
+        let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], ldap_on)));
+        assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
+        assert_eq!(
+            body(&get("/api/v1/state"))["accounts"],
+            json!([{ "label": "Sign in with Home directory", "form": ldap::SIGN_IN }])
+        );
+        // An empty password would bind as nobody: never sent.
+        assert_eq!(post(r#"{"user": "ana", "password": ""}"#).status, 400);
+        assert_eq!(post(r#"{"user": "a,b", "password": "pw"}"#).status, 400);
+        // No Origin, no sign-in.
+        let bare = lan_request(
+            "POST",
+            ldap::SIGN_IN,
+            &[],
+            r#"{"user": "ana", "password": "pw"}"#,
+        );
+        assert_eq!(answer(w.handle_lan(&bare, peer)).status, 403);
+        // A directory that can't be found: no session.
+        let failed = post(r#"{"user": "ana", "password": "pw"}"#);
+        assert_eq!(failed.status, 502);
+        assert!(!failed.headers.iter().any(|(n, _)| *n == "Set-Cookie"));
+        let off = r#"{"access": {"ldap": {"on": false}}}"#;
+        assert_eq!(
+            answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], off))).status,
+            200
+        );
         let on = r#"{"access": {"oidc": {"on": true, "name": "Authentik",
             "issuer": "https://auth.example.com/o/bt/", "client_id": "blueteeth",
             "allowed": ["group:family"]}}}"#;

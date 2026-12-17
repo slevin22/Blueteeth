@@ -88,6 +88,7 @@ function accessRows(o, p) {
   const text = (key, id, label, hint, check, why) => row({ label, forId: id, hint,
     control: h('div', null, field({ id, mono: key !== 'name', value: o[key] || '', label, width: 300, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'oidc_' + key, check(x), why)) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, 'oidc_' + key)) });
   return [
+    h('h3', { class: 'h3' }, 'OpenID Connect'),
     notice('Besides the code shown on this PC, phones, tablets and other PCs can sign in with an account from an OpenID Connect provider (such as Authentik, Keycloak, Microsoft Entra ID or Google). Make Blueteeth a public client there with PKCE, and give it this address to send people back to: ' + back, 'info'),
     row({ label: 'Sign in with an account', control: group({ label: 'Sign in with an account', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
       hint: 'Adds a “Sign in with …” button under the code. Needs the issuer and the client id first. The code still works.' }),
@@ -96,6 +97,24 @@ function accessRows(o, p) {
     text('client_id', 'o-cid', 'Client id', 'From the provider.', (x) => x.length <= 200, 'Too long.'),
     row({ label: 'Who may sign in', forId: 'o-allow', hint: 'Accounts (e-mail or user name) and groups as group:name, separated by commas. Nobody else gets in; empty lets nobody in.',
       control: field({ id: 'o-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) }),
+  ];
+}
+
+// LDAP (docs/sign-in.md): a user name and password form on the sign-in page, checked against a directory over LDAPS.
+function ldapRows(o, p) {
+  const text = (key, id, label, hint, check, why, mono = true) => row({ label, forId: id, hint,
+    control: h('div', null, field({ id, mono, value: o[key] || '', label, width: 300, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'ldap_' + key, check(x), why)) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, 'ldap_' + key)) });
+  return [
+    h('h3', { class: 'h3' }, 'LDAP'),
+    row({ label: 'Sign in with a directory', control: group({ label: 'Sign in with a directory', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
+      hint: 'Adds a user name and password form under the code, checked against an LDAP directory (such as Active Directory, FreeIPA or OpenLDAP) over LDAPS only. The password is used once and never kept. Wrong passwords count like wrong codes.' }),
+    text('name', 'l-name', 'Directory’s name', 'Above the form: “Sign in with Home directory”.', (x) => x.length <= 60, 'At most 60 characters.', false),
+    text('url', 'l-url', 'Address', 'ldaps://host, or ldaps://host:port (636 if not given).', (x) => x === '' || /^ldaps:\/\/[^\s/@?]+\/?$/.test(x), 'Start with ldaps:// (never plain ldap://).'),
+    text('user_dn', 'l-dn', 'Sign in as', 'With {user} for the typed name: uid={user},ou=people,dc=example,dc=com, or {user}@example.com for Active Directory.', (x) => x === '' || x.split('{user}').length === 2, 'Put {user} in it once.'),
+    text('search_base', 'l-base', 'Where users are', 'Only for {user}@domain with groups below: where to look the user up, such as dc=example,dc=com.', () => true, ''),
+    text('ca_file', 'l-ca', 'CA file', 'A PEM file of the CA that signed the directory’s certificate, on each server. Empty: the system’s trusted certificates.', () => true, ''),
+    row({ label: 'Who may sign in', forId: 'l-allow', hint: 'User names and groups as group:name (its common name, read from memberOf), separated by commas. Nobody else gets in; empty lets nobody in.',
+      control: field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) }),
   ];
 }
 
@@ -140,7 +159,8 @@ function sectionBody(sec, set) {
     const inCluster = store.state?.computers?.cluster?.in_cluster;
     return [inCluster ? notice('One Home Assistant setup for the whole cluster. One server connects to the broker at a time; if it goes offline, another takes over. Only the CA file is each PC’s own.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
   }
-  if (sec === 'access') return lock(accessRows(set.access?.oidc || {}, (o) => patchSettings({ access: { oidc: o } })));
+  if (sec === 'access') return lock([...accessRows(set.access?.oidc || {}, (o) => patchSettings({ access: { oidc: o } })),
+    ...ldapRows(set.access?.ldap || {}, (o) => patchSettings({ access: { ldap: o } }))]);
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
   // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.
