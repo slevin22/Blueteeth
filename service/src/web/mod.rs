@@ -61,6 +61,7 @@ pub mod lan_cert;
 pub mod lan_tls;
 pub mod logs;
 pub mod model;
+pub mod oidc;
 pub mod pairing;
 pub mod reconnect;
 pub mod reset;

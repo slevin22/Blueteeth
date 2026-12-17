@@ -153,7 +153,7 @@ function lanPanel(st) {
     const err = store.saved[key]?.state === 'error' ? h('span', { class: 'bad sm' }, store.saved[key].msg) : null;
     if (ui.confirmLan === x.id) {
       return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + x.agent + '?' },
-        h('span', null, h('b', null, 'Remove ' + x.agent + '? '), 'It is signed out at once and needs a new code to come back.'),
+        h('span', null, h('b', null, 'Remove ' + x.agent + '? '), 'It is signed out at once and needs to sign in again to come back.'),
         h('button', { type: 'button', class: 'act danger', onclick: () => removeLanSession(x.id) }, 'Remove'),
         h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmLan = null; emit(); } }, 'Keep'));
     }
@@ -163,7 +163,7 @@ function lanPanel(st) {
   const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
     h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, sessions.map((x) => h('tr', null,
-      h('td', { class: 'strong' }, x.agent),
+      h('td', { class: 'strong' }, x.agent, x.account ? h('div', { class: 'muted sm' }, x.account) : null),
       h('td', { class: 'mono' }, x.ip),
       h('td', { class: 'muted' }, when(x.signed_in)),
       h('td', { class: 'muted' }, when(x.last_seen)),

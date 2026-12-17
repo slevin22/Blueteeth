@@ -97,7 +97,12 @@ const real = {
     const opt = { method, credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch('/api/v1' + path, opt);
-    if (r.status === 401) throw new HttpError(401, 'Unauthorized');
+    if (r.status === 401) {
+      // On the network, the account sign-ins offered (docs/sign-in.md).
+      const e = new HttpError(401, 'Unauthorized');
+      try { const j = await r.json(); if (Array.isArray(j?.accounts)) store.accounts = j.accounts; } catch (x) { /* not JSON */ }
+      throw e;
+    }
     if (!r.ok) {
       let msg = 'HTTP ' + r.status;
       try { const j = await r.json(); if (j && (j.error || j.message)) msg = String(j.error || j.message); } catch (e) { /* not JSON */ }

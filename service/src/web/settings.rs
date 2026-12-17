@@ -282,6 +282,17 @@ pub struct Settings {
     pub advanced: Advanced,
     /// MQTT control and Home Assistant discovery (`crate::mqtt`).
     pub mqtt: crate::mqtt::MqttSettings,
+    /// Signing in other devices with an account (`docs/sign-in.md`).
+    pub access: Access,
+}
+
+/// Signing in other devices with an account (`docs/sign-in.md`): changed
+/// only on this PC, shared with the cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Access {
+    /// OpenID Connect.
+    pub oidc: super::oidc::OidcSettings,
 }
 
 // =============================================================================
@@ -1023,6 +1034,7 @@ impl Settings {
         )?;
         within("advanced.keep_logs_days", a.keep_logs_days, 0, 365)?;
         self.mqtt.check()?;
+        self.access.oidc.check()?;
         if !crate::updates::url_ok(&a.update_url) {
             return Err(SettingsError::Value {
                 field: "advanced.update_url".into(),

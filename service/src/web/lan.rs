@@ -121,6 +121,10 @@ pub struct Session {
     pub created: u64,
     /// When it was last seen, seconds since 1970.
     pub seen: u64,
+    /// The account it signed in with (`docs/sign-in.md`), such as
+    /// "ana@example.com via Authentik"; `None` for the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// Why a sign-in was refused.
@@ -386,9 +390,25 @@ impl Lan {
             return Err(failed(&mut inner, now, SignInError::Wrong(left)));
         }
         inner.code = None;
+        drop(inner);
+        self.add_session(ip, agent, None, now, wall)
+            .ok_or(SignInError::NoCode)
+    }
 
-        let secret = random_hex(32).ok_or(SignInError::NoCode)?;
-        let id = random_hex(8).ok_or(SignInError::NoCode)?;
+    /// A new session for a device at `ip` that signed in (with the code,
+    /// or with `account`): its secret, for the cookie. `None` only if
+    /// there's no randomness.
+    #[must_use]
+    pub fn add_session(
+        &self,
+        ip: IpAddr,
+        agent: Option<&str>,
+        account: Option<String>,
+        now: Instant,
+        wall: SystemTime,
+    ) -> Option<String> {
+        let secret = random_hex(32)?;
+        let id = random_hex(8)?;
         let wall_s = seconds(wall);
         let session = Session {
             id,
@@ -397,11 +417,18 @@ impl Lan {
             ip: ip.to_string(),
             created: wall_s,
             seen: wall_s,
+            account,
         };
         info!(
-            "window: {} at {} signed in from the network",
-            session.agent, session.ip
+            "window: {} at {} signed in from the network{}",
+            session.agent,
+            session.ip,
+            session
+                .account
+                .as_ref()
+                .map_or(String::new(), |a| format!(" as {a}"))
         );
+        let mut inner = self.inner();
         let sessions = self.sessions_mut(&mut inner, wall_s);
         sessions.push(session);
         if sessions.len() > MAX_SESSIONS {
@@ -410,7 +437,14 @@ impl Lan {
             sessions.drain(..extra);
         }
         self.save(&mut inner, now);
-        Ok(secret)
+        Some(secret)
+    }
+
+    /// A failed account sign-in from `ip` (a wrong LDAP password, an
+    /// account not let in): counts towards the same limits as wrong codes.
+    pub fn account_refused(&self, now: Instant) {
+        let mut inner = self.inner();
+        let _ = failed(&mut inner, now, SignInError::NoCode);
     }
 
     // ---------- sessions ----------
@@ -509,6 +543,7 @@ impl Lan {
                     json!({
                         "id": s.id,
                         "agent": s.agent,
+                        "account": s.account,
                         "ip": s.ip,
                         "signed_in": rfc3339(UNIX_EPOCH + Duration::from_secs(s.created)),
                         "last_seen": rfc3339(UNIX_EPOCH + Duration::from_secs(s.seen)),
@@ -646,7 +681,7 @@ pub fn local_only(path: &str) -> bool {
 /// The settings sections only this PC changes: `advanced` names the firmware
 /// file this PC signs and the update address, `mqtt` the broker the stored
 /// password goes to.
-const LOCAL_SECTIONS: &[&str] = &["advanced", "mqtt"];
+const LOCAL_SECTIONS: &[&str] = &["advanced", "mqtt", "access"];
 
 /// Whether a settings patch changes a section that's only for this PC.
 #[must_use]

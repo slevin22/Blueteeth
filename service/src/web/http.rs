@@ -38,7 +38,7 @@ use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use log::{info, warn};
 use serde_json::{json, Value};
@@ -49,6 +49,7 @@ use super::computers;
 use super::front::{self, Conn, Limits, Side};
 use super::lan::{self, Lan, SignInError};
 use super::logs::line_json;
+use super::oidc;
 use super::pairing::{self, NodeChange, Refused};
 use super::settings::Config;
 use super::time::rfc3339;
@@ -256,6 +257,45 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
 /// passed on again.
 const FORWARDED: &str = "X-Blueteeth-Forwarded";
 
+/// A small page for the end of an account sign-in (the browser arrives
+/// here from the provider): `text`, and with `session` its cookie and a
+/// move on to the window. A page, not a redirect, so the browser counts
+/// the next load as this site's own and sends the `SameSite=Strict`
+/// cookie.
+fn sign_in_page(status: u16, text: &str, session: Option<&str>) -> Answer {
+    let text: String = text
+        .chars()
+        .map(|c| match c {
+            '<' => "&lt;".to_owned(),
+            '>' => "&gt;".to_owned(),
+            '&' => "&amp;".to_owned(),
+            '"' => "&quot;".to_owned(),
+            c => c.to_string(),
+        })
+        .collect();
+    let refresh = if session.is_some() {
+        r#"<meta http-equiv="refresh" content="0;url=/">"#
+    } else {
+        ""
+    };
+    let body = format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width\">{refresh}\
+         <title>Blueteeth</title></head><body>\
+         <p>{text}</p><p><a href=\"/\">Open Blueteeth</a></p></body></html>"
+    );
+    let mut headers = vec![("Cache-Control", "no-store".to_owned())];
+    if let Some(secret) = session {
+        headers.push(("Set-Cookie", lan::session_cookie(secret)));
+    }
+    Answer {
+        status,
+        content_type: Some("text/html; charset=utf-8"),
+        headers,
+        body: body.into_bytes(),
+    }
+}
+
 /// What a client's window answers a change (`crate::role`).
 pub const CLIENT_ONLY_SHOWS: &str =
     "This PC is a Blueteeth client: change things from one of the cluster's servers";
@@ -294,6 +334,8 @@ pub struct Window {
     lan: Arc<Lan>,
     /// The once-a-day look for new versions of Blueteeth.
     updates: Arc<Checker>,
+    /// Account sign-ins under way (`docs/sign-in.md`).
+    oidc: Arc<super::oidc::Oidc>,
 }
 
 /// Who is asking.
@@ -424,6 +466,7 @@ impl Window {
             streams: Arc::new(AtomicUsize::new(0)),
             lan,
             updates: Arc::new(Checker::new(updates::release_keys())),
+            oidc: Arc::new(super::oidc::Oidc::default()),
         };
         // Clusters: requests other servers pass on for the nodes this one
         // holds run here, as if asked in this window.
@@ -534,7 +577,7 @@ impl Window {
         if lan::local_only(path) {
             return Err(error(403, lan::ONLY_HERE));
         }
-        if path == SIGN_IN {
+        if path == SIGN_IN || path == oidc::START || path == oidc::BACK {
             return Ok(None);
         }
         let cookies: Vec<&str> = request
@@ -549,13 +592,125 @@ impl Window {
         else {
             return Err(json_answer(
                 401,
-                &json!({ "error": "Sign in with the code shown on the PC", "sign_in": true }),
+                &json!({
+                    "error": "Sign in with the code shown on the PC",
+                    "sign_in": true,
+                    "accounts": self.accounts(),
+                }),
             ));
         };
         if !lan::lan_allowed(&request.method, path) {
             return Err(error(403, lan::ONLY_HERE));
         }
         Ok(Some(id))
+    }
+
+    /// The account sign-ins the sign-in page offers: `[{label, start}]`.
+    fn accounts(&self) -> Value {
+        let oidc = self.shared.config().settings.access.oidc.clone();
+        if oidc.on {
+            json!([{ "label": oidc.label(), "start": oidc::START }])
+        } else {
+            json!([])
+        }
+    }
+
+    /// `GET /api/v1/lan/oidc/start`: off to the provider.
+    fn oidc_start(&self, request: &Incoming) -> Answer {
+        let settings = self.shared.config().settings.access.oidc.clone();
+        if !settings.on || request.method != "GET" {
+            return error(404, "not found");
+        }
+        // Host was checked against the certificate's names (screen_lan).
+        let Some(host) = header(&request.headers, "Host") else {
+            return error(400, "no Host");
+        };
+        let redirect = format!("https://{host}{}", oidc::BACK);
+        let started = oidc::fetch_discovery(&settings.issuer).and_then(|discovery| {
+            self.oidc
+                .start(&settings, discovery, &redirect, Instant::now())
+        });
+        match started {
+            Ok(url) => Answer {
+                status: 302,
+                content_type: None,
+                headers: vec![("Location", url), ("Cache-Control", "no-store".into())],
+                body: Vec::new(),
+            },
+            Err(why) => {
+                warn!(
+                    "window: can't start a sign-in with {}: {why}",
+                    settings.name
+                );
+                sign_in_page(
+                    502,
+                    &format!("Couldn't reach {}: {why}.", settings.name),
+                    None,
+                )
+            }
+        }
+    }
+
+    /// `GET /api/v1/lan/oidc/back`: the provider sent the browser back.
+    fn oidc_back(&self, request: &Incoming, peer: IpAddr) -> Answer {
+        let settings = self.shared.config().settings.access.oidc.clone();
+        if !settings.on || request.method != "GET" {
+            return error(404, "not found");
+        }
+        let now = Instant::now();
+        let query = |name| oidc::query_value(&request.url, name);
+        if let Some(said) = query("error") {
+            let said: String = said.chars().filter(|c| !c.is_control()).take(120).collect();
+            return sign_in_page(403, &format!("{} said: {said}.", settings.name), None);
+        }
+        let pending = query("state").and_then(|state| self.oidc.take(&state, now));
+        let (Some(pending), Some(code)) = (pending, query("code")) else {
+            return sign_in_page(
+                400,
+                "This sign-in has expired or was used. Start again.",
+                None,
+            );
+        };
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let signed = oidc::exchange(&settings.client_id, &code, &pending)
+            .and_then(|answer| oidc::account_from(&answer, &settings.client_id, &pending, now_s));
+        let (account, groups) = match signed {
+            Ok(found) => found,
+            Err(why) => {
+                warn!(
+                    "window: a sign-in with {} was refused: {why}",
+                    settings.name
+                );
+                self.lan.account_refused(now);
+                return sign_in_page(403, &format!("Couldn't sign in: {why}."), None);
+            }
+        };
+        if !oidc::allowed(&settings.allowed, &account, &groups) {
+            warn!(
+                "window: {account} signed in with {} but isn't let in (Settings → Access)",
+                settings.name
+            );
+            self.lan.account_refused(now);
+            return sign_in_page(
+                403,
+                &format!(
+                    "{account} can't open Blueteeth. Its owner can let this account in under \
+                     Settings → Access on the PC."
+                ),
+                None,
+            );
+        }
+        let label = format!("{account} via {}", settings.name.trim());
+        let agent = header(&request.headers, "User-Agent");
+        match self
+            .lan
+            .add_session(peer, agent, Some(label), now, SystemTime::now())
+        {
+            Some(secret) => sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret)),
+            None => sign_in_page(500, "Couldn't make a session.", None),
+        }
     }
 
     /// Answers one request from another device (`peer`) on the network.
@@ -571,6 +726,12 @@ impl Window {
         let path = path_of(&request.url);
         if path == SIGN_IN {
             return Reply::Answer(self.sign_in(request, peer));
+        }
+        if path == oidc::START {
+            return Reply::Answer(self.oidc_start(request));
+        }
+        if path == oidc::BACK {
+            return Reply::Answer(self.oidc_back(request, peer));
         }
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
@@ -1952,6 +2113,42 @@ mod tests {
     }
 
     #[test]
+    fn an_account_sign_in_is_offered_only_once_set_up() {
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let get = |url: &str| answer(w.handle_lan(&lan_request("GET", url, &[], ""), peer));
+        let refused = get("/api/v1/state");
+        assert_eq!(body(&refused)["accounts"], json!([]));
+        assert_eq!(get(oidc::START).status, 404);
+        assert_eq!(get(oidc::BACK).status, 404);
+        let on = r#"{"access": {"oidc": {"on": true, "name": "Authentik",
+            "issuer": "https://auth.example.com/o/bt/", "client_id": "blueteeth",
+            "allowed": ["group:family"]}}}"#;
+        let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], on)));
+        assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
+        let refused = get("/api/v1/state");
+        assert_eq!(
+            body(&refused)["accounts"],
+            json!([{ "label": "Sign in with Authentik", "start": oidc::START }])
+        );
+        // Back from the provider with a state this PC never gave: no session.
+        let back = get(&format!("{}?code=c&state=made-up", oidc::BACK));
+        assert_eq!(back.status, 400);
+        assert!(!back.headers.iter().any(|(n, _)| *n == "Set-Cookie"));
+        let said = get(&format!("{}?error=access_denied%3Cb%3E", oidc::BACK));
+        assert_eq!(said.status, 403);
+        let page = String::from_utf8_lossy(&said.body);
+        assert!(
+            page.contains("Authentik said: access_denied&lt;b&gt;"),
+            "{page}"
+        );
+        // http:// issuers aren't taken.
+        let plain = on.replace("https://auth", "http://auth");
+        let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], &plain)));
+        assert_eq!(set.status, 400);
+    }
+
+    #[test]
     fn the_network_needs_a_sign_in_and_its_own_host_and_origin() {
         let w = lan_window();
         let peer: IpAddr = PHONE.parse().unwrap();
@@ -1999,6 +2196,7 @@ mod tests {
         for body in [
             r#"{"advanced": {"firmware_file": "x.uf2"}}"#,
             r#"{"roaming": {"grace_s": 5}, "mqtt": {"tls": false}}"#,
+            r#"{"access": {"oidc": {"allowed": ["me@example.com"]}}}"#,
         ] {
             let refused = with("PATCH", "/api/v1/settings", &[LAN_ORIGIN], body);
             assert_eq!(refused.status, 403, "{body}");

@@ -399,6 +399,23 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err("the update address must start with https://".into());
     }
+    let agent = https_agent(5)?;
+    let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_MANIFEST)
+        .read_to_string()
+        .map_err(|e| e.to_string())
+}
+
+/// An HTTPS-only client with the system's trusted certificates, the
+/// `aws-lc-rs` provider, a 30 s limit and at most `redirects` redirects
+/// (also used to sign in with an account, `crate::web::oidc`).
+///
+/// # Errors
+/// Why not (no trusted certificates).
+pub fn https_agent(redirects: u32) -> Result<ureq::Agent, String> {
     let roots: Vec<ureq::tls::Certificate<'static>> = rustls_native_certs::load_native_certs()
         .certs
         .iter()
@@ -416,18 +433,12 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(tls)
         .https_only(true)
-        .max_redirects(5)
+        .max_redirects(redirects)
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent(format!("blueteeth-service/{VERSION}"))
         .build()
         .into();
-    let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_MANIFEST)
-        .read_to_string()
-        .map_err(|e| e.to_string())
+    Ok(agent)
 }
 
 // =============================================================================

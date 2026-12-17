@@ -1,0 +1,86 @@
+# Signing in with an account (OIDC, LDAP, SAML) — design, 2026-12-17
+
+The owner asked (2026-12-17) for a login page with LDAP, OIDC and SAML, **for other devices
+only** (the network window, `docs/lan-window.md`), and **optional on this PC, off by default**.
+The network window stays HTTPS only. This adds account sign-in *beside* the 6-digit code; it
+replaces nothing.
+
+## What a person sees
+
+- On another device, the sign-in page shows "Enter the code shown on the PC" as now, and under
+  it one button per account sign-in that is set up: "Sign in with <name>" (OIDC or SAML, the name
+  set by the owner, such as "Authentik"), or a user name and password form (LDAP).
+- On this PC, nothing changes unless **Settings → Access → "Sign in on this PC too"** is turned
+  on (off by default). Then the window on `127.0.0.1` asks for the same sign-in as other devices,
+  as well as coming from the tray icon (it adds to the tray check, never replaces it).
+- Network → "Signed-in devices" lists account sessions with the account's name ("ana@home via
+  Authentik") next to code sessions, each removable as now.
+
+## Settings (Settings → Access, this PC only, like `mqtt`)
+
+Shared across the cluster (one way to sign in for every server), secrets in the shared secret
+items (`secret/access/...`), never shown back:
+
+| Setting | Meaning |
+|---|---|
+| `access.code` | The 6-digit code sign-in (on; can be turned off once an account sign-in works) |
+| `access.here` | Ask for sign-in on this PC's window too (off) |
+| `access.oidc` | Name, issuer URL, client id (a public client: no secret), who may sign in |
+| `access.ldap` | Name, `ldaps://` URL, user DN pattern or search base, who may sign in |
+| `access.saml` | Name, IdP metadata URL or file, who may sign in |
+| who may sign in | A list of accounts and/or groups; **empty means nobody** (never "anyone the IdP knows") |
+
+## How each works
+
+**OIDC** (authorization code flow with PKCE, `S256`). Discovery from
+`<issuer>/.well-known/openid-configuration` over HTTPS (system trusted certificates, as the
+update check). The redirect is `https://<pc name>:47801/api/v1/lan/oidc/back`; the owner adds it
+to the IdP. `state`, `nonce` and the PKCE verifier are random, kept server-side for 10 minutes,
+single use. The code is exchanged at the token endpoint from the service itself over TLS, so the
+ID token comes straight from the IdP; OIDC Core §3.1.3.7 lets TLS stand in for the token's
+signature in that case. Still checked: `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`. The account
+is `email` (if `email_verified`) or `preferred_username`, then `sub`; groups from the `groups`
+claim. **No new crates**: ureq, rustls, sha2, getrandom and serde_json are there.
+
+**LDAP** (simple bind over LDAPS only, never plain 389 or StartTLS downgrade). The password
+from the form is used once to bind as the user (by DN pattern, `uid={user},ou=people,...`, or a
+search as a service account), then a search for its groups if "who may sign in" names groups.
+The password is never stored or logged and is wiped after the bind. Wrong passwords count
+against the same per-address limits as wrong codes.
+
+**SAML** (SP-initiated, HTTP-POST binding). Needs XML signature checking (exclusive
+canonicalisation, signature wrapping defences). That is not safe to write by hand, and the
+Rust option (`samael`) needs the libxml2 and xmlsec1 C libraries, which Windows doesn't have
+and the installer would have to carry.
+
+## Crates (need the owner's approval)
+
+| For | Crate | Why / cost |
+|---|---|---|
+| OIDC | none | Built on what's there |
+| LDAP, option 1 | `ldap3` 0.11 (`tls-rustls` feature) | The usual Rust LDAP client; brings tokio and its own rustls (ring provider unless set up), a large addition for one bind |
+| LDAP, option 2 | none | A small hand-written client: BER for bind and one search, over the service's rustls. About 300 lines, unit-tested against captured packets; recommended |
+| SAML, option 1 | `samael` 0.0.x | Needs libxml2/xmlsec1 C libraries on every OS (and in the installer); pre-1.0 |
+| SAML, option 2 | none | Leave SAML out: Entra ID, Okta, Google, Keycloak, Authentik and ADFS all offer OIDC too; recommended |
+
+## As built (2026-12-17): OIDC
+
+- `service/src/web/oidc.rs`; settings `access.oidc` (`on`, `name`, `issuer`, `client_id`,
+  `allowed`), changed only on this PC (403 from other devices, as `advanced` and `mqtt`) and
+  shared with the cluster. Settings → **Sign-in** shows the address to give the provider.
+- A **public client** with PKCE: no client secret to keep or share. Confidential clients (a
+  secret) are not built; every provider named above offers public clients.
+- `GET /api/v1/lan/oidc/start` and `/back`, network only, before a session (404 while off). The
+  401 a signed-out device gets lists the buttons (`accounts`). The end of a sign-in is a small
+  page that sets the cookie and moves on to `/`, not a redirect, so the `SameSite=Strict`
+  cookie is sent on the next load.
+- Refused sign-ins (a bad token, an account not let in) count with wrong codes towards the
+  pause. A session remembers "account via provider", shown under Network → Signed-in devices.
+- Not yet: "Sign in on this PC too" (`access.here`), LDAP, SAML.
+
+## Order
+
+1. OIDC, with the Access settings, the sign-in buttons and account sessions (no new crates;
+   built 2026-12-17, not yet tried against a real provider).
+2. LDAP, once the owner picks option 1 or 2.
+3. SAML only if the owner wants it despite the above.

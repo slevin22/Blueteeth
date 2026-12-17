@@ -5,7 +5,7 @@ import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 import { mqttRows } from './mqtt.js';
 
-const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['mqtt', 'Home Assistant'], ['advanced', 'Advanced']];
+const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
 const onOff = [[true, 'On'], [false, 'Off']];
 
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
@@ -81,6 +81,24 @@ function checkedText() {
   return u.checked ? ' Last checked at ' + hhmm(u.checked) + '.' : '';
 }
 
+// Signing in phones, tablets and other PCs with an account (docs/sign-in.md): OpenID Connect.
+function accessRows(o, p) {
+  const url = (store.state?.lan?.urls || [])[0];
+  const back = url ? url.replace(/\/+$/, '') + '/api/v1/lan/oidc/back' : 'https://<this PC’s name>:47801/api/v1/lan/oidc/back';
+  const text = (key, id, label, hint, check, why) => row({ label, forId: id, hint,
+    control: h('div', null, field({ id, mono: key !== 'name', value: o[key] || '', label, width: 300, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'oidc_' + key, check(x), why)) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, 'oidc_' + key)) });
+  return [
+    notice('Besides the code shown on this PC, phones, tablets and other PCs can sign in with an account from an OpenID Connect provider (such as Authentik, Keycloak, Microsoft Entra ID or Google). Make Blueteeth a public client there with PKCE, and give it this address to send people back to: ' + back, 'info'),
+    row({ label: 'Sign in with an account', control: group({ label: 'Sign in with an account', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
+      hint: 'Adds a “Sign in with …” button under the code. Needs the issuer and the client id first. The code still works.' }),
+    text('name', 'o-name', 'Provider’s name', 'On the button: “Sign in with Authentik”.', (x) => x.length <= 60, 'At most 60 characters.'),
+    text('issuer', 'o-iss', 'Issuer', 'From the provider, an https:// address such as https://auth.example.com/application/o/blueteeth/.', (x) => x === '' || /^https:\/\/\S+$/.test(x), 'Start with https://.'),
+    text('client_id', 'o-cid', 'Client id', 'From the provider.', (x) => x.length <= 200, 'Too long.'),
+    row({ label: 'Who may sign in', forId: 'o-allow', hint: 'Accounts (e-mail or user name) and groups as group:name, separated by commas. Nobody else gets in; empty lets nobody in.',
+      control: field({ id: 'o-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) }),
+  ];
+}
+
 function sectionBody(sec, set) {
   const P = (grp) => (o) => patchSettings({ [grp]: o });
   if (sec === 'general') {
@@ -122,6 +140,7 @@ function sectionBody(sec, set) {
     const inCluster = store.state?.computers?.cluster?.in_cluster;
     return [inCluster ? notice('One Home Assistant setup for the whole cluster. One server connects to the broker at a time; if it goes offline, another takes over. Only the CA file is each PC’s own.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
   }
+  if (sec === 'access') return lock(accessRows(set.access?.oidc || {}, (o) => patchSettings({ access: { oidc: o } })));
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
   // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.

@@ -152,7 +152,16 @@ function signInPage() {
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
         h('button', { type: 'submit', class: 'pri', disabled: !!si.busy }, si.busy ? 'Signing in\u2026' : 'Sign in')),
       si.error ? h('p', { class: 'bad sm', role: 'alert' }, si.error) : null,
+      accountButtons(),
       h('p', { class: 'note' }, 'This phone or tablet then stays signed in for 30 days, until it signs out or the computer removes it.')));
+}
+
+// "Sign in with …" for each account sign-in the PC has set up (Settings → Access).
+function accountButtons() {
+  const accounts = (store.accounts || []).filter((a) => typeof a.start === 'string' && a.start.startsWith('/api/v1/lan/'));
+  if (!accounts.length) return null;
+  return h('div', { class: 'wrap gap8' }, h('p', { class: 'muted sm', style: { width: '100%' } }, 'Or:'),
+    accounts.map((a) => h('a', { class: 'btn', href: a.start }, String(a.label || 'Sign in with your account'))));
 }
 
 // The page's ? link, beside its heading (on Home, whose heading is hidden, beside the name).
