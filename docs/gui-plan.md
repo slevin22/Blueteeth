@@ -921,3 +921,14 @@ The Network page and node "Connection" setting above are its UI.
 - **A small version number at the bottom of the nav bar (owner, 2026-12-17, not started).** The
   next time the window's web UI changes, add the service's version, small and subtle (muted,
   small type), at the bottom of the nav bar, so it's easy to see which build is running.
+- **No "node offline" pop-ups during a node's update (owner, 2026-12-17, not started).** A node
+  drops off while it restarts into new firmware, and the window shows it as offline in a pop-up.
+  While an update is running for that node (sending through confirming), its expected restart
+  shouldn't raise an offline pop-up; the update's own progress already says what's happening.
+  Only an update that fails, or a node that stays away past the update's restart timeout, should.
+- **Look into the ESP32 node's Wi-Fi dropouts (owner, 2026-12-17, not started).** The ATOM U on
+  0.11.40 lost its Wi-Fi link every 20 to 30 s for a while: both ends logged "nothing from the
+  other for 5 s" at the same moments, and the node counted about 2,700 link failures starting
+  some 4 hours after boot. A power cycle cleared it for a while. Find whether it's the node's
+  Wi-Fi (power save, memory, the TCP stack stalling), the network, or the 5 s silence limit being
+  too tight while it's busy (Bluetooth and an update at once).
