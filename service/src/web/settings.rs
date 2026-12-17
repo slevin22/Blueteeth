@@ -286,11 +286,22 @@ pub struct Settings {
     pub access: Access,
 }
 
+/// `access.local`: local sign-in accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalAccounts {
+    /// Offered on the sign-in page.
+    pub on: bool,
+}
+
 /// Signing in other devices with an account (`docs/sign-in.md`): changed
 /// only on this PC, shared with the cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Access {
+    /// Local accounts (`super::accounts`; the accounts themselves are
+    /// shared secret items).
+    pub local: LocalAccounts,
     /// OpenID Connect.
     pub oidc: super::oidc::OidcSettings,
     /// LDAP.

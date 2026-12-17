@@ -98,6 +98,23 @@ and the installer would have to carry.
   not read.
 - Not yet tried against a real directory.
 
+## As built (2026-12-17): Blueteeth accounts
+
+The owner wanted local accounts too, not only LDAP and OpenID Connect.
+
+- `service/src/web/accounts.rs`: a user name (letters, digits, `. _ - @`, kept lower case) and
+  a PBKDF2-HMAC-SHA256 hash of the password (600 000 rounds, a random 16-byte salt), written
+  over the `hmac` and `sha2` crates already in use. Never the password. Checking a name that
+  doesn't exist costs as much as a real one. At least 8 characters; at most 64 accounts.
+- Kept as shared secret items `secret/accounts/<user>`: the same on every server of a cluster,
+  in the owner-only secrets file.
+- Managed only on the PC (`/api/v1/accounts`: list, add or change a password, remove), under
+  Settings → Sign-in → Blueteeth accounts, with `access.local.on` to offer them.
+- The sign-in page's user name and password form posts to `/api/v1/lan/password/sign-in`
+  (renamed from `/lan/ldap/sign-in`): a Blueteeth account with that name first, else LDAP if
+  it's on. Tries count with codes, as with LDAP. Removing an account doesn't end the sessions
+  it made; those are removed on the Network page.
+
 ## SAML
 
 Left out (owner, 2026-12-17).

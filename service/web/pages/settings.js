@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, LAN, ONLY_HERE } from '../api.js';
+import { store, patchSettings, emit, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, group, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
@@ -82,6 +82,46 @@ function checkedText() {
 }
 
 // Signing in phones, tablets and other PCs with an account (docs/sign-in.md): OpenID Connect.
+// Blueteeth's own accounts: a user name and password kept by Blueteeth (only a salted hash of the password),
+// the same on every server of a cluster.
+function localRows(o, p) {
+  const ui = store.ui;
+  if (!LAN && store.signInAccounts === undefined && !ui.accountsLoading) { ui.accountsLoading = true; loadAccounts().finally(() => { ui.accountsLoading = false; }); }
+  const list = store.signInAccounts || [];
+  const add = (e) => {
+    e.preventDefault();
+    const u = document.getElementById('a-user'), pw = document.getElementById('a-pass');
+    const user = (u.value || '').trim(), password = pw.value || '';
+    pw.value = '';
+    ui.accountsDone = null;
+    if (!user || !password) { ui.accountsErr = 'Type a user name and a password.'; emit(); return; }
+    saveAccount(user, password).then((ok) => { if (ok) u.value = ''; });
+  };
+  const item = (a) => h('li', { class: 'wrap gap12 center' }, h('b', null, a.user),
+    ui.confirmAccount === a.user
+      ? [h('span', { class: 'sm' }, 'Remove ' + a.user + '?'),
+        h('button', { type: 'button', class: 'act danger', onclick: () => removeAccount(a.user) }, 'Remove'),
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = null; emit(); } }, 'Keep')]
+      : h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = a.user; emit(); } }, 'Remove\u2026'));
+  return [
+    h('h3', { class: 'h3' }, 'Blueteeth accounts'),
+    row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
+      hint: 'Adds a user name and password form under the code, for the accounts below. Only a salted hash of each password is kept, the same on every server of the cluster. Wrong passwords count like wrong codes.' }),
+    row({ label: 'Accounts', hint: list.length ? 'Removing an account doesn’t sign out devices already signed in with it: remove those on the Network page.' : 'None yet.',
+      control: h('div', { class: 'stack6' },
+        list.length ? h('ul', { class: 'plain stack6' }, list.map(item)) : null,
+        h('form', { class: 'wrap gap12 endalign', onsubmit: add, 'aria-label': 'Add an account or change its password' },
+          h('div', null, h('label', { for: 'a-user', class: 'lbl block' }, 'User name'),
+            h('input', { id: 'a-user', class: 'fld', 'data-keep': '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', maxlength: 64, style: { width: '160px' } })),
+          h('div', null, h('label', { for: 'a-pass', class: 'lbl block' }, 'Password'),
+            h('input', { id: 'a-pass', class: 'fld', type: 'password', 'data-keep': '', autocomplete: 'new-password', maxlength: 256, style: { width: '160px' } })),
+          h('button', { type: 'submit', class: 'act', disabled: !!ui.accountBusy }, ui.accountBusy ? 'Saving\u2026' : 'Add or change')),
+        h('p', { class: 'note' }, 'At least 8 characters. An existing user name gets the new password.'),
+        ui.accountsErr ? h('p', { class: 'bad sm', role: 'alert' }, ui.accountsErr) : null,
+        ui.accountsDone ? h('p', { class: 'sm', role: 'status' }, ui.accountsDone) : null) }),
+  ];
+}
+
 function accessRows(o, p) {
   const url = (store.state?.lan?.urls || [])[0];
   const back = url ? url.replace(/\/+$/, '') + '/api/v1/lan/oidc/back' : 'https://<this PC’s name>:47801/api/v1/lan/oidc/back';
@@ -159,7 +199,7 @@ function sectionBody(sec, set) {
     const inCluster = store.state?.computers?.cluster?.in_cluster;
     return [inCluster ? notice('One Home Assistant setup for the whole cluster. One server connects to the broker at a time; if it goes offline, another takes over. Only the CA file is each PC’s own.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
   }
-  if (sec === 'access') return lock([...accessRows(set.access?.oidc || {}, (o) => patchSettings({ access: { oidc: o } })),
+  if (sec === 'access') return lock([...(LAN ? [] : localRows(set.access?.local || {}, (o) => patchSettings({ access: { local: o } }))), ...accessRows(set.access?.oidc || {}, (o) => patchSettings({ access: { oidc: o } })),
     ...ldapRows(set.access?.ldap || {}, (o) => patchSettings({ access: { ldap: o } }))]);
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the

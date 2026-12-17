@@ -679,6 +679,24 @@ impl Computers {
             .collect()
     }
 
+    /// The local sign-in accounts (`crate::web::accounts`), by user.
+    #[must_use]
+    pub fn accounts(&self) -> Vec<(String, Value)> {
+        self.sharing.under(crate::web::accounts::PREFIX)
+    }
+
+    /// Whether accounts can be kept: the shared table is running.
+    #[must_use]
+    pub fn accounts_ready(&self) -> bool {
+        self.sharing.started()
+    }
+
+    /// Adds, replaces or (with `None`) removes a local sign-in account,
+    /// for every server of the cluster.
+    pub fn set_account(&self, user: &str, item: Option<Value>) {
+        self.publish(&format!("{}{user}", crate::web::accounts::PREFIX), item);
+    }
+
     fn signing_public(&self) -> Option<[u8; 65]> {
         let dir = lock(&self.cluster).signing_dir.clone()?;
         signing::public_key(&dir)

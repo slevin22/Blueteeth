@@ -789,12 +789,12 @@ export async function signIn(code) {
   }
 }
 
-// LDAP (docs/sign-in.md): the password goes in this one request and is kept nowhere in the page.
+// A Blueteeth account, or LDAP (docs/sign-in.md): the password goes in this one request and is kept nowhere in the page.
 export async function signInAccount(user, password) {
   store.accountSignIn = { busy: true };
   emit();
   try {
-    await real.send('POST', '/lan/ldap/sign-in', { user, password });
+    await real.send('POST', '/lan/password/sign-in', { user, password });
     location.reload();
   } catch (e) {
     store.accountSignIn = { error: e.message || String(e) };
@@ -825,6 +825,42 @@ export async function cancelLanCode() {
   store.ui.lanError = null;
   try { await backend.send('DELETE', '/lan/code'); } catch (e) { store.ui.lanError = failed(e); }
   await refreshState();
+}
+
+// Blueteeth's own sign-in accounts (Settings → Sign-in, this PC only).
+export async function loadAccounts() {
+  try { store.signInAccounts = (await backend.get('/accounts')).accounts || []; } catch (e) { store.signInAccounts = null; store.ui.accountsErr = failed(e); }
+  emit();
+}
+
+export async function saveAccount(user, password) {
+  store.ui.accountsErr = null;
+  store.ui.accountBusy = true;
+  emit();
+  try {
+    const r = await backend.send('POST', '/accounts', { user, password });
+    store.ui.accountsDone = (r.added ? 'Added ' : 'New password for ') + r.user + '.';
+    await loadAccounts();
+    return true;
+  } catch (e) {
+    store.ui.accountsErr = failed(e);
+    return false;
+  } finally {
+    store.ui.accountBusy = false;
+    emit();
+  }
+}
+
+export async function removeAccount(user) {
+  store.ui.confirmAccount = null;
+  store.ui.accountsErr = null;
+  try {
+    await backend.send('DELETE', '/accounts/' + encodeURIComponent(user));
+    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed on the Network page.';
+  } catch (e) {
+    store.ui.accountsErr = failed(e);
+  }
+  await loadAccounts();
 }
 
 export async function removeLanSession(id) {

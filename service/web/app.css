@@ -218,6 +218,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .hints{grid-template-columns:110px 1fr}
 
 /* Add */
+.plain{list-style:none;margin:0;padding:0}
 .steps{display:flex;flex-wrap:wrap;gap:3px;list-style:none;margin:0 0 0 auto;padding:0}
 .step{display:flex;align-items:center;gap:8px;height:32px;padding:0 14px 0 6px;border-radius:6px;background:var(--raised);color:var(--muted)}
 .step:first-child{border-radius:16px 6px 6px 16px}

@@ -66,6 +66,7 @@ export function createBackend() {
     ],
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
   };
+  const accounts = [{ user: 'ana', created: 1797000000 }];
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
@@ -76,7 +77,7 @@ export function createBackend() {
     network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true },
     mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'blueteeth', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
-    access: { oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] } },
+    access: { local: { on: false }, oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] } },
   };
   const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
   const log = [
@@ -521,6 +522,7 @@ export function createBackend() {
     async get(path) {
       const { p, q } = route(path);
       if (p === '/state') return clone(state);
+      if (p === '/accounts') return { accounts: clone(accounts) };
       if (p === '/settings') return clone(settings);
       if (p === '/mqtt') return mqttView();
       if (p === '/signal') {
@@ -554,6 +556,23 @@ export function createBackend() {
     },
     async send(method, path, body) {
       await new Promise((r) => setTimeout(r, 120));
+      if (path === '/accounts' && method === 'POST') {
+        const user = String(body.user || '').trim().toLowerCase();
+        if (!/^[a-z0-9._@-]{1,64}$/.test(user)) throw err(400, 'A user name is 1 to 64 letters, digits, dots, dashes, underscores or @.');
+        if (String(body.password || '').length < 8) throw err(400, 'A password needs at least 8 characters.');
+        const known = accounts.some((a) => a.user === user);
+        if (!known) accounts.push({ user, created: Math.floor(Date.now() / 1000) });
+        accounts.sort((a, b) => a.user.localeCompare(b.user));
+        return { user, added: !known };
+      }
+      const acc = path.match(/^\/accounts\/(.+)$/);
+      if (acc && method === 'DELETE') {
+        const user = decodeURIComponent(acc[1]);
+        const i = accounts.findIndex((a) => a.user === user);
+        if (i < 0) throw err(404, 'No such account');
+        accounts.splice(i, 1);
+        return { accounts: clone(accounts) };
+      }
       const m = path.match(/^\/devices\/(.+)$/);
       if (method === 'PATCH' && m) {
         const d = state.devices.find((x) => x.address === m[1]);

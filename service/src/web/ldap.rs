@@ -3,7 +3,7 @@
 //! one search and an unbind) over this crate's rustls, with no LDAP crate.
 //!
 //! The person types a user name and password on the sign-in page
-//! (`POST /api/v1/lan/ldap/sign-in`). The service binds as
+//! (`POST /api/v1/lan/password/sign-in`, after local accounts). The service binds as
 //! `access.ldap.user_dn` with `{user}` replaced; a wrong password is result
 //! 49 and counts like a wrong code. When `allowed` names groups, the user's
 //! `memberOf` is read: from its own entry when the bind name is a DN, else
@@ -21,8 +21,6 @@ use zeroize::Zeroizing;
 
 use super::settings::SettingsError;
 
-/// Where the sign-in page sends the user name and password.
-pub const SIGN_IN: &str = "/api/v1/lan/ldap/sign-in";
 /// LDAPS's port.
 const PORT: u16 = 636;
 /// Connecting, and each read and write.

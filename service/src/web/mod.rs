@@ -46,6 +46,7 @@ use crate::tunnel::bonds::BondBook;
 use crate::tunnel::identity::IdentityBook;
 use crate::tunnel::message::{DevConnected, Message};
 
+pub mod accounts;
 pub mod assets;
 pub mod backup;
 pub mod boards;

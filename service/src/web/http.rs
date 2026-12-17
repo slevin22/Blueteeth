@@ -43,6 +43,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use log::{info, warn};
 use serde_json::{json, Value};
 
+use super::accounts;
 use super::assets;
 use super::boards;
 use super::computers;
@@ -578,7 +579,8 @@ impl Window {
         if lan::local_only(path) {
             return Err(error(403, lan::ONLY_HERE));
         }
-        if path == SIGN_IN || path == oidc::START || path == oidc::BACK || path == ldap::SIGN_IN {
+        if path == SIGN_IN || path == oidc::START || path == oidc::BACK || path == accounts::SIGN_IN
+        {
             return Ok(None);
         }
         let cookies: Vec<&str> = request
@@ -613,23 +615,29 @@ impl Window {
         if access.oidc.on {
             accounts.push(json!({ "label": access.oidc.label(), "start": oidc::START }));
         }
-        if access.ldap.on {
-            accounts.push(json!({ "label": access.ldap.label(), "form": ldap::SIGN_IN }));
+        if access.local.on || access.ldap.on {
+            let label = if access.ldap.on && !access.local.on {
+                access.ldap.label()
+            } else {
+                "Sign in with a user name".to_owned()
+            };
+            accounts.push(json!({ "label": label, "form": self::accounts::SIGN_IN }));
         }
         Value::Array(accounts)
     }
 
-    /// `POST /api/v1/lan/ldap/sign-in` `{"user", "password"}`: a session if
-    /// the directory takes them and the user is let in.
-    fn ldap_sign_in(&self, request: &Incoming, peer: IpAddr) -> Answer {
+    /// `POST /api/v1/lan/password/sign-in` `{"user", "password"}`: a
+    /// session if a local account (`accounts`) or, failing that, the LDAP
+    /// directory takes them, and the user is let in.
+    fn password_sign_in(&self, request: &Incoming, peer: IpAddr) -> Answer {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SignIn {
             user: String,
             password: String,
         }
-        let settings = self.shared.config().settings.access.ldap.clone();
-        if !settings.on {
+        let access = self.shared.config().settings.access.clone();
+        if !access.local.on && !access.ldap.on {
             return error(404, "not found");
         }
         if request.method != "POST" {
@@ -660,36 +668,61 @@ impl Window {
             answer.headers.push(("Retry-After", seconds.to_string()));
             return answer;
         }
-        let name = settings.name.trim().to_owned();
-        let groups = match ldap::sign_in(&settings, &user, &password) {
-            Ok(groups) => groups,
-            Err(ldap::LdapError::Wrong) => {
+        let wrong = || {
+            self.lan.account_refused(now);
+            error(403, "That user name or password isn't right.")
+        };
+        // A local account first: its name is taken, whatever LDAP says.
+        let local = accounts::user_key(&user).and_then(|key| {
+            self.shared
+                .computers()
+                .accounts()
+                .into_iter()
+                .find(|(name, _)| *name == key)
+        });
+        let label = if access.local.on && local.is_some() {
+            if !accounts::check(local.as_ref().map(|(_, item)| item), &password) {
+                return wrong();
+            }
+            format!(
+                "{} (Blueteeth account)",
+                local.map(|(name, _)| name).unwrap_or_default()
+            )
+        } else if access.ldap.on {
+            let settings = access.ldap;
+            let name = settings.name.trim().to_owned();
+            let groups = match ldap::sign_in(&settings, &user, &password) {
+                Ok(groups) => groups,
+                Err(ldap::LdapError::Wrong) => return wrong(),
+                Err(ldap::LdapError::Failed(why)) => {
+                    warn!("window: can't sign {user} in with {name}: {why}");
+                    return error(502, &format!("Couldn't ask {name}: {why}."));
+                }
+            };
+            let bind = settings.bind_name(&user);
+            if !ldap::allowed(&settings.allowed, &user, &bind, &groups) {
+                warn!("window: {user} signed in with {name} but isn't let in (Settings → Sign-in)");
                 self.lan.account_refused(now);
-                return error(403, "That user name or password isn't right.");
+                return error(
+                    403,
+                    &format!(
+                        "{user} can't open Blueteeth. Its owner can let this account in under \
+                         Settings → Sign-in on the PC."
+                    ),
+                );
             }
-            Err(ldap::LdapError::Failed(why)) => {
-                warn!("window: can't sign {user} in with {name}: {why}");
-                return error(502, &format!("Couldn't ask {name}: {why}."));
-            }
+            format!("{user} via {name}")
+        } else {
+            // No such account: as long as a real check, so it doesn't show.
+            let _ = accounts::check(None, &password);
+            return wrong();
         };
         drop(password);
-        let bind = settings.bind_name(&user);
-        if !ldap::allowed(&settings.allowed, &user, &bind, &groups) {
-            warn!("window: {user} signed in with {name} but isn't let in (Settings → Sign-in)");
-            self.lan.account_refused(now);
-            return error(
-                403,
-                &format!("{user} can't open Blueteeth. Its owner can let this account in under Settings → Sign-in on the PC."),
-            );
-        }
         let agent = header(&request.headers, "User-Agent");
-        match self.lan.add_session(
-            peer,
-            agent,
-            Some(format!("{user} via {name}")),
-            now,
-            SystemTime::now(),
-        ) {
+        match self
+            .lan
+            .add_session(peer, agent, Some(label), now, SystemTime::now())
+        {
             Some(secret) => {
                 let mut answer = ok(&json!({ "signed_in": true }));
                 answer
@@ -699,6 +732,94 @@ impl Window {
             }
             None => error(500, "Couldn't make a session."),
         }
+    }
+
+    /// `/api/v1/accounts` (this PC only): the local sign-in accounts.
+    /// `GET` lists them, `POST {"user", "password"}` adds one or changes
+    /// its password, `DELETE /api/v1/accounts/<user>` removes one.
+    fn accounts_answer(&self, method: &str, path: &str, asker: &Asker) -> Option<Answer> {
+        let rest = path.strip_prefix(accounts::API)?;
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        if matches!(asker, Asker::Lan(_)) {
+            return Some(error(403, lan::ONLY_HERE));
+        }
+        let computers = self.shared.computers();
+        let list = |computers: &crate::computers::Computers| {
+            let accounts: Vec<Value> = computers
+                .accounts()
+                .into_iter()
+                .map(|(user, item)| json!({ "user": user, "created": item.get("created") }))
+                .collect();
+            json!({ "accounts": accounts })
+        };
+        Some(match (method, rest) {
+            ("GET", "") => ok(&list(computers)),
+            ("DELETE", user) if user.len() > 1 => {
+                let Some(key) = accounts::user_key(&user[1..]) else {
+                    return Some(error(404, "No such account"));
+                };
+                if !computers.accounts().iter().any(|(name, _)| *name == key) {
+                    return Some(error(404, "No such account"));
+                }
+                computers.set_account(&key, None);
+                info!("window: the sign-in account {key} was removed");
+                ok(&list(computers))
+            }
+            _ => error(405, "method not allowed"),
+        })
+    }
+
+    /// `POST /api/v1/accounts`: adds an account or changes its password.
+    fn account_set(&self, body: &[u8]) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Set {
+            user: String,
+            password: String,
+        }
+        let Ok(Set { user, password }) = serde_json::from_slice::<Set>(body) else {
+            return error(400, "send {\"user\": \"…\", \"password\": \"…\"}");
+        };
+        let password = zeroize::Zeroizing::new(password);
+        let Some(key) = accounts::user_key(&user) else {
+            return error(
+                400,
+                "A user name is 1 to 64 letters, digits, dots, dashes, underscores or @.",
+            );
+        };
+        if let Some(problem) = accounts::password_problem(&password) {
+            return error(400, problem);
+        }
+        let computers = self.shared.computers();
+        if !computers.accounts_ready() {
+            return error(
+                503,
+                "Accounts can't be kept yet: the service is still starting.",
+            );
+        }
+        let existing = computers.accounts();
+        let known = existing.iter().any(|(name, _)| *name == key);
+        if !known && existing.len() >= accounts::MAX_ACCOUNTS {
+            return error(409, "At most 64 accounts");
+        }
+        let created = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let Some(item) = accounts::make(&password, created) else {
+            return error(500, "no randomness");
+        };
+        computers.set_account(&key, Some(item));
+        info!(
+            "window: the sign-in account {key} was {}",
+            if known {
+                "given a new password"
+            } else {
+                "added"
+            }
+        );
+        ok(&json!({ "user": key, "added": !known }))
     }
 
     /// `GET /api/v1/lan/oidc/start`: off to the provider.
@@ -819,8 +940,8 @@ impl Window {
         if path == oidc::BACK {
             return Reply::Answer(self.oidc_back(request, peer));
         }
-        if path == ldap::SIGN_IN {
-            return Reply::Answer(self.ldap_sign_in(request, peer));
+        if path == accounts::SIGN_IN {
+            return Reply::Answer(self.password_sign_in(request, peer));
         }
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
@@ -890,6 +1011,12 @@ impl Window {
             return Reply::Answer(error(413, "request too large"));
         }
         if let Some(answer) = self.lan_answer(&request.method, &request.url, asker) {
+            return Reply::Answer(answer);
+        }
+        if path == accounts::API && request.method == "POST" && matches!(asker, Asker::Pc) {
+            return Reply::Answer(self.account_set(&request.body));
+        }
+        if let Some(answer) = self.accounts_answer(&request.method, path, asker) {
             return Reply::Answer(answer);
         }
         let passed_on = request
@@ -2202,6 +2329,74 @@ mod tests {
     }
 
     #[test]
+    fn blueteeth_accounts_are_managed_here_and_signed_in_with_on_the_network() {
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let here = |method: &str, url: &str, body: &str| {
+            answer(w.handle(&request(method, url, &[AUTH], body)))
+        };
+        assert_eq!(here("GET", accounts::API, "").status, 200);
+        assert_eq!(body(&here("GET", accounts::API, ""))["accounts"], json!([]));
+        assert_eq!(
+            here(
+                "POST",
+                accounts::API,
+                r#"{"user": "a b", "password": "longenough"}"#
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            here(
+                "POST",
+                accounts::API,
+                r#"{"user": "ana", "password": "short"}"#
+            )
+            .status,
+            400
+        );
+        // Without the shared table (no computer id in a test), nothing is
+        // kept, so nothing is said to be.
+        assert_eq!(
+            here(
+                "POST",
+                accounts::API,
+                r#"{"user": "ana", "password": "longenough"}"#
+            )
+            .status,
+            503
+        );
+        assert_eq!(here("DELETE", "/api/v1/accounts/ana", "").status, 404);
+        assert_eq!(here("PUT", accounts::API, "{}").status, 405);
+        // Never from another device, even signed in.
+        let lan = |method: &str, url: &str| {
+            answer(w.handle_lan(&lan_request(method, url, &[LAN_ORIGIN], ""), peer)).status
+        };
+        assert_ne!(lan("GET", accounts::API), 200);
+        assert_ne!(lan("DELETE", "/api/v1/accounts/ana"), 200);
+
+        let post = |body: &str| {
+            answer(w.handle_lan(
+                &lan_request("POST", accounts::SIGN_IN, &[LAN_ORIGIN], body),
+                peer,
+            ))
+        };
+        let pw = r#"{"user": "ana", "password": "longenough"}"#;
+        assert_eq!(post(pw).status, 404, "off");
+        let on = r#"{"access": {"local": {"on": true}}}"#;
+        assert_eq!(here("PATCH", "/api/v1/settings", on).status, 200);
+        let state = answer(w.handle_lan(&lan_request("GET", "/api/v1/state", &[], ""), peer));
+        assert_eq!(
+            body(&state)["accounts"],
+            json!([{ "label": "Sign in with a user name", "form": accounts::SIGN_IN }])
+        );
+        // No such account: refused like a wrong password, no session.
+        let wrong = post(pw);
+        assert_eq!(wrong.status, 403);
+        assert!(!wrong.headers.iter().any(|(n, _)| *n == "Set-Cookie"));
+    }
+
+    #[test]
     fn an_account_sign_in_is_offered_only_once_set_up() {
         let w = lan_window();
         let peer: IpAddr = PHONE.parse().unwrap();
@@ -2212,7 +2407,7 @@ mod tests {
         assert_eq!(get(oidc::BACK).status, 404);
         let post = |body: &str| {
             answer(w.handle_lan(
-                &lan_request("POST", ldap::SIGN_IN, &[LAN_ORIGIN], body),
+                &lan_request("POST", accounts::SIGN_IN, &[LAN_ORIGIN], body),
                 peer,
             ))
         };
@@ -2224,7 +2419,7 @@ mod tests {
         assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
         assert_eq!(
             body(&get("/api/v1/state"))["accounts"],
-            json!([{ "label": "Sign in with Home directory", "form": ldap::SIGN_IN }])
+            json!([{ "label": "Sign in with Home directory", "form": accounts::SIGN_IN }])
         );
         // An empty password would bind as nobody: never sent.
         assert_eq!(post(r#"{"user": "ana", "password": ""}"#).status, 400);
@@ -2232,7 +2427,7 @@ mod tests {
         // No Origin, no sign-in.
         let bare = lan_request(
             "POST",
-            ldap::SIGN_IN,
+            accounts::SIGN_IN,
             &[],
             r#"{"user": "ana", "password": "pw"}"#,
         );

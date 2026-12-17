@@ -160,7 +160,7 @@ function signInPage() {
 function accountButtons() {
   const all = store.accounts || [];
   const links = all.filter((a) => typeof a.start === 'string' && a.start.startsWith('/api/v1/lan/'));
-  const form = all.find((a) => a.form === '/api/v1/lan/ldap/sign-in');
+  const form = all.find((a) => a.form === '/api/v1/lan/password/sign-in');
   if (!links.length && !form) return null;
   const as = store.accountSignIn || {};
   const submit = (e) => {
