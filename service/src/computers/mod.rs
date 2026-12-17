@@ -153,7 +153,11 @@ struct Routed {
 /// A computer joined to this one.
 struct Peer {
     name: String,
+    /// Where it was last reached (or joined at).
     address: SocketAddr,
+    /// The address the owner typed for it, a host name or an IP address
+    /// with `:port` or not; `None` is automatic ([`dial_order`]).
+    host: Option<String>,
     state: LinkState,
     /// Since when it's in `state`.
     since: Instant,
@@ -180,6 +184,8 @@ struct SavedJoined {
     id: String,
     name: String,
     address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -266,8 +272,95 @@ pub fn host_name() -> String {
     }
 }
 
+/// What a link thread needs to dial a joined computer.
+pub(crate) struct Dial {
+    /// Where it was last reached.
+    pub last: SocketAddr,
+    /// The address the owner typed for it, if any.
+    pub host: Option<String>,
+    /// Its name (often its host name too).
+    pub name: String,
+    /// This computer's id, its serial on the link.
+    pub serial: String,
+    /// The link key.
+    pub key: Option<NodeKey>,
+}
+
+/// Where to try a joined computer, in order (owner, 2026-12-17: "DNS and
+/// mDNS if DNS fails"): with an address typed for it, that address, looked
+/// up as a name by DNS, then as `<name>.local` (mDNS; Windows' own name
+/// lookup answers `.local`); without one, where it was last reached, then
+/// its name the same two ways. Names are given as `name:port`, looked up
+/// when they're tried. The port is the typed one, else the last one.
+#[must_use]
+pub fn dial_order(last: SocketAddr, host: Option<&str>, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let by_name = |text: &str, port: u16, out: &mut Vec<String>| {
+        if let Some(address) = parse_address(text, port) {
+            out.push(address.to_string());
+            return;
+        }
+        let (host, port) = split_port(text, port);
+        if !valid_host(host) {
+            return;
+        }
+        out.push(format!("{host}:{port}"));
+        if !host.contains('.') {
+            out.push(format!("{host}.local:{port}"));
+        }
+    };
+    match host {
+        Some(host) => by_name(host, last.port(), &mut out),
+        None => {
+            out.push(last.to_string());
+            by_name(name, last.port(), &mut out);
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// `text` as `host` and port: a trailing `:digits` is the port, else `port`.
+fn split_port(text: &str, port: u16) -> (&str, u16) {
+    match text.rsplit_once(':') {
+        Some((host, p)) if !host.contains(':') => match p.parse::<u16>() {
+            Ok(p) if p != 0 => (host, p),
+            _ => (text, port),
+        },
+        _ => (text, port),
+    }
+}
+
+/// A DNS host name: labels of letters, digits and `-`, not starting or
+/// ending with `-`, at most 253 characters.
+#[must_use]
+pub fn valid_host(text: &str) -> bool {
+    let text = text.strip_suffix('.').unwrap_or(text);
+    !text.is_empty()
+        && text.len() <= 253
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Whether `text` can be typed as a computer's address: an IP address or a
+/// host name, with `:port` or not.
+#[must_use]
+pub fn valid_address(text: &str) -> bool {
+    parse_address(text, 1).is_some() || {
+        let (host, _) = split_port(text, 1);
+        valid_host(host) && host.bytes().any(|b| !b.is_ascii_digit() && b != b'.')
+    }
+}
+
 /// A computer's address as typed: an IP address, with `:port` or not
-/// (`port` then). Names aren't looked up.
+/// (`port` then). Names aren't looked up here ([`dial_order`]).
 #[must_use]
 pub fn parse_address(text: &str, port: u16) -> Option<SocketAddr> {
     let text = text.trim();
@@ -394,7 +487,8 @@ impl Computers {
             for joined in saved.joined {
                 let address = joined.address.parse::<SocketAddr>();
                 if let (true, Ok(address)) = (is_computer_id(&joined.id), address) {
-                    let peer = Self::new_peer(join::clean_name(&joined.name), address);
+                    let mut peer = Self::new_peer(join::clean_name(&joined.name), address);
+                    peer.host = joined.host.filter(|h| valid_address(h));
                     inner.joined.insert(joined.id, peer);
                 }
             }
@@ -579,6 +673,7 @@ impl Computers {
         Peer {
             name,
             address,
+            host: None,
             state: LinkState::Connecting,
             since: Instant::now(),
             away_seen: false,
@@ -625,6 +720,7 @@ impl Computers {
                     id: id.clone(),
                     name: p.name.clone(),
                     address: p.address.to_string(),
+                    host: p.host.clone(),
                 })
                 .collect(),
             used_by: inner
@@ -1132,6 +1228,7 @@ impl Computers {
                     "id": id,
                     "name": p.name,
                     "address": p.address.to_string(),
+                    "host": p.host,
                     "state": state,
                     "since_s": now.saturating_duration_since(p.since).as_secs(),
                     "round_trip_ms": p.round_trip_us.map(|us| (us as f64 / 100.0).round() / 10.0),
@@ -1174,14 +1271,65 @@ impl Computers {
 impl Computers {
     /// What a link thread needs to connect: the address, this computer's
     /// id and the link key. `None` if the computer was removed.
-    pub(crate) fn dial(&self, id: &str) -> Option<(SocketAddr, String, Option<NodeKey>)> {
+    pub(crate) fn dial(&self, id: &str) -> Option<Dial> {
         let inner = self.inner();
         let peer = inner.joined.get(id)?;
         let key = inner
             .keys
             .as_ref()
             .and_then(|keys| keys.computer_key(id).ok().flatten());
-        Some((peer.address, inner.id.clone(), key))
+        Some(Dial {
+            last: peer.address,
+            host: peer.host.clone(),
+            name: peer.name.clone(),
+            serial: inner.id.clone(),
+            key,
+        })
+    }
+
+    /// The link to `id` got through at `address`: kept, so it's tried first
+    /// next time.
+    pub(crate) fn reached_at(&self, id: &str, address: SocketAddr) {
+        let mut inner = self.inner();
+        let Some(peer) = inner.joined.get_mut(id) else {
+            return;
+        };
+        if peer.address == address {
+            return;
+        }
+        info!("computers: {} ({id}) is at {address} now", peer.name);
+        peer.address = address;
+        Self::save(&inner);
+        drop(inner);
+        self.bump();
+    }
+
+    /// Sets the address the owner typed for `id` (a host name or an IP
+    /// address, with `:port` or not); empty goes back to automatic.
+    ///
+    /// # Errors
+    /// If `id` isn't joined or the address can't be one.
+    pub fn set_host(&self, id: &str, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if !text.is_empty() && !valid_address(text) {
+            return Err(format!("{text:?} isn't an IP address or a host name"));
+        }
+        let mut inner = self.inner();
+        let Some(peer) = inner.joined.get_mut(id) else {
+            return Err("no such server".into());
+        };
+        peer.host = (!text.is_empty()).then(|| text.to_owned());
+        info!(
+            "computers: {} ({id}) is reached at {}",
+            peer.name,
+            peer.host
+                .as_deref()
+                .unwrap_or("its last address, else its name")
+        );
+        Self::save(&inner);
+        drop(inner);
+        self.bump();
+        Ok(())
     }
 
     /// The link's state changed.
@@ -1665,6 +1813,50 @@ mod tests {
         assert!(!hub.is_used_by("RC00000000000002"));
         assert_eq!(hub.remove(DESK), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_is_tried_where_it_was_then_by_name_through_dns_then_mdns() {
+        let last: SocketAddr = "10.0.0.5:47130".parse().unwrap();
+        assert_eq!(
+            dial_order(last, None, "DESK-PC"),
+            ["10.0.0.5:47130", "DESK-PC:47130", "DESK-PC.local:47130"]
+        );
+        // A name that can't be a host name is only where it was.
+        assert_eq!(dial_order(last, None, "Living room PC"), ["10.0.0.5:47130"]);
+        // A typed address replaces the rest; a dotted name skips .local.
+        assert_eq!(
+            dial_order(last, Some("10.0.0.9"), "DESK-PC"),
+            ["10.0.0.9:47130"]
+        );
+        assert_eq!(
+            dial_order(last, Some("desk.home.arpa:9000"), "DESK-PC"),
+            ["desk.home.arpa:9000"]
+        );
+        assert_eq!(
+            dial_order(last, Some("desk"), "DESK-PC"),
+            ["desk:47130", "desk.local:47130"]
+        );
+        for good in [
+            "DESK-PC",
+            "desk.home.arpa:9000",
+            "10.0.0.9",
+            "10.0.0.9:1",
+            "[fe80::1]:5",
+        ] {
+            assert!(valid_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "desk pc",
+            "-desk",
+            "desk_pc",
+            "10.0.0.999",
+            "a:b:c",
+            "1.2.3",
+        ] {
+            assert!(!valid_address(bad), "{bad}");
+        }
     }
 
     #[test]

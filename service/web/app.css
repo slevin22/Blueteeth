@@ -287,8 +287,19 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 /* Servers (Network): each column as wide as its contents, the actions on one line, their right edges lined up. */
 .srvtbl th,.srvtbl td{white-space:nowrap}
 .srvtbl td:last-child{width:100%}
+.subset{padding-left:18px;border-left:2px solid var(--line);margin-left:4px}
 .srvacts{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .srvtbl td[colspan]{white-space:normal}
+.srvwrap{overflow:visible}
+.addrform label{display:flex;flex-direction:column;gap:4px;min-width:260px}
+.addrform input{max-width:340px}
+.srvmenu{position:relative}
+.srvmore{min-width:36px;font-size:16px;line-height:1}
+.srvpop{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:flex;flex-direction:column;min-width:200px;padding:6px;border-radius:10px;background:var(--panel);border:1px solid var(--edge);box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.srvitem{text-align:left;padding:8px 12px;border-radius:6px;background:none;border:0;color:var(--text);font:inherit;cursor:pointer}
+.srvitem:hover:not(:disabled){background:var(--raised)}
+.srvitem.danger{color:var(--failed)}
+.srvitem:disabled{opacity:.5;cursor:default}
 .raisedbox{margin-top:22px;padding:18px 20px;border-radius:12px;background:var(--raised)}
 .raisedbox p{margin:4px 0 14px}
 .joincode{font-size:22px;letter-spacing:.06em;user-select:all;overflow-wrap:anywhere}

@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, leaveCluster, lostServer, newKeys, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, leaveCluster, lostServer, newKeys, setServerAddress, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText } from '../wifi.js';
@@ -206,9 +206,21 @@ function computers(st, set) {
     lost: (x) => [x.name + ' is lost or compromised?', 'It is removed and its key slot disabled on every node, then every server makes new keys. A node it holds right now keeps it until that link drops: restart the node, or plug it into a server by USB. It still has its copy of your pairings and the shared Bluetooth address, which can’t be taken back: if it was stolen, pair your controllers again.', 'Remove and make new keys', () => lostServer(x.id)],
     leave: () => ['Leave the cluster?', 'This PC’s key slot is disabled on every node and its links to the other servers end. It goes on alone, with new keys and the settings it has now.', 'Leave', () => leaveCluster()],
   };
+  // "Change address…": how this PC reaches that server. Empty is automatic: where it was last reached, then its name
+  // by DNS, then <name>.local (mDNS).
+  const addressRow = (x) => {
+    if (ui.editAddress?.id !== x.id) return null;
+    const save = async (text) => { if (await setServerAddress(x.id, text)) { ui.editAddress = null; emit(); } };
+    return h('tr', null, h('td', { colspan: 6 }, h('form', { class: 'confirm addrform', 'aria-label': 'Address of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editAddress.text); } },
+      h('label', { class: 'grow' }, h('b', null, 'How this PC reaches ' + x.name + ' '),
+        h('span', { class: 'sm muted' }, 'An IP address or host name, with :port or not. Leave it empty for automatic: where it was last reached, then its name by DNS, then ' + x.name + '.local.'),
+        h('input', { type: 'text', class: 'mono', value: ui.editAddress.text, placeholder: 'Automatic', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Address', oninput: (e) => { ui.editAddress.text = e.target.value; } })),
+      h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.editAddress = null; emit(); } }, 'Cancel'))));
+  };
   const confirmRow = (x) => {
     const kind = asking(x);
-    if (!kind) return null;
+    if (!kind) return addressRow(x);
     const [title, text, yes, go] = CONFIRM[kind](x);
     return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },
       h('span', null, h('b', null, title + ' '), text),
@@ -219,22 +231,33 @@ function computers(st, set) {
     if (asking(x)) return null;
     const off = LAN || busy(x);
     const title = LAN ? ONLY_HERE : null;
-    return h('span', { class: 'srvacts' }, err(x),
-      h('button', { type: 'button', class: 'act', disabled: off || (!x.this && x.state !== 'connected'), title: title || (!x.this && x.state !== 'connected' ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report'), onclick: () => newKeys(x.id) }, 'New keys'),
+    // One "⋯" menu per row (owner, 2026-12-17): New keys, then Remove and Lost or compromised (Leave the cluster on
+    // this PC). Choosing one closes it; the confirming ones ask in the row below, as before.
+    const open = ui.serverMenu === x.id;
+    const pick = (fn) => () => { ui.serverMenu = null; fn(); };
+    const cantKeys = !x.this && x.state !== 'connected';
+    const item = (label, fn, opts = {}) => h('button', { type: 'button', role: 'menuitem', class: 'srvitem' + (opts.danger ? ' danger' : ''), disabled: off || opts.disabled, title: title || opts.title || null, onclick: pick(fn) }, label);
+    const items = [
+      item('New keys', () => newKeys(x.id), { disabled: cantKeys, title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
       x.this
-        ? (cl.in_cluster ? h('button', { type: 'button', class: 'act danger', disabled: off, title, onclick: () => ask(x, 'leave') }, 'Leave the cluster…') : null)
-        : [h('button', { type: 'button', class: 'act danger', disabled: off, title, 'aria-label': 'Remove ' + x.name, onclick: () => ask(x, 'remove') }, 'Remove…'),
-          h('button', { type: 'button', class: 'act danger', disabled: off, title, onclick: () => ask(x, 'lost') }, 'Lost or compromised…')]);
+        ? (cl.in_cluster ? item('Leave the cluster…', () => ask(x, 'leave'), { danger: true }) : null)
+        : [item('Change address…', () => { ui.editAddress = { id: x.id, text: x.host || '' }; emit(); }),
+          item('Remove…', () => ask(x, 'remove'), { danger: true }), item('Lost or compromised…', () => ask(x, 'lost'), { danger: true })],
+    ];
+    return h('span', { class: 'srvacts' }, err(x),
+      h('span', { class: 'srvmenu' },
+        h('button', { type: 'button', class: 'act srvmore', 'aria-haspopup': 'menu', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), title: 'Actions', onclick: () => { ui.serverMenu = open ? null : x.id; emit(); } }, '⋯'),
+        open ? h('span', { class: 'srvpop', role: 'menu', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), onkeydown: (e) => { if (e.key === 'Escape') { ui.serverMenu = null; emit(); } } }, items) : null));
   };
 
-  const list = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl srvtbl' },
+  const list = h('div', { class: 'tablewrap srvwrap' }, h('table', { class: 'tbl srvtbl' },
     h('thead', null, h('tr', null, ['Server', 'Address', 'State', 'Round trip', 'Key slot', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, members.map((x) => {
       const [m, text] = STATE[x.state] || STATE.connecting;
       const good = x.this || x.state === 'connected';
       return [h('tr', null,
         h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name))),
-        h('td', { class: 'mono' }, x.this ? (join.address || '—') : (x.address || '—')),
+        h('td', { class: 'mono' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
         h('td', { class: good ? 'muted' : 'bad' }, text),
         h('td', { class: 'mono' }, !x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
         h('td', { class: 'mono' }, x.slot == null ? '—' : String(x.slot)),

@@ -448,15 +448,21 @@ Known and kept:
 
 - **How each node reaches this PC, for clusters.** The window's section on how nodes reach this
   PC shows each node's links to every server (slot, USB or Wi-Fi, which server holds it).
-- **Down is quiet.** A server or node going away (a laptop closed, a PC asleep) is a quiet status
-  line and a dot, never a large notice or a pop-up; laptops come and go.
-- **Addresses that change.** Servers and nodes keep finding each other when an IP address changes.
-  Nodes already find servers by the signed beacons; server links dial the address saved at join.
-  To do: also find a server by name (DNS), then by mDNS (`_blueteeth._tcp`) when DNS doesn't
-  answer, and learn a member's new address from its beacon.
-- **Servers' addresses editable.** On the Network page, each server in the cluster shows the
-  address it's reached at (IP or host name, and port), and it can be changed there; a name is
-  looked up each time the link is dialled.
+- **Down is quiet (built 2026-12-17).** A server or node going away (a laptop closed, a PC
+  asleep) is a quiet status line and a dot, never a large notice or a pop-up; laptops come and
+  go. The tray never notifies about it; notifications are off by default, by kind.
+- **Addresses that change (built 2026-12-17).** Nodes find servers by the signed beacons. A
+  server's link to another tries, in order, where it last got through, then the other's name by
+  DNS, then `<name>.local` by mDNS (Windows' own name lookup answers `.local`, so no new crate),
+  each looked up as it's tried; whatever answers is kept. A server that changes address and dials
+  in is followed too (`note_incoming`). Not done: learning a server's address from beacons (they
+  go to nodes; servers don't listen for them), which the two ways above make unneeded.
+- **Servers' addresses editable (built 2026-12-17).** Each server's "⋯" menu on the Network page
+  has Change address…: an IP address or host name, with `:port` or not, for how this PC reaches
+  it (`POST /api/v1/computers/<id>/address`, kept in `computers.json`); empty goes back to
+  automatic. It's this server's own, not shared: each server may reach another differently. The
+  same menu holds New keys, Remove… and Lost or compromised… (Leave the cluster… on this PC's
+  row).
 
 ## Build order
 

@@ -1047,6 +1047,7 @@ impl Computers {
                     "slot": m.slot,
                     "state": state,
                     "address": peer.map(|p| p.address.to_string()),
+                    "host": peer.and_then(|p| p.host.clone()),
                     "round_trip_ms": peer
                         .filter(|p| p.state == LinkState::Connected)
                         .and_then(|p| p.round_trip_us)

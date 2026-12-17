@@ -137,6 +137,20 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
                 .map(|()| json!({ "asked": id }))
                 .map_err(|why| refused(409, why))
         }
+        ("POST", action) if action_on(action, "/address").is_some() => {
+            let id = action_on(action, "/address").unwrap_or_default();
+            serde_json::from_slice::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("address").and_then(Value::as_str).map(str::to_owned))
+                .ok_or_else(|| refused(400, "expected {\"address\": \"...\"}"))
+                .and_then(|text| {
+                    shared
+                        .computers()
+                        .set_host(id, &text)
+                        .map(|()| json!({ "address": text.trim() }))
+                        .map_err(|why| refused(400, why))
+                })
+        }
         ("POST", "/settings") => per_server_setting(shared, body),
         ("POST", "/join-code") => shared.open_join_code(),
         ("DELETE", "/join-code") => {

@@ -23,7 +23,7 @@
 // Imports
 // =============================================================================
 
-use std::net::Shutdown;
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use log::{debug, warn};
 use super::{Computers, LinkState, Out, COMPUTER_FIRMWARE};
 use crate::tunnel::link::{LinkReader, LinkWriter};
 use crate::tunnel::message::{Hello, Message, PROTOCOL_VERSION};
-use crate::tunnel::net::{self, NetError};
+use crate::tunnel::net::{self, NetError, NodeKey};
 
 // =============================================================================
 // Constants
@@ -112,6 +112,44 @@ fn turned_away(error: &NetError) -> bool {
 // The thread
 // =============================================================================
 
+/// Connects to the first of `order` that answers (each name looked up when
+/// it's tried), with where that was. A computer that answers and turns the
+/// link away is the right one: no further addresses are tried.
+fn connect(
+    id: &str,
+    order: &[String],
+    serial: &str,
+    key: &NodeKey,
+) -> Result<(SocketAddr, (LinkReader, LinkWriter, TcpStream)), NetError> {
+    let mut last = NetError::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "no address to try",
+    ));
+    for text in order {
+        let addresses = match text.to_socket_addrs() {
+            Ok(a) => a,
+            Err(e) => {
+                debug!("computers: {id}: {text} isn't found: {e}");
+                last = NetError::Io(e);
+                continue;
+            }
+        };
+        let mut addresses: Vec<SocketAddr> = addresses.collect();
+        addresses.sort_by_key(|a| !a.is_ipv4()); // the LAN is IPv4 first
+        for address in addresses.into_iter().take(3) {
+            match net::connect_as_node(address, serial, key) {
+                Ok(link) => return Ok((address, link)),
+                Err(e) if turned_away(&e) => return Err(e),
+                Err(e) => {
+                    debug!("computers: {id}: no answer at {text} ({address}): {e}");
+                    last = e;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
 /// Runs the link to the joined computer `id` until it's removed.
 pub(crate) fn run(
     hub: &Arc<Computers>,
@@ -123,18 +161,25 @@ pub(crate) fn run(
     let mut backoff = FIRST_BACKOFF;
     let mut generation = 0u64;
     while !stop.load(Ordering::Relaxed) {
-        let Some((address, serial, key)) = hub.dial(id) else {
+        let Some(dial) = hub.dial(id) else {
             return; // removed
         };
-        let Some(key) = key else {
+        let serial = dial.serial;
+        let Some(key) = dial.key else {
             warn!("computers: no link key for {id}; remove it and add it again");
             if !idle(hub, id, rx, stop, MAX_BACKOFF) {
                 return;
             }
             continue;
         };
-        match net::connect_as_node(address, &serial, &key) {
-            Ok((reader, writer, stream)) => {
+        match connect(
+            id,
+            &super::dial_order(dial.last, dial.host.as_deref(), &dial.name),
+            &serial,
+            &key,
+        ) {
+            Ok((address, (reader, writer, stream))) => {
+                hub.reached_at(id, address);
                 generation += 1;
                 // A new connection: its share messages start afresh.
                 hub.sharing().forget_link(id, true);
@@ -148,7 +193,7 @@ pub(crate) fn run(
                 hub.set_state(id, LinkState::Connecting);
             }
             Err(e) => {
-                debug!("computers: can't reach {id} at {address}: {e}");
+                debug!("computers: can't reach {id}: {e}");
                 hub.set_state(
                     id,
                     if turned_away(&e) {

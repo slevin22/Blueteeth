@@ -701,6 +701,19 @@ async function serverAction(id, path) {
   }
 }
 export const lostServer = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/lost');
+// The address this server reaches another at: a host name or an IP address, with :port or not; '' is automatic.
+export async function setServerAddress(id, address) {
+  setSaved('computer:' + id, { state: 'saving' });
+  try {
+    await backend.send('POST', '/computers/' + encodeURIComponent(id) + '/address', { address });
+    store.saved['computer:' + id] = undefined;
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
 export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys');
 // Clusters: a setting that can differ per server: the cluster default (server 'default') or one server's own value
 // (value null: back to the default). The server applies it if it changes its own value.
