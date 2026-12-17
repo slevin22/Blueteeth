@@ -142,6 +142,9 @@ pub struct Pairing {
     /// Unknown devices that try to connect: `refuse` or `ask` (node setting
     /// 0x0A; `ask` shows them in the window).
     pub unknown: String,
+    /// The node the Pair page looks with, by serial; empty for every node
+    /// of the cluster. Each server's own (its window remembers its pick).
+    pub search_node: String,
 }
 
 /// Choosing a room: which node a device connects through (docs/room-choosing.md,
@@ -472,6 +475,7 @@ impl Default for Pairing {
             scan_seconds: 20,
             bootsel_pairing: true,
             unknown: "refuse".into(),
+            search_node: String::new(),
         }
     }
 }
@@ -1004,6 +1008,18 @@ impl Settings {
         let pairing = &self.pairing;
         within("pairing.scan_seconds", pairing.scan_seconds, 5, 120)?;
         one_of("pairing.unknown", &pairing.unknown, &["refuse", "ask"])?;
+        if !(pairing.search_node.is_empty()
+            || (pairing.search_node.len() <= 32
+                && pairing
+                    .search_node
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric())))
+        {
+            return Err(SettingsError::Value {
+                field: "pairing.search_node".into(),
+                problem: "a node serial, or empty for every node".into(),
+            });
+        }
         let r = &self.roaming;
         within("roaming.window_ms", r.window_ms, 50, 500)?;
         within("roaming.margin_db", r.margin_db, 0, 20)?;

@@ -79,6 +79,7 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 .note.tight{margin-top:2px}
 .stack2{display:flex;flex-direction:column;gap:2px}
 .stack6{display:flex;flex-direction:column;gap:6px}
+.stack12{display:flex;flex-direction:column;gap:12px}
 .stackg{display:flex;flex-direction:column;gap:16px}
 .pad8{padding:0 8px 10px}
 .pad10{padding:0 10px}

@@ -991,6 +991,21 @@ impl Radio {
     }
 
     /// The unknown devices asked about, oldest first, for the window.
+    /// Whether a pairing is shown here (running or finished, not cleared).
+    #[must_use]
+    pub fn has_pair_job(&self) -> bool {
+        self.pair.is_some()
+    }
+
+    /// Whether this server is asking about an unknown device: by `id`, or
+    /// by its `address`.
+    #[must_use]
+    pub fn has_ask(&self, id: Option<u32>, address: Option<&Address>) -> bool {
+        self.asks
+            .iter()
+            .any(|a| id.is_some_and(|i| a.id == i) || address.is_some_and(|x| a.address == *x))
+    }
+
     fn asks_json(&self, now: Instant) -> Value {
         let asks: Vec<Value> = self
             .asks
@@ -1518,7 +1533,23 @@ impl Shared {
             .unwrap_or(self.config().settings.pairing.scan_seconds)
             .clamp(1, 60);
         let able = self.pairing_nodes();
-        let wanted = nodes.unwrap_or_else(|| self.outputs().keys().cloned().collect());
+        // By default every node, but not another computer linked in as
+        // one (a cluster's server or client): it never pairs, and isn't a
+        // node to tell the owner about.
+        let computers: Vec<String> = self
+            .model()
+            .nodes
+            .iter()
+            .filter(|n| n.link == Link::Computer)
+            .map(|n| n.serial.clone())
+            .collect();
+        let wanted = nodes.unwrap_or_else(|| {
+            self.outputs()
+                .keys()
+                .filter(|s| !computers.contains(*s) && !crate::computers::is_computer_id(s))
+                .cloned()
+                .collect()
+        });
         let mut sent = Vec::new();
         let mut skipped = Vec::new();
         for node in wanted {
@@ -1534,7 +1565,7 @@ impl Shared {
             }
         }
         if sent.is_empty() {
-            let text = if self.outputs().is_empty() {
+            let text = if skipped.is_empty() {
                 "No node is connected. Plug one in by USB or connect it over Wi-Fi"
             } else {
                 NEEDS_FIRMWARE
@@ -1548,6 +1579,22 @@ impl Shared {
         );
         self.radio().scan_started(&sent, seconds, Instant::now());
         Ok(json!({ "scanning": true, "seconds": seconds, "nodes": sent, "skipped": skipped }))
+    }
+
+    /// This server's own search, pairing and asks, as its window shows them
+    /// before other servers' are added.
+    #[must_use]
+    pub fn pairing_json(&self) -> Value {
+        let offsets: BTreeMap<String, i8> = self
+            .config()
+            .nodes
+            .iter()
+            .map(|(s, n)| (s.clone(), n.signal_offset_db))
+            .collect();
+        let offset = |n: &str| offsets.get(n).copied().unwrap_or(0);
+        let book = self.bonds();
+        let json = self.radio().json(&book, &offset, Instant::now());
+        json
     }
 
     /// `DELETE /api/v1/scan`: stops looking.

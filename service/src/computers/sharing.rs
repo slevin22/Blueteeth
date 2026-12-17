@@ -73,6 +73,8 @@ pub const LOCAL: &[&str] = &[
     // a CA file, a path on that PC, stays each server's.
     "mqtt/ca_file",
     "network/wifi_nodes",
+    // Which node the Pair page looks with: each server's window its own.
+    "pairing/search_node",
     "network/discovery",
     "network/port",
     "network/lan_window",

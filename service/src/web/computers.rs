@@ -31,6 +31,7 @@
 // Imports
 // =============================================================================
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -404,7 +405,9 @@ impl Shared {
                     .collect()
             })
             .unwrap_or_default();
-        json!({ "nodes": nodes, "devices": devices })
+        // This server's own search, pairing and asks: every window of the
+        // cluster shows them (`merge_pairing`).
+        json!({ "nodes": nodes, "devices": devices, "pairing": state["pairing"].take() })
     }
 
     /// Adds the other servers' nodes and devices to the state (clusters),
@@ -480,6 +483,19 @@ impl Shared {
                 .json(&|id| connected.iter().any(|c| c == id), port, now);
         state["computers"]["cluster"] = self.computers.cluster_json(now);
         self.merge_remote(state);
+        let remote: Vec<(String, String, Value)> = self
+            .computers
+            .remote_status()
+            .into_iter()
+            .map(|(id, name, mut status)| (id, name, status["pairing"].take()))
+            .collect();
+        let offsets: BTreeMap<String, i8> = self
+            .config()
+            .nodes
+            .iter()
+            .map(|(s, n)| (s.clone(), n.signal_offset_db))
+            .collect();
+        merge_pairing(&mut state["pairing"], &remote, &offsets);
         self.add_known_nodes(state, now);
         if let Some(nodes) = state["nodes"].as_array_mut() {
             for node in nodes {
@@ -653,4 +669,166 @@ fn address_bytes(text: &str) -> Option<[u8; 6]> {
         .map(|p| u8::from_str_radix(p, 16).ok())
         .collect::<Option<_>>()?;
     parts.try_into().ok()
+}
+
+/// Adds the other servers' searches, pairings and asks (`remote`: id, name
+/// and that server's own `pairing`) to this server's `pairing`, so every
+/// window of the cluster shows one search. A device heard on several
+/// servers is one result with all its signals; `best` is its strongest
+/// signal after each node's correction (`offsets`). A pairing elsewhere
+/// is shown when none runs here, with `server`, its name.
+pub fn merge_pairing(
+    pairing: &mut Value,
+    remote: &[(String, String, Value)],
+    offsets: &BTreeMap<String, i8>,
+) {
+    if !pairing.is_object() {
+        *pairing = json!({ "scan": null, "pair": null, "asks": [] });
+    }
+    let strength = |s: &Value| {
+        let rssi = s["rssi"].as_i64().unwrap_or(-127);
+        let node = s["node"].as_str().unwrap_or_default();
+        rssi + i64::from(offsets.get(node).copied().unwrap_or(0))
+    };
+    for (id, name, theirs) in remote {
+        if let Some(scan) = theirs.get("scan").filter(|s| s.is_object()) {
+            let ours = &mut pairing["scan"];
+            if ours.is_object() {
+                let running = ours["running"] == true || scan["running"] == true;
+                ours["running"] = json!(running);
+                let seconds = ours["seconds"].as_u64().max(scan["seconds"].as_u64());
+                ours["seconds"] = json!(seconds);
+                let elapsed = ours["elapsed_s"].as_u64().min(scan["elapsed_s"].as_u64());
+                ours["elapsed_s"] = json!(elapsed);
+                if let (Some(a), Some(b)) = (ours["nodes"].as_array_mut(), scan["nodes"].as_array())
+                {
+                    a.extend(b.iter().cloned());
+                }
+                let theirs_found = scan["results"].as_array().cloned().unwrap_or_default();
+                if let Some(results) = ours["results"].as_array_mut() {
+                    for found in theirs_found {
+                        match results
+                            .iter_mut()
+                            .find(|r| r["address"] == found["address"])
+                        {
+                            Some(r) => {
+                                if let (Some(a), Some(b)) =
+                                    (r["signals"].as_array_mut(), found["signals"].as_array())
+                                {
+                                    a.extend(b.iter().cloned());
+                                }
+                                for flag in ["known", "controller", "pairing_mode"] {
+                                    if found[flag] == true {
+                                        r[flag] = json!(true);
+                                    }
+                                }
+                                if r["name"].is_null() {
+                                    r["name"] = found["name"].clone();
+                                }
+                            }
+                            None => results.push(found),
+                        }
+                    }
+                }
+            } else {
+                *ours = scan.clone();
+            }
+        }
+        if pairing["pair"].is_null() {
+            if let Some(pair) = theirs.get("pair").filter(|p| p.is_object()) {
+                let mut pair = pair.clone();
+                pair["server"] = json!(name);
+                pair["server_id"] = json!(id);
+                pairing["pair"] = pair;
+            }
+        }
+        if let Some(asks) = theirs["asks"].as_array() {
+            if let Some(ours) = pairing["asks"].as_array_mut() {
+                ours.extend(asks.iter().cloned());
+            } else {
+                pairing["asks"] = json!(asks);
+            }
+        }
+    }
+    // The best node of each result, and strongest first, over every server.
+    if let Some(results) = pairing["scan"]["results"].as_array_mut() {
+        for r in results.iter_mut() {
+            let best = r["signals"]
+                .as_array()
+                .and_then(|s| s.iter().max_by_key(|s| strength(s)))
+                .map(|s| s["node"].clone());
+            if let Some(best) = best {
+                r["best"] = best;
+            }
+        }
+        results.sort_by_key(|r| {
+            std::cmp::Reverse(
+                r["signals"]
+                    .as_array()
+                    .and_then(|s| s.iter().map(&strength).max())
+                    .unwrap_or(-127),
+            )
+        });
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod pairing_merge_tests {
+    use super::*;
+
+    #[test]
+    fn every_servers_search_is_one_list() {
+        let mut here = json!({
+            "scan": { "running": false, "seconds": 20, "elapsed_s": 20,
+                "nodes": [{ "node": "A", "state": "done" }],
+                "results": [{ "address": "11:22:33:44:55:66", "name": null, "controller": true,
+                    "known": false, "pairing_mode": false, "best": "A",
+                    "signals": [{ "node": "A", "rssi": -70 }] }] },
+            "pair": null, "asks": [],
+        });
+        let desk = json!({
+            "scan": { "running": true, "seconds": 20, "elapsed_s": 4,
+                "nodes": [{ "node": "B", "state": "scanning" }],
+                "results": [
+                    { "address": "11:22:33:44:55:66", "name": "Pad", "controller": true,
+                      "known": false, "pairing_mode": true, "best": "B",
+                      "signals": [{ "node": "B", "rssi": -60 }] },
+                    { "address": "AA:BB:CC:DD:EE:FF", "name": "Mouse", "controller": false,
+                      "best": "B", "signals": [{ "node": "B", "rssi": -50 }] }] },
+            "pair": { "node": "B", "step": "bonding" },
+            "asks": [{ "id": 7, "address": "12:34:56:78:9A:BC" }],
+        });
+        let offsets = BTreeMap::from([("A".to_owned(), 15_i8)]);
+        merge_pairing(&mut here, &[("RC1".into(), "DESK".into(), desk)], &offsets);
+        let scan = &here["scan"];
+        assert_eq!(scan["running"], true);
+        assert_eq!(scan["elapsed_s"], 4);
+        assert_eq!(scan["nodes"].as_array().unwrap().len(), 2);
+        let results = scan["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        let pad = results
+            .iter()
+            .find(|r| r["address"] == "11:22:33:44:55:66")
+            .unwrap();
+        assert_eq!(pad["name"], "Pad");
+        assert_eq!(pad["pairing_mode"], true);
+        assert_eq!(pad["signals"].as_array().unwrap().len(), 2);
+        // −70 + 15 beats −60.
+        assert_eq!(pad["best"], "A");
+        assert_eq!(here["pair"]["server"], "DESK");
+        assert_eq!(here["pair"]["server_id"], "RC1");
+        assert_eq!(here["asks"][0]["id"], 7);
+
+        // A pairing here wins over one elsewhere; no search here takes theirs.
+        let mut mine = json!({ "scan": null, "pair": { "node": "A" }, "asks": [] });
+        let theirs = json!({ "scan": { "running": true, "results": [], "nodes": [] }, "pair": { "node": "B" } });
+        merge_pairing(
+            &mut mine,
+            &[("RC1".into(), "DESK".into(), theirs)],
+            &BTreeMap::new(),
+        );
+        assert_eq!(mine["pair"]["node"], "A");
+        assert_eq!(mine["scan"]["running"], true);
+    }
 }

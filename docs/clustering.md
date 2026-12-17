@@ -362,6 +362,15 @@ beacons, and the one holding it over Wi-Fi closes the link (a USB link stays). I
 hasn't shown up at home within 30 s (home's status), the others beacon for it again and keep it
 for 10 minutes before trying again, so a home that can't reach the node never strands it.
 
+Pairing from any window (owner, 2026-12-17: every window works the same): a search uses every
+node of the cluster, or the one picked, whichever server holds it; each server starts its own
+nodes' search (passed on like node actions), and sends its own search, pairing and unknown-device
+asks with its status every 2 s, so every window shows one list (`merge_pairing`: a device heard on
+several servers is one result, `best` over all of them). Pair goes to the server holding the best
+node (or the asking one); passkey answers and dismiss go to the server whose pairing is shown. The
+picked node is `pairing/search_node`, each server's own. Another server linked in as a node is
+never asked to look.
+
 A node on USB has no home server (owner, 2026-12-17): it always stays with the PC it's plugged
 into. The choice is greyed out on its page ("Not available for nodes on USB"), and the service
 refuses to set one while the node is on USB.

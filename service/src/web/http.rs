@@ -33,6 +33,7 @@
 // Imports
 // =============================================================================
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -51,6 +52,7 @@ use super::front::{self, Conn, Limits, Side};
 use super::lan::{self, Lan, SignInError};
 use super::ldap;
 use super::logs::line_json;
+use super::model::address_text;
 use super::oidc;
 use super::pairing::{self, NodeChange, Refused};
 use super::settings::Config;
@@ -487,7 +489,15 @@ impl Window {
     fn forwarded(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
         // Only the node and device actions a window passes on: another
         // server can't use this to change anything else here.
-        if passed_on_about(&route(method, path)).is_none() {
+        let pairing = matches!(
+            route(method, path),
+            Route::StartScan
+                | Route::StopScan
+                | Route::Pair
+                | Route::PairInput
+                | Route::DismissPair
+        );
+        if passed_on_about(&route(method, path)).is_none() && !pairing {
             warn!(
                 "window: refused {method} {path} passed on from another server: not a node action"
             );
@@ -1130,11 +1140,11 @@ impl Window {
             }
             Route::IdentifyDevice(address) => refusable(self.shared.identify_device(&address), 202),
             Route::DiagnoseDevice(address) => refusable(self.shared.diagnose(&address), 200),
-            Route::StartScan => self.start_scan(&request.body),
-            Route::StopScan => ok(&self.shared.stop_scan()),
-            Route::Pair => self.pair(&request.body),
-            Route::DismissPair => refusable(self.shared.dismiss_pair(), 200),
-            Route::PairInput => self.pair_input(&request.body),
+            Route::StartScan => self.start_scan(&request.body, passed_on),
+            Route::StopScan => self.stop_scan(passed_on),
+            Route::Pair => self.pair(&request.body, passed_on),
+            Route::DismissPair => self.dismiss_pair(passed_on),
+            Route::PairInput => self.pair_input(&request.body, passed_on),
             Route::NodeSettings(serial) => self.node_settings(&serial, &request.body),
             Route::IdentifyNode(serial) => {
                 #[derive(serde::Deserialize, Default)]
@@ -1513,7 +1523,73 @@ impl Window {
         }))
     }
 
-    fn start_scan(&self, body: &[u8]) -> Answer {
+    /// Passes a pairing request on to server `id` (clusters).
+    fn ask_server(&self, id: &str, method: &str, path: &str, body: &Value) -> Answer {
+        let body = if body.is_null() {
+            Vec::new()
+        } else {
+            body.to_string().into_bytes()
+        };
+        match self
+            .shared
+            .computers()
+            .forward_request(id, method, path, &body)
+        {
+            Ok((status, body)) => Answer {
+                status,
+                content_type: Some("application/json"),
+                headers: Vec::new(),
+                body,
+            },
+            Err(why) => error(502, &why),
+        }
+    }
+
+    /// The other servers' own pairing parts (clusters): id and `pairing`.
+    fn remote_pairing(&self) -> Vec<(String, String, Value)> {
+        self.shared
+            .computers()
+            .remote_status()
+            .into_iter()
+            .map(|(id, name, mut status)| (id, name, status["pairing"].take()))
+            .collect()
+    }
+
+    /// The other servers' nodes that can pair, by server.
+    fn remote_pairing_nodes(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (id, _, status) in self.shared.computers().remote_status() {
+            for node in status["nodes"].as_array().into_iter().flatten() {
+                if node["plugged_in"] == true && node["pairing"] == true {
+                    if let Some(serial) = node["serial"].as_str() {
+                        out.entry(id.clone()).or_default().push(serial.to_owned());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Stops the other servers' searches but `except`'s.
+    fn stop_remote_scans(&self, except: Option<&str>) {
+        for (id, _, pairing) in self.remote_pairing() {
+            if pairing["scan"]["running"] == true && Some(id.as_str()) != except {
+                let _ = self.ask_server(&id, "DELETE", "/api/v1/scan", &Value::Null);
+            }
+        }
+    }
+
+    fn stop_scan(&self, passed_on: bool) -> Answer {
+        let here = self.shared.stop_scan();
+        if !passed_on {
+            self.stop_remote_scans(None);
+        }
+        ok(&here)
+    }
+
+    /// `POST /api/v1/scan`. In a cluster, every node looks (or the ones
+    /// asked for), whichever server holds it: each server starts its own.
+    fn start_scan(&self, body: &[u8], passed_on: bool) -> Answer {
         #[derive(serde::Deserialize, Default)]
         #[serde(deny_unknown_fields)]
         struct Scan {
@@ -1531,10 +1607,81 @@ impl Window {
                 return error(400, "nodes: 1 to 16 node serials, or null for all");
             }
         }
-        refusable(self.shared.start_scan(scan.nodes, scan.seconds), 202)
+        if passed_on {
+            return refusable(self.shared.start_scan(scan.nodes, scan.seconds), 202);
+        }
+        let remote = self.remote_pairing_nodes();
+        let elsewhere = |serial: &String| remote.values().any(|nodes| nodes.contains(serial));
+        let (here, there): (Option<Vec<String>>, BTreeMap<String, Vec<String>>) = match &scan.nodes
+        {
+            None => (None, remote.clone()),
+            Some(nodes) => (
+                Some(nodes.iter().filter(|n| !elsewhere(n)).cloned().collect()),
+                remote
+                    .iter()
+                    .map(|(id, theirs)| {
+                        let picked: Vec<String> = theirs
+                            .iter()
+                            .filter(|n| nodes.contains(n))
+                            .cloned()
+                            .collect();
+                        (id.clone(), picked)
+                    })
+                    .filter(|(_, picked)| !picked.is_empty())
+                    .collect(),
+            ),
+        };
+        let mut answers = Vec::new();
+        if here.as_ref().is_none_or(|h| !h.is_empty()) {
+            answers.push(refusable(self.shared.start_scan(here, scan.seconds), 202));
+        }
+        for (id, nodes) in &there {
+            let body = json!({ "nodes": nodes, "seconds": scan.seconds });
+            answers.push(self.ask_server(id, "POST", "/api/v1/scan", &body));
+        }
+        let started: Vec<Value> = answers
+            .iter()
+            .filter(|a| a.status == 202)
+            .filter_map(|a| serde_json::from_slice(&a.body).ok())
+            .collect();
+        if started.is_empty() {
+            // Why none could: another server's answer says more than this
+            // one's "no node" when the nodes are there.
+            let pick = if there.is_empty() {
+                0
+            } else {
+                answers.len() - 1
+            };
+            return answers
+                .into_iter()
+                .nth(pick)
+                .unwrap_or_else(|| error(409, "No node is connected"));
+        }
+        let list = |key: &str| -> Vec<Value> {
+            started
+                .iter()
+                .flat_map(|s| s[key].as_array().cloned().unwrap_or_default())
+                .collect()
+        };
+        let skipped = list("skipped");
+        let mut nodes = list("nodes");
+        nodes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        Answer {
+            status: 202,
+            content_type: Some("application/json"),
+            headers: Vec::new(),
+            body: json!({
+                "scanning": true,
+                "seconds": started[0]["seconds"],
+                "nodes": nodes,
+                "skipped": skipped,
+            })
+            .to_string()
+            .into_bytes(),
+        }
     }
 
-    fn pair(&self, body: &[u8]) -> Answer {
+    fn pair(&self, body: &[u8], passed_on: bool) -> Answer {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Pair {
@@ -1557,10 +1704,92 @@ impl Window {
                 "node: a node serial, or null for the one that hears it best",
             );
         }
-        refusable(self.shared.start_pair(address, pair.node.as_deref()), 202)
+        if passed_on {
+            return refusable(self.shared.start_pair(address, pair.node.as_deref()), 202);
+        }
+        // Where it pairs: the server asking about it (an unknown device),
+        // else the one holding the node asked for, else the one holding
+        // the node that hears it best over the whole cluster.
+        let remote = self.remote_pairing();
+        let asked_elsewhere = || {
+            remote.iter().find_map(|(id, _, p)| {
+                p["asks"]
+                    .as_array()?
+                    .iter()
+                    .any(|a| a["address"] == pair.address.to_ascii_uppercase())
+                    .then(|| id.clone())
+            })
+        };
+        let mut node = pair.node.clone();
+        let target = if self.shared.radio().has_ask(None, Some(&address)) {
+            None
+        } else if let Some(id) = asked_elsewhere() {
+            Some(id)
+        } else {
+            if node.is_none() {
+                let mut merged = self.shared.pairing_json();
+                let offsets: BTreeMap<String, i8> = self
+                    .shared
+                    .config()
+                    .nodes
+                    .iter()
+                    .map(|(s, n)| (s.clone(), n.signal_offset_db))
+                    .collect();
+                computers::merge_pairing(&mut merged, &remote, &offsets);
+                let wanted = address_text(&address);
+                node = merged["scan"]["results"]
+                    .as_array()
+                    .and_then(|r| r.iter().find(|r| r["address"] == wanted.as_str()))
+                    .and_then(|r| r["best"].as_str())
+                    .map(str::to_owned);
+            }
+            let remote_nodes = self.remote_pairing_nodes();
+            node.as_ref().and_then(|n| {
+                remote_nodes
+                    .iter()
+                    .find(|(_, nodes)| nodes.contains(n))
+                    .map(|(id, _)| id.clone())
+            })
+        };
+        let answer = match &target {
+            Some(id) => self.ask_server(
+                id,
+                "POST",
+                "/api/v1/pair",
+                &json!({ "address": address_text(&address), "node": node }),
+            ),
+            None => refusable(self.shared.start_pair(address, node.as_deref()), 202),
+        };
+        if answer.status == 202 {
+            // The radio quiet and the list still: every other search stops.
+            if target.is_some() {
+                self.shared.stop_scan();
+            }
+            self.stop_remote_scans(target.as_deref());
+        }
+        answer
     }
 
-    fn pair_input(&self, body: &[u8]) -> Answer {
+    /// `DELETE /api/v1/pair`: here, or on the server whose pairing the
+    /// window shows.
+    fn dismiss_pair(&self, passed_on: bool) -> Answer {
+        if !passed_on && !self.shared.radio().has_pair_job() {
+            if let Some(id) = self.pairing_elsewhere() {
+                return self.ask_server(&id, "DELETE", "/api/v1/pair", &Value::Null);
+            }
+        }
+        refusable(self.shared.dismiss_pair(), 200)
+    }
+
+    /// The other server whose pairing this window shows (none runs here).
+    fn pairing_elsewhere(&self) -> Option<String> {
+        self.remote_pairing()
+            .into_iter()
+            .find(|(_, _, p)| p["pair"].is_object())
+            .map(|(id, _, _)| id)
+    }
+
+    fn pair_input(&self, body: &[u8], passed_on: bool) -> Answer {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Input {
@@ -1573,6 +1802,30 @@ impl Window {
                 "send {\"answer\": \"accept\" | \"reject\" | \"passkey\", \"passkey\": 123456}",
             );
         };
+        if !passed_on {
+            let elsewhere = if input.answer == "refuse" {
+                let here = self.shared.radio().has_ask(input.passkey, None);
+                (!here)
+                    .then(|| {
+                        self.remote_pairing().into_iter().find_map(|(id, _, p)| {
+                            p["asks"]
+                                .as_array()?
+                                .iter()
+                                .any(|a| a["id"].as_u64() == input.passkey.map(u64::from))
+                                .then_some(id)
+                        })
+                    })
+                    .flatten()
+            } else if self.shared.radio().has_pair_job() {
+                None
+            } else {
+                self.pairing_elsewhere()
+            };
+            if let Some(id) = elsewhere {
+                let body = json!({ "answer": input.answer, "passkey": input.passkey });
+                return self.ask_server(&id, "POST", "/api/v1/pair/input", &body);
+            }
+        }
         refusable(self.shared.pair_input(&input.answer, input.passkey), 202)
     }
 
@@ -2948,6 +3201,23 @@ mod tests {
     }
 
     #[test]
+    fn another_server_may_pass_on_node_and_pairing_actions_only() {
+        let w = window();
+        // Pairing actions run here (and say why they can't: no node).
+        let (status, _) = w.forwarded("POST", "/api/v1/scan", b"{\"nodes\": [\"N1\"]}".to_vec());
+        assert_eq!(status, 409);
+        let (status, _) = w.forwarded("DELETE", "/api/v1/scan", Vec::new());
+        assert_eq!(status, 200);
+        let (status, _) = w.forwarded("DELETE", "/api/v1/pair", Vec::new());
+        assert_ne!(status, 403);
+        // Nothing else.
+        let (status, _) = w.forwarded("PATCH", "/api/v1/settings", b"{}".to_vec());
+        assert_eq!(status, 403);
+        let (status, _) = w.forwarded("POST", "/api/v1/accounts", b"{}".to_vec());
+        assert_eq!(status, 403);
+    }
+
+    #[test]
     fn a_node_on_usb_has_no_home_server() {
         use crate::web::model::Link;
         let shared = Arc::new(Shared::new(
@@ -3187,11 +3457,23 @@ mod tests {
                 .is_none());
         }
 
+        // Another computer linked in as a node (a cluster's server): never
+        // looked on, and not said to need firmware.
+        let (pc_tx, pc_rx) = channel();
+        shared.node_attached("RC0000000000ABF7", pc_tx);
+        shared
+            .model()
+            .node_found("RC0000000000ABF7", Link::Computer);
+
         // Scan on all nodes: the old one is skipped.
         let (status, scan) = call("POST", "/api/v1/scan", "");
         assert_eq!(status, 202, "{scan}");
         assert_eq!(scan["nodes"], json!(["A", "B"]));
-        assert_eq!(scan["skipped"][0]["node"], "OLD");
+        assert_eq!(
+            scan["skipped"],
+            json!([{ "node": "OLD", "why": scan["skipped"][0]["why"] }])
+        );
+        assert!(pc_rx.try_recv().is_err());
         assert_eq!(drain(&a), vec![Message::ScanStart { seconds: 20 }]);
         assert_eq!(call("POST", "/api/v1/scan", r#"{"nodes": []}"#).0, 400);
         assert_eq!(call("POST", "/api/v1/scan", r#"{"nodes": ["OLD"]}"#).0, 409);

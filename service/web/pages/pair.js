@@ -1,4 +1,4 @@
-import { store, emit, startScan, stopScan, pairDevice, pairInput, dismissPair } from '../api.js';
+import { store, emit, patchSettings, startScan, stopScan, pairDevice, pairInput, dismissPair } from '../api.js';
 import { h, group, notice, nodeName, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
@@ -59,8 +59,17 @@ function findPanel(st, scan, able, which, old) {
   const ui = store.ui;
   const running = !!(scan && scan.running);
   const left = scan ? Math.max(0, scan.seconds - scan.elapsed_s) : 0;
-  const all = scan ? scan.results : [];
-  const shown = ui.pairOthers ? all : all.filter((r) => r.controller);
+  // Rows keep the place they were first heard in, so they don't jump as signals change (the service
+  // sends them strongest first); a new look starts the order again.
+  const order = ui.pairOrder || (ui.pairOrder = { seq: 0, at: {}, elapsed: -1 });
+  if (!scan || scan.elapsed_s < order.elapsed) { order.seq = 0; order.at = {}; }
+  order.elapsed = scan ? scan.elapsed_s : -1;
+  const all = (scan ? scan.results : []).slice();
+  for (const r of all) if (!(r.address in order.at)) order.at[r.address] = order.seq++;
+  all.sort((a, b) => order.at[a.address] - order.at[b.address]);
+  const controllers = all.filter((r) => r.controller);
+  const others = all.filter((r) => !r.controller);
+  const shown = ui.pairOthers ? all : controllers;
   const hidden = all.length - shown.length;
   const look = () => { startScan(which === 'all' ? null : [which]); };
 
@@ -77,7 +86,14 @@ function findPanel(st, scan, able, which, old) {
   const skipped = ui.scanSkipped ? ui.scanSkipped.filter((s) => !said.has(s.node)).map((s) => notice(nodeName(st, s.node) + ' does not look: ' + lower(s.why) + '.', 'info')) : null;
 
   let list;
-  if (shown.length) list = h('div', { class: 'stack6', role: 'list', 'aria-label': 'Devices found, strongest first' }, shown.map((r) => resultRow(st, r, which, !able.length)));
+  const group = (id, title, rows) => h('div', { class: 'stack6', 'data-key': 'grp-' + id },
+    h('h3', { class: 'h3', id: 'found-' + id }, title + ' (' + rows.length + ')'),
+    h('div', { class: 'stack6', role: 'list', 'aria-labelledby': 'found-' + id }, rows.map((r) => resultRow(st, r, which, !able.length))));
+  if (shown.length) {
+    list = h('div', { class: 'stack12' },
+      controllers.length ? group('ctl', 'Controllers', controllers) : h('p', { class: 'sm muted' }, running ? 'No controllers yet…' : 'No controllers found.'),
+      ui.pairOthers && others.length ? group('oth', 'Other devices', others) : null);
+  }
   else if (running) list = h('p', { class: 'sm muted' }, hidden ? 'Only other kinds of devices so far.' : 'Nothing yet…');
   else if (scan) list = h('p', { class: 'sm muted' }, hidden ? 'No controllers found.' : 'Nothing found. Is it in pairing mode? Many devices stop after a minute: start it again, then look again.');
 
@@ -182,11 +198,13 @@ export default function pair({ chip }) {
   const p = st.pairing || { scan: null, pair: null };
   const scan = p.scan;
   const job = p.pair;
-  const live = st.nodes.filter((n) => n.plugged_in);
-  // Only this PC's own nodes pair from its window; another server's pair from that server's.
-  const here = live.filter((n) => !n.held_by);
-  const able = f.pairing ? here.filter((n) => n.pairing === true) : [];
-  const which = ui.pairNode !== 'all' && able.some((n) => n.serial === ui.pairNode) ? ui.pairNode : 'all';
+  // Every node of the cluster, whichever server holds it (each server starts its own nodes' search);
+  // another server linked in as a node isn't one.
+  const live = st.nodes.filter((n) => n.plugged_in && !n.computer);
+  const able = f.pairing ? live.filter((n) => n.pairing === true) : [];
+  // Remembered by each server for its own window (pairing.search_node).
+  const picked = store.settings?.pairing?.search_node || '';
+  const which = picked && able.some((n) => n.serial === picked) ? picked : 'all';
   const cur = job ? (job.result === 'paired' ? 3 : 2) : scan ? 1 : 0;
 
   const steps = h('ol', { class: 'steps' }, STEPS.map((l, i) => h('li', { class: 'step' + (i === cur ? ' cur' : ''), 'aria-current': i === cur ? 'step' : null },
@@ -195,16 +213,13 @@ export default function pair({ chip }) {
   let why = null;
   if (!f.pairing) why = notice('This Blueteeth service cannot pair from the window yet. Use `scan` and `pair` on the node console.');
   else if (!live.length) why = notice('No node is connected. Plug one in by USB, or connect it over Wi-Fi.', 'info');
-  const old = here.filter((n) => n.pairing === false);
+  const old = live.filter((n) => n.pairing === false);
   const names = (ns) => andList(ns.map((n) => nodeName(st, n.serial)));
   if (!why && !able.length) {
     if (old.length) {
       why = notice(names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to pair — update ' + (old.length === 1 ? 'it' : 'them') + ' from the Firmware page.', 'info');
-    } else if (!here.length) {
-      const holders = [...new Set(live.map((n) => n.held_by.name))];
-      why = notice('This PC has no nodes of its own: ' + names(live) + (live.length === 1 ? ' is' : ' are') + ' held by ' + andList(holders) + '. Pair from Blueteeth on ' + andList(holders) + '.', 'info');
     } else {
-      why = notice('Waiting for ' + names(here) + ' to say whether ' + (here.length === 1 ? 'it pairs' : 'they pair') + '…', 'info');
+      why = notice('Waiting for ' + names(live) + ' to say whether ' + (live.length === 1 ? 'it pairs' : 'they pair') + '…', 'info');
     }
   }
 
@@ -212,7 +227,7 @@ export default function pair({ chip }) {
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('p', { class: 'lbl' }, 'Where to look'),
-      group({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; emit(); },
+      group({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); },
         options: [['all', 'All rooms']].concat(able.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
       h('p', { class: 'note' }, 'In all rooms, the node that hears it best pairs it. It works in every room afterwards.'),
       old.length && able.length ? h('p', { class: 'note' }, names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to look.') : null),
