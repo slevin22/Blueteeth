@@ -1,10 +1,11 @@
 # Blueteeth clusters — design (2026-12-17), draft for the owner
 
-**Status: design, owner's choices made 2026-12-17 (below); nothing built.** Replaces the main/joined model of
-`docs/multi-computer.md` (built 2026-12-16) with true peers, as the owner chose on 2026-12-17:
-any computer can hold nodes, every computer's window manages everything, and when a computer
-goes away the others carry on without it. Also in scope: clearer joining steps, and the bug
-where a joined computer shows offline on Home while devices play on it (gui-plan §9).
+**Status: design, rewritten 2026-12-17 around key slots at the owner's request; not yet
+approved; nothing built.** Replaces the main/joined model of `docs/multi-computer.md` (built
+2026-12-16) with true peers, as the owner chose on 2026-12-17: any computer can hold nodes,
+every computer's window manages everything, and when a computer goes away the others carry on
+without it. Also in scope: clearer joining steps, and the bug where a joined computer shows
+offline on Home while devices play on it (gui-plan §9).
 
 ## What changes for the owner
 
@@ -16,40 +17,103 @@ where a joined computer shows offline on Home while devices play on it (gui-plan
   A USB node is held by the computer it's plugged into.
 - Devices still play wherever their "Plays on" setting says, whichever computer holds their
   node.
+- A computer that's lost or compromised is switched off for every node from any other
+  computer's window, with no USB flashing and no firmware rebuild.
 
-## The key idea: nodes already fail over, if every computer has their keys
+## Key slots
 
-Nothing new is needed in the firmware:
+Each node keeps a small, fixed number of **key slots**: **8** (owner, 2026-12-17: "up to x
+keys", so nodes aren't loaded too heavily; 8 is the proposal for x). The cluster has the same 8
+slots. Each slot is either **empty**, **in use** or **disabled**.
 
-- A node proves itself with its 32-byte node key (`protocol/tunnel.md` §8) and only follows a
-  beacon tagged with that key (§18). A node whose link has been down for 10 s takes the
-  freshest valid beacon and connects to the address in it.
-- So every computer in the cluster keeps **every node key** and sends beacons for all of them.
-  When a node's holder goes away, the node hears the others' beacons and connects to one.
-- A connected node ignores beacons, so a working node never moves.
-- Beacons must have a timestamp no older than the last one the node took. Computers' clocks
-  should agree within a few seconds (Windows and Linux keep time over the internet by default).
-  A computer whose clock is behind is only ignored until it catches up; it can't take a node.
+- **What a slot holds, cluster side:** a 32-byte **slot secret** and an ECDSA P-256 **signing
+  key**. A computer is given one slot; it keeps that slot's secret and signing key and nothing
+  of the other slots.
+- **What a slot holds, on a node:** the node's **link key for that slot**,
+  HMAC-SHA256(slot secret, `blueteeth node key` ‖ node serial), and the slot's **signing public
+  key** (65 bytes). Per node, so a link key read out of one node opens no other node. About
+  100 bytes a slot, 800 bytes for all 8, in the same flash record as today's key.
+- **More computers than slots:** computers **share a slot** (the owner's rule). The cluster
+  gives a new computer an empty slot while there is one, and after that the slot with the
+  fewest computers. Slot-mates hold the same secret and signing key.
+- **Why it works for revoking (the owner's point):** a compromised slot is disabled on every
+  node by computers on *other* slots, which still reach every node. The computers that shared
+  the disabled slot are then **rotated**: given a fresh secret and signing key in a free slot
+  (or the same slot number, refilled), which the others push to every node.
+- **First slot:** a node's first key comes over USB as today (`NET_SETUP`), into slot 0. The
+  signing key built into the firmware is slot 0's at first. The node's current key and the PC's
+  current signing key become slot 0 when it updates to the slot firmware, so nothing is set up
+  again.
+
+## Changing a node's slots: two computers must agree
+
+A computer that is taken over holds a valid slot. If one slot alone could change the others, it
+could disable every other slot and keep the nodes for itself. So:
+
+- **Adding, replacing or disabling a slot needs two in-use slots to agree**: the same change
+  (slot number, new key's fingerprint, or "disable") is sent to the node by computers on two
+  different slots, over their own links, within 60 s. The node applies it once the second
+  arrives, and answers both.
+- **Over USB, one is enough.** A computer with the node plugged in can change any slot on its
+  own: physical access already wins today (`NET_SETUP`).
+- **A node with only one slot in use** (a cluster of one computer, or every computer sharing
+  slot 0) takes changes from that slot alone; there is no second slot to ask.
+- **A slot can never disable or replace itself by agreeing with itself**: the two must be
+  different slots. A slot that is disabled can't take part in anything.
+- Consequence in a cluster of two computers on two slots: one computer alone can't revoke the
+  other over Wi-Fi. The window says so and offers USB (plug each node in once) or a third
+  computer. With three or more slots in use, any two honest computers can revoke a third.
+- A node holding a link to a revoked computer learns of the change only when that link drops
+  (it can't hear the others while linked). The cluster remembers disabled slots and tells every
+  node as soon as it connects to a healthy computer; the window shows any node that hasn't heard
+  yet, and offers to restart the node over its other link or over USB.
+
+## Firmware changes (Pico and ESP32)
+
+- **Slots in flash:** 8 records of {state, link key, signing public key, a change counter}.
+  Wiped and rewritten as one flash record, with the old copy kept until the new one is checked,
+  as the update partition is today.
+- **Link version 3** (`protocol/tunnel.md` §8): the service answers the hello with the slot
+  number it uses (one byte, beside its nonce and public key). The node uses that slot's link
+  key; an empty or disabled slot is refused. Otherwise as version 2 (X25519, forward secrecy).
+- **Beacon version 2** (§18): carries the slot number (one byte), tagged with
+  K_disc = HMAC(that slot's link key, `blueteeth discovery`). The node checks one tag per beacon
+  as today. Freshness (timestamps) stays per node, across slots.
+- **Signed updates** (§9.1): an image is accepted if it is signed by the signing key of any slot
+  in use; the update request says which slot (one byte).
+- **New messages** (service ↔ node): `SLOTS_GET` / `SLOTS` (which slots are in use, disabled or
+  empty, with each key's fingerprint and change counter; never a key), `SLOT_PROPOSE` (slot
+  number, change kind, new link key and signing public key if adding, sealed inside the link
+  like every other frame), `SLOT_RESULT` (waiting for a second slot, applied, refused and why).
+- **Old firmware:** a node still on single-key firmware only talks to slot 0's computers; the
+  window says it needs the update before the rest of the cluster can reach it.
+- Flash and RAM: about 1 KB of flash for the record, a few hundred bytes of RAM; both boards
+  have room (to be measured on the ESP32 with Wi-Fi and Bluetooth on, given Fix 1's tight
+  memory).
 
 ## Membership and trust
 
-- **Cluster secrets**, kept by every member in its secrets folder and copied to new members:
-  node keys, the bonds master copy, the shared Bluetooth address and its keys, and per-pair
-  link keys between computers.
-- **Joining** reuses the join exchange of §19.1 (100-bit one-use code, X25519, proofs), made
-  symmetric, with clearer steps in the window:
+- **What every member holds:** its own slot's secret and signing key, the per-pair link keys
+  to each other member, and the cluster's shared data: the bonds master copy and the shared
+  Bluetooth address with its keys (every node needs these to recognise devices, so every
+  computer sees them; they're Bluetooth secrets, not keys that control nodes).
+- **What no member holds:** another slot's secret or signing key.
+- **Joining** reuses the join exchange of §19.1 (100-bit one-use code, X25519, proofs), with
+  clearer steps in the window:
   1. On **any computer already in the cluster**: Network → Computers → "Add a computer"
      shows a code.
   2. On the **new computer**: Network → "Join a cluster", type the code and that computer's
      address.
-  3. The new computer gets a fresh link key with every member, and a copy of the cluster's
-     secrets and settings. It can leave the cluster later, and any member can remove it.
-- Removing a computer deletes its link keys everywhere. It still has copies of the node keys,
-  so the window offers to give every node a new key (needs each node on USB once, as today's
-  `NET_SETUP`) and says so plainly.
-- Security cost of true peers, accepted by the owner (2026-12-17): **every member holds every
-  secret**, so taking over any one computer gives the whole cluster. That is the price of "any
-  computer can take over"; today only the main has them.
+  3. The new computer gets a link key with every member, a slot (a new one, or shared), and
+     the cluster's settings and shared data. For a new slot, two members push it to every node
+     (one, while the cluster has only one slot in use).
+- **Removing a computer:** from any other window. Its links are dropped everywhere. If it had a
+  slot of its own, the slot is disabled on every node. If it shared a slot, that slot is
+  disabled and its slot-mates are rotated to a fresh one.
+- **Compromised:** the same as removing, from the window's "This computer was lost or
+  compromised" action, which also rotates every slot-mate at once.
+- **Rotating** any slot on demand (Network → Computers → a computer → "New keys"), for routine
+  key changes.
 
 ## Links between computers
 
@@ -58,16 +122,19 @@ Nothing new is needed in the firmware:
   can).
 - A device's reports go from its node's holder straight to the computer it plays on; outputs
   (rumble, lights) come back the same way. No chains: at most one hop between computers.
-- New service-only messages on that link carry the shared state (below) and forward requests
-  from one window to the computer that holds the node.
+- New service-only messages on that link carry the shared state (below), forward requests from
+  one window to the computer that holds a node, and carry the second agreement for slot
+  changes.
 
 ## Shared state
 
 - Settings (the whole settings file: device names, "Plays on", profiles, rooms, node names and
-  settings), the bonds master copy and the cluster's member list are shared by every member.
-- Each change carries a time and the id of the computer that made it. When two computers
-  change the same item, the newer change wins; on a tie the higher computer id wins. Different
-  items never conflict.
+  settings), the bonds master copy, the member list and the slot table (who has which slot,
+  which are disabled; no secrets) are shared by every member.
+- Each change carries a time and the id of the computer that made it. When two computers change
+  the same item, the newer change wins; on a tie the higher computer id wins. Different items
+  never conflict. Slot changes are the exception: they follow the two-slot rule above, and a
+  disabled slot stays disabled whatever arrives later.
 - A computer that was off catches up from the others when it comes back. A cluster split in
   two (a network fault) keeps working on both sides and merges by the same rule when it heals.
 - Per-computer items stay local: the window's port, the "Phone access" setting, autostart,
@@ -76,18 +143,10 @@ Nothing new is needed in the firmware:
 ## Managing from any window
 
 - Any window can change any shared setting; it's saved there and sent to the others.
-- Actions on a node (pair, Bluetooth on/off, node settings, reconnect, update, flash over
-  USB) go to the node's holder, which runs them; the window shows the result as today.
+- Actions on a node (pair, Bluetooth on/off, node settings, reconnect, update, flash over USB)
+  go to the node's holder, which runs them; the window shows the result as today.
+- Updates: any computer signs with its own slot's signing key.
 - Player numbers stay per computer (each runs its own slot table).
-
-## Signing node updates (decided: shared)
-
-The nodes trust one signing key, built into their firmware. The owner chose (2026-12-17) to
-**share it with every member**, like the other cluster secrets, so any computer can update
-nodes on its own. Cost, accepted: any member taken over can sign firmware the nodes accept.
-The key is copied to a new member when it joins; a member that leaves or is removed keeps its
-copy, so the window says that a new key means rebuilding the firmware and flashing every node
-over USB once.
 
 ## Where a node lives (decided: optional home)
 
@@ -101,17 +160,20 @@ computer is fine: the node stays with whichever computer it reached until that l
 - Home: rooms from every node in the cluster; each device says where it plays. A computer's
   online state follows its link (fixes the "shows offline while playing" bug: today the state
   comes from the wrong side of the link).
-- Nodes: every node, with "Held by <computer>".
-- Network → Computers: every member, online or offline, with its address and link quality;
-  "Add a computer" (shows the code), "Leave the cluster", "Remove".
-- Joining steps written as numbered steps that say which computer you're on, with the code
-  shown large and a countdown.
+- Nodes: every node, with "Held by <computer>", and a warning on any node whose slots are out of
+  date.
+- Network → Computers: every member, online or offline, with its address, link quality and
+  slot; "Add a computer" (shows the code), "Leave the cluster", "Remove", "New keys", "Lost or
+  compromised". A slot overview shows the 8 slots and which computers share each.
+- Joining steps written as numbered steps that say which computer you're on, with the code shown
+  large and a countdown.
 
 ## Moving from the main/joined model
 
 On the first start of the new service, an existing main and its joined computers become a
-cluster: main sends the joined computers its secrets and settings over their existing link
-(already authenticated). Until both run the new service they keep working as main and joined.
+cluster: main takes slot 0 (its current node keys and signing key), and each joined computer
+gets a new slot, pushed to the nodes once they run the slot firmware. Until then they keep
+working as main and joined.
 
 ## Not in this version
 
@@ -121,11 +183,16 @@ client would be a member that holds no nodes and shows a smaller window).
 
 ## Build order
 
-1. Shared state: change records, merge rule, catch-up; tests with three services in one
+1. Firmware: slot record, link version 3, beacon version 2, signed updates by slot, slot
+   messages with the two-slot rule; host tests with vectors; both boards built and measured.
+2. Service: slot table and keys, link version 3, beacons per slot; old nodes still on slot 0.
+3. Shared state: change records, merge rule, catch-up; tests with three services in one
    process.
-2. Symmetric links: both sides send devices; one hop; routing from any holder.
-3. Secrets in the cluster: joining v3 (copies secrets), every member beacons for every node,
-   node failover tested with a real Wi-Fi node by switching its holder off.
-4. Window: cluster-wide views, requests forwarded to holders, joining steps, the offline fix.
-5. Migration from main/joined; the signing key shared with members; node homes.
-6. Security review of the whole (join v3, secrets copy, forwarded requests).
+4. Symmetric links between computers: both sides send devices; one hop; routing from any
+   holder.
+5. Joining with slots, removing, rotating, compromised; failover tested with a real Wi-Fi node
+   by switching its holder off.
+6. Window: cluster-wide views, requests forwarded to holders, joining steps, slot overview, the
+   offline fix.
+7. Migration from main/joined; node homes.
+8. Security review of the whole (link v3, slot changes, join, forwarded requests).
