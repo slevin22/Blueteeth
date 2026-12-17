@@ -160,7 +160,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .ringsvg text{font-family:Inter,system-ui,sans-serif}
 .prow{display:grid;grid-template-columns:24px 1fr auto;gap:10px;align-items:center;min-height:28px;padding:2px 6px;border-radius:6px}
 .prow:hover{background:var(--raised)}
-.ev{display:grid;grid-template-columns:44px 1fr;gap:8px;font-size:12px;line-height:18px;padding:3px 0}
+.ev{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;overflow-wrap:anywhere;font-size:12px;line-height:18px;padding:3px 0}
 
 /* Devices */
 .lrow{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px 10px;border-radius:8px}
