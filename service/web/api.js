@@ -686,6 +686,24 @@ export async function removeComputer(id) {
   }
 }
 
+// Cluster actions on a server (docs/clustering.md): lost or compromised, new keys, and leaving.
+async function serverAction(id, path) {
+  setSaved('computer:' + id, { state: 'saving' });
+  try {
+    await backend.send('POST', path);
+    store.saved['computer:' + id] = undefined;
+    await refreshState();
+    await refreshSettings();
+    return true;
+  } catch (e) {
+    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+export const lostServer = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/lost');
+export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys');
+export const leaveCluster = () => serverAction(store.state?.computers?.this?.id || 'this', '/computers/leave');
+
 export async function openJoinCode() {
   store.ui.joinError = null;
   try {

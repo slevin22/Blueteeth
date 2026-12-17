@@ -25,6 +25,7 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 .navi:hover{background:var(--raised)}
 .navi[aria-current="page"],.navmore.cur{background:var(--text);color:var(--page);font-weight:600}
 .navmore,.moremenu,.back{display:none}
+.navver{margin-top:auto;padding:8px 0 2px;text-align:center;font-size:10px;color:var(--muted);opacity:.7;font-variant-numeric:tabular-nums}
 .skip{position:absolute;left:12px;top:-60px;z-index:20;height:36px;padding:0 14px;border-radius:8px;background:var(--text);color:var(--page);font-weight:600}
 .skip:focus{top:12px}
 .sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
@@ -286,6 +287,15 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .raisedbox{margin-top:22px;padding:18px 20px;border-radius:12px;background:var(--raised)}
 .raisedbox p{margin:4px 0 14px}
 .joincode{font-size:22px;letter-spacing:.06em;user-select:all;overflow-wrap:anywhere}
+.joincode.big{font-size:28px}
+.joinsteps{margin:6px 0 4px;padding-left:22px;display:flex;flex-direction:column;gap:10px}
+.joinsteps>li{padding-left:4px}
+.joinsteps .self{display:block}
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:8px 0 4px}
+.slotcell{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);min-width:0;overflow-wrap:anywhere}
+.slotcell.in_use{box-shadow:inset 0 0 0 1px var(--ok)}
+.slotcell.disabled{box-shadow:inset 0 0 0 1px var(--failed);color:var(--failed)}
+.slotcell.empty{color:var(--muted)}
 
 /* Settings */
 .snav{flex:1 1 200px;max-width:240px;display:flex;flex-direction:column;gap:2px;padding:18px 12px}
@@ -312,7 +322,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .main{gap:8px}
   .row,.col{gap:8px}
   .nav{width:auto;flex-direction:row;overflow-x:auto;border-radius:12px 12px 12px 32px;padding:6px;position:sticky;top:auto;bottom:8px;z-index:5;height:auto;align-self:stretch;overflow-y:visible}
-  .logo,.navx{display:none}
+  .logo,.navx,.navver{display:none}
   .nav{overflow:visible;justify-content:space-between}
   .navi{flex:1 1 0;min-width:0;height:50px}
   .navi>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

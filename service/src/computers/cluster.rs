@@ -29,10 +29,12 @@
 //! JSON object with `t`: `check`, `fill`, `code_for`, `code`, `introduce`,
 //! `busy`, `rotate`. Never logged: `fill` holds keys, `code` a join code.
 //!
-//! **Joining.** The server that adds a new one asks it for a join code for
-//! each other member in turn (`code_for` → `code`) and hands each member its
-//! code (`introduce`); each member then joins the new server as it would
-//! from the window, so every pair has its own link key.
+//! **Joining.** A member shows a code ("Add a server"); the new server
+//! types it and that member's address ("Join a cluster"), links to it and
+//! takes the cluster's settings and shared data. The member then asks the
+//! new server for a join code for each other member in turn (`code_for` →
+//! `code`) and hands each member its code (`introduce`); each member links
+//! to the new server with it, so every pair has its own link key.
 //!
 //! **Removing.** `members/<id>` is marked removed, and if no other member
 //! shares its slot, the slot is disabled (nodes follow as above). Every
@@ -640,6 +642,147 @@ impl Computers {
         removed
     }
 
+    /// Joins the cluster of the server at `address`, with the code it shows
+    /// (the window's "Join a cluster"): links to it and takes the cluster's
+    /// settings and shared data. Refused while this server is in a cluster.
+    ///
+    /// # Errors
+    /// Why not, for the window.
+    pub fn join(
+        self: &Arc<Self>,
+        address: SocketAddr,
+        code: &JoinCode,
+    ) -> Result<(String, String), String> {
+        {
+            let inner = self.inner();
+            if !inner.joined.is_empty() || !inner.used_by.is_empty() {
+                return Err("This PC is in a cluster already. Leave it first".into());
+            }
+        }
+        let joined = self.add_member(address, code, false)?;
+        self.sharing.join_cluster();
+        lock(&self.cluster).warned_removed = false;
+        Ok(joined)
+    }
+
+    /// Leaves the cluster (the window's "Leave the cluster"): marked
+    /// removed and its slot disabled for the others, its links and keys to
+    /// them dropped; it then goes on alone, and makes new keys.
+    pub fn leave(&self) {
+        let own_id = self.inner().id.clone();
+        if let Some(mut me) = self.members().remove(&own_id) {
+            me.removed = true;
+            self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
+            if let Some(slot) = me.slot {
+                if let SlotUse::InUse { signing } = &self.slot_uses()[usize::from(slot)] {
+                    self.publish(
+                        &format!("{SLOTS}{slot}"),
+                        SlotUse::Disabled {
+                            signing_fingerprint: fingerprint(signing),
+                        }
+                        .to_value(),
+                    );
+                }
+            }
+            // Let the changes go out before the links close.
+            thread::sleep(Duration::from_millis(1500));
+        }
+        let ids: Vec<String> = {
+            let inner = self.inner();
+            inner
+                .joined
+                .keys()
+                .chain(inner.used_by.keys())
+                .cloned()
+                .collect()
+        };
+        for id in ids {
+            self.remove(&id);
+        }
+        // Alone now: forget the others; this PC's item and slot are made
+        // afresh by the next tick (new keys, as its slot was disabled).
+        for (id, _) in self.sharing.under(MEMBERS) {
+            let _ = self.sharing.set(&format!("{MEMBERS}{id}"), None);
+        }
+        for (n, _) in self.sharing.under(SLOTS) {
+            let _ = self.sharing.set(&format!("{SLOTS}{n}"), None);
+        }
+        lock(&self.cluster).warned_removed = false;
+        if let Err(e) = self.rotate_own() {
+            warn!("cluster: can't make new keys after leaving: {e}");
+        }
+        info!("cluster: this PC left the cluster");
+    }
+
+    /// The `cluster` object of the window's state: every member with its
+    /// link and slot, and the 8 slots.
+    #[must_use]
+    pub fn cluster_json(&self, now: Instant) -> Value {
+        let own_id = self.inner().id.clone();
+        let all = self.members();
+        let uses = self.slot_uses();
+        let removed_here = all.get(&own_id).is_some_and(|m| m.removed);
+        let members: Vec<Value> = all
+            .values()
+            .filter(|m| !m.removed)
+            .map(|m| {
+                let this = m.id == own_id;
+                let inner = self.inner();
+                let peer = inner.joined.get(&m.id);
+                let state = if this {
+                    "this"
+                } else {
+                    match peer {
+                        Some(p) if p.away(now, self.grace()) => "away",
+                        Some(p) => match p.state {
+                            LinkState::Connected => "connected",
+                            LinkState::Connecting => "connecting",
+                            LinkState::Refused => "refused",
+                        },
+                        None => "not_linked",
+                    }
+                };
+                json!({
+                    "id": m.id,
+                    "name": if this { inner.name.clone() } else { m.name.clone() },
+                    "this": this,
+                    "slot": m.slot,
+                    "state": state,
+                    "address": peer.map(|p| p.address.to_string()),
+                    "round_trip_ms": peer
+                        .filter(|p| p.state == LinkState::Connected)
+                        .and_then(|p| p.round_trip_us)
+                        .map(|us| (us as f64) / 1000.0),
+                })
+            })
+            .collect();
+        let slots: Vec<Value> = uses
+            .iter()
+            .enumerate()
+            .map(|(n, slot)| {
+                let servers: Vec<&str> = all
+                    .values()
+                    .filter(|m| !m.removed && m.slot == Some(n as u8))
+                    .map(|m| m.name.as_str())
+                    .collect();
+                let (state, print) = match slot {
+                    SlotUse::Empty => ("empty", None),
+                    SlotUse::InUse { signing } => ("in_use", Some(hex(&fingerprint(signing)))),
+                    SlotUse::Disabled {
+                        signing_fingerprint,
+                    } => ("disabled", Some(hex(signing_fingerprint))),
+                };
+                json!({"slot": n, "state": state, "fingerprint": print, "servers": servers})
+            })
+            .collect();
+        json!({
+            "members": members,
+            "slots": slots,
+            "removed": removed_here,
+            "in_cluster": all.values().any(|m| !m.removed && m.id != own_id),
+        })
+    }
+
     /// A new member was added here (the window's "Add a server"): makes it
     /// known, and introduces it to every other member in the background.
     pub(crate) fn welcome(self: &Arc<Self>, id: &str, name: &str, address: SocketAddr) {
@@ -869,8 +1012,8 @@ impl Computers {
                 let answer = if busy {
                     json!({"t": "busy", "for": text("for")})
                 } else {
-                    match self.open_code() {
-                        Ok((code, _)) => json!({
+                    match self.open_intro_code() {
+                        Ok(code) => json!({
                             "t": "code", "for": text("for"), "code": code.grouped(),
                             "port": self.inner().listen_port,
                         }),

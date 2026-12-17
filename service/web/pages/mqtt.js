@@ -93,7 +93,7 @@ export function mqttRows(set) {
     row({ label: 'User name', forId: 'mq-user', hint: 'If the broker wants one. In Home Assistant’s Mosquitto add-on, a Home Assistant user.',
       control: field({ id: 'mq-user', value: m.username, label: 'User name', width: 180, onCommit: (x) => p({ username: x }) }) }),
     passwordRow(v),
-    row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Blueteeth topic starts with this, such as blueteeth/node/…/state. Give each Blueteeth computer its own.',
+    row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Blueteeth topic starts with this, such as blueteeth/node/…/state. Give each server its own.',
       control: field({ id: 'mq-base', mono: true, value: m.base_topic, label: 'Base topic', width: 160, onCommit: (x) => p({ base_topic: x.trim() }) }) }),
     row({ label: 'Home Assistant discovery', control: group({ label: 'Home Assistant discovery', value: !!m.discovery, onPick: (x) => p({ discovery: x }), options: onOff }),
       hint: 'Each node and paired device appears in Home Assistant by itself, with its sensors and buttons. Off removes them from Home Assistant.' }),

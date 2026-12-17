@@ -279,6 +279,12 @@ every item it holds that the others don't, instead of reviving them; the window 
 - **Tested** in one process with three servers: claims, introductions, fills, removal, new keys,
   compromise, and a node moving to another server with the key that server gave it. The same
   with a real Wi-Fi node waits for the second PC to run this build.
+- **Window (step 6, first part):** Network → Servers lists every server with its link state
+  (from this server's own link to it, which fixes "shows offline while playing"), round trip
+  and key slot; New keys, Remove, Lost or compromised and Leave the cluster; the 8 key slots
+  with who uses each; and the joining steps in the owner's direction: "Add a server" on a
+  server in the cluster shows the code, "Join a cluster" on the new PC takes it (and the
+  cluster's settings). All of it stays on this PC (not from phones and tablets).
 - Not built yet: servers sharing a slot once all 8 are used (a server finds no free slot and
   says so), and clients.
 

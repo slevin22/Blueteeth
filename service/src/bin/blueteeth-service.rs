@@ -3799,17 +3799,23 @@ mod tests {
         let (main_id, _) = hub(&main).this();
 
         // The desk joins: each claims its own slot (main keeps 0).
-        let (code, _) = hub(&desk).open_code().unwrap();
-        let (desk_id, _) = hub(&main).add(desk.listener.local_addr(), &code).unwrap();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let (desk_id, _) = hub(&desk).this();
         wait_until("both slots claimed", || {
             let (a, b) = (slot_of(&main, &main_id), slot_of(&main, &desk_id));
             a.is_some() && b.is_some() && a != b && slot_of(&desk, &desk_id) == b
         });
         assert_eq!(main.keys.own_slot(), 0, "main kept its slot");
 
-        // The den joins through main and is introduced to the desk.
-        let (code, _) = hub(&den).open_code().unwrap();
-        let (den_id, _) = hub(&main).add(den.listener.local_addr(), &code).unwrap();
+        // The den joins through main and is introduced to the desk; joining
+        // again while in the cluster is refused.
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&den).join(main.listener.local_addr(), &code).unwrap();
+        let (den_id, _) = hub(&den).this();
+        let (code, _) = hub(&desk).open_code().unwrap();
+        assert!(hub(&den).join(desk.listener.local_addr(), &code).is_err());
+        hub(&desk).cancel_code();
         wait_until("the den and the desk linked", || {
             desk.keys.computer_key(&den_id).unwrap().is_some()
                 && den.keys.key(&desk_id).unwrap().is_some()
@@ -3977,19 +3983,73 @@ mod tests {
     }
 
     #[test]
+    fn a_server_leaves_the_cluster() {
+        use blueteeth::computers::cluster::SlotUse;
+        let main = Computer::new("lvmain", false);
+        let desk = Computer::new("lvdesk", false);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let (desk_id, _) = hub(&desk).this();
+        wait_until("the desk has a slot on main", || {
+            hub(&main)
+                .members()
+                .get(&desk_id)
+                .is_some_and(|m| m.slot.is_some())
+        });
+        let slot = usize::from(hub(&main).members()[&desk_id].slot.unwrap());
+        wait_until("the desk sees the cluster", || {
+            let state = hub(&desk).cluster_json(Instant::now());
+            state["in_cluster"] == true && state["members"].as_array().unwrap().len() == 2
+        });
+
+        hub(&desk).leave();
+        wait_until("main drops the desk", || {
+            !hub(&main).is_joined(&desk_id)
+                && main.keys.computer_key(&desk_id).unwrap().is_none()
+                && matches!(hub(&main).slot_uses()[slot], SlotUse::Disabled { .. })
+        });
+        assert!(!hub(&desk).is_joined(&hub(&main).this().0));
+        wait_until("the desk alone, on a slot of its own", || {
+            let state = hub(&desk).cluster_json(Instant::now());
+            state["in_cluster"] == false
+                && hub(&desk)
+                    .members()
+                    .get(&desk_id)
+                    .is_some_and(|m| m.slot.is_some())
+        });
+        // It can join again.
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        wait_until("the desk back in main's cluster", || {
+            hub(&main)
+                .members()
+                .get(&desk_id)
+                .is_some_and(|m| !m.removed)
+        });
+        main.close();
+        desk.close();
+    }
+
+    #[test]
     fn two_computers_join_route_play_and_move_a_device() {
         let main = Computer::new("main", true);
         let desk = Computer::new("desk", false);
 
-        // Join: the desk shows a code, main types it.
-        let (code, _) = desk.shared().computers().open_code().unwrap();
-        let (desk_id, desk_name) = main
+        // Join: main shows a code ("Add a server"), the desk types it
+        // ("Join a cluster").
+        let (code, _) = main.shared().computers().open_code().unwrap();
+        let (joined_id, joined_name) = desk
             .shared()
             .computers()
-            .add(desk.listener.local_addr(), &code)
+            .join(main.listener.local_addr(), &code)
             .unwrap();
-        assert_eq!(desk_name, desk.shared().computers().this().1);
-        let (main_id, _) = main.shared().computers().this();
+        let (main_id, main_name) = main.shared().computers().this();
+        assert_eq!((joined_id, joined_name), (main_id.clone(), main_name));
+        let (desk_id, _) = desk.shared().computers().this();
+        wait_until("main links back to the desk", || {
+            main.shared().computers().is_joined(&desk_id)
+        });
         assert!(desk.shared().computers().is_used_by(&main_id));
         assert!(main.keys.computer_key(&desk_id).unwrap().is_some());
         assert!(

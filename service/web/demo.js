@@ -22,8 +22,10 @@ export function createBackend() {
     features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
-      this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', role: 'main' },
-      joined: [{ id: DESK, name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0 }],
+      this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', role: 'main', slot: 0 },
+      joined: [{ id: DESK, name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0, slot: 1 }],
+      disabled: [5],
+      cluster: null,
       used_by: [],
       join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
     },
@@ -212,6 +214,21 @@ export function createBackend() {
     for (const p of c.joined) p.devices = state.devices.filter((d) => d.plays_on === p.id && !d.waiting).length;
     c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
   }
+  // The cluster as the service shows it (service/src/computers/cluster.rs cluster_json).
+  function clusterView() {
+    const c = state.computers;
+    const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
+    const members = [{ id: c.this.id, name: c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, round_trip_ms: p.round_trip_ms })));
+    const slots = Array.from({ length: 8 }, (_, n) => {
+      const servers = members.filter((m) => m.slot === n).map((m) => m.name);
+      const state = servers.length ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
+      return { slot: n, state, fingerprint: state === 'empty' ? null : print(n + 1), servers };
+    });
+    return { members, slots, removed: false, in_cluster: c.joined.length > 0 };
+  }
+  const freeSlot = () => { const used = [state.computers.this.slot, ...state.computers.joined.map((p) => p.slot)]; for (let n = 0; n < 8; n++) if (!used.includes(n) && !state.computers.disabled.includes(n)) return n; return null; };
+
   function recompute() {
     // Over Settings' latency warning (devtools.rs latency_warning).
     for (const n of state.nodes) n.latency_warning = n.round_trip_ms != null && n.round_trip_ms > settings.network.latency_warn_ms;
@@ -280,6 +297,7 @@ export function createBackend() {
   const clone = (x) => JSON.parse(JSON.stringify(x));
   const subs = { state: [], log: [] };
   let timer = null;
+  state.computers.cluster = clusterView();
 
   function tick() {
     readSignal();
@@ -289,6 +307,7 @@ export function createBackend() {
     if (join.open_s) join.open_s -= 1;
     if (join.open_s === 0) join.open_s = null;
     if (join.locked_s) join.locked_s = join.locked_s > 1 ? join.locked_s - 1 : null;
+    state.computers.cluster = clusterView();
     for (const p of state.computers.joined) {
       p.since_s += 1;
       if (p.state === 'connecting' && p.since_s >= 2) { p.state = 'connected'; p.since_s = 0; recompute(); }
@@ -789,12 +808,48 @@ export function createBackend() {
         if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(code)) throw err(400, 'A join code is 20 letters and digits, such as KQ7M-2XPA-9RTV-HC4D-W8NB');
         if (!/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(String(body.address || '').trim())) throw err(400, "Type the other computer's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130");
         if (code.startsWith('WR0NG')) throw err(409, 'That code is wrong, or has expired: check it on the other computer');
+        if (state.computers.joined.length) throw err(409, 'This PC is in a cluster already. Leave it first');
         const id = 'RC' + Array.from({ length: 14 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('');
         const address = String(body.address).trim();
         const name = 'LAPTOP-' + id.slice(-3);
-        state.computers.joined.push({ id, name, address: address.includes(':') ? address : address + ':' + settings.network.port, state: 'connecting', since_s: 0, round_trip_ms: null, devices: 0 });
+        state.computers.joined.push({ id, name, address: address.includes(':') ? address : address + ':' + settings.network.port, state: 'connecting', since_s: 0, round_trip_ms: null, devices: 0, slot: 0 });
+        state.computers.this.slot = 1;
+        state.computers.cluster = clusterView();
         recompute();
         return { id, name };
+      }
+      if (path === '/computers/leave' && method === 'POST') {
+        const c = state.computers;
+        c.disabled.push(c.this.slot);
+        c.joined = [];
+        c.this.slot = freeSlot();
+        for (const d of state.devices) if (d.settings.computer && d.settings.computer !== 'this' && d.settings.computer !== 'default') d.settings.computer = 'default';
+        settings.computers.default = 'this';
+        c.cluster = clusterView();
+        recompute();
+        return { left: true };
+      }
+      const act = path.match(/^\/computers\/(RC[0-9A-F]{14})\/(lost|new-keys)$/);
+      if (act && method === 'POST') {
+        const c = state.computers;
+        const id = act[1];
+        if (act[2] === 'new-keys') {
+          const p = id === c.this.id ? c.this : c.joined.find((x) => x.id === id);
+          if (!p) throw err(404, 'No such server');
+          c.disabled.push(p.slot);
+          p.slot = freeSlot();
+          c.cluster = clusterView();
+          return { asked: id };
+        }
+        const p = c.joined.find((x) => x.id === id);
+        if (!p) throw err(404, 'No such computer');
+        c.disabled.push(p.slot);
+        c.joined = c.joined.filter((x) => x.id !== id);
+        for (const o of [c.this, ...c.joined]) { c.disabled.push(o.slot); o.slot = freeSlot(); }
+        if (settings.computers.default === id) settings.computers.default = 'this';
+        c.cluster = clusterView();
+        recompute();
+        return { removed: id };
       }
       if (path === '/computers/join-code' && method === 'POST') {
         const join = state.computers.join;
@@ -810,11 +865,14 @@ export function createBackend() {
         const c = state.computers;
         const id = cm[1];
         if (!c.joined.some((x) => x.id === id) && !c.used_by.some((x) => x.id === id)) throw err(404, 'No such computer');
+        const gone = c.joined.find((x) => x.id === id);
+        if (gone && gone.slot != null) c.disabled.push(gone.slot);
         c.joined = c.joined.filter((x) => x.id !== id);
         c.used_by = c.used_by.filter((x) => x.id !== id);
         // The devices that played there follow the default again (settings.rs forget_computer).
         for (const d of state.devices) if (d.settings.computer === id) d.settings.computer = 'default';
         if (settings.computers.default === id) settings.computers.default = 'this';
+        c.cluster = clusterView();
         recompute();
         return { removed: id };
       }

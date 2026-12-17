@@ -82,7 +82,8 @@ function nav() {
       },
     }, icon('M5 12h.01M12 12h.01M19 12h.01', 22, { 'stroke-width': 3 }), h('span', null, inMore ? TITLES[route.page] : 'More')),
     moreOpen ? h('div', { id: 'moremenu', class: 'moremenu', role: 'group', 'aria-label': 'More pages', onkeydown: moreKeys },
-      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === route.page ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label))) : null);
+      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === route.page ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label))) : null,
+    store.state?.service?.version ? h('span', { class: 'navver', title: 'Blueteeth version ' + store.state.service.version }, 'v' + store.state.service.version) : null);
 }
 
 // Clicking or tabbing anywhere outside More closes it.

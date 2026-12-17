@@ -167,7 +167,7 @@ function body(id) {
     ];
     case 'computers': return [
       ul(
-        [b('Play on another computer'), ': run Blueteeth there too. On it, open ', b('Network → Let another Blueteeth computer use this PC'), ' to show a join code. On this PC (the one the nodes use), choose ', b('Network → Add a computer'), ' and type the code. Then pick where each device plays with ', b('Plays on'), ' in Devices.'],
+        [b('Play on another PC'), ': run Blueteeth there too and make the two PCs one cluster. On this PC, open ', b('Network → Add a server'), ' to show a code. On the other PC, choose ', b('Network → Join a cluster'), ' and type the code and this PC\u2019s address. Every server then shares settings and pairings. Pick where each device plays with ', b('Plays on'), ' in Devices.'],
         [b('Use a phone or tablet'), ': on the Network page, turn on ', b('Open this window from phones and tablets'), ' under ', b('Phone access'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Sign in a phone or tablet'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days.'],
         [b('Home Assistant'), ': to see Blueteeth in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
     ];

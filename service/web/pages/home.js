@@ -42,7 +42,7 @@ function nodeColumn(st, n, devs, weakDbm) {
     h('div', { class: 'roomhead' },
       mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
       h('div', { class: 'grow' }, h('div', { class: 'strong' }, n.name || '…' + n.serial.slice(-4)),
-        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Blueteeth computer · ' + n.devices + ' playing here' : 'Blueteeth computer · offline')
+        h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Server · ' + n.devices + ' playing here' : 'Server · offline')
           : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null))),

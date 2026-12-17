@@ -232,6 +232,10 @@ pub struct Computers {
     sharing: sharing::Sharing,
     /// Membership and key slots (clusters).
     cluster: Mutex<cluster::State>,
+    /// The open code admits a server joining this one's cluster (the
+    /// window's "Add a server"); otherwise it lets a member link to this one
+    /// (an introduction).
+    code_admits: AtomicBool,
 }
 
 // =============================================================================
@@ -348,6 +352,7 @@ impl Default for Computers {
             grace_ms: AtomicU64::new(5000),
             sharing: sharing::Sharing::default(),
             cluster: Mutex::default(),
+            code_admits: AtomicBool::new(true),
         }
     }
 }
@@ -980,8 +985,16 @@ impl Computers {
     /// How long joining stays locked.
     pub fn open_code(&self) -> Result<(JoinCode, Duration), Duration> {
         let code = lock(&self.desk).open(Instant::now())?;
+        self.code_admits.store(true, Ordering::Relaxed);
         info!("computers: a join code is open for 10 minutes");
         Ok((code, join::CODE_LIFETIME))
+    }
+
+    /// Opens a join code for a member introducing itself (clusters).
+    pub(crate) fn open_intro_code(&self) -> Result<JoinCode, Duration> {
+        let code = lock(&self.desk).open(Instant::now())?;
+        self.code_admits.store(false, Ordering::Relaxed);
+        Ok(code)
     }
 
     /// Voids the open join code.
@@ -998,12 +1011,9 @@ impl Computers {
             (inner.keys.clone(), inner.id.clone(), inner.name.clone())
         };
         let offered_port = Mutex::new(None);
-        // Joining a cluster for the first time takes its settings; being
-        // introduced to another member of the same cluster doesn't.
-        let first = {
-            let inner = self.inner();
-            inner.joined.is_empty() && inner.used_by.is_empty()
-        };
+        // A code from "Add a server" admits a server into this cluster; any
+        // other is an introduction from a member.
+        let admits = self.code_admits.load(Ordering::Relaxed);
         let result = join::serve(stream, &self.desk, |offer| {
             let Some(keys) = &keys else {
                 return Err(JoinError::Malformed);
@@ -1027,15 +1037,16 @@ impl Computers {
                 inner.used_by.insert(id.clone(), name);
                 Self::save(&inner);
                 drop(inner);
-                // It takes the cluster's settings (clusters).
-                if first {
-                    self.sharing.join_cluster();
-                }
                 // Both ways (clusters): link back to it, on the port it
                 // gave.
                 let port = *lock(&offered_port);
                 self.link_back(&id, from.ip(), port);
                 self.bump();
+                if admits && self.sharing.started() {
+                    let port = port.unwrap_or_else(|| self.inner().listen_port);
+                    let name = self.name_of(&id).unwrap_or_default();
+                    self.welcome(&id, &name, SocketAddr::new(from.ip(), port));
+                }
             }
             Err(JoinError::WrongCode) => crate::tunnel::net::warn_refused(
                 from.ip(),

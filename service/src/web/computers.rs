@@ -1,16 +1,24 @@
 //! The window's side of several Blueteeth computers (`crate::computers`,
 //! docs/multi-computer.md): its routes and the `computers` state.
 //!
+//! Clusters (docs/clustering.md, `crate::computers::cluster`):
+//!
+//! - `POST /api/v1/computers/join-code` ("Add a server", on a server in the
+//!   cluster): opens a join code for 10 minutes; answers `{"code",
+//!   "address", "port", "expires_s"}`. This is the only answer that ever
+//!   holds the code; the state says only that one is open. `DELETE` voids
+//!   it.
 //! - `POST /api/v1/computers` `{"code": "KQ7M-…", "address": "192.168.1.50"}`
-//!   (main): joins that computer; answers `{"id", "name"}`. The join runs
-//!   in the request (a few seconds at most).
-//! - `DELETE /api/v1/computers/<id>`: removes a joined computer (main) or a
-//!   main using this one (joined): its key is deleted, and on main the
-//!   devices that played there follow the default again.
-//! - `POST /api/v1/computers/join-code` (joined): opens a join code for 10
-//!   minutes; answers `{"code", "address", "port", "expires_s"}`. This is
-//!   the only answer that ever holds the code; the state says only that
-//!   one is open. `DELETE` voids it.
+//!   ("Join a cluster", on the new server): joins the cluster of the server
+//!   at that address and takes its settings; answers `{"id", "name"}` of
+//!   that server. Runs in the request (a few seconds at most).
+//! - `DELETE /api/v1/computers/<id>`: removes that server from the cluster
+//!   (its slot is disabled on every node).
+//! - `POST /api/v1/computers/<id>/lost`: the same, for a server lost or
+//!   compromised; then every server makes new keys.
+//! - `POST /api/v1/computers/<id>/new-keys`: that server (or this one)
+//!   makes new keys.
+//! - `POST /api/v1/computers/leave`: this server leaves the cluster.
 //!
 //! [`answer`] is a hook in [`super::http`] after the host, origin and token
 //! checks, like [`super::tools::answer`].
@@ -55,6 +63,13 @@ fn json_answer(status: u16, value: &Value) -> Answer {
     }
 }
 
+/// The server id in `/<id><suffix>`, if `rest` is one.
+fn action_on<'a>(rest: &'a str, suffix: &str) -> Option<&'a str> {
+    rest.strip_prefix('/')?
+        .strip_suffix(suffix)
+        .filter(|id| computers::is_computer_id(id))
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -66,6 +81,23 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
     let rest = path.strip_prefix("/api/v1/computers")?;
     let result = match (method, rest) {
         ("POST", "") => shared.add_computer(body),
+        ("POST", "/leave") => {
+            shared.computers().leave();
+            shared.presentation_changed();
+            Ok(json!({ "left": true }))
+        }
+        ("POST", action) if action_on(action, "/lost").is_some() => {
+            let id = action_on(action, "/lost").unwrap_or_default();
+            shared.remove_server(id, true)
+        }
+        ("POST", action) if action_on(action, "/new-keys").is_some() => {
+            let id = action_on(action, "/new-keys").unwrap_or_default();
+            shared
+                .computers()
+                .rotate(id)
+                .map(|()| json!({ "asked": id }))
+                .map_err(|why| refused(409, why))
+        }
         ("POST", "/join-code") => shared.open_join_code(),
         ("DELETE", "/join-code") => {
             shared.computers().cancel_code();
@@ -182,11 +214,11 @@ impl Shared {
                 "Type the other computer's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130",
             )
         })?;
-        info!("window: adding the computer at {address}");
-        match self.computers.add(address, &code) {
+        info!("window: joining the cluster of the server at {address}");
+        match self.computers.join(address, &code) {
             Ok((id, name)) => Ok(json!({ "id": id, "name": name })),
             Err(why) => {
-                warn!("window: adding the computer at {address} failed: {why}");
+                warn!("window: joining the cluster at {address} failed: {why}");
                 Err(refused(409, why))
             }
         }
@@ -219,7 +251,16 @@ impl Shared {
     /// # Errors
     /// 404 if there's no such computer.
     pub fn remove_computer(&self, id: &str) -> Result<Value, Refused> {
-        match self.computers.remove_member(id, false) {
+        self.remove_server(id, false)
+    }
+
+    /// Removes server `id` from the cluster; `lost`: lost or compromised,
+    /// so every server makes new keys too.
+    ///
+    /// # Errors
+    /// 404 if there's no such server.
+    pub fn remove_server(&self, id: &str, lost: bool) -> Result<Value, Refused> {
+        match self.computers.remove_member(id, lost) {
             Some(Removed::Joined(id)) => {
                 let mut config = self.config();
                 let mut next = config.clone();
@@ -256,6 +297,7 @@ impl Shared {
             config.settings.network.port,
             now,
         );
+        state["computers"]["cluster"] = self.computers.cluster_json(now);
         if let Some(nodes) = state["nodes"].as_array_mut() {
             for node in nodes {
                 let serial = node["serial"].as_str().unwrap_or_default().to_owned();

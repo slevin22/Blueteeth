@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, leaveCluster, lostServer, newKeys, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText } from '../wifi.js';
 
@@ -49,14 +49,14 @@ export default function network({ chip }) {
 
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
     h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
-    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while another Blueteeth computer uses it, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
+    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: n?.wifi_nodes, onPick: (v) => P({ wifi_nodes: v }), options: [[false, 'Off'], [true, 'On']] }), h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
     h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: n?.discovery, onPick: (v) => P({ discovery: v }), options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
-    h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and computers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: n?.port, label: 'Port nodes and computers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, 'port', v.trim() !== '' && x >= 1024 && x <= 65535, 'Use a number from 1024 to 65535.')) P({ port: x }); else emit(); } }), inputNote(store.ui.portErr, 'port')),
+    h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: n?.port, label: 'Port nodes and servers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, 'port', v.trim() !== '' && x >= 1024 && x <= 65535, 'Use a number from 1024 to 65535.')) P({ port: x }); else emit(); } }), inputNote(store.ui.portErr, 'port')),
     h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
       h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'))),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: n?.lan_window, onPick: (v) => P({ lan_window: v }), options: [[false, 'Off'], [true, 'On, with sign-in']] }),
-      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards and adding computers stay on this PC.')));
+      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
 
   const comp = st.features?.computers && st.computers ? computers(st, set) : null;
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, left, right), lanPanel(st), comp);
@@ -173,116 +173,144 @@ function lanPanel(st) {
     list);
 }
 
-// ---------- several Blueteeth computers (docs/multi-computer.md) ----------
+// ---------- servers in a cluster (docs/clustering.md) ----------
 const STATE = {
+  this: ['nodeok', 'This PC'],
   connected: ['nodeok', 'Connected'],
   connecting: ['weak', 'Connecting…'],
-  away: ['nodeoff', 'Offline: its devices follow “When a computer is offline”'],
-  refused: ['nodeoff', 'Refused: it removed this PC. Remove it here, then join again'],
-};
-const ROLE = {
-  alone: 'Only this PC. Add a computer to play some devices on another computer.',
-  main: 'Main: nodes connect to this PC, and it plays some devices on the computers below.',
-  joined: 'Joined: another Blueteeth computer plays some of its devices on this PC.',
-  both: 'Main for the computers below, and joined to another.',
+  not_linked: ['weak', 'Linking…'],
+  away: ['nodeoff', 'Offline: its devices follow “When a server is offline”'],
+  refused: ['nodeoff', 'Refused: it no longer has this PC’s key'],
 };
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
 function computers(st, set) {
   const c = st.computers;
+  const cl = c.cluster || { members: [], slots: [], in_cluster: false, removed: false };
   const ui = store.ui;
   const comp = set?.computers;
-  const joined = c.joined || [];
-  const used = c.used_by || [];
+  const members = cl.members || [];
+  const others = members.filter((x) => !x.this);
   const join = c.join || {};
-  const remove = (x, what) => {
-    const key = 'computer:' + x.id;
-    const err = store.saved[key]?.state === 'error' ? h('span', { class: 'bad sm' }, store.saved[key].msg) : null;
-    if (ui.confirmComputer === x.id) {
-      return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + x.name + '?' },
-        h('span', null, h('b', null, 'Remove ' + x.name + '? '), what),
-        h('button', { type: 'button', class: 'act danger', onclick: () => removeComputer(x.id) }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmComputer = null; emit(); } }, 'Keep'));
-    }
-    return h('span', { class: 'wrap gap8' }, err, h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + x.name,
-      disabled: LAN || store.saved[key]?.state === 'saving', title: LAN ? ONLY_HERE : null, onclick: () => { ui.confirmComputer = x.id; emit(); } }, 'Remove…'));
+  const busy = (x) => store.saved['computer:' + x.id]?.state === 'saving';
+  const err = (x) => store.saved['computer:' + x.id]?.state === 'error' ? h('span', { class: 'bad sm', role: 'alert' }, store.saved['computer:' + x.id].msg) : null;
+  const ask = (x, kind) => { ui.confirmComputer = { id: x.id, kind }; emit(); };
+  const asking = (x) => ui.confirmComputer && ui.confirmComputer.id === x.id ? ui.confirmComputer.kind : null;
+  const CONFIRM = {
+    remove: (x) => ['Remove ' + x.name + '?', 'Its key slot is disabled on every node, every server drops its link to it, and the devices that play there follow the default again.', 'Remove', () => removeComputer(x.id)],
+    lost: (x) => [x.name + ' is lost or compromised?', 'It is removed and its key slot disabled on every node, then every server makes new keys. A node it holds right now keeps it until that link drops: restart the node, or plug it into a server by USB.', 'Remove and make new keys', () => lostServer(x.id)],
+    leave: () => ['Leave the cluster?', 'This PC’s key slot is disabled on every node and its links to the other servers end. It goes on alone, with new keys and the settings it has now.', 'Leave', () => leaveCluster()],
+  };
+  const confirmRow = (x) => {
+    const kind = asking(x);
+    if (!kind) return null;
+    const [title, text, yes, go] = CONFIRM[kind](x);
+    return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },
+      h('span', null, h('b', null, title + ' '), text),
+      h('button', { type: 'button', class: 'act danger', onclick: () => { ui.confirmComputer = null; go(); } }, yes),
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmComputer = null; emit(); } }, 'Keep'))));
+  };
+  const actions = (x) => {
+    if (asking(x)) return null;
+    const off = LAN || busy(x);
+    const title = LAN ? ONLY_HERE : null;
+    return h('span', { class: 'wrap gap8' }, err(x),
+      h('button', { type: 'button', class: 'act', disabled: off || (!x.this && x.state !== 'connected'), title: title || (!x.this && x.state !== 'connected' ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report'), onclick: () => newKeys(x.id) }, 'New keys'),
+      x.this
+        ? (cl.in_cluster ? h('button', { type: 'button', class: 'act danger', disabled: off, title, onclick: () => ask(x, 'leave') }, 'Leave the cluster…') : null)
+        : [h('button', { type: 'button', class: 'act danger', disabled: off, title, 'aria-label': 'Remove ' + x.name, onclick: () => ask(x, 'remove') }, 'Remove…'),
+          h('button', { type: 'button', class: 'act danger', disabled: off, title, onclick: () => ask(x, 'lost') }, 'Lost or compromised…')]);
   };
 
-  const list = joined.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, ['Computer', 'Address', 'State', 'Round trip', 'Devices', ''].map((t) => h('th', { scope: 'col' }, t)))),
-    h('tbody', null, joined.map((x) => {
+  const list = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
+    h('thead', null, h('tr', null, ['Server', 'Address', 'State', 'Round trip', 'Key slot', ''].map((t) => h('th', { scope: 'col' }, t)))),
+    h('tbody', null, members.map((x) => {
       const [m, text] = STATE[x.state] || STATE.connecting;
+      const good = x.this || x.state === 'connected';
       return [h('tr', null,
         h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name))),
-        h('td', { class: 'mono' }, x.address),
-        h('td', { class: x.state === 'connected' ? 'muted' : 'bad' }, text),
-        h('td', { class: 'mono' }, x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
-        h('td', { class: 'mono' }, String(x.devices)),
-        h('td', null, ui.confirmComputer === x.id ? null : remove(x))),
-      ui.confirmComputer === x.id ? h('tr', null, h('td', { colspan: 6 }, remove(x, 'Its key is deleted on this PC, and the devices that play there follow the default again.'))) : null];
-    })))) : h('p', { class: 'sm muted' }, 'No other computers yet.');
+        h('td', { class: 'mono' }, x.this ? (join.address || '—') : (x.address || '—')),
+        h('td', { class: good ? 'muted' : 'bad' }, text),
+        h('td', { class: 'mono' }, !x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
+        h('td', { class: 'mono' }, x.slot == null ? '—' : String(x.slot)),
+        h('td', null, actions(x))),
+      confirmRow(x)];
+    }))));
+
+  const slots = h('div', { class: 'slots', role: 'list', 'aria-label': 'Key slots' }, (cl.slots || []).map((s) => h('div', {
+    class: 'slotcell ' + s.state, role: 'listitem',
+    title: s.fingerprint ? 'Signing key ' + s.fingerprint : null,
+  }, h('span', { class: 'mono strong' }, String(s.slot)),
+    h('span', { class: 'sm' }, s.state === 'in_use' ? (s.servers.join(', ') || 'In use') : s.state === 'disabled' ? 'Disabled' : 'Empty'))));
+
+  // "Add a server": a code shown here, typed on the new PC. Shown once and held only in this page's memory.
+  const code = ui.joinCode && join.open_s ? ui.joinCode : null;
+  if (ui.joinCode && !join.open_s) ui.joinCode = null; // used or expired
+  const port = join.port && join.port !== 47130 ? ':' + join.port : '';
+  const addBox = h('div', { class: 'raisedbox' },
+    h('h3', { class: 'h3' }, 'Add a server'),
+    join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
+      : code ? h('ol', { class: 'joinsteps' },
+        h('li', null, 'Here: done. This code works once.'),
+        h('li', null, 'On the new PC: open Blueteeth, then Network → Join a cluster, and type:',
+          h('div', { class: 'wrap gap12 endalign' },
+            h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode big' }, code.code)),
+            h('div', null, h('span', { class: 'lbl block' }, 'Address'), h('span', { class: 'mono strong' }, (code.address || join.address || 'this PC’s address') + port))),
+          h('p', { class: 'sm muted', role: 'timer' }, 'Expires in ' + mmss(join.open_s) + '.'),
+          h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code')))
+        : h('ol', { class: 'joinsteps' },
+          h('li', null, 'Here: show a code.', h('button', { type: 'button', class: 'pri self topgap', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a code')),
+          h('li', { class: 'muted' }, 'On the new PC: Network → Join a cluster, and type the code and this PC’s address.')),
+    ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null);
 
   const added = ui.computer;
-  const add = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Add a computer'),
-    h('p', { class: 'sm muted' }, 'On the other PC, open Blueteeth, then Network → “Let another Blueteeth computer use this PC”. Type the code and address it shows. The code works once, for 10 minutes.'),
-    h('form', { class: 'wrap gap12 endalign', onsubmit: (e) => {
-      e.preventDefault();
-      const code = document.getElementById('jc');
-      const address = document.getElementById('ja');
-      if (!code.value.trim() || !address.value.trim()) return;
-      addComputer(code.value.trim(), address.value.trim()).then((ok) => { if (ok) { code.value = ''; address.value = ''; } });
-    } },
-    h('div', null, h('label', { for: 'jc', class: 'lbl block' }, 'Join code'),
-      h('input', { id: 'jc', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 32, style: { width: '260px', maxWidth: '100%' } })),
-    h('div', null, h('label', { for: 'ja', class: 'lbl block' }, 'Its address'),
-      h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', placeholder: '192.168.1.23', maxlength: 64, style: { width: '170px', maxWidth: '100%' } })),
-    h('button', { type: 'submit', class: 'pri', disabled: LAN || added?.state === 'adding' }, added?.state === 'adding' ? 'Adding…' : 'Add')),
-    LAN ? h('p', { class: 'note' }, ONLY_HERE + ': adding or removing a computer, and join codes.') : null,
+  const joinBox = h('div', { class: 'raisedbox' },
+    h('h3', { class: 'h3' }, 'Join a cluster'),
+    cl.in_cluster ? h('p', { class: 'sm muted' }, 'This PC is in a cluster. To join another, leave this one first.')
+      : [h('ol', { class: 'joinsteps' },
+        h('li', null, 'On a server already in the cluster: Network → Add a server → Show a code.'),
+        h('li', null, 'Here: type that code and that server’s address.')),
+      h('form', { class: 'wrap gap12 endalign', onsubmit: (e) => {
+        e.preventDefault();
+        const codeEl = document.getElementById('jc');
+        const address = document.getElementById('ja');
+        if (!codeEl.value.trim() || !address.value.trim()) return;
+        addComputer(codeEl.value.trim(), address.value.trim()).then((ok) => { if (ok) { codeEl.value = ''; address.value = ''; } });
+      } },
+      h('div', null, h('label', { for: 'jc', class: 'lbl block' }, 'Join code'),
+        h('input', { id: 'jc', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 32, style: { width: '260px', maxWidth: '100%' } })),
+      h('div', null, h('label', { for: 'ja', class: 'lbl block' }, 'Its address'),
+        h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', placeholder: '192.168.1.23', maxlength: 64, style: { width: '170px', maxWidth: '100%' } })),
+      h('button', { type: 'submit', class: 'pri', disabled: LAN || added?.state === 'adding' }, added?.state === 'adding' ? 'Joining…' : 'Join')),
+      h('p', { class: 'note' }, 'This PC then takes the cluster’s settings and pairings in place of its own.')],
     added?.state === 'error' ? h('p', { class: 'bad sm', role: 'alert' }, added.msg) : null,
-    added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Added ' + added.name + '. Pick the devices that play there on the Devices page.') : null);
+    added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Joined the cluster through ' + added.name + '.') : null);
 
   const pick = h('div', { class: 'wrap gap12' },
     h('div', null, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on'),
       h('select', { id: 'cdef', class: 'fld', disabled: !comp, onchange: (e) => patchSettings({ computers: { default: e.target.value } }, 'computers') },
         h('option', { value: 'this', selected: comp?.default === 'this' }, 'This PC (' + c.this.name + ')'),
-        joined.map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name))),
+        others.map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name))),
       h('p', { class: 'note' }, 'Unless a device picks its own on the Devices page. Changes apply at once.')),
-    h('div', null, h('p', { class: 'lbl' }, 'When a computer is offline'),
-      group({ label: 'When a computer is offline', disabled: !comp, value: comp?.when_away, onPick: (v) => patchSettings({ computers: { when_away: v } }, 'computers'),
+    h('div', null, h('p', { class: 'lbl' }, 'When a server is offline'),
+      group({ label: 'When a server is offline', disabled: !comp, value: comp?.when_away, onPick: (v) => patchSettings({ computers: { when_away: v } }, 'computers'),
         options: [['fallback', 'Play here'], ['wait', 'Wait for it']] }),
       h('p', { class: 'note' }, 'Offline: its link has been down longer than “Keep a dropped controller for”. Play here: its devices play on this PC until it’s back. Wait: they stay connected but play nowhere.')));
 
-  // The joined side: a code to type on main, shown once and held only in this page's memory.
-  const code = ui.joinCode && join.open_s ? ui.joinCode : null;
-  if (ui.joinCode && !join.open_s) ui.joinCode = null; // used or expired
-  const port = join.port && join.port !== 47130 ? ':' + join.port : '';
-  const offer = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Let another Blueteeth computer use this PC'),
-    join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
-      : code ? h('div', { class: 'stack6' },
-        h('p', { class: 'sm' }, 'On the main computer, open Blueteeth, then Network → Add a computer, and type:'),
-        h('div', { class: 'wrap gap12 endalign' },
-          h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode' }, code.code)),
-          h('div', null, h('span', { class: 'lbl block' }, 'Address'), h('span', { class: 'mono strong' }, (code.address || join.address || 'this PC’s address') + port))),
-        h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmss(join.open_s) + '.'),
-        h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code'))
-        : h('div', { class: 'stack6' },
-          h('p', { class: 'sm muted' }, 'Shows a code to type on the main computer. The main computer then sends this one the devices you pick for it, as if it were a node.'),
-          h('button', { type: 'button', class: 'pri self', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a join code'),
-          LAN ? h('p', { class: 'note' }, ONLY_HERE + '.') : null),
-    ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null,
-    used.length ? h('div', { class: 'stack6' }, used.map((x) => h('div', { class: 'between wrap gap8' },
-      h('span', { class: 'inl' }, mark(x.connected ? 'nodeok' : 'nodeoff'), 'Used by ', h('b', null, x.name), h('span', { class: 'muted' }, x.connected ? ' · connected' : ' · not connected')),
-      remove(x, 'It can no longer use this PC; its key is deleted here.')))) : null);
-
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'pc-h' },
     h('div', { class: 'between wrap gap12' },
-      h('h2', { id: 'pc-h', class: 'h2' }, 'Blueteeth computers'),
+      h('h2', { id: 'pc-h', class: 'h2' }, 'Servers'),
       savedBadge(store, 'computers')),
-    h('p', { class: 'sm' }, h('b', null, 'This PC: ' + c.this.name + '. '), ROLE[c.this.role] || ''),
+    cl.removed ? notice('Another server removed this PC from the cluster. Leave the cluster to go on alone, then join again if you want it back.', 'warn') : null,
+    cl.removed ? h('button', { type: 'button', class: 'act danger self', disabled: LAN, onclick: () => leaveCluster() }, 'Leave the cluster') : null,
+    h('p', { class: 'sm' }, cl.in_cluster
+      ? 'Every server in the cluster shares settings and pairings, and any of them can manage the nodes. Each has its own key slot on every node.'
+      : 'Only this PC. Add a server to share the nodes with another PC, or join a cluster.'),
     list,
-    joined.length ? pick : null,
-    add,
-    offer);
+    h('h3', { class: 'h3 topgap12' }, 'Key slots'),
+    h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots, one per server. A disabled slot is refused by every node until it gets new keys.'),
+    slots,
+    others.length ? pick : null,
+    LAN ? h('p', { class: 'note' }, ONLY_HERE + ': adding, joining, removing and new keys.') : null,
+    h('div', { class: 'row wrap gap12' }, addBox, joinBox));
 }
