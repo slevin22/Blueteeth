@@ -320,6 +320,35 @@ pub fn dial_order(last: SocketAddr, host: Option<&str>, name: &str) -> Vec<Strin
     out
 }
 
+/// A server as typed in "Join a cluster": an IP address (a port optional),
+/// or its name, looked up by DNS, then as `<name>.local` (mDNS), IPv4
+/// first. `Err(false)` if it's neither, `Err(true)` if the name isn't found.
+///
+/// # Errors
+/// As above.
+pub fn resolve_address(text: &str, port: u16) -> Result<SocketAddr, bool> {
+    use std::net::ToSocketAddrs;
+    if let Some(address) = parse_address(text, port) {
+        return Ok(address);
+    }
+    let (host, port) = split_port(text.trim(), port);
+    if !valid_host(host) {
+        return Err(false);
+    }
+    let mut tries = vec![format!("{host}:{port}")];
+    if !host.contains('.') {
+        tries.push(format!("{host}.local:{port}"));
+    }
+    tries
+        .iter()
+        .find_map(|t| {
+            let mut found: Vec<SocketAddr> = t.to_socket_addrs().ok()?.collect();
+            found.sort_by_key(|a| !a.is_ipv4()); // the LAN is IPv4 first
+            found.into_iter().next()
+        })
+        .ok_or(true)
+}
+
 /// `text` as `host` and port: a trailing `:digits` is the port, else `port`.
 fn split_port(text: &str, port: u16) -> (&str, u16) {
     match text.rsplit_once(':') {
@@ -1813,6 +1842,29 @@ mod tests {
         assert!(!hub.is_used_by("RC00000000000002"));
         assert_eq!(hub.remove(DESK), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_to_join_is_typed_as_an_address_or_a_name() {
+        assert_eq!(
+            resolve_address("10.0.0.9", 47130),
+            Ok("10.0.0.9:47130".parse().unwrap())
+        );
+        assert_eq!(
+            resolve_address(" 10.0.0.9:9000 ", 47130),
+            Ok("10.0.0.9:9000".parse().unwrap())
+        );
+        // A name: looked up (localhost needs no network).
+        let local = resolve_address("localhost:9000", 47130).unwrap();
+        assert!(local.ip().is_loopback() && local.port() == 9000);
+        assert!(local.is_ipv4(), "IPv4 first");
+        assert_eq!(resolve_address("desk pc", 47130), Err(false));
+        assert_eq!(resolve_address("", 47130), Err(false));
+        assert_eq!(
+            resolve_address("no-such-server.invalid", 47130),
+            Err(true),
+            "found by neither DNS nor mDNS"
+        );
     }
 
     #[test]

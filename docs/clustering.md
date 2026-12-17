@@ -114,7 +114,10 @@ manage every slot.
   1. On **any server already in the cluster**: Network → Servers → "Add a server"
      shows a code.
   2. On the **new server**: Network → "Join a cluster", type the code and that server's
-     address.
+     name (looked up by DNS, then mDNS as `<name>.local`), or its address if the name isn't
+     found (built 2026-12-17: the code card shows the server's name first, its address as the
+     fallback). A name typed here is kept as that server's address, so it's found again by
+     name when its IP changes.
   3. The new server gets a link key with every member, a slot (a new one, or shared), and
      the cluster's settings and shared data. For a new slot, the member it joined through pushes
      it to every node (others do it for nodes that member can't reach).

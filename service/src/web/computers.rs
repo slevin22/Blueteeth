@@ -271,15 +271,33 @@ impl Shared {
             )
         })?;
         let port = self.config().settings.network.port;
-        let address = computers::parse_address(&add.address, port).ok_or_else(|| {
-            refused(
-                400,
-                "Type the other computer's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130",
-            )
+        let typed = add.address.trim();
+        let address = computers::resolve_address(typed, port).map_err(|found| {
+            if found {
+                refused(
+                    409,
+                    format!(
+                        "No server called {typed} answers on this network. Type its address instead, as its Network page shows it"
+                    ),
+                )
+            } else {
+                refused(
+                    400,
+                    "Type the other server's name or address, such as DESK-PC or 192.168.1.50",
+                )
+            }
         })?;
         info!("window: joining the cluster of the server at {address}");
         match self.computers.join(address, &code) {
-            Ok((id, name)) => Ok(json!({ "id": id, "name": name })),
+            Ok((id, name)) => {
+                // Typed by name: keep reaching it by name when its address changes.
+                if computers::parse_address(typed, port).is_none() {
+                    if let Err(e) = self.computers.set_host(&id, typed) {
+                        warn!("window: can't keep {typed} as the server's address: {e}");
+                    }
+                }
+                Ok(json!({ "id": id, "name": name }))
+            }
             Err(why) => {
                 warn!("window: joining the cluster at {address} failed: {why}");
                 Err(refused(409, why))

@@ -280,15 +280,16 @@ function computers(st, set) {
     join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
       : code ? h('ol', { class: 'joinsteps' },
         h('li', null, 'Here: done. This code works once.'),
-        h('li', null, 'On the new PC: open Blueteeth, then Network → Join a cluster, and type:',
+        h('li', null, 'On the new PC: install Blueteeth, open it, go to Network → Join a cluster, and type:',
           h('div', { class: 'wrap gap12 endalign' },
             h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode big' }, code.code)),
-            h('div', null, h('span', { class: 'lbl block' }, 'Address'), h('span', { class: 'mono strong' }, (code.address || join.address || 'this PC’s address') + port))),
+            h('div', null, h('span', { class: 'lbl block' }, 'This PC'), h('span', { class: 'mono strong' }, c.this.name + port),
+              code.address || join.address ? h('span', { class: 'sm muted block' }, 'or its address ' + (code.address || join.address) + port) : null)),
           h('p', { class: 'sm muted', role: 'timer' }, 'Expires in ' + mmss(join.open_s) + '.'),
           h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code')))
         : h('ol', { class: 'joinsteps' },
           h('li', null, 'Here: show a code.', h('button', { type: 'button', class: 'pri self topgap', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a code')),
-          h('li', { class: 'muted' }, 'On the new PC: Network → Join a cluster, and type the code and this PC’s address.')),
+          h('li', { class: 'muted' }, 'On the new PC: Network → Join a cluster, and type the code and this PC’s name (' + c.this.name + ').')),
     ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null);
 
   const added = ui.computer;
@@ -296,8 +297,8 @@ function computers(st, set) {
     h('h3', { class: 'h3' }, 'Join a cluster'),
     cl.in_cluster ? h('p', { class: 'sm muted' }, 'This PC is in a cluster. To join another, leave this one first.')
       : [h('ol', { class: 'joinsteps' },
-        h('li', null, 'On a server already in the cluster: Network → Add a server → Show a code.'),
-        h('li', null, 'Here: type that code and that server’s address.')),
+        h('li', null, 'On a server already in the cluster (or the first Blueteeth PC): Network → Add a server → Show a code.'),
+        h('li', null, 'Here: type that code and that server’s name, or its address if the name isn’t found.')),
       h('form', { class: 'wrap gap12 endalign', onsubmit: (e) => {
         e.preventDefault();
         const codeEl = document.getElementById('jc');
@@ -307,8 +308,8 @@ function computers(st, set) {
       } },
       h('div', null, h('label', { for: 'jc', class: 'lbl block' }, 'Join code'),
         h('input', { id: 'jc', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 32, style: { width: '260px', maxWidth: '100%' } })),
-      h('div', null, h('label', { for: 'ja', class: 'lbl block' }, 'Its address'),
-        h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', placeholder: '192.168.1.23', maxlength: 64, style: { width: '170px', maxWidth: '100%' } })),
+      h('div', null, h('label', { for: 'ja', class: 'lbl block' }, 'Its name or address'),
+        h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'DESK-PC or 192.168.1.23', maxlength: 64, style: { width: '200px', maxWidth: '100%' } })),
       h('button', { type: 'submit', class: 'pri', disabled: LAN || added?.state === 'adding' }, added?.state === 'adding' ? 'Joining…' : 'Join')),
       h('p', { class: 'note' }, 'This PC then takes the cluster’s settings and pairings in place of its own.')],
     added?.state === 'error' ? h('p', { class: 'bad sm', role: 'alert' }, added.msg) : null,
@@ -333,7 +334,7 @@ function computers(st, set) {
     cl.removed ? h('button', { type: 'button', class: 'act danger self', disabled: LAN, onclick: () => leaveCluster() }, 'Leave the cluster') : null,
     h('p', { class: 'sm' }, cl.in_cluster
       ? 'Every server in the cluster shares settings and pairings, and any of them can manage the nodes. Each has its own key slot on every node.'
-      : 'Only this PC. Add a server to share the nodes with another PC, or join a cluster.'),
+      : 'Only this PC. To share the nodes with another PC: on the PC that already has your nodes and pairings, Add a server; on the other, Join a cluster. The PC that joins takes the cluster’s settings and pairings.'),
     list,
     h('h3', { class: 'h3 topgap12' }, 'Key slots'),
     h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots, one per server. A disabled slot is refused by every node until it gets new keys.'),

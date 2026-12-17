@@ -830,12 +830,15 @@ export function createBackend() {
         // Any well-formed code joins (the demo has no other PC to ask); "WRONG…" codes are refused as wrong.
         const code = String(body.code || '').toUpperCase().replace(/[\s-]/g, '');
         if (!/^[0-9A-HJKMNP-TV-Z]{20}$/.test(code)) throw err(400, 'A join code is 20 letters and digits, such as KQ7M-2XPA-9RTV-HC4D-W8NB');
-        if (!/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(String(body.address || '').trim())) throw err(400, "Type the other computer's address as it shows it, such as 192.168.1.50 or 192.168.1.50:47130");
+        const typed = String(body.address || '').trim();
+        const isIp = /^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(typed);
+        if (!isIp && !/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9-]+)*(:\d+)?$/.test(typed)) throw err(400, "Type the other server's name or address, such as DESK-PC or 192.168.1.50");
+        if (!isIp && /^nowhere/i.test(typed)) throw err(409, 'No server called ' + typed + ' answers on this network. Type its address instead, as its Network page shows it');
         if (code.startsWith('WR0NG')) throw err(409, 'That code is wrong, or has expired: check it on the other computer');
         if (state.computers.joined.length) throw err(409, 'This PC is in a cluster already. Leave it first');
         const id = 'RC' + Array.from({ length: 14 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('');
-        const address = String(body.address).trim();
-        const name = 'LAPTOP-' + id.slice(-3);
+        const address = isIp ? typed : '192.168.1.' + (20 + Math.floor(Math.random() * 200));
+        const name = isIp ? 'LAPTOP-' + id.slice(-3) : typed.split(':')[0].split('.')[0].toUpperCase();
         state.computers.joined.push({ id, name, address: address.includes(':') ? address : address + ':' + settings.network.port, state: 'connecting', since_s: 0, round_trip_ms: null, devices: 0, slot: 0 });
         state.computers.this.slot = 1;
         state.computers.cluster = clusterView();
