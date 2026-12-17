@@ -910,3 +910,11 @@ The Network page and node "Connection" setting above are its UI.
   - To work out with the owner first: what the client is underneath (today's join code flow and
     the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
     names and branding (ask the branding side chat), and one installer with a choice or two.
+- **The service starts at boot, as the system (owner, 2026-12-16, not started).** Today the
+  host service only runs once someone signs in, so nodes and devices wait for a sign-in. It
+  should run as a system service that starts at boot: a Windows service (LocalSystem) instead of
+  the sign-in start, and a system unit on Linux instead of the per-user one. To settle when it's
+  built: where the window token and data folders live (today per user, `%LOCALAPPDATA%`), how the
+  tray finds and authenticates to a system service, usbip-win2 attach without a signed-in user,
+  the installer and packages (install, upgrade from the per-user start, uninstall), and whether
+  it needs a new crate for the Windows service (needs the owner's OK).
