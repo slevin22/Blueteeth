@@ -39,6 +39,7 @@ pico_sdk_init()
 # Debug only: BTstack's HCI dump and info log print link keys and LTKs
 # (standards §1.2). Never share logs from a build with this on.
 option(BLUETEETH_DEBUG_HCI_DUMP "Print BTstack's HCI dump and info log (contains KEYS)" OFF)
+option(BLUETEETH_TRACE_HID_START "Print how BLE devices' HID services are read (no keys, no values)" OFF)
 
 # M1 only: the console's `export` prints keys so bonds can be copied between
 # nodes by hand. Removed or gated off before M6 (standards §1.2).
@@ -47,6 +48,7 @@ option(BLUETEETH_BOND_EXPORT "Allow the console's export command (prints keys)" 
 # Directory-wide (so before the targets): btstack_config.h reads it, and the
 # SDK's BTstack sources compile into each target with that header.
 add_compile_definitions(BLUETEETH_DEBUG_HCI_DUMP=$<BOOL:${BLUETEETH_DEBUG_HCI_DUMP}>)
+add_compile_definitions(BLUETEETH_TRACE_HID_START=$<BOOL:${BLUETEETH_TRACE_HID_START}>)
 
 # Strict warnings apply to our sources only. The SDK, BTstack and TinyUSB are
 # compiled into the same targets, but we can't fix their warnings
@@ -100,6 +102,7 @@ set(M1_SOURCES
     src/hid_classic.c
     src/classic_pending.c
     src/hid_le.c
+    src/hid_trace.c
     src/identity.c
     src/node_settings.c
     src/radio.c
@@ -226,7 +229,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
 set(BLUETEETH_VERSION_MINOR 11)
-set(BLUETEETH_VERSION_PATCH 37)
+set(BLUETEETH_VERSION_PATCH 39)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
 

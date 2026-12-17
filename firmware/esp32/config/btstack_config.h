@@ -38,6 +38,12 @@
 // resolves private addresses itself.
 #define ENABLE_LE_DATA_LENGTH_EXTENSION
 #define ENABLE_GATT_CLIENT_PAIRING
+// BTstack's default way of finding the "send reports" setting (CCC) never
+// finishes on a device that lists its descriptors one at a time: it finds the
+// setting, keeps searching, and forgets it (gatt_client.c, SDK 2.2.0). Seen on
+// a "BT5.0 KB" keyboard, which paired and then timed out, 2026-12-16. This one
+// asks for the setting by its type.
+#define ENABLE_GATT_LEGACY_CCC_DISCOVERY
 #define ENABLE_L2CAP_LE_CREDIT_BASED_FLOW_CONTROL_MODE
 #define ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE
 #define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS

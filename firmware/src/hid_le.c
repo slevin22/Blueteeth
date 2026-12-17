@@ -16,6 +16,7 @@
 #include "bonds.h"
 #include "btstack.h"
 #include "discovery.h"
+#include "hid_trace.h"
 #include "node_settings.h"
 #include "pairing.h"
 #include "report_log.h"
@@ -641,6 +642,7 @@ static void hid_le_start_hid(hid_le_link_t *link)
     }
     link->hid_waiting   = false;
     hid_le_hid_starting = link->handle;
+    hid_trace_link(link->handle);
     memset(&link->ids, 0, sizeof link->ids);
     link->name[0] = '\0';
     if (device_information_service_client_query(link->handle, &hid_le_on_dis_event) !=
@@ -657,6 +659,7 @@ static void hid_le_hid_started(hci_con_handle_t handle)
         return;
     }
     hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
+    hid_trace_link(HCI_CON_HANDLE_INVALID);
     for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
         if (hid_le_links[i].used && hid_le_links[i].hid_waiting) {
             hid_le_start_hid(&hid_le_links[i]);
@@ -821,6 +824,7 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
             btstack_run_loop_remove_timer(&hid_le_connect_timer);
             hid_le_connecting   = false;
             hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
+            hid_trace_link(HCI_CON_HANDLE_INVALID);
             memset(hid_le_links, 0, sizeof hid_le_links);
         }
         break;
@@ -864,6 +868,7 @@ void hid_le_init(void)
 #endif
     hids_client_init(hid_le_descriptors, sizeof hid_le_descriptors);
     device_information_service_client_init();
+    hid_trace_init();
 
     hid_le_hci_registration.callback = &hid_le_on_hci_event;
     hci_add_event_handler(&hid_le_hci_registration);
