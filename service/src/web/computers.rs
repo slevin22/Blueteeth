@@ -572,7 +572,12 @@ impl computers::sharing::SettingsIo for SharedSettings {
                     return;
                 }
                 info!("sharing: {address} forgotten on another computer");
-                book.forget(bytes).0
+                let outcome = book.forget(bytes).0;
+                shared.apply_bonds(&book, outcome);
+                drop(book);
+                // Connected through one of this server's nodes: drop it.
+                shared.drop_forgotten(&bytes);
+                return;
             }
             Some(bond) => {
                 let record = bond

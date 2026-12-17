@@ -1722,6 +1722,8 @@ impl Shared {
             }
         }
         info!("window: forgot {text}: told {now} node(s) now, {later} when they connect");
+        // Still connected: its link goes too, or it plays on, unpaired.
+        self.drop_forgotten(&address);
         json!({ "forgotten": true, "nodes_now": now, "nodes_later": later })
     }
 

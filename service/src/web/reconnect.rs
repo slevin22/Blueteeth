@@ -141,6 +141,30 @@ impl Shared {
         Ok(json!({ "reconnecting": true }))
     }
 
+    /// A forgotten device still connected through one of this server's
+    /// nodes: that node drops its link (its pairing is gone, so it can't
+    /// come back). A device on another server's node is dropped there,
+    /// when the forget reaches it. Whether a drop was sent.
+    pub fn drop_forgotten(&self, address: &[u8; 6]) -> bool {
+        let text = address_text(address);
+        let Some((node, firmware)) = connected_on(&self.model(), &text) else {
+            return false;
+        };
+        if crate::computers::is_computer_id(&node) {
+            return false; // the server holding the node drops it
+        }
+        if !can_drop(firmware) {
+            info!("window: forgot {text}, but node {node} can't drop its link before firmware 0.11.1; it stays until it disconnects");
+            return false;
+        }
+        let outputs = self.outputs().get(&node).cloned();
+        let sent = outputs.is_some_and(|o| o.send(Message::DevDrop { address: *address }).is_ok());
+        if sent {
+            info!("window: forgot {text}: node {node} drops its link");
+        }
+        sent
+    }
+
     /// A device disconnected: whether the window asked for it ("Reconnect
     /// Bluetooth" in the last few seconds), so it's held for the grace
     /// period whatever the reason.

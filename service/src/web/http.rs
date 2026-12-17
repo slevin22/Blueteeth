@@ -4894,5 +4894,18 @@ mod tests {
         let url = format!("/api/v1/devices/{pad}/reconnect");
         let unauthorised = answer(w.handle(&request("POST", &url, &[], "")));
         assert_eq!(unauthorised.status, 401);
+
+        // Forgetting a connected device drops its link too, on its node
+        // only (owner: Forget did nothing while the controller was on).
+        while n2.try_recv().is_ok() {}
+        assert_eq!(post("forget").status, 200);
+        let sent: Vec<Message> = n2.try_iter().collect();
+        assert!(sent.contains(&Message::DevDrop {
+            address: dev.address
+        }));
+        assert!(!n1.try_iter().any(|m| matches!(m, Message::DevDrop { .. })));
+        // Not connected: nothing to drop.
+        shared.model().device_disconnected("N2", 2);
+        assert!(!shared.drop_forgotten(&dev.address));
     }
 }
