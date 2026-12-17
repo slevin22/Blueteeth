@@ -23,6 +23,7 @@ pub struct Asset {
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
+const SVG: &str = "image/svg+xml";
 
 macro_rules! asset {
     ($path:literal, $kind:expr) => {
@@ -37,6 +38,7 @@ macro_rules! asset {
 /// Every file, `service/web/**`.
 pub const ASSETS: &[Asset] = &[
     asset!("index.html", HTML),
+    asset!("icon.svg", SVG),
     asset!("app.css", CSS),
     asset!("app.js", JS),
     asset!("api.js", JS),
