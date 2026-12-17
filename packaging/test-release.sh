@@ -56,7 +56,8 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 containers="$repo/packaging/containers"
-rust_version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$repo/service/rust-toolchain.toml")
+# (A Windows checkout may have CRLF.)
+rust_version=$(tr -d '\r' < "$repo/service/rust-toolchain.toml" | sed -n 's/^channel = "\(.*\)"$/\1/p')
 declare -A result=()
 
 step() { echo; echo "######## $*"; }

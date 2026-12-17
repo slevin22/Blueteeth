@@ -167,6 +167,8 @@ $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USER
 $env:CARGO_ENCODED_RUSTFLAGS = @(
     "--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$Repo=blueteeth",
     "--remap-path-prefix=$cargoHome=cargo") -join [char]0x1f
+# The same for C code in crates (MSVC's own switch).
+$env:CFLAGS = "/d1trimfile:$env:USERPROFILE\ $env:CFLAGS".Trim()
 foreach ($crate in @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })) {
     Write-Host "building $($crate.Bin)..."
     $ok = Invoke-Logged (Join-Path $Logs "$($crate.Bin).log") (Join-Path $Repo $crate.Dir) 'cargo' @('build', '--release', '--locked', '--bin', $crate.Bin)
