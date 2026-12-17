@@ -37,7 +37,7 @@ export function createBackend() {
     firmware_available: '0.11.18',
     pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14], max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
+      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16], max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2 },
       { serial: B, name: 'Bedroom', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 16.4 },
       { serial: C, name: 'Office', plugged_in: false, link: 'usb', wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null },
       { serial: E, name: 'Garage', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1 },
@@ -448,11 +448,22 @@ export function createBackend() {
   function nodeSettings(nd, body) {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
-    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home'];
+    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
-    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3, status_page: 12 };
+    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3, status_page: 12, light_fitted: 15, light_level: 16 };
+    if ('light_fitted' in body) {
+      const f = body.light_fitted, need = { board: 0, pin: 1, rgb_pins: 3, ws2812: 1 }[f && f.kind];
+      if (need === undefined) throw err(400, 'not a valid change: light_fitted');
+      const pins = f.pins || [];
+      if (pins.length !== need) throw err(400, need === 3 ? 'Red, green and blue need a pin each' : need ? 'This light needs one pin' : "The board's own light has no pins");
+      if (pins.some((p) => [0, 1, 23, 24, 25, 29, 47].includes(p))) throw err(400, 'GPIO 0, 1, 23, 24, 25, 29 and 47 are the board’s own (console, radio chip, memory)');
+      if (pins.some((p) => !(p >= 0 && p <= 47))) throw err(400, 'Pins are GPIO 0 to 47 (0 to 28 on a Pico W or Pico 2 W)');
+      if (new Set(pins).size !== pins.length) throw err(400, 'Each colour needs its own pin');
+      body.light_fitted = { kind: f.kind, pins, inverted: !!f.inverted && (f.kind === 'pin' || f.kind === 'rgb_pins'), rgb_order: !!f.rgb_order && f.kind === 'ws2812' };
+    }
+    if ('light_level' in body && !(body.light_level >= 5 && body.light_level <= 100)) throw err(400, 'Brightness is 5 to 100 %');
     if ('status_light' in body && !['on', 'quiet', 'off', true, false].includes(body.status_light)) throw err(400, 'The status light is on, quiet or off');
     if (body.status_light === true || body.status_light === false) body.status_light = body.status_light ? 'on' : 'off';
     const toNode = keys.filter((k) => k in own);

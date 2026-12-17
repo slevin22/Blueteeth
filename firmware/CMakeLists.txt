@@ -104,6 +104,8 @@ set(M1_SOURCES
     src/hid_le.c
     src/hid_trace.c
     src/identity.c
+    src/light.c
+    src/light_plan.c
     src/node_settings.c
     src/radio.c
     src/report_log.c
@@ -118,6 +120,7 @@ target_include_directories(blueteeth_m1 PRIVATE src config)
 
 target_compile_definitions(blueteeth_m1 PRIVATE
     BLUETEETH_BOARD_NAME="${PICO_BOARD}"
+    BLUETEETH_LIGHT_HW=1
     BLUETEETH_BOND_EXPORT=$<BOOL:${BLUETEETH_BOND_EXPORT}>
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=3000
 )
@@ -126,6 +129,8 @@ target_link_libraries(blueteeth_m1
     pico_stdlib
     pico_unique_id
     hardware_watchdog
+    hardware_pwm
+    hardware_pio
     pico_cyw43_arch_none
     pico_btstack_cyw43
     pico_btstack_ble
@@ -229,7 +234,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
-set(BLUETEETH_VERSION_MINOR 12)
+set(BLUETEETH_VERSION_MINOR 13)
 set(BLUETEETH_VERSION_PATCH 0)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
@@ -240,6 +245,7 @@ target_compile_definitions(blueteeth_m4 PRIVATE
     BLUETEETH_USB_LINK=1
     BLUETEETH_WIFI=1
     BLUETEETH_OTA=1
+    BLUETEETH_LIGHT_HW=1
     BLUETEETH_VERSION_MAJOR=${BLUETEETH_VERSION_MAJOR}
     BLUETEETH_VERSION_MINOR=${BLUETEETH_VERSION_MINOR}
     BLUETEETH_VERSION_PATCH=${BLUETEETH_VERSION_PATCH}
@@ -261,6 +267,8 @@ target_link_libraries(blueteeth_m4
     pico_stdlib
     pico_unique_id
     hardware_watchdog
+    hardware_pwm
+    hardware_pio
     pico_cyw43_arch_lwip_threadsafe_background
     pico_mbedtls_crypto
     pico_mbedtls_headers

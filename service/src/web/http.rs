@@ -2786,6 +2786,26 @@ mod tests {
         );
         assert_eq!(call("POST", url, r#"{"colour": 4}"#).0, 400);
         assert_eq!(call("POST", url, "{}").0, 400);
+        // A fitted light: refused if the board uses the pin, else to the node
+        // only if it lists the key.
+        let (status, why) = call(
+            "POST",
+            url,
+            r#"{"light_fitted": {"kind": "pin", "pins": [25]}}"#,
+        );
+        assert_eq!(status, 400);
+        assert!(why.to_string().contains("board"), "{why}");
+        assert_eq!(call("POST", url, r#"{"light_level": 101}"#).0, 400);
+        assert_eq!(
+            call(
+                "POST",
+                url,
+                r#"{"light_fitted": {"kind": "ws2812", "pins": [16]}}"#
+            )
+            .0,
+            409,
+            "not listed"
+        );
         let (status, changed) = call(
             "POST",
             url,

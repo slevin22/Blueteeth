@@ -19,6 +19,9 @@
 #include "hid_kind.h"
 #include "hid_le.h"
 #include "identity.h"
+#if BLUETEETH_LIGHT_HW
+#include "light.h"
+#endif
 #include "node_settings.h"
 #include "pairing.h"
 #include "pico/time.h"
@@ -485,6 +488,16 @@ static void tunnel_node_send_settings(void)
     tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
                         TUNNEL_SETTING_ROOM_NAME, (const uint8_t *)room_name, (uint8_t)strlen(room_name));
 #endif
+#if BLUETEETH_LIGHT_HW
+    uint8_t              fitted[LIGHT_FITTED_LEN];
+    const light_fitted_t now = node_settings_light_fitted();
+    light_fitted_to_bytes(&now, fitted);
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_LIGHT_FITTED, fitted, sizeof fitted);
+    const uint8_t level = node_settings_light_level();
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_LIGHT_LEVEL, &level, 1);
+#endif
     tunnel_node_send(TUNNEL_TYPE_NODE_SETTINGS, used, time_us_32());
 }
 
@@ -561,6 +574,23 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
             break;
         case TUNNEL_SETTING_ROOM_NAME:
             node_settings_set_room_name((const char *)value, length); // bad text: skipped
+            break;
+#endif
+#if BLUETEETH_LIGHT_HW
+        case TUNNEL_SETTING_LIGHT_FITTED: {
+            light_fitted_t fitted;
+            // One this board can't use (a pin the radio chip has, two
+            // colours on one PWM output) is skipped, like a value out of range.
+            if (light_fitted_from_bytes(value, length, &fitted) && light_fitted_ok(&fitted)) {
+                node_settings_set_light_fitted(&fitted);
+                light_begin();
+            }
+            break;
+        }
+        case TUNNEL_SETTING_LIGHT_LEVEL:
+            if (length == 1) {
+                node_settings_set_light_level(value[0]); // out of range: skipped
+            }
             break;
 #endif
         case TUNNEL_ACTION_IDENTIFY:

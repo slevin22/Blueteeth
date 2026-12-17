@@ -38,6 +38,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "identity.h"
+#include "light.h"
 #include "node_settings.h"
 #include "radio.h"
 #include "tunnel_msg.h"
@@ -137,11 +138,56 @@ static uint32_t m1_triple(bool quiet)
     return next < M1_LED_CHECK_MS ? next : M1_LED_CHECK_MS;
 }
 
+// A fitted light (light.h): the same states as the blinks below, as the
+// ATOM U's colours and pulses (light_plan.h).
+static uint32_t m1_fitted_light(uint8_t light)
+{
+    bool quiet   = light == TUNNEL_LIGHT_QUIET;
+    bool urgent  = false; // shown even with the light off, as the fast blink
+    bool looking = discovery_active();
+#if BLUETEETH_USB_LINK
+    urgent = pairing_button_busy() || (quiet && pairing_busy());
+#endif
+#if BLUETEETH_WIFI
+    urgent = urgent || node_page_setup_active();
+#endif
+    urgent = urgent || (quiet && looking);
+    light_show_t show;
+    if (node_settings_identifying()) {
+        show = LIGHT_SHOW_IDENTIFY;
+    } else if (urgent) {
+        show = LIGHT_SHOW_PAIRING;
+    } else if (light == TUNNEL_LIGHT_OFF) {
+        show = LIGHT_SHOW_OFF;
+    } else if (!radio_enabled()) {
+        show = LIGHT_SHOW_BT_OFF;
+    } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
+        show = LIGHT_SHOW_CONNECTED;
+    } else if (looking) {
+        show = LIGHT_SHOW_PAIRING;
+    } else {
+        show = LIGHT_SHOW_STANDBY;
+    }
+    uint32_t next_ms;
+    light_put(light_frame(show, quiet, btstack_run_loop_get_time_ms(), node_settings_light_level(),
+                          true, &next_ms));
+    return next_ms;
+}
+
 static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
     uint8_t  light = node_settings_light();
-    bool     fast  = node_settings_identifying();
+    if (!light_is_board()) {
+        if (m1_led_written && m1_led_shown) {
+            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false); // the board's LED stays dark
+            m1_led_shown = false;
+        }
+        btstack_run_loop_set_timer(timer, m1_fitted_light(light));
+        btstack_run_loop_add_timer(timer);
+        return;
+    }
+    bool fast = node_settings_identifying();
 #if BLUETEETH_USB_LINK
     fast = fast || pairing_button_busy();
     if (light == TUNNEL_LIGHT_QUIET) {
@@ -257,6 +303,7 @@ int main(void)
     m1_hci_registration.callback = &m1_on_hci_event;
     hci_add_event_handler(&m1_hci_registration);
 
+    light_begin(); // a fitted light, if the Nodes page described one
     btstack_run_loop_set_timer_handler(&m1_led_timer, &m1_on_led);
     btstack_run_loop_set_timer(&m1_led_timer, M1_LED_SLOW_MS);
     btstack_run_loop_add_timer(&m1_led_timer);

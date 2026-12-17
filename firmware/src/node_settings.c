@@ -48,6 +48,12 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
     (((uint32_t)'R' << 24) | ((uint32_t)'S' << 16) | ((uint32_t)'P' << 8) | 'G')
 #define NODE_SETTINGS_ROOM_NAME_TAG                                                                \
     (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'N' << 8) | 'M')
+// "Roam LighT Fitted" and "Roam LighT Level" (§13 keys 0x0F, 0x10): present
+// once changed.
+#define NODE_SETTINGS_FITTED_TAG                                                                   \
+    (((uint32_t)'R' << 24) | ((uint32_t)'L' << 16) | ((uint32_t)'T' << 8) | 'F')
+#define NODE_SETTINGS_LEVEL_TAG                                                                    \
+    (((uint32_t)'R' << 24) | ((uint32_t)'L' << 16) | ((uint32_t)'T' << 8) | 'L')
 // "Roam TX Power" (§13 key 0x03): present once changed.
 #define NODE_SETTINGS_TX_POWER_TAG                                                                 \
     (((uint32_t)'R' << 24) | ((uint32_t)'T' << 16) | ((uint32_t)'X' << 8) | 'P')
@@ -66,6 +72,11 @@ static bool     node_settings_page_on = true;
 static char     node_settings_room_text[TUNNEL_MAX_ROOM_NAME + 1];
 static uint8_t  node_settings_unknown_mode = TUNNEL_UNKNOWN_DEVICES_REFUSE;
 static int8_t   node_settings_tx_dbm = TX_POWER_DEFAULT;
+#if BLUETEETH_LIGHT_HW
+static light_fitted_t node_settings_fitted = {
+    LIGHT_KIND_BOARD, {LIGHT_NO_PIN, LIGHT_NO_PIN, LIGHT_NO_PIN}, 0};
+static uint8_t node_settings_level = LIGHT_LEVEL_DEFAULT;
+#endif
 static uint32_t node_settings_identify_until_ms;
 static bool     node_settings_identify_on;
 static node_settings_room_t node_settings_room_limits = {
@@ -159,6 +170,16 @@ static void node_settings_load(void)
     if (tlv->get_tag(context, NODE_SETTINGS_PAGE_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_page_on = value == 1;
     }
+#if BLUETEETH_LIGHT_HW
+    uint8_t fitted[LIGHT_FITTED_LEN];
+    int     fitted_length = tlv->get_tag(context, NODE_SETTINGS_FITTED_TAG, fitted, sizeof fitted);
+    if (fitted_length == LIGHT_FITTED_LEN) {
+        light_fitted_from_bytes(fitted, LIGHT_FITTED_LEN, &node_settings_fitted);
+    }
+    if (tlv->get_tag(context, NODE_SETTINGS_LEVEL_TAG, &value, 1) == 1 && light_level_valid(value)) {
+        node_settings_level = value;
+    }
+#endif
     if (tlv->get_tag(context, NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
         node_settings_tx_dbm = tx_power_step((int8_t)value);
     }
@@ -221,6 +242,53 @@ uint8_t node_settings_light(void)
     node_settings_load();
     return node_settings_light_mode;
 }
+
+#if BLUETEETH_LIGHT_HW
+light_fitted_t node_settings_light_fitted(void)
+{
+    node_settings_load();
+    return node_settings_fitted;
+}
+
+void node_settings_set_light_fitted(const light_fitted_t *fitted)
+{
+    node_settings_load();
+    uint8_t now[LIGHT_FITTED_LEN];
+    uint8_t wanted[LIGHT_FITTED_LEN];
+    light_fitted_to_bytes(&node_settings_fitted, now);
+    light_fitted_to_bytes(fitted, wanted);
+    if (memcmp(now, wanted, sizeof now) == 0) {
+        return;
+    }
+    node_settings_fitted = *fitted;
+    void                *context = NULL;
+    const btstack_tlv_t *tlv     = node_settings_tlv(&context);
+    if (tlv != NULL) {
+        tlv->store_tag(context, NODE_SETTINGS_FITTED_TAG, wanted, sizeof wanted);
+    }
+    printf("[settings] light fitted: kind %u\n", fitted->kind);
+}
+
+uint8_t node_settings_light_level(void)
+{
+    node_settings_load();
+    return node_settings_level;
+}
+
+bool node_settings_set_light_level(uint8_t level)
+{
+    if (!light_level_valid(level)) {
+        return false;
+    }
+    node_settings_load();
+    if (level != node_settings_level) {
+        node_settings_level = level;
+        node_settings_store(NODE_SETTINGS_LEVEL_TAG, level);
+        printf("[settings] light brightness %u%%\n", level);
+    }
+    return true;
+}
+#endif
 
 bool node_settings_set_light(uint8_t mode)
 {

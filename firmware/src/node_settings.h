@@ -17,6 +17,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if BLUETEETH_LIGHT_HW
+#include "light_plan.h"
+#endif
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -101,6 +105,17 @@ int8_t node_settings_tx_power(void);
 // Stores the step nearest `dbm` (tx_power_step.h) and returns it. The
 // radio takes it from radio_tx_power_apply().
 int8_t node_settings_set_tx_power(int8_t dbm);
+
+#if BLUETEETH_LIGHT_HW
+// The light fitted (key 0x0F; the board's own until set). Stored as given:
+// light_begin() checks it against the board.
+light_fitted_t node_settings_light_fitted(void);
+void           node_settings_set_light_fitted(const light_fitted_t *fitted);
+// A fitted light's brightness, % (key 0x10, LIGHT_LEVEL_MIN–MAX, default
+// 100). False (nothing changed) out of range.
+uint8_t node_settings_light_level(void);
+bool    node_settings_set_light_level(uint8_t level);
+#endif
 
 // Blinks the light fast for `seconds` (1–30), even if it's off.
 void node_settings_identify(uint8_t seconds);

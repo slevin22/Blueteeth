@@ -905,7 +905,11 @@ The Network page and node "Connection" setting above are its UI.
 - **Bluetooth off on the light (2026-12-16, firmware done).** On nodes with a single-colour
   light, Bluetooth switched off shows three flashes every 2 s; in Quiet, three short blips every
   4 s. Off still means off. Pico firmware `m1_main.c`. RGB nodes: not decided yet.
-- **RGB and dimmable lights on every board (2026-12-16, not started).** Support an RGB LED
+- **RGB and dimmable lights on every board (2026-12-16; Pico built 2026-12-17, firmware 0.13.0, not tried
+  on hardware; ESP32 tabled).** Nodes page → node settings → "Light fitted": Board's own · One LED ·
+  Red, green, blue · WS2812 / SK6812, with the pins (and lit-when-low or colour order), "Use this
+  light", and Brightness 5–100 % for a fitted light (protocol/tunnel.md §13 keys `0x0F`, `0x10`).
+  Board's own stays the plain blinks. Was: support an RGB LED
   (WS2812/SK6812 or separate red/green/blue pins) and a single-colour LED that can be dimmed (PWM)
   on all boards, Pico and ESP32: the RGB status scheme of the ATOM U (blue pulse standing by,
   blue flash pairing, dim green connected) wherever an RGB LED is fitted, pulsing and dimming on a

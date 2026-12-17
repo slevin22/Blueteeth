@@ -378,6 +378,54 @@ function statusLight(ns, save) {
     why ? h('p', { class: 'sm muted' }, 'Quiet needs node firmware ' + QUIET_FIRMWARE + ' — update it from the Firmware page.') : null);
 }
 
+// The light fitted to a Pico node (tunnel §13 keys 0x0F, 0x10; firmware 0.13.0): the board's own LED, one LED on
+// a pin, red/green/blue pins, or a WS2812/SK6812. Picking a kind with pins opens a small form (kept in
+// store.ui.lightDraft until "Use this light"); the board's own is saved at once. Brightness only for a fitted light.
+const LIGHT_FITTED_KEY = 15;
+const LIGHT_KINDS = [['board', 'Board’s own'], ['pin', 'One LED'], ['rgb_pins', 'Red, green, blue'], ['ws2812', 'WS2812 / SK6812']];
+const LIGHT_PINS = { board: [], pin: ['Pin'], rgb_pins: ['Red', 'Green', 'Blue'], ws2812: ['Data pin'] };
+function fittedLight(n, ns, save) {
+  const now = ns.light_fitted || { kind: 'board', pins: [] };
+  const ui = store.ui;
+  const draft = ui.lightDraft && ui.lightDraft.serial === n.serial ? ui.lightDraft : null;
+  const shown = draft || now;
+  const labels = LIGHT_PINS[shown.kind] || [];
+  const pick = (kind) => {
+    if (kind === 'board') { ui.lightDraft = null; if (now.kind !== 'board') save({ light_fitted: { kind: 'board' } }); else emit(); return; }
+    ui.lightDraft = { serial: n.serial, kind, pins: kind === now.kind ? [...now.pins] : [], inverted: now.inverted || false, rgb_order: now.rgb_order || false };
+    emit();
+  };
+  const edit = () => { if (!draft) ui.lightDraft = { serial: n.serial, kind: now.kind, pins: [...now.pins], inverted: !!now.inverted, rgb_order: !!now.rgb_order }; return ui.lightDraft; };
+  const pinsOk = draft && labels.every((_, i) => Number.isInteger(draft.pins[i]));
+  const use = () => {
+    const d = ui.lightDraft;
+    const body = { kind: d.kind, pins: d.pins.slice(0, labels.length) };
+    if (d.kind === 'pin' || d.kind === 'rgb_pins') body.inverted = !!d.inverted;
+    if (d.kind === 'ws2812') body.rgb_order = !!d.rgb_order;
+    save({ light_fitted: body }).then((ok) => { if (ok) { ui.lightDraft = null; emit(); } });
+  };
+  const level = ns.light_level ?? 100;
+  return h('div', null, h('p', { class: 'lbl' }, 'Light fitted'),
+    group({ label: 'Light fitted', value: shown.kind, onPick: pick, options: LIGHT_KINDS }),
+    labels.length ? h('div', { class: 'lightpins' },
+      labels.map((l, i) => h('label', { class: 'sm' }, l + ' GPIO ',
+        field({ id: 'lp-' + n.serial + '-' + i, mono: true, type: 'number', min: 2, max: 46, width: 64, label: l + ' GPIO',
+          value: shown.pins[i] ?? '', onCommit: (v) => { const d = edit(); const x = Number(v); d.pins[i] = v.trim() !== '' && Number.isInteger(x) ? x : undefined; emit(); } }))),
+      shown.kind === 'ws2812'
+        ? group({ label: 'Colour order', value: shown.rgb_order ? 'rgb' : 'grb', onPick: (v) => { edit().rgb_order = v === 'rgb'; emit(); }, options: [['grb', 'Green, red, blue (most)'], ['rgb', 'Red, green, blue']] })
+        : group({ label: 'Lit when the pin is', value: shown.inverted ? 'low' : 'high', onPick: (v) => { edit().inverted = v === 'low'; emit(); }, options: [['high', 'Lit when high'], ['low', 'Lit when low (common anode)']] }),
+      draft ? h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'act primary', disabled: !pinsOk, onclick: use }, 'Use this light'),
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.lightDraft = null; emit(); } }, 'Cancel'),
+        store.saved['node:' + n.serial]?.state === 'error' ? h('span', { class: 'sm bad', role: 'alert' }, store.saved['node:' + n.serial].msg) : null) : null) : null,
+    h('p', { class: 'note' }, shown.kind === 'board'
+      ? 'The LED on the board: on or off only. Fit your own on a GPIO for colours and dimming.'
+      : 'Standing by: a slow blue pulse. Pairing: flashing blue. Connected: dim green. Bluetooth off: three amber flashes. A one-colour LED shows the same in its colour. GPIO 0, 1, 23, 24, 25, 29 and 47 are the board’s own.'),
+    now.kind !== 'board' && !draft ? h('div', null, h('p', { class: 'lbl' }, 'Brightness'),
+      slider({ id: 'lvl-' + n.serial, label: 'Brightness in percent', min: 5, max: 100, step: 5, value: level,
+        fmt: (v) => v + ' %', onCommit: (v) => save({ light_level: v }) })) : null);
+}
+
 // The first node firmware with its own status page and room name (tunnel §13 keys 0x0C, 0x0D).
 const STATUS_PAGE_FIRMWARE = '0.11.15';
 const STATUS_PAGE_KEY = 12;
@@ -444,6 +492,7 @@ function settingsSection(st, n, f) {
     h('div', { class: 'colc stackg' },
       nodeNote,
       on && has(2) ? statusLight(ns, save) : null,
+      on && has(LIGHT_FITTED_KEY) ? fittedLight(n, ns, save) : null,
       on && has(3) ? h('div', null, h('p', { class: 'lbl' }, 'Bluetooth transmit power'),
         slider({ id: 'txp-' + n.serial, label: 'Transmit power in dBm', min: -12, max: 9, step: 3, value: ns.tx_power_dbm ?? 3,
           fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dBm', onCommit: (v) => save({ tx_power_dbm: v }) }),

@@ -290,6 +290,10 @@ enum {
     // The node's own page (§13, firmware 0.11.15).
     TUNNEL_SETTING_STATUS_PAGE = 0x0C, // u8, 0 off, 1 on (default)
     TUNNEL_SETTING_ROOM_NAME   = 0x0D, // UTF-8, 0–32 bytes, no NUL (default empty)
+    // The status light fitted (§13, Pico firmware 0.13.0): kind, three GPIOs,
+    // flags (light_plan.h); and a fitted light's brightness, % (5–100).
+    TUNNEL_SETTING_LIGHT_FITTED = 0x0F,
+    TUNNEL_SETTING_LIGHT_LEVEL  = 0x10,
     TUNNEL_MAX_ROOM_NAME       = 32,
     TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30

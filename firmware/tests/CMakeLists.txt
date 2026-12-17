@@ -31,6 +31,11 @@ target_include_directories(test_bond_text PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_bond_text PRIVATE ${TEST_WARNINGS})
 add_test(NAME bond_text COMMAND test_bond_text)
 
+add_executable(test_light_plan test_light_plan.c ${FIRMWARE_SRC}/light_plan.c)
+target_include_directories(test_light_plan PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_light_plan PRIVATE ${TEST_WARNINGS})
+add_test(NAME light_plan COMMAND test_light_plan)
+
 add_executable(test_tx_power test_tx_power.c)
 target_include_directories(test_tx_power PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_tx_power PRIVATE ${TEST_WARNINGS})

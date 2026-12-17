@@ -196,6 +196,10 @@ pub struct NodeChange {
     pub tx_power_dbm: Option<i8>,
     /// The node's own status page on or off (sent to the node).
     pub status_page: Option<bool>,
+    /// The status light fitted to it (sent to the node).
+    pub light_fitted: Option<super::fitted_light::Fitted>,
+    /// A fitted light's brightness, % (sent to the node).
+    pub light_level: Option<u8>,
     /// Clusters: the server it goes back to (an id), or `null` for any
     /// server (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
@@ -407,6 +411,11 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
         "quiet_light": firmware.is_some_and(|f| f >= QUIET_LIGHT_FIRMWARE),
         "tx_power_dbm": setting_u8(list, setting::TX_POWER).map(|v| i8::from_le_bytes([v])),
         "status_page": setting_u8(list, setting::STATUS_PAGE).map(|v| v != 0),
+        "light_fitted": list
+            .iter()
+            .find(|s| s.key == setting::LIGHT_FITTED)
+            .and_then(|s| super::fitted_light::Fitted::from_bytes(&s.value)),
+        "light_level": setting_u8(list, setting::LIGHT_LEVEL),
     })
 }
 
@@ -1715,6 +1724,15 @@ impl Shared {
         {
             return Err(refused(400, "Transmit power is -30 to 20 dBm"));
         }
+        if let Some(fitted) = &change.light_fitted {
+            fitted.check().map_err(|why| refused(400, why))?;
+        }
+        if change
+            .light_level
+            .is_some_and(|v| !super::fitted_light::level_ok(v))
+        {
+            return Err(refused(400, "Brightness is 5 to 100 %"));
+        }
         if !self.knows_node(serial) {
             return Err(refused(404, "There's no such node"));
         }
@@ -1736,6 +1754,15 @@ impl Shared {
         }
         if let Some(v) = change.status_page {
             send.push(NodeSetting::byte(setting::STATUS_PAGE, u8::from(v)));
+        }
+        if let Some(fitted) = &change.light_fitted {
+            send.push(NodeSetting {
+                key: setting::LIGHT_FITTED,
+                value: fitted.to_bytes().to_vec(),
+            });
+        }
+        if let Some(v) = change.light_level {
+            send.push(NodeSetting::byte(setting::LIGHT_LEVEL, v));
         }
         let restart = change.tx_power_dbm.is_some();
         if !send.is_empty() {
@@ -2185,6 +2212,23 @@ mod tests {
         assert_eq!(radio.setting_keys("A"), Some(vec![1, 2]));
         radio.node_settings("A", vec![NodeSetting::byte(setting::TX_POWER, 0xFC)]);
         assert_eq!(radio.settings_json("A", None)["tx_power_dbm"], -4);
+        assert_eq!(radio.settings_json("A", None)["light_fitted"], Value::Null);
+        radio.node_settings(
+            "A",
+            vec![
+                NodeSetting {
+                    key: setting::LIGHT_FITTED,
+                    value: vec![3, 16, 0xFF, 0xFF, 2],
+                },
+                NodeSetting::byte(setting::LIGHT_LEVEL, 60),
+            ],
+        );
+        let json = radio.settings_json("A", None);
+        assert_eq!(
+            json["light_fitted"],
+            json!({"kind": "ws2812", "pins": [16], "inverted": false, "rgb_order": true})
+        );
+        assert_eq!(json["light_level"], 60);
         radio.refused("A", kind::NODE_SETTINGS);
         assert_eq!(
             radio.settings_json("A", Some([0, 10, 0]))["supported"],

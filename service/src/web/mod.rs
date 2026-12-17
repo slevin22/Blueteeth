@@ -52,6 +52,7 @@ pub mod boards;
 pub mod computers;
 pub mod devtools;
 pub mod diagnostics;
+pub mod fitted_light;
 pub mod front;
 pub mod http;
 pub mod identity;

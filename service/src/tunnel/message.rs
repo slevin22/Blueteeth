@@ -141,6 +141,11 @@ pub mod setting {
     /// The room name that page shows: UTF-8, 0 to [`super::MAX_ROOM_NAME`]
     /// bytes, no NUL (firmware 0.11.15).
     pub const ROOM_NAME: u8 = 0x0D;
+    /// The status light fitted: kind, three GPIOs, flags (Pico firmware
+    /// 0.13.0; `crate::web::fitted_light`).
+    pub const LIGHT_FITTED: u8 = 0x0F;
+    /// A fitted light's brightness, % (5 to 100).
+    pub const LIGHT_LEVEL: u8 = 0x10;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }
