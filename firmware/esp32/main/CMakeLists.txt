@@ -8,7 +8,7 @@ set(BLUETEETH_SHARED
     bond_text bonds console discovery hid_classic classic_pending hid_le identity
     node_settings radio report_log report_stats switch2
     tunnel_frame tunnel_msg tunnel_node pairing room hid_kind
-    net_link net_kx rx_buffer beacon fw_sign web_text node_page setup_net)
+    net_link net_kx key_slots rx_buffer beacon fw_sign web_text node_page setup_net)
 set(BLUETEETH_SHARED_SRCS "")
 foreach(name IN LISTS BLUETEETH_SHARED)
     list(APPEND BLUETEETH_SHARED_SRCS "${BLUETEETH_SRC}/${name}.c")

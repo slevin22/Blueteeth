@@ -13,6 +13,8 @@
 
 #include "beacon.h"
 #include "btstack.h"
+#include "fw_signing_key.h"
+#include "key_slots.h"
 #include "btstack_tlv.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcp.h"
@@ -44,9 +46,11 @@ enum {
     NET_PUBLIC_SIZE   = NET_KX_SIZE, // an ephemeral X25519 public key
     // The hello, then (link version 2) the node's ephemeral public key.
     NET_HELLO_SIZE    = 4 + 1 + NET_SERIAL_SIZE + NET_NONCE_SIZE + NET_PUBLIC_SIZE,
-    // The service's answer: its nonce and ephemeral public key.
-    NET_ANSWER_SIZE   = NET_NONCE_SIZE + NET_PUBLIC_SIZE,
+    // The service's answer: its nonce, ephemeral public key and key slot.
+    NET_ANSWER_SIZE   = NET_NONCE_SIZE + NET_PUBLIC_SIZE + 1,
     NET_SETUP_SIZE    = NET_KEY_SIZE + 4 + 2,
+    // NET_SETUP with a slot (§20.1): then the slot and its signing key.
+    NET_SETUP_SLOT_SIZE = NET_SETUP_SIZE + 1 + KEY_SLOT_PUBLIC_SIZE,
     NET_RECORD_MAX    = TUNNEL_MAX_FRAME + NET_TAG_SIZE,
     NET_RX_SIZE       = 2 * (2 + NET_RECORD_MAX),
     NET_CHECK_MS      = 1000,
@@ -56,9 +60,10 @@ enum {
     // (it PINGs every 200 ms): a half-open TCP connection, the PC asleep or
     // moved, is closed, so the node reconnects and listens to beacons.
     NET_SILENCE_MS    = 5000,
-    // Link version 2 (forward secrecy, firmware 0.11.14). Never 1: a node
-    // that fell back would let a man in the middle choose the weaker one.
-    NET_LINK_VERSION  = 2,
+    // Link version 3 (key slots, firmware 0.12.0; version 2's forward
+    // secrecy). Never lower: a node that fell back would let a man in the
+    // middle choose the weaker one.
+    NET_LINK_VERSION  = 3,
 
     // The service's beacon (protocol/tunnel.md §18).
     NET_LOOK_AFTER_MS     = 10000, // link down this long: listen to beacons
@@ -77,11 +82,15 @@ enum {
 // (docs/rename.md): it is protocol, not branding, and nodes depend on it.
 static const uint8_t NET_MAGIC[4] = {'R', 'M', 'B', 'A'};
 
-// Our TLV tag for the key and the service's address ("Roam NET").
+// Our TLV tag for the service's address, after a key ("Roam NET"). Before
+// key slots the key here was the node's only key; it moves to slot 0 once.
 #define NET_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'E' << 8) | 'T')
 // The last beacon accepted when the address was stored ("Roam Net Discovery
 // Beacon"): beacons older than it are refused after a restart too.
 #define NET_REPLAY_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'D' << 8) | 'B')
+// One record per key slot: "BTs0" to "BTs7" (§20).
+#define NET_SLOT_TAG(slot) \
+    (((uint32_t)'B' << 24) | ((uint32_t)'T' << 16) | ((uint32_t)'s' << 8) | (uint32_t)('0' + (slot)))
 
 // =============================================================================
 // Types
@@ -98,8 +107,11 @@ typedef enum {
 // State
 // =============================================================================
 
-static uint8_t                net_setup[NET_SETUP_SIZE]; // key, IPv4, port (LE)
-static bool                   net_configured;
+static uint8_t                net_setup[NET_SETUP_SIZE]; // (old key), IPv4, port (LE)
+static bool                   net_configured; // an address and a slot in use
+static key_slots_t            net_slots;
+static uint8_t                net_slot = KEY_SLOT_BY_USB; // the open link's slot
+static bool                   net_dispatching; // handing a frame from the link to tunnel_node
 static net_state_t            net_state;
 static struct tcp_pcb        *net_pcb;
 static uint32_t               net_next_try_ms;
@@ -146,9 +158,8 @@ static uint32_t               net_connections;
 static uint32_t               net_failures;
 static btstack_timer_source_t net_timer;
 
-// The service's beacon (§18). The beacon key is made from the node key; like
-// it, it's never logged.
-static uint8_t          net_beacon_key[32];
+// The service's beacon (§18, §20.3). Its key is made from a slot's link key
+// for each beacon checked; like it, it's never logged.
 static struct udp_pcb  *net_beacon_pcb;
 static uint32_t         net_last_ready_ms; // when the link was last up (or start-up)
 static beacon_replay_t  net_replay;
@@ -189,13 +200,60 @@ static void net_set_state(net_state_t state)
     }
 }
 
+// Stores one slot's record. False if flash refused it.
+static bool net_store_slot(uint8_t slot, const key_slot_t *record)
+{
+    const btstack_tlv_t *tlv     = NULL;
+    void                *context = NULL;
+    btstack_tlv_get_instance(&tlv, &context);
+    uint8_t data[KEY_SLOT_RECORD_SIZE];
+    key_slot_encode(record, data);
+    bool ok = tlv != NULL && tlv->store_tag(context, NET_SLOT_TAG(slot), data, sizeof data) == 0;
+    net_kx_wipe(data, sizeof data);
+    return ok;
+}
+
+// The address, and the key slots. A node set up before key slots has its key
+// in NET_TAG only: it becomes slot 0, with the built-in signing key (§20).
 static bool net_load(void)
 {
     const btstack_tlv_t *tlv     = NULL;
     void                *context = NULL;
     btstack_tlv_get_instance(&tlv, &context);
-    return tlv != NULL && tlv->get_tag(context, NET_TAG, net_setup, sizeof net_setup) ==
-                              (int)sizeof net_setup;
+    key_slots_init(&net_slots);
+    if (tlv == NULL) {
+        return false;
+    }
+    uint8_t data[KEY_SLOT_RECORD_SIZE];
+    for (uint8_t i = 0; i < KEY_SLOTS; i++) {
+        int length = tlv->get_tag(context, NET_SLOT_TAG(i), data, sizeof data);
+        if (length > 0 && !key_slot_decode(data, (size_t)length, &net_slots.slot[i])) {
+            printf("[net] slot %u: record doesn't parse; read as empty\n", i);
+        }
+    }
+    net_kx_wipe(data, sizeof data);
+    bool have_address =
+        tlv->get_tag(context, NET_TAG, net_setup, sizeof net_setup) == (int)sizeof net_setup;
+    if (have_address && !key_slots_any_in_use(&net_slots)) {
+        uint8_t set[KEY_SLOT_SET_SIZE];
+        set[0] = 0;
+        memcpy(&set[1], net_setup, NET_KEY_SIZE);
+        memcpy(&set[1 + NET_KEY_SIZE], FW_SIGNING_PUBLIC_KEY, KEY_SLOT_PUBLIC_SIZE);
+        key_slot_t planned;
+        uint8_t    which = 0;
+        if (key_slots_plan_set(&net_slots, KEY_SLOT_BY_USB, set, sizeof set, &planned, &which) ==
+                KEY_SLOT_DONE &&
+            net_store_slot(0, &planned)) {
+            key_slots_commit(&net_slots, 0, &planned);
+            printf("[net] the node's key is now key slot 0\n");
+        } else {
+            net_kx_wipe(&planned, sizeof planned);
+        }
+        net_kx_wipe(set, sizeof set);
+    }
+    // The old key isn't needed in RAM: links use the slots.
+    net_kx_wipe(net_setup, NET_KEY_SIZE);
+    return have_address && key_slots_any_in_use(&net_slots);
 }
 
 static void net_wipe_ephemeral(void)
@@ -211,6 +269,7 @@ static void net_wipe_keys(void)
     net_wipe_ephemeral();
     net_tx_counter = 0;
     net_rx_counter = 0;
+    net_slot       = KEY_SLOT_BY_USB;
 }
 
 // Random bytes from the RP2350's TRNG-seeded generator (pico_rand), as for
@@ -296,31 +355,23 @@ static bool net_hmac(const uint8_t *key, size_t key_length, const uint8_t *a, si
     return ok;
 }
 
-// The beacon key (§18): HMAC-SHA256(node key, "roamba discovery"), a label
-// kept from the old name (docs/rename.md).
-static void net_make_beacon_key(void)
-{
-    if (!net_hmac(net_setup, NET_KEY_SIZE, (const uint8_t *)BEACON_KEY_LABEL,
-                  strlen(BEACON_KEY_LABEL), NULL, 0, NULL, 0, net_beacon_key)) {
-        // A key no beacon matches by chance: beacons are refused.
-        rng_128_t random;
-        get_rand_128(&random);
-        memcpy(net_beacon_key, &random, sizeof random);
-        get_rand_128(&random);
-        memcpy(&net_beacon_key[16], &random, sizeof random);
-    }
-}
-
-// Link version 2 (§8): the X25519 shared secret with the service's public
-// key, then the session keys from it, the node key, both nonces and both
-// public keys. The ephemeral secret and the shared secret are wiped here, so
-// a node key that leaks later opens no recorded session. False if the
-// service's key is refused (a low-order point: an all-zero shared secret)
-// or mbedtls fails.
+// Link version 3 (§8, §20.2): the X25519 shared secret with the service's
+// public key, then the session keys from it, the link key of the slot the
+// service named, both nonces, both public keys and the slot. The ephemeral
+// secret and the shared secret are wiped here, so a link key that leaks later
+// opens no recorded session. False if the slot isn't in use, the service's
+// key is refused (a low-order point: an all-zero shared secret) or mbedtls
+// fails.
 static bool net_start_session(const uint8_t answer[NET_ANSWER_SIZE])
 {
     const uint8_t *service_nonce  = answer;
     const uint8_t *service_public = &answer[NET_NONCE_SIZE];
+    uint8_t        slot           = answer[NET_NONCE_SIZE + NET_PUBLIC_SIZE];
+    const uint8_t *link_key       = key_slots_link_key(&net_slots, slot);
+    if (link_key == NULL) {
+        net_wipe_ephemeral();
+        return false;
+    }
     uint8_t        shared[NET_KX_SIZE];
     uint8_t        n2s[NET_KX_SIZE];
     uint8_t        s2n[NET_KX_SIZE];
@@ -332,8 +383,8 @@ static bool net_start_session(const uint8_t answer[NET_ANSWER_SIZE])
     net_kx_shared_us = time_us_32() - started;
     net_wipe_ephemeral();
     ok = ok &&
-         net_kx_session_keys(net_setup, net_node_nonce, service_nonce, shared, net_node_public,
-                             service_public, n2s, s2n) &&
+         net_kx_session_keys_v3(link_key, net_node_nonce, service_nonce, shared, net_node_public,
+                                service_public, slot, n2s, s2n) &&
          mbedtls_chachapoly_setkey(&net_tx, n2s) == 0 &&
          mbedtls_chachapoly_setkey(&net_rx, s2n) == 0;
     net_kx_wipe(shared, sizeof shared);
@@ -341,6 +392,7 @@ static bool net_start_session(const uint8_t answer[NET_ANSWER_SIZE])
     net_kx_wipe(s2n, sizeof s2n);
     net_tx_counter = 0;
     net_rx_counter = 0;
+    net_slot       = ok ? slot : KEY_SLOT_BY_USB;
     return ok;
 }
 
@@ -445,7 +497,9 @@ static int net_open_record(void)
                 continue; // keys are only ever set over USB
             }
             uint32_t started = net_now_ms();
+            net_dispatching  = true;
             tunnel_node_on_frame(&frame);
+            net_dispatching  = false;
             uint32_t took       = net_now_ms() - started;
             net_last_frame_type = frame.type;
             net_last_frame_ms   = took;
@@ -467,8 +521,15 @@ static void net_process_now(void)
         if (net_rx_used < NET_ANSWER_SIZE) {
             return;
         }
+        uint8_t slot = net_rx_buffer[NET_NONCE_SIZE + NET_PUBLIC_SIZE];
         if (!net_start_session(net_rx_buffer)) {
-            net_close("key exchange refused (bad service key?)");
+            char why[64];
+            snprintf(why, sizeof why,
+                     key_slots_link_key(&net_slots, slot) == NULL
+                         ? "the service named key slot %u, not in use"
+                         : "key exchange refused (bad service key?), slot %u",
+                     slot);
+            net_close(why);
             return;
         }
         net_consume(NET_ANSWER_SIZE);
@@ -476,7 +537,7 @@ static void net_process_now(void)
         net_set_state(NET_READY);
         net_record_ms = net_now_ms();
         net_connections++;
-        printf("[net] connected to the service\n");
+        printf("[net] connected to the service (key slot %u)\n", net_slot);
     }
     while (net_state == NET_READY) {
         int opened = net_open_record();
@@ -691,18 +752,28 @@ static void net_store_move(void)
     }
 }
 
-// Checks a beacon's tag against our key and serial (§18 rule 2).
+// Checks a beacon's tag against our serial and the link key of the slot it
+// names, which must be in use: version 2 (§20.3), or version 1 against slot 0
+// (§18 rule 2).
 static bool net_beacon_verified(const uint8_t *data, const beacon_t *beacon)
 {
-    char serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
+    const uint8_t *link_key = key_slots_link_key(&net_slots, beacon->slot);
+    if (link_key == NULL) {
+        return false;
+    }
+    const char *label = beacon->version == BEACON_VERSION_2 ? BEACON_KEY_LABEL_2 : BEACON_KEY_LABEL;
+    char        serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(serial, sizeof serial);
-    uint8_t input[BEACON_MAC_INPUT_SIZE];
+    uint8_t beacon_key[32];
+    uint8_t input[BEACON_MAC_INPUT_SIZE_2];
     uint8_t mac[32];
-    beacon_mac_input(serial, data, input);
-    bool ok = net_hmac(net_beacon_key, sizeof net_beacon_key, input, sizeof input, NULL, 0, NULL,
-                       0, mac) &&
+    size_t  input_length = beacon_mac_input(serial, data, beacon->version, input);
+    bool    ok = net_hmac(link_key, NET_KEY_SIZE, (const uint8_t *)label, strlen(label), NULL, 0,
+                          NULL, 0, beacon_key) &&
+              net_hmac(beacon_key, sizeof beacon_key, input, input_length, NULL, 0, NULL, 0, mac) &&
               beacon_tag_matches(beacon, mac);
-    memset(mac, 0, sizeof mac);
+    net_kx_wipe(beacon_key, sizeof beacon_key);
+    net_kx_wipe(mac, sizeof mac);
     return ok;
 }
 
@@ -761,17 +832,17 @@ static void net_on_beacon(void *arg, struct udp_pcb *pcb, struct pbuf *p, const 
     (void)arg;
     (void)pcb;
     (void)from_port;
-    uint8_t data[BEACON_SIZE];
+    uint8_t data[BEACON_MAX_SIZE];
     size_t  length = p->tot_len;
-    if (length == sizeof data) {
-        pbuf_copy_partial(p, data, sizeof data, 0);
+    if (length == BEACON_SIZE || length == BEACON_SIZE_2) {
+        pbuf_copy_partial(p, data, (u16_t)length, 0);
     }
     pbuf_free(p);
     if (!net_looking()) {
         return;
     }
     beacon_t beacon;
-    if (length != sizeof data || !beacon_parse(data, length, &beacon)) {
+    if ((length != BEACON_SIZE && length != BEACON_SIZE_2) || !beacon_parse(data, length, &beacon)) {
         net_beacons_refused++; // costs nothing to refuse: not counted
         return;
     }
@@ -850,7 +921,6 @@ void net_link_init(void)
 {
     net_configured = net_load();
     if (net_configured) {
-        net_make_beacon_key();
         net_load_replay();
     }
     net_set_state(NET_IDLE);
@@ -862,18 +932,40 @@ void net_link_init(void)
 
 bool net_link_setup(const uint8_t *payload, size_t length)
 {
-    if (length != NET_SETUP_SIZE) {
+    if (length != NET_SETUP_SIZE && length != NET_SETUP_SLOT_SIZE) {
         return false;
     }
+    // The slot: the 104-byte form names it and its signing key; the 38-byte
+    // form is slot 0, keeping slot 0's signing key (the built-in one if none).
+    uint8_t set[KEY_SLOT_SET_SIZE];
+    set[0] = length == NET_SETUP_SLOT_SIZE ? payload[NET_SETUP_SIZE] : 0;
+    memcpy(&set[1], payload, NET_KEY_SIZE);
+    const uint8_t *signing = length == NET_SETUP_SLOT_SIZE ? &payload[NET_SETUP_SIZE + 1]
+                             : key_slots_signing_key(&net_slots, 0) != NULL
+                                 ? key_slots_signing_key(&net_slots, 0)
+                                 : FW_SIGNING_PUBLIC_KEY;
+    memcpy(&set[1 + NET_KEY_SIZE], signing, KEY_SLOT_PUBLIC_SIZE);
+    key_slot_t planned;
+    uint8_t    which = 0;
+    bool       ok    = key_slots_plan_set(&net_slots, KEY_SLOT_BY_USB, set, sizeof set, &planned,
+                                          &which) == KEY_SLOT_DONE;
+    net_kx_wipe(set, sizeof set);
     const btstack_tlv_t *tlv     = NULL;
     void                *context = NULL;
     btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL || tlv->store_tag(context, NET_TAG, payload, NET_SETUP_SIZE) != 0) {
+    // The address record keeps no key (zeros where the old key was).
+    uint8_t address[NET_SETUP_SIZE] = {0};
+    memcpy(&address[NET_KEY_SIZE], &payload[NET_KEY_SIZE], NET_SETUP_SIZE - NET_KEY_SIZE);
+    if (!ok || tlv == NULL || !net_store_slot(which, &planned) ||
+        tlv->store_tag(context, NET_TAG, address, sizeof address) != 0) {
+        net_kx_wipe(&planned, sizeof planned);
         return false;
     }
-    memcpy(net_setup, payload, NET_SETUP_SIZE);
+    key_slots_commit(&net_slots, which, &planned);
+    memcpy(net_setup, address, NET_SETUP_SIZE);
     net_configured = true;
-    net_make_beacon_key();
+    printf("[net] set up over USB: key slot %u, service %u.%u.%u.%u\n", which, address[NET_KEY_SIZE],
+           address[NET_KEY_SIZE + 1], address[NET_KEY_SIZE + 2], address[NET_KEY_SIZE + 3]);
     // A new setup forgets beacons: the next service's clock may be behind.
     tlv->delete_tag(context, NET_REPLAY_TAG);
     memset(&net_replay, 0, sizeof net_replay);
@@ -952,6 +1044,76 @@ bool net_link_send(const uint8_t *frame, size_t length)
     return true;
 }
 
+bool net_link_frame_from_wifi(void)
+{
+    return net_dispatching;
+}
+
+uint8_t net_link_slot(void)
+{
+    return net_state == NET_READY ? net_slot : KEY_SLOT_BY_USB;
+}
+
+void net_link_slots_report(uint8_t link_slot, uint8_t out[KEY_SLOTS_REPORT_SIZE])
+{
+    key_slots_report(&net_slots, link_slot, out);
+}
+
+const uint8_t *net_link_signing_key(uint8_t slot)
+{
+    if (!key_slots_any_in_use(&net_slots)) {
+        return FW_SIGNING_PUBLIC_KEY; // never set up: the built-in key (§20)
+    }
+    return key_slots_signing_key(&net_slots, slot);
+}
+
+// Stores and applies a planned slot change; the status for SLOT_RESULT.
+static key_slot_status_t net_apply_slot(key_slot_status_t status, uint8_t which,
+                                        key_slot_t *planned, uint32_t *counter)
+{
+    if (status == KEY_SLOT_DONE && !net_store_slot(which, planned)) {
+        status = KEY_SLOT_STORE_FAILED;
+    }
+    if (status == KEY_SLOT_DONE) {
+        key_slots_commit(&net_slots, which, planned);
+        net_configured = key_slots_any_in_use(&net_slots) &&
+                         (net_setup[NET_KEY_SIZE] != 0 || net_setup[NET_KEY_SIZE + 4] != 0 ||
+                          net_setup[NET_KEY_SIZE + 5] != 0);
+    }
+    net_kx_wipe(planned, sizeof *planned);
+    *counter = which < KEY_SLOTS ? net_slots.slot[which].counter : 0;
+    return status;
+}
+
+key_slot_status_t net_link_slot_set(uint8_t by, const uint8_t *payload, size_t length,
+                                    uint8_t *which, uint32_t *counter)
+{
+    key_slot_t planned;
+    *which = 0xFF;
+    key_slot_status_t status = key_slots_plan_set(&net_slots, by, payload, length, &planned, which);
+    return net_apply_slot(status, *which, &planned, counter);
+}
+
+key_slot_status_t net_link_slot_disable(uint8_t by, const uint8_t *payload, size_t length,
+                                        uint8_t *which, uint32_t *counter)
+{
+    key_slot_t planned;
+    *which = 0xFF;
+    key_slot_status_t status =
+        key_slots_plan_disable(&net_slots, by, payload, length, &planned, which);
+    return net_apply_slot(status, *which, &planned, counter);
+}
+
+void net_link_slot_changed(uint8_t which)
+{
+    // The open link's own slot changed: its session keys still work, but
+    // reconnect so the link uses the slot as it is now (§20.4).
+    if (net_state == NET_READY && which == net_slot) {
+        net_close("this link's key slot changed");
+        net_next_try_ms = net_now_ms();
+    }
+}
+
 void net_link_print_status(void)
 {
     static const char *const names[] = {"idle", "connecting", "handshake", "connected"};
@@ -968,6 +1130,17 @@ void net_link_print_status(void)
            "shared)\n",
            NET_LINK_VERSION, (unsigned long)((net_kx_public_us + net_kx_shared_us + 500) / 1000),
            (unsigned long)net_kx_public_us, (unsigned long)net_kx_shared_us);
+    printf("net: key slots:");
+    for (int i = 0; i < KEY_SLOTS; i++) {
+        static const char marks[] = {'-', 'U', 'X'};
+        printf(" %d%c", i, marks[net_slots.slot[i].state % 3]);
+    }
+    printf(" (U in use, X disabled); this link: ");
+    if (net_state == NET_READY) {
+        printf("slot %u\n", net_slot);
+    } else {
+        printf("none\n");
+    }
     printf("net: beacons %s%s; %lu accepted, %lu moved it, %lu refused\n",
            node_settings_find_service() ? "on" : "off",
            net_looking() ? " (listening: the link is down)" : "",

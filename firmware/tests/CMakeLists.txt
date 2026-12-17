@@ -142,6 +142,13 @@ if(BLUETEETH_MBEDTLS_PATH AND EXISTS ${BLUETEETH_MBEDTLS_PATH}/library/ecdsa.c)
     target_link_libraries(test_fw_sign PRIVATE host_mbedtls)
     add_test(NAME fw_sign COMMAND test_fw_sign)
 
+    # The node's key slots: the SLOT_SET/SLOT_DISABLE rules, records and report.
+    add_executable(test_key_slots test_key_slots.c ${FIRMWARE_SRC}/key_slots.c)
+    target_include_directories(test_key_slots PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_compile_options(test_key_slots PRIVATE ${TEST_WARNINGS})
+    target_link_libraries(test_key_slots PRIVATE host_mbedtls)
+    add_test(NAME key_slots COMMAND test_key_slots)
+
     # Link version 2 (X25519 and the session keys) against tunnel.md §8.1,
     # also read by the service's Rust tests.
     add_executable(test_net_kx test_net_kx.c ${FIRMWARE_SRC}/net_kx.c)

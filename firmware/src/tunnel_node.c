@@ -28,6 +28,7 @@
 #include "switch2.h"
 #include "usb_link.h"
 #if BLUETEETH_WIFI
+#include "net_kx.h"
 #include "net_link.h"
 #include "node_page.h"
 #include "wifi.h"
@@ -733,6 +734,62 @@ static void tunnel_node_send_storage_report(void)
     tunnel_node_send_log(TUNNEL_LOG_WARNING, text);
 }
 
+#if BLUETEETH_WIFI
+// SLOTS (§20.4): the key slots' states and fingerprints, never a key.
+static void tunnel_node_send_slots(void)
+{
+    uint8_t link = net_link_frame_from_wifi() ? net_link_slot() : KEY_SLOT_BY_USB;
+    net_link_slots_report(link, tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_SLOTS, KEY_SLOTS_REPORT_SIZE, time_us_32());
+}
+
+// SLOT_SET and SLOT_DISABLE (§20.4): over USB anyone, over Wi-Fi the link's
+// slot (which is in use, or the link wouldn't be open). Answers SLOT_RESULT,
+// logs the change (never a key), sends SLOTS, then lets the link reconnect if
+// its own slot changed.
+static void tunnel_node_on_slot_change(const tunnel_frame_t *frame, bool disable)
+{
+    uint8_t           by    = net_link_frame_from_wifi() ? net_link_slot() : KEY_SLOT_BY_USB;
+    uint8_t           which = 0xFF;
+    uint32_t          counter = 0;
+    key_slot_status_t status =
+        disable ? net_link_slot_disable(by, frame->payload, frame->length, &which, &counter)
+                : net_link_slot_set(by, frame->payload, frame->length, &which, &counter);
+    tunnel_node_payload[0] = which;
+    tunnel_node_payload[1] = (uint8_t)status;
+    tunnel_node_payload[2] = (uint8_t)counter;
+    tunnel_node_payload[3] = (uint8_t)(counter >> 8);
+    tunnel_node_payload[4] = (uint8_t)(counter >> 16);
+    tunnel_node_payload[5] = (uint8_t)(counter >> 24);
+    // The keys arrived in this frame: wipe them now they're stored.
+    if (!disable) {
+        net_kx_wipe((uint8_t *)(uintptr_t)frame->payload, frame->length);
+    }
+    tunnel_node_send(TUNNEL_TYPE_SLOT_RESULT, KEY_SLOT_RESULT_SIZE, time_us_32());
+
+    char text[96];
+    char who[12];
+    if (by == KEY_SLOT_BY_USB) {
+        snprintf(who, sizeof who, "USB");
+    } else {
+        snprintf(who, sizeof who, "slot %u", by);
+    }
+    if (status == KEY_SLOT_DONE) {
+        snprintf(text, sizeof text, "key slot %u %s by %s (change %lu)", which,
+                 disable ? "disabled" : "set", who, (unsigned long)counter);
+    } else {
+        snprintf(text, sizeof text, "key slot %u: %s refused by the node (status %u, from %s)",
+                 which, disable ? "disabling" : "setting", (unsigned)status, who);
+    }
+    printf("[net] %s\n", text);
+    tunnel_node_send_log(status == KEY_SLOT_DONE ? TUNNEL_LOG_INFO : TUNNEL_LOG_WARNING, text);
+    tunnel_node_send_slots();
+    if (status == KEY_SLOT_DONE) {
+        net_link_slot_changed(which);
+    }
+}
+#endif
+
 static void tunnel_node_on_sync(void)
 {
     room_on_sync(); // first come until the service sends ARBITRATION
@@ -746,6 +803,9 @@ static void tunnel_node_on_sync(void)
     btstack_run_loop_set_timer_handler(&tunnel_node_identity_timer, &tunnel_node_on_identity_timer);
     tunnel_node_identity_bonds_known = false; // may have changed while nobody listened
     tunnel_node_send_identity(true);
+#if BLUETEETH_WIFI
+    tunnel_node_send_slots();
+#endif
     tunnel_node_send_storage_report();
     char net_report[200];
     if (net_link_take_report(net_report, sizeof net_report)) {
@@ -1046,6 +1106,15 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         // The network link drops these, so this one came over USB.
         tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
         tunnel_node_send(TUNNEL_TYPE_NET_SETUP_DONE, 1, time_us_32());
+        break;
+    case TUNNEL_TYPE_SLOTS_GET:
+        tunnel_node_send_slots();
+        break;
+    case TUNNEL_TYPE_SLOT_SET:
+        tunnel_node_on_slot_change(frame, false);
+        break;
+    case TUNNEL_TYPE_SLOT_DISABLE:
+        tunnel_node_on_slot_change(frame, true);
         break;
     case TUNNEL_TYPE_WIFI_SCAN:
         if (!wifi_scan_start()) {

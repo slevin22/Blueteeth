@@ -31,6 +31,9 @@ enum {
 // depend on them.
 #define NET_KX_LABEL_N2S "roamba v2 n2s"
 #define NET_KX_LABEL_S2N "roamba v2 s2n"
+// Link version 3 (key slots, protocol/tunnel.md §20.2, firmware 0.12.0).
+#define NET_KX_LABEL_V3_N2S "blueteeth v3 n2s"
+#define NET_KX_LABEL_V3_S2N "blueteeth v3 s2n"
 
 // =============================================================================
 // Types
@@ -64,6 +67,16 @@ bool net_kx_session_keys(const uint8_t node_key[NET_KX_SIZE],
                          const uint8_t shared[NET_KX_SIZE], const uint8_t node_public[NET_KX_SIZE],
                          const uint8_t service_public[NET_KX_SIZE], uint8_t n2s[NET_KX_SIZE],
                          uint8_t s2n[NET_KX_SIZE]);
+
+// Both version 3 session keys (§20.2): as version 2, with the slot's link key
+// and the slot number after the service's public key, and the v3 labels.
+bool net_kx_session_keys_v3(const uint8_t link_key[NET_KX_SIZE],
+                            const uint8_t node_nonce[NET_KX_NONCE_SIZE],
+                            const uint8_t service_nonce[NET_KX_NONCE_SIZE],
+                            const uint8_t shared[NET_KX_SIZE],
+                            const uint8_t node_public[NET_KX_SIZE],
+                            const uint8_t service_public[NET_KX_SIZE], uint8_t slot,
+                            uint8_t n2s[NET_KX_SIZE], uint8_t s2n[NET_KX_SIZE]);
 
 // Wipes `length` bytes so the compiler can't drop it.
 void net_kx_wipe(void *buffer, size_t length);

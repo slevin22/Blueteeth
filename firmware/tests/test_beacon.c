@@ -179,11 +179,12 @@ static bool node_accepts(const char *serial, const uint8_t key[32], const uint8_
         return false;
     }
     uint8_t beacon_key[32];
-    uint8_t input[BEACON_MAC_INPUT_SIZE];
+    uint8_t input[BEACON_MAC_INPUT_SIZE_2];
     uint8_t mac[32];
-    hmac_sha256(key, 32, (const uint8_t *)BEACON_KEY_LABEL, strlen(BEACON_KEY_LABEL), beacon_key);
-    beacon_mac_input(serial, data, input);
-    hmac_sha256(beacon_key, sizeof beacon_key, input, sizeof input, mac);
+    const char *label = beacon->version == BEACON_VERSION_2 ? BEACON_KEY_LABEL_2 : BEACON_KEY_LABEL;
+    hmac_sha256(key, 32, (const uint8_t *)label, strlen(label), beacon_key);
+    size_t input_length = beacon_mac_input(serial, data, beacon->version, input);
+    hmac_sha256(beacon_key, sizeof beacon_key, input, input_length, mac);
     return beacon_tag_matches(beacon, mac);
 }
 

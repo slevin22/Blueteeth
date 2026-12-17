@@ -129,6 +129,7 @@ than its layout is an error.
 | `0x50`–`0x5F` | fallback mode | | reserved (M5) |
 | `0x62`–`0x6F` | feature reports | | reserved |
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
+| `0x90`–`0x94` | key slots | | §20 (firmware 0.12.0) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
 0 to 254. It's valid from that device's `DEV_CONNECTED` until its
@@ -1141,3 +1142,113 @@ step 6 record   2600a5da6c7b3e40adb4a84e9d5f737602ca8a08e7ca1b1ecb23fa71f19d66c2
 Step 5's plaintext is main id `"RC0123456789ABCD"`, link key `42` × 32, name `"Living room"`;
 step 6's is status 0, joined id `"RCFEDCBA98765432"`, name `"Desk"`. Both records are the
 first in their direction (counter 0), length prefix included.
+
+## 20. Key slots (firmware 0.12.0)
+
+A node trusts up to **8 key slots** instead of one key, so several Blueteeth servers can each
+reach it with their own key, and any of them can disable a slot that was lost or compromised
+without USB (design: `docs/clustering.md`). Every integer is little-endian. Nothing in this
+section is ever logged by either side except slot numbers, states and fingerprints.
+
+**A slot**, on the node: a state (`0` empty, `1` in use, `2` disabled), a **link key** (32
+bytes: the node's key for that slot, used as §8's node key), a **signing public key** (65
+bytes, SEC1 uncompressed P-256: the key that slot's updates are signed with, §9.1), a change
+counter (u32, +1 at every change to that slot), who made the last change (a slot number, or
+`0xFE` for USB), and, for a disabled slot, the first 8 bytes of SHA-256 of the link key it had
+(the key itself is wiped). On the server side a slot is a 32-byte **slot secret** and a signing
+key pair; the node's link key for slot *s* is HMAC-SHA256(slot secret, `blueteeth node key` ‖
+node serial), the serial as in §8's hello (16 ASCII characters), so a link key read out of one
+node opens no other.
+
+**Stored** as one flash record per slot (BTstack TLV tags `BTs0`–`BTs7`, on both boards, as the
+§8 key is), written whole; a record that doesn't parse reads as empty.
+
+**Moving from one key (first start of 0.12.0).** A node set up by `NET_SETUP` before 0.12.0
+puts its key in slot 0, in use, with the signing public key built into the firmware; the old
+record stays where it was, unused, so going back to older firmware still works. A node with no
+key has every slot empty.
+
+**Which signing keys count.** An update is checked against the signing public key of the slot
+its `UPDATE_BEGIN` names (below), which must be in use. While **no slot is in use** (a node
+never set up), the key built into the firmware counts, as before 0.12.0.
+
+### 20.1 Setting up over USB: `NET_SETUP` with a slot
+
+`NET_SETUP` (0x70, §8) may be **104 bytes**: the 38 bytes before (link key [32], IPv4 [4], port
+u16), then the slot number (u8, 0–7) and that slot's signing public key [65]. The node fills
+that slot (in use, change by `0xFE`) and stores the address. The 38-byte form fills slot 0 and
+keeps slot 0's signing key (the built-in one if it had none). `NET_SETUP` stays USB-only, and
+USB can change any slot, disabled ones included.
+
+### 20.2 Link version 3
+
+The hello (§8) carries link version **3**; the rest of it, and the node's ephemeral public key
+after it, are as in version 2. The service answers 49 bytes: its nonce [16], its ephemeral
+public key [32], then the **slot number** (u8) it holds. The node refuses (closes) if that slot
+isn't in use. Otherwise the session keys are HMAC-SHA256(link key of that slot, label ‖ node
+nonce ‖ service nonce ‖ Z ‖ Pn ‖ Ps ‖ slot), labels `blueteeth v3 n2s` and `blueteeth v3 s2n`;
+everything else is version 2's (records, first `PING`, the all-zero Z check, wiping).
+
+- A node on 0.12.0 sends version 3 and never falls back. A service answers version 3 only once it
+  supports slots; servers learn it before 0.12.0 is offered to nodes.
+- The service keeps its §8 note per node (`node-<serial>.v2`) as "version 3 seen", and from
+  then refuses lower versions from that node.
+- The link's slot is the slot the node checks slot changes and updates against (20.4, 20.5).
+
+### 20.3 Beacon version 2
+
+A version 2 beacon (§18) is **40 bytes**: `RMBB`, version `2`, the **slot number** (u8), then
+port, address, timestamp and nonce as in version 1 (each one byte further on), and the 16-byte
+tag: the first 16 bytes of HMAC-SHA256(K_disc, serial ‖ bytes 0–23), with K_disc =
+HMAC-SHA256(that slot's link key, `blueteeth discovery`). A node checks a version 2 beacon only
+against the slot it names, which must be in use: one HMAC per beacon, as before. Freshness
+(timestamp and nonce, §18 rule 3) is per node, across all slots. A version 1 beacon is checked
+against slot 0's link key with version 1's K_disc, so a service from before 0.12.0 can still
+move a node.
+
+### 20.4 Changing slots
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| `0x90` | `SLOTS_GET` | service → node | — |
+| `0x91` | `SLOTS` | node → service | link slot u8 (`0xFE` on USB), then 8 × 22 bytes: state u8, counter u32, changed by u8, link key fingerprint [8], signing key fingerprint [8] |
+| `0x92` | `SLOT_SET` | service → node | slot u8, link key [32], signing public key [65] (98 bytes). KEYS: never log. |
+| `0x93` | `SLOT_DISABLE` | service → node | slot u8 |
+| `0x94` | `SLOT_RESULT` | node → service | slot u8, status u8, counter u32 |
+
+- Fingerprints are the first 8 bytes of SHA-256 of the key (all zeros for an empty slot; for a
+  disabled slot, of the link key it had, and zeros for the signing key).
+- `SLOTS` is sent after every `SYNC` (after `IDENTITY`), after every `SLOT_RESULT`, and in
+  answer to `SLOTS_GET`.
+- **Who may change slots** (owner, 2026-12-17): over USB, anyone; over Wi-Fi, the service on the
+  link, whose slot is in use, can set or disable **any** slot, its own included.
+- `SLOT_SET` fills the slot (in use), counter +1, changed by the link's slot. It is refused if
+  the link key is all zeros, if the signing key isn't a valid P-256 point, or if the slot is
+  disabled and the new link key has the fingerprint of the one it was disabled with (a disabled
+  slot comes back only with new keys).
+- `SLOT_DISABLE` wipes the slot's keys, keeps the link key's fingerprint, counter +1. Over Wi-Fi
+  it is refused if it would leave **no slot in use** (the node would be unreachable but by
+  USB). Disabling an empty slot is refused.
+- Changing the link's own slot doesn't change the open link (its session keys are made); the
+  node closes the link right after `SLOT_RESULT` when its own slot was disabled or got a new
+  link key, so it reconnects with the new state.
+- Every change is printed on the console and sent as a `LOG`: slot, new state, counter, by whom,
+  fingerprints; never a key.
+
+`SLOT_RESULT` statuses: `0` done, `1` malformed (length, slot over 7), `2` refused: same key
+as when disabled, `3` refused: would leave no slot in use, `4` refused: invalid signing key or
+all-zero link key, `5` refused: the slot to disable isn't in use, `6` couldn't store (flash),
+`7` couldn't check the signing key (out of memory; try again).
+
+### 20.5 Updates signed by a slot
+
+`UPDATE_BEGIN` (§9.1) may be **105 bytes**: the 104 before (with the flags byte, 0 if not going
+back), then the **slot** (u8) whose signing key made the signature. A 103- or 104-byte request
+means slot 0. The node answers `UPDATE_READY` status 5 if that slot isn't in use (or, with no
+slot in use, the built-in key doesn't verify). The signed message is unchanged.
+
+### 20.6 Test vectors
+
+`protocol/slot-vectors.txt` (read by the firmware host tests and the service's Rust tests):
+node link keys from a slot secret and serial, version 3 session keys, version 2 beacons, and
+`SLOT_SET`/`SLOTS` payloads. All hex.

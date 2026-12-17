@@ -109,6 +109,13 @@ enum {
     // Node settings and actions (§13): a list of (key u8, len u8, value).
     TUNNEL_TYPE_NODE_SETTINGS = 0x7F,
 
+    // Key slots (protocol/tunnel.md §20, firmware 0.12.0).
+    TUNNEL_TYPE_SLOTS_GET    = 0x90, // service → node: no payload
+    TUNNEL_TYPE_SLOTS        = 0x91, // node → service: link slot, 8 × 22 bytes
+    TUNNEL_TYPE_SLOT_SET     = 0x92, // service → node: slot, link key, signing key (KEYS)
+    TUNNEL_TYPE_SLOT_DISABLE = 0x93, // service → node: slot
+    TUNNEL_TYPE_SLOT_RESULT  = 0x94, // node → service: slot, status, counter u32
+
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
 

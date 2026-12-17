@@ -18,6 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "key_slots.h"
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -25,8 +27,9 @@
 // Starts watching for the moment to connect. Call after wifi_init.
 void net_link_init(void);
 
-// Stores the key and the service's address from a NET_SETUP payload
-// (key[32], IPv4[4], port u16 LE). Returns false if it can't be stored.
+// Stores a key slot and the service's address from a NET_SETUP payload
+// (key[32], IPv4[4], port u16 LE; then, in the 104-byte form, the slot and its
+// signing public key, protocol/tunnel.md §20.1). False if it can't be stored.
 bool net_link_setup(const uint8_t *payload, size_t length);
 
 // Whether the encrypted connection is up, so frames go over it.
@@ -44,6 +47,32 @@ uint8_t net_link_state(void);
 // Fills `text` with why the Wi-Fi link closed since the last call, if it
 // did; for a LOG to the service once it's reachable again.
 bool net_link_take_report(char *text, size_t size);
+
+// Whether the frame tunnel_node is handling came over the Wi-Fi link (else
+// USB), for the rules that depend on it (key slots).
+bool net_link_frame_from_wifi(void);
+
+// The key slot of the open Wi-Fi link, or KEY_SLOT_BY_USB if none.
+uint8_t net_link_slot(void);
+
+// SLOTS's payload (§20.4), with `link_slot` as its first byte.
+void net_link_slots_report(uint8_t link_slot, uint8_t out[KEY_SLOTS_REPORT_SIZE]);
+
+// The signing public key of a slot in use, for updates (§20.5); the built-in
+// key while no slot is in use; NULL otherwise.
+const uint8_t *net_link_signing_key(uint8_t slot);
+
+// SLOT_SET and SLOT_DISABLE (§20.4): checks, stores and applies. `by` is the
+// link's slot, or KEY_SLOT_BY_USB. `which` gets the slot named (0xFF if none
+// could be read) and `counter` its change counter after, for SLOT_RESULT.
+key_slot_status_t net_link_slot_set(uint8_t by, const uint8_t *payload, size_t length,
+                                    uint8_t *which, uint32_t *counter);
+key_slot_status_t net_link_slot_disable(uint8_t by, const uint8_t *payload, size_t length,
+                                        uint8_t *which, uint32_t *counter);
+
+// After SLOT_RESULT is sent: closes the Wi-Fi link if its own slot changed,
+// so it reconnects with the slot as it is now.
+void net_link_slot_changed(uint8_t which);
 
 // Prints the link state (console `net`; never the key).
 void net_link_print_status(void);

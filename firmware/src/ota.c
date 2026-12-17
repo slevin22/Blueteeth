@@ -23,6 +23,9 @@
 #include "fw_image.h"
 #include "fw_sign.h"
 #include "fw_signing_key.h" // generated from firmware/signing/firmware-signing.pub
+#if BLUETEETH_WIFI
+#include "net_link.h"
+#endif
 #include "resets.h"
 
 // The lowest version this node takes over the tunnel (anti-rollback,
@@ -35,6 +38,7 @@ enum {
     OTA_BEGIN_SIZE          = OTA_BEGIN_UNSIGNED_SIZE + FW_SIGN_SIGNATURE_SIZE,
     // From 0.11.25 a flags byte may follow the signature.
     OTA_BEGIN_FLAGS_SIZE  = OTA_BEGIN_SIZE + 1,
+    OTA_BEGIN_SLOT_SIZE     = OTA_BEGIN_FLAGS_SIZE + 1, // then the signing slot (§20.5)
     OTA_BEGIN_FLAG_OLDER  = 0x01, // the owner confirmed going back to an older version
 };
 
@@ -58,6 +62,20 @@ static uint32_t ota_erased;    // bytes erased so far, from ota_start
 static uint8_t  ota_hash[32];
 static uint8_t  ota_version[3];
 static bool     ota_older; // this update may go back (OTA_BEGIN_FLAG_OLDER)
+
+// The signing slot of the update under way (§20.5), and the key it names: the
+// slot's signing key, the built-in one while no slot is in use (§20), or NULL.
+static uint8_t ota_slot;
+
+static const uint8_t *ota_signing_key(uint8_t slot)
+{
+#if BLUETEETH_WIFI
+    return net_link_signing_key(slot);
+#else
+    (void)slot;
+    return FW_SIGNING_PUBLIC_KEY; // no key slots without Wi-Fi
+#endif
+}
 static uint8_t  ota_signature[FW_SIGN_SIGNATURE_SIZE];
 static uint8_t  ota_page[FLASH_PAGE_SIZE];
 
@@ -354,7 +372,8 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
     if (length == OTA_BEGIN_UNSIGNED_SIZE) {
         status = OTA_READY_UNSIGNED; // an older service, or one with no key
         printf("[ota] update refused: not signed\n");
-    } else if (length != OTA_BEGIN_SIZE && length != OTA_BEGIN_FLAGS_SIZE) {
+    } else if (length != OTA_BEGIN_SIZE && length != OTA_BEGIN_FLAGS_SIZE &&
+               length != OTA_BEGIN_SLOT_SIZE) {
         status = OTA_READY_BAD;
     } else if (!OTA_SUPPORTED) {
         status = OTA_READY_UNSUPPORTED; // updated by its USB drive only
@@ -372,17 +391,22 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
     }
     // Checked up front too, so a refused image isn't sent first; the
     // signature again in ota_on_end() over the hash of what was written.
-    bool older = length == OTA_BEGIN_FLAGS_SIZE &&
+    bool older = length >= OTA_BEGIN_FLAGS_SIZE &&
                  (payload[OTA_BEGIN_SIZE] & OTA_BEGIN_FLAG_OLDER) != 0;
     if (status == OTA_READY_OK && !ota_version_allowed(payload + 36, older)) {
         status = OTA_READY_TOO_OLD;
         printf("[ota] update to %u.%u.%u refused: older than this node takes%s\n", payload[36],
                payload[37], payload[38], older ? " (never below the downgrade floor)" : "");
     }
+    uint8_t        slot = length == OTA_BEGIN_SLOT_SIZE ? payload[OTA_BEGIN_FLAGS_SIZE] : 0;
+    const uint8_t *key  = ota_signing_key(slot);
+    if (status == OTA_READY_OK && key == NULL) {
+        status = OTA_READY_UNSIGNED;
+        printf("[ota] update refused: signed by key slot %u, not in use\n", slot);
+    }
     if (status == OTA_READY_OK) {
-        fw_sign_result_t checked =
-            fw_sign_check(FW_SIGNING_PUBLIC_KEY, payload + 36, ota_size, payload + 4,
-                          payload + OTA_BEGIN_UNSIGNED_SIZE);
+        fw_sign_result_t checked = fw_sign_check(key, payload + 36, ota_size, payload + 4,
+                                                 payload + OTA_BEGIN_UNSIGNED_SIZE);
         if (checked == FW_SIGN_UNCHECKED) {
             status = OTA_READY_UNCHECKED;
             printf("[ota] update refused: no memory to check its signature\n");
@@ -395,6 +419,7 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
         memcpy(ota_hash, payload + 4, sizeof ota_hash);
         memcpy(ota_version, payload + 36, sizeof ota_version);
         ota_older = older;
+        ota_slot  = slot;
         if (older && fw_version_compare(ota_version, ota_running_version) < 0) {
             printf("[ota] going back to %u.%u.%u, as asked\n", ota_version[0], ota_version[1],
                    ota_version[2]);
@@ -481,8 +506,12 @@ uint8_t ota_on_end(void)
         printf("[ota] image too old for this node; not restarting\n");
         return OTA_DONE_BAD_SIGNATURE;
     }
-    fw_sign_result_t checked =
-        fw_sign_check(FW_SIGNING_PUBLIC_KEY, ota_version, ota_size, hash, ota_signature);
+    const uint8_t *key = ota_signing_key(ota_slot);
+    if (key == NULL) {
+        printf("[ota] key slot %u was disabled during the update; not restarting\n", ota_slot);
+        return OTA_DONE_BAD_SIGNATURE;
+    }
+    fw_sign_result_t checked = fw_sign_check(key, ota_version, ota_size, hash, ota_signature);
     if (checked == FW_SIGN_UNCHECKED) {
         printf("[ota] no memory to check the image's signature; not restarting\n");
         return OTA_DONE_UNCHECKED;
