@@ -55,18 +55,17 @@ flowchart LR
 
 Details are in [docs/boards.md](docs/boards.md).
 
-### A PC's own Bluetooth adapter as a node (preview)
+### A PC's own Bluetooth adapter as a node
 
 A spare USB Bluetooth adapter on a PC that runs Blueteeth can be a node too, with no Pico. A small
 program, the **software node** (`blueteeth-pc`), runs the adapter, and the service starts it like
 any other node. Windows keeps its own Bluetooth on the PC's other adapter.
 
-**Tried with** this Realtek RTL8761BU adapter, USB ID `2C0A:8761`:
+**Tested and working** with this Realtek RTL8761BU adapter, USB ID `2C0A:8761`:
 [amazon.com/dp/B0F1G6XT38](https://www.amazon.com/dp/B0F1G6XT38). Listings can change the chip
-inside, so check the USB ID when it arrives. On its own, the software node pairs and reconnects an
-Xbox controller (Bluetooth LE) and a Switch Pro controller (Classic), at about 67 reports a second.
-Running it under the Blueteeth service is new and still being tested. One adapter per PC has
-been tried, and it's set up by hand, not from the window.
+inside, so check the USB ID when it arrives. It pairs and reconnects Xbox controllers (Bluetooth
+LE) and Switch Pro controllers (Classic), at about 67 reports a second. It's set up by hand, not
+from the window, one adapter per PC.
 
 Update the controller's own firmware first. Before an update, the Xbox controller tested advertised
 too briefly to reconnect reliably through this adapter.
@@ -108,8 +107,8 @@ too briefly to reconnect reliably through this adapter.
    - **When Blueteeth runs as the Windows service**, the program, the firmware folder and the data
      folder must be usable by the service's account.
 
-   It should then appear on the Nodes page like a node on USB, take the shared address and pair
-   like any other node: this is the part still being tested.
+   It then appears on the Nodes page like a node on USB, takes the shared address, and pairs and
+   plays like any other node.
 
 To give the adapter back to Windows: in Device Manager, find it under **Universal Serial Bus
 devices**, **Uninstall device** with "remove the driver" ticked, then **Action → Scan for hardware
