@@ -278,21 +278,16 @@ fn connection_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     }
 }
 
-/// Nodes going away and updates failing between `prev` and `next`.
+/// Updates failing between `prev` and `next`.
+///
+/// A node or server going offline is never a notification (owner,
+/// 2026-12-17: laptops come and go): the window shows it as a dot and a
+/// status line.
 fn problem_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     for node in &next.nodes {
         let Some(before) = prev.node(&node.serial) else {
             continue;
         };
-        // A node restarting for its update goes away on purpose; a failed
-        // update (or one it never comes back from) says so below.
-        if before.plugged_in && !node.plugged_in && !updating(before) && !updating(node) {
-            out.push(notice(
-                &node.serial,
-                format!("Node {} went away", node.name),
-                "It isn't plugged in or on the network any more.".to_owned(),
-            ));
-        }
         let failed = |n: &StateNode| n.update.as_ref().is_some_and(|u| u.state == "failed");
         if failed(node) && !failed(before) {
             let why = node
@@ -397,7 +392,7 @@ impl Notifier {
                 }
                 // Start afresh when it comes back.
                 self.last = None;
-                if !std::mem::take(&mut self.answered) || !rules.level.problems() {
+                if !std::mem::take(&mut self.answered) || !rules.level.service_stopped() {
                     return Vec::new();
                 }
                 let stopped = notice(
@@ -413,7 +408,7 @@ impl Notifier {
                 detail
             }
         };
-        if rules.level == Level::Off {
+        if !rules.level.any() {
             // Start afresh if they are turned on again.
             self.last = None;
             return Vec::new();
@@ -450,9 +445,15 @@ impl Notifier {
                         }
                     }
                 }
-                problem_notices(prev, next, &mut out);
-                sign_in_notices(prev, next, &mut out);
-                update_notices(prev, next, &mut out);
+                if rules.level.update_failed() {
+                    problem_notices(prev, next, &mut out);
+                }
+                if rules.level.sign_ins() {
+                    sign_in_notices(prev, next, &mut out);
+                }
+                if rules.level.new_version() {
+                    update_notices(prev, next, &mut out);
+                }
             }
             None => {
                 // The starting point: what is already low isn't news.
@@ -479,8 +480,29 @@ impl Notifier {
 mod tests {
     use super::*;
 
+    /// What "Problems only" used to show: failed updates, the service
+    /// stopping, sign-ins and new versions.
+    fn problems() -> Level {
+        Level {
+            on: true,
+            update_failed: true,
+            service_stopped: true,
+            sign_ins: true,
+            new_version: true,
+            ..Level::default()
+        }
+    }
+
+    /// Low battery and the problems.
+    fn battery() -> Level {
+        Level {
+            battery: true,
+            ..problems()
+        }
+    }
+
     const ALL: Rules = Rules {
-        level: Level::Connections,
+        level: Level::all(),
         battery_warning: 20,
     };
 
@@ -591,7 +613,7 @@ mod tests {
     fn lower_levels_skip_connections() {
         let mut after = base();
         after.devices[1] = device("B", Some("N1"), None);
-        for level in [Level::Battery, Level::Problems, Level::Off] {
+        for level in [battery(), problems(), Level::default()] {
             let rules = Rules {
                 level,
                 battery_warning: 20,
@@ -603,7 +625,7 @@ mod tests {
     #[test]
     fn battery_warns_once_when_it_falls_below() {
         let rules = Rules {
-            level: Level::Battery,
+            level: battery(),
             battery_warning: 20,
         };
         let mut n = Notifier::new();
@@ -646,7 +668,7 @@ mod tests {
     #[test]
     fn battery_level_with_the_warning_off_uses_15_percent() {
         let rules = Rules {
-            level: Level::Battery,
+            level: battery(),
             battery_warning: 0,
         };
         let mut after = base();
@@ -656,7 +678,7 @@ mod tests {
         assert_eq!(titles(&diff(&base(), &after, rules)), ["Pad A battery low"]);
         // "Problems only" never warns about batteries.
         let problems = Rules {
-            level: Level::Problems,
+            level: problems(),
             battery_warning: 20,
         };
         assert!(diff(&base(), &after, problems).is_empty());
@@ -665,7 +687,7 @@ mod tests {
     #[test]
     fn a_node_restarting_for_its_update_raises_nothing() {
         let rules = Rules {
-            level: Level::Connections,
+            level: Level::all(),
             battery_warning: 20,
         };
         let mut before = base();
@@ -680,9 +702,9 @@ mod tests {
     }
 
     #[test]
-    fn problems_node_gone_and_update_failed() {
+    fn a_node_going_offline_is_quiet_and_a_failed_update_is_said() {
         let rules = Rules {
-            level: Level::Problems,
+            level: problems(),
             battery_warning: 20,
         };
         let mut after = base();
@@ -693,8 +715,8 @@ mod tests {
         });
         after.devices[0] = device("A", None, Some(80));
         let shown = diff(&base(), &after, rules);
-        // Both are about node N1: the second is held back by the rate limit.
-        assert_eq!(titles(&shown), ["Node Room N1 went away"]);
+        // Going offline is quiet; the failed update is said.
+        assert_eq!(titles(&shown), ["Update of node Room N1 failed"]);
 
         let mut failed = base();
         failed.nodes[0].update.as_mut().unwrap().state = "failed".to_owned();
@@ -709,7 +731,7 @@ mod tests {
         let t = Instant::now();
         let at = |s| t + Duration::from_secs(s);
         let rules = Rules {
-            level: Level::Problems,
+            level: problems(),
             battery_warning: 20,
         };
         // Not running when the tray starts: nothing to say.
@@ -754,7 +776,7 @@ mod tests {
     #[test]
     fn off_shows_nothing_and_turning_on_starts_afresh() {
         let off = Rules {
-            level: Level::Off,
+            level: Level::default(),
             battery_warning: 20,
         };
         let mut n = Notifier::new();
@@ -848,7 +870,7 @@ mod tests {
             ip: "192.168.1.30".into(),
         });
         let problems = Rules {
-            level: Level::Problems,
+            level: problems(),
             battery_warning: 0,
         };
         let shown = diff(&before, &after, problems);
@@ -857,7 +879,7 @@ mod tests {
         // Already signed in: nothing new.
         assert!(diff(&after, &after, problems).is_empty());
         let off = Rules {
-            level: Level::Off,
+            level: Level::default(),
             battery_warning: 0,
         };
         assert!(diff(&before, &after, off).is_empty());
@@ -874,7 +896,7 @@ mod tests {
             version: "1.2.0".into(),
         });
         let problems = Rules {
-            level: Level::Problems,
+            level: problems(),
             battery_warning: 0,
         };
         assert_eq!(
@@ -884,7 +906,7 @@ mod tests {
         // The same version again: nothing new.
         assert!(diff(&after, &after, problems).is_empty());
         let off = Rules {
-            level: Level::Off,
+            level: Level::default(),
             battery_warning: 0,
         };
         assert!(diff(&before, &after, off).is_empty());

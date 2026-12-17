@@ -174,10 +174,9 @@ function tuneSelect(d, set, ctl, [key, label, values, fmt]) {
 
 // The tray's battery warning, as the tray works it out (tray/src/settings.rs battery_threshold).
 function batteryWarning(ctl) {
-  const level = store.settings?.general?.notifications;
-  if (level === 'problems' || level === 'off') return 'off (Notifications)';
-  if (ctl.battery_warning) return ctl.battery_warning + ' %';
-  return level === 'battery' ? '15 %' : 'off';
+  const n = store.settings?.general?.notifications || {};
+  if (!n.on || !n.battery) return 'off (Notifications)';
+  return (ctl.battery_warning || 15) + ' %';
 }
 
 function tuningBox(d, set, pres) {

@@ -487,10 +487,14 @@ battery is below" (0/10/20 %), which notifications use.
   window needs Edge and falls back to the default browser.
 - **Notifications** are Windows toasts, shown through Windows PowerShell (no extra crate), named
   "Blueteeth" (`HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray`, written by the tray). While
-  they are on, the tray also reads `GET /api/v1/state` every 2 s. Each level includes those
-  below: connections (a device connects or disconnects) · low battery (below the warning level;
-  15 % if that is off; once until it rises 5 points above) · problems (a node goes away, a node
-  update fails, the service misses two polls) · off. Only changes between polls show, never how
+  they are on, the tray also reads `GET /api/v1/state` every 2 s. Settings → General has a
+  master switch and one switch per kind under it, all off by default (owner, 2026-12-17; a
+  settings file from before reads as all off): a device connects or disconnects · a device's
+  battery is low (below the warning level; 15 % if that is off; once until it rises 5 points
+  above) · a node's firmware update fails · the service stops answering (two missed polls) · a
+  phone or tablet signs in · a new version is out. A node or server going offline is never a
+  notification (owner, 2026-12-17): the window shows it. Each switch is per server, so it
+  follows "Change settings for". Only changes between polls show, never how
   things stood at start; one per device, node or the service a minute; the same text twice
   (a Joy-Con pair) once; more than three at once as one summary.
 
@@ -499,7 +503,7 @@ battery is below" (0/10/20 %), which notifications use.
 | Start with Windows (tray) | on · off | on |
 | Open the window on start | always · first run · never | first run |
 | Theme | dark · light · system | system (dark if unknown) |
-| Notifications | connections · low battery · problems only · off | problems only |
+| Notifications | master switch, then one switch per kind | all off |
 | Window opens in | app window · default browser | app window |
 | Log level | normal · detailed | normal (built 2026-12-16, Advanced: detailed adds the service's debug lines at once; keys, passwords and the window token are never in any line) |
 | Keep logs for | no files · 1-30 days | 7 days (built 2026-12-16, Advanced: a file a day, `blueteeth-YYYY-MM-DD.log` in UTC dates, under `%ProgramData%\Blueteeth\logs\`; older deleted; the 500-line ring stays) |
@@ -908,6 +912,9 @@ The Network page and node "Connection" setting above are its UI.
     the nodes joined to it and the devices mapped to it (owner, 2026-12-17); no management: no
     settings, pairing or node control. A small window for joining and for status (which server,
     connected or not, its nodes, which devices are playing here). Design: `docs/clustering.md`.
+  - **Client program (owner, 2026-12-17: "at some point").** A client exe that connects to the
+    cluster and has no controls: it joins once, then only plays the devices sent to it and
+    shows its status. To do after the server work in hand.
   - To work out with the owner first: what the client is underneath (today's join code flow and
     the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
     names and branding (ask the branding side chat), and one installer with a choice or two.

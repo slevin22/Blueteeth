@@ -53,18 +53,25 @@ pub enum WindowMode {
     Browser,
 }
 
-/// "Notifications": each level includes everything below it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Level {
-    /// A device connects or disconnects, plus everything below.
-    Connections,
-    /// A device's battery runs low, plus problems.
-    Battery,
-    /// A node goes away, the service stops answering, a node update fails.
-    #[default]
-    Problems,
-    /// None.
-    Off,
+/// "Notifications" (owner, 2026-12-17): a master switch and one per kind,
+/// all off by default. A service from before (one word) reads as all off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct Level {
+    /// The master switch: none are shown while it's off.
+    pub on: bool,
+    /// A device connects or disconnects.
+    pub connections: bool,
+    /// A device's battery runs low.
+    pub battery: bool,
+    /// A node's firmware update fails.
+    pub update_failed: bool,
+    /// The service stops answering.
+    pub service_stopped: bool,
+    /// A phone or tablet signs in.
+    pub sign_ins: bool,
+    /// A new version of Blueteeth is out.
+    pub new_version: bool,
 }
 
 /// What the tray reads from the window's settings. Deserializes from the
@@ -99,8 +106,23 @@ struct GeneralReply {
     open_on_start: String,
     #[serde(default)]
     window: String,
-    #[serde(default)]
-    notifications: String,
+    #[serde(default, deserialize_with = "kinds_or_word")]
+    notifications: Level,
+}
+
+/// The notification switches, or all off for a service from before (one
+/// word) or anything unreadable.
+fn kinds_or_word<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Level, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Kinds(Level),
+        Before(#[allow(dead_code)] String),
+    }
+    Ok(match Either::deserialize(deserializer)? {
+        Either::Kinds(kinds) => kinds,
+        Either::Before(_) => Level::default(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,40 +176,72 @@ impl WindowMode {
 }
 
 impl Level {
-    /// From the setting's text; unknown text gives the default.
-    #[must_use]
-    pub fn parse(text: &str) -> Self {
-        match text {
-            "connections" => Self::Connections,
-            "battery" => Self::Battery,
-            "off" => Self::Off,
-            _ => Self::Problems,
-        }
-    }
-
     /// Whether devices connecting and disconnecting are shown.
     #[must_use]
     pub fn connections(self) -> bool {
-        self == Self::Connections
+        self.on && self.connections
     }
 
-    /// Whether problems are shown (every level but off).
+    /// Whether the service stopping is said.
     #[must_use]
-    pub fn problems(self) -> bool {
-        self != Self::Off
+    pub fn service_stopped(self) -> bool {
+        self.on && self.service_stopped
+    }
+
+    /// Whether a failed node update is said.
+    #[must_use]
+    pub fn update_failed(self) -> bool {
+        self.on && self.update_failed
+    }
+
+    /// Whether a phone or tablet signing in is said.
+    #[must_use]
+    pub fn sign_ins(self) -> bool {
+        self.on && self.sign_ins
+    }
+
+    /// Whether a new version of Blueteeth is said.
+    #[must_use]
+    pub fn new_version(self) -> bool {
+        self.on && self.new_version
+    }
+
+    /// Whether any notification is shown at all.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.on
+            && (self.connections
+                || self.battery
+                || self.update_failed
+                || self.service_stopped
+                || self.sign_ins
+                || self.new_version)
     }
 
     /// Below which battery percentage a device is warned about, if at all,
-    /// given "Warn when battery is below" (`warning`, 0 = off). Choosing
-    /// "Low battery" notifications always warns, at 15 % if `warning` is
-    /// off; "Connections" warns only when `warning` is set.
+    /// given "Warn when battery is below" (`warning`, 0 = off): with low
+    /// battery on, at `warning`, or 15 % if that's off.
     #[must_use]
     pub fn battery_threshold(self, warning: u8) -> Option<u8> {
-        match self {
-            Self::Battery if warning == 0 => Some(FALLBACK_BATTERY_WARNING),
-            Self::Battery => Some(warning),
-            Self::Connections => (warning > 0).then_some(warning),
-            Self::Problems | Self::Off => None,
+        (self.on && self.battery).then_some(if warning == 0 {
+            FALLBACK_BATTERY_WARNING
+        } else {
+            warning
+        })
+    }
+
+    /// Every kind on (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            on: true,
+            connections: true,
+            battery: true,
+            update_failed: true,
+            service_stopped: true,
+            sign_ins: true,
+            new_version: true,
         }
     }
 }
@@ -198,7 +252,7 @@ impl From<Reply> for TraySettings {
             autostart: reply.general.autostart,
             open_on_start: OpenOnStart::parse(&reply.general.open_on_start),
             window: WindowMode::parse(&reply.general.window),
-            notifications: Level::parse(&reply.general.notifications),
+            notifications: reply.general.notifications,
             battery_warning: reply.controllers.battery_warning,
         }
     }
@@ -273,7 +327,7 @@ mod tests {
     fn reads_the_service_settings() {
         let json = r#"{
             "general": {"autostart": false, "open_on_start": "always", "window": "browser",
-                        "theme": "dark", "notifications": "battery", "check_updates": true},
+                        "theme": "dark", "notifications": {"on": true, "battery": true}, "check_updates": true},
             "controllers": {"battery_warning": 10, "deadzone": 0},
             "pairing": {}
         }"#;
@@ -284,7 +338,11 @@ mod tests {
                 autostart: false,
                 open_on_start: OpenOnStart::Always,
                 window: WindowMode::Browser,
-                notifications: Level::Battery,
+                notifications: Level {
+                    on: true,
+                    battery: true,
+                    ..Level::default()
+                },
                 battery_warning: 10,
             }
         );
@@ -298,7 +356,16 @@ mod tests {
         .unwrap();
         assert_eq!(s.open_on_start, OpenOnStart::FirstRun);
         assert_eq!(s.window, WindowMode::App);
-        assert_eq!(s.notifications, Level::Problems);
+        assert_eq!(s.notifications, Level::default(), "all off");
+        let old = serde_json::from_str::<TraySettings>(
+            r#"{"general": {"autostart": true, "notifications": "connections"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old.notifications,
+            Level::default(),
+            "a word from before: all off"
+        );
         assert_eq!(s.battery_warning, 20);
         assert!(serde_json::from_str::<TraySettings>(r#"{"general": {}}"#).is_err());
     }
@@ -314,21 +381,38 @@ mod tests {
     }
 
     #[test]
-    fn battery_threshold_by_level() {
-        assert_eq!(Level::Battery.battery_threshold(20), Some(20));
-        assert_eq!(Level::Battery.battery_threshold(0), Some(15));
-        assert_eq!(Level::Connections.battery_threshold(10), Some(10));
-        assert_eq!(Level::Connections.battery_threshold(0), None);
-        assert_eq!(Level::Problems.battery_threshold(20), None);
-        assert_eq!(Level::Off.battery_threshold(20), None);
+    fn battery_threshold_follows_its_switch() {
+        let on = Level {
+            on: true,
+            battery: true,
+            ..Level::default()
+        };
+        assert_eq!(on.battery_threshold(20), Some(20));
+        assert_eq!(on.battery_threshold(0), Some(15));
+        assert_eq!(
+            Level { on: false, ..on }.battery_threshold(20),
+            None,
+            "master off"
+        );
+        assert_eq!(Level::all().battery_threshold(10), Some(10));
+        assert_eq!(Level::default().battery_threshold(20), None);
     }
 
     #[test]
-    fn levels_include_what_is_below() {
-        assert!(Level::Connections.connections() && Level::Connections.problems());
-        assert!(!Level::Battery.connections() && Level::Battery.problems());
-        assert!(!Level::Problems.connections() && Level::Problems.problems());
-        assert!(!Level::Off.problems());
+    fn the_master_switch_turns_every_kind_off() {
+        assert!(Level::all().any() && Level::all().connections());
+        let off = Level {
+            on: false,
+            ..Level::all()
+        };
+        assert!(!off.any() && !off.connections() && !off.service_stopped() && !off.sign_ins());
+        assert!(
+            !Level {
+                on: true,
+                ..Level::default()
+            }
+            .any()
+        );
     }
 
     #[test]

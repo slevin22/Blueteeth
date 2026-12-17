@@ -46,6 +46,28 @@ function perServer(path, { label, hint, mine, setMine, make, id }) {
 
 // Over the network the service refuses changes to these sections. A disabled fieldset disables every input,
 // select and button inside it, and it is rebuilt with the page, so nothing can be missed.
+// Notifications from the tray icon (owner, 2026-12-17): a master switch on top and one per kind, all off by default.
+// Each is a per-server setting (general/notifications/<kind>), so it follows "Change settings for".
+const KINDS = [
+  ['connections', 'A device connects or disconnects'],
+  ['battery', 'A device’s battery is low', 'Below “Warn when battery is below” in Controller defaults, or 15 % if that’s off.'],
+  ['update_failed', 'A node’s firmware update fails'],
+  ['service_stopped', 'The Blueteeth service stops answering'],
+  ['sign_ins', 'A phone or tablet signs in to this window'],
+  ['new_version', 'A new version of Blueteeth is out'],
+];
+
+function notificationRows(g, p) {
+  const n = g.notifications || {};
+  const set = (key) => (v) => p({ notifications: { [key]: v } });
+  const master = perServer('general/notifications/on', { label: 'Notifications', mine: !!n.on, setMine: set('on'),
+    hint: 'Shown by the tray icon. Off turns every one of them off. A node or server going offline is never a notification: the window shows it.',
+    make: ({ value, onPick }) => group({ label: 'Notifications', value: !!value, onPick, options: onOff }) });
+  const masterOn = scoped('general/notifications/on', !!n.on, set('on')).value;
+  return [master, ...KINDS.map(([key, label, hint]) => perServer('general/notifications/' + key, { label, hint, mine: !!n[key], setMine: set(key),
+    make: ({ value, onPick }) => group({ label, value: !!value, onPick, options: onOff, disabled: !masterOn }) }))].map((r, i) => i ? h('div', { class: 'subset' }, r) : r);
+}
+
 function lock(rows, said = false) {
   if (!LAN) return rows;
   return [said ? null : notice(ONLY_HERE + ': change these in Blueteeth on the computer.', 'info'), h('fieldset', { class: 'locked', disabled: true }, rows)];
@@ -70,7 +92,7 @@ function sectionBody(sec, set) {
       G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge; without it, your browser.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']], 'Follow Windows: light or dark as Windows (or this device) is set. Changes at once.'),
-      G('notifications', 'Notifications', [['connections', 'Connections'], ['battery', 'Low battery'], ['problems', 'Problems only'], ['off', 'Off']], 'Shown by the tray icon. Each includes the ones after it. Problems: a node goes offline, an update fails, the service stops.'),
+      ...notificationRows(g, p),
       G('check_updates', 'Check for new versions of Blueteeth', onOff, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page; nothing is downloaded or installed.' + checkedText()),
     ];
   }

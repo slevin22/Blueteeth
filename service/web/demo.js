@@ -66,7 +66,7 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
   };
   const settings = {
-    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: 'problems', check_updates: true },
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse' },
@@ -219,7 +219,7 @@ export function createBackend() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
     const members = [{ id: c.this.id, name: c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, round_trip_ms: p.round_trip_ms })));
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
       const state = servers.length ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
@@ -229,7 +229,7 @@ export function createBackend() {
     return { members, slots, removed: false, in_cluster, per_server: in_cluster ? perServerView() : null };
   }
   // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
-  const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications', 'general/check_updates',
+  const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates',
     'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'advanced/usbip_port', 'advanced/window_port',
     'advanced/log_detail', 'advanced/keep_logs_days', 'advanced/update_url'];
   const perServer = { defaults: {}, servers: { [DESK]: { 'general/theme': 'light', 'advanced/keep_logs_days': 30 } } };
@@ -472,7 +472,7 @@ export function createBackend() {
 
   // The service's defaults (settings.rs), for Reset settings to defaults.
   const defaults = () => ({
-    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: 'problems', check_updates: true },
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse' },
@@ -854,6 +854,16 @@ export function createBackend() {
         c.cluster = clusterView();
         recompute();
         return { left: true };
+      }
+      const at = path.match(/^\/computers\/(RC[0-9A-F]{14})\/address$/);
+      if (at && method === 'POST') {
+        const p = state.computers.joined.find((x) => x.id === at[1]);
+        if (!p) throw err(404, 'No such server');
+        const text = String(body?.address ?? '').trim();
+        if (text && !/^[A-Za-z0-9.\-\[\]:]+$/.test(text)) throw err(400, JSON.stringify(text) + ' isn’t an IP address or a host name');
+        p.host = text || null;
+        state.computers.cluster = clusterView();
+        return { address: text };
       }
       const act = path.match(/^\/computers\/(RC[0-9A-F]{14})\/(lost|new-keys)$/);
       if (act && method === 'POST') {

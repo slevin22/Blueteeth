@@ -239,7 +239,7 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
                         return;
                     }
                 }
-                if rules.level != Level::Off {
+                if rules.level.any() {
                     detail = client.state_detail();
                 }
             }

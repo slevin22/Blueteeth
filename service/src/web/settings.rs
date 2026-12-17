@@ -34,11 +34,67 @@ pub struct General {
     pub window: String,
     /// `dark`, `light` or `system`.
     pub theme: String,
-    /// `connections`, `battery`, `problems` or `off`.
-    pub notifications: String,
+    /// Which notifications the tray shows.
+    pub notifications: Notifications,
     /// Look for new versions of Blueteeth once a day at
     /// `advanced.update_url` (`crate::updates`); nothing is downloaded.
     pub check_updates: bool,
+}
+
+/// Which notifications the tray icon shows (owner, 2026-12-17): a master
+/// switch and one per kind, all off by default. A settings file from before
+/// (one word: `connections`, `battery`, `problems` or `off`) reads as all
+/// off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Notifications {
+    /// The master switch: none are shown while it's off.
+    pub on: bool,
+    /// A device connects or disconnects.
+    pub connections: bool,
+    /// A device's battery runs low (below `controllers.battery_warning`).
+    pub battery: bool,
+    /// A node's firmware update fails.
+    pub update_failed: bool,
+    /// The service stops answering.
+    pub service_stopped: bool,
+    /// A phone or tablet signs in to the window.
+    pub sign_ins: bool,
+    /// A new version of Blueteeth is out.
+    pub new_version: bool,
+}
+
+impl<'de> Deserialize<'de> for Notifications {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize, Default)]
+        #[serde(default, deny_unknown_fields)]
+        struct Kinds {
+            on: bool,
+            connections: bool,
+            battery: bool,
+            update_failed: bool,
+            service_stopped: bool,
+            sign_ins: bool,
+            new_version: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Kinds(Kinds),
+            Before(#[allow(dead_code)] String),
+        }
+        Ok(match Either::deserialize(deserializer)? {
+            Either::Before(_) => Self::default(),
+            Either::Kinds(k) => Self {
+                on: k.on,
+                connections: k.connections,
+                battery: k.battery,
+                update_failed: k.update_failed,
+                service_stopped: k.service_stopped,
+                sign_ins: k.sign_ins,
+                new_version: k.new_version,
+            },
+        })
+    }
 }
 
 /// Defaults for every controller.
@@ -350,7 +406,7 @@ impl Default for General {
             open_on_start: "first_run".into(),
             window: "app".into(),
             theme: "dark".into(),
-            notifications: "problems".into(),
+            notifications: Notifications::default(),
             check_updates: true,
         }
     }
@@ -898,11 +954,6 @@ impl Settings {
         )?;
         one_of("general.window", &g.window, &["app", "browser"])?;
         one_of("general.theme", &g.theme, &["dark", "light", "system"])?;
-        one_of(
-            "general.notifications",
-            &g.notifications,
-            &["connections", "battery", "problems", "off"],
-        )?;
         let c = &self.controllers;
         one_of("controllers.presentation", &c.presentation, PRESENTATIONS)?;
         one_of(
@@ -1107,6 +1158,22 @@ fn settings_applies(patch: &Value) -> Applies {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_are_off_by_kind_and_a_word_from_before_reads_as_off() {
+        assert_eq!(
+            Settings::default().general.notifications,
+            Notifications::default()
+        );
+        assert!(!Notifications::default().on);
+        let old: Config = toml::from_str("[general]\nnotifications = \"connections\"\n").unwrap();
+        assert_eq!(old.settings.general.notifications, Notifications::default());
+        let new: Config =
+            toml::from_str("[general.notifications]\non = true\nbattery = true\n").unwrap();
+        let n = new.settings.general.notifications;
+        assert!(n.on && n.battery && !n.connections);
+        assert!(toml::from_str::<Config>("[general.notifications]\nloud = true\n").is_err());
+    }
     use serde_json::json;
     use std::fs;
 
