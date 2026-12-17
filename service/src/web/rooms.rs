@@ -113,7 +113,7 @@ pub struct Rules {
 }
 
 /// What the service knows about a node when choosing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeView {
     /// The room name.
     pub name: String,
@@ -246,7 +246,13 @@ pub struct Rooms {
     nodes: BTreeMap<String, RoomNode>,
     /// Switch 2 controllers refused, each logged once.
     refused_switch2: BTreeSet<Address>,
+    /// Other servers' nodes that reported here (this server chooses for
+    /// the cluster): their server, how they were, and when last heard.
+    remote: BTreeMap<String, (String, NodeView, Instant)>,
 }
+
+/// How long another server's node counts as there after its last report.
+const REMOTE_NODE_FRESH: Duration = Duration::from_secs(10);
 
 // =============================================================================
 // Public API: the rules
@@ -625,6 +631,30 @@ impl Rooms {
         push_event(device, "handoff", node, Some(rssi), seconds, now);
     }
 
+    /// Another server's node reported (this server chooses for the
+    /// cluster): it counts as a capable node while it keeps reporting.
+    pub fn remote_node(&mut self, node: &str, server: &str, view: NodeView, now: Instant) {
+        self.nodes.entry(node.to_owned()).or_default().capable = true;
+        self.remote
+            .insert(node.to_owned(), (server.to_owned(), view, now));
+    }
+
+    /// The server holding `node`, if it's another server's.
+    #[must_use]
+    pub fn remote_server(&self, node: &str) -> Option<String> {
+        self.remote.get(node).map(|(server, _, _)| server.clone())
+    }
+
+    /// Other servers' nodes heard from lately, with how they were.
+    #[must_use]
+    pub fn remote_views(&self, now: Instant) -> Vec<(String, NodeView)> {
+        self.remote
+            .iter()
+            .filter(|(_, (_, _, at))| now.saturating_duration_since(*at) <= REMOTE_NODE_FRESH)
+            .map(|(node, (_, view, _))| (node.clone(), view.clone()))
+            .collect()
+    }
+
     /// A device connected through `node` (chosen or not).
     pub fn connected(&mut self, node: &str, address: Address, now: Instant) {
         let device = self.devices.entry(address).or_default();
@@ -876,6 +906,15 @@ impl Shared {
             .room_wake
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(wake);
+        // Other servers' room messages (choosing across the cluster).
+        let weak = Arc::downgrade(shared);
+        shared
+            .computers()
+            .set_room_handler(Arc::new(move |from, body| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.room_from_cluster(from, body);
+                }
+            }));
         let shared = shared.clone();
         let spawned = thread::Builder::new()
             .name("rooms".into())
@@ -922,18 +961,154 @@ impl Shared {
         let device = self.device_label(&decision.address);
         info!("rooms: {}", decision.text(&device, &name));
         if let Some((node, message)) = decision.connect() {
-            let sent = self
-                .outputs()
-                .get(&node)
-                .is_some_and(|o| o.send(message).is_ok());
+            let elsewhere = self.rooms().remote_server(&node);
+            let sent = match elsewhere {
+                // Another server's node: that server sends the CONNECT.
+                Some(server) if !self.outputs().contains_key(&node) => self.computers().send_room(
+                    &server,
+                    &json!({
+                        "k": "connect",
+                        "node": node,
+                        "address": address_text(&decision.address),
+                        "address_type": decision.address_type,
+                    }),
+                ),
+                _ => self
+                    .outputs()
+                    .get(&node)
+                    .is_some_and(|o| o.send(message).is_ok()),
+            };
             if !sent {
                 debug!("rooms: node {node} has just gone");
             }
         }
     }
 
-    /// What's known of every connected node, for choosing.
+    /// Passes something about one of this server's nodes to the server
+    /// that chooses rooms for the cluster; whether it went (if not, this
+    /// server handles it itself).
+    fn to_chooser(&self, body: &Value) -> bool {
+        match self.computers().room_chooser() {
+            Some(chooser) => self.computers().send_room(&chooser, body),
+            None => false,
+        }
+    }
+
+    /// A "room" message from another server (`from`).
+    pub fn room_from_cluster(&self, from: &str, body: &Value) {
+        let text = |f: &str| body.get(f).and_then(Value::as_str).unwrap_or_default();
+        let number = |f: &str| body.get(f).and_then(Value::as_i64).unwrap_or_default();
+        let node = text("node").to_owned();
+        let Some(address) = super::pairing::parse(Some(text("address"))) else {
+            return;
+        };
+        let small = |v: i64| u8::try_from(v).unwrap_or_default();
+        let signed = |v: i64| i8::try_from(v).unwrap_or(i8::MIN);
+        let now = Instant::now();
+        match text("k") {
+            // To the chooser: one of `from`'s nodes heard a device.
+            "adv" => {
+                let Ok(view) = serde_json::from_value::<NodeView>(body["view"].clone()) else {
+                    return;
+                };
+                let connected = body["connected"] == true || self.connected_anywhere(&address);
+                let open = {
+                    let mut rooms = self.rooms();
+                    rooms.remote_node(&node, from, view, now);
+                    rooms.advert(
+                        &node,
+                        small(number("address_type")),
+                        address,
+                        signed(number("rssi")),
+                        connected,
+                        now,
+                    )
+                };
+                if open {
+                    self.wake_rooms();
+                }
+            }
+            // From the chooser: connect through one of this server's nodes.
+            "connect" => {
+                let message = Message::Connect {
+                    address_type: small(number("address_type")),
+                    address,
+                };
+                let sent = self
+                    .outputs()
+                    .get(&node)
+                    .is_some_and(|o| o.send(message).is_ok());
+                if !sent {
+                    debug!("rooms: node {node} has just gone");
+                }
+            }
+            // To the chooser: what became of a choice, or of a link.
+            "failed" => {
+                let views = self.node_views();
+                let next = self.rooms().connect_failed(
+                    &node,
+                    address,
+                    small(number("status")),
+                    now,
+                    &views,
+                );
+                if let Some(next) = next {
+                    self.carry_out(&next, &views);
+                }
+            }
+            "connected" => self.rooms().connected(&node, address, now),
+            "weak" => self.rooms().link_weak(
+                &node,
+                address,
+                signed(number("rssi")),
+                small(number("seconds")),
+                now,
+            ),
+            "handoff" => self.rooms().handoff(
+                &node,
+                address,
+                signed(number("rssi")),
+                small(number("seconds")),
+                now,
+            ),
+            _ => {}
+        }
+    }
+
+    /// Whether the device is connected through any server's node.
+    fn connected_anywhere(&self, address: &Address) -> bool {
+        let text = address_text(address);
+        let here = self
+            .model()
+            .devices
+            .iter()
+            .any(|d| d.address == text && d.connected);
+        here || self
+            .computers()
+            .remote_status()
+            .iter()
+            .any(|(_, _, status)| {
+                status["devices"].as_array().is_some_and(|d| {
+                    d.iter()
+                        .any(|d| d["address"] == text.as_str() && d["connected"] == true)
+                })
+            })
+    }
+
+    /// What's known of every node to choose from: this server's, and, when
+    /// it chooses for the cluster, other servers' that report here.
     fn node_views(&self) -> BTreeMap<String, NodeView> {
+        let mut views = self.own_node_views();
+        if self.computers().room_chooser().is_none() {
+            for (node, view) in self.rooms().remote_views(Instant::now()) {
+                views.entry(node).or_insert(view);
+            }
+        }
+        views
+    }
+
+    /// What's known of every connected node of this server.
+    fn own_node_views(&self) -> BTreeMap<String, NodeView> {
         let connected: Vec<String> = self.outputs().keys().cloned().collect();
         let names: BTreeMap<String, (String, i8)> = {
             let config = self.config();
@@ -1165,11 +1340,22 @@ impl Shared {
                         .iter()
                         .any(|d| d.address == text && d.connected)
                 };
-                let open = self
-                    .rooms()
-                    .advert(serial, address_type, address, rssi, connected, now);
-                if open {
-                    self.wake_rooms();
+                // In a cluster, the server that chooses for every node does.
+                let view = self.own_node_views().remove(serial);
+                let forwarded = view.is_some_and(|view| {
+                    self.to_chooser(&json!({
+                        "k": "adv", "node": serial, "address": text,
+                        "address_type": address_type, "rssi": rssi,
+                        "connected": connected, "view": view,
+                    }))
+                });
+                if !forwarded {
+                    let open =
+                        self.rooms()
+                            .advert(serial, address_type, address, rssi, connected, now);
+                    if open {
+                        self.wake_rooms();
+                    }
                 }
             }
             Message::ConnectFailed {
@@ -1187,11 +1373,17 @@ impl Shared {
                     name(serial),
                     failed_text(status)
                 );
-                let next = self
-                    .rooms()
-                    .connect_failed(serial, address, status, now, &views);
-                if let Some(next) = next {
-                    self.carry_out(&next, &views);
+                let forwarded = self.to_chooser(&json!({
+                    "k": "failed", "node": serial,
+                    "address": address_text(&address), "status": status,
+                }));
+                if !forwarded {
+                    let next = self
+                        .rooms()
+                        .connect_failed(serial, address, status, now, &views);
+                    if let Some(next) = next {
+                        self.carry_out(&next, &views);
+                    }
                 }
             }
             Message::LinkWeak {
@@ -1205,6 +1397,10 @@ impl Shared {
                     self.device_label(&address),
                     self.node_label(serial)
                 );
+                self.to_chooser(&json!({
+                    "k": "weak", "node": serial, "address": address_text(&address),
+                    "rssi": rssi, "seconds": seconds,
+                }));
                 self.rooms().link_weak(serial, address, rssi, seconds, now);
             }
             Message::Handoff {
@@ -1219,6 +1415,10 @@ impl Shared {
                     self.node_label(serial),
                     if transport == Transport::Classic { "it" } else { "the service picks how it" }
                 );
+                self.to_chooser(&json!({
+                    "k": "handoff", "node": serial, "address": address_text(&address),
+                    "rssi": rssi, "seconds": seconds,
+                }));
                 self.rooms().handoff(serial, address, rssi, seconds, now);
             }
             other => return Some(other),
@@ -1255,6 +1455,9 @@ impl Shared {
 
     /// A device connected through a node.
     pub fn room_connected(&self, serial: &str, address: Address) {
+        self.to_chooser(&json!({
+            "k": "connected", "node": serial, "address": address_text(&address),
+        }));
         self.rooms().connected(serial, address, Instant::now());
     }
 
@@ -1404,6 +1607,44 @@ mod tests {
             h.skip = Some("refused it");
         }
         assert_eq!(choose(&skipped, None, &r).node, None);
+    }
+
+    #[test]
+    fn another_servers_node_is_chosen_like_one_of_ours() {
+        let t0 = Instant::now();
+        let r = rules();
+        let mut rooms = Rooms::default();
+        rooms.node_hello("A", [0, 11, 0]);
+        // B is the other server's: it reported here with how it is.
+        rooms.remote_node("B", "RC2", view(0), t0);
+        assert!(rooms.capable("B"));
+        assert!(rooms.advert("A", 0, PAD, -90, false, t0));
+        assert!(rooms.advert("B", 0, PAD, -55, false, t0));
+        let mut all = views(&[("A", view(0))]);
+        all.extend(rooms.remote_views(t0));
+        let decided = rooms.tick(t0, &r, &all);
+        assert_eq!(decided.len(), 1, "both reported: decided at once");
+        assert_eq!(decided[0].node.as_deref(), Some("B"));
+        assert_eq!(rooms.remote_server("B").as_deref(), Some("RC2"));
+        assert_eq!(rooms.remote_server("A"), None);
+        // It connected there: B is the last node for the next choice.
+        rooms.connected("B", PAD, t0);
+        assert!(rooms.advert("A", 0, PAD, -60, false, t0 + Duration::from_secs(60)));
+        assert!(rooms.advert("B", 0, PAD, -63, false, t0 + Duration::from_secs(60)));
+        let later = t0 + Duration::from_secs(60);
+        let mut all = views(&[("A", view(0))]);
+        all.extend(rooms.remote_views(t0 + Duration::from_secs(5)));
+        rooms.remote_node("B", "RC2", view(0), later);
+        let decided = rooms.tick(later, &r, &all);
+        assert_eq!(
+            decided[0].node.as_deref(),
+            Some("B"),
+            "kept: A isn't 6 dB better"
+        );
+        // A server's node that stopped reporting drops out.
+        assert!(rooms
+            .remote_views(later + REMOTE_NODE_FRESH + Duration::from_secs(1))
+            .is_empty());
     }
 
     #[test]

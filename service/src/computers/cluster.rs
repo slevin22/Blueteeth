@@ -348,6 +348,10 @@ pub type StatusOut = Arc<dyn Fn() -> Value + Send + Sync>;
 /// body) → (HTTP status, body).
 pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
 
+/// Where "room" messages from other servers go (choosing a room across the
+/// cluster, `crate::web::rooms`): the sender's id and the message.
+pub type RoomHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+
 /// Where a passed-on request's answer goes: (HTTP status, body).
 type AnswerTx = mpsc::Sender<(u16, Vec<u8>)>;
 
@@ -397,6 +401,7 @@ pub(crate) struct State {
     parts: HashMap<(String, bool), Vec<u8>>,
     status_out: Option<StatusOut>,
     forward: Option<Forwarded>,
+    room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came.
     remote: HashMap<String, (Instant, Value)>,
     status_sent: Option<Instant>,
@@ -468,6 +473,41 @@ impl Computers {
         cluster.signing_dir = signing_dir;
         cluster.node_out = Some(node_out);
         cluster.status_out = Some(status_out);
+    }
+
+    /// Where "room" messages from other servers go.
+    pub fn set_room_handler(&self, handler: RoomHandler) {
+        lock(&self.cluster).room = Some(handler);
+    }
+
+    /// Sends a "room" message to server `id`; whether it went.
+    pub fn send_room(&self, id: &str, body: &Value) -> bool {
+        let mut body = body.clone();
+        body["t"] = json!("room");
+        self.send_to(id, request(&body))
+    }
+
+    /// The server that chooses rooms for the whole cluster, if it isn't
+    /// this one: of this server and the servers connected to it now, the
+    /// one with the lowest id (clients never choose). `None` outside a
+    /// cluster, or when this server chooses. Every server works it out the
+    /// same way, so one chooses; while two servers can't reach each other,
+    /// each chooses for its own nodes, as before clusters.
+    #[must_use]
+    pub fn room_chooser(&self) -> Option<String> {
+        let own = self.own_id();
+        let members = self.members();
+        let inner = self.inner();
+        let lowest = inner
+            .joined
+            .iter()
+            .filter(|(id, peer)| {
+                peer.state == LinkState::Connected
+                    && members.get(*id).is_some_and(|m| !m.removed && !m.client)
+            })
+            .map(|(id, _)| id.clone())
+            .min()?;
+        (lowest < own).then_some(lowest)
     }
 
     /// Where window requests passed on from other servers are run (the
@@ -1519,6 +1559,13 @@ impl Computers {
             }
             "http" => {
                 self.run_forwarded(from, &body);
+                Vec::new()
+            }
+            "room" => {
+                let handler = lock(&self.cluster).room.clone();
+                if let Some(handler) = handler {
+                    handler(from, &body);
+                }
                 Vec::new()
             }
             "http_answer" => {

@@ -50,6 +50,28 @@ connections, never mid-session.
 - Settings (Settings page, "Choosing a room"): window length, margin, Classic weak-link
   threshold and refuse time (sent to nodes as §13 keys 4 and 5).
 
+## Across a cluster (built 2026-12-17)
+
+The owner expected a controller paired through one server's node to connect through another
+server's node, and every node of the cluster to compete for it. Before this each server chose
+among its own nodes only: with nodes on two servers, both sent `CONNECT` and the first to
+connect won, whatever the signal (seen: a far Wi-Fi node at −99 dBm took the controller from an
+adapter node beside it).
+
+- **One server chooses for every node:** of a server and the servers connected to it, the one
+  with the lowest id (`Computers::room_chooser`; clients never choose). Every server works it
+  out the same way.
+- **The others pass their nodes' `ADV_SEEN` on** as cluster "room" messages (`adv`, with the
+  node's view: name, correction, USB, Bluetooth off, full), and `CONNECT_FAILED`, `LINK_WEAK`,
+  `HANDOFF` and connections (`failed`, `weak`, `handoff`, `connected`), so the chooser's refusals
+  and "last node" cover the whole cluster.
+- **The chooser decides as before**, over its own nodes and the others' that reported in the last
+  10 s, and sends `connect` to the server holding the chosen node, which sends the `CONNECT`.
+  A device connected through any server's node isn't chosen for.
+- **If a message can't go** (the chooser just went away), the server decides for its own nodes,
+  as before clusters. Classic devices still page the shared address: first answer wins.
+- Where the device then plays is its "Plays on" setting, whichever server holds the node.
+
 ## Weak-link handoff (experimental, owner request 2026-12-16)
 
 Off by default. While a device is connected, other nodes can't hear it, so "another node is
