@@ -1,0 +1,230 @@
+# A PC's Bluetooth adapter as a node: prototype plan
+
+Status: stage 1 approved by the owner 2026-12-17. Later stages start when the one before passes.
+
+## 1. Goal
+
+The host PC's spare Bluetooth adapter (Realtek RTL8761BU, USB `2C0A:8761`) works as one more
+Blueteeth node, with no Pico or ESP32. Windows keeps its own Bluetooth on the other adapter.
+
+**The prototype is done when** the PC node shows up beside the others, a controller paired
+through a Pico node connects through it without pairing again, and it has lasted a few days of
+normal use.
+
+**Later goal, which shapes the design now (§3.1):** several adapters on one PC, far apart on
+USB-over-Cat5 extenders, each one a node for its room.
+
+**Not in the prototype:** running several adapters, installer, setup in the window, other
+adapter models, Linux, updates from the window.
+
+## 2. What the adapter tests showed
+
+Source: `tools/adapter-test`. One adapter, one Xbox controller, one Classic controller.
+
+| Check | Result |
+|---|---|
+| Start | about 0.1 s; about 0.35 s when the firmware is loaded |
+| Stick reports at a 7.5 ms interval | 67 a second, longest gap 37 ms |
+| Round trip | 15 ms |
+| Rumble, Classic controller | work |
+| Another Bluetooth address | works: firmware setting `0x0030`, after dropping the firmware |
+| Reconnect by scan, then connect (as nodes do) | 4 of 9 |
+| Reconnect with the white list, started before the button press | 7 of 7 |
+| First try at pairing | failed in both full runs; the second try worked |
+
+Not tested: both controllers sending at once, a real PC restart, and **the white list used after
+the device has been heard**, which is what §4 needs.
+
+## 3. Design
+
+**A third platform for the same firmware.** The ESP32 node already compiles the shared sources
+in `firmware/src` with its own small platform layer. The PC node does the same in
+`firmware/pc/`, so pairing, device handling, room choosing and the tunnel are not written twice.
+
+| Part | Pico / ESP32 | PC node |
+|---|---|---|
+| Radio | built in | BTstack's WinUSB transport and Realtek loader, from `tools/adapter-test` |
+| Link to the service | USB, serial or Wi-Fi | standard input and output of the program |
+| Storage (pairings, settings) | flash | a file in Blueteeth's private folder |
+| Restart | chip reset | the program exits and the service starts it again |
+| Light, button, Wi-Fi, updates | yes | left out |
+
+**A separate program, started by the service.** Reasons:
+
+- A crash in the Bluetooth code can't take the service down.
+- The service stays free of BTstack, which has its own licence (§7).
+- Pipes need no network port and no node key: only the service can talk to the program.
+
+The service needs a small addition: start the program, read its output on a thread (a pipe has
+no read timeout, and `LinkReader` needs one), restart it with a growing delay if it stops, and
+add the board to its list. `link::from_streams` already accepts any byte stream.
+
+**Language:** C, as the firmware. **Compiler:** the Visual Studio build tools already on the
+desktop; clang-cl if the shared sources need it.
+
+**Node serial:** made once from the adapter's own address and stored, so it stays the same after
+the shared address is applied. It must not start with `RC` (computers use that).
+
+### 3.1 Ready for several adapters
+
+Only one adapter is built and tested now. These choices cost little today and avoid a rewrite:
+
+- **One program per adapter.** BTstack handles one radio per process. The service will start one
+  copy for each adapter, and one failing leaves the others running.
+- **The adapter is named on the command line**, by its Windows device path, never "the first
+  match". Two of the same model share a USB ID. With no adapter named, the program lists those it
+  finds and stops; it never picks one.
+- **Nothing is shared between copies:** each has its own data folder, log and temporary firmware
+  settings file, given on the command line. A second copy for the same adapter or folder refuses
+  to start.
+- **A node is its adapter, not its port.** The serial comes from the adapter's own address, so a
+  node keeps its name and settings on another extender. Some cheap adapters share one address:
+  the service must notice two with the same serial and say so, not merge them.
+- **An adapter can vanish** (an extender losing power or its cable). The program reports it and
+  ends cleanly; the service starts it again when the adapter is back.
+- **Extenders are tested before they are trusted.** They add delay and some only carry USB 1.1.
+  Stage 4 repeats the report timing with the adapter on an extender.
+- **Classic devices page the shared address**, so nodes that overlap can both answer. Adapters
+  belong in different rooms, not side by side.
+
+## 4. The main risk: reconnecting
+
+The white list worked when it was started *before* the button press. A node can't simply do that:
+when several nodes hear a device, the service picks one (`docs/room-choosing.md`). A PC node that
+waits by itself would take devices meant for another room. The service also gives a `CONNECT`
+only 5 s.
+
+So stage 1 measures these, 10 reconnects each, same prompt, order mixed:
+
+1. Scan, then direct connect (today's way), as the baseline.
+2. Scan, then connect with the white list holding only that device.
+3. Scan, then direct connect, cancelled after 1 s and tried again, within 5 s.
+
+None reached 9 of 10. The sniffer showed why: after a short press the Xbox controller (firmware
+before the 2026-12-17 update) advertised for only 0.1 to 0.3 s. The service's choice alone takes
+150 ms, so hearing the device, choosing and then connecting is often too late. A fourth method,
+"wait" (a white list connect always pending), is being tested.
+
+### 4.1 Several nodes: choose at each press, and lose less time (proposed 2026-12-17, not built)
+
+The owner prefers a first press that sometimes misses to one that goes to the wrong room. So no
+node waits in advance; the service still chooses from that press's readings. These changes make a
+miss rarer and the second press reliable. With adverts about 100 ms apart and 2 to 4 per press,
+today's 150 ms leaves often one chance to connect, or none.
+
+1. **Choose early.** Today the service always uses its whole window (`roaming.window_ms`, 150 ms),
+   even with one node. Decide as soon as every connected node that could take the device has
+   reported it, at once when there is only one such node.
+2. **Shorter window** for when some node doesn't hear it: 50 ms, the lowest the setting allows.
+   Each node then gives about one reading, so the choice is a little rougher; the 6 dB margin for
+   the last node softens that. Measure over Wi-Fi: a late report is left out.
+3. **Listen all the time while connecting.** Nodes now listen 30 of every 60 ms, so an advert can
+   fall in the gap. Try 60 of 60 on a Pico first: on the Realtek adapter a full window did worse
+   when the connect started after an advert (0 of 4), unexplained.
+4. **After a miss, the chosen node keeps waiting**, for about 60 s instead of 5 s, for that device
+   only. The other nodes keep reporting; if another is clearly better, stop the first, then start
+   the second. The room comes from a press moments ago.
+5. **Don't punish a miss.** A node whose connect times out is now skipped for 10 s
+   (`REFUSED_AFTER_FAILURE`), so a second press in that time can go to a worse room, or nowhere
+   with one node. For status 1 (stopped advertising), don't skip it. Keep the skip for the others.
+
+1, 2 and 5 are in the service and help every kind of node. 3 and 4 need node firmware, and 4 a
+longer limit in the protocol (`CONNECT`, §14). Classic devices aren't affected.
+
+**In the PC node:** "wait" runs only for a device the service has just chosen this node for. A
+success is checked again (device limit, refusing), and must not end another device's attempt.
+
+**Measure:** first and second press, 10 each, on a Pico and on the adapter, before and after. Also
+whether a press while the light still flashes makes the controller advertise again.
+
+The first-try pairing failures get one change of their own: a 2 s link timeout, as the ESP32 has.
+
+## 5. Stages
+
+Each stage ends with a check. Don't start the next one until it passes.
+
+**Stage 1: on its own.** The M1 source set (no tunnel) on the desktop, driven by its console.
+- Pair an Xbox and a Classic controller, at the first try in at least 4 of 5.
+- The reconnect comparison in §4.
+- Both controllers sending at once for 30 s, sticks only: no gap over 100 ms.
+- Reconnect after a real PC restart, after sleep, and after unplugging the adapter.
+- Named adapter only: a wrong name, no name, and a second copy are each refused with a clear
+  message.
+
+**Stage 2: joined to the service.** The tunnel over pipes, and the service's addition.
+- The node waits only for a device the service has just chosen it for (§4.1), never for all its
+  paired devices.
+- The node appears in the window and its devices work in Windows.
+- Stopping the program: it is back by itself and the device reconnects.
+- Stopping the service: the program ends too, and the adapter is free.
+
+**Stage 3: sharing with the other nodes.** The shared identity and pairings from the service.
+- The adapter takes the shared address, and shows its own again without it.
+- A controller paired through a Pico node connects without pairing, and back again.
+- Two nodes hear it: the service's choice is the one that connects, by the second press in 9 of 10.
+- Carried to another room: it connects there, never to the old room. Also with the last-used node
+  stopped.
+- Both Low Energy and Classic devices, since each uses the address.
+
+**Stage 4: trial.** Report timing once with the adapter on a USB extender, then a few days of
+normal use. Count disconnects, failed reconnects and restarts.
+
+After that, and only if wanted: a second adapter, installer, setup in the window, other
+adapter models, Linux.
+
+## 6. Who does what
+
+- **Desktop's Claude:** writes and builds `firmware/pc/` there and runs the tests with the owner,
+  since the adapter is there.
+- **This side:** reviews each stage, and changes to shared files in `firmware/src` and `service/`.
+- Cluster work is going on in `service/` in another session. Agree on timing with it before
+  stage 2 touches `blueteeth-service.rs`.
+- One writer per file at a time, because the folder syncs. Build folders stay outside it.
+- Commits only when the owner asks.
+
+## 7. Rules and open points
+
+- **Keys.** The storage file holds pairing keys and the shared identity: private folder, readable
+  by the owner only, never synced, logged or sent. BTstack's info log stays off. Pairings move
+  between nodes only through the service, never by the console's `export`, which prints keys.
+- **Only the chosen adapter** is ever opened (the wrapper in `tools/adapter-test/transport.c`).
+- **The drop-firmware command** gets no answer from the adapter. Send it only when the address
+  changes, wait 300 ms, then restart the radio and check the address.
+- **Licence.** `LICENSE-EXCEPTION.txt` already allows combining Blueteeth with BTstack. BTstack
+  itself is for non-commercial use only; the Raspberry Pi exception doesn't cover a PC. Fine for
+  a private prototype; decide before releasing it.
+- **Realtek's firmware files** are not in the repo. Check their licence before shipping them.
+- **Names shown in the window** need the branding session's answer first.
+
+## 8. Decided by the owner (2026-12-17)
+
+1. The desktop runs the Blueteeth service itself, so the node uses pipes.
+2. Stage 1 may start. One adapter for now; several on extenders is the direction.
+
+## 9. Agreed for after the adapter test (owner, 2026-12-17)
+
+1. **Pairing again can lose a working pairing** (all nodes): `hid_le_pair()` in
+   `firmware/src/hid_le.c` forgets the old bond before it connects, so a refused or failed attempt
+   loses it. Refuse while the device is connected, and forget the old bond only once the new link
+   is up. Check `hid_classic_pair()` for the same.
+2. **The three service changes in §4.1** (1, 2 and 5): decide on them with the test's results.
+
+## 10. Stage 1 result (2026-12-17)
+
+The Xbox controller's firmware was updated during the tests (it now reports version 0523, before
+0509). Results before and after can't be pooled.
+
+- **Before the update:** no method passed (best 7 of 10). The controller advertised for 0.3 s or
+  less per press.
+- **After it:** in two presses with the node stopped it advertised for 39.5 s and 8.5 s. With
+  today's way of connecting ("direct", half window): 6 of 9 by the agreed rule, so not a pass;
+  8 of 9 ended connected on one press. Two connected, dropped before encryption (reason 0x3E) and
+  were back within about 0.5 s. One never connected: the controller sent six adverts in 0.5 s and
+  stopped, with the connect pending for most of them. Unexplained. No rounds after a minute off.
+- **"wait"** was built and checked without presses, but not tested with the updated controller.
+  It stays in the code, switched off.
+- **Owner's decision:** accept this and go on to stage 2. Misses are counted in normal use.
+- **Moved into stage 2:** both controllers sending at once, unplugging the adapter, sleep, a PC
+  restart, and pairing while the service is connected.
+- **Unexplained:** one strong connect request to the controller while the node was stopped; two
+  presses just after the update that the sniffer didn't record.
