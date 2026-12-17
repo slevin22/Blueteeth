@@ -54,31 +54,18 @@ takeToken();
 function token() {
   try { return sessionStorage.getItem(TOKEN_KEY) || heldToken; } catch (e) { return heldToken; }
 }
-// "Open Blueteeth from the tray icon", Refresh (owner, 2026-12-17): ask the service for the token with a random
-// value; the running tray agrees on its next poll (every 2 s), and the page loads as if the tray had opened it.
-// Resolves to 'opened' (reloading), 'no_tray' (nobody agreed in time) or 'failed'.
+// "Open Blueteeth from the tray icon", Refresh (owner, 2026-12-17): the service gives this page the token (a POST
+// from its own origin only), and the page reloads as if the tray had opened it. Resolves to 'opened' (reloading)
+// or 'failed'.
 export async function reopenFromTray() {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  const nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   try {
-    const ask = await fetch('/api/v1/reopen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce }), cache: 'no-store' });
-    if (ask.status !== 202) return 'failed';
-    const until = Date.now() + 15000;
-    while (Date.now() < until) {
-      await new Promise((r) => setTimeout(r, 500));
-      const r = await fetch('/api/v1/reopen?nonce=' + nonce, { cache: 'no-store' });
-      if (r.status === 404) return 'no_tray';
-      if (!r.ok) continue;
-      const j = await r.json();
-      if (j.token) {
-        heldToken = j.token;
-        try { sessionStorage.setItem(TOKEN_KEY, j.token); } catch (e) { /* held in memory: reload would lose it */ }
-        location.reload();
-        return 'opened';
-      }
-    }
-    return 'no_tray';
+    const r = await fetch('/api/v1/reopen', { method: 'POST', cache: 'no-store' });
+    const j = r.ok ? await r.json() : null;
+    if (!j?.token) return 'failed';
+    heldToken = j.token;
+    try { sessionStorage.setItem(TOKEN_KEY, j.token); } catch (e) { /* held in memory: reload would lose it */ }
+    location.reload();
+    return 'opened';
   } catch (e) {
     return 'failed';
   }

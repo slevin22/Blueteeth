@@ -51,10 +51,6 @@ pub struct Status {
     pub nodes: Vec<Node>,
     /// Every paired device, in the service's order.
     pub devices: Vec<Device>,
-    /// A window page without the token asked to be opened as from the tray
-    /// (its Refresh); the tray agrees ([`crate::client::Client::grant_reopen`]).
-    #[serde(default)]
-    pub reopen_asked: bool,
 }
 
 /// What the tray knows about the service.
@@ -117,7 +113,6 @@ impl Status {
             node: node.map(str::to_owned),
         };
         Self {
-            reopen_asked: false,
             nodes: vec![
                 node("2307530000006681", "Node A", true),
                 node("D04C810000004002", "Node B", false),

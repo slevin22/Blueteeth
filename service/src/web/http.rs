@@ -36,7 +36,7 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -256,32 +256,17 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
 /// passed on again.
 const FORWARDED: &str = "X-Blueteeth-Forwarded";
 
-/// "Open from the tray" without the tray (owner, 2026-12-17): the page
-/// that has no token asks here, the running tray agrees on its next poll,
-/// and the page is given the token. Unauthenticated, so `Host` and
-/// `Origin` must be this window's own (as for everything); never over the
-/// network. The token file is readable by every user of this PC, so this
-/// gives nothing a local program can't already read; a web page can't ask.
-const REOPEN: &str = "/api/v1/reopen";
-/// The tray's agreement, with the token.
-const REOPEN_GRANT: &str = "/api/v1/reopen/grant";
-/// How long a request waits for the tray.
-const REOPEN_WAIT: Duration = Duration::from_secs(20);
-
-/// A page's request to be given the token.
-#[derive(Debug)]
-struct Reopen {
-    /// The page's random value, 32 hex digits; it gets the token with it.
-    nonce: String,
-    since: Instant,
-    granted: bool,
-}
+/// The page without the token asks here for it (its Refresh on "Open
+/// Blueteeth from the tray icon", owner, 2026-12-17): only by `POST`, with
+/// an `Origin` that is this window's own (a browser always sends it on a
+/// `POST`), and `Host` checked as always; never over the network. The
+/// token file is readable by every user of this PC, so this gives a local
+/// program nothing new; a web page elsewhere can't ask.
+const TOKEN_FOR_PAGE: &str = "/api/v1/reopen";
 
 /// The window's request handler.
 #[derive(Clone)]
 pub struct Window {
-    /// The page waiting to be given the token, if any (one at a time).
-    reopen: Arc<Mutex<Option<Reopen>>>,
     shared: Arc<Shared>,
     token: String,
     port: u16,
@@ -415,7 +400,6 @@ impl Window {
     #[must_use]
     pub fn with_lan(shared: Arc<Shared>, token: String, port: u16, lan: Arc<Lan>) -> Self {
         let window = Self {
-            reopen: Arc::new(Mutex::new(None)),
             shared,
             token,
             port,
@@ -588,7 +572,8 @@ impl Window {
             .url
             .split_once('?')
             .map_or(&*request.url, |(p, _)| p);
-        if path.starts_with("/api/") && path != REOPEN && !self.authorized(&request.headers) {
+        if path.starts_with("/api/") && path != TOKEN_FOR_PAGE && !self.authorized(&request.headers)
+        {
             return Some(error(401, "open Blueteeth from the tray icon"));
         }
         None
@@ -611,8 +596,8 @@ impl Window {
         if path == SIGN_IN {
             return Reply::Answer(error(404, "not found")); // only over the network
         }
-        if path == REOPEN || path == REOPEN_GRANT {
-            return Reply::Answer(self.reopen(request, path));
+        if path == TOKEN_FOR_PAGE {
+            return Reply::Answer(self.token_for_page(request));
         }
         self.dispatch(request, &Asker::Pc)
     }
@@ -671,11 +656,7 @@ impl Window {
             },
             Route::Status => {
                 let config = self.shared.config();
-                let mut status = self.shared.model().status_json(&config);
-                if let Some(o) = status.as_object_mut() {
-                    o.insert("reopen_asked".into(), json!(self.reopen_waiting()));
-                }
-                ok(&status)
+                ok(&self.shared.model().status_json(&config))
             }
             Route::State => ok(&self.state_json_for(asker)),
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
@@ -941,66 +922,16 @@ impl Window {
         }
     }
 
-    /// Whether a page is waiting for the tray to agree.
-    fn reopen_waiting(&self) -> bool {
-        let reopen = self.reopen.lock().unwrap_or_else(PoisonError::into_inner);
-        reopen
-            .as_ref()
-            .is_some_and(|r| !r.granted && r.since.elapsed() < REOPEN_WAIT)
-    }
-
-    /// `POST /api/v1/reopen {"nonce"}`: a page asks for the token (202);
-    /// `GET /api/v1/reopen?nonce=…`: `{"token"}` once the tray agreed,
-    /// `{"waiting": true}` until then, 404 if it's unknown or expired;
-    /// `POST /api/v1/reopen/grant` (the tray, with the token): agreed.
-    fn reopen(&self, request: &Incoming, path: &str) -> Answer {
-        let mut reopen = self.reopen.lock().unwrap_or_else(PoisonError::into_inner);
-        if reopen
-            .as_ref()
-            .is_some_and(|r| r.since.elapsed() >= REOPEN_WAIT)
-        {
-            *reopen = None;
+    /// `POST /api/v1/reopen`: `{"token"}` for this window's own page (its
+    /// `Origin`, checked in [`Window::screen`], must be there).
+    fn token_for_page(&self, request: &Incoming) -> Answer {
+        if request.method != "POST" {
+            return error(405, "method not allowed");
         }
-        match (request.method.as_str(), path) {
-            ("POST", REOPEN_GRANT) => match reopen.as_mut() {
-                Some(r) => {
-                    r.granted = true;
-                    ok(&json!({ "granted": true }))
-                }
-                None => error(404, "no page is waiting"),
-            },
-            ("POST", REOPEN) => {
-                let nonce = parse_body(&request.body)
-                    .ok()
-                    .and_then(|v| v.get("nonce").and_then(Value::as_str).map(str::to_owned))
-                    .filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
-                let Some(nonce) = nonce else {
-                    return error(400, "expected {\"nonce\": 32 hex digits}");
-                };
-                *reopen = Some(Reopen {
-                    nonce,
-                    since: Instant::now(),
-                    granted: false,
-                });
-                json_answer(202, &json!({ "waiting": true }))
-            }
-            ("GET", REOPEN) => {
-                let query = request.url.split_once('?').map_or("", |(_, q)| q);
-                let asked = query_param(query, "nonce").unwrap_or_default();
-                match reopen.as_ref() {
-                    Some(r) if token::matches(asked, &r.nonce) => {
-                        if r.granted {
-                            *reopen = None;
-                            ok(&json!({ "token": self.token }))
-                        } else {
-                            ok(&json!({ "waiting": true }))
-                        }
-                    }
-                    _ => error(404, "no such request; ask again"),
-                }
-            }
-            _ => error(405, "method not allowed"),
+        if header(&request.headers, "Origin").is_none() {
+            return error(403, "not allowed from here");
         }
+        ok(&json!({ "token": self.token }))
     }
 
     fn authorized(&self, headers: &[(String, String)]) -> bool {
@@ -1704,45 +1635,28 @@ mod tests {
     }
 
     #[test]
-    fn a_page_without_the_token_gets_it_once_the_tray_agrees() {
+    fn the_windows_own_page_is_given_the_token_on_refresh() {
         let w = window();
-        let nonce = "0123456789abcdef0123456789abcdef";
-        let ask = request(
-            "POST",
-            "/api/v1/reopen",
-            &[],
-            &format!(r#"{{"nonce":"{nonce}"}}"#),
+        let origin = format!("http://127.0.0.1:{PORT}");
+        let own = [("Origin", origin.as_str())];
+        let ask = answer(w.handle(&request("POST", "/api/v1/reopen", &own, "")));
+        assert_eq!(body(&ask)["token"], TOKEN);
+        // Not without an Origin, not from elsewhere, not by GET.
+        assert_eq!(
+            answer(w.handle(&request("POST", "/api/v1/reopen", &[], ""))).status,
+            403
         );
-        assert_eq!(answer(w.handle(&ask)).status, 202);
-        let poll = request("GET", &format!("/api/v1/reopen?nonce={nonce}"), &[], "");
-        assert_eq!(body(&answer(w.handle(&poll)))["waiting"], true);
-        // The tray sees it in the status, and only it can agree.
+        let cross = [("Origin", "https://evil.example")];
+        assert_eq!(
+            answer(w.handle(&request("POST", "/api/v1/reopen", &cross, ""))).status,
+            403
+        );
+        assert_eq!(
+            answer(w.handle(&request("GET", "/api/v1/reopen", &own, ""))).status,
+            405
+        );
         let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
-        assert_eq!(body(&status)["reopen_asked"], true);
-        let grant = request("POST", "/api/v1/reopen/grant", &[], "");
-        assert_eq!(answer(w.handle(&grant)).status, 401);
-        let grant = request("POST", "/api/v1/reopen/grant", &[AUTH], "");
-        assert_eq!(answer(w.handle(&grant)).status, 200);
-        // Another nonce gets nothing; the right one gets the token, once.
-        let wrong = request(
-            "GET",
-            "/api/v1/reopen?nonce=ffffffffffffffffffffffffffffffff",
-            &[],
-            "",
-        );
-        assert_eq!(answer(w.handle(&wrong)).status, 404);
-        assert_eq!(body(&answer(w.handle(&poll)))["token"], TOKEN);
-        assert_eq!(answer(w.handle(&poll)).status, 404);
-        // A web page elsewhere can't ask; a bad nonce is refused.
-        let cross = request(
-            "POST",
-            "/api/v1/reopen",
-            &[("Origin", "https://evil.example")],
-            r#"{"nonce":"0123456789abcdef0123456789abcdef"}"#,
-        );
-        assert_eq!(answer(w.handle(&cross)).status, 403);
-        let bad = request("POST", "/api/v1/reopen", &[], r#"{"nonce":"short"}"#);
-        assert_eq!(answer(w.handle(&bad)).status, 400);
+        assert_eq!(body(&status), json!({"nodes": [], "devices": []}));
     }
 
     #[test]
@@ -1813,7 +1727,7 @@ mod tests {
             assert_eq!(old.status, 200);
         }
         let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
-        assert_eq!(body(&status), json!({"nodes": [], "devices": [], "reopen_asked": false}));
+        assert_eq!(body(&status), json!({"nodes": [], "devices": []}));
         // A cookie is no way in: every server on 127.0.0.1 would be sent it.
         let cookie = format!("blueteeth_session={TOKEN}");
         let by_cookie = answer(w.handle(&request(

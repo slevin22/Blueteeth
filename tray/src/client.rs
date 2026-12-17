@@ -23,9 +23,6 @@ use crate::token;
 const TOKEN_HEADER: &str = "X-Blueteeth-Token";
 
 /// The service is on this machine, so anything slower means it's stuck.
-/// Where the tray agrees to a window page's request for the token.
-const REOPEN_GRANT_PATH: &str = "/api/v1/reopen/grant";
-
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The window's settings: the tray reads those it acts on, and writes
@@ -175,27 +172,6 @@ impl Client {
             Ok(_) => true,
             Err(e) => {
                 debug!("settings change failed: {e}");
-                false
-            }
-        }
-    }
-
-    /// Agrees to a window page's request to be given the token, as if the
-    /// tray had opened it: the page's Refresh on "Open Blueteeth from the
-    /// tray icon". Returns whether the service took it.
-    pub fn grant_reopen(&self) -> bool {
-        let Some((url, token)) = self.url(REOPEN_GRANT_PATH) else {
-            return false;
-        };
-        match self
-            .agent
-            .post(&url)
-            .header(TOKEN_HEADER, &token)
-            .send_empty()
-        {
-            Ok(_) => true,
-            Err(e) => {
-                debug!("agreeing to the window's request failed: {e}");
                 false
             }
         }

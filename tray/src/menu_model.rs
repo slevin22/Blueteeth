@@ -379,7 +379,6 @@ mod tests {
     #[test]
     fn empty_lists_say_so() {
         let status = Status {
-            reopen_asked: false,
             nodes: vec![Node {
                 serial: "S".to_owned(),
                 name: "Den".to_owned(),
@@ -398,7 +397,6 @@ mod tests {
     #[test]
     fn unknown_node_falls_back_to_its_serial() {
         let status = Status {
-            reopen_asked: false,
             nodes: vec![],
             devices: vec![Device {
                 name: "Pad".to_owned(),

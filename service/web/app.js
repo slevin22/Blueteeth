@@ -168,11 +168,10 @@ function build() {
   let main;
   if (store.unauthorized && LAN) main = signInPage();
   else if (store.unauthorized) main = message('Open Blueteeth from the tray icon', 'This page can only be opened from the Blueteeth tray icon. Double-click the tray icon, or choose Open Blueteeth from its menu.',
-    h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: store.ui.reopen === 'asking', onclick: refreshFromTray },
-      store.ui.reopen === 'asking' ? 'Asking the tray icon…' : 'Refresh')),
-    h('p', { class: 'sm muted', role: 'status' }, store.ui.reopen === 'no_tray' ? 'The tray icon didn’t answer. Start Blueteeth from the Start menu, then press Refresh again.'
-      : store.ui.reopen === 'failed' ? 'The service didn’t answer. Check that it’s running (the tray icon’s Service menu), then press Refresh again.'
-      : 'Refresh opens this page as the tray icon would, while the tray icon is running.'));
+    h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: store.ui.reopen === 'asking', onclick: refreshFromTray }, 'Refresh')),
+    h('p', { class: 'sm muted', role: 'status' }, store.ui.reopen === 'failed'
+      ? 'The service didn’t answer. Check that it’s running (the tray icon’s Service menu), then press Refresh again.'
+      : 'Refresh opens this page as the tray icon would.'));
   else if (store.fatal) main = message('Blueteeth could not start this page', store.fatal);
   else if (store.down) main = downPage();
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Blueteeth service for its state.');
