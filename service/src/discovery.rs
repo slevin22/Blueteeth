@@ -35,12 +35,12 @@
 //! ```no_run
 //! use std::sync::atomic::{AtomicBool, Ordering};
 //! use std::sync::Arc;
-//! use blueteeth::discovery::{store_keys, Beaconer};
+//! use blueteeth::discovery::{store_beacon_keys, Beaconer};
 //! use blueteeth::tunnel::keys::KeyStore;
 //!
 //! # fn wire(keys: Arc<KeyStore>, port: u16) -> std::io::Result<()> {
 //! let stop = Arc::new(AtomicBool::new(false));
-//! let handle = Beaconer::spawn(stop.clone(), move || store_keys(&keys), port)?;
+//! let handle = Beaconer::spawn(stop.clone(), move || store_beacon_keys(&keys), port)?;
 //! // ... when Wi-Fi nodes or discovery are switched off, or the port changes:
 //! stop.store(true, Ordering::Relaxed);
 //! let _ = handle.join(); // returns within about 100 ms
@@ -93,6 +93,13 @@ pub const BEACON_TAG_LEN: usize = 16;
 pub const BEACON_BODY_LEN: usize = 23;
 /// A whole beacon.
 pub const BEACON_LEN: usize = BEACON_BODY_LEN + BEACON_TAG_LEN;
+/// Beacon version 2 (key slots, protocol/tunnel.md §20.3): one byte more,
+/// the slot, after the version.
+pub const BEACON_VERSION_2: u8 = 2;
+/// A version 2 beacon's body and whole length.
+pub const BEACON_BODY_LEN_2: usize = BEACON_BODY_LEN + 1;
+/// ...
+pub const BEACON_LEN_2: usize = BEACON_BODY_LEN_2 + BEACON_TAG_LEN;
 /// How often a round of beacons is sent.
 pub const BEACON_INTERVAL: Duration = Duration::from_secs(2);
 /// How often [`Beaconer::run`] asks for the node keys again.
@@ -101,6 +108,8 @@ pub const KEY_REFRESH: Duration = Duration::from_secs(10);
 /// The label `K_disc` is made with, kept byte-for-byte from the project's old name (docs/rename.md): it is
 /// protocol, not branding, and the nodes make the same key.
 const KEY_LABEL: &[u8] = b"roamba discovery";
+/// Version 2's: K_disc = HMAC-SHA256(the slot's link key, label).
+const KEY_LABEL_2: &[u8] = b"blueteeth discovery";
 /// How often the loop checks whether it should stop.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
@@ -153,6 +162,8 @@ const VIRTUAL_OUIS: &[[u8; 3]] = &[
 pub struct BeaconKey {
     serial: [u8; SERIAL_LEN],
     k_disc: [u8; KEY_LEN],
+    /// Version 2's key slot; `None` for a version 1 beacon.
+    slot: Option<u8>,
 }
 
 /// A beacon's fields, once its tag has been checked.
@@ -258,7 +269,23 @@ impl BeaconKey {
         Some(Self {
             serial,
             k_disc: hmac(key.as_bytes(), &[KEY_LABEL]),
+            slot: None,
         })
+    }
+
+    /// The version 2 beacon key for a node on key slots (§20.3): `K_disc`
+    /// from the slot's link key (`key`), for beacons naming `slot`. `None`
+    /// for another serial or a slot over 7.
+    #[must_use]
+    pub fn new_v2(serial: &str, key: &NodeKey, slot: u8) -> Option<Self> {
+        if slot >= 8 {
+            return None;
+        }
+        let mut made = Self::new(serial, key)?;
+        made.k_disc.fill(0);
+        made.k_disc = hmac(key.as_bytes(), &[KEY_LABEL_2]);
+        made.slot = Some(slot);
+        Some(made)
     }
 
     /// The node's serial.
@@ -283,51 +310,57 @@ impl Drop for BeaconKey {
     }
 }
 
-/// The beacon for one node (§18).
+/// The beacon for one node (§18): version 1 (39 bytes), or version 2 (40
+/// bytes, §20.3) for a key made with [`BeaconKey::new_v2`].
 #[must_use]
 pub fn encode_beacon(
     key: &BeaconKey,
     service: SocketAddrV4,
     timestamp: u32,
     nonce: [u8; BEACON_NONCE_LEN],
-) -> [u8; BEACON_LEN] {
-    let mut beacon = [0; BEACON_LEN];
-    beacon[0..4].copy_from_slice(&BEACON_MAGIC);
-    beacon[4] = BEACON_VERSION;
-    beacon[5..7].copy_from_slice(&service.port().to_le_bytes());
-    beacon[7..11].copy_from_slice(&service.ip().octets());
-    beacon[11..15].copy_from_slice(&timestamp.to_le_bytes());
-    beacon[15..23].copy_from_slice(&nonce);
-    let tag = tag(key, &beacon[..BEACON_BODY_LEN]);
-    beacon[BEACON_BODY_LEN..].copy_from_slice(&tag);
+) -> Vec<u8> {
+    let mut beacon = BEACON_MAGIC.to_vec();
+    match key.slot {
+        Some(slot) => beacon.extend_from_slice(&[BEACON_VERSION_2, slot]),
+        None => beacon.push(BEACON_VERSION),
+    }
+    beacon.extend_from_slice(&service.port().to_le_bytes());
+    beacon.extend_from_slice(&service.ip().octets());
+    beacon.extend_from_slice(&timestamp.to_le_bytes());
+    beacon.extend_from_slice(&nonce);
+    let tag = tag(key, &beacon);
+    beacon.extend_from_slice(&tag);
     beacon
 }
 
 /// A beacon as the node with this key reads it: its fields if the layout,
-/// port, address and tag are right (§18 rules 1 and 2), else `None`.
-/// Freshness (rule 3) is the node's to keep.
+/// version (that of the key), slot, port, address and tag are right (§18
+/// rules 1 and 2, §20.3), else `None`. Freshness (rule 3) is the node's.
 #[must_use]
 pub fn open_beacon(key: &BeaconKey, bytes: &[u8]) -> Option<Beacon> {
-    let bytes: &[u8; BEACON_LEN] = bytes.try_into().ok()?;
-    if bytes[0..4] != BEACON_MAGIC || bytes[4] != BEACON_VERSION {
+    if bytes.len() < 5 || bytes[0..4] != BEACON_MAGIC {
         return None;
     }
-    let port = u16::from_le_bytes([bytes[5], bytes[6]]);
-    let address = Ipv4Addr::new(bytes[7], bytes[8], bytes[9], bytes[10]);
+    let (body_len, at) = match (bytes[4], key.slot) {
+        (BEACON_VERSION, None) if bytes.len() == BEACON_LEN => (BEACON_BODY_LEN, 5),
+        (BEACON_VERSION_2, Some(slot)) if bytes.len() == BEACON_LEN_2 && bytes[5] == slot => {
+            (BEACON_BODY_LEN_2, 6)
+        }
+        _ => return None,
+    };
+    let port = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let address = Ipv4Addr::new(bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]);
     if port == 0 || !usable(address) {
         return None;
     }
-    if !same(
-        &tag(key, &bytes[..BEACON_BODY_LEN]),
-        &bytes[BEACON_BODY_LEN..],
-    ) {
+    if !same(&tag(key, &bytes[..body_len]), &bytes[body_len..]) {
         return None;
     }
     let mut nonce = [0; BEACON_NONCE_LEN];
-    nonce.copy_from_slice(&bytes[15..23]);
+    nonce.copy_from_slice(&bytes[at + 10..at + 18]);
     Some(Beacon {
         service: SocketAddrV4::new(address, port),
-        timestamp: u32::from_le_bytes([bytes[11], bytes[12], bytes[13], bytes[14]]),
+        timestamp: u32::from_le_bytes([bytes[at + 6], bytes[at + 7], bytes[at + 8], bytes[at + 9]]),
         nonce,
     })
 }
@@ -449,6 +482,24 @@ pub fn store_keys(store: &KeyStore) -> Vec<(String, NodeKey)> {
     keys
 }
 
+/// The beacon keys for every node in `store` ([`store_keys`]): version 2
+/// with this server's slot for a node that has spoken link version 3 (key
+/// slots, §20), version 1 for the others.
+#[must_use]
+pub fn store_beacon_keys(store: &KeyStore) -> Vec<BeaconKey> {
+    let slot = store.own_slot();
+    store_keys(store)
+        .iter()
+        .filter_map(|(serial, key)| {
+            if store.link_version_seen(serial) >= 3 {
+                BeaconKey::new_v2(serial, key, slot)
+            } else {
+                BeaconKey::new(serial, key)
+            }
+        })
+        .collect()
+}
+
 // =============================================================================
 // Public API: sending
 // =============================================================================
@@ -466,7 +517,7 @@ impl Beaconer {
     /// If the thread can't be started.
     pub fn spawn<K>(stop: Arc<AtomicBool>, keys: K, port: u16) -> io::Result<JoinHandle<()>>
     where
-        K: FnMut() -> Vec<(String, NodeKey)> + Send + 'static,
+        K: FnMut() -> Vec<BeaconKey> + Send + 'static,
     {
         thread::Builder::new()
             .name("blueteeth-beacon".into())
@@ -474,22 +525,18 @@ impl Beaconer {
     }
 
     /// Sends a round of beacons every [`BEACON_INTERVAL`] until `stop` is
-    /// set (checked every 100 ms). `keys` gives every node's serial and key
-    /// (see [`store_keys`]) and is asked again every [`KEY_REFRESH`]; `port`
+    /// set (checked every 100 ms). `keys` gives every node's beacon key
+    /// (see [`store_beacon_keys`]) and is asked again every [`KEY_REFRESH`]; `port`
     /// is the TCP port nodes connect to. Failures are logged and retried
     /// next round; this never returns early.
-    pub fn run(
-        &mut self,
-        stop: &AtomicBool,
-        mut keys: impl FnMut() -> Vec<(String, NodeKey)>,
-        port: u16,
-    ) {
+    pub fn run(&mut self, stop: &AtomicBool, mut keys: impl FnMut() -> Vec<BeaconKey>, port: u16) {
         while !stop.load(Ordering::Relaxed) {
             let due = self
                 .keys_read
                 .is_none_or(|read| read.elapsed() >= KEY_REFRESH);
             if due {
-                self.set_keys(&keys());
+                self.keys = keys();
+                self.keys_read = Some(Instant::now());
             }
             let targets: Vec<(Ipv4Addr, SocketAddr)> = targets()
                 .iter()
@@ -629,6 +676,53 @@ mod tests {
     }
 
     #[test]
+    fn the_slot_vectors_match() {
+        const SLOT_VECTORS: &str = include_str!("../../protocol/slot-vectors.txt");
+        let (mut beacons, mut rejects) = (0, 0);
+        for line in SLOT_VECTORS.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                ["beacon2", serial, key, slot, address, port, timestamp, nonce, bytes] => {
+                    let slot: u8 = slot.parse().unwrap();
+                    let key = BeaconKey::new_v2(serial, &node_key(key), slot).unwrap();
+                    let service =
+                        SocketAddrV4::new(address.parse().unwrap(), port.parse().unwrap());
+                    let timestamp: u32 = timestamp.parse().unwrap();
+                    let nonce: [u8; 8] = hex(nonce).try_into().unwrap();
+                    let made = encode_beacon(&key, service, timestamp, nonce);
+                    assert_eq!(made.len(), BEACON_LEN_2);
+                    assert_eq!(made, hex(bytes));
+                    assert_eq!(
+                        open_beacon(&key, &made),
+                        Some(Beacon {
+                            service,
+                            timestamp,
+                            nonce
+                        })
+                    );
+                    beacons += 1;
+                }
+                ["reject2", serial, key, slot, bytes] => {
+                    let key =
+                        BeaconKey::new_v2(serial, &node_key(key), slot.parse().unwrap()).unwrap();
+                    assert_eq!(open_beacon(&key, &hex(bytes)), None, "{line}");
+                    rejects += 1;
+                }
+                [] => {}
+                [first, ..] if first.starts_with('#') => {}
+                ["v3keys", ..] => {}
+                other => panic!("unknown slot vector line {other:?}"),
+            }
+        }
+        assert_eq!(beacons, 2);
+        assert_eq!(rejects, 5);
+        // A node has slots 0-7 only.
+        assert!(
+            BeaconKey::new_v2("E6614C311B7A8B2C", &NodeKey::from_bytes([1; KEY_LEN]), 8).is_none()
+        );
+    }
+
+    #[test]
     fn serials_must_be_sixteen_characters_and_debug_hides_the_key() {
         let key = NodeKey::from_bytes([7; KEY_LEN]);
         assert!(BeaconKey::new("ABC", &key).is_none());
@@ -699,7 +793,7 @@ mod tests {
         assert_eq!(open_beacon(&a, &beacon).map(|b| b.service), Some(service));
         assert_eq!(open_beacon(&same_key_other_serial, &beacon), None);
         for i in 0..BEACON_LEN {
-            let mut changed = beacon;
+            let mut changed = beacon.clone();
             changed[i] ^= 0x40;
             assert_eq!(open_beacon(&a, &changed), None, "byte {i}");
         }

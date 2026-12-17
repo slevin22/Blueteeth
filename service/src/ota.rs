@@ -72,6 +72,9 @@ pub struct UpdateRequest {
     pub signature: Option<[u8; 64]>,
     /// The owner confirmed going back to this older version.
     pub older: bool,
+    /// The key slot whose signing key made the signature (firmware 0.12.0
+    /// and later; `None` for older firmware, which has one key).
+    pub slot: Option<u8>,
 }
 
 impl Deref for UpdateRequest {
@@ -157,6 +160,7 @@ impl Updater {
             version: image.version,
             signature: request.signature,
             older: request.older,
+            slot: request.slot,
         };
         let updater = Self {
             image,
@@ -380,6 +384,7 @@ mod tests {
             }),
             signature: None,
             older: false,
+            slot: None,
         }
     }
 
@@ -417,6 +422,7 @@ mod tests {
                 version: [0, 9, 1],
                 signature: None,
                 older: false,
+                slot: None,
             }
         );
         let a = u.on_message(

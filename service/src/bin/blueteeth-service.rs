@@ -104,7 +104,9 @@ use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::identity::IDENTITY_FILE;
 use blueteeth::tunnel::keys::KeyStore;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
-use blueteeth::tunnel::message::{kind, DevConnected, Message, ReplyStatus};
+use blueteeth::tunnel::message::{
+    kind, DevConnected, Message, NetSetupSlot, ReplyStatus, SlotInfo, SLOT_USB,
+};
 use blueteeth::tunnel::net::{self, Incoming, Listener, NodeKey};
 use blueteeth::web::devtools::IDENTIFY_FOR;
 use blueteeth::web::logs::{Capture, LogRing};
@@ -141,6 +143,9 @@ const STATS_INTERVAL: Duration = Duration::from_secs(10);
 /// 200 ms PINGs, so this is many missed answers). USB notices unplugging
 /// itself; TCP may not notice a node that lost power for minutes.
 const WIFI_SILENCE: Duration = Duration::from_secs(5);
+
+/// The first firmware with key slots (protocol §20).
+const SLOTS_FIRMWARE: [u8; 3] = [0, 12, 0];
 
 /// The first firmware that takes `NET_SETUP`.
 const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
@@ -1351,7 +1356,11 @@ fn run_writer(
 
 /// The `NET_SETUP` for a node on USB, if Wi-Fi nodes are on and it isn't
 /// already set up for this address and port. Logs why not when it can't.
-fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4)> {
+fn net_setup_for(
+    node: &str,
+    firmware: [u8; 3],
+    options: &Options,
+) -> Option<(Message, SocketAddrV4)> {
     let network = options.shared.config().settings.network.clone();
     if !network.wifi_nodes || computers::is_computer_id(node) {
         return None;
@@ -1381,14 +1390,77 @@ fn net_setup_for(node: &str, options: &Options) -> Option<(Message, SocketAddrV4
         warn!("node {node}: can't keep a key for its Wi-Fi link: {e}");
         return None;
     }
+    // Firmware with key slots also takes this PC's slot and signing key.
+    let slot = if firmware >= SLOTS_FIRMWARE {
+        own_slot_setup(keys)
+    } else {
+        None
+    };
     Some((
         Message::NetSetup {
             key,
             address,
             port: network.port,
+            slot,
         },
         target,
     ))
+}
+
+/// This server's slot and the public half of this PC's firmware signing
+/// key, for `NET_SETUP`. `None` (warned once) if there's no key to send.
+fn own_slot_setup(keys: &KeyStore) -> Option<NetSetupSlot> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let public = signing::default_dir().and_then(|dir| signing::public_key(&dir));
+    match public {
+        Some(public) => Some(NetSetupSlot {
+            slot: keys.own_slot(),
+            signing_key: Box::new(public),
+        }),
+        None => {
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                warn!(
+                    "no firmware signing key on this PC; nodes are set up without a key slot \
+                     for it"
+                );
+            }
+            None
+        }
+    }
+}
+
+/// A node's key slots as one line: slot number then `U` in use, `X` disabled,
+/// `-` empty (never a fingerprint).
+fn slot_summary(slots: &[SlotInfo]) -> String {
+    slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let state = match s.state {
+                0 => '-',
+                1 => 'U',
+                2 => 'X',
+                _ => '?',
+            };
+            format!("{i}{state}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a `SLOT_RESULT` status means (protocol §20.4).
+fn slot_status_text(status: u8) -> &'static str {
+    match status {
+        0 => "done",
+        1 => "malformed request",
+        2 => "same key as when it was disabled",
+        3 => "would leave no slot in use",
+        4 => "invalid key",
+        5 => "not in use",
+        6 => "couldn't store it",
+        7 => "out of memory",
+        _ => "unknown answer",
+    }
 }
 
 /// Carries out what a node's firmware update asks: sends its messages and
@@ -1514,6 +1586,7 @@ fn run_session(
     // Checked now and then, not only at HELLO: the owner may turn Wi-Fi
     // nodes on while this node is plugged in.
     let mut can_net_setup = false;
+    let mut node_firmware = [0u8; 3];
     let mut next_net_setup = Instant::now();
     let mut last_frame = Instant::now();
     // A firmware update being sent (docs/ota.md), alongside everything else.
@@ -1542,7 +1615,7 @@ fn run_session(
             break Err("nothing from it over Wi-Fi for 5 s".into());
         }
         if can_net_setup && !net_setup_sent && now >= next_net_setup {
-            if let Some((setup, target)) = net_setup_for(node, options) {
+            if let Some((setup, target)) = net_setup_for(node, node_firmware, options) {
                 info!("node {node}: setting up its Wi-Fi link to {target}");
                 let _ = outputs.send(setup);
                 net_setup_sent = true;
@@ -1551,7 +1624,12 @@ fn run_session(
             next_net_setup = now + NET_SETUP_CHECK;
         }
         if update.is_none() {
-            if let Some(request) = options.shared.take_update_request(node) {
+            if let Some(mut request) = options.shared.take_update_request(node) {
+                // Firmware with key slots checks the slot named; this
+                // server's own slot is the one its signing key is in.
+                if request.signature.is_some() && node_firmware >= SLOTS_FIRMWARE {
+                    request.slot = options.keys.as_ref().map(|keys| keys.own_slot());
+                }
                 info!(
                     "node {node}: sending firmware {} ({} bytes, {})",
                     request.version_text(),
@@ -1797,6 +1875,7 @@ fn run_session(
                 if !can_get_reports {
                     warn!("node {node}: firmware before 0.5 can't read reports; update it");
                 }
+                node_firmware = hello.firmware;
                 can_net_setup = !wifi && hello.firmware >= NET_SETUP_FIRMWARE;
                 next_net_setup = Instant::now();
                 if !computer {
@@ -1815,6 +1894,25 @@ fn run_session(
                     info!("node {node}: Wi-Fi link setup refused (status {status})");
                 }
             }
+            Ok(Message::Slots { link_slot, slots }) => {
+                debug!(
+                    "node {node}: key slots {} (this link on {})",
+                    slot_summary(&slots[..]),
+                    if link_slot == SLOT_USB {
+                        "USB".to_owned()
+                    } else {
+                        format!("slot {link_slot}")
+                    }
+                );
+            }
+            Ok(Message::SlotResult {
+                slot,
+                status,
+                counter,
+            }) => info!(
+                "node {node}: key slot {slot}: {} (status {status}, change {counter})",
+                slot_status_text(status)
+            ),
             Ok(Message::WifiSetupDone { status }) => match status {
                 0 => info!("node {node}: Wi-Fi network stored; joining"),
                 _ => info!("node {node}: Wi-Fi network refused (status {status})"),
@@ -2481,7 +2579,7 @@ fn update_wifi_listener(
                 let store = keys_for_beacon;
                 match blueteeth::discovery::Beaconer::spawn(
                     stop.clone(),
-                    move || blueteeth::discovery::store_keys(&store),
+                    move || blueteeth::discovery::store_beacon_keys(&store),
                     network.port,
                 ) {
                     Ok(handle) => {

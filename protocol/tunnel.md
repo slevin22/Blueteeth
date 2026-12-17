@@ -1155,10 +1155,10 @@ bytes: the node's key for that slot, used as §8's node key), a **signing public
 bytes, SEC1 uncompressed P-256: the key that slot's updates are signed with, §9.1), a change
 counter (u32, +1 at every change to that slot), who made the last change (a slot number, or
 `0xFE` for USB), and, for a disabled slot, the first 8 bytes of SHA-256 of the link key it had
-(the key itself is wiped). On the server side a slot is a 32-byte **slot secret** and a signing
-key pair; the node's link key for slot *s* is HMAC-SHA256(slot secret, `blueteeth node key` ‖
-node serial), the serial as in §8's hello (16 ASCII characters), so a link key read out of one
-node opens no other.
+(the key itself is wiped). On the server side a slot is a signing key
+pair and, for each node, that node's link key for the slot: 32 random bytes made when the slot is
+filled on that node, never derived from the serial (a USB device giving a real node's serial must
+never be handed that node's key, §8), so a link key read out of one node opens no other.
 
 **Stored** as one flash record per slot (BTstack TLV tags `BTs0`–`BTs7`, on both boards, as the
 §8 key is), written whole; a record that doesn't parse reads as empty.
@@ -1249,6 +1249,17 @@ slot in use, the built-in key doesn't verify). The signed message is unchanged.
 
 ### 20.6 Test vectors
 
-`protocol/slot-vectors.txt` (read by the firmware host tests and the service's Rust tests):
-node link keys from a slot secret and serial, version 3 session keys, version 2 beacons, and
-`SLOT_SET`/`SLOTS` payloads. All hex.
+`protocol/slot-vectors.txt` is read by the firmware host tests (mbedtls) and the service's Rust
+tests; both must pass from the same file. One item per line, fields separated by spaces, blank
+lines and lines starting with `#` ignored. Hex is lower case; a serial is its 16 ASCII
+characters; addresses are `a.b.c.d`; ports, timestamps and slots are decimal.
+
+- `v3keys <link key> <node nonce> <service nonce> <shared> <node public> <service public> <slot> <n2s> <s2n>`:
+  the session keys of 20.2 for these inputs (32, 16, 16, 32, 32, 32 bytes, slot 0-7), 32 bytes
+  each. The inputs are 8.1's (RFC 7748's keys), with slots 3 and 0.
+- `beacon2 <serial> <link key> <slot> <a.b.c.d> <port> <timestamp> <nonce> <beacon>`: a 40-byte
+  version 2 beacon (20.3) a node holding that link key in that slot accepts, with exactly these
+  fields (nonce 8 bytes); the service's encoder makes exactly these bytes.
+- `reject2 <serial> <link key> <slot> <beacon>`: a datagram a node holding that link key in that
+  slot refuses: a changed tag byte, a changed slot byte (tag left), version byte 1 on 40 bytes,
+  39 bytes, and a correctly tagged beacon naming slot 8.

@@ -446,6 +446,8 @@ impl Shared {
                 image,
                 signature,
                 older: going_back,
+                // The service's own slot is filled in where it sends.
+                slot: None,
             },
         );
         Ok(version)

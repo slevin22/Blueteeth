@@ -1216,6 +1216,7 @@ mod tests {
                 key: NodeKey::from_bytes([1; 32]),
                 address: std::net::Ipv4Addr::new(10, 0, 0, 1),
                 port: 47130,
+                slot: None,
             },
             Message::UpdateEnd,
             Message::BondsGet,

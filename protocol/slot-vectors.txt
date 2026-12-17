@@ -1,0 +1,29 @@
+# Blueteeth key-slot vectors (protocol/tunnel.md §20.6). All values are hex except
+# serials (16 ASCII characters), addresses (a.b.c.d), ports, timestamps and slots (decimal).
+# Computed by the service's Rust code, checked independently by the firmware tests (mbedtls).
+#
+# v3keys <link key> <node nonce> <service nonce> <shared> <node public> <service public> <slot> <n2s> <s2n>
+#     Link version 3 session keys (§20.2): n2s/s2n = HMAC-SHA256(link key, label || node nonce ||
+#     service nonce || shared || node public || service public || slot byte), labels
+#     "blueteeth v3 n2s" / "blueteeth v3 s2n". Inputs are §8.1's (RFC 7748 keys), plus the slot.
+# beacon2 <serial> <link key> <slot> <a.b.c.d> <port> <timestamp> <nonce> <beacon>
+#     A version 2 beacon (§20.3, 40 bytes) that must be accepted with exactly these fields.
+#     K_disc = HMAC-SHA256(link key, "blueteeth discovery"); tag = first 16 bytes of
+#     HMAC-SHA256(K_disc, serial || beacon[0..24]).
+# reject2 <serial> <link key> <slot> <beacon>
+#     A datagram a node holding this link key in this slot must refuse.
+
+v3keys 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0 b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0 4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742 8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f 3 9ba6bacaf43aceee1c78623bba5555e22a18068d0129d625129141af7ff98cbd 56da00ed532224383007cf7a08a93126b7ffccb989408b5aebc22ec2ee5f68d3
+v3keys 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0 b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0 4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742 8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f 0 8c64e37d6dfe0b8352bc6e99c12c654cb3c3a43db83e93165f7005264d1d4475 9f85faba2fe0ff22df5f30beb33ed44f2c3f2e0fbf32584e6b9ee3750b1a1110
+beacon2 E6614C311B7A8B2C 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 3 192.168.1.20 47130 1781596800 0102030405060708 524d424202031ab8c0a801148002316a0102030405060708f3845ee0ebf5a19ca121d672c872fe1d
+beacon2 0000000000000001 1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100 7 10.0.0.5 65535 4294967295 ffeeddccbbaa9988 524d42420207ffff0a000005ffffffffffeeddccbbaa9988919be336819cf433d78206d39d5a4db6
+# tag byte changed
+reject2 E6614C311B7A8B2C 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 3 524d424202031ab8c0a801148002316a0102030405060708f3845ee0ebf5a19ca121d672c872fe1c
+# slot byte changed, tag left
+reject2 E6614C311B7A8B2C 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 3 524d424202041ab8c0a801148002316a0102030405060708f3845ee0ebf5a19ca121d672c872fe1d
+# version 1 with 40 bytes
+reject2 E6614C311B7A8B2C 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 3 524d424201031ab8c0a801148002316a0102030405060708f3845ee0ebf5a19ca121d672c872fe1d
+# 39 bytes
+reject2 E6614C311B7A8B2C 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 3 524d424202031ab8c0a801148002316a0102030405060708f3845ee0ebf5a19ca121d672c872fe
+# slot 8, correctly tagged
+reject2 E6614C311B7A8B2C 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 3 524d424202081ab8c0a801148002316a0102030405060708538d010aac71e2c0621e0e36933722d5

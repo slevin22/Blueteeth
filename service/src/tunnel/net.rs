@@ -71,12 +71,17 @@ pub const LINK_VERSION_1: u8 = 1;
 /// Link version 2: an ephemeral X25519 exchange after the hello, for
 /// forward secrecy. What this code sends as a node.
 pub const LINK_VERSION_2: u8 = 2;
+/// Link version 3 (key slots, protocol/tunnel.md §20.2, firmware 0.12.0):
+/// version 2, with the service's key slot in its answer and in the keys.
+pub const LINK_VERSION_3: u8 = 3;
 /// The link version this code sends.
 pub const LINK_VERSION: u8 = LINK_VERSION_2;
 /// An X25519 public key, sent after a version 2 hello and in the answer.
 pub const PUBLIC_LEN: usize = 32;
 /// The service's answer to a version 2 hello: its nonce and public key.
 pub const ANSWER_V2_LEN: usize = NONCE_LEN + PUBLIC_LEN;
+/// ...and to a version 3 hello: then its key slot.
+pub const ANSWER_V3_LEN: usize = ANSWER_V2_LEN + 1;
 /// A node's serial in its hello: its USB serial number, ASCII hex.
 pub const SERIAL_LEN: usize = 16;
 /// Each side's nonce.
@@ -108,6 +113,9 @@ const LABEL_SERVICE_TO_NODE: &[u8] = b"roamba s2n";
 /// ...and link version 2.
 const LABEL_V2_NODE_TO_SERVICE: &[u8] = b"roamba v2 n2s";
 const LABEL_V2_SERVICE_TO_NODE: &[u8] = b"roamba v2 s2n";
+/// ...and link version 3.
+const LABEL_V3_NODE_TO_SERVICE: &[u8] = b"blueteeth v3 n2s";
+const LABEL_V3_SERVICE_TO_NODE: &[u8] = b"blueteeth v3 s2n";
 
 /// Reads return at least this often, as on USB, so callers' deadlines are kept.
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
@@ -139,7 +147,7 @@ pub enum NetError {
     #[error("not a Blueteeth node (bad hello)")]
     BadMagic,
     /// The hello's link version isn't one this code speaks.
-    #[error("link version {0} isn't supported (this service speaks 1 and 2)")]
+    #[error("link version {0} isn't supported (this service speaks 1, 2 and 3)")]
     BadVersion(u8),
     /// The hello's serial isn't ASCII letters and digits.
     #[error("the hello's serial isn't valid")]
@@ -246,6 +254,8 @@ pub struct Incoming {
     key: NodeKey,
     peer: SocketAddr,
     proven: Option<OnProven>,
+    /// This service's key slot, sent in a version 3 answer (§20.2).
+    slot: u8,
 }
 
 /// What the listener does with a connection that starts with
@@ -424,7 +434,7 @@ pub fn parse_hello(bytes: &[u8; HELLO_LEN]) -> Result<NodeHello, NetError> {
         return Err(NetError::BadMagic);
     }
     let (version, rest) = rest.split_at(1);
-    if version[0] != LINK_VERSION_1 && version[0] != LINK_VERSION_2 {
+    if !matches!(version[0], LINK_VERSION_1 | LINK_VERSION_2 | LINK_VERSION_3) {
         return Err(NetError::BadVersion(version[0]));
     }
     let (serial, nonce) = rest.split_at(SERIAL_LEN);
@@ -453,7 +463,7 @@ pub fn encode_hello(
     if serial.len() != SERIAL_LEN || !serial.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(NetError::BadSerial);
     }
-    if version != LINK_VERSION_1 && version != LINK_VERSION_2 {
+    if !matches!(version, LINK_VERSION_1 | LINK_VERSION_2 | LINK_VERSION_3) {
         return Err(NetError::BadVersion(version));
     }
     let mut hello = [0; HELLO_LEN];
@@ -502,6 +512,34 @@ impl SessionKeys {
         Self {
             node_to_service: session_key(key, LABEL_V2_NODE_TO_SERVICE, &parts),
             service_to_node: session_key(key, LABEL_V2_SERVICE_TO_NODE, &parts),
+        }
+    }
+
+    /// Both session keys for link version 3 (§20.2): as version 2, with the
+    /// slot's link key, the slot number after the service's public key, and
+    /// the labels `blueteeth v3 n2s` and `blueteeth v3 s2n`.
+    #[must_use]
+    pub fn derive_v3(
+        key: &NodeKey,
+        node_nonce: &[u8; NONCE_LEN],
+        service_nonce: &[u8; NONCE_LEN],
+        shared: &[u8; 32],
+        node_public: &[u8; PUBLIC_LEN],
+        service_public: &[u8; PUBLIC_LEN],
+        slot: u8,
+    ) -> Self {
+        let slot = [slot];
+        let parts: [&[u8]; 6] = [
+            node_nonce,
+            service_nonce,
+            shared,
+            node_public,
+            service_public,
+            &slot,
+        ];
+        Self {
+            node_to_service: session_key(key, LABEL_V3_NODE_TO_SERVICE, &parts),
+            service_to_node: session_key(key, LABEL_V3_SERVICE_TO_NODE, &parts),
         }
     }
 
@@ -834,7 +872,15 @@ impl Incoming {
             key,
             peer,
             proven: None,
+            slot: 0,
         }
+    }
+
+    /// The key slot this service answers a version 3 hello with (§20.2).
+    #[must_use]
+    pub fn with_slot(mut self, slot: u8) -> Self {
+        self.slot = slot;
+        self
     }
 
     /// Runs `proven` once the node's first record opens (it has proved it
@@ -881,6 +927,22 @@ impl Incoming {
             // A version 2 hello whose public key wasn't read: never keys
             // without the exchange.
             (version, None) => return Err(NetError::BadVersion(version)),
+            (LINK_VERSION_3, Some(node_public)) => {
+                let ephemeral = Ephemeral::generate()?;
+                let service_public = *ephemeral.public();
+                let shared = ephemeral.agree(&node_public)?;
+                answer.extend_from_slice(&service_public);
+                answer.push(self.slot);
+                SessionKeys::derive_v3(
+                    &self.key,
+                    &self.hello.nonce,
+                    &service_nonce,
+                    &shared,
+                    &node_public,
+                    &service_public,
+                    self.slot,
+                )
+            }
             (_, Some(node_public)) => {
                 let ephemeral = Ephemeral::generate()?;
                 let service_public = *ephemeral.public();
@@ -1055,7 +1117,7 @@ fn greet(
         return;
     }
     let read_public = |stream: &mut TcpStream, mut hello: NodeHello| {
-        if hello.version == LINK_VERSION_2 {
+        if hello.version == LINK_VERSION_2 || hello.version == LINK_VERSION_3 {
             let mut public = [0; PUBLIC_LEN];
             read_exact_by(stream, &mut public, deadline)?;
             hello.public = Some(public);
@@ -1109,7 +1171,20 @@ fn greet(
         );
         return;
     }
-    let speaks_v2 = keys.speaks_v2(&hello.serial);
+    let seen = keys.link_version_seen(&hello.serial);
+    if seen == LINK_VERSION_3 && hello.version < LINK_VERSION_3 && !computer {
+        warn_refused(
+            peer.ip(),
+            &format!(
+                "Wi-Fi connection from {peer} as node {}: link version {} refused, the node has \
+                 spoken version 3 (if its firmware was put back to before 0.12.0, plug it in \
+                 by USB and set it up again)",
+                hello.serial, hello.version
+            ),
+        );
+        return;
+    }
+    let speaks_v2 = seen >= LINK_VERSION_2;
     if hello.version == LINK_VERSION_1 && speaks_v2 {
         warn_refused(
             peer.ip(),
@@ -1127,8 +1202,17 @@ fn greet(
         hello.serial, hello.version
     );
     let (serial, version) = (hello.serial.clone(), hello.version);
-    let mut incoming = Incoming::new(stream, hello, key, peer);
-    if version == LINK_VERSION_2 && !computer && !speaks_v2 {
+    let mut incoming = Incoming::new(stream, hello, key, peer).with_slot(keys.own_slot());
+    if version == LINK_VERSION_3 && !computer && seen < LINK_VERSION_3 {
+        let keys = keys.clone();
+        incoming = incoming.when_proven(Box::new(move || match keys.mark_speaks_v3(&serial) {
+            Ok(()) => log::info!(
+                "node {serial}: speaks link version 3 (key slots); lower versions are refused \
+                 from it from now on"
+            ),
+            Err(e) => warn!("node {serial}: can't note that it speaks link version 3: {e}"),
+        }));
+    } else if version == LINK_VERSION_2 && !computer && !speaks_v2 {
         let keys = keys.clone();
         incoming = incoming.when_proven(Box::new(move || match keys.mark_speaks_v2(&serial) {
             Ok(()) => log::info!(
@@ -1602,15 +1686,21 @@ mod tests {
         let v2 = encode_hello(LINK_VERSION_2, "E6614C311B7A8B2C", &nonce).unwrap();
         assert_eq!(&v2[..5], b"RMBA\x02");
         assert_eq!(parse_hello(&v2).unwrap().version, 2);
-        assert!(encode_hello(3, "E6614C311B7A8B2C", &nonce).is_err());
+        assert_eq!(
+            parse_hello(&encode_hello(LINK_VERSION_3, "E6614C311B7A8B2C", &nonce).unwrap())
+                .unwrap()
+                .version,
+            3
+        );
+        assert!(encode_hello(4, "E6614C311B7A8B2C", &nonce).is_err());
         assert!(!format!("{hello:?}").contains("09"), "no nonce in Debug");
 
         let mut bad = bytes;
         bad[0] = b'X';
         assert!(matches!(parse_hello(&bad), Err(NetError::BadMagic)));
         let mut bad = bytes;
-        bad[4] = 3;
-        assert!(matches!(parse_hello(&bad), Err(NetError::BadVersion(3))));
+        bad[4] = 4;
+        assert!(matches!(parse_hello(&bad), Err(NetError::BadVersion(4))));
         let mut bad = bytes;
         bad[7] = b'/';
         assert!(matches!(parse_hello(&bad), Err(NetError::BadSerial)));
@@ -1683,5 +1773,43 @@ mod tests {
         if let Some(ip) = lan_ipv4() {
             assert!(!ip.is_loopback());
         }
+    }
+
+    /// Link version 3 session keys against protocol/slot-vectors.txt (the
+    /// firmware tests read the same file).
+    #[test]
+    fn version_3_keys_match_the_slot_vectors() {
+        let mut seen = 0;
+        for line in include_str!("../../../protocol/slot-vectors.txt").lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if let ["v3keys", key, node_nonce, service_nonce, shared, node_public, service_public, slot, n2s, s2n] =
+                fields.as_slice()
+            {
+                let slot: u8 = slot.parse().unwrap();
+                let keys = SessionKeys::derive_v3(
+                    &NodeKey::from_bytes(bytes32(key)),
+                    &hex(node_nonce).try_into().unwrap(),
+                    &hex(service_nonce).try_into().unwrap(),
+                    &bytes32(shared),
+                    &bytes32(node_public),
+                    &bytes32(service_public),
+                    slot,
+                );
+                assert_eq!(to_hex(keys.node_to_service()), *n2s, "{line}");
+                assert_eq!(to_hex(keys.service_to_node()), *s2n, "{line}");
+                let other = SessionKeys::derive_v3(
+                    &NodeKey::from_bytes(bytes32(key)),
+                    &hex(node_nonce).try_into().unwrap(),
+                    &hex(service_nonce).try_into().unwrap(),
+                    &bytes32(shared),
+                    &bytes32(node_public),
+                    &bytes32(service_public),
+                    slot ^ 1,
+                );
+                assert_ne!(other.node_to_service(), keys.node_to_service());
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 2);
     }
 }

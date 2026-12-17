@@ -1,7 +1,7 @@
 /*
  * Unit tests for beacon (protocol/tunnel.md §18), against the shared vectors
  * in protocol/discovery-vectors.txt (path in BEACON_VECTORS_PATH, set by
- * CMake). The service's Rust beacon code is tested against the same file.
+ * CMake) and, for version 2 beacons, protocol/slot-vectors.txt (SLOT_VECTORS_PATH). The service's Rust beacon code is tested against the same file.
  *
  * The firmware makes its HMACs with mbedtls, which isn't built on the host:
  * this test has its own small SHA-256 (FIPS 180-4) and HMAC (RFC 2104),
@@ -271,6 +271,62 @@ static void test_vectors(void)
     CHECK(rejects >= 10);
 }
 
+// protocol/slot-vectors.txt: version 2 beacons (§20.3) accepted with these fields, and
+// datagrams a node holding the key in that slot must refuse.
+static void test_slot_vectors(void)
+{
+    FILE *file = fopen(SLOT_VECTORS_PATH, "r");
+    if (file == NULL) {
+        printf("  can't open %s\n", SLOT_VECTORS_PATH);
+        CHECK(false);
+        return;
+    }
+    char line[1024];
+    int  beacons = 0, rejects = 0;
+    while (fgets(line, sizeof line, file) != NULL) {
+        char          kind[16], serial[64], key_hex[80], address[32], nonce_hex[32], hex[256];
+        unsigned      slot = 0, port = 0;
+        unsigned long timestamp = 0;
+        uint8_t       key[32], data[128], nonce[8];
+        beacon_t      beacon;
+        if (line[0] == '#' || sscanf(line, "%15s", kind) != 1) {
+            continue;
+        }
+        if (strcmp(kind, "beacon2") == 0) {
+            CHECK(sscanf(line, "%*s %63s %79s %u %31s %u %lu %31s %255s", serial, key_hex, &slot,
+                         address, &port, &timestamp, nonce_hex, hex) == 8);
+            from_hex(key_hex, key, sizeof key);
+            from_hex(nonce_hex, nonce, sizeof nonce);
+            size_t   length = from_hex(hex, data, sizeof data);
+            unsigned a, b, c, d;
+            CHECK(sscanf(address, "%u.%u.%u.%u", &a, &b, &c, &d) == 4);
+            CHECK(length == BEACON_SIZE_2);
+            CHECK(node_accepts(serial, key, data, length, &beacon));
+            CHECK(beacon.version == BEACON_VERSION_2);
+            CHECK(beacon.slot == slot);
+            CHECK(beacon.address[0] == a && beacon.address[1] == b && beacon.address[2] == c &&
+                  beacon.address[3] == d);
+            CHECK(beacon.port == port);
+            CHECK(beacon.timestamp == (uint32_t)timestamp);
+            CHECK(memcmp(beacon.nonce, nonce, sizeof nonce) == 0);
+            beacons++;
+        } else if (strcmp(kind, "reject2") == 0) {
+            CHECK(sscanf(line, "%*s %63s %79s %u %255s", serial, key_hex, &slot, hex) == 4);
+            from_hex(key_hex, key, sizeof key);
+            size_t length = from_hex(hex, data, sizeof data);
+            // The node checks only the slot it holds the key in, so a beacon naming another
+            // slot is refused too, whatever its tag.
+            bool accepted = node_accepts(serial, key, data, length, &beacon) &&
+                            beacon.version == BEACON_VERSION_2 && beacon.slot == slot;
+            CHECK(!accepted);
+            rejects++;
+        }
+    }
+    fclose(file);
+    CHECK(beacons == 2);
+    CHECK(rejects == 5);
+}
+
 static void test_replay(void)
 {
     beacon_replay_t last;
@@ -321,6 +377,7 @@ int main(void)
 {
     RUN_TEST(test_sha256_known_answers);
     RUN_TEST(test_vectors);
+    RUN_TEST(test_slot_vectors);
     RUN_TEST(test_replay);
     RUN_TEST(test_old_replay_gives_way);
     RUN_TEST(test_parse_rejects_null_and_sizes);

@@ -36,19 +36,20 @@ Each node keeps a small, fixed number of **key slots**: **8** (owner, 2026-12-17
 number of keys, so nodes aren't loaded too heavily; 8 approved the same day). The cluster has the same 8
 slots. Each slot is either **empty**, **in use** or **disabled**.
 
-- **What a slot holds, cluster side:** a 32-byte **slot secret** and an ECDSA P-256 **signing
-  key**. A server is given one slot; it keeps that slot's secret and signing key and nothing
-  of the other slots.
-- **What a slot holds, on a node:** the node's **link key for that slot**,
-  HMAC-SHA256(slot secret, `blueteeth node key` ‖ node serial), and the slot's **signing public
-  key** (65 bytes). Per node, so a link key read out of one node opens no other node. About
+- **What a slot holds, cluster side:** an ECDSA P-256 **signing key** and, per node, that
+  node's **link key for the slot**. A server is given one slot; it keeps that slot's signing
+  key and link keys and nothing of the other slots.
+- **What a slot holds, on a node:** the node's **link key for that slot**, 32 random bytes
+  made when the slot is filled (not derived from the serial: a USB device giving a real
+  node's serial must never be handed that node's key, as today), and the slot's **signing
+  public key** (65 bytes). Per node, so a link key read out of one node opens no other node. About
   100 bytes a slot, 800 bytes for all 8, in the same flash record as today's key.
 - **More servers than slots:** servers **share a slot** (the owner's rule). The cluster
   gives a new server an empty slot while there is one, and after that the slot with the
-  fewest servers. Slot-mates hold the same secret and signing key.
+  fewest servers. Slot-mates hold the same signing key and link keys (shared among them only).
 - **Why it works for revoking (the owner's point):** a compromised slot is disabled on every
   node by servers on *other* slots, which still reach every node. The servers that shared
-  the disabled slot are then **rotated**: given a fresh secret and signing key in a free slot
+  the disabled slot are then **rotated**: given a fresh signing key and new link keys in a free slot
   (or the same slot number, refilled), which the others push to every node.
 - **First slot:** a node's first key comes over USB as today (`NET_SETUP`), into slot 0. The
   signing key built into the firmware is slot 0's at first. The node's current key and the PC's
@@ -103,11 +104,11 @@ manage every slot.
 
 ## Membership and trust
 
-- **What every member holds:** its own slot's secret and signing key, the per-pair link keys
+- **What every member holds:** its own slot's signing key and node link keys, the per-pair link keys
   to each other member, and the cluster's shared data: the bonds master copy and the shared
   Bluetooth address with its keys (every node needs these to recognise devices, so every
   server sees them; they're Bluetooth secrets, not keys that control nodes).
-- **What no member holds:** another slot's secret or signing key.
+- **What no member holds:** another slot's signing key or link keys.
 - **Joining** reuses the join exchange of §19.1 (100-bit one-use code, X25519, proofs), with
   clearer steps in the window:
   1. On **any server already in the cluster**: Network → Servers → "Add a server"
@@ -226,8 +227,8 @@ every item it holds that the others don't, instead of reviving them; the window 
 - Shared secrets (pairings, the shared Bluetooth address and its keys) are items whose values
   go to `shared-secrets.json` in the secrets folder instead, with its permissions. They travel
   only over the encrypted links and are never logged, as today.
-- Each server's slot secret and signing key, and its link keys to the others, are never
-  shared and stay in the secrets folder as today.
+- Each server's slot signing key and node link keys (shared only with its slot-mates), and its
+  link keys to the other servers, stay in the secrets folder as today.
 - The first time the new service runs, today's `config.toml`, `device-names.toml`, `bonds.bin`
   and `identity.bin` become the starting table (stamped with that moment), and the old files are
   kept as they are, unused, for going back.

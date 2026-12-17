@@ -95,6 +95,11 @@ pub mod kind {
     pub const DEV_DROPPED: u8 = 0x4C;
     pub const UNKNOWN_DEVICE: u8 = 0x4D;
     pub const UNKNOWN_ANSWER: u8 = 0x4E;
+    pub const SLOTS_GET: u8 = 0x90;
+    pub const SLOTS: u8 = 0x91;
+    pub const SLOT_SET: u8 = 0x92;
+    pub const SLOT_DISABLE: u8 = 0x93;
+    pub const SLOT_RESULT: u8 = 0x94;
     pub const NODE_SETTINGS: u8 = 0x7F;
 }
 
@@ -413,6 +418,109 @@ pub struct NodeSetting {
     pub value: Vec<u8>,
 }
 
+/// How many key slots a node has (`protocol/tunnel.md` §20).
+pub const SLOT_COUNT: usize = 8;
+/// The "slot" number for USB in `SLOTS` (the link's slot, `changed_by`).
+pub const SLOT_USB: u8 = 0xFE;
+
+/// One key slot as a node reports it in `SLOTS` (§20.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotInfo {
+    /// 0 empty, 1 in use, 2 disabled.
+    pub state: u8,
+    /// How many times the slot has changed.
+    pub counter: u32,
+    /// The slot that made the last change, or [`SLOT_USB`].
+    pub changed_by: u8,
+    /// The first 8 bytes of SHA-256 of the link key.
+    pub link_fingerprint: [u8; 8],
+    /// The first 8 bytes of SHA-256 of the signing key.
+    pub signing_fingerprint: [u8; 8],
+}
+
+impl SlotInfo {
+    /// An empty slot.
+    pub const EMPTY: Self = Self {
+        state: 0,
+        counter: 0,
+        changed_by: 0,
+        link_fingerprint: [0; 8],
+        signing_fingerprint: [0; 8],
+    };
+}
+
+/// The slot part of a `NET_SETUP` (§20.1): the slot number and that slot's
+/// signing public key. `Debug` doesn't show the key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NetSetupSlot {
+    /// The slot to fill, 0 to 7.
+    pub slot: u8,
+    /// The slot's signing public key (SEC1 uncompressed P-256).
+    pub signing_key: Box<[u8; 65]>,
+}
+
+impl fmt::Debug for NetSetupSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NetSetupSlot")
+            .field("slot", &self.slot)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The keys of a `SLOT_SET`: a link key (32 bytes) then a signing public
+/// key (65 bytes). `Debug` doesn't show them, and they are overwritten with
+/// zeros when this is dropped.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SlotKeys([u8; SLOT_KEYS_LEN]);
+
+/// A link key's length.
+const SLOT_LINK_KEY_LEN: usize = 32;
+/// A signing public key's length (uncompressed P-256 point).
+const SLOT_SIGNING_KEY_LEN: usize = 65;
+const SLOT_KEYS_LEN: usize = SLOT_LINK_KEY_LEN + SLOT_SIGNING_KEY_LEN;
+
+impl SlotKeys {
+    /// Keys from a link key and a signing public key.
+    #[must_use]
+    pub fn new(link_key: [u8; SLOT_LINK_KEY_LEN], signing_key: [u8; SLOT_SIGNING_KEY_LEN]) -> Self {
+        let mut bytes = [0u8; SLOT_KEYS_LEN];
+        bytes[..SLOT_LINK_KEY_LEN].copy_from_slice(&link_key);
+        bytes[SLOT_LINK_KEY_LEN..].copy_from_slice(&signing_key);
+        Self(bytes)
+    }
+
+    /// Both keys as sent: link key then signing key. Never log them.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; SLOT_KEYS_LEN] {
+        &self.0
+    }
+
+    /// The link key. Never log it.
+    #[must_use]
+    pub fn link_key(&self) -> &[u8] {
+        &self.0[..SLOT_LINK_KEY_LEN]
+    }
+
+    /// The signing public key.
+    #[must_use]
+    pub fn signing_key(&self) -> &[u8] {
+        &self.0[SLOT_LINK_KEY_LEN..]
+    }
+}
+
+impl fmt::Debug for SlotKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SlotKeys(..)")
+    }
+}
+
+impl Drop for SlotKeys {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
 /// A message (§4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -507,6 +615,9 @@ pub enum Message {
         address: Ipv4Addr,
         /// The TCP port the service listens on.
         port: u16,
+        /// Firmware 0.12.0 and later: the slot to fill and its signing
+        /// public key (§20.1); `None` is the 38-byte form (slot 0).
+        slot: Option<NetSetupSlot>,
     },
     /// Node → service: the answer to `NET_SETUP`.
     NetSetupDone {
@@ -554,6 +665,9 @@ pub enum Message {
         /// (bit 0) after the signature, for firmware 0.11.25 and later
         /// (docs/ota.md §9). Sent only when set, and only with a signature.
         older: bool,
+        /// Firmware 0.12.0 and later: the key slot whose signing key made the
+        /// signature (§20.5). Sent only with a signature; `None` means slot 0.
+        slot: Option<u8>,
     },
     /// Node → service: the answer to `UPDATE_BEGIN`.
     UpdateReady {
@@ -727,6 +841,36 @@ pub enum Message {
         /// 0 stored and applied, 1 stored (applies when Bluetooth is
         /// switched on), 2 malformed, 3 busy pairing.
         status: u8,
+    },
+    /// Service → node: ask for `SLOTS` (§20.4).
+    SlotsGet,
+    /// Node → service: the node's key slots (§20.4).
+    Slots {
+        /// The slot the link uses, or [`SLOT_USB`] over USB.
+        link_slot: u8,
+        /// All [`SLOT_COUNT`] slots, in order.
+        slots: Box<[SlotInfo; SLOT_COUNT]>,
+    },
+    /// Service → node: fill a slot with keys (§20.4). KEYS: never log.
+    SlotSet {
+        /// The slot, 0 to 7.
+        slot: u8,
+        /// The link key and signing public key.
+        keys: Box<SlotKeys>,
+    },
+    /// Service → node: disable a slot (§20.4).
+    SlotDisable {
+        /// The slot, 0 to 7.
+        slot: u8,
+    },
+    /// Node → service: the answer to `SLOT_SET` or `SLOT_DISABLE` (§20.4).
+    SlotResult {
+        /// The slot asked about.
+        slot: u8,
+        /// 0 done, 1 to 7 as in §20.4.
+        status: u8,
+        /// The slot's counter after the change.
+        counter: u32,
     },
     /// Service → node: who decides which node connects an LE device
     /// (firmware 0.11, §14): 0 the node (first come), 1 the service.
@@ -1216,6 +1360,11 @@ impl Message {
             Self::IdentityRecord(_) => kind::IDENTITY_RECORD,
             Self::IdentityPush(_) => kind::IDENTITY_PUSH,
             Self::IdentityPushed { .. } => kind::IDENTITY_PUSHED,
+            Self::SlotsGet => kind::SLOTS_GET,
+            Self::Slots { .. } => kind::SLOTS,
+            Self::SlotSet { .. } => kind::SLOT_SET,
+            Self::SlotDisable { .. } => kind::SLOT_DISABLE,
+            Self::SlotResult { .. } => kind::SLOT_RESULT,
             Self::DevDrop { .. } => kind::DEV_DROP,
             Self::DevDropped { .. } => kind::DEV_DROPPED,
             Self::UnknownDevice(_) => kind::UNKNOWN_DEVICE,
@@ -1328,6 +1477,14 @@ impl Message {
                 key: NodeKey::from_bytes(c.array::<KEY_LEN>()?),
                 address: Ipv4Addr::from(c.array::<4>()?),
                 port: c.u16()?,
+                slot: if c.bytes.is_empty() {
+                    None
+                } else {
+                    Some(NetSetupSlot {
+                        slot: c.u8()?,
+                        signing_key: Box::new(c.array()?),
+                    })
+                },
             },
             kind::NET_SETUP_DONE => Self::NetSetupDone { status: c.u8()? },
             kind::WIFI_SETUP => {
@@ -1388,6 +1545,11 @@ impl Message {
                     false
                 } else {
                     c.u8()? & 0x01 != 0
+                },
+                slot: if c.bytes.is_empty() {
+                    None
+                } else {
+                    Some(c.u8()?)
                 },
             },
             kind::UPDATE_READY => Self::UpdateReady {
@@ -1612,6 +1774,34 @@ impl Message {
                 }
             }
             kind::IDENTITY_PUSHED => Self::IdentityPushed { status: c.u8()? },
+            kind::SLOTS_GET => Self::SlotsGet,
+            kind::SLOTS => {
+                let link_slot = c.u8()?;
+                let mut slots = [SlotInfo::EMPTY; SLOT_COUNT];
+                for slot in &mut slots {
+                    *slot = SlotInfo {
+                        state: c.u8()?,
+                        counter: c.u32()?,
+                        changed_by: c.u8()?,
+                        link_fingerprint: c.array()?,
+                        signing_fingerprint: c.array()?,
+                    };
+                }
+                Self::Slots {
+                    link_slot,
+                    slots: Box::new(slots),
+                }
+            }
+            kind::SLOT_SET => Self::SlotSet {
+                slot: c.u8()?,
+                keys: Box::new(SlotKeys::new(c.array()?, c.array()?)),
+            },
+            kind::SLOT_DISABLE => Self::SlotDisable { slot: c.u8()? },
+            kind::SLOT_RESULT => Self::SlotResult {
+                slot: c.u8()?,
+                status: c.u8()?,
+                counter: c.u32()?,
+            },
             kind::DEV_DROP => Self::DevDrop {
                 address: c.array()?,
             },
@@ -1767,10 +1957,19 @@ impl Message {
                 out.extend_from_slice(&[*code, *frame_type]);
                 out.extend_from_slice(&frame_seq.to_le_bytes());
             }
-            Self::NetSetup { key, address, port } => {
+            Self::NetSetup {
+                key,
+                address,
+                port,
+                slot,
+            } => {
                 out.extend_from_slice(key.as_bytes());
                 out.extend_from_slice(&address.octets());
                 out.extend_from_slice(&port.to_le_bytes());
+                if let Some(slot) = slot {
+                    out.push(slot.slot);
+                    out.extend_from_slice(&*slot.signing_key);
+                }
             }
             Self::NetSetupDone { status } => out.push(*status),
             Self::WifiSetup { ssid, password } => {
@@ -1824,14 +2023,18 @@ impl Message {
                 version,
                 signature,
                 older,
+                slot,
             } => {
                 out.extend_from_slice(&size.to_le_bytes());
                 out.extend_from_slice(sha256);
                 out.extend_from_slice(version);
                 if let Some(signature) = signature {
                     out.extend_from_slice(signature);
-                    if *older {
-                        out.push(0x01);
+                    if *older || slot.is_some() {
+                        out.push(u8::from(*older));
+                        if let Some(slot) = slot {
+                            out.push(*slot);
+                        }
                     }
                 }
             }
@@ -2026,6 +2229,30 @@ impl Message {
             }
             Self::IdentityPush(identity) => out.extend_from_slice(identity.as_bytes()),
             Self::IdentityPushed { status } => out.push(*status),
+            Self::SlotsGet => {}
+            Self::Slots { link_slot, slots } => {
+                out.push(*link_slot);
+                for slot in slots {
+                    out.push(slot.state);
+                    out.extend_from_slice(&slot.counter.to_le_bytes());
+                    out.push(slot.changed_by);
+                    out.extend_from_slice(&slot.link_fingerprint);
+                    out.extend_from_slice(&slot.signing_fingerprint);
+                }
+            }
+            Self::SlotSet { slot, keys } => {
+                out.push(*slot);
+                out.extend_from_slice(keys.as_bytes());
+            }
+            Self::SlotDisable { slot } => out.push(*slot),
+            Self::SlotResult {
+                slot,
+                status,
+                counter,
+            } => {
+                out.extend_from_slice(&[*slot, *status]);
+                out.extend_from_slice(&counter.to_le_bytes());
+            }
             Self::UnknownDevice(device) => {
                 let name_length = u8::try_from(device.name.len())
                     .map_err(|_| invalid(kind, "name over 255 bytes"))?;
@@ -2068,12 +2295,36 @@ mod tests {
             key: NodeKey::from_bytes([0x11; 32]),
             address: Ipv4Addr::new(192, 168, 1, 20),
             port: 47_130,
+            slot: None,
         };
         let payload = setup.encode().unwrap();
         assert_eq!(payload.len(), 38);
         assert_eq!(&payload[32..], &[192, 168, 1, 20, 0x1A, 0xB8]);
         assert_eq!(Message::decode(kind::NET_SETUP, &payload).unwrap(), setup);
         assert!(!format!("{setup:?}").contains("17"), "no key in Debug");
+
+        // With a slot (firmware 0.12.0): 104 bytes, the slot then its key.
+        let with_slot = Message::NetSetup {
+            key: NodeKey::from_bytes([0x11; 32]),
+            address: Ipv4Addr::new(192, 168, 1, 20),
+            port: 47_130,
+            slot: Some(NetSetupSlot {
+                slot: 3,
+                signing_key: Box::new([0x77; 65]),
+            }),
+        };
+        let payload = with_slot.encode().unwrap();
+        assert_eq!(payload.len(), 104);
+        assert_eq!(&payload[..38], &setup.encode().unwrap()[..]);
+        assert_eq!(payload[38], 3);
+        assert_eq!(&payload[39..], &[0x77; 65][..]);
+        assert_eq!(
+            Message::decode(kind::NET_SETUP, &payload).unwrap(),
+            with_slot
+        );
+        assert!(Message::decode(kind::NET_SETUP, &payload[..80]).is_err());
+        let shown = format!("{with_slot:?}");
+        assert!(!shown.contains("17") && !shown.contains("119"), "{shown}");
 
         let status = Message::WifiStatus(WifiStatus {
             configured: true,
@@ -2124,6 +2375,7 @@ mod tests {
             version: [0, 9, 1],
             signature: None,
             older: false,
+            slot: None,
         };
         let payload = begin.encode().unwrap();
         assert_eq!(payload.len(), 39);
@@ -2140,6 +2392,7 @@ mod tests {
             version: [0, 11, 13],
             signature: Some([0x5A; 64]),
             older: false,
+            slot: None,
         };
         let payload = signed.encode().unwrap();
         assert_eq!(payload.len(), 103);
@@ -2160,11 +2413,31 @@ mod tests {
             version: [0, 11, 24],
             signature: Some([0x5A; 64]),
             older: true,
+            slot: None,
         };
         let payload = back.encode().unwrap();
         assert_eq!(payload.len(), 104);
         assert_eq!(payload[103], 0x01);
         assert_eq!(Message::decode(kind::UPDATE_BEGIN, &payload).unwrap(), back);
+        // Signed by a slot (firmware 0.12.0): flags then the slot, 105 bytes.
+        for older in [false, true] {
+            let slotted = Message::UpdateBegin {
+                size: 0x0008_7600,
+                sha256: [0xAB; 32],
+                version: [0, 12, 0],
+                signature: Some([0x5A; 64]),
+                older,
+                slot: Some(5),
+            };
+            let payload = slotted.encode().unwrap();
+            assert_eq!(payload.len(), 105);
+            assert_eq!(payload[103], u8::from(older));
+            assert_eq!(payload[104], 5);
+            assert_eq!(
+                Message::decode(kind::UPDATE_BEGIN, &payload).unwrap(),
+                slotted
+            );
+        }
         assert_eq!(
             Message::decode(kind::UPDATE_READY, &[3, 0x00, 0x04]).unwrap(),
             Message::UpdateReady {
@@ -2795,5 +3068,119 @@ mod tests {
             "c".repeat(31).as_bytes()
         );
         assert_eq!(NodeSetting::room_name("Ki\0tchen").value, b"Kitchen");
+    }
+
+    fn sample_slots() -> [SlotInfo; SLOT_COUNT] {
+        let mut slots = [SlotInfo::EMPTY; SLOT_COUNT];
+        slots[0] = SlotInfo {
+            state: 1,
+            counter: 0x0102_0304,
+            changed_by: SLOT_USB,
+            link_fingerprint: [1, 2, 3, 4, 5, 6, 7, 8],
+            signing_fingerprint: [9, 10, 11, 12, 13, 14, 15, 16],
+        };
+        slots[5] = SlotInfo {
+            state: 2,
+            counter: 7,
+            changed_by: 0,
+            link_fingerprint: [0xA1; 8],
+            signing_fingerprint: [0; 8],
+        };
+        slots
+    }
+
+    #[test]
+    fn slot_messages_round_trip() {
+        let get = Message::SlotsGet;
+        assert_eq!(get.kind(), 0x90);
+        assert!(get.encode().unwrap().is_empty());
+        assert_eq!(Message::decode(kind::SLOTS_GET, &[]).unwrap(), get);
+
+        let slots = Message::Slots {
+            link_slot: 3,
+            slots: Box::new(sample_slots()),
+        };
+        assert_eq!(slots.kind(), 0x91);
+        let payload = slots.encode().unwrap();
+        assert_eq!(payload.len(), 177);
+        assert_eq!(Message::decode(kind::SLOTS, &payload).unwrap(), slots);
+
+        let set = Message::SlotSet {
+            slot: 2,
+            keys: Box::new(SlotKeys::new([0x31; 32], [0x44; 65])),
+        };
+        assert_eq!(set.kind(), 0x92);
+        let payload = set.encode().unwrap();
+        assert_eq!(payload.len(), 98);
+        assert_eq!(payload[0], 2);
+        assert!(payload[1..33].iter().all(|b| *b == 0x31));
+        assert!(payload[33..].iter().all(|b| *b == 0x44));
+        assert_eq!(Message::decode(kind::SLOT_SET, &payload).unwrap(), set);
+        assert!(Message::decode(kind::SLOT_SET, &payload[..97]).is_err());
+
+        let disable = Message::SlotDisable { slot: 6 };
+        assert_eq!(disable.kind(), 0x93);
+        assert_eq!(disable.encode().unwrap(), [6]);
+        assert_eq!(Message::decode(kind::SLOT_DISABLE, &[6]).unwrap(), disable);
+        assert!(Message::decode(kind::SLOT_DISABLE, &[]).is_err());
+
+        let result = Message::SlotResult {
+            slot: 4,
+            status: 3,
+            counter: 0x0A0B_0C0D,
+        };
+        assert_eq!(result.kind(), 0x94);
+        assert_eq!(result.encode().unwrap(), [4, 3, 0x0D, 0x0C, 0x0B, 0x0A]);
+        assert_eq!(
+            Message::decode(kind::SLOT_RESULT, &[4, 3, 0x0D, 0x0C, 0x0B, 0x0A]).unwrap(),
+            result
+        );
+        assert!(Message::decode(kind::SLOT_RESULT, &[4, 3, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn slots_entry_layout_and_lengths() {
+        let slots = Message::Slots {
+            link_slot: SLOT_USB,
+            slots: Box::new(sample_slots()),
+        };
+        let payload = slots.encode().unwrap();
+        assert_eq!(payload[0], 0xFE);
+        assert_eq!(
+            &payload[1..23],
+            &[
+                1, 0x04, 0x03, 0x02, 0x01, 0xFE, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16
+            ]
+        );
+        // Entry 5 starts at 1 + 5 * 22.
+        assert_eq!(&payload[111..117], &[2, 7, 0, 0, 0, 0]);
+
+        assert!(Message::decode(kind::SLOTS, &payload[..176]).is_err());
+        let mut longer = payload.clone();
+        longer.extend_from_slice(&[0xEE; 3]);
+        assert_eq!(Message::decode(kind::SLOTS, &longer).unwrap(), slots);
+    }
+
+    #[test]
+    fn slot_set_debug_hides_keys() {
+        let set = Message::SlotSet {
+            slot: 1,
+            keys: Box::new(SlotKeys::new([0xC7; 32], [0xD9; 65])),
+        };
+        for shown in [
+            format!("{set:?}"),
+            format!("{:?}", SlotKeys::new([0xC7; 32], [0xD9; 65])),
+        ] {
+            assert!(
+                !shown.contains("199")
+                    && !shown.contains("217")
+                    && !shown.contains("C7")
+                    && !shown.contains("D9")
+                    && !shown.contains("c7")
+                    && !shown.contains("d9"),
+                "no key in Debug: {shown}"
+            );
+        }
     }
 }

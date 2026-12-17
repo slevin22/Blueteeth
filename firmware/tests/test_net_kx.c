@@ -204,6 +204,48 @@ static void session_keys_and_records_match_the_vectors(void)
     CHECK(memcmp(to_service, n2s, 32) != 0);
 }
 
+// protocol/slot-vectors.txt: link version 3 session keys (§20.2). Another slot number
+// gives other keys.
+static void version_3_keys_match_the_slot_vectors(void)
+{
+    FILE *file = fopen(SLOT_VECTORS_PATH, "r");
+    if (file == NULL) {
+        printf("  can't open %s\n", SLOT_VECTORS_PATH);
+        CHECK(false);
+        return;
+    }
+    char line[1024];
+    int  seen = 0;
+    while (fgets(line, sizeof line, file) != NULL) {
+        char     kind[16], hex[9][80];
+        unsigned slot = 0;
+        if (line[0] == '#' || sscanf(line, "%15s", kind) != 1 || strcmp(kind, "v3keys") != 0) {
+            continue;
+        }
+        CHECK(sscanf(line, "%*s %79s %79s %79s %79s %79s %79s %u %79s %79s", hex[0], hex[1], hex[2],
+                     hex[3], hex[4], hex[5], &slot, hex[7], hex[8]) == 9);
+        uint8_t key[32], nn[16], sn[16], sh[32], np[32], sp[32], want_n2s[32], want_s2n[32];
+        CHECK(from_hex(hex[0], key, sizeof key) == 32);
+        CHECK(from_hex(hex[1], nn, sizeof nn) == 16);
+        CHECK(from_hex(hex[2], sn, sizeof sn) == 16);
+        CHECK(from_hex(hex[3], sh, sizeof sh) == 32);
+        CHECK(from_hex(hex[4], np, sizeof np) == 32);
+        CHECK(from_hex(hex[5], sp, sizeof sp) == 32);
+        CHECK(from_hex(hex[7], want_n2s, sizeof want_n2s) == 32);
+        CHECK(from_hex(hex[8], want_s2n, sizeof want_s2n) == 32);
+        uint8_t got_n2s[32], got_s2n[32];
+        CHECK(net_kx_session_keys_v3(key, nn, sn, sh, np, sp, (uint8_t)slot, got_n2s, got_s2n));
+        CHECK(memcmp(got_n2s, want_n2s, 32) == 0);
+        CHECK(memcmp(got_s2n, want_s2n, 32) == 0);
+        CHECK(memcmp(got_n2s, got_s2n, 32) != 0);
+        CHECK(net_kx_session_keys_v3(key, nn, sn, sh, np, sp, (uint8_t)(slot ^ 1), got_n2s, got_s2n));
+        CHECK(memcmp(got_n2s, want_n2s, 32) != 0);
+        seen++;
+    }
+    fclose(file);
+    CHECK(seen == 2);
+}
+
 // RFC 7748 §5.2: k = u = 9, then k, u = X25519(k, u), k: after one round and
 // after 1000.
 static void rfc_7748_iterations(void)
@@ -274,6 +316,7 @@ int main(void)
     RUN_TEST(the_vectors_are_in_tunnel_md);
     RUN_TEST(public_keys_and_the_shared_secret_match_the_vectors);
     RUN_TEST(session_keys_and_records_match_the_vectors);
+    RUN_TEST(version_3_keys_match_the_slot_vectors);
     RUN_TEST(rfc_7748_iterations);
     RUN_TEST(low_order_public_keys_are_refused);
     RUN_TEST(time_one_exchange);

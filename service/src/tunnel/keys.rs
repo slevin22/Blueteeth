@@ -227,6 +227,47 @@ impl KeyStore {
         Ok(())
     }
 
+    /// The highest link version the node has spoken with its current key: 0
+    /// (none noted), 2 or 3 (the `.v2` mark holds the number; an old mark
+    /// says 2). A mark that can't be read counts as 3: refusing lower
+    /// versions is the safe side.
+    #[must_use]
+    pub fn link_version_seen(&self, serial: &str) -> u8 {
+        let Ok(path) = self.path(serial, "v2") else {
+            return 0;
+        };
+        match private_files::read(&path) {
+            Ok(bytes) if bytes.first() == Some(&b'3') => 3,
+            Ok(_) => 2,
+            Err(e) if e.kind() == ErrorKind::NotFound => 0,
+            Err(_) => 3,
+        }
+    }
+
+    /// Notes that the node has spoken link version 3 with its current key
+    /// (§20.2): lower versions are refused from it from then on.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn mark_speaks_v3(&self, serial: &str) -> Result<(), KeyError> {
+        let path = self.path(serial, "v2")?;
+        create_dir(&self.dir)?;
+        write_private(&path, b"3\n")?;
+        Ok(())
+    }
+
+    /// This server's key slot (§20): the number in the `slot` file of the
+    /// secrets folder, 0 if there is none or it doesn't parse as 0-7.
+    #[must_use]
+    pub fn own_slot(&self) -> u8 {
+        private_files::read(&self.dir.join("slot"))
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| text.trim().parse::<u8>().ok())
+            .filter(|slot| *slot < 8)
+            .unwrap_or(0)
+    }
+
     /// Deletes the node's key, its setup note and its version 2 mark, if it
     /// has them.
     ///
@@ -378,6 +419,7 @@ mod tests {
         store.key_or_new("AB12").unwrap();
         store.mark_speaks_v2("AB12").unwrap();
         assert!(store.speaks_v2("AB12"));
+        assert_eq!(store.link_version_seen("AB12"), 2);
         assert!(!store.speaks_v2("CD34"), "per node");
         store.key_or_new("AB12").unwrap();
         assert!(store.speaks_v2("AB12"), "the same key keeps it");
