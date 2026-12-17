@@ -53,6 +53,8 @@ pub struct NodeView {
     pub bluetooth: Option<bool>,
     /// Whether it can pair (firmware 0.10).
     pub pairing: bool,
+    /// The server holding it now (clusters; this one's name otherwise).
+    pub server: String,
 }
 
 /// One paired or connected device.
@@ -80,6 +82,9 @@ pub struct DeviceView {
     pub player: Option<u64>,
     /// The computer it plays on: "This PC" or another computer's name.
     pub plays_on: Option<String>,
+    /// The server it connects through: the one holding its node, while
+    /// connected.
+    pub server: Option<String>,
 }
 
 /// Everything published, at one moment.
@@ -124,7 +129,13 @@ impl Snapshot {
     #[must_use]
     pub fn from_state(state: &Value, ids: &IdKey) -> Self {
         let text = |v: &Value| v.as_str().map(str::to_owned);
+        let computer = state["computers"]["this"]["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(THIS_PC)
+            .to_owned();
         let all_nodes = state["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let server_of = |n: &Value| text(&n["held_by"]["name"]).unwrap_or_else(|| computer.clone());
         let room_of = |serial: &str| {
             all_nodes
                 .iter()
@@ -144,6 +155,7 @@ impl Snapshot {
                     devices: n["devices"].as_u64().unwrap_or(0),
                     bluetooth: n["bluetooth"]["enabled"].as_bool(),
                     pairing: n["pairing"].as_bool().unwrap_or(false),
+                    server: server_of(n),
                     serial,
                 })
             })
@@ -177,6 +189,9 @@ impl Snapshot {
                         Some("le") => Some("Bluetooth LE"),
                         _ => None,
                     },
+                    server: node
+                        .as_deref()
+                        .and_then(|s| all_nodes.iter().find(|n| n["serial"] == s).map(server_of)),
                     room: node.as_deref().and_then(room_of),
                     signal: d["rssi"].as_i64().filter(|_| connected),
                     battery: d["battery"].as_u64().filter(|_| connected),
@@ -204,11 +219,6 @@ impl Snapshot {
             })
             .filter_map(|r| text(&r["address"]))
             .collect();
-        let computer = state["computers"]["this"]["name"]
-            .as_str()
-            .filter(|n| !n.is_empty())
-            .unwrap_or(THIS_PC)
-            .to_owned();
         Self {
             computer,
             nodes,
@@ -360,5 +370,18 @@ pub(crate) mod tests {
         s["devices"][0]["plays_on_name"] = json!("DESK-PC");
         let snap = Snapshot::from_state(&s, &key());
         assert_eq!(snap.devices[0].plays_on.as_deref(), Some("DESK-PC"));
+    }
+
+    #[test]
+    fn nodes_and_devices_name_the_server_holding_them() {
+        let snap = Snapshot::from_state(&state(), &key());
+        assert_eq!(snap.nodes[0].server, "GAMING-PC", "held here");
+        assert_eq!(snap.devices[0].server.as_deref(), Some("GAMING-PC"));
+        assert_eq!(snap.devices[1].server, None, "asleep");
+        let mut s = state();
+        s["nodes"][0]["held_by"] = json!({ "id": "RC0011223344556677", "name": "DESK-PC" });
+        let snap = Snapshot::from_state(&s, &key());
+        assert_eq!(snap.nodes[0].server, "DESK-PC");
+        assert_eq!(snap.devices[0].server.as_deref(), Some("DESK-PC"));
     }
 }

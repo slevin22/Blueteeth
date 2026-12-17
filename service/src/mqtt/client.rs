@@ -666,7 +666,7 @@ impl Session {
         let topics = self.topics.clone();
         self.state(&topics.hub_state(), &topics::hub_json(snap));
         if discovery {
-            for (topic, config) in discovery::hub(&topics, hub_id, &snap.computer) {
+            for (topic, config) in discovery::hub(&topics, hub_id) {
                 self.state(&topic, &config);
             }
         }

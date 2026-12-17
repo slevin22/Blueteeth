@@ -81,21 +81,14 @@ All entities are available while `<base>/status` is `online`.
 
 | Device | Entities |
 |---|---|
-| Blueteeth on <computer> | Looking for devices (binary sensor); Pair a device, Stop pairing (buttons) |
-| <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected (sensors); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
-| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player, Plays on (sensors); Reconnect, Reconnect Bluetooth, Forget (buttons) |
+| Blueteeth (one name whichever server is connected) | Looking for devices (binary sensor); Connected through (sensor: the server connected to the broker); Pair a device, Stop pairing (buttons) |
+| <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected, Server (sensors: Server is the one holding it); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
+| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player, Plays on, Server (sensors: Server is the one it connects through); Reconnect, Reconnect Bluetooth, Forget (buttons) |
 
 Discovery configs are retained under `<prefix>/<component>/blueteeth_<hub|node|device>_<id>/<entity>/config`.
 A forgotten device's configs and state are cleared (empty retained messages). Devices forgotten
 while the service was off are cleared the next time it connects. Turning discovery off removes
 Blueteeth's entities from Home Assistant.
-
-### To do (owner, 2026-12-17)
-
-- **A fixed hub name.** The hub is "Blueteeth" (not "Blueteeth on <computer>"), so its name
-  doesn't change when another server takes over, with a "Connected through" sensor naming the
-  server connected to the broker now.
-- **A "Server" sensor on each node and device,** naming the server that holds it.
 
 ## Security
 

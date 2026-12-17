@@ -211,6 +211,7 @@ pub fn node_json(node: &NodeView) -> Value {
         "link": node.link_text(),
         "devices": node.devices,
         "bluetooth": node.bluetooth,
+        "server": node.server,
     })
 }
 
@@ -226,6 +227,7 @@ pub fn device_json(device: &DeviceView, signal: Option<i64>) -> Value {
         "battery": device.battery,
         "player": device.player,
         "plays_on": device.plays_on,
+        "server": device.server,
         "bluetooth": device.bluetooth,
     })
 }

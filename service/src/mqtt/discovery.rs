@@ -3,7 +3,7 @@
 //! is `roamba_hub_<id>`, `roamba_node_<serial>` or `roamba_device_<id>`
 //! ([`OBJECT_PREFIX`]: the old name, kept so Home Assistant keeps its entities).
 //!
-//! - **This computer** ("Blueteeth on GAMING-PC"): looking for devices, and
+//! - **The hub** ("Blueteeth"; Connected through names the server): looking for devices, and
 //!   the buttons Pair a device and Stop pairing.
 //! - **Each node** ("Living room node", in the area of its room): online,
 //!   status, room, link, firmware, devices connected, the Bluetooth switch,
@@ -45,6 +45,7 @@ fn on_off(field: &str) -> String {
 /// The entities of this computer: component and key.
 pub const HUB_ENTITIES: &[(&str, &str)] = &[
     ("binary_sensor", "looking"),
+    ("sensor", "connected_through"),
     ("button", "pair"),
     ("button", "stop_pairing"),
 ];
@@ -57,6 +58,7 @@ pub const NODE_ENTITIES: &[(&str, &str)] = &[
     ("sensor", "link"),
     ("sensor", "firmware"),
     ("sensor", "devices"),
+    ("sensor", "server"),
     ("switch", "bluetooth"),
     ("button", "restart"),
     ("button", "identify"),
@@ -72,6 +74,7 @@ pub const DEVICE_ENTITIES: &[(&str, &str)] = &[
     ("sensor", "battery"),
     ("sensor", "player"),
     ("sensor", "plays_on"),
+    ("sensor", "server"),
     ("button", "reconnect"),
     ("button", "reconnect_bluetooth"),
     ("button", "forget"),
@@ -121,11 +124,13 @@ pub fn config_topics(topics: &Topics, object: &str, entities: &[(&str, &str)]) -
 
 /// This computer's configs: `(topic, config)`.
 #[must_use]
-pub fn hub(topics: &Topics, hub_id: &str, computer: &str) -> Vec<(String, Value)> {
+pub fn hub(topics: &Topics, hub_id: &str) -> Vec<(String, Value)> {
     let object = hub_object(hub_id);
     let device = json!({
         "identifiers": [object],
-        "name": format!("Blueteeth on {computer}"),
+        // One name whichever server is connected (owner, 2026-12-17); the
+        // "Connected through" sensor says which.
+        "name": "Blueteeth",
         "manufacturer": "Blueteeth",
         "model": "Blueteeth service",
         "sw_version": VERSION,
@@ -142,6 +147,16 @@ pub fn hub(topics: &Topics, hub_id: &str, computer: &str) -> Vec<(String, Value)
                 "value_template": on_off("looking"),
                 "device_class": "running",
                 "icon": "mdi:bluetooth-audio",
+            }),
+        ),
+        (
+            "sensor",
+            "connected_through",
+            json!({
+                "name": "Connected through",
+                "state_topic": state,
+                "value_template": "{{ value_json.computer }}",
+                "icon": "mdi:server-network",
             }),
         ),
         (
@@ -234,6 +249,11 @@ pub fn node(topics: &Topics, hub_id: &str, node: &NodeView) -> Vec<(String, Valu
         ("sensor", "link", link),
         ("sensor", "firmware", firmware),
         ("sensor", "devices", devices),
+        (
+            "sensor",
+            "server",
+            sensor("Server", "server", "mdi:server-network"),
+        ),
         (
             "switch",
             "bluetooth",
@@ -328,6 +348,11 @@ pub fn device(topics: &Topics, hub_id: &str, device: &DeviceView) -> Vec<(String
             "sensor",
             "plays_on",
             sensor("Plays on", "plays_on", "mdi:monitor"),
+        ),
+        (
+            "sensor",
+            "server",
+            sensor("Server", "server", "mdi:server-network"),
         ),
         (
             "button",
@@ -471,12 +496,17 @@ mod tests {
 
     #[test]
     fn this_computer_has_the_pairing_buttons() {
-        let configs = hub(&topics(), "hub1", "GAMING-PC");
+        let configs = hub(&topics(), "hub1");
         assert_eq!(configs.len(), HUB_ENTITIES.len());
         let pair = by_key(&configs, "button/roamba_hub_hub1/pair/config");
         assert_eq!(pair["command_topic"], "blueteeth/pairing/command");
         assert_eq!(pair["payload_press"], "start");
-        assert_eq!(pair["device"]["name"], "Blueteeth on GAMING-PC");
+        assert_eq!(
+            pair["device"]["name"], "Blueteeth",
+            "the same whichever server connects"
+        );
+        let through = by_key(&configs, "sensor/roamba_hub_hub1/connected_through/config");
+        assert_eq!(through["value_template"], "{{ value_json.computer }}");
         assert_eq!(
             by_key(&configs, "/stop_pairing/config")["payload_press"],
             "stop"
