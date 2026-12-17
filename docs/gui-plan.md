@@ -904,9 +904,10 @@ The Network page and node "Connection" setting above are its UI.
   later).**
   - **Server:** what is built today: nodes, pairing, every setting, the window. Servers that
     join each other act as one cluster (today's several computers, `docs/multi-computer.md`).
-  - **Client:** for a computer that only plays devices. No controls except choosing which
-    server to join; a small window for joining and for status (which server, connected or not,
-    which devices are playing here). No nodes, no pairing, no settings of its own.
+  - **Client:** for a computer that uses Blueteeth without managing it. Full functionality for
+    the nodes joined to it and the devices mapped to it (owner, 2026-12-17); no management: no
+    settings, pairing or node control. A small window for joining and for status (which server,
+    connected or not, its nodes, which devices are playing here). Design: `docs/clustering.md`.
   - To work out with the owner first: what the client is underneath (today's join code flow and
     the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
     names and branding (ask the branding side chat), and one installer with a choice or two.

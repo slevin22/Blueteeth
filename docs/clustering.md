@@ -1,24 +1,34 @@
 # Blueteeth clusters — design (2026-12-17), draft for the owner
 
 **Status: design, rewritten 2026-12-17 around key slots at the owner's request; 8 slots and
-single-computer slot changes approved; nothing built.** Replaces the main/joined model of `docs/multi-computer.md` (built
-2026-12-16) with true peers, as the owner chose on 2026-12-17: any computer can hold nodes,
-every computer's window manages everything, and when a computer goes away the others carry on
-without it. Also in scope: clearer joining steps, and the bug where a joined computer shows
+single-server slot changes approved; nothing built.** Replaces the main/joined model of `docs/multi-server.md` (built
+2026-12-16) with true peers, as the owner chose on 2026-12-17: any server can hold nodes,
+every server's window manages everything, and when a server goes away the others carry on
+without it. Also in scope: clearer joining steps, and the bug where a joined server shows
 offline on Home while devices play on it (gui-plan §9).
+
+## Terms (owner, 2026-12-17)
+
+- **Node:** the boards (Pico, ESP32) that connect Bluetooth devices, as before.
+- **Server:** a cluster member: the full Blueteeth install, with every management control. All
+  servers in a cluster are equal.
+- **Client:** a separate, smaller install (its own exe) for a PC that uses Blueteeth but doesn't
+  manage it. Full functionality for the nodes joined to it and the devices mapped to it; no
+  management ability. See [Clients](#clients).
+- **This PC:** the machine whose window you're looking at, server or client.
 
 ## What changes for the owner
 
-- Computers join a **cluster**. There is no main: every computer in it is equal.
-- Any computer's window shows every node, device and computer in the cluster, and can change
+- Servers join a **cluster**. There is no main: every server in it is equal.
+- Any server's window shows every node, device and server in the cluster, and can change
   anything: names, settings, where each device plays, pairing, node updates.
-- A Wi-Fi node is linked to one computer at a time (its **holder**). If that computer goes
+- A Wi-Fi node is linked to one server at a time (its **holder**). If that server goes
   off, the node moves to another one by itself within about 15 s, and its devices carry on.
-  A USB node is held by the computer it's plugged into.
-- Devices still play wherever their "Plays on" setting says, whichever computer holds their
+  A USB node is held by the server it's plugged into.
+- Devices still play wherever their "Plays on" setting says, whichever server holds their
   node.
-- A computer that's lost or compromised is switched off for every node from any other
-  computer's window, with no USB flashing and no firmware rebuild.
+- A server that's lost or compromised is switched off for every node from any other
+  server's window, with no USB flashing and no firmware rebuild.
 
 ## Key slots
 
@@ -27,17 +37,17 @@ number of keys, so nodes aren't loaded too heavily; 8 approved the same day). Th
 slots. Each slot is either **empty**, **in use** or **disabled**.
 
 - **What a slot holds, cluster side:** a 32-byte **slot secret** and an ECDSA P-256 **signing
-  key**. A computer is given one slot; it keeps that slot's secret and signing key and nothing
+  key**. A server is given one slot; it keeps that slot's secret and signing key and nothing
   of the other slots.
 - **What a slot holds, on a node:** the node's **link key for that slot**,
   HMAC-SHA256(slot secret, `blueteeth node key` ‖ node serial), and the slot's **signing public
   key** (65 bytes). Per node, so a link key read out of one node opens no other node. About
   100 bytes a slot, 800 bytes for all 8, in the same flash record as today's key.
-- **More computers than slots:** computers **share a slot** (the owner's rule). The cluster
-  gives a new computer an empty slot while there is one, and after that the slot with the
-  fewest computers. Slot-mates hold the same secret and signing key.
+- **More servers than slots:** servers **share a slot** (the owner's rule). The cluster
+  gives a new server an empty slot while there is one, and after that the slot with the
+  fewest servers. Slot-mates hold the same secret and signing key.
 - **Why it works for revoking (the owner's point):** a compromised slot is disabled on every
-  node by computers on *other* slots, which still reach every node. The computers that shared
+  node by servers on *other* slots, which still reach every node. The servers that shared
   the disabled slot are then **rotated**: given a fresh secret and signing key in a free slot
   (or the same slot number, refilled), which the others push to every node.
 - **First slot:** a node's first key comes over USB as today (`NET_SETUP`), into slot 0. The
@@ -45,27 +55,27 @@ slots. Each slot is either **empty**, **in use** or **disabled**.
   current signing key become slot 0 when it updates to the slot firmware, so nothing is set up
   again.
 
-## Changing a node's slots: any computer in use (decided)
+## Changing a node's slots: any server in use (decided)
 
-The owner chose (2026-12-17) that **any computer on a slot in use can add, replace or disable a
-node's slots on its own**, over its link or over USB. A two-computer cluster is expected to be
-common, and it must never lock itself out: with one computer down or lost, the other can still
+The owner chose (2026-12-17) that **any server on a slot in use can add, replace or disable a
+node's slots on its own**, over its link or over USB. A two-server cluster is expected to be
+common, and it must never lock itself out: with one server down or lost, the other can still
 manage every slot.
 
-- A slot can't be refilled by a computer on a disabled slot: a disabled slot takes part in
+- A slot can't be refilled by a server on a disabled slot: a disabled slot takes part in
   nothing.
-- **Risk, accepted for now:** a computer that is taken over could disable every other slot and
-  keep the nodes. Recovery: plug each node into a healthy computer over USB once (USB always
+- **Risk, accepted for now:** a server that is taken over could disable every other slot and
+  keep the nodes. Recovery: plug each node into a healthy server over USB once (USB always
   wins, as `NET_SETUP` does today), which can re-enable or refill every slot. The window says
   this on the "Lost or compromised" action.
 - Each node logs every slot change with the slot that made it, and the window shows the last
   change per node, so an unexpected one is visible.
 - **Held off, not dropped:** requiring two slots to agree on a change (with a fallback for
-  one- and two-computer clusters) can be added later without changing the slot record; the
+  one- and two-server clusters) can be added later without changing the slot record; the
   message already says which slot proposed it.
-- A node holding a link to a revoked computer learns of the change only when that link drops
+- A node holding a link to a revoked server learns of the change only when that link drops
   (it can't hear the others while linked). The cluster remembers disabled slots and tells every
-  node as soon as it connects to a healthy computer; the window shows any node that hasn't heard
+  node as soon as it connects to a healthy server; the window shows any node that hasn't heard
   yet, and offers to restart the node over its other link or over USB.
 
 ## Firmware changes (Pico and ESP32)
@@ -85,7 +95,7 @@ manage every slot.
   empty, with each key's fingerprint and change counter; never a key), `SLOT_PROPOSE` (slot
   number, change kind, new link key and signing public key if adding, sealed inside the link
   like every other frame), `SLOT_RESULT` (applied, or refused and why).
-- **Old firmware:** a node still on single-key firmware only talks to slot 0's computers; the
+- **Old firmware:** a node still on single-key firmware only talks to slot 0's servers; the
   window says it needs the update before the rest of the cluster can reach it.
 - Flash and RAM: about 1 KB of flash for the record, a few hundred bytes of RAM; both boards
   have room (to be measured on the ESP32 with Wi-Fi and Bluetooth on, given Fix 1's tight
@@ -96,104 +106,128 @@ manage every slot.
 - **What every member holds:** its own slot's secret and signing key, the per-pair link keys
   to each other member, and the cluster's shared data: the bonds master copy and the shared
   Bluetooth address with its keys (every node needs these to recognise devices, so every
-  computer sees them; they're Bluetooth secrets, not keys that control nodes).
+  server sees them; they're Bluetooth secrets, not keys that control nodes).
 - **What no member holds:** another slot's secret or signing key.
 - **Joining** reuses the join exchange of §19.1 (100-bit one-use code, X25519, proofs), with
   clearer steps in the window:
-  1. On **any computer already in the cluster**: Network → Computers → "Add a computer"
+  1. On **any server already in the cluster**: Network → Servers → "Add a server"
      shows a code.
-  2. On the **new computer**: Network → "Join a cluster", type the code and that computer's
+  2. On the **new server**: Network → "Join a cluster", type the code and that server's
      address.
-  3. The new computer gets a link key with every member, a slot (a new one, or shared), and
+  3. The new server gets a link key with every member, a slot (a new one, or shared), and
      the cluster's settings and shared data. For a new slot, the member it joined through pushes
      it to every node (others do it for nodes that member can't reach).
-- **Removing a computer:** from any other window. Its links are dropped everywhere. If it had a
+- **Removing a server:** from any other window. Its links are dropped everywhere. If it had a
   slot of its own, the slot is disabled on every node. If it shared a slot, that slot is
   disabled and its slot-mates are rotated to a fresh one.
-- **Compromised:** the same as removing, from the window's "This computer was lost or
+- **Compromised:** the same as removing, from the window's "This server was lost or
   compromised" action, which also rotates every slot-mate at once.
-- **Rotating** any slot on demand (Network → Computers → a computer → "New keys"), for routine
+- **Rotating** any slot on demand (Network → Servers → a server → "New keys"), for routine
   key changes.
 
-## Links between computers
+## Links between servers
 
-- Every pair of computers keeps one link, the existing computer link (§19.2, link version 2,
+- Every pair of servers keeps one link, the existing server link (§19.2, link version 2,
   ChaCha20-Poly1305), now both ways. Each side can send devices to the other (today only main
   can).
-- A device's reports go from its node's holder straight to the computer it plays on; outputs
-  (rumble, lights) come back the same way. No chains: at most one hop between computers.
+- A device's reports go from its node's holder straight to the server it plays on; outputs
+  (rumble, lights) come back the same way. No chains: at most one hop between servers.
 - New service-only messages on that link carry the shared state (below) and forward requests from
-  one window to the computer that holds a node.
+  one window to the server that holds a node.
 
 ## Shared state
 
 - Settings (the whole settings file: device names, "Plays on", profiles, rooms, node names and
   settings), the bonds master copy, the member list and the slot table (who has which slot,
   which are disabled; no secrets) are shared by every member.
-- Each change carries a time and the id of the computer that made it. When two computers change
-  the same item, the newer change wins; on a tie the higher computer id wins. Different items
+- Each change carries a time and the id of the server that made it. When two servers change
+  the same item, the newer change wins; on a tie the higher server id wins. Different items
   never conflict. One exception: a
   disabled slot stays disabled whatever arrives later, until it is refilled with new keys.
-- A computer that was off catches up from the others when it comes back. A cluster split in
+- A server that was off catches up from the others when it comes back. A cluster split in
   two (a network fault) keeps working on both sides and merges by the same rule when it heals.
-- **Per-computer settings: a shared default, overridable per computer** (owner,
-  2026-12-17). Settings that can differ between computers (the window's port, "Phone access",
-  starting with the computer, and any other setting that is about one computer rather than the
-  cluster) have one **cluster default**, shared like everything else. Each computer can **enter
+- **Per-server settings: a shared default, overridable per server** (owner,
+  2026-12-17). Settings that can differ between servers (the window's port, "Phone access",
+  starting with the PC, and any other setting that is about one server rather than the
+  cluster) have one **cluster default**, shared like everything else. Each server can **enter
   its own value** to override the default; **clearing the field** goes back to the default. A
-  change to the default reaches every computer that hasn't overridden it.
-  - Stored as the default plus, per computer, an optional override: the effective value is the
+  change to the default reaches every server that hasn't overridden it.
+  - Stored as the default plus, per server, an optional override: the effective value is the
     override if set, else the default. Both are shared, so any window can see and change any
-    computer's overrides.
-  - A computer applies only its own effective values (a window port change takes effect on
-    that computer only, and only if the port is free there; if not, it keeps its current port
+    server's overrides.
+  - A server applies only its own effective values (a window port change takes effect on
+    that server only, and only if the port is free there; if not, it keeps its current port
     and the window says why).
-- Not settings, so never shared: logs and the computer's own USB/IP state.
+- Not settings, so never shared: logs and the server's own USB/IP state.
 
 ## Managing from any window
 
 - Any window can change any shared setting; it's saved there and sent to the others.
 - Actions on a node (pair, Bluetooth on/off, node settings, reconnect, update, flash over USB)
   go to the node's holder, which runs them; the window shows the result as today.
-- Updates: any computer signs with its own slot's signing key.
-- Player numbers stay per computer (each runs its own slot table).
+- Updates: any server signs with its own slot's signing key.
+- Player numbers stay per server (each runs its own slot table).
 
 ## Where a node lives (decided: optional home)
 
-Each node can have a **home** computer (owner, 2026-12-17). With a home set: when the home
-computer is back, the computer holding the node stops beaconing for it and closes its link, so
+Each node can have a **home** server (owner, 2026-12-17). With a home set: when the home
+server is back, the server holding the node stops beaconing for it and closes its link, so
 the node moves home within about 15 s (its devices pause for that long). With no home set, any
-computer is fine: the node stays with whichever computer it reached until that link breaks.
+server is fine: the node stays with whichever server it reached until that link breaks.
 
 ## Window
 
-- Home: rooms from every node in the cluster; each device says where it plays. A computer's
+- Home: rooms from every node in the cluster; each device says where it plays. A server's
   online state follows its link (fixes the "shows offline while playing" bug: today the state
   comes from the wrong side of the link).
-- Nodes: every node, with "Held by <computer>", and a warning on any node whose slots are out of
+- Nodes: every node, with "Held by <server>", and a warning on any node whose slots are out of
   date.
-- Network → Computers: every member, online or offline, with its address, link quality and
-  slot; "Add a computer" (shows the code), "Leave the cluster", "Remove", "New keys", "Lost or
-  compromised". A slot overview shows the 8 slots and which computers share each.
-- Settings that can differ per computer show the cluster default, and under it a field per
-  computer ("This PC" first): empty means "uses the default", shown as the default greyed out;
+- Network → Servers: every member, online or offline, with its address, link quality and
+  slot; "Add a server" (shows the code), "Leave the cluster", "Remove", "New keys", "Lost or
+  compromised". A slot overview shows the 8 slots and which servers share each.
+- Settings that can differ per server show the cluster default, and under it a field per
+  server ("This PC" first): empty means "uses the default", shown as the default greyed out;
   typing a value overrides it; clearing it returns to the default. A small mark shows which
-  computers override.
-- Joining steps written as numbered steps that say which computer you're on, with the code shown
+  servers override.
+- Joining steps written as numbered steps that say which server you're on, with the code shown
   large and a countdown.
+
+## Clients
+
+A client is a PC that plays devices and can hold nodes, without managing anything (owner,
+2026-12-17; the separate client installer of gui-plan §9).
+
+- **Full functionality for what's on it:** nodes joined to it (plugged in over USB, or held over
+  Wi-Fi) work there in full, and devices mapped to it play there with their profiles, player
+  numbers, rumble and lights, as on a server.
+- **No management:** no settings, pairing, node settings or updates, "Plays on", adding or
+  removing servers or clients, slots, or keys. Its window shows status only: which server it's
+  joined to, connected or not, its nodes, and which devices are playing on it; plus joining and
+  leaving.
+- **Joins a server** with a code, the same steps as a server joining (Network → "Join a
+  server" on the client). It gets the shared state it needs to run (read-only) and never sends
+  changes; servers refuse any change that comes from a client.
+- Servers manage the client's nodes and devices from their windows like any other; requests for
+  the client's nodes are forwarded to it as to a server.
+- **Open questions for the owner:**
+  - A client that holds Wi-Fi nodes needs a key slot. Does it take one of the 8 (shared with
+    others when they run out), or should clients only hold USB nodes?
+  - When every server is off, should Wi-Fi nodes fail over to a client (it can run them, but
+    nobody can manage them until a server is back), or wait for a server?
+  - Is it one installer with a choice, or two (names and branding: ask the branding side chat)?
 
 ## Moving from the main/joined model
 
-On the first start of the new service, an existing main and its joined computers become a
-cluster: main takes slot 0 (its current node keys and signing key), and each joined computer
+On the first start of the new service, an existing main and its joined servers become a
+cluster: main takes slot 0 (its current node keys and signing key), and each joined server
 gets a new slot, pushed to the nodes once they run the slot firmware. Until then they keep
 working as main and joined.
 
 ## Not in this version
 
-A node linked to two computers at once; more than one hop between computers; discovery of
-computers without typing an address; the separate client installer (later, gui-plan §9; a
-client would be a member that holds no nodes and shows a smaller window).
+A node linked to two servers at once; more than one hop between servers; discovery of
+servers without typing an address; building the client installer itself (designed
+above, built after the servers work).
 
 ## Build order
 
@@ -202,7 +236,7 @@ client would be a member that holds no nodes and shows a smaller window).
 2. Service: slot table and keys, link version 3, beacons per slot; old nodes still on slot 0.
 3. Shared state: change records, merge rule, catch-up; tests with three services in one
    process.
-4. Symmetric links between computers: both sides send devices; one hop; routing from any
+4. Symmetric links between servers: both sides send devices; one hop; routing from any
    holder.
 5. Joining with slots, removing, rotating, compromised; failover tested with a real Wi-Fi node
    by switching its holder off.
