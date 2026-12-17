@@ -991,6 +991,16 @@ impl Radio {
     }
 
     /// The unknown devices asked about, oldest first, for the window.
+    /// The pairing running now, if any: its node and the device's
+    /// addresses (as asked, and its bond's once the node sent it).
+    #[must_use]
+    pub fn pairing_now(&self) -> Option<(String, Address, Option<Address>)> {
+        self.pair
+            .as_ref()
+            .filter(|job| job.result.is_none())
+            .map(|job| (job.node.clone(), job.address, job.bond))
+    }
+
     /// Whether a pairing is shown here (running or finished, not cleared).
     #[must_use]
     pub fn has_pair_job(&self) -> bool {
@@ -1244,8 +1254,22 @@ impl Shared {
                 }
             }
         }
+        // A node pairing a device again isn't sent its old pairing meanwhile
+        // (it would pair with the old keys): the new one replaces it. Locks:
+        // the bonds, then the radio, as elsewhere.
+        let pairing = self.radio().pairing_now();
         let outputs = self.outputs();
         for (node, message) in outcome.sends {
+            if let (Some((on, asked, bond)), Message::BondPush(record)) = (&pairing, &message) {
+                let address = record.address();
+                if *on == node && (address == *asked || Some(address) == *bond) {
+                    debug!(
+                        "bonds: not sending {} to node {node} while it pairs it again",
+                        address_text(&address)
+                    );
+                    continue;
+                }
+            }
             if let Some(out) = outputs.get(&node) {
                 let _ = out.send(message);
             }
