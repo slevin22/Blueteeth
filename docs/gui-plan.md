@@ -919,10 +919,10 @@ The Network page and node "Connection" setting above are its UI.
   tray finds and authenticates to a system service, usbip-win2 attach without a signed-in user,
   the installer and packages (install, upgrade from the per-user start, uninstall), and whether
   it needs a new crate for the Windows service (needs the owner's OK).
-- **A small version number at the bottom of the nav bar (owner, 2026-12-17, not started).** The
+- **A small version number at the bottom of the nav bar (owner, 2026-12-17; done 2026-12-17).** The
   next time the window's web UI changes, add the service's version, small and subtle (muted,
   small type), at the bottom of the nav bar, so it's easy to see which build is running.
-- **No "node offline" pop-ups during a node's update (owner, 2026-12-17, not started).** A node
+- **No "node offline" pop-ups during a node's update (owner, 2026-12-17; done 2026-12-17 in the tray: no "went away" or device "disconnected" toast while the node's update is running).** A node
   drops off while it restarts into new firmware, and the window shows it as offline in a pop-up.
   While an update is running for that node (sending through confirming), its expected restart
   shouldn't raise an offline pop-up; the update's own progress already says what's happening.

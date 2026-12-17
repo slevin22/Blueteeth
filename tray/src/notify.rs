@@ -235,6 +235,19 @@ fn notice(source: &str, title: String, body: String) -> Notice {
     }
 }
 
+/// Whether `node` is in the middle of a firmware update (sending through
+/// confirming): it restarts, so its going away is expected.
+fn updating(node: &StateNode) -> bool {
+    node.update
+        .as_ref()
+        .is_some_and(|u| !matches!(u.state.as_str(), "idle" | "done" | "failed"))
+}
+
+/// Whether node `serial` is updating in `prev` or `next`.
+fn updating_in(prev: &Detail, next: &Detail, serial: &str) -> bool {
+    prev.node(serial).is_some_and(updating) || next.node(serial).is_some_and(updating)
+}
+
 /// Devices connecting and disconnecting between `prev` and `next`.
 fn connection_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     for device in &next.devices {
@@ -247,6 +260,11 @@ fn connection_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
             };
             out.push(notice(&device.address, format!("{name} connected"), body));
         } else if !device.connected && was {
+            // Its node restarting into new firmware: expected, not news.
+            let through = prev.device(&device.address).and_then(|d| d.node.as_deref());
+            if through.is_some_and(|serial| updating_in(prev, next, serial)) {
+                continue;
+            }
             let body = match prev.device(&device.address).and_then(|d| d.node.as_deref()) {
                 Some(serial) => format!("It was connected through {}.", prev.node_name(serial)),
                 None => "It is no longer connected.".to_owned(),
@@ -266,7 +284,9 @@ fn problem_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
         let Some(before) = prev.node(&node.serial) else {
             continue;
         };
-        if before.plugged_in && !node.plugged_in {
+        // A node restarting for its update goes away on purpose; a failed
+        // update (or one it never comes back from) says so below.
+        if before.plugged_in && !node.plugged_in && !updating(before) && !updating(node) {
             out.push(notice(
                 &node.serial,
                 format!("Node {} went away", node.name),
@@ -640,6 +660,23 @@ mod tests {
             battery_warning: 20,
         };
         assert!(diff(&base(), &after, problems).is_empty());
+    }
+
+    #[test]
+    fn a_node_restarting_for_its_update_raises_nothing() {
+        let rules = Rules {
+            level: Level::Connections,
+            battery_warning: 20,
+        };
+        let mut before = base();
+        before.nodes[0].update = Some(StateUpdate {
+            state: "confirming".to_owned(),
+            error: None,
+        });
+        let mut after = before.clone();
+        after.nodes[0].plugged_in = false;
+        after.devices[0].connected = false;
+        assert!(titles(&diff(&before, &after, rules)).is_empty());
     }
 
     #[test]
