@@ -319,8 +319,8 @@ above, built after the servers work).
 1. Firmware: slot record, link version 3, beacon version 2, signed updates by slot, slot
    messages; host tests with vectors; both boards built and measured.
 2. Service: slot table and keys, link version 3, beacons per slot; old nodes still on slot 0.
-3. Shared state: change records, merge rule, catch-up; tests with three services in one
-   process.
+3. Sharing: the item table, stamps, `shared.json`, live changes, catch-up, deletions, the
+   move from today's files; tests with three services in one process.
 4. Symmetric links between servers: both sides send devices; one hop; routing from any
    holder.
 5. Joining with slots, removing, rotating, compromised; failover tested with a real Wi-Fi node
