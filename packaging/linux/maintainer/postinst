@@ -3,13 +3,19 @@
 # %post does the same.
 set -e
 if [ "$1" = "configure" ]; then
-    # The service runs as each user, from their own systemd manager.
-    systemctl --global enable blueteeth.service >/dev/null 2>&1 || true
-    if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
+    # The service is a system service, as its own user, started at boot.
+    # Before 0.3.1 it was a user service enabled for everyone: no longer.
+    systemctl --global disable blueteeth.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/user/default.target.wants/blueteeth.service
+    systemd-sysusers blueteeth.conf >/dev/null 2>&1 || true
     udevadm control --reload-rules >/dev/null 2>&1 || true
     udevadm trigger --subsystem-match=usb --attr-match=idVendor=1209 >/dev/null 2>&1 || true
     modprobe vhci-hcd >/dev/null 2>&1 || true
+    systemctl enable blueteeth.service >/dev/null 2>&1 || true
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        # Started now, or restarted on the new version.
+        systemctl restart blueteeth.service >/dev/null 2>&1 || true
+    fi
 fi
 exit 0

@@ -1,0 +1,4 @@
+# The Blueteeth system service's user (blueteeth.service); in dialout for the
+# ESP32 nodes' USB serial ports. Installed to /usr/lib/sysusers.d/blueteeth.conf.
+u blueteeth - "Blueteeth service" /var/lib/blueteeth -
+m blueteeth dialout

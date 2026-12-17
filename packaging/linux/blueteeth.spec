@@ -27,28 +27,35 @@ Recommends:     xdg-utils
 Blueteeth presents Bluetooth controllers and other devices, connected through
 small Blueteeth nodes around the home, as if they were plugged into this
 computer, and hands them between nodes as you move. This package holds the
-service (a systemd user service), the tray icon and the firmware for the
+service (a systemd system service, started at boot), the tray icon and the firmware for the
 nodes.
 
 %install
 cp -a %{blueteeth_stage}/. %{buildroot}/
 
 %post
-# The service runs as each user, from their own systemd manager.
-systemctl --global enable blueteeth.service >/dev/null 2>&1 || :
-if [ -d /run/systemd/system ]; then
-    systemctl daemon-reload >/dev/null 2>&1 || :
-fi
+# The service is a system service, as its own user, started at boot.
+# Before 0.3.1 it was a user service enabled for everyone: no longer.
+systemctl --global disable blueteeth.service >/dev/null 2>&1 || :
+rm -f /etc/systemd/user/default.target.wants/blueteeth.service
+systemd-sysusers blueteeth.conf >/dev/null 2>&1 || :
 udevadm control --reload-rules >/dev/null 2>&1 || :
 udevadm trigger --subsystem-match=usb --attr-match=idVendor=1209 >/dev/null 2>&1 || :
 modprobe vhci-hcd >/dev/null 2>&1 || :
+systemctl enable blueteeth.service >/dev/null 2>&1 || :
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    # Started now, or restarted on the new version.
+    systemctl restart blueteeth.service >/dev/null 2>&1 || :
+fi
 
 %preun
 if [ $1 -eq 0 ]; then
+    systemctl disable blueteeth.service >/dev/null 2>&1 || :
     if [ -d /run/systemd/system ]; then
+        systemctl stop blueteeth.service >/dev/null 2>&1 || :
         systemctl stop 'blueteeth-usbip@*.service' >/dev/null 2>&1 || :
     fi
-    systemctl --global disable blueteeth.service >/dev/null 2>&1 || :
 fi
 
 %postun

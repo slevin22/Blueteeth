@@ -52,12 +52,17 @@ pub fn generate() -> String {
 /// Windows (as the tray expects), `~/.local/share/blueteeth/window-token`
 /// elsewhere. As the Windows service (LocalSystem), in
 /// [`SERVICE_DIR`] under `%ProgramData%` instead, where everyone signed in
-/// can read it (the window is theirs too; owner, 2026-12-17).
+/// can read it (the window is theirs too; owner, 2026-12-17); as the Linux
+/// system service, in the folder [`SHARED_DIR_VAR`] names, for the same
+/// reason.
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) && crate::winservice::as_service() {
         let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
         return Some(PathBuf::from(base).join(SERVICE_DIR).join("window-token"));
+    }
+    if let Some(dir) = shared_dir() {
+        return Some(dir.join("window-token"));
     }
     if cfg!(windows) {
         let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
@@ -82,6 +87,33 @@ pub const PORT_FILE: &str = "window-port";
 /// folder itself is private to the service).
 pub const SERVICE_DIR: &str = "Blueteeth Window";
 
+/// Set by the Linux system unit (`packaging/linux/blueteeth.service`): the
+/// folder for the token and port, which everyone signed in may read (the
+/// service's own data folder is private to its user).
+pub const SHARED_DIR_VAR: &str = "BLUETEETH_WINDOW_DIR";
+
+/// [`SHARED_DIR_VAR`]'s folder, when set (never on Windows).
+fn shared_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    std::env::var_os(SHARED_DIR_VAR)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// In [`SHARED_DIR_VAR`]'s folder, `path` is made readable by everyone
+/// (0644): the tray of whoever is signed in reads it.
+fn share_if_shared(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if shared_dir().is_some_and(|dir| path.parent() == Some(dir.as_path())) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
 /// Writes `port` to [`port_path`] beside the token at `path`, as a private
 /// file ([`crate::private_files::write_private`]).
 ///
@@ -92,7 +124,8 @@ pub fn write_port(path: &Path, port: u16) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         crate::private_files::create_dir(dir)?;
     }
-    crate::private_files::write_private(&file, format!("{port}\n").as_bytes())
+    crate::private_files::write_private(&file, format!("{port}\n").as_bytes())?;
+    share_if_shared(&file)
 }
 
 /// Writes `token` to `path`, making its folder if needed: owner-only on
@@ -108,7 +141,8 @@ pub fn write(path: &Path, token: &str) -> io::Result<()> {
             crate::private_files::create_dir(dir)?;
         }
     }
-    crate::private_files::write_private(path, format!("{token}\n").as_bytes())
+    crate::private_files::write_private(path, format!("{token}\n").as_bytes())?;
+    share_if_shared(path)
 }
 
 /// Whether `given` is `token`, in time that doesn't depend on where they

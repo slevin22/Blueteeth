@@ -51,7 +51,7 @@ summary="Bluetooth controllers that roam between rooms"
 description="Blueteeth presents Bluetooth controllers and other devices, connected through
 small Blueteeth nodes around the home, as if they were plugged into this
 computer, and hands them between nodes as you move. This package holds the
-service (a systemd user service), the tray icon and the firmware for the
+service (a systemd system service, started at boot), the tray icon and the firmware for the
 nodes."
 
 case $format in

@@ -177,12 +177,16 @@ const tasks=[
 ['done','Old per-server Home Assistant values are removed from the cluster'],
 ['done','Home Assistant: the hub is just "Blueteeth" with a Connected through sensor; nodes and devices have a Server sensor'],
 ['done','The window token is optional: Settings → Advanced → Only open from the tray icon; other sites are refused either way'],
+['done','Linux: a system service started at boot, as its own blueteeth user; the window token shared like on Windows'],
+['done','Pico lights: a fitted LED, red/green/blue pins or a WS2812/SK6812, with brightness (firmware 0.13.0; not tried on hardware)'],
 ['wait','To do: a sign-in page with LDAP, OIDC and SAML, for other devices; optional on this PC, off by default'],
 ['wait','Later: a client program that connects to the cluster and has no controls'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['wait','Later: separate Blueteeth server and client installers'],
-['wait','Later: RGB and dimmable lights on all boards']];
+['wait','Later: RGB and dimmable lights on ESP32 boards (ESP32 firmware tabled)']];
 const tests=[
+['Pico fitted light (0.13.0)','Wire an LED, RGB LED or WS2812 to a free GPIO, pick it under Light fitted on the Nodes page: blue pulse standing by, flashing blue pairing, dim green connected; Brightness dims it'],
+['Linux system service','Install the .deb or .rpm on a Linux PC: Blueteeth runs at boot without anyone signed in; the tray opens the window; a Pico node attaches devices; a Pico update drive (may need help: not the service user\'s)'],
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
 ['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],

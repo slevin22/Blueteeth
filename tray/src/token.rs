@@ -61,6 +61,10 @@ pub fn service_path_from(program_data: Option<OsString>) -> Option<PathBuf> {
     Some(base.join(SERVICE_DIR).join(TOKEN_FILE))
 }
 
+/// Where the Linux system service writes the token (its unit's
+/// `RuntimeDirectory`, readable by everyone signed in).
+pub const LINUX_SERVICE_DIR: &str = "/run/blueteeth-window";
+
 /// Of the service's and the program run's token files, the one written
 /// last (the service that's running now wrote it at start); the first
 /// given if neither is there.
@@ -76,8 +80,9 @@ pub fn newest(paths: &[PathBuf]) -> Option<PathBuf> {
 
 /// Where the service writes the token: on Windows the newer of the Windows
 /// service's ([`service_path_from`] `%ProgramData%`) and a program run's
-/// ([`path_from`] `%LOCALAPPDATA%`); `~/.local/share/blueteeth/window-token`
-/// elsewhere ([`crate::platform::data_dir`]).
+/// ([`path_from`] `%LOCALAPPDATA%`); elsewhere the newer of the system
+/// service's ([`LINUX_SERVICE_DIR`]) and a program run's
+/// (`~/.local/share/blueteeth/window-token`, [`crate::platform::data_dir`]).
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
@@ -90,7 +95,14 @@ pub fn default_path() -> Option<PathBuf> {
         .collect();
         newest(&paths)
     } else {
-        Some(crate::platform::data_dir()?.join(TOKEN_FILE))
+        let paths: Vec<PathBuf> = [
+            Some(PathBuf::from(LINUX_SERVICE_DIR).join(TOKEN_FILE)),
+            crate::platform::data_dir().map(|dir| dir.join(TOKEN_FILE)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        newest(&paths)
     }
 }
 

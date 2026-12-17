@@ -136,7 +136,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   warns on first run. Release manifests are already signed with the release key
   (`docs/releases.md`); that is independent of Authenticode.
 
-**Not done yet:** Linux still uses the per-user systemd unit. A system unit is a later step.
+**Linux:** a systemd system unit since 0.3.1 (below), as the Windows service.
 
 ## Linux: one .deb, one .rpm
 
@@ -150,11 +150,12 @@ and the distribution's own tools compute the library dependencies.
 | File | Installed as | Why |
 |---|---|---|
 | `blueteeth-service`, `blueteeth-tray` | `/usr/bin/` | |
-| `blueteeth.service` | `/usr/lib/systemd/user/` | the service, **a systemd user service** (runs as the user, as on Windows), enabled for every user by the package (`systemctl --global enable`) |
+| `blueteeth.service` | `/usr/lib/systemd/system/` | the service, **a systemd system service** started at boot (as the Windows service), as its own `blueteeth` user; enabled and started by the package |
+| `blueteeth.sysusers` | `/usr/lib/sysusers.d/blueteeth.conf` | that user (no sign-in, home `/var/lib/blueteeth`), in `dialout` for the ESP32 nodes' serial ports |
 | `blueteeth-usbip@.service`, `blueteeth-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/blueteeth/` | attaching as root (below) |
-| `50-blueteeth-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the active local user start/stop that unit only |
+| `50-blueteeth-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the `blueteeth` user (and the active local user, for a run of the service as themselves) start/stop that unit only |
 | `modules-load.conf` | `/usr/lib/modules-load.d/blueteeth.conf` | loads `vhci-hcd` at boot |
-| `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | `uaccess` on the nodes (1209:0002) and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), so the user's service can open them without joining `dialout` |
+| `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | the nodes (1209:0002) to the `blueteeth` group, plus `uaccess` on them and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), for a run of the service as the person at the computer |
 | `blueteeth.desktop` | `/usr/share/applications/` | app menu "Blueteeth": `blueteeth-tray --open` |
 | `blueteeth-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
 | brand mark | `/usr/share/icons/hicolor/scalable/apps/blueteeth.svg` | |
@@ -167,9 +168,24 @@ package), `polkitd`/`polkit`, `systemd`, `kmod`; recommended `libnotify-bin`/`li
 backend, no GTK): KDE, Cinnamon, Xfce and Ubuntu's GNOME show it; plain GNOME (Fedora
 Workstation) needs the AppIndicator extension.
 
-Data on Linux, per user: settings `~/.config/blueteeth/` (0700, files 0600), keys
-`~/.config/blueteeth/secrets/` (0700), token and signing key `~/.local/share/blueteeth/` (0700).
-Removing the package leaves them, like any per-user data; delete those folders to clear them.
+Data on Linux: the service's settings, keys, pairings and logs are in `/var/lib/blueteeth`
+(the unit's `StateDirectory`, 0700, the `blueteeth` user's; inside it `.config/blueteeth/` and
+`.local/share/blueteeth/` as in a home folder). The window's token and port are in
+`/run/blueteeth-window/` (`RuntimeDirectory`, 0755, files 0644), which the tray of whoever is
+signed in reads, as `%ProgramData%\Blueteeth Window` on Windows ("any signed-in user", owner
+2026-12-17); the unit names it in `BLUETEETH_WINDOW_DIR`. The unit also has `ProtectSystem=strict`,
+`ProtectHome=yes`, `PrivateTmp=yes` and `NoNewPrivileges=yes`. Removing the package leaves
+`/var/lib/blueteeth` and the user; delete them to clear everything.
+
+From 0.3.0 and before (a user service): the package stops enabling the user unit. Settings in
+`~/.config/blueteeth` aren't moved (owner, 2026-12-16: backwards compatibility isn't a concern);
+to keep them, copy that folder to `/var/lib/blueteeth/.config/blueteeth` (owned by `blueteeth`)
+before the service's first start.
+
+**Not checked yet (needs hardware):** writing a Pico's update drive. The service looks under
+`/media` and `/run/media/<user>`; a drive the desktop mounts for the signed-in person
+(`/run/media/<person>/RP2350`) isn't the `blueteeth` user's to write, so first flashes and
+drive-based updates may need the window's own steps (or a udisks rule) on Linux.
 
 ### Attaching without root
 
@@ -184,7 +200,7 @@ template unit plus a polkit rule** (no setuid helper, no sudoers):
   program of the user's could listen on a port and have root attach a made-up USB device. (It
   doesn't stop a program that can already take over the user's own service process.)
 - The polkit rule allows `start`/`stop` of units matching exactly that name pattern, without a
-  password, for a **local, active** session only.
+  password, for the `blueteeth` user (the system service), or a **local, active** session.
 - The service (`blueteeth::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
   thread and `stop` to detach; at start it stops any left from an earlier run.
 

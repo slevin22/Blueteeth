@@ -54,7 +54,7 @@ fi
 
 # --- Files ----------------------------------------------------------------------
 for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blueteeth/blueteeth-usbip \
-    /usr/lib/systemd/user/blueteeth.service /usr/lib/systemd/system/blueteeth-usbip@.service \
+    /usr/lib/systemd/system/blueteeth.service /usr/lib/sysusers.d/blueteeth.conf /usr/lib/systemd/system/blueteeth-usbip@.service \
     /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules /usr/lib/modules-load.d/blueteeth.conf \
     /usr/lib/udev/rules.d/70-blueteeth.rules /usr/share/applications/blueteeth.desktop \
     /etc/xdg/autostart/blueteeth-tray.desktop /usr/share/icons/hicolor/scalable/apps/blueteeth.svg \
@@ -89,14 +89,18 @@ else
 fi
 
 # --- Units, rules, desktop files ---------------------------------------------------
-check "user unit parses (systemd-analyze verify)" \
-    systemd-analyze verify --man=no /usr/lib/systemd/user/blueteeth.service
+check "system unit parses (systemd-analyze verify)" \
+    systemd-analyze verify --man=no /usr/lib/systemd/system/blueteeth.service
 mkdir -p /tmp/units
 cp /usr/lib/systemd/system/blueteeth-usbip@.service '/tmp/units/blueteeth-usbip@3240-1-1.service'
 check "attach unit parses (systemd-analyze verify, instance 3240-1-1)" \
     systemd-analyze verify --man=no '/tmp/units/blueteeth-usbip@3240-1-1.service'
-check "user service enabled for every user" \
-    test -L /etc/systemd/user/default.target.wants/blueteeth.service
+check "system service enabled (starts at boot)" \
+    test -L /etc/systemd/system/multi-user.target.wants/blueteeth.service
+check "no user service left enabled" test ! -e /etc/systemd/user/default.target.wants/blueteeth.service
+check "the service's own user exists, in dialout" bash -c 'id blueteeth && id -nG blueteeth | grep -qw dialout'
+check "the service's user can't sign in" bash -c 'getent passwd blueteeth | grep -Eq ":(/usr)?/s?bin/nologin$|:/bin/false$"'
+check "polkit rule lets the service's user attach" grep -q 'subject.user === "blueteeth"' /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules
 if udevadm verify --help >/dev/null 2>&1; then
     check "udev rule parses (udevadm verify)" udevadm verify --no-style /usr/lib/udev/rules.d/70-blueteeth.rules
 else
@@ -110,39 +114,50 @@ check "polkit rule only names the attach unit" \
     grep -q '\^blueteeth-usbip@\[0-9\]' /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules
 check "tray runs (prints its usage)" bash -c '/usr/bin/blueteeth-tray --no-such-option 2>&1 | grep -q "usage: blueteeth-tray"'
 
-# --- The service, as a user ------------------------------------------------------------
-id "$user" >/dev/null 2>&1 || useradd -m "$user"
-runuser -u "$user" -- env HOME="$home" RUST_LOG=info \
-    bash -c 'nohup blueteeth-service --no-attach >"$HOME/service.log" 2>&1 & echo $! >"$HOME/service.pid"'
+# --- The service, as the system unit runs it --------------------------------------------
+# No systemd in these containers: run it as the unit does (User=, Environment=,
+# StateDirectory=, RuntimeDirectory=).
+state=/var/lib/blueteeth
+shared=/run/blueteeth-window
+install -d -m 0700 -o blueteeth -g blueteeth "$state"
+install -d -m 0755 -o blueteeth -g blueteeth "$shared"
+runuser -u blueteeth -- env HOME="$state" BLUETEETH_WINDOW_DIR="$shared" RUST_LOG=info \
+    bash -c 'nohup blueteeth-service --no-attach >/tmp/service.log 2>&1 & echo $! >/tmp/service.pid'
 for _ in $(seq 60); do
     curl -s -o /dev/null "http://127.0.0.1:$port/" && break
     sleep 0.5
 done
-check "service starts with --no-attach and serves the window on 127.0.0.1:$port" \
+check "service starts as the blueteeth user and serves the window on 127.0.0.1:$port" \
     curl -fsS -o /dev/null "http://127.0.0.1:$port/"
-token=$(cat "$home/.local/share/blueteeth/window-token" 2>/dev/null)
-check "window token written" test -n "$token"
+id "$user" >/dev/null 2>&1 || useradd -m "$user"
+# Anyone signed in reads the token, as their tray does.
+token=$(runuser -u "$user" -- cat "$shared/window-token" 2>/dev/null)
+check "window token written where everyone signed in can read it" test -n "$token"
+check "window port written beside it" runuser -u "$user" -- grep -qx "$port" "$shared/window-port"
+check "token file is 0644" mode_is 644 "$shared/window-token"
 check "API answers with the token" bash -c "curl -fsS -H 'X-Blueteeth-Token: $token' http://127.0.0.1:$port/api/v1/state | jq -e '.devices | type == \"array\"'"
 check "API refuses without the token (401)" \
     bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/api/v1/state)\" = 401 ]"
+check "API refuses another site, token or not (403)" \
+    bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Blueteeth-Token: $token' -H 'Sec-Fetch-Site: cross-site' http://127.0.0.1:$port/api/v1/state)\" = 403 ]"
 check "a setting saves" api -X PATCH -H 'Content-Type: application/json' \
     -d '{"network": {"discovery": "manual"}}' "http://127.0.0.1:$port/api/v1/settings"
-check "token file is 0600" mode_is 600 "$home/.local/share/blueteeth/window-token"
-check "token folder is 0700" mode_is 700 "$home/.local/share/blueteeth"
-check "settings file is 0600" mode_is 600 "$home/.config/blueteeth/config.toml"
-check "settings folder is 0700" mode_is 700 "$home/.config/blueteeth"
-if [[ -d $home/.config/blueteeth/secrets ]]; then
-    check "secrets folder is 0700" mode_is 700 "$home/.config/blueteeth/secrets"
-    for secret in "$home"/.config/blueteeth/secrets/*; do
+check "settings file is 0600, the blueteeth user's" bash -c "[ \"\$(stat -c '%a %U' $state/.config/blueteeth/config.toml)\" = '600 blueteeth' ]"
+check "settings folder is 0700" mode_is 700 "$state/.config/blueteeth"
+check "the data folder is 0700" mode_is 700 "$state"
+if [[ -d $state/.config/blueteeth/secrets ]]; then
+    check "secrets folder is 0700" mode_is 700 "$state/.config/blueteeth/secrets"
+    for secret in "$state"/.config/blueteeth/secrets/*; do
         [[ -f $secret ]] && check "secret $(basename "$secret") is 0600" mode_is 600 "$secret"
     done
 fi
-check "service still running" kill -0 "$(cat "$home/service.pid")"
-kill "$(cat "$home/service.pid")" 2>/dev/null
+check "someone signed in can't read the service's settings" bash -c "! runuser -u $user -- cat $state/.config/blueteeth/config.toml"
+check "service still running" kill -0 "$(cat /tmp/service.pid)"
+kill "$(cat /tmp/service.pid)" 2>/dev/null
 sleep 1
 if ((fails)); then
     echo "---- service log (last 30 lines)"
-    tail -n 30 "$home/service.log" | sed 's/^/      /'
+    tail -n 30 /tmp/service.log | sed 's/^/      /'
 fi
 
 # --- Removal ------------------------------------------------------------------------
@@ -156,7 +171,7 @@ left=$(echo "$files" | while read -r path; do
 done)
 check "no packaged file is left" test -z "$left"
 [[ -n $left ]] && echo "$left" | sed 's/^/      left: /'
-check "user service no longer enabled" test ! -e /etc/systemd/user/default.target.wants/blueteeth.service
+check "system service no longer enabled" test ! -e /etc/systemd/system/multi-user.target.wants/blueteeth.service
 
 echo "== $fails failed"
 ((fails == 0))

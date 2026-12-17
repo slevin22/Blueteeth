@@ -1,8 +1,8 @@
-# Blueteeth nodes (pid.codes 1209:0002): the person at the computer may open
-# them, so the Blueteeth service (running as that user) can use the tunnel
-# interface and update the firmware. `uaccess` gives the active local
-# session access; no group to join.
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="0002", TAG+="uaccess"
+# Blueteeth nodes (pid.codes 1209:0002): the Blueteeth system service (its
+# `blueteeth` group) and the person at the computer (`uaccess`, for a run of
+# the service as that user) may open them, for the tunnel interface and
+# firmware updates.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="0002", TAG+="uaccess", GROUP="blueteeth", MODE="0660"
 
 # ESP32 nodes (docs/esp32.md) talk through the board's USB-serial chip, whose
 # port is otherwise the `dialout` group's: FTDI, Silicon Labs CP210x, WCH
