@@ -29,6 +29,12 @@ DNS rebinding:
   server); the page moves it to `sessionStorage`, takes it out of the address, and sends it in
   `X-Blueteeth-Token` on every call (no cookie: cookies ignore ports, so every server on
   `127.0.0.1` would be sent it). Without it the page shows "Open Blueteeth from the tray icon".
+  Its Refresh (owner, 2026-12-17) opens the page as the tray would: the page posts a random
+  value to `/api/v1/reopen` (no token; `Host` and `Origin` checked as always; never over the
+  network), the status the tray polls says a page is waiting, the tray agrees with
+  `POST /api/v1/reopen/grant` (with the token), and the page fetches the token with its value,
+  once, within 20 s. The token file is readable by every user of the PC, so this gives a local
+  program nothing new; a web page can't ask. Without a running tray, Refresh says so.
 - Strict CSP (`default-src 'self'`), no CDN, fonts served locally. Device names are shown
   through `textContent` only.
 - Bluetooth keys are never sent to the page. Bond export is a file written by the service,

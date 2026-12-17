@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, retryNow } from './api.js';
+import { store, init, subscribe, LAN, signIn, retryNow, reopenFromTray, emit } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
 
@@ -157,12 +157,22 @@ function helpLink(main) {
   t.append(h1, a);
 }
 
+async function refreshFromTray() {
+  store.ui.reopen = 'asking';
+  emit();
+  store.ui.reopen = await reopenFromTray();
+  emit();
+}
+
 function build() {
   let main;
   if (store.unauthorized && LAN) main = signInPage();
   else if (store.unauthorized) main = message('Open Blueteeth from the tray icon', 'This page can only be opened from the Blueteeth tray icon. Double-click the tray icon, or choose Open Blueteeth from its menu.',
-    h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', onclick: () => location.reload() }, 'Refresh')),
-    h('p', { class: 'sm muted' }, 'Refresh helps if the service was busy for a moment. After the service restarts, open the window again from the tray icon.'));
+    h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: store.ui.reopen === 'asking', onclick: refreshFromTray },
+      store.ui.reopen === 'asking' ? 'Asking the tray icon…' : 'Refresh')),
+    h('p', { class: 'sm muted', role: 'status' }, store.ui.reopen === 'no_tray' ? 'The tray icon didn’t answer. Start Blueteeth from the Start menu, then press Refresh again.'
+      : store.ui.reopen === 'failed' ? 'The service didn’t answer. Check that it’s running (the tray icon’s Service menu), then press Refresh again.'
+      : 'Refresh opens this page as the tray icon would, while the tray icon is running.'));
   else if (store.fatal) main = message('Blueteeth could not start this page', store.fatal);
   else if (store.down) main = downPage();
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Blueteeth service for its state.');

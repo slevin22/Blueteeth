@@ -225,6 +225,9 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
         loop {
             let state = client.fetch();
             let running = matches!(state, ServiceState::Running(_));
+            if matches!(&state, ServiceState::Running(s) if s.reopen_asked) {
+                client.grant_reopen();
+            }
             if proxy.send_event(UserEvent::State(state)).is_err() {
                 return; // the event loop has ended
             }
