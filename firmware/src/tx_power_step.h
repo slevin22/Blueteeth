@@ -3,8 +3,8 @@
  * ESP32's levels, -12 to +9 dBm, 3 dB apart (esp_power_level_t). Pure, so
  * the host tests cover it (tests/test_tx_power.c).
  */
-#ifndef ROAMBT_TX_POWER_STEP_H
-#define ROAMBT_TX_POWER_STEP_H
+#ifndef BLUETEETH_TX_POWER_STEP_H
+#define BLUETEETH_TX_POWER_STEP_H
 
 #include <stdint.h>
 

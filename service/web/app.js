@@ -17,7 +17,7 @@ const NAV = [
   ['guide', 'Guide', '#/guide', 'M5 4h9a5 5 0 0 1 5 5v11H10a5 5 0 0 1-5-5zM9 9h6M9 13h6'],
 ];
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
-const HELP = { home: ['how', 'How Roam BT works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
+const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between rooms'],
   network: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between rooms'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.map((n) => [n[0], n[1]]));
@@ -69,8 +69,8 @@ function nav() {
   const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === route.page ? 'page' : null }, icon(d), h('span', null, label));
   const rest = NAV.filter((n) => !PRIMARY.includes(n[0]));
   const inMore = rest.some((n) => n[0] === route.page);
-  return h('nav', { class: 'nav', 'aria-label': 'Roam BT', 'data-key': 'nav', 'data-view': '' },
-    h('a', { class: 'logo', href: '#/', 'aria-label': 'Roam BT home' }, logo()),
+  return h('nav', { class: 'nav', 'aria-label': 'Blueteeth', 'data-key': 'nav', 'data-view': '' },
+    h('a', { class: 'logo', href: '#/', 'aria-label': 'Blueteeth home' }, logo()),
     NAV.map(link),
     h('button', { type: 'button', id: 'morebtn', class: 'navi navmore' + (inMore ? ' cur' : ''), 'aria-expanded': moreOpen ? 'true' : 'false', 'aria-controls': 'moremenu',
       'aria-label': inMore ? 'More pages, now on ' + TITLES[route.page] : 'More pages',
@@ -90,7 +90,7 @@ document.addEventListener('click', (e) => { if (moreOpen && !e.target.closest('#
 document.addEventListener('focusin', (e) => { if (moreOpen && !e.target.closest('#moremenu, #morebtn')) closeMore(false); });
 
 function chip() {
-  return store.demo ? h('span', { class: 'chip demo', title: 'Opened with ?demo: this is made-up data, not the Roam BT service' }, 'Demo data') : null;
+  return store.demo ? h('span', { class: 'chip demo', title: 'Opened with ?demo: this is made-up data, not the Blueteeth service' }, 'Demo data') : null;
 }
 
 function message(title, body, ...more) {
@@ -101,9 +101,9 @@ function message(title, body, ...more) {
 // The service didn't answer when the page started: never made-up data instead (only ?demo shows that).
 function downPage() {
   const d = store.down;
-  return message('Can’t reach the Roam BT service',
-    LAN ? 'This phone or tablet couldn’t get an answer from Roam BT on the computer. Check that the computer is on, Roam BT is running there, and this phone or tablet is on the same network.'
-      : 'The window couldn’t get an answer from the Roam BT service on this PC. It may still be starting, or it has stopped: check the Roam BT tray icon.',
+  return message('Can’t reach the Blueteeth service',
+    LAN ? 'This phone or tablet couldn’t get an answer from Blueteeth on the computer. Check that the computer is on, Blueteeth is running there, and this phone or tablet is on the same network.'
+      : 'The window couldn’t get an answer from the Blueteeth service on this PC. It may still be starting, or it has stopped: check the Blueteeth tray icon.',
     h('p', { class: 'sm muted', role: 'status' }, d.busy ? 'Trying again…' : 'Trying again by itself every few seconds.'),
     h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: !!d.busy, onclick: () => retryNow() }, 'Retry')),
     h('p', { class: 'note mono wrapany' }, d.error));
@@ -112,7 +112,7 @@ function downPage() {
 // The live connection dropped after the page loaded: say so on every page, and hold edits until it's back.
 function offlineStrip() {
   return h('div', { class: 'notice warn offline', role: 'status', 'data-key': 'offline' }, triIcon(14),
-    h('span', null, h('b', null, 'Lost the connection to the Roam BT service. '), 'Reconnecting… What you see may be out of date, and changes wait until it’s back.'));
+    h('span', null, h('b', null, 'Lost the connection to the Blueteeth service. '), 'Reconnecting… What you see may be out of date, and changes wait until it’s back.'));
 }
 
 // Controls that change something are disabled while offline; the ones that only change the view (data-view) stay.
@@ -135,7 +135,7 @@ function signInPage() {
   return h('main', { class: 'main msgmain', 'data-key': 'signin' },
     h('section', { class: 'panel c-tl msg' },
       h('h1', { class: 'h1' }, 'Enter the code shown on the computer'),
-      h('p', { class: 'muted' }, 'On the computer, open Roam BT, then Network \u2192 \u201cSign in a phone or tablet\u201d. Type the 6-digit code it shows; it works for 2 minutes.'),
+      h('p', { class: 'muted' }, 'On the computer, open Blueteeth, then Network \u2192 \u201cSign in a phone or tablet\u201d. Type the 6-digit code it shows; it works for 2 minutes.'),
       h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
         h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
@@ -159,12 +159,12 @@ function helpLink(main) {
 function build() {
   let main;
   if (store.unauthorized && LAN) main = signInPage();
-  else if (store.unauthorized) main = message('Open Roam BT from the tray icon', 'This page can only be opened from the Roam BT tray icon. Double-click the tray icon, or choose Open Roam BT from its menu.',
+  else if (store.unauthorized) main = message('Open Blueteeth from the tray icon', 'This page can only be opened from the Blueteeth tray icon. Double-click the tray icon, or choose Open Blueteeth from its menu.',
     h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', onclick: () => location.reload() }, 'Refresh')),
     h('p', { class: 'sm muted' }, 'Refresh helps if the service was busy for a moment. After the service restarts, open the window again from the tray icon.'));
-  else if (store.fatal) main = message('Roam BT could not start this page', store.fatal);
+  else if (store.fatal) main = message('Blueteeth could not start this page', store.fatal);
   else if (store.down) main = downPage();
-  else if (store.loading || !store.state) main = message('Loading…', 'Asking the Roam BT service for its state.');
+  else if (store.loading || !store.state) main = message('Loading…', 'Asking the Blueteeth service for its state.');
   else {
     const mod = modules[route.page];
     if (!mod) main = message('Loading…', '');
@@ -235,7 +235,7 @@ function keepFocus(before) {
 let lastPage = null;
 function render() {
   const neu = build();
-  document.title = 'Roam BT: ' + TITLES[route.page];
+  document.title = 'Blueteeth: ' + TITLES[route.page];
   const a = document.activeElement;
   const before = a && a !== document.body && root.contains(a) ? focusKey(a) : null;
   morph(root, neu);

@@ -38,7 +38,7 @@ typedef struct {
 // Public API: device events (from hid_classic and hid_le)
 // =============================================================================
 
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
 
 // A device is connected and its report descriptor known. `id` is the
 // transport's handle for it (the HID cid). `ids` may be NULL if unknown;
@@ -105,7 +105,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame);
 
 // Wi-Fi or the network link changed: sends WIFI_STATUS (Wi-Fi builds).
 // A Wi-Fi scan ended (`ok`) or couldn't start: sends WIFI_SCAN_RESULT.
-#if ROAMBT_WIFI
+#if BLUETEETH_WIFI
 void tunnel_node_wifi_changed(void);
 void tunnel_node_wifi_scan_done(bool ok);
 #else

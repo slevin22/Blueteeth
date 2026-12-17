@@ -1,5 +1,5 @@
 /*
- * Roam BT firmware, M0 bring-up image (plan §7, M0).
+ * Blueteeth firmware, M0 bring-up image (plan §7, M0).
  *
  * Proves the toolchain and the board before any real firmware exists:
  * - blinks the LED, which is wired to the CYW43 radio rather than a GPIO;
@@ -58,7 +58,7 @@ static void m0_print_status(void)
     pico_get_unique_board_id_string(board_id, sizeof board_id);
 
     uint32_t uptime_s = btstack_run_loop_get_time_ms() / M0_MS_PER_SECOND;
-    printf("[m0] board %s, unique ID %s, uptime %" PRIu32 " s\n", ROAMBT_BOARD_NAME, board_id,
+    printf("[m0] board %s, unique ID %s, uptime %" PRIu32 " s\n", BLUETEETH_BOARD_NAME, board_id,
            uptime_s);
 
     if (m0_bluetooth_ready) {
@@ -118,7 +118,7 @@ static void m0_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
 int main(void)
 {
     stdio_init_all();
-    printf("[m0] Roam BT M0 bring-up\n");
+    printf("[m0] Blueteeth M0 bring-up\n");
 
     // Also starts BTstack on the CYW43 transport, because pico_btstack_cyw43
     // is linked.
@@ -127,7 +127,7 @@ int main(void)
         return 1;
     }
 
-#if ROAMBT_DEBUG_HCI_DUMP
+#if BLUETEETH_DEBUG_HCI_DUMP
     hci_dump_init(hci_dump_embedded_stdout_get_instance());
 #endif
 

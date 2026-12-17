@@ -1,4 +1,4 @@
-//! Roam BT service library.
+//! Blueteeth service library.
 //!
 //! - [`usbip`]: USB/IP wire format (encode/decode), independent of I/O.
 //! - [`descriptors`]: builders for USB descriptors.
@@ -26,11 +26,11 @@
 //!   virtual devices in slot order.
 //! - [`discovery`]: the beacon nodes find the service by when its address
 //!   changes (protocol/tunnel.md §18).
-//! - [`computers`]: several Roam BT computers: joining one to another, and
+//! - [`computers`]: several Blueteeth computers: joining one to another, and
 //!   main playing a node to each joined computer for the devices routed
 //!   there.
-//! - [`migrate`]: moving the data folders from before the rename to Roam BT.
-//! - [`web`]: the Roam BT window: settings, live state, log lines and the
+//! - [`migrate`]: moving the data folders from before the rename to Blueteeth.
+//! - [`web`]: the Blueteeth window: settings, live state, log lines and the
 //!   local web server for the page.
 
 #![forbid(unsafe_code)]

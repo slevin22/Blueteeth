@@ -1,4 +1,4 @@
-# Roam BT node on a 4 MB ESP32 (docs/esp32.md). Two update slots; NVS holds
+# Blueteeth node on a 4 MB ESP32 (docs/esp32.md). Two update slots; NVS holds
 # pairings, the identity, settings, the Wi-Fi network and the node key, and
 # survives updates and flashing the app.
 # Name,   Type, SubType, Offset,   Size

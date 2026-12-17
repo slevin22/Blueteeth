@@ -1,17 +1,17 @@
 [package]
-name = "roambt-tray"
-version = "0.1.0"
+name = "blueteeth-tray"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Roam BT tray icon: service status at a glance, and a shortcut to its web page"
+description = "Blueteeth tray icon: service status at a glance, and a shortcut to its web page"
 license = "MIT"
 
 [lib]
-name = "roambt_tray"
+name = "blueteeth_tray"
 path = "src/lib.rs"
 
 [[bin]]
-name = "roambt-tray"
+name = "blueteeth-tray"
 path = "src/main.rs"
 
 [dependencies]

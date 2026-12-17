@@ -7,12 +7,12 @@
 //! `rp2040` instead: it is read the same way, to check it before it's
 //! copied onto a board's USB drive, but never sent as an update.
 //!
-//! [`BOARDS`] lists the boards Roam BT builds for (docs/boards.md), and the
+//! [`BOARDS`] lists the boards Blueteeth builds for (docs/boards.md), and the
 //! image's binary info names the board it was built for (`pico_board`).
 //!
-//! The version and the check that it's a Roam BT image come from the image's
+//! The version and the check that it's a Blueteeth image come from the image's
 //! own binary info (what `picotool info` shows): the program name must
-//! start with `roambt` and the program version string (set in
+//! start with `blueteeth` and the program version string (set in
 //! `firmware/CMakeLists.txt` with `pico_set_program_version`) must be
 //! `major.minor.patch`. Nothing beside the `.uf2` is needed, so the file can
 //! be copied anywhere on its own.
@@ -35,10 +35,10 @@ use thiserror::Error;
 /// UF2 block size.
 const BLOCK: usize = 512;
 
-/// A node image's program name starts with one of these (`roambt_m4`):
-/// `roamba` is the name images had before the rename to Roam BT
+/// A node image's program name starts with one of these (`blueteeth_m4`):
+/// `roambt` and `roamba` are the names images had before the renames
 /// (docs/rename.md), such as 0.11.16 on the nodes, still taken.
-const PROGRAM_NAME_PREFIXES: [&str; 2] = ["roambt", "roamba"];
+const PROGRAM_NAME_PREFIXES: [&str; 3] = ["blueteeth", "roambt", "roamba"];
 /// First magic word.
 const MAGIC_START0: u32 = 0x0A32_4655;
 /// Second magic word.
@@ -102,7 +102,7 @@ pub struct FirmwareImage {
     pub sha256: [u8; 32],
     /// The version, major/minor/patch.
     pub version: [u8; 3],
-    /// The program name from its binary info, such as `roambt_m4`.
+    /// The program name from its binary info, such as `blueteeth_m4`.
     pub name: String,
     /// The board it was built for (`pico_board` in its binary info, the
     /// SDK's name such as `pico2_w`), if it says.
@@ -111,7 +111,7 @@ pub struct FirmwareImage {
     pub family: u32,
 }
 
-/// A board Roam BT builds for (docs/boards.md).
+/// A board Blueteeth builds for (docs/boards.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Board {
     /// The Pico SDK's name (`PICO_BOARD`), as the node's `NODE_BOARD` and
@@ -122,7 +122,7 @@ pub struct Board {
     /// The firmware build's folder (the CMake preset, or the ESP-IDF build
     /// folder), and the installed copy's: `firmware/<folder>/<file>`.
     pub folder: &'static str,
-    /// The image in that folder: `roambt_m4.uf2` on a Pico, the app `.bin`
+    /// The image in that folder: `blueteeth_m4.uf2` on a Pico, the app `.bin`
     /// on an ESP32.
     pub file: &'static str,
     /// The chip's UF2 family.
@@ -134,14 +134,14 @@ pub struct Board {
     pub partition_table: bool,
 }
 
-/// The boards Roam BT builds for; the first is the day-to-day one, and what
+/// The boards Blueteeth builds for; the first is the day-to-day one, and what
 /// a node that doesn't say (before firmware 0.11.16) is taken to be.
 pub const BOARDS: [Board; 4] = [
     Board {
         sdk: "pimoroni_pico_plus2_w_rp2350",
         name: "Pimoroni Pico Plus 2 W",
         folder: "pimoroni",
-        file: "roambt_m4.uf2",
+        file: "blueteeth_m4.uf2",
         family: RP2350_ARM_S,
         updates: true,
         partition_table: true,
@@ -150,7 +150,7 @@ pub const BOARDS: [Board; 4] = [
         sdk: "pico2_w",
         name: "Raspberry Pi Pico 2 W",
         folder: "pico2_w",
-        file: "roambt_m4.uf2",
+        file: "blueteeth_m4.uf2",
         family: RP2350_ARM_S,
         updates: true,
         partition_table: true,
@@ -159,7 +159,7 @@ pub const BOARDS: [Board; 4] = [
         sdk: "pico_w",
         name: "Raspberry Pi Pico W",
         folder: "pico_w",
-        file: "roambt_m4.uf2",
+        file: "blueteeth_m4.uf2",
         family: RP2040,
         updates: false,
         partition_table: false,
@@ -180,7 +180,7 @@ pub const BOARDS: [Board; 4] = [
 /// Why a board takes no updates over the tunnel, for the window.
 pub const NO_UPDATES_WHY: &str = "The Pico W (RP2040) has no room for a second firmware \
     and can't try one before keeping it, so it's updated by USB only: hold BOOTSEL, plug it \
-    into this PC and press Flash Roam BT on the Firmware page. Its pairings and settings stay.";
+    into this PC and press Flash Blueteeth on the Firmware page. Its pairings and settings stay.";
 
 /// The board with this SDK name.
 #[must_use]
@@ -217,9 +217,9 @@ pub enum FirmwareError {
     /// The image is larger than a partition.
     #[error("the image spans {0} bytes, more than a 4 MB partition")]
     TooBig(u64),
-    /// The image has no binary info, or no Roam BT program name in it.
-    #[error("not a Roam BT node image")]
-    NotRoamBt,
+    /// The image has no binary info, or no Blueteeth program name in it.
+    #[error("not a Blueteeth node image")]
+    NotBlueteeth,
     /// The image has no `major.minor.patch` program version.
     #[error("the image has no firmware version in its binary info")]
     NoVersion,
@@ -243,7 +243,7 @@ impl FirmwareImage {
     }
 
     /// The board it was built for: the one its binary info names, or the
-    /// day-to-day one if it names none. `None` for a board Roam BT doesn't
+    /// day-to-day one if it names none. `None` for a board Blueteeth doesn't
     /// know.
     #[must_use]
     pub fn built_for(&self) -> Option<&'static Board> {
@@ -270,8 +270,8 @@ const ESP_APP_DESC_MAGIC: u32 = 0xABCD_5432;
 /// Largest ESP32 app image: its app slot (firmware/esp32/partitions.csv).
 pub const MAX_ESP_IMAGE: usize = 0x1E_0000;
 
-/// An ESP-IDF app image (`roambt_esp32_<board>.bin`), checked to be a Roam
-/// BT node image: its app description gives the version (`PROJECT_VER`) and
+/// An ESP-IDF app image (`roambt_esp32_<board>.bin`), checked to be a Blueteeth
+/// node image: its app description gives the version (`PROJECT_VER`) and
 /// the board (`roambt_esp32_<board>`). The node writes the whole file to its
 /// other app slot.
 ///
@@ -298,7 +298,7 @@ pub fn image_from_esp_bin(bytes: Vec<u8>) -> Result<FirmwareImage, FirmwareError
     let board = name
         .strip_prefix("roambt_")
         .filter(|b| b.starts_with("esp32_"))
-        .ok_or(FirmwareError::NotRoamBt)?
+        .ok_or(FirmwareError::NotBlueteeth)?
         .to_owned();
     let version = text(ESP_APP_DESC + 16)
         .as_deref()
@@ -324,7 +324,7 @@ pub fn version_text(version: [u8; 3]) -> String {
 /// Reads and checks the `.uf2` at `path`.
 ///
 /// # Errors
-/// [`FirmwareError`] if it can't be read or isn't a Roam BT node image.
+/// [`FirmwareError`] if it can't be read or isn't a Blueteeth node image.
 pub fn load(path: &Path) -> Result<FirmwareImage, FirmwareError> {
     let read_error = |source| FirmwareError::Read {
         path: path.to_owned(),
@@ -342,17 +342,17 @@ pub fn load(path: &Path) -> Result<FirmwareImage, FirmwareError> {
     }
 }
 
-/// The image in a `.uf2` file's bytes, checked to be a Roam BT node image.
+/// The image in a `.uf2` file's bytes, checked to be a Blueteeth node image.
 ///
 /// # Errors
 /// [`FirmwareError`] if it isn't.
 pub fn image_from_uf2(bytes: &[u8]) -> Result<FirmwareImage, FirmwareError> {
     let (base, data, family) = binary_from_uf2_family(bytes)?;
-    let info = BinaryInfo::find(&data, base).ok_or(FirmwareError::NotRoamBt)?;
+    let info = BinaryInfo::find(&data, base).ok_or(FirmwareError::NotBlueteeth)?;
     let name = info
         .string(BI_ID_PROGRAM_NAME)
         .filter(|n| PROGRAM_NAME_PREFIXES.iter().any(|p| n.starts_with(p)))
-        .ok_or(FirmwareError::NotRoamBt)?;
+        .ok_or(FirmwareError::NotBlueteeth)?;
     let version = info
         .string(BI_ID_PROGRAM_VERSION)
         .and_then(|v| parse_version(&v))
@@ -692,13 +692,13 @@ pub(crate) mod tests {
 
     #[test]
     fn images_name_their_board_and_rp2040_ones_are_read_too() {
-        let pico2 = image_for("roambt_m4", Some("0.11.16"), Some("pico2_w"), 500);
+        let pico2 = image_for("blueteeth_m4", Some("0.11.16"), Some("pico2_w"), 500);
         let firmware = image_from_uf2(&uf2(&pico2)).unwrap();
         assert_eq!(firmware.board.as_deref(), Some("pico2_w"));
         assert_eq!(firmware.family, RP2350_ARM_S);
         assert_eq!(firmware.built_for().unwrap().name, "Raspberry Pi Pico 2 W");
 
-        let pico = image_for("roambt_m4", Some("0.11.16"), Some("pico_w"), 500);
+        let pico = image_for("blueteeth_m4", Some("0.11.16"), Some("pico_w"), 500);
         let firmware = image_from_uf2(&uf2_family(&pico, RP2040)).unwrap();
         assert_eq!(firmware.family, RP2040);
         assert!(!firmware.built_for().unwrap().updates);
@@ -709,9 +709,9 @@ pub(crate) mod tests {
         ));
 
         // No board named: the day-to-day one. An unknown one: none.
-        let old = image_from_uf2(&uf2(&image("roambt_m4", Some("0.11.15"), 10))).unwrap();
+        let old = image_from_uf2(&uf2(&image("blueteeth_m4", Some("0.11.15"), 10))).unwrap();
         assert_eq!(old.built_for(), Some(default_board()));
-        let other = image_for("roambt_m4", Some("0.11.16"), Some("tiny2350"), 10);
+        let other = image_for("blueteeth_m4", Some("0.11.16"), Some("tiny2350"), 10);
         assert_eq!(image_from_uf2(&uf2(&other)).unwrap().built_for(), None);
     }
 
@@ -729,12 +729,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_uf2_becomes_its_image_with_version_and_hash() {
-        let original = image("roambt_m4", Some("0.9.1"), 1000);
+        let original = image("blueteeth_m4", Some("0.9.1"), 1000);
         let firmware = image_from_uf2(&uf2(&original)).unwrap();
         assert_eq!(firmware.data, original);
         assert_eq!(firmware.version, [0, 9, 1]);
         assert_eq!(firmware.version_text(), "0.9.1");
-        assert_eq!(firmware.name, "roambt_m4");
+        assert_eq!(firmware.name, "blueteeth_m4");
         assert_eq!(firmware.size() as usize, original.len());
         let hash: [u8; 32] = Sha256::digest(&original).into();
         assert_eq!(firmware.sha256, hash);
@@ -788,21 +788,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_roambt_images_with_a_version_are_taken() {
+    fn only_blueteeth_images_with_a_version_are_taken() {
         let other = uf2(&image("blink", Some("1.0.0"), 0));
         assert!(matches!(
             image_from_uf2(&other),
-            Err(FirmwareError::NotRoamBt)
+            Err(FirmwareError::NotBlueteeth)
         ));
         // An image from before the rename (0.11.16 and earlier).
         let old = image_from_uf2(&uf2(&image("roamba_m4", Some("0.11.16"), 0))).unwrap();
         assert_eq!(old.name, "roamba_m4");
-        let unversioned = uf2(&image("roambt_m4", None, 0));
+        let newer = image_from_uf2(&uf2(&image("roambt_m4", Some("0.11.36"), 0))).unwrap();
+        assert_eq!(newer.name, "roambt_m4");
+        let unversioned = uf2(&image("blueteeth_m4", None, 0));
         assert!(matches!(
             image_from_uf2(&unversioned),
             Err(FirmwareError::NoVersion)
         ));
-        let bad = uf2(&image("roambt_m4", Some("0.9"), 0));
+        let bad = uf2(&image("blueteeth_m4", Some("0.9"), 0));
         assert!(matches!(
             image_from_uf2(&bad),
             Err(FirmwareError::NoVersion)
@@ -810,7 +812,7 @@ pub(crate) mod tests {
         let plain = uf2(&[0x55; 2048]);
         assert!(matches!(
             image_from_uf2(&plain),
-            Err(FirmwareError::NotRoamBt)
+            Err(FirmwareError::NotBlueteeth)
         ));
         assert_eq!(parse_version(" 1.2.3 "), Some([1, 2, 3]));
         assert_eq!(parse_version("1.2.3.4"), None);
@@ -836,7 +838,7 @@ pub(crate) mod tests {
             check_partition_table_uf2(&damaged),
             Err(FirmwareError::NotUf2(_))
         ));
-        let firmware = uf2(&image("roambt_m4", Some("0.9.1"), 0));
+        let firmware = uf2(&image("blueteeth_m4", Some("0.9.1"), 0));
         assert!(matches!(
             check_partition_table_uf2(&firmware),
             Err(FirmwareError::NotPartitionTable)
@@ -855,8 +857,8 @@ pub(crate) mod tests {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .unwrap();
-        let path = PathBuf::from(home).join(".cache/roambt/firmware/pimoroni/roambt_m4.uf2");
-        let table = std::fs::read(path.with_file_name("roambt_pt.uf2")).unwrap();
+        let path = PathBuf::from(home).join(".cache/blueteeth/firmware/pimoroni/blueteeth_m4.uf2");
+        let table = std::fs::read(path.with_file_name("blueteeth_pt.uf2")).unwrap();
         check_partition_table_uf2(&table).unwrap();
         let firmware = load(&path).unwrap();
         println!(
@@ -872,9 +874,9 @@ pub(crate) mod tests {
                     .or_else(|| std::env::var_os("HOME"))
                     .unwrap(),
             )
-            .join(".cache/roambt/firmware")
+            .join(".cache/blueteeth/firmware")
             .join(board.folder)
-            .join("roambt_m4.uf2");
+            .join("blueteeth_m4.uf2");
             if path.is_file() {
                 let image = load(&path).unwrap();
                 assert_eq!(image.built_for(), Some(board), "{}", path.display());
@@ -913,10 +915,10 @@ pub(crate) mod tests {
             Some("roambt_esp32_atom_u.bin")
         );
         assert_eq!(image.sha256, <[u8; 32]>::from(Sha256::digest(&image.data)));
-        // Not Roam BT's, no version, not an app image, too big: refused.
+        // Not Blueteeth's, no version, not an app image, too big: refused.
         assert!(matches!(
             image_from_esp_bin(esp_image("0.11.26", "hello_world")),
-            Err(FirmwareError::NotRoamBt)
+            Err(FirmwareError::NotBlueteeth)
         ));
         assert!(matches!(
             image_from_esp_bin(esp_image("v5.5", "roambt_esp32_atom_u")),

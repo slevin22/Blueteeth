@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Roam BT's Linux packages from source in containers and tests them
+# Builds Blueteeth's Linux packages from source in containers and tests them
 # (docs/packaging.md, "Container tests"). Release work only: nothing that
 # runs day to day calls this.
 #
@@ -8,10 +8,10 @@
 #
 #   --engine    podman (preferred when both are there) or docker.
 #   --only      which tests to run (default: all four).
-#   --firmware  a folder of <board>/roambt_m4.uf2 (+ roambt_pt.uf2) to bundle,
+#   --firmware  a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to bundle,
 #               as packaging/build-release.ps1 leaves in its output's firmware/.
 #   --out       where the packages and logs go
-#               (default: $ROAMBT_DIST or ~/.cache/roambt/dist/linux).
+#               (default: $BLUETEETH_DIST or ~/.cache/blueteeth/dist/linux).
 #
 # Tests:
 #   fedora  the .rpm, built on the current Fedora, installed in a clean Fedora
@@ -20,15 +20,15 @@
 #   multi   three services in containers on one network (built from the .rpm):
 #           join, routing, outputs and removal (containers/multi-computer/)
 #
-# Cargo's downloads and build output are kept in volumes (roambt-cargo-*,
-# roambt-target-*) so a second run is quick. Exits 1 if any test failed.
+# Cargo's downloads and build output are kept in volumes (blueteeth-cargo-*,
+# blueteeth-target-*) so a second run is quick. Exits 1 if any test failed.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 engine=""
 only="fedora,debian,ubuntu,multi"
 firmware=""
-out=${ROAMBT_DIST:-$HOME/.cache/roambt/dist/linux}
+out=${BLUETEETH_DIST:-$HOME/.cache/blueteeth/dist/linux}
 
 while (($#)); do
     case $1 in
@@ -98,16 +98,16 @@ fi
 # build_package deb|rpm: builds the builder image and the package in it.
 build_package() {
     local format=$1
-    $engine build -t "roambt-build-$format" -f "$containers/Containerfile.build-$format" \
+    $engine build -t "blueteeth-build-$format" -f "$containers/Containerfile.build-$format" \
         --build-arg RUST_VERSION="$rust_version" "$containers" &&
-        rm -f "$out/$format"/roambt* &&
+        rm -f "$out/$format"/blueteeth* &&
         $engine run --rm "${run_opts[@]}" \
             -v "$src:/src:ro" \
-            -v roambt-cargo-registry:/usr/local/cargo/registry \
-            -v roambt-cargo-git:/usr/local/cargo/git \
-            -v "roambt-target-$format:/target" -e CARGO_TARGET_DIR=/target \
+            -v blueteeth-cargo-registry:/usr/local/cargo/registry \
+            -v blueteeth-cargo-git:/usr/local/cargo/git \
+            -v "blueteeth-target-$format:/target" -e CARGO_TARGET_DIR=/target \
             -v "$out/$format:/out" "${fw_mount[@]}" \
-            "roambt-build-$format" /src/packaging/linux/build-packages.sh "$format" /out "${fw_arg[@]}"
+            "blueteeth-build-$format" /src/packaging/linux/build-packages.sh "$format" /out "${fw_arg[@]}"
 }
 
 # smoke NAME TEST_IMAGE_ARGS... -- PACKAGE: builds the clean image and runs the smoke test in it.
@@ -115,11 +115,11 @@ smoke() {
     local name=$1 containerfile=$2 base=$3 package=$4
     local build_args=()
     [[ -n $base ]] && build_args=(--build-arg BASE="$base")
-    $engine build -t "roambt-test-$name" -f "$containers/$containerfile" "${build_args[@]}" "$containers" &&
+    $engine build -t "blueteeth-test-$name" -f "$containers/$containerfile" "${build_args[@]}" "$containers" &&
         $engine run --rm "${run_opts[@]}" \
             -v "$(dirname "$package"):/pkg:ro" \
             -v "$src/packaging/containers/smoke-test.sh:/smoke-test.sh:ro" \
-            "roambt-test-$name" bash /smoke-test.sh "/pkg/$(basename "$package")"
+            "blueteeth-test-$name" bash /smoke-test.sh "/pkg/$(basename "$package")"
 }
 
 newest() { ls -t "$@" 2>/dev/null | head -1 || true; }
@@ -132,8 +132,8 @@ if wants debian || wants ubuntu; then
     step "building the .deb (Ubuntu LTS)"
     record build-deb build_package deb
 fi
-rpm_file=$(newest "$out"/rpm/roambt-*.x86_64.rpm)
-deb_file=$(newest "$out"/deb/roambt_*_amd64.deb)
+rpm_file=$(newest "$out"/rpm/blueteeth-*.x86_64.rpm)
+deb_file=$(newest "$out"/deb/blueteeth_*_amd64.deb)
 
 if wants fedora; then
     step "test: Fedora"
@@ -161,12 +161,12 @@ if wants ubuntu; then
 fi
 if wants multi; then
     step "test: several computers on one network"
-    if [[ -n $rpm_file && -x $out/rpm/test-tools/roambt-fake-node ]]; then
+    if [[ -n $rpm_file && -x $out/rpm/test-tools/blueteeth-fake-node ]]; then
         mc="$work/mc"
         mkdir -p "$mc"
         cp "$src"/packaging/containers/multi-computer/* "$mc/"
-        cp "$rpm_file" "$mc/roambt.rpm"
-        cp "$out/rpm/test-tools/roambt-fake-node" "$mc/"
+        cp "$rpm_file" "$mc/blueteeth.rpm"
+        cp "$out/rpm/test-tools/blueteeth-fake-node" "$mc/"
         record multi env ENGINE="$engine" bash "$mc/test.sh" "$mc"
     else
         result[multi]="FAIL (no .rpm or fake node)"

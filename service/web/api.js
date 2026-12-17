@@ -38,8 +38,8 @@ export const ONLY_HERE = 'Only on this PC';
 // ---------- the window token ----------
 // The tray opens this page as /#t=<token> (then &r=<route>, such as /add). The token is never in a cookie (cookies
 // ignore ports, so every server on 127.0.0.1 would get it) nor sent as part of an address: it moves to this
-// window's sessionStorage and out of the address at once, and every API call sends it in X-RoamBT-Token.
-const TOKEN_KEY = 'roambt-token';
+// window's sessionStorage and out of the address at once, and every API call sends it in X-Blueteeth-Token.
+const TOKEN_KEY = 'blueteeth-token';
 let heldToken = null;
 function takeToken() {
   const m = location.hash.match(/^#t=([^&]*)(?:&r=(.*))?$/);
@@ -56,7 +56,7 @@ function token() {
 }
 function authHeaders(more) {
   const t = token();
-  return t ? Object.assign({ 'X-RoamBT-Token': t }, more) : more;
+  return t ? Object.assign({ 'X-Blueteeth-Token': t }, more) : more;
 }
 
 // One server-sent event frame ("event: x" and "data: ..." lines) to its handler.
@@ -76,7 +76,7 @@ class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' 
 const real = {
   async request(method, path, body) {
     // While the live connection is down, changes wait: the page can't show whether they took.
-    if (method !== 'GET' && store.offlineSince && !store.live) throw new HttpError(503, 'Not connected to the Roam BT service. Try again when it’s back');
+    if (method !== 'GET' && store.offlineSince && !store.live) throw new HttpError(503, 'Not connected to the Blueteeth service. Try again when it’s back');
     const opt = { method, credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch('/api/v1' + path, opt);
@@ -88,7 +88,7 @@ const real = {
     }
     const ct = r.headers.get('content-type') || '';
     if (r.status === 202 || r.status === 204) { const txt = await r.text(); if (!txt) return {}; try { return JSON.parse(txt); } catch (e) { return {}; } }
-    if (!ct.includes('json')) throw new HttpError(502, 'Not the Roam BT service');
+    if (!ct.includes('json')) throw new HttpError(502, 'Not the Blueteeth service');
     return r.json();
   },
   get(path) { return this.request('GET', path); },
@@ -136,7 +136,7 @@ const real = {
             dispatch(buf.slice(0, end), handlers);
             buf = buf.slice(end + 2);
           }
-          if (buf.length > 4 * 1024 * 1024) break; // not the Roam BT service
+          if (buf.length > 4 * 1024 * 1024) break; // not the Blueteeth service
         }
       } catch (e) { /* dropped, refused or stopped */ }
       clearTimeout(dog);
@@ -160,11 +160,11 @@ export function applyTheme(pref) {
   themePref = pref || 'dark';
   const light = themePref === 'light' || (themePref === 'system' && mq && mq.matches);
   document.documentElement.className = light ? 'light' : 'dark';
-  try { localStorage.setItem('roambt-theme', themePref); } catch (e) { /* storage may be blocked */ }
+  try { localStorage.setItem('blueteeth-theme', themePref); } catch (e) { /* storage may be blocked */ }
 }
 if (mq) mq.addEventListener('change', () => { if (themePref === 'system') applyTheme('system'); });
-// 'roamba-theme': the same choice saved before the rename to Roam BT (docs/rename.md).
-try { applyTheme(localStorage.getItem('roambt-theme') || localStorage.getItem('roamba-theme') || 'dark'); } catch (e) { applyTheme('dark'); }
+// The older names: the same choice saved before the renames (docs/rename.md).
+try { applyTheme(localStorage.getItem('blueteeth-theme') || localStorage.getItem('roambt-theme') || localStorage.getItem('roamba-theme') || 'dark'); } catch (e) { applyTheme('dark'); }
 
 // ---------- loading ----------
 function applyState(st) {
@@ -218,7 +218,7 @@ export async function init() {
       try { store.state = await real.get('/state'); }
       catch (e) {
         if (e.status === 401) { store.unauthorized = true; if (LAN) store.signIn = {}; store.loading = false; emit(); return; }
-        // Down, starting, or not the Roam BT service: say so and try again shortly.
+        // Down, starting, or not the Blueteeth service: say so and try again shortly.
         const wait = RETRY_MS[Math.min(retries, RETRY_MS.length - 1)];
         retries++;
         store.down = { error: e.message || String(e), next: Date.now() + wait };
@@ -242,7 +242,7 @@ export async function init() {
   emit();
 }
 
-// The Retry button on "Can't reach the Roam BT service": ask now rather than at the next automatic try.
+// The Retry button on "Can't reach the Blueteeth service": ask now rather than at the next automatic try.
 export function retryNow() {
   if (!store.down || store.down.busy) return;
   store.down.busy = true;
@@ -471,7 +471,7 @@ export async function setNodeBluetooth(serial, enabled) {
 }
 
 // ---------- flashing a new board ----------
-// Asks the service to install Roam BT on a board in boot mode, as `board` (an SDK name from its `boards`; null:
+// Asks the service to install Blueteeth on a board in boot mode, as `board` (an SDK name from its `boards`; null:
 // the default for its chip); progress arrives in `boot_boards` in the state.
 export async function flashBoard(drive, board) {
   store.ui.flash = { state: 'starting', drive };
@@ -652,7 +652,7 @@ export async function useSharedIdentity(serial) {
   }
 }
 
-// ---------- several Roam BT computers (protocol/tunnel.md §19) ----------
+// ---------- several Blueteeth computers (protocol/tunnel.md §19) ----------
 // The join code is only ever a function argument (main) or held in memory while it's shown (the joined PC): it is
 // never stored, logged, or sent back by the service after it's first shown.
 export async function addComputer(code, address) {

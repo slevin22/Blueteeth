@@ -1,4 +1,4 @@
-//! Several Roam BT computers (docs/multi-computer.md): one **main** computer
+//! Several Blueteeth computers (docs/multi-computer.md): one **main** computer
 //! owns the nodes; other computers **join** it, and each device can be
 //! routed to play on one of them.
 //!
@@ -1384,7 +1384,7 @@ mod tests {
 
     #[test]
     fn removal_deletes_the_key_and_the_entry() {
-        let dir = std::env::temp_dir().join(format!("roambt-computers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-computers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let store = Arc::new(KeyStore::new(dir.clone()));
         let hub = Arc::new(Computers::default());

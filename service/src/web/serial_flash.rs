@@ -162,7 +162,7 @@ impl SerialPorts {
     }
 }
 
-/// The ESP32 boards Roam BT builds for.
+/// The ESP32 boards Blueteeth builds for.
 pub fn esp32_boards() -> impl Iterator<Item = &'static Board> {
     firmware::BOARDS.iter().filter(|b| b.family == ESP32)
 }
@@ -236,7 +236,7 @@ pub fn start_serial_flash_request(
         Some(Value::String(sdk)) => esp32_boards().find(|b| b.sdk == sdk),
         Some(_) => None,
     }
-    .ok_or("Roam BT has no firmware for that board")?;
+    .ok_or("Blueteeth has no firmware for that board")?;
     let version = start_serial_flash(shared, &port, board)?;
     Ok((port, version))
 }
@@ -263,7 +263,9 @@ pub fn start_serial_flash(
     {
         let mut serial = shared.serial_ports();
         if !serial.listed.iter().any(|p| p == port) {
-            return Err(format!("{port} isn't a USB-serial port Roam BT can flash"));
+            return Err(format!(
+                "{port} isn't a USB-serial port Blueteeth can flash"
+            ));
         }
         if let Some(node) = serial.nodes.get(port) {
             return Err(format!(

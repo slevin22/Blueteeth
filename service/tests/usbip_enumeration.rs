@@ -14,8 +14,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use roambt::demo_devices;
-use roambt::server::{DeviceHandle, Server};
+use blueteeth::demo_devices;
+use blueteeth::server::{DeviceHandle, Server};
 
 // =============================================================================
 // Client helpers

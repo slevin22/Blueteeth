@@ -1,5 +1,5 @@
 /*
- * Roam BT ESP32 test firmware (docs/esp32.md).
+ * Blueteeth ESP32 test firmware (docs/esp32.md).
  *
  * Answers the questions that decide whether an original ESP32 can be a
  * Wi-Fi-only node, before any porting:
@@ -60,7 +60,7 @@
 // Constants
 // =============================================================================
 
-#define TEST_NVS_NAMESPACE "roambt-test"
+#define TEST_NVS_NAMESPACE "blueteeth-test"
 #define TEST_NVS_ADDRESS   "bt_addr"
 #define TEST_NVS_SSID      "ssid"
 #define TEST_NVS_PASSWORD  "password"
@@ -1148,7 +1148,7 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
-    say("\nRoam BT ESP32 test (docs/esp32.md)\n");
+    say("\nBlueteeth ESP32 test (docs/esp32.md)\n");
     test_apply_address(); // before the Bluetooth controller starts
     link_init(test_on_frame);
     esp_log_set_vprintf(link_vprintf);

@@ -254,7 +254,10 @@ pub fn note_started() -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, "The Roam BT tray icon has started on this account.\n")
+    std::fs::write(
+        path,
+        "The Blueteeth tray icon has started on this account.\n",
+    )
 }
 
 // =============================================================================
@@ -331,7 +334,7 @@ mod tests {
     #[test]
     fn first_run_file_sits_next_to_the_token() {
         let path = first_run_path(Some(OsString::from("C:\\Users\\x\\AppData\\Local"))).unwrap();
-        assert!(path.ends_with("RoamBT/tray-first-run-done"));
+        assert!(path.ends_with("Blueteeth/tray-first-run-done"));
         assert_eq!(first_run_path(Some(OsString::new())), None);
         assert_eq!(first_run_path(None), None);
     }

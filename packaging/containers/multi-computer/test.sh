@@ -1,9 +1,9 @@
 #!/bin/bash
-# Several Roam BT computers on one network (docs/packaging.md, "Container
+# Several Blueteeth computers on one network (docs/packaging.md, "Container
 # tests"; docs/multi-computer.md), driven through their HTTP APIs:
 #
 #   1. desk and den join main with join codes;
-#   2. a fake node (roambt-fake-node) connects to main over the network link
+#   2. a fake node (blueteeth-fake-node) connects to main over the network link
 #      with a DualShock 4;
 #   3. the pad is routed to desk: it appears there (and not on den), and
 #      desk's player light comes back to the fake node as an output report;
@@ -13,7 +13,7 @@
 #
 #   ENGINE=podman|docker test.sh DIR
 #
-# DIR holds this folder's files plus roambt.rpm and roambt-fake-node
+# DIR holds this folder's files plus blueteeth.rpm and blueteeth-fake-node
 # (packaging/test-release.sh puts them there). Exits 1 if a check failed.
 set -uo pipefail
 
@@ -27,7 +27,7 @@ if [[ $engine == podman ]] && command -v podman-compose >/dev/null; then
 else
     compose=("$engine" compose)
 fi
-compose+=(-f "$dir/compose.yaml" -p roambt-mc)
+compose+=(-f "$dir/compose.yaml" -p blueteeth-mc)
 
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
@@ -38,14 +38,14 @@ api() {
     local computer=$1
     shift
     local out
-    out=$($engine exec "roambt-mc-$computer" rapi "$@" 2>&1)
+    out=$($engine exec "blueteeth-mc-$computer" rapi "$@" 2>&1)
     status=${out##*$'\n'}
     [[ $status =~ ^[0-9]{3}$ ]] || status=000
     body=${out%$'\n'*}
 }
 # state_has COMPUTER JQ: whether the state matches the jq test.
 state_has() {
-    $engine exec "roambt-mc-$1" bash -c 'rapi GET /api/v1/state | head -n -1 | jq -e "$0" >/dev/null' "$2" 2>/dev/null
+    $engine exec "blueteeth-mc-$1" bash -c 'rapi GET /api/v1/state | head -n -1 | jq -e "$0" >/dev/null' "$2" 2>/dev/null
 }
 # wait_for WHAT SECONDS COMMAND...: passes once the command succeeds.
 wait_for() {
@@ -68,9 +68,9 @@ expect_ok() {
 }
 device_on() { state_has "$1" ".devices[] | select(.address == \"$pad\" and .connected)"; }
 device_not_on() { ! device_on "$1"; }
-fake_log() { $engine exec roambt-mc-main cat /tmp/fake-node.log 2>/dev/null; }
+fake_log() { $engine exec blueteeth-mc-main cat /tmp/fake-node.log 2>/dev/null; }
 # jq, from inside a container (the host may have none).
-jqx() { $engine exec -i roambt-mc-main jq "$@"; }
+jqx() { $engine exec -i blueteeth-mc-main jq "$@"; }
 den_listed() { state_has main ".computers.joined[] | select(.id == \"${ids[den]}\")"; }
 den_not_listed() { ! den_listed; }
 
@@ -78,7 +78,7 @@ cleanup() {
     if ((fails)); then
         for computer in main desk den; do
             echo "---- $computer: service log (last 40 lines)"
-            $engine logs --tail 40 "roambt-mc-$computer" 2>&1 | sed 's/^/      /'
+            $engine logs --tail 40 "blueteeth-mc-$computer" 2>&1 | sed 's/^/      /'
         done
         echo "---- fake node"
         fake_log | tail -n 20 | sed 's/^/      /'
@@ -87,7 +87,7 @@ cleanup() {
 }
 
 echo "== building the image and starting main, desk and den"
-$engine build -q -t localhost/roambt-mc:test "$dir" >/dev/null || { echo "FAIL  image build"; exit 1; }
+$engine build -q -t localhost/blueteeth-mc:test "$dir" >/dev/null || { echo "FAIL  image build"; exit 1; }
 "${compose[@]}" down -t 2 >/dev/null 2>&1
 "${compose[@]}" up -d >/dev/null 2>&1 || { echo "FAIL  compose up"; "${compose[@]}" up -d; exit 1; }
 trap cleanup EXIT
@@ -106,7 +106,7 @@ for computer in desk den; do
     expect_ok "$computer: join code shown" "$answer"
     code=$(jqx -r '.code' <<<"$answer")
     address=$(jqx -r '.address // empty' <<<"$answer")
-    [[ -n $address ]] || address=$($engine exec "roambt-mc-$computer" hostname -i | awk '{print $1}')
+    [[ -n $address ]] || address=$($engine exec "blueteeth-mc-$computer" hostname -i | awk '{print $1}')
     addresses[$computer]=$address
     api main POST /api/v1/computers "{\"code\": \"$code\", \"address\": \"$address\"}"
     answer=$body
@@ -129,8 +129,8 @@ else
 fi
 
 # --- 2. The fake node --------------------------------------------------------------
-$engine exec -d roambt-mc-main bash -c \
-    'roambt-fake-node --seconds 600 --stop-file /tmp/stop-fake-node >/tmp/fake-node.log 2>&1'
+$engine exec -d blueteeth-mc-main bash -c \
+    'blueteeth-fake-node --seconds 600 --stop-file /tmp/stop-fake-node >/tmp/fake-node.log 2>&1'
 wait_for "main: the fake node's pad connected" 30 device_on main
 
 # --- 3. Routed to desk -----------------------------------------------------------------
@@ -162,7 +162,7 @@ wait_for "main: the pad plays here again" 30 \
 wait_for "den: the pad is gone" 60 device_not_on den
 
 # --- 6. The pad leaves -------------------------------------------------------------------
-$engine exec roambt-mc-main touch /tmp/stop-fake-node
+$engine exec blueteeth-mc-main touch /tmp/stop-fake-node
 wait_for "main: the pad disconnected" 60 device_not_on main
 
 echo "== $fails failed"

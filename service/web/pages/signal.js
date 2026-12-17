@@ -116,7 +116,7 @@ export default function signal({ chip }) {
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
       list.length ? group({ label: 'Device', view: true, value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
-    !f.signal ? notice('This Roam BT service doesn’t record signal readings. Update Roam BT on this PC.') : null,
+    !f.signal ? notice('This Blueteeth service doesn’t record signal readings. Update Blueteeth on this PC.') : null,
     fwNote, waiting,
     chart(st, d, weak));
 

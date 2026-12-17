@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Roam BT controller progress</title>
+<title>Blueteeth controller progress</title>
 <meta name="claude:search" content="A progress page for the controller support work on a Bluetooth controller relay project. It lists the eight planned controller steps with their status, the current step's tasks, recent commits and the hardware tests waiting for the owner. Styled like a ruled planning-office table.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
@@ -33,7 +33,7 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Roam BT: after 0.1.0</h1>
+<h1>Blueteeth: after 0.1.0</h1>
 <p class="lede">16 Dec, night. ESP32 nodes work end to end from the window on the M5Stack ATOM U: the service finds the board by itself, flashes a blank one from the Firmware page (2 minutes), updates it with signed firmware and rollback (about 2.5 minutes over USB), and gives it the shared Bluetooth address. docs/esp32.md and the window’s guide list the compatible ESP32 models and their limits. An Xbox controller now pairs with the ATOM U and stays connected. It also runs and updates over Wi-Fi, from a charger. Still to try on the ESP32: Classic controllers. Node firmware is 0.11.36 (an ESP32-only change; updating the Picos is optional).</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
@@ -83,7 +83,7 @@ const tasks=[
 ['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
 ['done','Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now'],
 ['done','OTA updates work over the tunnel: 3 clean updates on node B (0.9.3–0.9.5)'],
-['done','Flash Roam BT from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept'],
+['done','Flash Blueteeth from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept'],
 ['done','Disable toggle: node side (0.9.2)'],
 ['done','Signal strength: node side (0.9.5)'],
 ['done','Disable toggle on the Nodes page (built; live test next)'],
@@ -102,7 +102,7 @@ const tasks=[
 ['wait','Test an update over Wi-Fi again (needs a node on Wi-Fi)'],
 ['done','Gray-outs fixed; every grayed-out feature built'],
 ['done','Player numbers: lights, attach order, Auto slots'],
-['done','Several Roam BT computers; route each device to a chosen one'],
+['done','Several Blueteeth computers; route each device to a chosen one'],
 ['done','Signed firmware updates, forward secrecy, window from phones over HTTPS'],
 ['done','UX/UI audit fixes and one set of terms'],
 ['done','User guide with flowcharts (Guide in the menu, ? on each page)'],
@@ -137,15 +137,15 @@ const tests=[
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
 ['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],
-['Go back from the window','Put an older roambt_m4.uf2 in place: the Nodes page offers Go back and asks first'],
+['Go back from the window','Put an older blueteeth_m4.uf2 in place: the Nodes page offers Go back and asks first'],
 ['Moving mid-session by type','Turn moving on, switch Keyboards off: a weak keyboard stays; check each device shows the right Type'],
 ['Quiet status light','Short blink every 4 s; fast blink for Identify and pairing'],
-['Installer on a clean PC','Run RoamBT-0.1.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
+['Installer on a clean PC','Run Blueteeth-0.1.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
 ['Paired controllers on 0.11.18','Check each still reconnects on both nodes (unknown devices are now refused)'],
 ['Node status page','Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone'],
-['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join RoamBT-setup-XXXX from a phone'],
+['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join Blueteeth-setup-XXXX from a phone'],
 ['Home Assistant','Point Settings → Home Assistant at your broker; check nodes and devices appear'],
-['Installer','Run RoamBT-0.1.0-setup.exe on a PC (installs for you only)'],
+['Installer','Run Blueteeth-0.1.0-setup.exe on a PC (installs for you only)'],
 ['Window from a phone','Turn it on in Network, add the firewall rule, check the fingerprint, sign in with the code'],
 ['Wi-Fi link','Unplug a node: it should connect over Wi-Fi with the new link version'],
 ['Player numbers and lights','2-3 pads: lights per slot, XInput order, close the gap'],
@@ -180,13 +180,13 @@ const commits=[
 ['dcc846d','Wi-Fi updates get the node’s trial time to come back'],
 ['1b24b83','Auto players take the number the computer gives'],
 ['26c9881','Node tests wait for relayed output'],
-['58c8525','Node 0.11.17: Roam BT strings and setup network'],
-['7987941','Renamed to Roam BT; data moves on first start'],
+['58c8525','Node 0.11.17: Blueteeth strings and setup network'],
+['7987941','Renamed to Blueteeth; data moves on first start'],
 ['3d1cbf5','Packaging: Windows installer, .deb/.rpm, container tests'],
 ['0091a85','Room name and Status page switch per node'],
 ['bd71d67','Each node’s board; Pico W updates by USB drive'],
 ['f6449e8','Owner-only window token on Linux'],
-['e9d294d','Signed update check for Roam BT'],
+['e9d294d','Signed update check for Blueteeth'],
 ['0efeaa7','Linux attach; fake node for tests'],
 ['c2b93c2','Node 0.11.16: Pico 2 W and Pico W, board check'],
 ['9fb8727','Tray on Linux'],
@@ -214,7 +214,7 @@ const commits=[
 ['0ec202e','Private data folder, unplantable writes, escaped log lines'],
 ['9f9ae38','Roaming fixes on joined computers; network hardening'],
 ['fae5d05','Node 0.11.12: review fixes'],
-['ee5bff7','Several Roam BT computers'],
+['ee5bff7','Several Blueteeth computers'],
 ['316b93b','Discovery beacons wired in'],
 ['65a1b83','Node 0.11.11: discovery'],
 ['e4a98bb','Tuning, Identify, Diagnose, log files, latency'],
@@ -253,7 +253,7 @@ const commits=[
 ['25f4c97','Window: set up a node\'s Wi-Fi'],
 ['e8016a1','Node firmware 0.8.2: Wi-Fi set up from the service'],
 ['58d3cfc','Node firmware 0.8.1: encrypted tunnel over Wi-Fi'],
-['400dbad','Service serves the Roam BT window with live data'],
+['400dbad','Service serves the Blueteeth window with live data'],
 ['5fd8a64','Node firmware 0.8.0: joins Wi-Fi'],
 ['d1093eb','Switch 2 controllers report charging'],
 ['6a0f389','Battery percent per controller'],

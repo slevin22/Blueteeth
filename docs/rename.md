@@ -1,4 +1,51 @@
-# The rename from Roamba to Roam BT
+# The renames: Roamba, Roam BT, Blueteeth
+
+The project was **Roamba** from 2026-12-15, **Roam BT** from 2026-12-16, and the owner renamed it
+**Blueteeth** later that day. This page lists what changed in the last rename, what deliberately
+keeps an older name and why, and how the data moves. The first rename's own notes follow below.
+`bt-roaming-plan.md`, `HANDOFF.md`, `docs/research/` and `docs/gui-mockup/` keep the names of
+their time.
+
+## Roam BT to Blueteeth
+
+Done like the rename before it. `Roam BT` and `RoamBT` became `Blueteeth`, `roambt` became
+`blueteeth`, `ROAMBT_*` became `BLUETEETH_*`: the window, tray, guide, node pages, USB strings,
+crates and programs (`blueteeth-service`, `blueteeth-tray`, `blueteeth-fake-node`), firmware
+images (`blueteeth_m4.uf2`, `blueteeth_pt.uf2`, from 0.11.37), build folders
+(`~/.cache/blueteeth`), data folders, installer and packages, the setup network
+(`Blueteeth-setup-XXXX`) and the environment variables. In the wordmark "Blue" has the brand
+colour.
+
+**Still accepted** (each older name works, new ones are written):
+
+| What | Older names |
+|---|---|
+| Window token header | `X-RoamBT-Token`, `X-Roamba-Token` |
+| Phone session cookie (signed-in phones stay signed in) | `__Host-roambt`, `__Host-roamba` |
+| Pairings files | `.roambt`, `.roamba` |
+| Daily logs (pruned by age) | `roambt-<date>.log`, `roamba-<date>.log` |
+| Node firmware images | `roambt_m4`, `roamba_m4` |
+| The window's theme choice | `roambt-theme`, `roamba-theme` |
+
+**Keeps the name `roambt`:**
+
+- The ESP32 image's project name, `roambt_esp32_<board>` (`firmware/esp32/CMakeLists.txt`,
+  `ota_esp32.c`, `service/src/firmware.rs`). A node takes only an update with the project name it
+  runs, so a renamed image would be refused by every ESP32 node in use.
+- The MQTT base topic of a setup made before: it's in the settings file. New ones get `blueteeth`.
+- The repository, <https://github.com/slevin22/Roam-BT>, until the owner renames it (GitHub then
+  redirects the old address).
+
+Everything in "What kept the old name, and why" below still keeps `roamba`.
+
+**Data.** The folders move as described in "Moving the data", from `RoamBT` (`roambt` on Linux),
+or from `Roamba` if that's the only one. The note left in a folder that was copied but couldn't
+be renamed is `MOVED-TO-BLUETEETH.txt`. The tray's sign-in entry and notification name move the
+same way. The installer (same AppId) stops and removes the programs of both older names; the
+`.deb` and `.rpm` replace both older packages.
+
+## Roamba to Roam BT
+
 
 On 2026-12-16 the owner renamed the project from **Roamba** (its name since 2026-12-15) to
 **Roam BT**. "BT" stays an abbreviation: "Bluetooth" is never part of the product name (Bluetooth

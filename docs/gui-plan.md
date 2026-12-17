@@ -1,8 +1,8 @@
-# Roam BT settings window: configuration plan
+# Blueteeth settings window: configuration plan
 
 Version 0.1 — 2026-12-15. A plan for review; nothing here is built yet. Look and behavior follow
 `3 Resources/Claude Standards/GUI standards.md` v1.6 (the Antsible look). The mockup is
-`docs/gui-mockup/project/*.dc.html` (published as the canvas "Roam BT window mockup"; mockup data).
+`docs/gui-mockup/project/*.dc.html` (published as the canvas "Blueteeth window mockup"; mockup data).
 
 ---
 
@@ -10,9 +10,9 @@ Version 0.1 — 2026-12-15. A plan for review; nothing here is built yet. Look a
 
 | Surface | What it does |
 |---|---|
-| **Tray icon, left or right click** | The quick menu (`tray/`: status line, devices, nodes, Open Roam BT, Add device…, start with Windows, quit). Today a left click opens the page; it changes to show the menu, as Windows does for most tray apps. |
-| **Tray icon, double click** | Opens the **Roam BT window**. If it's open, brings it to the front. "Open Roam BT" in the menu does the same. |
-| **Roam BT window** | A local web page served by the service on `127.0.0.1:47800` (the tray's existing default), opened in an app-style browser window (Edge or Chrome `--app=`, so there is no address bar or tabs). If neither exists, the default browser. |
+| **Tray icon, left or right click** | The quick menu (`tray/`: status line, devices, nodes, Open Blueteeth, Add device…, start with Windows, quit). Today a left click opens the page; it changes to show the menu, as Windows does for most tray apps. |
+| **Tray icon, double click** | Opens the **Blueteeth window**. If it's open, brings it to the front. "Open Blueteeth" in the menu does the same. |
+| **Blueteeth window** | A local web page served by the service on `127.0.0.1:47800` (the tray's existing default), opened in an app-style browser window (Edge or Chrome `--app=`, so there is no address bar or tabs). If neither exists, the default browser. |
 | **Node console (COM port)** | Stays, for development and recovery. Everything in it that a person needs gets a place in the window. |
 
 Why a web page (plan §4.2 already chose it):
@@ -27,8 +27,8 @@ DNS rebinding:
 - Listens on `127.0.0.1` only. Checks the `Host` and `Origin` headers on every request.
 - The tray opens the window with the token after the `#` (`/#t=<token>`, never sent to the
   server); the page moves it to `sessionStorage`, takes it out of the address, and sends it in
-  `X-RoamBT-Token` on every call (no cookie: cookies ignore ports, so every server on
-  `127.0.0.1` would be sent it). Without it the page shows "Open Roam BT from the tray icon".
+  `X-Blueteeth-Token` on every call (no cookie: cookies ignore ports, so every server on
+  `127.0.0.1` would be sent it). Without it the page shows "Open Blueteeth from the tray icon".
 - Strict CSP (`default-src 'self'`), no CDN, fonts served locally. Device names are shown
   through `textContent` only.
 - Bluetooth keys are never sent to the page. Bond export is a file written by the service,
@@ -37,7 +37,7 @@ DNS rebinding:
 ## 2. How settings are stored and applied
 
 - **One owner:** the service. It keeps `config.toml` (human-readable, commented) under
-  `%ProgramData%\RoamBT\` (Linux: `/etc/roambt/`), and secrets (bond keys, Wi-Fi passwords,
+  `%ProgramData%\Blueteeth\` (Linux: `/etc/blueteeth/`), and secrets (bond keys, Wi-Fi passwords,
   node pre-shared keys) in a separate store: DPAPI on Windows, a root-only file on Linux.
 - **Scopes:** each setting is **global**, **per node** or **per device**. A per-device setting
   can override a global default (for example the stick dead zone); the page shows "default" or
@@ -90,7 +90,7 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **offline: <reason>** | A node (or computer) that can't be reached: "Offline: not plugged in", "Offline: no Wi-Fi". | "unreachable", "not reachable", a bare "Not plugged in" |
 | **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
 | **phones and tablets** | What opens the window over the network: panel "Phone access", setting "Open this window from phones and tablets", list "Signed-in phones and tablets". | "other devices" |
-| **computer** | Another PC running Roam BT: "Plays on", "Add a computer". **This PC** is this computer's name. | "PC", "machine" for another one |
+| **computer** | Another PC running Blueteeth: "Plays on", "Add a computer". **This PC** is this computer's name. | "PC", "machine" for another one |
 | **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**. | "identity" |
 | **On / Off** | Every two-way setting. | "Yes / No" |
 
@@ -230,13 +230,13 @@ identity (copies address, LE root keys and all bonds; takes a restart of the nod
 Removing a node: **Retire node…** wipes the identity and bonds from it.
 
 ### 4.7 Flash a new node (Firmware page)
-The service carries the node firmware (`roambt-node-<version>.uf2`, built for the Pimoroni Pico
+The service carries the node firmware (`blueteeth-node-<version>.uf2`, built for the Pimoroni Pico
 Plus 2 W) inside its install.
 1. **Check the board**: Pimoroni Pico Plus 2 W; others aren't supported yet.
 2. **Hold BOOTSEL and plug it into this PC** by a data USB cable (a drawing shows where the
    button is). The board appears in boot mode.
 3. **Flash it**: the service sees an RP2350 in boot mode (USB 2E8A:000F), shows its serial and
-   flash size, and offers "Flash Roam BT 0.7.0". Nothing is written until the user says so.
+   flash size, and offers "Flash Blueteeth 0.7.0". Nothing is written until the user says so.
    Flashing uses picotool-style loading over USB (or copies the UF2 to the boot drive).
 4. **Wait for it to restart** (~20 s), with a progress bar and "don't unplug it".
 5. **Give it the shared identity**: hands over to Nodes → Set up (§4.6).
@@ -248,7 +248,7 @@ Troubleshooting lines for "no drive appears" (cable, port, hold BOOTSEL until fu
 **Update**. The service sends `REBOOT_BOOTLOADER`, so nobody touches BOOTSEL; the node's devices
 drop for ~10 s and may reconnect in another room meanwhile. A setting chooses **Ask me** (default),
 **Update when idle** (no devices connected) or **Never**. **Flash a file… (.uf2)** for development
-builds checks the file is built for this board and is Roam BT firmware first.
+builds checks the file is built for this board and is Blueteeth firmware first.
 
 ### 4.8 Move a node to Wi-Fi (next work, §7)
 Nodes → node → **Connection: USB → Wi-Fi** → network name and password (sent over USB once,
@@ -316,14 +316,14 @@ override the defaults; face buttons are only global.
   Identify ignores it.
 - **Face buttons:** Switch and Wii U pads shown as Xbox 360 only. By position (the default, as
   before): the right button (Nintendo A) is Xbox B. By label: A↔B and X↔Y are swapped back.
-- **Disconnect after idle:** only devices whose controls Roam BT reads (converted gamepads);
+- **Disconnect after idle:** only devices whose controls Blueteeth reads (converted gamepads);
   keyboards, mice and passthrough never. A control counts when a button changes, a stick moves
   more than 1/16 of its travel or a trigger 16/255; repeated reports and battery don't. After
   N minutes the service sends `DEV_DROP` once per connection (node firmware 0.11.1; older nodes
   are logged once); the disconnect is released normally, not held for the grace period.
 
 - **Identify (rumble):** `POST /api/v1/devices/{addr}/identify` → 202 `{"identifying": true,
-  "ms": 300}`, 404 if not connected, 409 if Roam BT can't rumble it (passthrough, generic
+  "ms": 300}`, 404 if not connected, 409 if Blueteeth can't rumble it (passthrough, generic
   gamepads; the device's `identify` in the state). The node's thread rumbles it for 300 ms at
   a fixed strength (200/255) through its own output path, native or Xbox 360, and lights what
   it can: a PlayStation light bar white (DualSense: also all five player LEDs), a native
@@ -437,7 +437,7 @@ reports it), and an "Open http://…/" link while it's on. Older nodes don't lis
 switch shows Off, disabled, with "Needs node firmware 0.11.15 — update it from the Firmware
 page." The **room name** also goes to the node (key `0x0D`) for that page: when it lists its
 settings (after SYNC, so at every connect) and its value differs, and at once when the owner
-renames it. No name sends an empty one (the page then says "Roam BT node <last 4>"). It's cut to
+renames it. No name sends an empty one (the page then says "Blueteeth node <last 4>"). It's cut to
 32 bytes where a character starts (and a space the cut leaves at the end dropped); a node that
 skips it isn't sent the same name again until it reconnects. Nodes before 0.11.15 don't list
 `0x0D` and are sent nothing.
@@ -482,11 +482,11 @@ battery is below" (0/10/20 %), which notifications use.
 
 - **Open the window on start:** once per tray start, at the first poll the service answers (a
   service that starts later still counts). "First run" means the tray's first start ever on
-  this account, noted in `%LOCALAPPDATA%\RoamBT\tray-first-run-done` whatever the setting.
-- **Window opens in:** the tray's Open Roam BT, Add device… and double click follow it; the app
+  this account, noted in `%LOCALAPPDATA%\Blueteeth\tray-first-run-done` whatever the setting.
+- **Window opens in:** the tray's Open Blueteeth, Add device… and double click follow it; the app
   window needs Edge and falls back to the default browser.
 - **Notifications** are Windows toasts, shown through Windows PowerShell (no extra crate), named
-  "Roam BT" (`HKCU\Software\Classes\AppUserModelId\RoamBT.Tray`, written by the tray). While
+  "Blueteeth" (`HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray`, written by the tray). While
   they are on, the tray also reads `GET /api/v1/state` every 2 s. Each level includes those
   below: connections (a device connects or disconnects) · low battery (below the warning level;
   15 % if that is off; once until it rises 5 points above) · problems (a node goes away, a node
@@ -502,7 +502,7 @@ battery is below" (0/10/20 %), which notifications use.
 | Notifications | connections · low battery · problems only · off | problems only |
 | Window opens in | app window · default browser | app window |
 | Log level | normal · detailed | normal (built 2026-12-16, Advanced: detailed adds the service's debug lines at once; keys, passwords and the window token are never in any line) |
-| Keep logs for | no files · 1-30 days | 7 days (built 2026-12-16, Advanced: a file a day, `roambt-YYYY-MM-DD.log` in UTC dates, under `%ProgramData%\RoamBT\logs\`; older deleted; the 500-line ring stays) |
+| Keep logs for | no files · 1-30 days | 7 days (built 2026-12-16, Advanced: a file a day, `blueteeth-YYYY-MM-DD.log` in UTC dates, under `%ProgramData%\Blueteeth\logs\`; older deleted; the 500-line ring stays) |
 | Check for updates | on · off | on |
 | Language | English (more later) | English |
 
@@ -624,7 +624,7 @@ Plan §4.1's later option, now next. Needs, in order:
 2. **Transport:** the tunnel frames over TCP (they already carry length and CRC). One TCP
    connection per node; the service listens on the node port; nodes connect out (simpler through
    firewalls).
-3. **Discovery:** nodes announce `_roambt._tcp` over mDNS; fixed addresses as a fallback.
+3. **Discovery:** nodes announce `_blueteeth._tcp` over mDNS; fixed addresses as a fallback.
 4. **Trust:** a per-node pre-shared key made while the node is on USB, used for a
    challenge-response and to encrypt the link (AES-CCM or ChaCha20-Poly1305 on the node; TLS
    later if mbedTLS fits). The tunnel is never open on the LAN without it.
@@ -644,7 +644,7 @@ The Network page and node "Connection" setting above are its UI.
   authenticated UDP broadcast every few seconds so a node follows an address change. No mDNS
   needed on either side.
 - **Trust:** at setup over USB the service makes a random 256-bit key for that node; both keep
-  it (node: flash; service: `%ProgramData%\RoamBT\secrets\`, never in `config.toml` or logs).
+  it (node: flash; service: `%ProgramData%\Blueteeth\secrets\`, never in `config.toml` or logs).
   Each TCP connection starts with a nonce exchange; session keys come from HMAC-SHA256 over both
   nonces; every frame is then sealed with ChaCha20-Poly1305 and a counter nonce. A frame that
   fails to open closes the connection. Node side uses the Pico SDK's mbedTLS.
@@ -703,9 +703,9 @@ The Network page and node "Connection" setting above are its UI.
     and is dimmed. "Waiting for the node…" while the wish and the node differ; "Needs node
     firmware 0.9.2 — update it from the Firmware page" for older nodes. Devices connected
     through a node switched off disconnect (the node drops them). Demo mode supports it.
-- **Several Roam BT computers (2026-12-16, done).** Built as designed in `docs/multi-computer.md`
+- **Several Blueteeth computers (2026-12-16, done).** Built as designed in `docs/multi-computer.md`
   (its "As built" section lists the changes; wire format `protocol/tunnel.md` §19): the joined
-  PC shows a join code (Network → "Let another Roam BT computer use this PC"), main adds it
+  PC shows a join code (Network → "Let another Blueteeth computer use this PC"), main adds it
   (Network → Add a computer), then connects to it as a node and plays the devices routed there.
   Devices → "Plays on" picks the computer per device, Network sets the default and what happens
   when a computer is away; Home shows where each device plays. The questions it answered:
@@ -717,7 +717,7 @@ The Network page and node "Connection" setting above are its UI.
   - What happens when the chosen computer is off or asleep (fall back, or wait).
 - **Flash a new board from the Firmware page (2026-12-16, done).** The owner's flow for adding a
   node: hold BOOTSEL, plug the board into the PC by USB, open the Firmware page, press **Flash
-  Roam BT**; Roam BT installs everything and the node appears. Also how an older node moves to OTA
+  Blueteeth**; Blueteeth installs everything and the node appears. Also how an older node moves to OTA
   (put it in BOOTSEL and flash it the same way). How it works (`service/src/web/boards.rs`):
   - No picotool and no driver: the service uses the board's own USB drive. Every 1.5 s it looks
     on `C:` to `Z:` for `INFO_UF2.TXT`; text naming `RP2350` is a board to flash, `RPI-RP2` or
@@ -729,13 +729,13 @@ The Network page and node "Connection" setting above are its UI.
     origin and token checks as every API call) starts it; 409 with a plain reason if a flash is
     running, the board is gone or an RP2040, or the firmware or table is missing or not valid.
     Nothing is written before that.
-  - Before writing, `roambt_m4.uf2` must parse as a Roam BT image (`firmware.rs`) and
-    `roambt_pt.uf2` beside it (same folder as `advanced.firmware_file` or its default) must be
+  - Before writing, `blueteeth_m4.uf2` must parse as a Blueteeth image (`firmware.rs`) and
+    `blueteeth_pt.uf2` beside it (same folder as `advanced.firmware_file` or its default) must be
     a partition table (whole UF2 blocks, family `absolute`, first flash sector only).
-  - The flash: copy `roambt_pt.uf2` onto the drive (create, write, flush, sync); wait up to 15 s
+  - The flash: copy `blueteeth_pt.uf2` onto the drive (create, write, flush, sync); wait up to 15 s
     for the board to restart (drive gone, or back without the file); wait up to 20 s for it to
     come back in boot mode (same drive letter, else the only new RP2350 drive); then copy
-    `roambt_m4.uf2`, wait for the restart, and wait up to 45 s for a node to say `HELLO`. If the
+    `blueteeth_m4.uf2`, wait for the restart, and wait up to 45 s for a node to say `HELLO`. If the
     board doesn't restart after the table, the firmware isn't written. If it turns up in boot
     mode again instead of as a node, it didn't hear from the service in its trial window.
   - The Firmware page's step 3 shows the board found (drive and chip), the button, then the
@@ -750,16 +750,16 @@ The Network page and node "Connection" setting above are its UI.
   - **Export pairings** (Settings → Pairing): the page asks for a passphrase twice (8+
     characters) and shows the file name; `POST /api/v1/pairings/export {passphrase}` →
     `{path, count, identity}` (409 when there's nothing to export). The service writes
-    `Roam BT pairings YYYY-MM-DD.roambt`: `RoambaPF` (the old name, kept: docs/rename.md), version 1, u32 PBKDF2 iterations (600 000
+    `Blueteeth pairings YYYY-MM-DD.blueteeth`: `RoambaPF` (the old name, kept: docs/rename.md), version 1, u32 PBKDF2 iterations (600 000
     written, at most 10 000 000 read), 16-byte salt, 12-byte nonce, then ChaCha20-Poly1305 of the
     payload with the 41 header bytes as associated data. Key: PBKDF2-HMAC-SHA256 of the
     passphrase's UTF-8 bytes. Payload: `RMP1`, u16 count of (u16-length bond record exactly as
     `bonds.bin` keeps it, u8-length name), then 1 + the 38 shared identity bytes or 0. Which
     nodes held each bond isn't kept.
-  - **Import pairings**: the page picks a `.roambt` file and sends it with the passphrase,
+  - **Import pairings**: the page picks a `.blueteeth` file and sends it with the passphrase,
     `POST /api/v1/pairings/import {passphrase, file_base64}` (file at most 1 MB) →
     `{added, replaced, unchanged, identity: "adopted"|"kept"|"none"}`. Wrong passphrase, a
-    damaged, cut or changed file: 400 "Wrong passphrase, or not a Roam BT pairings file". Each
+    damaged, cut or changed file: 400 "Wrong passphrase, or not a Blueteeth pairings file". Each
     bond goes into the master copy (a different record for the same address is replaced: a file
     has no dates, so the file wins and the answer counts it; a forget still being sent is
     dropped) and is pushed to every connected node; the others get it at their next sync. The
@@ -767,7 +767,7 @@ The Network page and node "Connection" setting above are its UI.
     bonds of their own); otherwise "Kept this PC's shared identity", so nodes never switch
     identity silently.
   - **Diagnostics** (Settings → Advanced and the Log page): `POST /api/v1/diagnostics` →
-    `{path}`, `Roam BT diagnostics YYYY-MM-DD HHMM.txt`: version, system, uptime; each node
+    `{path}`, `Blueteeth diagnostics YYYY-MM-DD HHMM.txt`: version, system, uptime; each node
     (serial, firmware, link, Wi-Fi state and network name, round trip, Bluetooth on/off and the
     wish, node settings, identity address); each device (address, name, IDs, family, node,
     presentation, report rate, latency); `config.toml` (any setting whose name looks secret is
@@ -812,9 +812,9 @@ The Network page and node "Connection" setting above are its UI.
   window (its data lives in the service), but a page the node serves itself:
   - **Status page, read-only.** `http://<node's Wi-Fi address>/` (port 80, lwIP's raw TCP API:
     smaller than the SDK's httpd, which needs a generated file system). Shows the room (key
-    `0x0D`, sent by the service; until then "Roam BT node <last 4 of the serial>"), firmware,
-    how long it has run, the Wi-Fi network and its signal, the link to the Roam BT computer
-    ("USB", "Wi-Fi", or "Offline: not linked yet…" / "Offline: can't reach the Roam BT
+    `0x0D`, sent by the service; until then "Blueteeth node <last 4 of the serial>"), firmware,
+    how long it has run, the Wi-Fi network and its signal, the link to the Blueteeth computer
+    ("USB", "Wi-Fi", or "Offline: not linked yet…" / "Offline: can't reach the Blueteeth
     computer"), Bluetooth On/Off, and the devices connected there: name, "Bluetooth LE" or
     "Classic Bluetooth", signal. No addresses, keys or passwords; no forms, no settings; no
     script; a meta refresh every 30 s and nothing live. At most 2 connections, one request
@@ -828,12 +828,12 @@ The Network page and node "Connection" setting above are its UI.
     2 s still cancels) when no network is stored, or the stored one hasn't been joined for
     3 minutes (otherwise the console says why not; console `wifi setup` skips that rule, for
     testing). The node stops joining, scans, then opens the access point
-    **RoamBT-setup-<last 4 of the serial>** for 10 minutes: open, its own DHCP (one lease,
+    **Blueteeth-setup-<last 4 of the serial>** for 10 minutes: open, its own DHCP (one lease,
     192.168.4.2, to the first client only) and a DNS that answers every name with the node,
     so a phone shows the page as a sign-in page (or open `http://192.168.4.1/`). The light
     blinks fast meanwhile. The page lists the networks found (strongest first) and takes a
     typed name and the password; Join stores it like `WIFI_SETUP` (`wifi_set`), shows "Saved
-    … Plug the node into the Roam BT computer by USB once to link it", closes the access
+    … Plug the node into the Blueteeth computer by USB once to link it", closes the access
     point 1.5 s later and joins. The node still needs its service key from a USB setup
     (`NET_SETUP`) before it can reach the service; the page says so.
   - **Protections.** The form carries a 128-bit random token made when the access point opens
@@ -874,7 +874,7 @@ The Network page and node "Connection" setting above are its UI.
   `rumqttc` 0.25 (owner-approved) over the service's own rustls (`aws-lc-rs`). Settings →
   **Home Assistant**: on/off, broker address and port, TLS (system certificates or a CA file),
   user name, password (secrets folder only, kept for that broker; the window only says whether
-  one is set), base topic `roambt`, discovery prefix `homeassistant`, with the connection state and
+  one is set), base topic `blueteeth`, discovery prefix `homeassistant`, with the connection state and
   last error. Publishes `<base>/status` (last will), this computer, each node (status with
   "Offline: <reason>", room, firmware, link, devices, Bluetooth) and each device (connected or
   asleep, room, signal rate-limited to 3 dB / 5 s, battery, player, plays on); commands for node

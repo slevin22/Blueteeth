@@ -3,7 +3,7 @@
 //!
 //! The kernel's `vhci-hcd` takes a device only from root, and the service
 //! runs as the signed-in user. So the packages ship one systemd template
-//! unit, `roambt-usbip@<port>-<busid>.service`, whose only command is
+//! unit, `blueteeth-usbip@<port>-<busid>.service`, whose only command is
 //! `usbip --tcp-port <port> attach -r 127.0.0.1 -b <busid>` (and, on stop,
 //! the detach of that same device): the address is fixed in the unit, so it
 //! can only ever attach from a USB/IP server on this computer (the
@@ -26,11 +26,11 @@ use std::process::Command;
 // =============================================================================
 
 /// The template unit the packages install
-/// (`packaging/linux/roambt-usbip@.service`).
-pub const UNIT_PREFIX: &str = "roambt-usbip@";
+/// (`packaging/linux/blueteeth-usbip@.service`).
+pub const UNIT_PREFIX: &str = "blueteeth-usbip@";
 
 /// Every instance, for stopping attaches left by an earlier run.
-pub const ALL_UNITS: &str = "roambt-usbip@*.service";
+pub const ALL_UNITS: &str = "blueteeth-usbip@*.service";
 
 // =============================================================================
 // Public API
@@ -117,11 +117,11 @@ mod tests {
     fn bus_ids_name_their_unit_and_nothing_else_gets_through() {
         assert_eq!(
             unit_for(3240, "1-1").as_deref(),
-            Some("roambt-usbip@3240-1-1.service")
+            Some("blueteeth-usbip@3240-1-1.service")
         );
         assert_eq!(
             unit_for(13240, "1-12.3").as_deref(),
-            Some("roambt-usbip@13240-1-12.3.service")
+            Some("blueteeth-usbip@13240-1-12.3.service")
         );
         assert_eq!(unit_for(0, "1-1"), None);
         for bad in [
@@ -145,11 +145,11 @@ mod tests {
     #[test]
     fn systemctl_never_prompts() {
         assert_eq!(
-            systemctl_args("start", "roambt-usbip@3240-1-1.service"),
+            systemctl_args("start", "blueteeth-usbip@3240-1-1.service"),
             [
                 "start",
                 "--no-ask-password",
-                "roambt-usbip@3240-1-1.service"
+                "blueteeth-usbip@3240-1-1.service"
             ]
         );
     }

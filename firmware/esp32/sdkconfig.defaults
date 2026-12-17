@@ -1,4 +1,4 @@
-# Roam BT node on the original ESP32 (docs/esp32.md). Only it has Bluetooth
+# Blueteeth node on the original ESP32 (docs/esp32.md). Only it has Bluetooth
 # Classic, which PlayStation and Switch controllers need.
 CONFIG_IDF_TARGET="esp32"
 

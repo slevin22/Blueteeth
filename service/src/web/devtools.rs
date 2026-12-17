@@ -107,7 +107,7 @@ impl Shared {
     ///
     /// # Errors
     /// 404 if it isn't connected; 409 if it can't rumble (passed through,
-    /// or a gamepad Roam BT can't drive).
+    /// or a gamepad Blueteeth can't drive).
     pub fn identify_device(&self, address: &str) -> Result<Value, Refused> {
         let bytes = parse(Some(address)).ok_or_else(not_connected)?;
         let node = {
@@ -120,7 +120,7 @@ impl Shared {
             if !device.identify {
                 return Err(Refused {
                     status: 409,
-                    text: "This device can't rumble through Roam BT".into(),
+                    text: "This device can't rumble through Blueteeth".into(),
                 });
             }
             device.node.clone().ok_or_else(not_connected)?

@@ -5,8 +5,8 @@
  * Kept in flash, so a disabled node stays disabled across restarts even
  * before the service talks to it.
  */
-#ifndef ROAMBT_RADIO_H
-#define ROAMBT_RADIO_H
+#ifndef BLUETEETH_RADIO_H
+#define BLUETEETH_RADIO_H
 
 #include <stdbool.h>
 
@@ -24,7 +24,7 @@ bool radio_enabled(void);
 // is switched off or not started yet (it starts with the stored identity).
 bool radio_restart(void);
 
-#if ROAMBT_TX_POWER
+#if BLUETEETH_TX_POWER
 // Gives the radio the stored transmit power (node_settings_tx_power()): right
 // after it starts, for everything, and when the setting changes, for new LE
 // connections (Classic takes a new power only before it first transmits, so

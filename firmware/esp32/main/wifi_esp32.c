@@ -471,7 +471,7 @@ const char *wifi_setup_refused(void)
         return NULL;
     }
     if (wifi_event_status == CYW43_LINK_UP) {
-        return "Wi-Fi is connected; change it from the Roam BT window";
+        return "Wi-Fi is connected; change it from the Blueteeth window";
     }
     if (btstack_run_loop_get_time_ms() - wifi_up_ms < WIFI_SETUP_AFTER_MS) {
         return "the stored network may still come back; try again after 3 minutes without Wi-Fi";

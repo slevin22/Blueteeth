@@ -1,6 +1,6 @@
 // ESP32 stand-in for the Pico SDK's hardware/watchdog.h.
-#ifndef ROAMBT_ESP32_WATCHDOG_H
-#define ROAMBT_ESP32_WATCHDOG_H
+#ifndef BLUETEETH_ESP32_WATCHDOG_H
+#define BLUETEETH_ESP32_WATCHDOG_H
 
 #include <stdint.h>
 

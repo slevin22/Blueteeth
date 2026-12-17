@@ -42,7 +42,7 @@ static void build(const char *board)
     put(0x1110, FW_IMAGE_BI_ID_STRING | (uint32_t)FW_IMAGE_BI_TAG_RP << 16);
     put(0x1114, FW_IMAGE_BI_ID_BOARD);
     put(0x1118, BASE + 0x1220);
-    memcpy(image + 0x1200, "roambt_m4", 10);
+    memcpy(image + 0x1200, "blueteeth_m4", 10);
     memcpy(image + 0x1220, board, strlen(board) + 1);
 }
 

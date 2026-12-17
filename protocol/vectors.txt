@@ -1,4 +1,4 @@
-# Roam BT tunnel protocol test vectors (protocol/tunnel.md §6).
+# Blueteeth tunnel protocol test vectors (protocol/tunnel.md §6).
 # Generated once by an independent script; the C and Rust codecs must both agree.
 # frame  <name> <type> <seq> <timestamp> <payload hex or -> <frame hex>
 # stream <name> <input hex> <frame names, comma-separated, or ->

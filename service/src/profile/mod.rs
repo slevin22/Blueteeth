@@ -261,7 +261,7 @@ impl Converter {
     }
 
     /// Shows player number `slot` (1-8) on the device's own player
-    /// indicator, where its presentation has one Roam BT sets: a Switch
+    /// indicator, where its presentation has one Blueteeth sets: a Switch
     /// controller's player lights, a DualSense's player LEDs and light bar,
     /// a DualShock 4's light bar. As an Xbox 360 controller (and for Wii U
     /// Pro Controllers, always presented as one) the lights follow the

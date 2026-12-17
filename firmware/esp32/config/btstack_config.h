@@ -1,5 +1,5 @@
 /*
- * BTstack configuration for Roam BT nodes on the ESP32.
+ * BTstack configuration for Blueteeth nodes on the ESP32.
  *
  * The node's limits and features are the Pico build's (../../config/
  * btstack_config.h): 8 devices at once, the same pools. The rest is what
@@ -20,7 +20,7 @@
 #define HAVE_BTSTACK_STDIN
 
 #ifndef CONFIG_IDF_TARGET_ESP32
-#error "Roam BT nodes need Bluetooth Classic: the original ESP32 only"
+#error "Blueteeth nodes need Bluetooth Classic: the original ESP32 only"
 #endif
 #define ENABLE_CLASSIC
 #define ENABLE_BLE

@@ -1,20 +1,20 @@
-# Three Roam BT computers on one network (test.sh): main owns the (fake)
+# Three Blueteeth computers on one network (test.sh): main owns the (fake)
 # node; desk and den join it.
-name: roambt-mc
+name: blueteeth-mc
 services:
   main:
-    image: localhost/roambt-mc:test
-    container_name: roambt-mc-main
+    image: localhost/blueteeth-mc:test
+    container_name: blueteeth-mc-main
     hostname: main-pc
     networks: [lan]
   desk:
-    image: localhost/roambt-mc:test
-    container_name: roambt-mc-desk
+    image: localhost/blueteeth-mc:test
+    container_name: blueteeth-mc-desk
     hostname: desk-pc
     networks: [lan]
   den:
-    image: localhost/roambt-mc:test
-    container_name: roambt-mc-den
+    image: localhost/blueteeth-mc:test
+    container_name: blueteeth-mc-den
     hostname: den-pc
     networks: [lan]
 networks:

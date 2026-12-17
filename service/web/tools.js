@@ -39,7 +39,7 @@ async function doExport() {
   const r = await post('/pairings/export', { passphrase: ui.pass1 }, 'tools:export');
   if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:export') }; emit(); return; }
   const what = plural(r.count, 'pairing', 'pairings') + (r.identity ? ' and the shared Bluetooth address' : '');
-  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Roam BT can\'t recover it.' });
+  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Blueteeth can\'t recover it.' });
 }
 
 async function doImport() {
@@ -67,7 +67,7 @@ function pickFile(e) {
   const f = e.target.files && e.target.files[0];
   ui.pairMsg = null;
   if (!f) { ui.file = null; emit(); return; }
-  if (f.size > MAX_FILE) { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file is too big to be a Roam BT pairings file.' }; emit(); return; }
+  if (f.size > MAX_FILE) { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file is too big to be a Blueteeth pairings file.' }; emit(); return; }
   f.arrayBuffer().then((buf) => { ui.file = { name: f.name, size: f.size, data: toBase64(buf) }; emit(); })
     .catch(() => { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file couldn\'t be read.' }; emit(); });
 }
@@ -81,16 +81,16 @@ function exportForm() {
   const short = ui.pass1.length > 0 && [...ui.pass1].length < MIN_PASS;
   const differ = ui.pass2.length > 0 && !ui.pass1.startsWith(ui.pass2); // not while still typing it
   const ok = [...ui.pass1].length >= MIN_PASS && ui.pass1 === ui.pass2;
-  const name = 'Roam BT pairings ' + new Date().toISOString().slice(0, 10) + '.roambt';
+  const name = 'Blueteeth pairings ' + new Date().toISOString().slice(0, 10) + '.blueteeth';
   return h('form', { class: 'toolbox', 'aria-label': 'Export pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doExport(); } },
     h('p', { class: 'sm nomar' }, 'Saves every pairing and the shared Bluetooth address to ', h('b', null, name),
-      ' in your Documents folder, encrypted with a passphrase. Import it on another computer running Roam BT, or here after a reinstall.'),
+      ' in your Documents folder, encrypted with a passphrase. Import it on another computer running Blueteeth, or here after a reinstall.'),
     h('div', { class: 'wrap gap12' },
       passField('tp-1', 'Passphrase', 'pass1', 'new-password'),
       passField('tp-2', 'Passphrase again', 'pass2', 'new-password')),
     short ? h('p', { class: 'sm bad nomar', role: 'status' }, 'At least 8 characters.') : null,
     differ ? h('p', { class: 'sm bad nomar', role: 'status' }, 'The two passphrases are different.') : null,
-    h('p', { class: 'sm muted nomar' }, 'Roam BT can\'t recover a forgotten passphrase. The file holds the keys that let your devices connect: keep it private.'),
+    h('p', { class: 'sm muted nomar' }, 'Blueteeth can\'t recover a forgotten passphrase. The file holds the keys that let your devices connect: keep it private.'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'act solid', disabled: !ok || ui.busy }, ui.busy ? 'Saving…' : 'Save the file'),
       h('button', { type: 'button', class: 'act', disabled: ui.busy, onclick: () => closePairForm() }, 'Cancel')));
@@ -99,10 +99,10 @@ function exportForm() {
 function importForm() {
   const ok = ui.file && ui.pass1.length > 0;
   return h('form', { class: 'toolbox', 'aria-label': 'Import pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doImport(); } },
-    h('p', { class: 'sm nomar' }, 'Adds the pairings in a Roam BT pairings file (.roambt, or .roamba from before the rename) to this PC. A device already paired here takes the file\'s pairing.'),
+    h('p', { class: 'sm nomar' }, 'Adds the pairings in a Blueteeth pairings file (.blueteeth, or .roambt or .roamba from before it was renamed) to this PC. A device already paired here takes the file\'s pairing.'),
     h('div', { class: 'toolfld' },
       h('label', { for: 'tp-f', class: 'lbl block' }, 'Pairings file'),
-      h('input', { id: 'tp-f', class: 'fld filefld', type: 'file', accept: '.roambt,.roamba' /* .roamba: saved before the rename to Roam BT */, 'data-keep': '', onchange: pickFile })),
+      h('input', { id: 'tp-f', class: 'fld filefld', type: 'file', accept: '.blueteeth,.roambt,.roamba' /* .roamba: saved before the rename to Blueteeth */, 'data-keep': '', onchange: pickFile })),
     passField('tp-1', 'Passphrase', 'pass1', 'off'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'act solid', disabled: !ok || ui.busy }, ui.busy ? 'Importing…' : 'Import'),
@@ -118,7 +118,7 @@ function message(m) {
 const lanOnly = (label, hint) => row({ label, control: h('div', { class: 'toolcol' }, h('button', { type: 'button', class: 'act', disabled: true }, ONLY_HERE)), hint });
 
 export function pairingsRow() {
-  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Roam BT on the computer.');
+  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Blueteeth on the computer.');
   const open = (which) => () => { ui.pair = which; ui.pass1 = ''; ui.pass2 = ''; ui.file = null; ui.pairMsg = null; emit(); };
   const control = h('div', { class: 'toolcol' },
     ui.pair ? (ui.pair === 'export' ? exportForm() : importForm())
@@ -157,12 +157,12 @@ async function doReset() {
   if (!r) { ui.resetMsg = { kind: 'bad', text: 'Couldn\'t reset: ' + failure('tools:reset') }; emit(); return; }
   await refreshSettings();
   const restart = (r.restart || []).map((x) => x.label + ' (' + x.from + ' → ' + x.to + ')');
-  ui.resetMsg = { kind: 'ok', text: 'Settings are back to their defaults.' + (restart.length ? ' Restart the Roam BT service for these to apply: ' + restart.join(', ') + '.' : '') };
+  ui.resetMsg = { kind: 'ok', text: 'Settings are back to their defaults.' + (restart.length ? ' Restart the Blueteeth service for these to apply: ' + restart.join(', ') + '.' : '') };
   emit();
 }
 
 export function resetRow() {
-  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Roam BT on the computer.');
+  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Blueteeth on the computer.');
   const control = h('div', { class: 'toolcol' },
     ui.resetAsk
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Reset all settings to defaults?', 'aria-describedby': 'rs-why' },

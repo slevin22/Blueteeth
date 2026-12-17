@@ -1,11 +1,11 @@
 #!/bin/sh
-# Roam BT .deb: before removal (not upgrade). Detaches Roam BT's virtual
+# Blueteeth .deb: before removal (not upgrade). Detaches Blueteeth's virtual
 # devices and stops enabling the user service.
 set -e
 if [ "$1" = "remove" ]; then
     if [ -d /run/systemd/system ]; then
-        systemctl stop 'roambt-usbip@*.service' >/dev/null 2>&1 || true
+        systemctl stop 'blueteeth-usbip@*.service' >/dev/null 2>&1 || true
     fi
-    systemctl --global disable roambt.service >/dev/null 2>&1 || true
+    systemctl --global disable blueteeth.service >/dev/null 2>&1 || true
 fi
 exit 0

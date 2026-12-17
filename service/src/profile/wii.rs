@@ -180,7 +180,7 @@ pub fn build(
         writer: writer.clone(),
     };
     let device = xbox360::device(
-        "Wii U Pro Controller (Roam BT)",
+        "Wii U Pro Controller (Blueteeth)",
         &passthrough::serial(dev),
         Box::new(handler),
     )?;

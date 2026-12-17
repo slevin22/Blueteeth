@@ -1,4 +1,4 @@
-# Builds Roam BT's .deb from source (packaging/test-release.sh). Ubuntu LTS:
+# Builds Blueteeth's .deb from source (packaging/test-release.sh). Ubuntu LTS:
 # the oldest glibc of the Debian-family targets, so the one .deb runs on
 # Ubuntu 24.04 and Debian 13 alike.
 FROM docker.io/library/ubuntu:24.04

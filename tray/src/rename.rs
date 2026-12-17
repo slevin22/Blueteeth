@@ -1,4 +1,4 @@
-//! The tray's part of the rename to Roam BT (docs/rename.md). Until
+//! The tray's part of the rename to Blueteeth (docs/rename.md). Until
 //! 2026-12-16 the project was called Roamba, and the folder the service
 //! keeps its window token in (and the tray its first-run file) was
 //! `%LOCALAPPDATA%\Roamba` (`~/.local/share/roamba` on Linux); the tray's
@@ -27,21 +27,22 @@ use std::path::{Path, PathBuf};
 
 /// The data folder's name now.
 pub const DATA_NAME: &str = if cfg!(target_os = "windows") {
-    "RoamBT"
+    "Blueteeth"
 } else {
-    "roambt"
+    "blueteeth"
 };
 
-/// The data folder's name before the rename (kept to find it).
-pub const OLD_DATA_NAME: &str = if cfg!(target_os = "windows") {
-    "Roamba"
+/// The data folder's names before the renames, the last one first (kept to
+/// find it).
+pub const OLD_DATA_NAMES: [&str; 2] = if cfg!(target_os = "windows") {
+    ["RoamBT", "Roamba"]
 } else {
-    "roamba"
+    ["roambt", "roamba"]
 };
 
-/// The XDG autostart entry's file name before the rename (kept to find it).
+/// The XDG autostart entry's file names before the renames, likewise.
 #[cfg(not(target_os = "windows"))]
-pub const OLD_AUTOSTART_FILE: &str = "roamba-tray.desktop";
+pub const OLD_AUTOSTART_FILES: [&str; 2] = ["roambt-tray.desktop", "roamba-tray.desktop"];
 
 // =============================================================================
 // Types
@@ -69,12 +70,18 @@ pub enum Moved {
 #[must_use]
 pub fn pick_data_dir(base: &Path) -> PathBuf {
     let new = base.join(DATA_NAME);
-    let old = base.join(OLD_DATA_NAME);
-    if fs::symlink_metadata(&new).is_err() && is_dir(&old) {
-        old
-    } else {
-        new
+    match old_data_dir(base) {
+        Some(old) if fs::symlink_metadata(&new).is_err() => old,
+        _ => new,
     }
+}
+
+/// The folder with the last old name there is one of.
+fn old_data_dir(base: &Path) -> Option<PathBuf> {
+    OLD_DATA_NAMES
+        .iter()
+        .map(|name| base.join(name))
+        .find(|dir| is_dir(dir))
 }
 
 /// Renames the old data folder under `base` to the new name, when only the
@@ -82,10 +89,9 @@ pub fn pick_data_dir(base: &Path) -> PathBuf {
 #[must_use]
 pub fn move_data_dir(base: &Path) -> Moved {
     let new = base.join(DATA_NAME);
-    let old = base.join(OLD_DATA_NAME);
-    if !is_dir(&old) {
+    let Some(old) = old_data_dir(base) else {
         return Moved::Nothing;
-    }
+    };
     if fs::symlink_metadata(&new).is_ok() {
         return Moved::BothExist;
     }
@@ -99,21 +105,22 @@ pub fn move_data_dir(base: &Path) -> Moved {
 /// and removes the old notification name, logging what happened.
 pub fn run() {
     if let Some(base) = crate::platform::data_base() {
+        let old = old_data_dir(&base).unwrap_or_default();
         match move_data_dir(&base) {
             Moved::Nothing => {}
             Moved::BothExist => log::warn!(
                 "rename: both {} and {} exist; using the new one",
-                base.join(OLD_DATA_NAME).display(),
+                old.display(),
                 base.join(DATA_NAME).display()
             ),
             Moved::Renamed => log::info!(
                 "rename: moved {} to {}",
-                base.join(OLD_DATA_NAME).display(),
+                old.display(),
                 base.join(DATA_NAME).display()
             ),
             Moved::Failed(e) => log::info!(
                 "rename: can't rename {} yet ({e}); using it until the service moves it",
-                base.join(OLD_DATA_NAME).display()
+                old.display()
             ),
         }
     }
@@ -123,7 +130,7 @@ pub fn run() {
         Err(e) => log::warn!("rename: can't move the sign-in entry to its new name: {e}"),
     }
     if crate::platform::remove_old_app_id() {
-        log::info!("rename: removed the old notification name (Roamba.Tray)");
+        log::info!("rename: removed the old notification name");
     }
 }
 
@@ -145,8 +152,10 @@ mod tests {
     use super::*;
 
     fn base(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("roambt-tray-rename-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "blueteeth-tray-rename-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -160,11 +169,11 @@ mod tests {
             base.join(DATA_NAME),
             "neither: the new one"
         );
-        fs::create_dir(base.join(OLD_DATA_NAME)).unwrap();
-        fs::write(base.join(OLD_DATA_NAME).join("window-token"), "abc\n").unwrap();
+        fs::create_dir(base.join(OLD_DATA_NAMES[0])).unwrap();
+        fs::write(base.join(OLD_DATA_NAMES[0]).join("window-token"), "abc\n").unwrap();
         assert_eq!(
             pick_data_dir(&base),
-            base.join(OLD_DATA_NAME),
+            base.join(OLD_DATA_NAMES[0]),
             "not moved yet"
         );
         assert!(matches!(move_data_dir(&base), Moved::Renamed));
@@ -180,10 +189,10 @@ mod tests {
     #[test]
     fn when_both_exist_nothing_moves() {
         let base = base("both");
-        fs::create_dir(base.join(OLD_DATA_NAME)).unwrap();
+        fs::create_dir(base.join(OLD_DATA_NAMES[0])).unwrap();
         fs::create_dir(base.join(DATA_NAME)).unwrap();
         assert!(matches!(move_data_dir(&base), Moved::BothExist));
-        assert!(base.join(OLD_DATA_NAME).is_dir());
+        assert!(base.join(OLD_DATA_NAMES[0]).is_dir());
         assert_eq!(pick_data_dir(&base), base.join(DATA_NAME));
         fs::remove_dir_all(&base).unwrap();
     }

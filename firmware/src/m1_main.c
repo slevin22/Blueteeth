@@ -1,5 +1,5 @@
 /*
- * Roam BT firmware, M1 address-cloning image (plan §7, M1).
+ * Blueteeth firmware, M1 address-cloning image (plan §7, M1).
  *
  * The go/no-go test for the whole design: two nodes share one Bluetooth
  * identity (address, IR/ER, bonds), and a device paired with node A
@@ -42,22 +42,22 @@
 #include "radio.h"
 #include "tunnel_msg.h"
 #include "pico/cyw43_arch.h"
-#if ROAMBT_WIFI
+#if BLUETEETH_WIFI
 #include "net_link.h"
 #include "wifi.h"
 #endif
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
 #include "bootsel.h"
 #include "pairing.h"
 #include "usb_link.h"
-#if ROAMBT_OTA
+#if BLUETEETH_OTA
 #include "ota.h"
 #include "resets.h"
 #endif
 #endif
-#if ROAMBT_WIFI
+#if BLUETEETH_WIFI
 #include "node_page.h"
 #endif
 
@@ -77,7 +77,7 @@ enum {
     M1_LED_TRIPLE_EVERY_MS     = 2000,
     M1_LED_TRIPLE_QUIET_ON_MS  = 60, // Quiet: three short blips...
     M1_LED_TRIPLE_QUIET_GAP_MS = 140,
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
 };
@@ -142,13 +142,13 @@ static void m1_on_led(btstack_timer_source_t *timer)
     uint32_t next_ms;
     uint8_t  light = node_settings_light();
     bool     fast  = node_settings_identifying();
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
     fast = fast || pairing_button_busy();
     if (light == TUNNEL_LIGHT_QUIET) {
         fast = fast || pairing_busy(); // pairing from the window
     }
 #endif
-#if ROAMBT_WIFI
+#if BLUETEETH_WIFI
     fast = fast || node_page_setup_active(); // Wi-Fi setup network open
 #endif
     if (light == TUNNEL_LIGHT_QUIET) {
@@ -207,21 +207,21 @@ static void m1_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
 
 int main(void)
 {
-#if ROAMBT_OTA
+#if BLUETEETH_OTA
     resets_init(); // first: why the last boot ended (docs/ota.md, "extra resets")
 #endif
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
     usb_link_init(); // before stdio, which expects TinyUSB running
 #endif
     stdio_init_all();
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
     usb_link_wait_for_console(M1_CONSOLE_WAIT_MS);
 #endif
 
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
-    printf("[m1] Roam BT M1 address cloning, board %s, unique ID %s\n", ROAMBT_BOARD_NAME, board_id);
-#if ROAMBT_OTA
+    printf("[m1] Blueteeth M1 address cloning, board %s, unique ID %s\n", BLUETEETH_BOARD_NAME, board_id);
+#if BLUETEETH_OTA
     resets_print();
 #endif
 
@@ -231,7 +231,7 @@ int main(void)
         return 1;
     }
 
-#if ROAMBT_DEBUG_HCI_DUMP
+#if BLUETEETH_DEBUG_HCI_DUMP
     printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");
     hci_dump_init(hci_dump_embedded_stdout_get_instance());
 #endif
@@ -262,20 +262,20 @@ int main(void)
     btstack_run_loop_add_timer(&m1_led_timer);
 
     console_init();
-#if ROAMBT_OTA
+#if BLUETEETH_OTA
     resets_start();
     ota_init();
 #endif
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
     bootsel_init(); // a short press pairs, a long one cancels (§17)
 #endif
     radio_start(); // Bluetooth on, unless switched off from the Nodes page
-#if ROAMBT_WIFI
+#if BLUETEETH_WIFI
     wifi_init();
     net_link_init();
     node_page_init(); // the node's own status page, and Wi-Fi setup (docs/gui-plan.md)
 #endif
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
     // Last: the service's frames are handled from interrupt level (the
     // CYW43 background async context) as soon as this runs, and nothing above
     // may race with them. A SYNC that came in before ota_init() started the

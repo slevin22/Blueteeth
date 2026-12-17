@@ -162,7 +162,7 @@ fn pair(
 // Public API
 // =============================================================================
 
-/// Every Roam BT node on USB.
+/// Every Blueteeth node on USB.
 ///
 /// # Errors
 /// [`LinkError::Usb`] if USB devices can't be listed.

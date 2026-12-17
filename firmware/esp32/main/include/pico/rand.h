@@ -1,8 +1,8 @@
 // ESP32 stand-in for the Pico SDK's pico/rand.h, on the ESP32's hardware
 // random number generator (seeded by the radio's noise once Wi-Fi or
 // Bluetooth is running, which it is for every use here).
-#ifndef ROAMBT_ESP32_PICO_RAND_H
-#define ROAMBT_ESP32_PICO_RAND_H
+#ifndef BLUETEETH_ESP32_PICO_RAND_H
+#define BLUETEETH_ESP32_PICO_RAND_H
 
 #include <stdint.h>
 

@@ -10,7 +10,7 @@
 ; The results file ends with "passed: N, failed: M".
 
 [Setup]
-AppName=Roam BT usbip-win2 logic test
+AppName=Blueteeth usbip-win2 logic test
 AppVersion=0
 PrivilegesRequired=lowest
 CreateAppDir=no
@@ -102,7 +102,7 @@ begin
   Expect('hash: missing file', not UsbipHashMatches(Path + '.none', ''));
 end;
 
-{ roambt.iss judges usbip-win2's setup by the code ShellExec gives back
+{ blueteeth.iss judges usbip-win2's setup by the code ShellExec gives back
   when it waits: check that this is the program's exit code (run without
   elevation here; 'runas' only adds the prompt). }
 procedure TestShellExecExitCode;

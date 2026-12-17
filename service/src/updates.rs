@@ -1,4 +1,4 @@
-//! Looking for new versions of Roam BT itself (docs/releases.md).
+//! Looking for new versions of Blueteeth itself (docs/releases.md).
 //!
 //! While `general.check_updates` is on, the service fetches a small JSON manifest over HTTPS once a day, from
 //! `advanced.update_url` or, if that's empty, [`DEFAULT_URL`] ([`Checker`]):
@@ -12,11 +12,11 @@
 //! key over [`canonical`] of the other fields, the same key type and key as
 //! firmware updates ([`crate::signing`]): the public key the build embeds
 //! (`firmware/signing/firmware-signing.pub`), or this PC's own
-//! (`%LOCALAPPDATA%\RoamBT\signing\firmware-signing.pub`). A newer version
+//! (`%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.pub`). A newer version
 //! is then shown in the window and in the state (`update`), where the tray
 //! notices it. Nothing is ever downloaded or run.
 //!
-//! `roambt-service --sign-release-manifest <file>` signs a manifest with
+//! `blueteeth-service --sign-release-manifest <file>` signs a manifest with
 //! this PC's private key ([`sign_manifest`]).
 
 // =============================================================================
@@ -43,7 +43,7 @@ use crate::signing::{self, SigningKey};
 /// signed, and older versions checking new ones, depend on it.
 pub const MESSAGE_TAG: &str = "roamba-release-v1";
 
-/// Where Roam BT's own releases are, used while `advanced.update_url` is
+/// Where Blueteeth's own releases are, used while `advanced.update_url` is
 /// empty. GitHub answers 404 while the repository is private; the check
 /// then just tries again later.
 pub const DEFAULT_URL: &str =
@@ -79,7 +79,7 @@ pub struct Manifest {
     pub version: String,
     /// Its release notes, an `https://` address.
     pub notes_url: String,
-    /// SHA-256 of the new `roambt-service` program, hex.
+    /// SHA-256 of the new `blueteeth-service` program, hex.
     pub service_sha256: String,
     /// The node firmware it ships, `MAJOR.MINOR.PATCH`.
     pub firmware_version: String,
@@ -98,7 +98,7 @@ pub enum ManifestError {
     #[error("{0}")]
     Field(String),
     /// The signature isn't by a release key.
-    #[error("its signature isn't by the Roam BT release key")]
+    #[error("its signature isn't by the Blueteeth release key")]
     Signature,
 }
 
@@ -311,7 +311,7 @@ impl Checker {
             Ok(manifest) => {
                 if newer(&manifest.version, VERSION) {
                     log::info!(
-                        "updates: Roam BT {} is available ({})",
+                        "updates: Blueteeth {} is available ({})",
                         manifest.version,
                         manifest.notes_url
                     );
@@ -326,7 +326,7 @@ impl Checker {
             }
             Err(error) => {
                 // Said once for each reason: being offline, or no release
-                // there yet, isn't a problem with Roam BT.
+                // there yet, isn't a problem with Blueteeth.
                 if inner.status.error.as_ref() == Some(&error) {
                     log::debug!("updates: still couldn't check {url}: {error}");
                 } else {
@@ -418,7 +418,7 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
         .https_only(true)
         .max_redirects(5)
         .timeout_global(Some(Duration::from_secs(30)))
-        .user_agent(format!("roambt-service/{VERSION}"))
+        .user_agent(format!("blueteeth-service/{VERSION}"))
         .build()
         .into();
     let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
@@ -488,7 +488,7 @@ mod tests {
     fn unsigned(version: &str) -> String {
         json!({
             "version": version,
-            "notes_url": "https://example.com/roambt/0.2.0",
+            "notes_url": "https://example.com/blueteeth/0.2.0",
             "service_sha256": "AB".repeat(32),
             "firmware_version": "0.11.15",
         })
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(
             canonical(&m),
             format!(
-                "roamba-release-v1\nversion=0.2.0\nnotes_url=https://example.com/roambt/0.2.0\n\
+                "roamba-release-v1\nversion=0.2.0\nnotes_url=https://example.com/blueteeth/0.2.0\n\
                  service_sha256={}\nfirmware_version=0.11.15\n",
                 "ab".repeat(32)
             )
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn update_addresses_must_be_https() {
         assert!(url_ok(""));
-        assert!(url_ok("https://example.com/roambt/latest.json"));
+        assert!(url_ok("https://example.com/blueteeth/latest.json"));
         assert!(!url_ok("http://example.com/latest.json"));
         assert!(!url_ok("https://"));
         assert!(!url_ok("https://example.com/a b"));

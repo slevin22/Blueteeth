@@ -1,6 +1,6 @@
 #!/bin/sh
-# Roam BT .deb: after removal. Each user's settings, keys and token stay in
-# their home folder (~/.config/roambt, ~/.local/share/roambt) as with any
+# Blueteeth .deb: after removal. Each user's settings, keys and token stay in
+# their home folder (~/.config/blueteeth, ~/.local/share/blueteeth) as with any
 # per-user program; docs/packaging.md says how to remove them.
 set -e
 if [ -d /run/systemd/system ]; then

@@ -117,7 +117,7 @@ void identity_power_on(void)
     // replaces it before the HCI init sequence sends the vendor
     // "write BD_ADDR" command, which happens later on the run loop.
     hci_power_control(HCI_POWER_ON);
-#if ROAMBT_TX_POWER
+#if BLUETEETH_TX_POWER
     // The radio has started but sends nothing until the run loop sends
     // the HCI init sequence: when ESP-IDF wants its power set.
     radio_tx_power_apply(true);

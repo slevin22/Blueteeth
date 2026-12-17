@@ -9,15 +9,15 @@
 //! §8) with its current key: version 1 is refused from it from then on
 //! (no downgrade). A new key for the node removes the mark.
 //!
-//! Where: `%ProgramData%\RoamBT\secrets\` on Windows. Elsewhere
-//! `/etc/roambt/secrets/` if this process can write there (running as
-//! root), else `~/.config/roambt/secrets/`; files are made owner-only
-//! (0600, folder 0700). On Windows the service protects `%ProgramData%\RoamBT`
+//! Where: `%ProgramData%\Blueteeth\secrets\` on Windows. Elsewhere
+//! `/etc/blueteeth/secrets/` if this process can write there (running as
+//! root), else `~/.config/blueteeth/secrets/`; files are made owner-only
+//! (0600, folder 0700). On Windows the service protects `%ProgramData%\Blueteeth`
 //! at start-up so only this user, SYSTEM and Administrators can use it, and
 //! sets aside anything in it owned by someone else
 //! ([`crate::private_files`]): a planted key is never adopted.
 //!
-//! Several Roam BT computers (`crate::computers`) keep their link keys here
+//! Several Blueteeth computers (`crate::computers`) keep their link keys here
 //! too: on a main computer, `computer-<id>.key` for each computer joined to
 //! it (never `node-`, so a joined computer can't connect to it as a node);
 //! on a joined computer, the main's key as `node-<main id>.key`, since the
@@ -123,9 +123,9 @@ impl KeyStore {
     pub fn default_dir() -> Option<PathBuf> {
         if cfg!(windows) {
             let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
-            return Some(PathBuf::from(base).join("RoamBT").join("secrets"));
+            return Some(PathBuf::from(base).join("Blueteeth").join("secrets"));
         }
-        let system = PathBuf::from("/etc/roambt/secrets");
+        let system = PathBuf::from("/etc/blueteeth/secrets");
         if create_dir(&system).is_ok()
             && fs::metadata(&system).is_ok_and(|m| !m.permissions().readonly())
         {
@@ -139,7 +139,7 @@ impl KeyStore {
         Some(
             PathBuf::from(home)
                 .join(".config")
-                .join("roambt")
+                .join("blueteeth")
                 .join("secrets"),
         )
     }
@@ -303,7 +303,8 @@ mod tests {
     use super::*;
 
     fn temporary_store(name: &str) -> KeyStore {
-        let dir = std::env::temp_dir().join(format!("roambt-keys-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("blueteeth-keys-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         KeyStore::new(dir)
     }

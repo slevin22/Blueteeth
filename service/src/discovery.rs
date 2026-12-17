@@ -25,7 +25,7 @@
 //!
 //! # Wiring it (not done here)
 //!
-//! In `src/bin/roambt-service.rs`, where the Wi-Fi listener is started with
+//! In `src/bin/blueteeth-service.rs`, where the Wi-Fi listener is started with
 //! `Listener::start(address, keys, handler)` (`options.keys` is the
 //! `Arc<KeyStore>`), and only while `network.wifi_nodes` is on and
 //! `network.discovery` asks for it (today's values are `"mdns"` | `"manual"`:
@@ -35,8 +35,8 @@
 //! ```no_run
 //! use std::sync::atomic::{AtomicBool, Ordering};
 //! use std::sync::Arc;
-//! use roambt::discovery::{store_keys, Beaconer};
-//! use roambt::tunnel::keys::KeyStore;
+//! use blueteeth::discovery::{store_keys, Beaconer};
+//! use blueteeth::tunnel::keys::KeyStore;
 //!
 //! # fn wire(keys: Arc<KeyStore>, port: u16) -> std::io::Result<()> {
 //! let stop = Arc::new(AtomicBool::new(false));
@@ -460,7 +460,7 @@ impl Beaconer {
         Self::default()
     }
 
-    /// Runs `run` on a new thread named `roambt-beacon`.
+    /// Runs `run` on a new thread named `blueteeth-beacon`.
     ///
     /// # Errors
     /// If the thread can't be started.
@@ -469,7 +469,7 @@ impl Beaconer {
         K: FnMut() -> Vec<(String, NodeKey)> + Send + 'static,
     {
         thread::Builder::new()
-            .name("roambt-beacon".into())
+            .name("blueteeth-beacon".into())
             .spawn(move || Self::new().run(&stop, keys, port))
     }
 
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn store_keys_lists_every_node_key() {
-        let dir = std::env::temp_dir().join(format!("roambt-disc-keys-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-disc-keys-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let store = KeyStore::new(dir.clone());
         assert!(store_keys(&store).is_empty(), "no folder yet");

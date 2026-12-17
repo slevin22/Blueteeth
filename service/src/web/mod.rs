@@ -1,4 +1,4 @@
-//! The Roam BT window's service side (docs/gui-plan.md): the settings file,
+//! The Blueteeth window's service side (docs/gui-plan.md): the settings file,
 //! what the service knows live, the log lines, and the local web server
 //! that serves the page (`service/web/`) and its JSON API.
 //!
@@ -9,7 +9,7 @@
 //! - [`front`]: the strict HTTP/1.1 reader both of its listeners use.
 //! - [`token`]: the window token the tray hands to the page.
 //! - [`assets`]: the page's files, built in.
-//! - [`boards`]: boards in boot mode, and flashing Roam BT onto them.
+//! - [`boards`]: boards in boot mode, and flashing Blueteeth onto them.
 //! - [`signal`]: each device's signal over the last ten minutes.
 //! - [`pairing`]: pairing from the window, forgetting, bond sync and node
 //!   settings.
@@ -20,7 +20,7 @@
 //! - [`tools`]: the file tools' routes and where their files go:
 //!   [`backup`] (export and import pairings), [`diagnostics`] (the
 //!   diagnostics file) and [`reset`] (settings back to defaults).
-//! - [`computers`]: several Roam BT computers: joining, removing, and the
+//! - [`computers`]: several Blueteeth computers: joining, removing, and the
 //!   `computers` state (`crate::computers`).
 //! - [`time`]: RFC 3339 times.
 
@@ -131,8 +131,8 @@ pub enum NodeUpdateError {
     /// The node's board takes no updates over the link (the Pico W).
     #[error("{0}")]
     BoardNoUpdates(&'static str),
-    /// Roam BT has no firmware for the node's board.
-    #[error("Roam BT has no firmware for this node's board ({0})")]
+    /// Blueteeth has no firmware for the node's board.
+    #[error("Blueteeth has no firmware for this node's board ({0})")]
     UnknownBoard(String),
     /// The firmware on this PC is older than the node's, and going back
     /// wasn't confirmed.
@@ -222,7 +222,7 @@ pub struct Shared {
     pub logs: Arc<LogRing>,
     /// When the service started.
     pub started: SystemTime,
-    /// Several Roam BT computers: this one's joins and routed devices.
+    /// Several Blueteeth computers: this one's joins and routed devices.
     computers: Arc<crate::computers::Computers>,
 }
 
@@ -613,12 +613,12 @@ fn configured_firmware_path(config: &Config) -> Option<PathBuf> {
 }
 
 /// The firmware to offer: the development build's,
-/// `%USERPROFILE%\.cache\roambt\firmware\pimoroni\roambt_m4.uf2` on
-/// Windows, `~/.cache/roambt/firmware/pimoroni/roambt_m4.uf2` elsewhere
+/// `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_m4.uf2` on
+/// Windows, `~/.cache/blueteeth/firmware/pimoroni/blueteeth_m4.uf2` elsewhere
 /// (docs/ota.md §5), when there is one; otherwise the copy the installer
 /// put beside the service (docs/packaging.md): `firmware\pimoroni\` next to
-/// `roambt-service.exe` on Windows, `../share/roambt/firmware/pimoroni/`
-/// from the program's folder elsewhere (`/usr/share/roambt/…`).
+/// `blueteeth-service.exe` on Windows, `../share/blueteeth/firmware/pimoroni/`
+/// from the program's folder elsewhere (`/usr/share/blueteeth/…`).
 #[must_use]
 pub fn default_firmware_path() -> Option<PathBuf> {
     let home = if cfg!(windows) {
@@ -629,10 +629,10 @@ pub fn default_firmware_path() -> Option<PathBuf> {
     let development = home.filter(|h| !h.is_empty()).map(|home| {
         PathBuf::from(home)
             .join(".cache")
-            .join("roambt")
+            .join("blueteeth")
             .join("firmware")
             .join("pimoroni")
-            .join("roambt_m4.uf2")
+            .join("blueteeth_m4.uf2")
     });
     if development.as_ref().is_some_and(|path| path.is_file()) {
         return development;
@@ -653,10 +653,10 @@ pub fn installed_firmware_path(program_dir: &Path) -> PathBuf {
         program_dir
             .join("..")
             .join("share")
-            .join("roambt")
+            .join("blueteeth")
             .join("firmware")
     };
-    base.join("pimoroni").join("roambt_m4.uf2")
+    base.join("pimoroni").join("blueteeth_m4.uf2")
 }
 
 /// Where the remembered device names live: beside the settings file.
@@ -770,16 +770,16 @@ mod tests {
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         let expected: &[&str] = if cfg!(windows) {
-            &["program", "firmware", "pimoroni", "roambt_m4.uf2"]
+            &["program", "firmware", "pimoroni", "blueteeth_m4.uf2"]
         } else {
             &[
                 "program",
                 "..",
                 "share",
-                "roambt",
+                "blueteeth",
                 "firmware",
                 "pimoroni",
-                "roambt_m4.uf2",
+                "blueteeth_m4.uf2",
             ]
         };
         assert_eq!(parts, expected);
@@ -787,7 +787,7 @@ mod tests {
 
     #[test]
     fn a_name_is_stored_on_first_connect_and_only_rewritten_when_it_changes() {
-        let dir = std::env::temp_dir().join(format!("roambt-names-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-names-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("config.toml");
@@ -831,11 +831,12 @@ mod tests {
     fn updates_are_signed_for_nodes_that_check() {
         use crate::firmware::tests::{image, uf2};
         use crate::web::model::Link;
-        let dir = std::env::temp_dir().join(format!("roambt-sign-update-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("blueteeth-sign-update-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("roambt_m4.uf2");
-        fs::write(&file, uf2(&image("roambt_m4", Some("0.11.14"), 3000))).unwrap();
+        let file = dir.join("blueteeth_m4.uf2");
+        fs::write(&file, uf2(&image("blueteeth_m4", Some("0.11.14"), 3000))).unwrap();
         let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
         let path = file.to_string_lossy().into_owned();
         shared
@@ -865,7 +866,7 @@ mod tests {
         assert!(matches!(e, NodeUpdateError::NoSigningKey(_)));
         assert!(e
             .to_string()
-            .starts_with("Make a signing key first: run `roambt-service --make-signing-key`"));
+            .starts_with("Make a signing key first: run `blueteeth-service --make-signing-key`"));
 
         // With a key: signed, and the signature checks out.
         let created = signing::create(&keys).unwrap();

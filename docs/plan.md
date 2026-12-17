@@ -1,6 +1,6 @@
-# Roam BT: Bluetooth input roaming for a stationary Windows or Linux PC
+# Blueteeth: Bluetooth input roaming for a stationary Windows or Linux PC
 
-**Status (2026-12-16):** built and released as Roam BT 0.1.0 (node firmware 0.11.19 on the owner's two nodes). This plan is kept as the design record; what was built, and what changed on the way, is in `HANDOFF.md`, the `docs/` notes and the progress page (`docs/progress.html`).
+**Status (2026-12-16):** built and released as Blueteeth 0.1.0 (node firmware 0.11.19 on the owner's two nodes). This plan is kept as the design record; what was built, and what changed on the way, is in `HANDOFF.md`, the `docs/` notes and the progress page (`docs/progress.html`).
 **Coding standards:** see `docs/CODING_STANDARDS.md`; all code must follow it.
 **Purpose of this document:** a handoff for the agent that will build the project. It records what we decided, why, what is still unverified, and the order to build in.
 
@@ -58,7 +58,7 @@ The Pico Plus 2 W uses the same radio and processor family as the reference **Pi
 ```
                          Room A                                     Windows PC
  ┌──────────────┐   BT   ┌──────────────────────┐  USB extender  ┌───────────────────────────────┐
- │ Controller,  │ ~~~~~> │ Pico Plus 2 W  (A)   │ ─────────────> │  Roam BT service              │
+ │ Controller,  │ ~~~~~> │ Pico Plus 2 W  (A)   │ ─────────────> │  Blueteeth service              │
  │ keyboard,    │        │ BTstack: BT host     │   (WinUSB      │  - talks to every node        │
  │ mouse...     │        │ TinyUSB: tunnel +    │    tunnel)     │  - controller translation     │
  └──────────────┘        │   fallback kbd/mouse │                │  - coordination between rooms │
@@ -140,7 +140,7 @@ A Classic device reconnects by paging the host address. Whichever node answers f
 Suggested repository layout:
 
 ```
-roambt/
+blueteeth/
   firmware/      C, Pico SDK 2.x, BTstack + TinyUSB (bundled with the SDK), CMake
   service/       Cross-platform service (Rust), run as the signed-in user, plus a local web UI
   protocol/      Tunnel protocol spec (single source of truth), with code generated or shared by both sides
@@ -184,24 +184,24 @@ roambt/
 
 ### 4.2 Service (Windows and Linux)
 - One Rust codebase. **Today it runs as the signed-in user, from sign-in, not from boot** (2026-12-16):
-  - **Windows:** `roambt-service.exe` is an ordinary program in the user's session, not a Windows service.
+  - **Windows:** `blueteeth-service.exe` is an ordinary program in the user's session, not a Windows service.
     The tray icon starts at sign-in from this user's `Run` key (Settings → General → Start with Windows) and
     starts the service installed beside it if that isn't answering when the tray starts. Nothing runs before someone signs in, and
     signing out stops it.
-  - **Linux:** a **systemd user service** (`roambt.service` in `/usr/lib/systemd/user/`), enabled for every
+  - **Linux:** a **systemd user service** (`blueteeth.service` in `/usr/lib/systemd/user/`), enabled for every
     user by the package; attaching as root goes through a separate system unit (docs/packaging.md).
-  - Why: the service needs the user's session for the window token (`%LOCALAPPDATA%\RoamBT\window-token`,
-    beside it the `window-port` file), the signing key (`%LOCALAPPDATA%\RoamBT\signing`), and running
+  - Why: the service needs the user's session for the window token (`%LOCALAPPDATA%\Blueteeth\window-token`,
+    beside it the `window-port` file), the signing key (`%LOCALAPPDATA%\Blueteeth\signing`), and running
     usbip-win2 so devices attach for that user.
 - **Moving to a Windows service** (running from boot, under its own account) would need:
   - **Token location.** A service account has its own `%LOCALAPPDATA%` (under `C:\Windows\ServiceProfiles\…`
     or `system32\config\systemprofile`), which the tray can't read. The token and port file would move to a
-    folder the service writes and only the intended users can read, such as `%ProgramData%\RoamBT\window`
+    folder the service writes and only the intended users can read, such as `%ProgramData%\Blueteeth\window`
     with an ACL for the Users (or a chosen group's) SID, or be handed out per user over a local named pipe
-    that checks the caller's identity. Either way, "anyone who can read the token controls Roam BT" must stay
+    that checks the caller's identity. Either way, "anyone who can read the token controls Blueteeth" must stay
     true only for the intended users.
-  - **Data-folder ACL.** `private_files::protect_data_folder` today grants `%ProgramData%\RoamBT` to *this
-    user*, SYSTEM and Administrators. Running as LocalService (or a virtual account `NT SERVICE\RoamBT`) the
+  - **Data-folder ACL.** `private_files::protect_data_folder` today grants `%ProgramData%\Blueteeth` to *this
+    user*, SYSTEM and Administrators. Running as LocalService (or a virtual account `NT SERVICE\Blueteeth`) the
     grant would go to that account instead, and the signed-in user would lose direct access to
     `config.toml` and the logs; the window remains the way to change settings, and the "folder not private"
     check must test for the service account rather than the current user.
@@ -217,7 +217,7 @@ roambt/
     `--stop-all` at shutdown).
   - **Installer.** Register the service (`sc create` or the installer's service table), with its account,
     recovery actions and the data-folder ACL, and remove the tray's start-the-service fallback.
-  - Linux would move from the user unit to a system unit the same way (a `roambt` user, `/var/lib/roambt`,
+  - Linux would move from the user unit to a system unit the same way (a `blueteeth` user, `/var/lib/blueteeth`,
     the token readable by a group), only if running before sign-in is wanted there too.
 - **UI:** a small **local web page** (served on 127.0.0.1) for pairing and status, so one UI works on both OSes. An optional per-OS tray icon only opens that page.
 - Talks to every node over USB using the cross-platform **`nusb`** crate (WinUSB on Windows, usbfs on Linux), and handles hot-plug.
@@ -279,7 +279,7 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
 ## 5. Pairing flow (user's view)
 
 1. Put the device in pairing mode.
-2. Open the Roam BT web page (or its tray icon), click **Add device**, and choose a room or node.
+2. Open the Blueteeth web page (or its tray icon), click **Add device**, and choose a room or node.
 3. The node scans; matching devices appear in the list.
 4. Pick one. If the device needs a passkey (common for keyboards), the web page shows it and the user types it on the keyboard.
 5. The service stores the record and syncs it to every node.
@@ -287,7 +287,7 @@ The protocol must handle reports larger than one USB packet (e.g. a 78-byte Dual
 
 **Standalone pairing:** press BOOTSEL on a node, and it pairs with the first eligible device it finds. The record syncs to the service the next time the service connects.
 
-**Note:** pairing a device to Roam BT replaces its pairing with the PC's built-in Bluetooth, because most devices remember one host. Multi-host devices (e.g. Logitech Easy-Switch) can use one slot for Roam BT.
+**Note:** pairing a device to Blueteeth replaces its pairing with the PC's built-in Bluetooth, because most devices remember one host. Multi-host devices (e.g. Logitech Easy-Switch) can use one slot for Blueteeth.
 
 ---
 

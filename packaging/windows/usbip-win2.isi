@@ -1,5 +1,5 @@
 // usbip-win2 detection and the logic around its bundled installer, shared
-// by roambt.iss and tests\usbip-win2-test.iss (which unit-tests it).
+// by blueteeth.iss and tests\usbip-win2-test.iss (which unit-tests it).
 // Pure functions take everything as parameters so the test can drive them.
 
 const
@@ -65,7 +65,7 @@ begin
 end;
 
 { The quietest safe switches for usbip-win2's setup (Inno Setup 7.1): no
-  wizard, no message boxes, no restart of its own (Roam BT's setup passes the
+  wizard, no message boxes, no restart of its own (Blueteeth's setup passes the
   restart on), only its fixed components (no GUI, SDK or symbols), with the
   Visual C++ runtime its programs need, and a log. }
 function UsbipSetupParams(LogPath: String): String;

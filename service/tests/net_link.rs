@@ -14,14 +14,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use blueteeth::tunnel::frame::{Frame, Reader};
+use blueteeth::tunnel::keys::KeyStore;
+use blueteeth::tunnel::link;
+use blueteeth::tunnel::message::{Hello, Message};
+use blueteeth::tunnel::net::{self, Incoming, Listener, NodeKey};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hmac::{Hmac, Mac};
-use roambt::tunnel::frame::{Frame, Reader};
-use roambt::tunnel::keys::KeyStore;
-use roambt::tunnel::link;
-use roambt::tunnel::message::{Hello, Message};
-use roambt::tunnel::net::{self, Incoming, Listener, NodeKey};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -209,7 +209,7 @@ impl FakeNode {
 // =============================================================================
 
 fn temporary_keys(name: &str) -> Arc<KeyStore> {
-    let dir = std::env::temp_dir().join(format!("roambt-net-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("blueteeth-net-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     Arc::new(KeyStore::new(dir))
 }

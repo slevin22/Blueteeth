@@ -53,11 +53,11 @@ use crate::private_files;
 
 /// The session cookie. `__Host-` makes browsers take it only from a secure
 /// page, for the whole site, never for another host.
-pub const COOKIE: &str = "__Host-roambt";
+pub const COOKIE: &str = "__Host-blueteeth";
 
-/// The session cookie's name before the rename to Roam BT (docs/rename.md),
+/// The session cookie's names before the renames (docs/rename.md),
 /// still read so phones signed in then stay signed in; never set.
-pub const OLD_COOKIE: &str = "__Host-roamba";
+pub const OLD_COOKIES: [&str; 2] = ["__Host-roambt", "__Host-roamba"];
 
 /// How long a session lasts, days.
 pub const SESSION_DAYS: u64 = 30;
@@ -619,7 +619,7 @@ pub fn cookie_value<'a>(cookies: &[&'a str]) -> Option<&'a str> {
         .iter()
         .flat_map(|header| header.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter(|(name, _)| *name == COOKIE || *name == OLD_COOKIE)
+        .filter(|(name, _)| *name == COOKIE || OLD_COOKIES.contains(name))
         .map(|(_, value)| value.trim())
         .find(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -1049,7 +1049,7 @@ mod tests {
 
     #[test]
     fn sessions_end_after_thirty_days_and_are_kept_in_a_file() {
-        let dir = std::env::temp_dir().join(format!("roambt-lan-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-lan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let lan = Lan::new(Some(dir.clone()), 47_801);
         lan.set_status(
@@ -1084,7 +1084,7 @@ mod tests {
     #[test]
     fn the_cookie_is_secure_http_only_strict_and_host_only() {
         let cookie = session_cookie(&"a".repeat(64));
-        assert!(cookie.starts_with("__Host-roambt="));
+        assert!(cookie.starts_with("__Host-blueteeth="));
         for flag in [
             "Secure",
             "HttpOnly",
@@ -1097,13 +1097,17 @@ mod tests {
         assert!(!cookie.contains("Domain"));
         assert!(cleared_cookie().contains("Max-Age=0"));
         // Only a well-formed secret is taken.
-        assert_eq!(cookie_value(&["__Host-roambt=abc"]), None);
+        assert_eq!(cookie_value(&["__Host-blueteeth=abc"]), None);
         let good = "b".repeat(64);
         assert_eq!(
-            cookie_value(&["x=1", &format!("y=2; __Host-roambt={good}")]),
+            cookie_value(&["x=1", &format!("y=2; __Host-blueteeth={good}")]),
             Some(good.as_str())
         );
         // A phone signed in before the rename sends the old name.
+        assert_eq!(
+            cookie_value(&[&format!("__Host-roambt={good}")]),
+            Some(good.as_str())
+        );
         assert_eq!(
             cookie_value(&[&format!("__Host-roamba={good}")]),
             Some(good.as_str())

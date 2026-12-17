@@ -49,7 +49,7 @@ pub struct MqttSettings {
     pub ca_file: String,
     /// The user name, if the broker wants one.
     pub username: String,
-    /// The first level of every Roam BT topic, such as `roambt`.
+    /// The first level of every Blueteeth topic, such as `blueteeth`.
     pub base_topic: String,
     /// Announce nodes and devices to Home Assistant.
     pub discovery: bool,
@@ -66,7 +66,7 @@ impl Default for MqttSettings {
             tls: false,
             ca_file: String::new(),
             username: String::new(),
-            base_topic: "roambt".into(),
+            base_topic: "blueteeth".into(),
             discovery: true,
             discovery_prefix: "homeassistant".into(),
         }
@@ -154,7 +154,7 @@ fn topic_root(field: &str, value: &str) -> Result<(), SettingsError> {
     } else {
         Err(bad(
             field,
-            "must be 1 to 64 characters, without + or #, and no empty level (such as roambt or home/roambt)",
+            "must be 1 to 64 characters, without + or #, and no empty level (such as blueteeth or home/blueteeth)",
         ))
     }
 }
@@ -172,7 +172,7 @@ mod tests {
     fn defaults_are_off_and_valid() {
         let s = MqttSettings::default();
         assert!(!s.enabled && s.discovery && !s.tls);
-        assert_eq!((s.port, s.base_topic.as_str()), (1883, "roambt"));
+        assert_eq!((s.port, s.base_topic.as_str()), (1883, "blueteeth"));
         assert_eq!(s.discovery_prefix, "homeassistant");
         s.check().unwrap();
     }

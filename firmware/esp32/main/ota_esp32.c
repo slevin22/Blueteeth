@@ -35,7 +35,9 @@
     (((uint32_t)'R' << 24) | ((uint32_t)'F' << 16) | ((uint32_t)'W' << 8) | 'M')
 
 // The app description's project name (../CMakeLists.txt): names the board.
-#define OTA_PROJECT_NAME "roambt_" ROAMBT_BOARD_NAME
+// The name before the rename (docs/rename.md): nodes take only an update
+// with the project name they run.
+#define OTA_PROJECT_NAME "roambt_" BLUETEETH_BOARD_NAME
 
 enum {
     OTA_BEGIN_UNSIGNED_SIZE = 4 + 32 + 3,
@@ -47,8 +49,8 @@ enum {
     OTA_READ_CHUNK          = 1024,
 };
 
-static const uint8_t ota_running_version[3] = {ROAMBT_VERSION_MAJOR, ROAMBT_VERSION_MINOR,
-                                               ROAMBT_VERSION_PATCH};
+static const uint8_t ota_running_version[3] = {BLUETEETH_VERSION_MAJOR, BLUETEETH_VERSION_MINOR,
+                                               BLUETEETH_VERSION_PATCH};
 
 static bool                   ota_trial;     // this boot is a new image on trial
 static bool                   ota_confirmed; // ...and it has been confirmed

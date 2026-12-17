@@ -1,5 +1,5 @@
 //! The service's window token: a random line the service writes at start to
-//! `%LOCALAPPDATA%\RoamBT\window-token` (`~/.local/share/roambt/window-token`
+//! `%LOCALAPPDATA%\Blueteeth\window-token` (`~/.local/share/blueteeth/window-token`
 //! on Linux). The tray sends it with its status
 //! requests and puts it in the page address it opens. It is never logged.
 
@@ -51,7 +51,7 @@ pub fn read() -> Option<String> {
 }
 
 /// Where the service writes the token: [`path_from`] `%LOCALAPPDATA%` on
-/// Windows, `~/.local/share/roambt/window-token` elsewhere
+/// Windows, `~/.local/share/blueteeth/window-token` elsewhere
 /// ([`crate::platform::data_dir`]).
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
@@ -89,7 +89,10 @@ mod tests {
     #[test]
     fn path_is_built_from_the_env_value() {
         let path = path_from(Some(OsString::from("base"))).unwrap();
-        assert_eq!(path, Path::new("base").join("RoamBT").join("window-token"));
+        assert_eq!(
+            path,
+            Path::new("base").join("Blueteeth").join("window-token")
+        );
         assert_eq!(path_from(None), None);
         assert_eq!(path_from(Some(OsString::new())), None);
     }
@@ -105,7 +108,7 @@ mod tests {
 
     #[test]
     fn read_from_handles_missing_empty_and_good_files() {
-        let dir = std::env::temp_dir().join(format!("roambt-token-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-token-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("window-token");
         assert_eq!(read_from(&file), None); // missing

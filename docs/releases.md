@@ -1,21 +1,21 @@
 # Releases and the update check
 
-How Roam BT learns that a newer version of itself exists. Code: `service/src/updates.rs`.
+How Blueteeth learns that a newer version of itself exists. Code: `service/src/updates.rs`.
 
 ## What it does, and doesn't
 
-- With **Settings → General → Check for new versions of Roam BT** On (the default) the service
+- With **Settings → General → Check for new versions of Blueteeth** On (the default) the service
   fetches one small JSON file (the *release manifest*) about a minute after it starts and then
   once a day. The address is **Settings → Advanced → Update address**, or, while that's empty,
-  Roam BT's own releases on GitHub (`updates::DEFAULT_URL`).
+  Blueteeth's own releases on GitHub (`updates::DEFAULT_URL`).
 - **If it can't be reached** (offline, GitHub down, the repository still private, no release with
   a manifest yet), nothing else is affected: it runs on its own thread, gives up after 30 s, and
   tries again after 1 hour, then 2, 4 and so on, up to a day. The log says so once for each
   reason, General says the last check didn't get through, and there's no notification.
 - The address must be `https://`. The fetch uses the system's trusted certificates, refuses plain
   HTTP also after a redirect (at most 5), reads at most 64 KiB and gives up after 30 s.
-- The manifest counts only when its signature is by a Roam BT release key (below) and its version
-  is newer than the running service. Then the window shows "Roam BT X is available" on Home and
+- The manifest counts only when its signature is by a Blueteeth release key (below) and its version
+  is newer than the running service. Then the window shows "Blueteeth X is available" on Home and
   the Firmware page, with a link to its release notes, and the tray icon shows a notification
   once per version (at every Notifications level but Off).
 - **Nothing is downloaded, installed or run.** The manifest only says that a version exists.
@@ -32,8 +32,8 @@ How Roam BT learns that a newer version of itself exists. Code: `service/src/upd
 ```json
 {
   "version": "0.2.0",
-  "notes_url": "https://example.com/roambt/0.2.0",
-  "service_sha256": "<64 hex digits: SHA-256 of the new roambt-service program>",
+  "notes_url": "https://example.com/blueteeth/0.2.0",
+  "service_sha256": "<64 hex digits: SHA-256 of the new blueteeth-service program>",
   "firmware_version": "0.11.15",
   "signature": "<128 hex digits>"
 }
@@ -67,15 +67,15 @@ use the same key.
 The same key pair as node firmware updates (`docs/ota.md`):
 
 - the public key the build embeds, `firmware/signing/firmware-signing.pub`, and
-- this PC's own, `%LOCALAPPDATA%\RoamBT\signing\firmware-signing.pub`, if there is one (a
+- this PC's own, `%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.pub`, if there is one (a
   developer's own builds).
 
 ## Signing a release
 
-On the PC that holds the private key (made by `roambt-service --make-signing-key`):
+On the PC that holds the private key (made by `blueteeth-service --make-signing-key`):
 
 1. Write the manifest without `signature` (or with an old one).
-2. Run `roambt-service --sign-release-manifest <file>`. It checks the fields, signs, writes the
+2. Run `blueteeth-service --sign-release-manifest <file>`. It checks the fields, signs, writes the
    file back with `signature` set and prints the key's fingerprint.
 3. Upload the file to the Update address (for GitHub, attach it to the release as
    `release-manifest.json`).

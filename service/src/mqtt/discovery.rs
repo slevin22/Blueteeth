@@ -3,7 +3,7 @@
 //! is `roamba_hub_<id>`, `roamba_node_<serial>` or `roamba_device_<id>`
 //! ([`OBJECT_PREFIX`]: the old name, kept so Home Assistant keeps its entities).
 //!
-//! - **This computer** ("Roam BT on GAMING-PC"): looking for devices, and
+//! - **This computer** ("Blueteeth on GAMING-PC"): looking for devices, and
 //!   the buttons Pair a device and Stop pairing.
 //! - **Each node** ("Living room node", in the area of its room): online,
 //!   status, room, link, firmware, devices connected, the Bluetooth switch,
@@ -125,9 +125,9 @@ pub fn hub(topics: &Topics, hub_id: &str, computer: &str) -> Vec<(String, Value)
     let object = hub_object(hub_id);
     let device = json!({
         "identifiers": [object],
-        "name": format!("Roam BT on {computer}"),
-        "manufacturer": "Roam BT",
-        "model": "Roam BT service",
+        "name": format!("Blueteeth on {computer}"),
+        "manufacturer": "Blueteeth",
+        "model": "Blueteeth service",
         "sw_version": VERSION,
     });
     let state = topics.hub_state();
@@ -175,8 +175,8 @@ pub fn node(topics: &Topics, hub_id: &str, node: &NodeView) -> Vec<(String, Valu
     let mut device = json!({
         "identifiers": [object],
         "name": format!("{} node", node.room),
-        "manufacturer": "Roam BT",
-        "model": "Roam BT node",
+        "manufacturer": "Blueteeth",
+        "model": "Blueteeth node",
         "serial_number": node.serial,
         "suggested_area": node.room,
         "via_device": hub_object(hub_id),
@@ -267,7 +267,7 @@ pub fn device(topics: &Topics, hub_id: &str, device: &DeviceView) -> Vec<(String
     let mut ha_device = json!({
         "identifiers": [object],
         "name": device.name,
-        "manufacturer": "Roam BT",
+        "manufacturer": "Blueteeth",
         "model": if device.model.is_empty() { "Bluetooth device" } else { device.model.as_str() },
         "via_device": hub_object(hub_id),
     });
@@ -372,7 +372,7 @@ fn finish(
                 extra.insert("payload_not_available".into(), json!(OFFLINE));
                 extra.insert(
                     "origin".into(),
-                    json!({ "name": "Roam BT", "sw_version": VERSION }),
+                    json!({ "name": "Blueteeth", "sw_version": VERSION }),
                 );
                 map.extend(extra);
             }
@@ -417,18 +417,18 @@ mod tests {
             assert_eq!(config["device"]["name"], "Living room node");
             assert_eq!(config["device"]["suggested_area"], "Living room");
             assert_eq!(config["device"]["via_device"], "roamba_hub_hub1");
-            assert_eq!(config["availability_topic"], "roambt/status");
+            assert_eq!(config["availability_topic"], "blueteeth/status");
             assert!(config["unique_id"]
                 .as_str()
                 .unwrap()
                 .starts_with("roamba_node_N1_"));
         }
         let switch = by_key(&configs, "switch/roamba_node_N1/bluetooth/config");
-        assert_eq!(switch["command_topic"], "roambt/node/N1/bluetooth/set");
-        assert_eq!(switch["state_topic"], "roambt/node/N1/state");
+        assert_eq!(switch["command_topic"], "blueteeth/node/N1/bluetooth/set");
+        assert_eq!(switch["state_topic"], "blueteeth/node/N1/state");
         let restart = by_key(&configs, "button/roamba_node_N1/restart/config");
         assert_eq!(restart["payload_press"], "restart");
-        assert_eq!(restart["command_topic"], "roambt/node/N1/command");
+        assert_eq!(restart["command_topic"], "blueteeth/node/N1/command");
         let online = by_key(&configs, "binary_sensor/roamba_node_N1/online/config");
         assert_eq!(online["device_class"], "connectivity");
         assert_eq!(
@@ -474,9 +474,9 @@ mod tests {
         let configs = hub(&topics(), "hub1", "GAMING-PC");
         assert_eq!(configs.len(), HUB_ENTITIES.len());
         let pair = by_key(&configs, "button/roamba_hub_hub1/pair/config");
-        assert_eq!(pair["command_topic"], "roambt/pairing/command");
+        assert_eq!(pair["command_topic"], "blueteeth/pairing/command");
         assert_eq!(pair["payload_press"], "start");
-        assert_eq!(pair["device"]["name"], "Roam BT on GAMING-PC");
+        assert_eq!(pair["device"]["name"], "Blueteeth on GAMING-PC");
         assert_eq!(
             by_key(&configs, "/stop_pairing/config")["payload_press"],
             "stop"

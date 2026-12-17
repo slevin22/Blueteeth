@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn reset_writes_defaults_and_leaves_the_secrets_alone() {
-        let dir = std::env::temp_dir().join(format!("roambt-reset-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-reset-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let secrets = dir.join("secrets");
         fs::create_dir_all(&secrets).unwrap();

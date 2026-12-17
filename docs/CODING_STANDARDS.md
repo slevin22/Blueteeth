@@ -1,4 +1,4 @@
-# Roam BT coding standards
+# Blueteeth coding standards
 
 Version 0.1 (draft, awaiting the owner's OK), 2026-12-15
 
@@ -108,7 +108,7 @@ CI (§4), so:
 
 ### 2.2 Errors
 
-- The library (`roambt`) returns **typed error enums**, one per module where they
+- The library (`blueteeth`) returns **typed error enums**, one per module where they
   differ, deriving `thiserror::Error`. No `Box<dyn Error>` or `anyhow` in library APIs.
 - Binaries may use `anyhow` in `main` to add context.
 - **No `unwrap`/`expect`/`panic!`/indexing that can panic** outside tests and startup
@@ -177,7 +177,7 @@ CI (§4), so:
 - Fixed-width integer types (`uint8_t`, `int16_t`, ...) everywhere a size matters;
   `size_t` for lengths and indices; `bool` from `<stdbool.h>`.
 - **No `malloc`/`free` and no VLAs.** All storage is static, sized by named constants
-  (`ROAMBT_MAX_DEVICES = 5`).
+  (`BLUETEETH_MAX_DEVICES = 5`).
 - Byte order goes through explicit helpers (`rd_le16()`, `wr_le32()`, and so on).
   BTstack's `little_endian_read_16()` family is fine.
 - `static_assert(sizeof(struct ...) == N, "...")` on every struct that matches a wire

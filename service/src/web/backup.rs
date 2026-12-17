@@ -4,7 +4,7 @@
 //! owner's passphrase. The page never sees a key: it sends the passphrase
 //! (and, to import, the encrypted file) and gets back a path and counts.
 //!
-//! # File format (`.roambt`, version 1)
+//! # File format (`.blueteeth`, version 1)
 //!
 //! All integers little-endian.
 //!
@@ -100,7 +100,7 @@ pub const MAX_FILE: usize = 1024 * 1024;
 pub const MAX_IMPORT_BODY: usize = MAX_FILE.div_ceil(3) * 4 + 4096;
 
 /// The file's extension.
-pub const EXTENSION: &str = "roambt";
+pub const EXTENSION: &str = "blueteeth";
 
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
@@ -112,7 +112,7 @@ const HEADER_LEN: usize = 8 + 1 + 4 + SALT_LEN + NONCE_LEN;
 const PAYLOAD_MAGIC: &[u8; 4] = b"RMP1";
 
 /// What the window shows for any file that doesn't open.
-const WRONG: &str = "Wrong passphrase, or not a Roam BT pairings file";
+const WRONG: &str = "Wrong passphrase, or not a Blueteeth pairings file";
 
 // =============================================================================
 // Types
@@ -135,7 +135,7 @@ pub enum BackupError {
     #[error("no random numbers: {0}")]
     Random(String),
     /// The passphrase is wrong, or the file isn't one (or was changed).
-    #[error("wrong passphrase, or not a Roam BT pairings file")]
+    #[error("wrong passphrase, or not a Blueteeth pairings file")]
     WontOpen,
 }
 
@@ -333,13 +333,13 @@ impl Shared {
         if file.len() > MAX_FILE {
             return Err(refused(
                 413,
-                "That file is too big to be a Roam BT pairings file",
+                "That file is too big to be a Blueteeth pairings file",
             ));
         }
         self.import_pairings(&passphrase.0, &file)
     }
 
-    /// Writes the pairings file in `dir` (`Roam BT pairings YYYY-MM-DD.roambt`,
+    /// Writes the pairings file in `dir` (`Blueteeth pairings YYYY-MM-DD.blueteeth`,
     /// never over another file). Answers `{path, count, identity}`.
     ///
     /// # Errors
@@ -365,7 +365,7 @@ impl Shared {
             warn!("window: can't export pairings: {e}");
             refused(500, "Couldn't encrypt the pairings file")
         })?;
-        let stem = format!("Roam BT pairings {}", date_stamp(SystemTime::now()));
+        let stem = format!("Blueteeth pairings {}", date_stamp(SystemTime::now()));
         let path = write_new(dir, &stem, EXTENSION, &sealed).map_err(|e| {
             warn!(
                 "window: can't write the pairings file in {}: {e}",
@@ -646,7 +646,8 @@ mod tests {
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("roambt-backup-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("blueteeth-backup-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -780,12 +781,12 @@ mod tests {
         assert_eq!(exported["identity"], true);
         let path = exported["path"].as_str().unwrap().to_owned();
         assert!(path.ends_with(&format!(
-            "Roam BT pairings {}.roambt",
+            "Blueteeth pairings {}.blueteeth",
             date_stamp(SystemTime::now())
         )));
         let again = from.export_pairings(PASSPHRASE, &dir).unwrap();
         assert!(
-            again["path"].as_str().unwrap().ends_with(" (2).roambt"),
+            again["path"].as_str().unwrap().ends_with(" (2).blueteeth"),
             "never overwritten"
         );
         let file = fs::read(&path).unwrap();

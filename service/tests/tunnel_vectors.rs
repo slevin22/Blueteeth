@@ -4,8 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 
-use roambt::tunnel::frame::{Frame, Reader};
-use roambt::tunnel::message::{
+use blueteeth::tunnel::frame::{Frame, Reader};
+use blueteeth::tunnel::message::{
     light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, NodeIdentity,
     NodeSetting, ReplyStatus, ScanResult, Transport, UnknownDevice, MAX_HANDOFF_OVERRIDES,
 };
@@ -254,7 +254,7 @@ fn messages_decode_to_the_documented_fields() {
 
 #[test]
 fn short_payloads_are_refused_and_long_ones_accepted() {
-    use roambt::tunnel::message::{kind, MessageError};
+    use blueteeth::tunnel::message::{kind, MessageError};
     let short = |k: u8, n: usize| Message::decode(k, &vec![0; n]);
     assert_eq!(
         short(kind::HELLO, 7),
@@ -641,7 +641,7 @@ fn signatures() -> Vec<VectorSignature> {
 
 #[test]
 fn firmware_signatures_match_the_vectors() {
-    use roambt::signing;
+    use blueteeth::signing;
     let all = signatures();
     assert!(all.len() >= 6, "signature vectors missing");
     assert!(all.iter().any(|s| s.ok) && all.iter().any(|s| !s.ok));

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Roam BT
+Name=Blueteeth
 GenericName=Bluetooth roaming
-Comment=Open the Roam BT window
-Exec=roambt-tray --open
-Icon=roambt
+Comment=Open the Blueteeth window
+Exec=blueteeth-tray --open
+Icon=blueteeth
 Terminal=false
 Categories=Settings;HardwareSettings;
 Keywords=Bluetooth;controller;gamepad;

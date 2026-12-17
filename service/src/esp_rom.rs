@@ -1,6 +1,6 @@
 //! Flashing an ESP32 board through its ROM's serial loader (docs/esp32.md),
 //! the ESP32's counterpart of a Pico's BOOTSEL drive: the first install of
-//! Roam BT on a board, or a board whose firmware no longer runs. Updates of a
+//! Blueteeth on a board, or a board whose firmware no longer runs. Updates of a
 //! running node go over the tunnel instead ([`crate::ota`]).
 //!
 //! The protocol is the one Espressif's `esptool` speaks to the ROM (no
@@ -16,7 +16,7 @@
 //!    for each file:
 //!    `FLASH_BEGIN` (erases), `FLASH_DATA` in 1 KB blocks, and
 //!    `SPI_FLASH_MD5` of the region, compared with the file's.
-//! 4. Reset with RTS: the board starts Roam BT.
+//! 4. Reset with RTS: the board starts Blueteeth.
 //!
 //! The files and their offsets come from the ESP-IDF build's
 //! `flasher_args.json`: bootloader, partition table, update data and the
@@ -83,7 +83,7 @@ pub enum EspFlashError {
     NoLoader,
     /// It's another chip (an ESP32-S3, C3 …): no Bluetooth Classic.
     #[error(
-        "this is not an original ESP32 (chip ID 0x{0:08x}); other ESP32 models can't run Roam BT"
+        "this is not an original ESP32 (chip ID 0x{0:08x}); other ESP32 models can't run Blueteeth"
     )]
     WrongChip(u32),
     /// The ROM refused a command.
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn a_build_folder_is_read_from_its_flasher_args() {
-        let dir = std::env::temp_dir().join(format!("roambt-esp-rom-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-esp-rom-{}", std::process::id()));
         fs::create_dir_all(dir.join("bootloader")).unwrap();
         fs::write(dir.join("bootloader/bootloader.bin"), [1; 10]).unwrap();
         fs::write(dir.join("app.bin"), [2; 20]).unwrap();

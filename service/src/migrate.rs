@@ -1,14 +1,14 @@
-//! Moving the data folders from before the rename to Roam BT
-//! (docs/rename.md). Until 2026-12-16 the project was called Roamba, and
-//! its folders were named that way:
+//! Moving the data folders from before the renames to Blueteeth
+//! (docs/rename.md). On 2026-12-16 the project went from Roamba to Roam BT
+//! and then to Blueteeth, and its folders are named after it:
 //!
-//! | Before | Now |
+//! | Before (`RoamBT`, or `Roamba` before that) | Now |
 //! |---|---|
-//! | `%ProgramData%\Roamba` | `%ProgramData%\RoamBT` (settings, keys, pairings, logs) |
-//! | `%LOCALAPPDATA%\Roamba` | `%LOCALAPPDATA%\RoamBT` (window token, signing key) |
-//! | `~/.config/roamba` | `~/.config/roambt` (settings, keys, pairings, logs) |
-//! | `~/.local/share/roamba` | `~/.local/share/roambt` (window token, signing key) |
-//! | `/etc/roamba` | `/etc/roambt` (keys, when the service once ran as root) |
+//! | `%ProgramData%\RoamBT` | `%ProgramData%\Blueteeth` (settings, keys, pairings, logs) |
+//! | `%LOCALAPPDATA%\RoamBT` | `%LOCALAPPDATA%\Blueteeth` (window token, signing key) |
+//! | `~/.config/roambt` | `~/.config/blueteeth` (settings, keys, pairings, logs) |
+//! | `~/.local/share/roambt` | `~/.local/share/blueteeth` (window token, signing key) |
+//! | `/etc/roambt` | `/etc/blueteeth` (keys, when the service once ran as root) |
 //!
 //! [`run_default`] runs once at start-up, before anything in those folders
 //! is read or written. For each pair:
@@ -17,7 +17,7 @@
 //!   (another volume, a file held open), it is copied to a temporary folder
 //!   beside the new one, every file is compared byte for byte, the copy is
 //!   renamed into place, and the old folder is renamed `<old>.migrated`;
-//!   if even that fails, a `MOVED-TO-ROAM-BT.txt` in it says where the data
+//!   if even that fails, a `MOVED-TO-BLUETEETH.txt` in it says where the data
 //!   went. The old folder is never deleted.
 //! - Both: the new one is used and a warning logged; nothing is merged.
 //! - Neither, or only the new one: nothing to do.
@@ -47,20 +47,21 @@ use crate::private_files;
 // Constants
 // =============================================================================
 
-/// The folders' name on Windows before the rename (kept to find them).
-pub const OLD_NAME_WINDOWS: &str = "Roamba";
+/// The folders' names on Windows before the renames, the last one first
+/// (kept to find them).
+pub const OLD_NAMES_WINDOWS: [&str; 2] = ["RoamBT", "Roamba"];
 /// The folders' name on Windows now.
-pub const NEW_NAME_WINDOWS: &str = "RoamBT";
-/// The folders' name elsewhere before the rename (kept to find them).
-pub const OLD_NAME_UNIX: &str = "roamba";
+pub const NEW_NAME_WINDOWS: &str = "Blueteeth";
+/// The folders' names elsewhere before the renames, the last one first.
+pub const OLD_NAMES_UNIX: [&str; 2] = ["roambt", "roamba"];
 /// The folders' name elsewhere now.
-pub const NEW_NAME_UNIX: &str = "roambt";
+pub const NEW_NAME_UNIX: &str = "blueteeth";
 
 /// What an old folder left behind after a copy is renamed to: `Roamba.migrated`.
 pub const LEFT_BEHIND_SUFFIX: &str = ".migrated";
 
 /// Written into an old folder that was copied but couldn't be renamed.
-pub const README_NAME: &str = "MOVED-TO-ROAM-BT.txt";
+pub const README_NAME: &str = "MOVED-TO-BLUETEETH.txt";
 
 // =============================================================================
 // Types
@@ -114,7 +115,7 @@ pub struct Report {
 #[derive(Debug, Error)]
 #[error(
     "couldn't move {old} to {new}: {reason}. Nothing was changed; close anything using \
-     those folders and start Roam BT again"
+     those folders and start Blueteeth again"
 )]
 pub struct MigrateError {
     /// The old folder.
@@ -167,17 +168,17 @@ pub fn default_moves() -> Vec<Move> {
     if cfg!(windows) {
         let mut moves = Vec::new();
         if let Some(base) = var("ProgramData") {
-            moves.push(windows_move(&base, vec![PathBuf::new()]));
+            moves.extend(windows_moves(&base, &[PathBuf::new()]));
         }
         if let Some(base) = var("LOCALAPPDATA") {
-            moves.push(windows_move(&base, vec![PathBuf::from("signing")]));
+            moves.extend(windows_moves(&base, &[PathBuf::from("signing")]));
         }
         moves
     } else {
         let mut moves = Vec::new();
         if let Some(home) = var("HOME") {
-            moves.push(unix_move(&home.join(".config"), "secrets", true));
-            moves.push(unix_move(
+            moves.extend(unix_moves(&home.join(".config"), "secrets", true));
+            moves.extend(unix_moves(
                 &home.join(".local").join("share"),
                 "signing",
                 true,
@@ -185,7 +186,7 @@ pub fn default_moves() -> Vec<Move> {
         }
         // Only usable when the service runs as root (tunnel::keys); a user's
         // service can't move it and uses its own folder anyway.
-        moves.push(unix_move(Path::new("/etc"), "secrets", false));
+        moves.extend(unix_moves(Path::new("/etc"), "secrets", false));
         moves
     }
 }
@@ -317,22 +318,30 @@ pub fn migrate(wanted: &Move, hooks: &Hooks<'_>) -> Result<Report, MigrateError>
 // Helpers
 // =============================================================================
 
-fn windows_move(base: &Path, private: Vec<PathBuf>) -> Move {
-    Move {
-        old: base.join(OLD_NAME_WINDOWS),
-        new: base.join(NEW_NAME_WINDOWS),
-        private,
-        required: true,
-    }
+// The last name first: once its folder has moved, one with an older name is
+// only warned about.
+fn windows_moves(base: &Path, private: &[PathBuf]) -> Vec<Move> {
+    OLD_NAMES_WINDOWS
+        .iter()
+        .map(|old| Move {
+            old: base.join(old),
+            new: base.join(NEW_NAME_WINDOWS),
+            private: private.to_vec(),
+            required: true,
+        })
+        .collect()
 }
 
-fn unix_move(base: &Path, private: &str, required: bool) -> Move {
-    Move {
-        old: base.join(OLD_NAME_UNIX),
-        new: base.join(NEW_NAME_UNIX),
-        private: vec![PathBuf::from(private)],
-        required,
-    }
+fn unix_moves(base: &Path, private: &str, required: bool) -> Vec<Move> {
+    OLD_NAMES_UNIX
+        .iter()
+        .map(|old| Move {
+            old: base.join(old),
+            new: base.join(NEW_NAME_UNIX),
+            private: vec![PathBuf::from(private)],
+            required,
+        })
+        .collect()
 }
 
 /// A real folder (not a link to one).
@@ -446,9 +455,9 @@ fn leave_behind(
     }
     let readme = old.join(README_NAME);
     let text = format!(
-        "Roam BT (called Roamba before) now keeps this data in:\r\n{}\r\n\r\n\
+        "Blueteeth (called Roamba before) now keeps this data in:\r\n{}\r\n\r\n\
          This folder is the copy it was moved from. It couldn't be renamed when it was \
-         copied, and Roam BT no longer uses it. Delete it once Roam BT works.\r\n",
+         copied, and Blueteeth no longer uses it. Delete it once Blueteeth works.\r\n",
         new.display()
     );
     let why = last_error.map_or_else(|| "too many old copies".to_owned(), |e| e.to_string());
@@ -490,9 +499,9 @@ mod tests {
     /// A fake root with an old folder like the real one.
     fn bench(name: &str) -> (PathBuf, Move) {
         let root =
-            std::env::temp_dir().join(format!("roambt-migrate-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("blueteeth-migrate-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let old = root.join(OLD_NAME_WINDOWS);
+        let old = root.join(OLD_NAMES_WINDOWS[0]);
         fs::create_dir_all(old.join("secrets")).unwrap();
         fs::create_dir_all(old.join("logs")).unwrap();
         fs::write(old.join("config.toml"), "[mqtt]\nbase_topic = \"roamba\"\n").unwrap();
@@ -612,7 +621,7 @@ mod tests {
             restrict: &restrict,
         };
         let report = migrate(&wanted, &hooks).unwrap();
-        let left = root.join("Roamba.migrated");
+        let left = root.join("RoamBT.migrated");
         assert_eq!(report.outcome, Outcome::Copied { left: left.clone() });
         assert_moved_data(&wanted.new);
         assert!(!wanted.old.exists());
@@ -691,7 +700,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [std::ffi::OsString::from(OLD_NAME_WINDOWS)],
+            [std::ffi::OsString::from(OLD_NAMES_WINDOWS[0])],
             "no copy left"
         );
         assert_moved_data(&wanted.old);
@@ -700,9 +709,10 @@ mod tests {
 
     #[test]
     fn nothing_to_move_without_an_old_folder() {
-        let root = std::env::temp_dir().join(format!("roambt-migrate-none-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("blueteeth-migrate-none-{}", std::process::id()));
         let wanted = Move {
-            old: root.join(OLD_NAME_UNIX),
+            old: root.join(OLD_NAMES_UNIX[0]),
             new: root.join(NEW_NAME_UNIX),
             private: Vec::new(),
             required: true,
@@ -716,13 +726,38 @@ mod tests {
     }
 
     #[test]
+    fn the_last_name_moves_and_an_older_one_is_left() {
+        let root = std::env::temp_dir().join(format!("blueteeth-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for name in OLD_NAMES_WINDOWS {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("config.toml"), name).unwrap();
+        }
+        let hooks = Hooks {
+            rename: &|from, to| fs::rename(from, to),
+            restrict: &|_| Ok(()),
+        };
+        let outcomes: Vec<Outcome> = windows_moves(&root, &[PathBuf::new()])
+            .iter()
+            .map(|m| migrate(m, &hooks).unwrap().outcome)
+            .collect();
+        assert_eq!(outcomes, [Outcome::Renamed, Outcome::BothExist]);
+        let moved = root.join(NEW_NAME_WINDOWS).join("config.toml");
+        assert_eq!(fs::read_to_string(moved).unwrap(), "RoamBT");
+        assert!(root.join("Roamba").is_dir());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_default_moves_are_the_old_folders() {
         for m in default_moves() {
             let (old, new) = (m.old.file_name().unwrap(), m.new.file_name().unwrap());
             if cfg!(windows) {
-                assert_eq!((old, new), ("Roamba".as_ref(), "RoamBT".as_ref()));
+                assert!(OLD_NAMES_WINDOWS.iter().any(|n| old == *n));
+                assert_eq!(new, "Blueteeth");
             } else {
-                assert_eq!((old, new), ("roamba".as_ref(), "roambt".as_ref()));
+                assert!(OLD_NAMES_UNIX.iter().any(|n| old == *n));
+                assert_eq!(new, "blueteeth");
             }
             assert_eq!(m.old.parent(), m.new.parent());
         }

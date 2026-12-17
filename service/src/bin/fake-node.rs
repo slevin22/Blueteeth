@@ -2,7 +2,7 @@
 //! (`packaging/containers/multi-computer/`): built only with the
 //! `fake-node` feature, never in a release.
 //!
-//! Usage: `roambt-fake-node [--service ADDR:PORT] [--serial SERIAL]
+//! Usage: `blueteeth-fake-node [--service ADDR:PORT] [--serial SERIAL]
 //! [--seconds N] [--stop-file PATH]`. It makes a Wi-Fi key for `SERIAL` in this user's key
 //! store (so run it as the service's user, beside the service, with
 //! `network.wifi_nodes` on), connects to the service's node port over the
@@ -26,16 +26,16 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use roambt::tunnel::keys::KeyStore;
-use roambt::tunnel::message::{DevConnected, Hello, IdSource, Message, Transport};
-use roambt::tunnel::net;
+use blueteeth::tunnel::keys::KeyStore;
+use blueteeth::tunnel::message::{DevConnected, Hello, IdSource, Message, Transport};
+use blueteeth::tunnel::net;
 
 // =============================================================================
 // Constants
 // =============================================================================
 
 const USAGE: &str =
-    "usage: roambt-fake-node [--service ADDR:PORT] [--serial SERIAL] [--seconds N] [--stop-file PATH]";
+    "usage: blueteeth-fake-node [--service ADDR:PORT] [--serial SERIAL] [--seconds N] [--stop-file PATH]";
 
 /// A serial shaped like a node's (16 hex digits).
 const DEFAULT_SERIAL: &str = "FA4E0DE000000001";

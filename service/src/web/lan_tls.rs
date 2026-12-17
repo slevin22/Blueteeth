@@ -276,7 +276,7 @@ fn connection(
             let Some(slot) = window.stream_slot() else {
                 write_answer(
                     &mut conn.stream,
-                    error(503, "too many Roam BT windows are open"),
+                    error(503, "too many Blueteeth windows are open"),
                     false,
                 )?;
                 return close(conn.stream);
@@ -394,7 +394,7 @@ mod tests {
         assert!(refused.contains("\"sign_in\":true"));
         // The window token is no credential here.
         let with_token = tls_request(port, &cert, &format!(
-            "GET /api/v1/state HTTP/1.1\r\nHost: {host}\r\nX-RoamBT-Token: 0123456789abcdef0123456789abcdef\r\nConnection: close\r\n\r\n"));
+            "GET /api/v1/state HTTP/1.1\r\nHost: {host}\r\nX-Blueteeth-Token: 0123456789abcdef0123456789abcdef\r\nConnection: close\r\n\r\n"));
         assert!(with_token.starts_with("HTTP/1.1 401"), "{with_token}");
         // Another host: refused.
         let rebound = tls_request(

@@ -463,7 +463,7 @@ const char *wifi_setup_refused(void)
         return NULL;
     }
     if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) == CYW43_LINK_UP) {
-        return "Wi-Fi is connected; change it from the Roam BT window";
+        return "Wi-Fi is connected; change it from the Blueteeth window";
     }
     uint32_t down_ms = btstack_run_loop_get_time_ms() - wifi_up_ms;
     if (down_ms < WIFI_SETUP_AFTER_MS) {

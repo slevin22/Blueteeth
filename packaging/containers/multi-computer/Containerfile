@@ -1,13 +1,13 @@
-# One Roam BT computer for the multi-computer test (test.sh): the .rpm
+# One Blueteeth computer for the multi-computer test (test.sh): the .rpm
 # installed in a clean Fedora, the test-only fake node, and the service
 # running as an ordinary user with --no-attach (no vhci-hcd in containers).
 FROM registry.fedoraproject.org/fedora:latest
-COPY roambt.rpm /tmp/roambt.rpm
-RUN dnf -y install --setopt=install_weak_deps=False /tmp/roambt.rpm curl jq procps-ng iproute \
-    && dnf clean all && rm /tmp/roambt.rpm
-COPY roambt-fake-node rapi /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/roambt-fake-node /usr/local/bin/rapi && useradd -m roambt
-USER roambt
-WORKDIR /home/roambt
+COPY blueteeth.rpm /tmp/blueteeth.rpm
+RUN dnf -y install --setopt=install_weak_deps=False /tmp/blueteeth.rpm curl jq procps-ng iproute \
+    && dnf clean all && rm /tmp/blueteeth.rpm
+COPY blueteeth-fake-node rapi /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/blueteeth-fake-node /usr/local/bin/rapi && useradd -m blueteeth
+USER blueteeth
+WORKDIR /home/blueteeth
 ENV RUST_LOG=info
-CMD ["roambt-service", "--no-attach"]
+CMD ["blueteeth-service", "--no-attach"]

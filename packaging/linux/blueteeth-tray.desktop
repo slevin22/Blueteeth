@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Blueteeth tray
+Comment=Blueteeth status in the notification area
+Exec=blueteeth-tray
+Icon=blueteeth
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

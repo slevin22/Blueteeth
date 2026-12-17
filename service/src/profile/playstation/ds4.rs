@@ -19,7 +19,7 @@
 //!   0x14 would re-pair the pad with another host, 0xF0–0xF3 are PS4 console
 //!   authentication.
 //!
-//! The report descriptor is Roam BT's own: the same report IDs and sizes as
+//! The report descriptor is Blueteeth's own: the same report IDs and sizes as
 //! the real one, with the standard gamepad controls DirectInput reads.
 //!
 //! **As an Xbox 360 controller** ([`build_xbox360`]): the same input
@@ -120,7 +120,7 @@ const SWITCH_RETRY: Duration = Duration::from_secs(1);
 /// re-pair the controller or are console authentication.
 const NEVER_FORWARDED: [u8; 6] = [0x13, 0x14, 0xF0, 0xF1, 0xF2, 0xF3];
 
-/// Roam BT's DS4 report descriptor: a Game Pad with report 0x01 laid out as
+/// Blueteeth's DS4 report descriptor: a Game Pad with report 0x01 laid out as
 /// the USB DS4's (sticks, hat, 14 buttons, counter, triggers, then motion,
 /// touch and status as vendor bytes), output 0x05 and the feature reports
 /// PC software reads.
@@ -185,7 +185,7 @@ pub struct Converter {
     last_switch: Option<Instant>,
     /// Presented as an Xbox 360 controller, not the wired DS4.
     xbox360: bool,
-    /// The light bar colour Roam BT gives the pad: its player slot's, else
+    /// The light bar colour Blueteeth gives the pad: its player slot's, else
     /// dim blue.
     lightbar: [u8; 3],
 }
@@ -256,7 +256,7 @@ pub fn build(
         },
         configuration,
         strings: vec![
-            "Roam BT".into(),
+            "Blueteeth".into(),
             passthrough::product_name(dev),
             passthrough::serial(dev),
         ],
@@ -302,7 +302,7 @@ pub fn build_xbox360(
         tuning,
     };
     let device = xbox360::device(
-        "DualShock 4 (Roam BT)",
+        "DualShock 4 (Blueteeth)",
         &passthrough::serial(dev),
         Box::new(handler),
     )?;

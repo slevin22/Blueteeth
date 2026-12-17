@@ -20,7 +20,7 @@
 void bonds_list(void);
 
 // Prints the identity and every bond as import lines, keys included. Only in
-// builds with ROAMBT_BOND_EXPORT (standards §1.2's one exception).
+// builds with BLUETEETH_BOND_EXPORT (standards §1.2's one exception).
 void bonds_export(void);
 
 // Stores one parsed record. Identity records take effect after a reboot.

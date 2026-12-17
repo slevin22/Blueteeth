@@ -37,7 +37,7 @@ enum {
     // Scan continuously (window == interval), in 0.625 ms units:
     // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10). The ESP32 scans 30 ms of
     // every 100 ms, to leave its one radio more time for the links.
-#if ROAMBT_ESP32
+#if BLUETEETH_ESP32
     HID_LE_SCAN_INTERVAL = 160,
 #else
     HID_LE_SCAN_INTERVAL = 48,
@@ -454,7 +454,7 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
                 pairing_failed(link->address, status);
             }
         }
-#if ROAMBT_ESP32
+#if BLUETEETH_ESP32
         // The ESP32's controller never completes a controller's own request
         // for a 7.5 ms interval (docs/esp32.md): ask for it from this side,
         // or reports come about every 60 ms.
@@ -857,7 +857,7 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 
 void hid_le_init(void)
 {
-#if ROAMBT_ESP32
+#if BLUETEETH_ESP32
     // BTstack's defaults, but a 2 s supervision timeout instead of 720 ms:
     // the ESP32 shares its radio with Wi-Fi and can go quiet for longer.
     gap_set_connection_parameters(0x0060, 0x0030, 0x0008, 0x0018, 4, 200, 0, 0);

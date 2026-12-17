@@ -23,7 +23,7 @@
 
 // Devices a scan keeps. Fewer on the ESP32, whose RAM is short with Wi-Fi on
 // (docs/esp32.md, "Memory").
-#if ROAMBT_ESP32
+#if BLUETEETH_ESP32
 #define DISCOVERY_MAX_DEVICES 32
 #else
 #define DISCOVERY_MAX_DEVICES 64

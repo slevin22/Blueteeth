@@ -1,10 +1,10 @@
-// The Roam BT tunnel over the console UART (protocol/tunnel.md §2-3): the
-// service opens the board's COM port as a node (ROAMBT_SERIAL_NODES), so
+// The Blueteeth tunnel over the console UART (protocol/tunnel.md §2-3): the
+// service opens the board's COM port as a node (BLUETEETH_SERIAL_NODES), so
 // the window can give it Wi-Fi. Frames and console text share the port:
 // readers on both sides skip what isn't theirs.
 
-#ifndef ROAMBT_ESP32_SERIAL_LINK_H
-#define ROAMBT_ESP32_SERIAL_LINK_H
+#ifndef BLUETEETH_ESP32_SERIAL_LINK_H
+#define BLUETEETH_ESP32_SERIAL_LINK_H
 
 #include <stdarg.h>
 #include <stdbool.h>

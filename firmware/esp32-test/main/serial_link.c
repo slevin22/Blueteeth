@@ -1,4 +1,4 @@
-// The Roam BT tunnel over the console UART: see serial_link.h.
+// The Blueteeth tunnel over the console UART: see serial_link.h.
 
 #include <stdarg.h>
 #include <stdio.h>

@@ -1,7 +1,7 @@
 // ESP32 stand-in for the Pico SDK's pico/time.h: the calls the shared
 // sources use, on esp_timer (microseconds since boot).
-#ifndef ROAMBT_ESP32_PICO_TIME_H
-#define ROAMBT_ESP32_PICO_TIME_H
+#ifndef BLUETEETH_ESP32_PICO_TIME_H
+#define BLUETEETH_ESP32_PICO_TIME_H
 
 #include <stdint.h>
 

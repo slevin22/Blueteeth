@@ -28,5 +28,5 @@ module docs give the mapping; the research is
 
 - 2026: whether its 65-byte command feature report can be written over
   BLE as one GATT write (needs a large enough ATT MTU).
-- 2015: the buzz mapping is Roam BT's own; strength may need tuning.
+- 2015: the buzz mapping is Blueteeth's own; strength may need tuning.
 - The node's error answer to a refused write isn't retried.

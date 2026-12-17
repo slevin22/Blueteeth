@@ -1,7 +1,7 @@
 // ESP32 stand-in for the Pico SDK's pico/cyw43_arch.h: only what the shared
 // sources use. There is no CYW43; Wi-Fi is esp_wifi (main/wifi_esp32.c).
-#ifndef ROAMBT_ESP32_CYW43_ARCH_H
-#define ROAMBT_ESP32_CYW43_ARCH_H
+#ifndef BLUETEETH_ESP32_CYW43_ARCH_H
+#define BLUETEETH_ESP32_CYW43_ARCH_H
 
 #include <stdint.h>
 

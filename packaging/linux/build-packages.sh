@@ -1,13 +1,13 @@
 #!/bin/bash
-# Builds Roam BT's Linux package from source (docs/packaging.md). Run inside
+# Builds Blueteeth's Linux package from source (docs/packaging.md). Run inside
 # a builder container (packaging/containers/Containerfile.build-*), at
 # release time only (packaging/test-release.sh).
 #
 #   build-packages.sh deb|rpm OUT_DIR [FIRMWARE_DIR]
 #
-# Writes OUT_DIR/roambt_<version>-1_amd64.deb or
-# OUT_DIR/roambt-<version>-1.<dist>.x86_64.rpm, and the test-only fake node
-# (never packaged) to OUT_DIR/test-tools/roambt-fake-node.
+# Writes OUT_DIR/blueteeth_<version>-1_amd64.deb or
+# OUT_DIR/blueteeth-<version>-1.<dist>.x86_64.rpm, and the test-only fake node
+# (never packaged) to OUT_DIR/test-tools/blueteeth-fake-node.
 set -euo pipefail
 
 format=$1
@@ -16,7 +16,7 @@ firmware=${3:-}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 here="$repo/packaging/linux"
 target=x86_64-unknown-linux-gnu
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/roambt-target}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/blueteeth-target}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -27,17 +27,17 @@ if [[ $version != "$tray_version" ]]; then
     echo "service is $version but tray is $tray_version: give them the same version (docs/packaging.md)" >&2
     exit 1
 fi
-echo "== Roam BT $version: building ($format)"
+echo "== Blueteeth $version: building ($format)"
 
-(cd "$repo/service" && cargo build --release --locked --target "$target" --bin roambt-service)
-(cd "$repo/tray" && cargo build --release --locked --target "$target" --bin roambt-tray)
-(cd "$repo/service" && cargo build --release --locked --target "$target" --features fake-node --bin roambt-fake-node)
+(cd "$repo/service" && cargo build --release --locked --target "$target" --bin blueteeth-service)
+(cd "$repo/tray" && cargo build --release --locked --target "$target" --bin blueteeth-tray)
+(cd "$repo/service" && cargo build --release --locked --target "$target" --features fake-node --bin blueteeth-fake-node)
 
 bin="$work/bin"
 mkdir -p "$bin" "$out/test-tools"
 release="$CARGO_TARGET_DIR/$target/release"
-cp "$release/roambt-service" "$release/roambt-tray" "$bin/"
-cp "$release/roambt-fake-node" "$out/test-tools/"
+cp "$release/blueteeth-service" "$release/blueteeth-tray" "$bin/"
+cp "$release/blueteeth-fake-node" "$out/test-tools/"
 python3 "$repo/packaging/third-party-licenses.py" --target "$target" \
     --out "$bin/THIRD-PARTY-LICENSES.txt" "$repo/service/Cargo.toml" "$repo/tray/Cargo.toml"
 
@@ -48,8 +48,8 @@ if [[ -z $firmware || ! -d $firmware ]]; then
 fi
 
 summary="Bluetooth controllers that roam between rooms"
-description="Roam BT presents Bluetooth controllers and other devices, connected through
-small Roam BT nodes around the home, as if they were plugged into this
+description="Blueteeth presents Bluetooth controllers and other devices, connected through
+small Blueteeth nodes around the home, as if they were plugged into this
 computer, and hands them between nodes as you move. This package holds the
 service (a systemd user service), the tray icon and the firmware for the
 nodes."
@@ -60,19 +60,19 @@ deb)
     cp -a "$stage" "$pkg"
     mkdir -p "$pkg/DEBIAN"
     shlibs=$(cd "$work" && mkdir -p debian && : > debian/control &&
-        dpkg-shlibdeps -O -e"$pkg/usr/bin/roambt-service" -e"$pkg/usr/bin/roambt-tray" 2>/dev/null |
+        dpkg-shlibdeps -O -e"$pkg/usr/bin/blueteeth-service" -e"$pkg/usr/bin/blueteeth-tray" 2>/dev/null |
         sed -n 's/^shlibs:Depends=//p')
     {
-        echo "Package: roambt"
+        echo "Package: blueteeth"
         echo "Version: $version-1"
         echo "Architecture: amd64"
-        echo "Maintainer: Roam BT <packaging@roambt.invalid>"
+        echo "Maintainer: Blueteeth <packaging@blueteeth.invalid>"
         echo "Homepage: https://github.com/slevin22/Roam-BT"
-        # The package was called roamba before the rename (docs/rename.md):
-        # this one replaces it on upgrade.
-        echo "Replaces: roamba"
-        echo "Conflicts: roamba"
-        echo "Provides: roamba"
+        # The package was called roambt, and roamba before that
+        # (docs/rename.md): this one replaces them on upgrade.
+        echo "Replaces: roambt, roamba"
+        echo "Conflicts: roambt, roamba"
+        echo "Provides: roambt, roamba"
         echo "Installed-Size: $(du -sk --exclude=DEBIAN "$pkg" | cut -f1)"
         echo "Depends: $shlibs, systemd, polkitd | policykit-1, usbip | linux-tools-generic, kmod"
         echo "Recommends: libnotify-bin, xdg-utils"
@@ -81,11 +81,11 @@ deb)
         echo "Description: $summary"
         echo "$description" | sed 's/^/ /'
     } > "$pkg/DEBIAN/control"
-    echo "/etc/xdg/autostart/roambt-tray.desktop" > "$pkg/DEBIAN/conffiles"
+    echo "/etc/xdg/autostart/blueteeth-tray.desktop" > "$pkg/DEBIAN/conffiles"
     install -m0755 "$here/maintainer/postinst" "$pkg/DEBIAN/postinst"
     install -m0755 "$here/maintainer/prerm" "$pkg/DEBIAN/prerm"
     install -m0755 "$here/maintainer/postrm" "$pkg/DEBIAN/postrm"
-    file="$out/roambt_${version}-1_amd64.deb"
+    file="$out/blueteeth_${version}-1_amd64.deb"
     dpkg-deb --root-owner-group -Zxz --build "$pkg" "$file"
     ;;
 rpm)
@@ -96,21 +96,21 @@ rpm)
         *) echo "$path" ;;
         esac
     done > "$list"
-    # The folders that are Roam BT's own (the firmware one only when bundled).
-    for own in usr/libexec/roambt usr/share/doc/roambt usr/share/licenses/roambt usr/share/roambt; do
+    # The folders that are Blueteeth's own (the firmware one only when bundled).
+    for own in usr/libexec/blueteeth usr/share/doc/blueteeth usr/share/licenses/blueteeth usr/share/blueteeth; do
         if [[ -d $stage/$own ]]; then
             (cd "$stage" && find "./$own" -type d | sed 's|^\.|%dir |') >> "$list"
         fi
     done
     rpmbuild -bb \
         --define "_topdir $work/rpm" \
-        --define "roambt_version $version" \
-        --define "roambt_stage $stage" \
-        --define "roambt_filelist $list" \
-        --define "roambt_summary $summary" \
-        "$here/roambt.spec"
+        --define "blueteeth_version $version" \
+        --define "blueteeth_stage $stage" \
+        --define "blueteeth_filelist $list" \
+        --define "blueteeth_summary $summary" \
+        "$here/blueteeth.spec"
     find "$work/rpm/RPMS" -name '*.rpm' -exec cp {} "$out/" \;
-    file=$(ls "$out"/roambt-"$version"-*.rpm)
+    file=$(ls "$out"/blueteeth-"$version"-*.rpm)
     ;;
 *)
     echo "usage: build-packages.sh deb|rpm OUT_DIR [FIRMWARE_DIR]" >&2

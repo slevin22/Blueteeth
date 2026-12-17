@@ -36,7 +36,7 @@ pub struct General {
     pub theme: String,
     /// `connections`, `battery`, `problems` or `off`.
     pub notifications: String,
-    /// Look for new versions of Roam BT once a day at
+    /// Look for new versions of Blueteeth once a day at
     /// `advanced.update_url` (`crate::updates`); nothing is downloaded.
     pub check_updates: bool,
 }
@@ -158,7 +158,7 @@ pub struct Network {
     pub lan_window: bool,
 }
 
-/// Several Roam BT computers (`crate::computers`): where devices play by
+/// Several Blueteeth computers (`crate::computers`): where devices play by
 /// default, and what happens while their computer is away.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -193,8 +193,8 @@ pub struct Advanced {
     /// The node firmware (`.uf2`) offered as an update; empty for the one
     /// the service ships with (for now the development build).
     pub firmware_file: String,
-    /// Where Roam BT looks for new versions: an `https://` address of a
-    /// signed release manifest; empty: Roam BT's own (`crate::updates`).
+    /// Where Blueteeth looks for new versions: an `https://` address of a
+    /// signed release manifest; empty: Blueteeth's own (`crate::updates`).
     pub update_url: String,
 }
 
@@ -214,7 +214,7 @@ pub struct Settings {
     pub roaming: Roaming,
     /// Network.
     pub network: Network,
-    /// Several Roam BT computers.
+    /// Several Blueteeth computers.
     pub computers: Computers,
     /// Advanced.
     pub advanced: Advanced,
@@ -240,7 +240,7 @@ pub struct DeviceSettings {
     pub joycon: String,
     /// For a Joy-Con in pair mode: the address of the other Joy-Con it
     /// pairs with, or empty to pair automatically (with the most recently
-    /// connected; `roambt::profile::switch::partners`). Only written when
+    /// connected; `blueteeth::profile::switch::partners`). Only written when
     /// set.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub joycon_partner: String,
@@ -307,7 +307,7 @@ pub enum Applies {
     Conn,
     /// Kept, but nothing uses it yet.
     Stored,
-    /// When the Roam BT service next starts.
+    /// When the Blueteeth service next starts.
     #[serde(rename = "service_restart")]
     Restart,
 }
@@ -476,19 +476,19 @@ impl Default for DeviceSettings {
 // Public API
 // =============================================================================
 
-/// Where the settings file lives: `%ProgramData%\RoamBT\config.toml` on
-/// Windows, `~/.config/roambt/config.toml` elsewhere.
+/// Where the settings file lives: `%ProgramData%\Blueteeth\config.toml` on
+/// Windows, `~/.config/blueteeth/config.toml` elsewhere.
 #[must_use]
 pub fn default_path() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("ProgramData").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(base).join("RoamBT").join("config.toml"))
+        Some(PathBuf::from(base).join("Blueteeth").join("config.toml"))
     } else {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
         Some(
             PathBuf::from(home)
                 .join(".config")
-                .join("roambt")
+                .join("blueteeth")
                 .join("config.toml"),
         )
     }
@@ -596,10 +596,10 @@ impl Config {
         // Everything a device has applies at once: the name shows, a
         // connected device whose presentation, Joy-Con mode or partner
         // changes is unplugged and plugged in again, in Windows
-        // (`roambt::web::reconnect`), and a player number moves the device
+        // (`blueteeth::web::reconnect`), and a player number moves the device
         // to its slot and sets its lights (`crate::players`), and its own
         // choice for moving mid-session goes to the nodes
-        // (`roambt::web::rooms`).
+        // (`blueteeth::web::rooms`).
         let applies = Applies::Now;
         self.devices.insert(address.to_owned(), next.clone());
         Ok((next, applies))
@@ -1255,7 +1255,7 @@ mod tests {
         let mut config = Config::default();
         let applies = config
             .patch_settings(&json!({"general": {"check_updates": false},
-                "advanced": {"update_url": "https://example.com/roambt/latest.json"}}))
+                "advanced": {"update_url": "https://example.com/blueteeth/latest.json"}}))
             .unwrap();
         assert_eq!(applies, Applies::Now);
         assert!(config
@@ -1460,7 +1460,7 @@ mod tests {
 
     #[test]
     fn files_are_saved_and_loaded() {
-        let dir = std::env::temp_dir().join(format!("roambt-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-settings-{}", std::process::id()));
         let path = dir.join("config.toml");
         assert_eq!(
             Config::load(&path).unwrap(),

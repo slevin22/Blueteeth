@@ -1,6 +1,6 @@
 # ESP32 nodes
 
-Roam BT's node firmware also runs on the original ESP32. An ESP32 node does what a Pico node
+Blueteeth's node firmware also runs on the original ESP32. An ESP32 node does what a Pico node
 does: it relays controllers, pairs from the window or its button, takes the shared Bluetooth
 address and the pairings, chooses rooms, joins Wi-Fi with the encrypted link, serves its node
 page, and updates from the window, signed, with rollback. It's found and flashed from the
@@ -27,9 +27,9 @@ each (see Other boards). How the port came about, and the radio measurements, ar
 ## Which ESP32
 
 Only the **original ESP32** (no letter after it) has Classic Bluetooth, which PlayStation and
-Switch controllers use. The newer chips can't be Roam BT nodes:
+Switch controllers use. The newer chips can't be Blueteeth nodes:
 
-| Chip | Classic Bluetooth | Bluetooth LE | Roam BT |
+| Chip | Classic Bluetooth | Bluetooth LE | Blueteeth |
 |---|---|---|---|
 | ESP32: modules WROOM-32/32D/32E/32UE, WROVER, PICO-D4, PICO-V3, MINI-1 | yes | yes | yes |
 | ESP32-S2 | no | no | no |
@@ -107,7 +107,7 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
 
 ### BTstack's licence
 
-Roam BT uses BTstack (BlueKitchen) for Bluetooth. On the Pico boards it comes with the Pico SDK,
+Blueteeth uses BTstack (BlueKitchen) for Bluetooth. On the Pico boards it comes with the Pico SDK,
 under Raspberry Pi's licence for their chips. On an ESP32, BTstack is free for **non-commercial
 use only**; anything commercial needs a licence from BlueKitchen. Personal use at home is fine.
 
@@ -118,12 +118,12 @@ node (a short `PING`). A port that doesn't answer is tried again after 5 s, then
 each time, and after 7 tries (about 5 minutes) not until it's plugged in again, so another device
 on such a chip is soon left alone. A port that has had a node is tried for good, every 5 minutes at
 most. A port another program has open is looked at again after 30 s; nothing is sent to it.
-`ROAMBT_SERIAL_NODES` (an environment variable for the service) can list the ports to try
+`BLUETEETH_SERIAL_NODES` (an environment variable for the service) can list the ports to try
 instead (`COM9,COM12`), tried every 2 s, or be `off`.
 
 **First install, or a board whose firmware won't run:** plug it in and open the Firmware page.
-Under **Set up an ESP32 node**, each USB-serial port without a node is listed with **Flash Roam
-BT**. The service resets the board into its ROM loader, checks the chip, writes the bootloader,
+Under **Set up an ESP32 node**, each USB-serial port without a node is listed with **Flash Blueteeth
+**. The service resets the board into its ROM loader, checks the chip, writes the bootloader,
 partition table, update data and the app (checking each region's MD5), and restarts it. The
 NVS partition, which holds the pairings, the shared address, the settings, the Wi-Fi network
 and the node key, isn't written, so a board flashed again keeps all of it. A port with a node
@@ -144,11 +144,11 @@ restarts first, the old slot comes back by itself.
 2. In PowerShell, run ESP-IDF's `export.ps1`, then from `firmware/esp32`:
 
    ```powershell
-   idf.py -B $env:USERPROFILE\.cache\roambt\firmware\esp32_atom_u build
+   idf.py -B $env:USERPROFILE\.cache\blueteeth\firmware\esp32_atom_u build
    ```
 
    The build folder is also where the service looks for the board's firmware
-   (`%USERPROFILE%\.cache\roambt\firmware\esp32_atom_u\`: `roambt_esp32_atom_u.bin`, plus
+   (`%USERPROFILE%\.cache\blueteeth\firmware\esp32_atom_u\`: `roambt_esp32_atom_u.bin`, plus
    `flasher_args.json` and the files it names, for flashing). A release puts the same files
    in `firmware\esp32_atom_u\` beside the service.
 3. The version is the Pico firmware's (`firmware/CMakeLists.txt`); changing it there
@@ -182,6 +182,6 @@ parts in `firmware/esp32/main/`:
 A board needs, in `firmware/esp32/main/boards.h`: its LED (GPIO, RGB or plain), its button
 (GPIO), whether its USB-serial chip is an FTDI (for the padding), and the fastest baud rate its
 serial path takes reliably; and in the service (`service/src/firmware.rs`, `BOARDS`) its name,
-folder and file. Then build with `-DROAMBT_ESP32_BOARD=<name>` into
+folder and file. Then build with `-DBLUETEETH_ESP32_BOARD=<name>` into
 `…\firmware\esp32_<name>`. The Firmware page asks which board it is when there's more than one,
 since the chip doesn't say. Only the ATOM U is built for now.

@@ -91,7 +91,7 @@ function findPanel(st, scan, able, which, old) {
     ui.pairError ? notice(ui.pairError) : null,
     nodes, skipped, list,
     hidden ? h('p', { class: 'sm muted' }, hidden + ' other ' + (hidden === 1 ? 'device' : 'devices') + ' hidden. Tick "Show keyboards, mice and other devices" to see ' + (hidden === 1 ? 'it' : 'them') + '.') : null,
-    h('p', { class: 'note topgap' }, "Most devices remember only one host, so once paired with Roam BT a device forgets its pairing with this PC's own Bluetooth."));
+    h('p', { class: 'note topgap' }, "Most devices remember only one host, so once paired with Blueteeth a device forgets its pairing with this PC's own Bluetooth."));
 }
 
 function promptBox(job) {
@@ -190,7 +190,7 @@ export default function pair({ chip }) {
     h('span', { class: 'sn' + (i < cur ? ' done' : '') }, i < cur ? '✓' : String(i + 1)), l)));
 
   let why = null;
-  if (!f.pairing) why = notice('This Roam BT service cannot pair from the window yet. Use `scan` and `pair` on the node console.');
+  if (!f.pairing) why = notice('This Blueteeth service cannot pair from the window yet. Use `scan` and `pair` on the node console.');
   else if (!live.length) why = notice('No node is connected. Plug one in by USB, or connect it over Wi-Fi.', 'info');
   else if (!able.length) why = notice(NEEDS, 'info');
   const old = live.filter((n) => n.pairing === false);

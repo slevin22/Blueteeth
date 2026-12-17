@@ -145,7 +145,7 @@ static void test_pages(void)
         .wifi_up      = true,
         .wifi_ssid    = "Home<1>",
         .wifi_rssi    = -70,
-        .link         = "Offline: can't reach the Roam BT computer",
+        .link         = "Offline: can't reach the Blueteeth computer",
         .bluetooth_on = true,
         .devices      = devices,
         .device_count = 2,
@@ -164,7 +164,7 @@ static void test_pages(void)
     CHECK(strstr(buffer, "(no name)") != NULL);
     CHECK(strstr(buffer, "2 h 13 min") != NULL);
     CHECK(strstr(buffer, "0.11.15") != NULL);
-    CHECK(strstr(buffer, "Offline: can&#39;t reach the Roam BT computer") != NULL);
+    CHECK(strstr(buffer, "Offline: can&#39;t reach the Blueteeth computer") != NULL);
     CHECK(strstr(buffer, "content=\"30\"") != NULL);
     CHECK(strstr(buffer, "<form") == NULL); // read-only
     // The largest status page fits the node's 4 KB buffer.
@@ -206,7 +206,7 @@ static void test_pages(void)
     CHECK(strstr(buffer, "method=\"post\" action=\"/join\"") != NULL);
     CHECK(strstr(buffer, "type=\"password\"") != NULL);
     CHECK(strstr(buffer, "have &lt;8") != NULL);
-    CHECK(strstr(buffer, "Roam BT computer by USB once") != NULL);
+    CHECK(strstr(buffer, "Blueteeth computer by USB once") != NULL);
     CHECK(strstr(buffer, "10 min") != NULL);
     printf("  setup page with 2 networks: %u bytes\n", (unsigned)out.used);
 

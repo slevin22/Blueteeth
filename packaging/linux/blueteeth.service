@@ -1,13 +1,13 @@
-# Roam BT service, run as the signed-in user (as on Windows), from the user's
+# Blueteeth service, run as the signed-in user (as on Windows), from the user's
 # own systemd manager. Installed to /usr/lib/systemd/user/ and enabled for
 # every user by the package (docs/packaging.md).
 [Unit]
-Description=Roam BT service: Bluetooth devices from the nodes as virtual devices
-Documentation=file:///usr/share/doc/roambt/packaging.md
+Description=Blueteeth service: Bluetooth devices from the nodes as virtual devices
+Documentation=file:///usr/share/doc/blueteeth/packaging.md
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/roambt-service
+ExecStart=/usr/bin/blueteeth-service
 Restart=on-failure
 RestartSec=5
 Environment=RUST_LOG=info

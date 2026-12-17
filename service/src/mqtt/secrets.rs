@@ -1,5 +1,5 @@
 //! The broker password and the device-id key, in the secrets folder
-//! (`%ProgramData%\RoamBT\secrets` on Windows), written with
+//! (`%ProgramData%\Blueteeth\secrets` on Windows), written with
 //! [`crate::private_files::write_private`].
 //!
 //! - **The password** is kept with the broker it was given for (host, port
@@ -318,7 +318,8 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("roambt-mqtt-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("blueteeth-mqtt-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -327,7 +328,7 @@ pub(crate) mod tests {
     fn broker() -> MqttSettings {
         MqttSettings {
             host: "Broker.local".into(),
-            username: "roambt".into(),
+            username: "blueteeth".into(),
             ..MqttSettings::default()
         }
     }

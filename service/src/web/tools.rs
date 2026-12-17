@@ -187,15 +187,15 @@ mod tests {
         assert_eq!(date_stamp(t), "2026-12-15");
         assert_eq!(minute_stamp(t), "2026-12-15 0930");
 
-        let dir = std::env::temp_dir().join(format!("roambt-tools-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-tools-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (first, _) = create_new(&dir, "Roam BT x", "txt").unwrap();
-        let (second, _) = create_new(&dir, "Roam BT x", "txt").unwrap();
-        let (third, _) = create_new(&dir, "Roam BT x", "txt").unwrap();
-        assert_eq!(first.file_name().unwrap(), "Roam BT x.txt");
-        assert_eq!(second.file_name().unwrap(), "Roam BT x (2).txt");
-        assert_eq!(third.file_name().unwrap(), "Roam BT x (3).txt");
+        let (first, _) = create_new(&dir, "Blueteeth x", "txt").unwrap();
+        let (second, _) = create_new(&dir, "Blueteeth x", "txt").unwrap();
+        let (third, _) = create_new(&dir, "Blueteeth x", "txt").unwrap();
+        assert_eq!(first.file_name().unwrap(), "Blueteeth x.txt");
+        assert_eq!(second.file_name().unwrap(), "Blueteeth x (2).txt");
+        assert_eq!(third.file_name().unwrap(), "Blueteeth x (3).txt");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -223,7 +223,7 @@ mod tests {
         let ask = |method: &str, url: &str, token: Option<&str>, body: &str| {
             let mut headers = vec![("Host".to_owned(), "127.0.0.1:47800".to_owned())];
             if let Some(token) = token {
-                headers.push(("X-RoamBT-Token".into(), token.into()));
+                headers.push(("X-Blueteeth-Token".into(), token.into()));
             }
             let request = Incoming {
                 method: method.into(),

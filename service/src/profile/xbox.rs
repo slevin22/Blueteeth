@@ -432,7 +432,7 @@ pub fn device(
     tuning: TuningCell,
 ) -> Result<VirtualDevice, DescriptorError> {
     let product = if dev.name.is_empty() {
-        "Xbox Wireless Controller (Roam BT)".to_owned()
+        "Xbox Wireless Controller (Blueteeth)".to_owned()
     } else {
         passthrough::product_name(dev)
     };

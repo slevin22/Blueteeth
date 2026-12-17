@@ -35,7 +35,7 @@
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 
-#if ROAMBT_USB_LINK
+#if BLUETEETH_USB_LINK
 
 // =============================================================================
 // Public API: tunnel_node

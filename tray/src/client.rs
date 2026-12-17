@@ -20,7 +20,7 @@ use crate::token;
 // =============================================================================
 
 /// Header carrying the window token.
-const TOKEN_HEADER: &str = "X-RoamBT-Token";
+const TOKEN_HEADER: &str = "X-Blueteeth-Token";
 
 /// The service is on this machine, so anything slower means it's stuck.
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(parse_port(""), None);
         assert_eq!(parse_port("80"), None);
         assert_eq!(parse_port("port"), None);
-        let dir = std::env::temp_dir().join(format!("roambt-tray-port-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-tray-port-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let token = dir.join("window-token");
         assert_eq!(port_path(&token), dir.join("window-port"));

@@ -188,6 +188,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "blueteeth-service"
+version = "0.2.0"
+dependencies = [
+ "chacha20poly1305",
+ "env_logger",
+ "getrandom 0.4.4",
+ "hmac",
+ "if-addrs",
+ "log",
+ "nusb",
+ "p256",
+ "qrcode",
+ "rcgen",
+ "rumqttc",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serialport",
+ "sha2",
+ "thiserror",
+ "toml",
+ "ureq",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1151,34 +1179,6 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "roambt-service"
-version = "0.1.0"
-dependencies = [
- "chacha20poly1305",
- "env_logger",
- "getrandom 0.4.4",
- "hmac",
- "if-addrs",
- "log",
- "nusb",
- "p256",
- "qrcode",
- "rcgen",
- "rumqttc",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "serialport",
- "sha2",
- "thiserror",
- "toml",
- "ureq",
- "x25519-dalek",
- "zeroize",
 ]
 
 [[package]]

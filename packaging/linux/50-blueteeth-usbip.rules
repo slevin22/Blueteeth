@@ -1,7 +1,7 @@
-// Roam BT (docs/packaging.md): the signed-in user's Roam BT service may start
-// and stop roambt-usbip@<port>-<busid>.service, and nothing else, without
+// Blueteeth (docs/packaging.md): the signed-in user's Blueteeth service may start
+// and stop blueteeth-usbip@<port>-<busid>.service, and nothing else, without
 // a password. That unit only ever attaches a device from a USB/IP server on
-// this computer (127.0.0.1, the Roam BT service's own) to vhci-hcd. Only for a local, active session
+// this computer (127.0.0.1, the Blueteeth service's own) to vhci-hcd. Only for a local, active session
 // (the person at the computer), never over SSH.
 polkit.addRule(function (action, subject) {
     if (action.id !== "org.freedesktop.systemd1.manage-units") {
@@ -10,7 +10,7 @@ polkit.addRule(function (action, subject) {
     var unit = action.lookup("unit");
     var verb = action.lookup("verb");
     if (unit &&
-        /^roambt-usbip@[0-9]{1,5}-[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6}\.service$/.test(unit) &&
+        /^blueteeth-usbip@[0-9]{1,5}-[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6}\.service$/.test(unit) &&
         (verb === "start" || verb === "stop") &&
         subject.local && subject.active) {
         return polkit.Result.YES;

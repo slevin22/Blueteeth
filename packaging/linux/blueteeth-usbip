@@ -1,28 +1,28 @@
 #!/bin/bash
-# Run by roambt-usbip@<port>-<busid>.service (as root): attaches or
-# detaches one Roam BT virtual device, always from a USB/IP server on
-# 127.0.0.1 (the Roam BT service's own, on its advanced.usbip_port). Not
+# Run by blueteeth-usbip@<port>-<busid>.service (as root): attaches or
+# detaches one Blueteeth virtual device, always from a USB/IP server on
+# 127.0.0.1 (the Blueteeth service's own, on its advanced.usbip_port). Not
 # setuid; nothing but systemd runs it.
 #
-#   roambt-usbip attach <port>-<busid>
-#   roambt-usbip detach <port>-<busid>
+#   blueteeth-usbip attach <port>-<busid>
+#   blueteeth-usbip detach <port>-<busid>
 set -euo pipefail
 
-usage() { echo "usage: roambt-usbip attach|detach <port>-<busid>" >&2; exit 2; }
+usage() { echo "usage: blueteeth-usbip attach|detach <port>-<busid>" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage
 action=$1
 if [[ ! $2 =~ ^([0-9]{1,5})-([0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6})$ ]]; then
-    echo "roambt-usbip: bad port or bus ID" >&2
+    echo "blueteeth-usbip: bad port or bus ID" >&2
     exit 2
 fi
 port=$((10#${BASH_REMATCH[1]}))
 busid=${BASH_REMATCH[2]}
-((port >= 1 && port <= 65535)) || { echo "roambt-usbip: bad port" >&2; exit 2; }
+((port >= 1 && port <= 65535)) || { echo "blueteeth-usbip: bad port" >&2; exit 2; }
 
 usbip=$(command -v usbip || true)
-[[ -n $usbip ]] || { echo "roambt-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
+[[ -n $usbip ]] || { echo "blueteeth-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
 
-# Whether the server on 127.0.0.1:$port is the installed Roam BT service: any
+# Whether the server on 127.0.0.1:$port is the installed Blueteeth service: any
 # program can listen on a free port, and must not get a USB device of its own
 # making attached by root. The listening socket's inode (/proc/net/tcp) has to
 # be open in a process running the packaged program.
@@ -38,7 +38,7 @@ from_the_service() {
     [[ -n $inode && $inode != 0 ]] || return 1
     for exe in /proc/[0-9]*/exe; do
         case $(readlink "$exe" 2>/dev/null || true) in
-        /usr/bin/roambt-service | "/usr/bin/roambt-service (deleted)") ;; # replaced by an upgrade
+        /usr/bin/blueteeth-service | "/usr/bin/blueteeth-service (deleted)") ;; # replaced by an upgrade
         *) continue ;;
         esac
         for fd in "${exe%/exe}"/fd/*; do
@@ -50,7 +50,7 @@ from_the_service() {
 
 case $action in
 attach)
-    from_the_service || { echo "roambt-usbip: 127.0.0.1:$port isn't the Roam BT service" >&2; exit 1; }
+    from_the_service || { echo "blueteeth-usbip: 127.0.0.1:$port isn't the Blueteeth service" >&2; exit 1; }
     modprobe vhci-hcd 2>/dev/null || true
     exec "$usbip" --tcp-port "$port" attach -r 127.0.0.1 -b "$busid"
     ;;

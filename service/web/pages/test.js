@@ -23,14 +23,14 @@ function presented(id) {
   if (/xbox 360|xinput/i.test(id || '')) return 'xbox360';
   return null;
 }
-// What Windows sees for a Roam BT device, from its settings and family.
+// What Windows sees for a Blueteeth device, from its settings and family.
 function devicePresented(d) {
   const p = d.settings?.presentation;
   if (p === 'xbox360') return 'xbox360';
   if (p === 'passthrough') return d.vendor_id === 0x057e && d.product_id === 0x2009 ? 'switch' : null;
   return /switch pro|joy-con/i.test((d.family || '') + ' ' + (d.name || '')) ? 'switch' : null;
 }
-// Only an unambiguous match: one gamepad of that type, one attached Roam BT device of that type.
+// Only an unambiguous match: one gamepad of that type, one attached Blueteeth device of that type.
 function match(gp, list) {
   const type = presented(gp.id);
   if (LAN || !type || !store.state) return null; // over the network these are the phone's own controllers
@@ -191,7 +191,7 @@ function wire() {
 export default function test({ route, chip }) {
   wire();
   const list = pads();
-  // From a device's Test button: pick its gamepad once the browser lists it and Roam BT can tell which it is.
+  // From a device's Test button: pick its gamepad once the browser lists it and Blueteeth can tell which it is.
   if (route.arg !== argSeen) { argSeen = route.arg; wantFor = route.arg; }
   const want = wantFor && store.state ? store.state.devices.find((d) => d.address === wantFor) : null;
   if (want) {
@@ -205,7 +205,7 @@ export default function test({ route, chip }) {
   const head = h('header', { class: 'panel c-tl phead2' },
     h('div', { class: 'phead' }, h('h1', { class: 'h1' }, 'Test'), chip(),
       h('span', { class: 'muted' }, LAN
-        ? 'This shows the controllers connected to this phone or tablet, not the ones on the computer. To see what games on the computer see, open Test in Roam BT on the computer.'
+        ? 'This shows the controllers connected to this phone or tablet, not the ones on the computer. To see what games on the computer see, open Test in Blueteeth on the computer.'
         : 'What this browser sees is what games on this PC see.')),
     waitingFor ? h('p', { class: 'sm', role: 'status' }, 'Looking for ' + waitingFor + ': press a button on it. If several controllers of its kind are connected, pick it below.') : null,
     list.length
@@ -224,8 +224,8 @@ export default function test({ route, chip }) {
       h('h2', { id: 'pd-h', class: 'h2' }, 'No controller seen yet'),
       h('p', { class: 'muted' }, LAN
         ? 'Browsers only list a controller after it has sent an input. Press any button on a controller connected to this phone or tablet.'
-        : 'Browsers only list a controller after it has sent an input. Press any button on a controller that is connected to Roam BT, and it will appear here.'),
-      LAN ? null : h('p', { class: 'note' }, 'Roam BT presents Bluetooth controllers to Windows as virtual USB controllers, so this is the same view a game gets.'));
+        : 'Browsers only list a controller after it has sent an input. Press any button on a controller that is connected to Blueteeth, and it will appear here.'),
+      LAN ? null : h('p', { class: 'note' }, 'Blueteeth presents Bluetooth controllers to Windows as virtual USB controllers, so this is the same view a game gets.'));
   } else {
     const std = gp.mapping === 'standard';
     const m = match(gp, list);

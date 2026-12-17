@@ -1,7 +1,7 @@
 // The status light (status_led.c).
 
-#ifndef ROAMBT_ESP32_STATUS_LED_H
-#define ROAMBT_ESP32_STATUS_LED_H
+#ifndef BLUETEETH_ESP32_STATUS_LED_H
+#define BLUETEETH_ESP32_STATUS_LED_H
 
 typedef enum {
     LED_STANDBY,   // slow dim pulse

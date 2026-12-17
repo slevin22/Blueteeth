@@ -1,17 +1,17 @@
-# Roam BT
+# Blueteeth
 
 Pair a Bluetooth controller, keyboard or mouse once, then use it in any room. Your PC stays where
 it is.
 
 Each room has a small **node**: a Pico W-class board on a USB extender or on Wi-Fi. All nodes
 appear as one Bluetooth adapter, so a device connects to whichever room it's in. The node passes
-the device's input to the **Roam BT service** on the PC. To Windows or Linux, the device looks like
+the device's input to the **Blueteeth service** on the PC. To Windows or Linux, the device looks like
 a normal wired one.
 
 ```mermaid
 flowchart LR
     C[Controller, keyboard or mouse] -- Bluetooth --> N[Nearest node, in its room]
-    N -- USB cable or Wi-Fi, encrypted --> S[Roam BT service on the PC]
+    N -- USB cable or Wi-Fi, encrypted --> S[Blueteeth service on the PC]
     S -- USB/IP --> W[Windows or Linux sees a normal controller]
 ```
 
@@ -35,7 +35,7 @@ flowchart LR
 - **Nodes:**
   - Firmware updates are signed by your PC, and a node never accepts an older version.
   - Each node has its own read-only status page, and can be set up on Wi-Fi without a PC.
-- **More than one computer.** Other Roam BT computers can borrow devices with a join code.
+- **More than one computer.** Other Blueteeth computers can borrow devices with a join code.
 - **Home Assistant.** Nodes and devices can show up in Home Assistant over MQTT, and accept
   commands from it.
 
@@ -56,16 +56,16 @@ build (the project's name before 2026-12-16)? Your settings, pairings and keys m
 folders by themselves; see [docs/rename.md](docs/rename.md).
 
 **Windows 10/11**
-1. Run `RoamBT-<version>-setup.exe`. Roam BT installs for your user only, with no administrator
+1. Run `Blueteeth-<version>-setup.exe`. Blueteeth installs for your user only, with no administrator
    rights, and can start with Windows.
 2. If [usbip-win2](https://github.com/vadimgrn/usbip-win2) isn't installed, the setup installs
    the copy it bundles: Windows asks for administrator approval once, USB devices drop out for a
    moment, and Windows needs a restart afterwards. If an older usbip-win2 is installed, the setup
-   offers to update it. If you decline, Roam BT still installs, and you can get usbip-win2 from its
-   [releases page](https://github.com/vadimgrn/usbip-win2/releases) later. Uninstalling Roam BT
+   offers to update it. If you decline, Blueteeth still installs, and you can get usbip-win2 from its
+   [releases page](https://github.com/vadimgrn/usbip-win2/releases) later. Uninstalling Blueteeth
    leaves usbip-win2 installed.
 3. Open the window from the tray icon. To set up your first node, go to **Firmware → Flash
-   Roam BT** with the board plugged in and BOOTSEL held.
+   Blueteeth** with the board plugged in and BOOTSEL held.
 
 **Fedora / Debian / Ubuntu:** install the `.rpm` or `.deb`. The service runs as a systemd user
 service, and USB devices attach through a small system unit allowed by polkit.
@@ -73,7 +73,7 @@ service, and USB devices attach through a small system unit allowed by polkit.
 To open the window from phones and tablets on Windows, allow its HTTPS port on private networks:
 
 ```powershell
-netsh advfirewall firewall add rule name="Roam BT window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private
+netsh advfirewall firewall add rule name="Blueteeth window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private
 ```
 
 ## Build from source
@@ -88,7 +88,7 @@ cd service; cargo build --release
 cd tray; cargo build --release
 ```
 
-`roambt-service --no-attach` runs without attaching devices to Windows or Linux, which is useful
+`blueteeth-service --no-attach` runs without attaching devices to Windows or Linux, which is useful
 for testing.
 
 **Firmware** (C, Pico SDK 2.2.0, Arm GNU Toolchain 14.2, CMake, Ninja):
@@ -98,7 +98,7 @@ cd firmware; cmake --preset pimoroni; cmake --build --preset pimoroni
 ```
 
 Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
-`~/.cache/roambt/firmware/<preset>/`. The firmware embeds the update-signing public key from
+`~/.cache/blueteeth/firmware/<preset>/`. The firmware embeds the update-signing public key from
 `firmware/signing/`.
 
 **Tests:**
@@ -116,7 +116,7 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 | Path | What |
 |---|---|
 | `firmware/` | Node firmware (C: BTstack, TinyUSB, lwIP, mbedtls) |
-| `service/` | Roam BT service (Rust): nodes, USB/IP, the window, MQTT, other computers |
+| `service/` | Blueteeth service (Rust): nodes, USB/IP, the window, MQTT, other computers |
 | `service/web/` | The window (plain HTML, CSS and JS, built into the service) |
 | `tray/` | Tray app (Rust) |
 | `protocol/` | Node ↔ service protocol and test vectors |
@@ -132,12 +132,12 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 | [protocol/tunnel.md](protocol/tunnel.md) | The node ↔ service protocol |
 | [docs/ota.md](docs/ota.md) | Signed firmware updates and resets |
 | [docs/room-choosing.md](docs/room-choosing.md) | How a device's room is chosen |
-| [docs/multi-computer.md](docs/multi-computer.md) | Several Roam BT computers |
+| [docs/multi-computer.md](docs/multi-computer.md) | Several Blueteeth computers |
 | [docs/lan-window.md](docs/lan-window.md) | Opening the window from phones and tablets |
 | [docs/mqtt.md](docs/mqtt.md) | Home Assistant over MQTT |
 | [docs/boards.md](docs/boards.md) | Supported boards |
 | [docs/packaging.md](docs/packaging.md) · [docs/releases.md](docs/releases.md) | Packaging, releases, update check |
-| [docs/rename.md](docs/rename.md) | The rename from Roamba: what changed, what kept the old name and why, moving the data |
+| [docs/rename.md](docs/rename.md) | The renames, from Roamba and Roam BT: what changed, what kept the old name and why, moving the data |
 | [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | Coding standards |
 
 ## Security in brief
@@ -145,7 +145,7 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 - **Links:** Wi-Fi links between nodes and the PC are encrypted and authenticated, with fresh keys
   for every connection.
 - **Firmware updates:** nodes install only firmware signed by your PC's key.
-- **Your data:** Roam BT's data folder is readable only by you, and secrets are kept apart in it.
+- **Your data:** Blueteeth's data folder is readable only by you, and secrets are kept apart in it.
   Link keys, Wi-Fi passwords and the window token are never logged.
 - **The window:** it answers only on this PC unless you turn on phone access, which needs a
   sign-in code.

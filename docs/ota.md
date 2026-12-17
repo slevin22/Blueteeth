@@ -1,10 +1,10 @@
 # Firmware updates over the tunnel (OTA)
 
-Owner request, 2026-12-16: update a node's firmware from Roam BT (the window), over whichever link
+Owner request, 2026-12-16: update a node's firmware from Blueteeth (the window), over whichever link
 the node is on (USB or Wi-Fi), without picotool or the BOOTSEL button.
 
 Based on Raspberry Pi's `pico-examples/pico_w/wifi/ota_update` (RP2350 A/B partitions and
-"try before you buy"), adapted to the Roam BT tunnel.
+"try before you buy"), adapted to the Blueteeth tunnel.
 
 ## 1. Flash layout
 
@@ -15,15 +15,15 @@ Switch 2 controllers, Wi-Fi network and node key, `PICO_FLASH_BANK_STORAGE_OFFSE
 
 | # | Name | Start | Size | Families |
 |---|---|---|---|---|
-| 0 | Roam BT A | 32 KB | 4 MB | rp2350-arm-s |
-| 1 | Roam BT B (linked to A) | after A | 4 MB | rp2350-arm-s |
+| 0 | Blueteeth A | 32 KB | 4 MB | rp2350-arm-s |
+| 1 | Blueteeth B (linked to A) | after A | 4 MB | rp2350-arm-s |
 | – | unpartitioned | rest | ~8 MB | absolute |
 
 The firmware is about 1.1 MB today, so 4 MB leaves plenty of room. The Wi-Fi chip's firmware
 stays built into the image (no separate CYW43 partition): one file per update.
 
 `firmware/partitions.json` holds the table; `picotool partition create` turns it into
-`roambt_pt.uf2` at build time.
+`blueteeth_pt.uf2` at build time.
 
 ## 2. Images
 
@@ -53,7 +53,7 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 
 - The image sent is the binary for partition A/B, taken from the build's UF2 (family
   `rp2350-arm-s`, blocks in address order, gaps filled with 0xFF). The service checks the UF2's
-  family and that it's a Roam BT image before sending.
+  family and that it's a Blueteeth image before sending.
 - `UPDATE_BEGIN`: the node finds the other partition with `rom_get_uf2_target_partition`,
   checks the size fits, and answers `UPDATE_READY`. Controllers stay connected while it
   writes: each erase or write holds both cores off flash for at most a few tens of ms
@@ -81,14 +81,14 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 ## 5. Service and window
 
 - `POST /api/v1/nodes/<serial>/update` with no body: the service sends the firmware it ships
-  with (for development: the newest build in `~/.cache/roambt/firmware/pimoroni/roambt_m4.uf2`,
+  with (for development: the newest build in `~/.cache/blueteeth/firmware/pimoroni/blueteeth_m4.uf2`,
   later the copy the installer puts beside the service).
   The setting `advanced.firmware_file` points elsewhere (empty = that default). The file is
   read again whenever it changes.
-- The version offered and the check that it's a Roam BT image come from the image's own binary
-  info (what `picotool info` shows): the program name must start with `roambt` and the program
+- The version offered and the check that it's a Blueteeth image come from the image's own binary
+  info (what `picotool info` shows): the program name must start with `blueteeth` and the program
   version (`pico_set_program_version` in `firmware/CMakeLists.txt`, from the same
-  `ROAMBT_VERSION_*` as `HELLO`) must be `major.minor.patch`. Nothing else travels with the
+  `BLUETEETH_VERSION_*` as `HELLO`) must be `major.minor.patch`. Nothing else travels with the
   `.uf2`.
 - The update runs inside the node's session loop (`service/src/ota.rs`), one chunk per
   `UPDATE_ACK`, so reports keep flowing. No answer for 5 s sends the chunk again, 3 times, then
@@ -110,26 +110,26 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 ## 6. First install (once per node, by USB)
 
 Each node needs one last ordinary flash to set up the partition table. From the window (the
-usual way): hold BOOTSEL, plug the board in, open the Firmware page and press **Flash Roam BT**.
+usual way): hold BOOTSEL, plug the board in, open the Firmware page and press **Flash Blueteeth**.
 The service does it through the board's USB drive (`RP2350`), no picotool needed
 (`service/src/web/boards.rs`, gui-plan §9):
 
-1. Copies `roambt_pt.uf2` onto the drive. The bootrom writes the table (one `absolute` block at
+1. Copies `blueteeth_pt.uf2` onto the drive. The bootrom writes the table (one `absolute` block at
    the start of flash) and restarts; with nothing bootable in the new partitions it comes back
    in BOOTSEL. The service waits for the drive to go and come back before going on, so the
    firmware can't land in flash without the table.
-2. Copies `roambt_m4.uf2` onto the drive that came back. The bootrom puts it into partition A
+2. Copies `blueteeth_m4.uf2` onto the drive that came back. The bootrom puts it into partition A
    and starts it on trial (§2); the service's USB scan (every 2 s) finds the node and sends
    `SYNC`, which keeps it. The window shows the node when it says `HELLO`.
 
-By hand, the same two copies (drag `roambt_pt.uf2`, wait for the drive to come back, then drag
-`roambt_m4.uf2`), or with picotool:
+By hand, the same two copies (drag `blueteeth_pt.uf2`, wait for the drive to come back, then drag
+`blueteeth_m4.uf2`), or with picotool:
 
-1. `picotool load roambt_pt.uf2`, then `picotool reboot -u` (installs the table, back to
+1. `picotool load blueteeth_pt.uf2`, then `picotool reboot -u` (installs the table, back to
    BOOTSEL).
-2. `picotool load -x roambt_m4.uf2` (goes into partition A).
+2. `picotool load -x blueteeth_m4.uf2` (goes into partition A).
 
-A board with an older, unpartitioned Roam BT can't boot it after the table goes on: writing the
+A board with an older, unpartitioned Blueteeth can't boot it after the table goes on: writing the
 table erases the first 4 KB sector of flash, where that image's start and its boot block are,
 and partition A (from 32 KB) begins mid-image. So it returns to BOOTSEL as a new board does.
 
@@ -139,7 +139,7 @@ the window says it needs a USB flash first.
 
 ## 7. Also fixes
 
-With two nodes plugged in, picotool can't pick one by serial (both share Roam BT's USB IDs).
+With two nodes plugged in, picotool can't pick one by serial (both share Blueteeth's USB IDs).
 Updating through the service targets a node by its serial, so this goes away.
 
 ## 8. Lessons from the first hardware tests (firmware 0.9.3)
@@ -314,21 +314,21 @@ any image, older ones included. From 0.11.13 the node also checks a signature an
 
 **Keys.** One ECDSA P-256 key pair per PC that builds and sends firmware:
 
-- private: `%LOCALAPPDATA%\RoamBT\signing\firmware-signing.key` (the 32-byte scalar; the
+- private: `%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.key` (the 32-byte scalar; the
   folder is made usable by this user, SYSTEM and Administrators only, `icacls` by SID; on
-  Linux/macOS `~/.local/share/roambt/signing/`, 0700/0600). Made once, never replaced, never
+  Linux/macOS `~/.local/share/blueteeth/signing/`, 0700/0600). Made once, never replaced, never
   logged.
 - public: `firmware-signing.pub` beside it, and a copy in `firmware/signing/firmware-signing.pub`
   (committed). Text: `#` comment lines, then the SEC1 uncompressed point (`04‖X‖Y`, 65 bytes)
   in hex.
-- `roambt-service --make-signing-key [PUBLIC_KEY_COPY]` makes the key if missing and copies
+- `blueteeth-service --make-signing-key [PUBLIC_KEY_COPY]` makes the key if missing and copies
   the public key into the checkout's `firmware/signing/` (found from the current folder, or
   the path given). It never replaces a different public key there: delete that file first if
   this PC's key is to take over. The service also makes the key at start-up if it's missing
   (and logs that the public key still has to be copied with the command).
 - The firmware build (`firmware/CMakeLists.txt`) reads the `.pub` into
   `generated/fw_signing_key.h`; configuring fails with instructions if it's missing or
-  malformed. `-DROAMBT_SIGNING_PUBLIC_KEY=<file>` uses another file.
+  malformed. `-DBLUETEETH_SIGNING_PUBLIC_KEY=<file>` uses another file.
 
 **What is signed.** `"roamba-fw-sig-v1"` (16 bytes ASCII; the old name, kept: `docs/rename.md`) ‖ version major, minor, patch ‖ size
 u32 LE ‖ SHA-256 of the image (32) = 55 bytes; ECDSA P-256 over their SHA-256, sent as `r‖s`
@@ -340,7 +340,7 @@ signed image can't be passed off as a new one. Vectors: `fwsig` lines in
 **Signing.** The service signs when it starts an update (`Shared::start_update`), with the key
 in the signing folder, for nodes on 0.11.13 or later. Nodes before 0.11.13 take only the
 39-byte unsigned `UPDATE_BEGIN`, so they get that. A node on 0.11.13+ with no key on this PC:
-the update is refused up front ("Make a signing key first: run `roambt-service
+the update is refused up front ("Make a signing key first: run `blueteeth-service
 --make-signing-key` on this PC"), and the Firmware page and the node's Firmware box say so.
 With a key, the Firmware page shows "Signed by this PC" and the key's fingerprint.
 
@@ -354,7 +354,7 @@ With a key, the Firmware page shows "Signed by this PC" and the key's fingerprin
    and the version rule are checked again before `ota_written` is set and before any
    restart; a failure answers `UPDATE_DONE` 5 and nothing changes.
 
-The service shows statuses 5 as "The update isn't signed by this PC's Roam BT key…" and 6 as
+The service shows statuses 5 as "The update isn't signed by this PC's Blueteeth key…" and 6 as
 "The node refuses firmware older than…" (going back: "The node doesn't go back below 0.11.13…").
 
 **Anti-rollback.** The minimum version is kept in flash (BTstack TLV, tag `RFWM`, 3 bytes): when
@@ -376,7 +376,7 @@ Tested 2026-12-16: node B 0.11.25 → 0.11.24 over USB, confirmed, and still on 
 restart (the images carry no bootrom version, so the bootrom doesn't prefer the newer one).
 
 **Recovery: BOOTSEL.** Hold BOOTSEL, plug in, and copy an older
-`roambt_m4.uf2` onto the `RP2350` drive (or use **Flash Roam BT**). That needs the board in
+`blueteeth_m4.uf2` onto the `RP2350` drive (or use **Flash Blueteeth**). That needs the board in
 hand, and works below 0.11.13 too. When that image confirms, the minimum follows it down. The same goes for a node whose
 firmware was built with another PC's key (or a lost key): flash it by BOOTSEL once with
 firmware built on this PC.
@@ -384,7 +384,7 @@ firmware built on this PC.
 **Transition (once).** Nodes on 0.11.12 and earlier accept unsigned images, so the first signed
 firmware is installed the old way:
 
-1. Run `cargo run --release --bin roambt-service -- --make-signing-key` from `service/` (or
+1. Run `cargo run --release --bin blueteeth-service -- --make-signing-key` from `service/` (or
    start the service once, then run the command to copy the public key). Commit
    `firmware/signing/firmware-signing.pub`.
 2. Build the firmware (0.11.13): it embeds that key.

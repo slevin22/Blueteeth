@@ -1,4 +1,4 @@
-# Roam BT ESP32 test (docs/esp32.md). Only the original ESP32 has Classic
+# Blueteeth ESP32 test (docs/esp32.md). Only the original ESP32 has Classic
 # Bluetooth, which PlayStation and Switch controllers need.
 CONFIG_IDF_TARGET="esp32"
 

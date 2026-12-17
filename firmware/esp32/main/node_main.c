@@ -1,5 +1,5 @@
 /*
- * Roam BT node firmware on the ESP32 (docs/esp32.md): the Pico node's
+ * Blueteeth node firmware on the ESP32 (docs/esp32.md): the Pico node's
  * m1_main.c, started the same way, on ESP-IDF.
  *
  * Status light (the board's RGB LED, main/status_led.c), the owner's scheme:
@@ -49,8 +49,8 @@
 #include "usb_link.h"
 #include "wifi.h"
 
-void roambt_big_lock(void);
-void roambt_big_unlock(void);
+void blueteeth_big_lock(void);
+void blueteeth_big_unlock(void);
 
 enum {
     NODE_LED_CHECK_MS = 100,
@@ -58,8 +58,8 @@ enum {
 
 static btstack_timer_source_t                 node_led_timer;
 static btstack_packet_callback_registration_t node_hci_registration;
-#if ROAMBT_HCI_TRACE
-// The HCI trace (-DROAMBT_HCI_TRACE=ON): BTstack's text dump, less the
+#if BLUETEETH_HCI_TRACE
+// The HCI trace (-DBLUETEETH_HCI_TRACE=ON): BTstack's text dump, less the
 // advertising reports and packet-count events, which would swamp the
 // serial link.
 #include "hci_dump.h"
@@ -243,18 +243,18 @@ void app_main(void)
 
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
-    printf("[node] Roam BT %d.%d.%d, board %s, unique ID %s\n", ROAMBT_VERSION_MAJOR,
-           ROAMBT_VERSION_MINOR, ROAMBT_VERSION_PATCH, ROAMBT_BOARD_NAME, board_id);
+    printf("[node] Blueteeth %d.%d.%d, board %s, unique ID %s\n", BLUETEETH_VERSION_MAJOR,
+           BLUETEETH_VERSION_MINOR, BLUETEETH_VERSION_PATCH, BLUETEETH_BOARD_NAME, board_id);
     resets_print();
 
     // BTstack's run loop, the ESP32 radio's transport and the TLV store (NVS).
     btstack_init();
-#if ROAMBT_HCI_TRACE
+#if BLUETEETH_HCI_TRACE
     node_trace_start();
 #endif
 
     // Everything below may touch lwIP; the run loop takes the lock itself.
-    roambt_big_lock();
+    blueteeth_big_lock();
 
     l2cap_init();
     sm_init();
@@ -286,6 +286,6 @@ void app_main(void)
     usb_link_start();
     printf("[node] serial link on; waiting for the service\n");
 
-    roambt_big_unlock();
+    blueteeth_big_unlock();
     btstack_run_loop_execute();
 }

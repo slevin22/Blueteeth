@@ -1,12 +1,12 @@
 ﻿<#
 .SYNOPSIS
-Builds a Roam BT release on Windows (docs/packaging.md): the service and tray
+Builds a Blueteeth release on Windows (docs/packaging.md): the service and tray
 in release mode, the firmware for every board, the installer, checksums and
 an unsigned release manifest draft. Release work only: nothing day to day
 calls this.
 
 .PARAMETER OutDir
-Where everything goes. Default: %USERPROFILE%\.cache\roambt\dist\<version>
+Where everything goes. Default: %USERPROFILE%\.cache\blueteeth\dist\<version>
 (outside the synced folder).
 
 .PARAMETER AllowMissingBoards
@@ -52,7 +52,7 @@ function Get-CrateVersion([string]$Manifest) {
 function Get-FirmwareVersion {
     $text = Get-Content -Raw (Join-Path $Repo 'firmware\CMakeLists.txt')
     $parts = foreach ($name in 'MAJOR', 'MINOR', 'PATCH') {
-        if ($text -notmatch "set\(ROAMBT_VERSION_$name (\d+)\)") { throw "no ROAMBT_VERSION_$name in firmware\CMakeLists.txt" }
+        if ($text -notmatch "set\(BLUETEETH_VERSION_$name (\d+)\)") { throw "no BLUETEETH_VERSION_$name in firmware\CMakeLists.txt" }
         $Matches[1]
     }
     $parts -join '.'
@@ -114,7 +114,7 @@ function Test-UsbipSetup([string]$Path, $Lock) {
 # The pinned usbip-win2 setup, downloaded once into its own folder outside
 # the synced one and checked every time. Throws if it doesn't match.
 function Get-UsbipSetup($Lock) {
-    $dir = Join-Path $env:USERPROFILE ".cache\roambt\downloads\usbip-win2-$($Lock.version)"
+    $dir = Join-Path $env:USERPROFILE ".cache\blueteeth\downloads\usbip-win2-$($Lock.version)"
     $file = Join-Path $dir ([System.IO.Path]::GetFileName(([uri]$Lock.url).AbsolutePath))
     if (-not (Test-Path $file)) {
         New-Item -ItemType Directory -Force $dir | Out-Null
@@ -140,7 +140,7 @@ if ($Version -ne $TrayVersion) {
     throw "service is $Version but tray is $($TrayVersion): give them the same version (docs/packaging.md)"
 }
 $FirmwareVersion = Get-FirmwareVersion
-if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE ".cache\roambt\dist\$Version" }
+if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE ".cache\blueteeth\dist\$Version" }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 $Logs = Join-Path $OutDir 'logs'
@@ -150,12 +150,12 @@ foreach ($dir in $Logs, $Stage) {
     if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
     New-Item -ItemType Directory -Force $dir | Out-Null
 }
-Write-Host "Roam BT $Version (firmware $FirmwareVersion) -> $OutDir"
+Write-Host "Blueteeth $Version (firmware $FirmwareVersion) -> $OutDir"
 
 # --- Service and tray -------------------------------------------------------------
-$Target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $env:USERPROFILE '.cache\roambt\target-release' }
+$Target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $env:USERPROFILE '.cache\blueteeth\target-release' }
 $env:CARGO_TARGET_DIR = $Target
-foreach ($crate in @(@{ Dir = 'service'; Bin = 'roambt-service' }, @{ Dir = 'tray'; Bin = 'roambt-tray' })) {
+foreach ($crate in @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })) {
     Write-Host "building $($crate.Bin)..."
     $ok = Invoke-Logged (Join-Path $Logs "$($crate.Bin).log") (Join-Path $Repo $crate.Dir) 'cargo' @('build', '--release', '--locked', '--bin', $crate.Bin)
     $Results[$crate.Bin] = if ($ok) { 'ok' } else { "FAILED (logs\$($crate.Bin).log)" }
@@ -183,21 +183,21 @@ if ($SkipFirmware) {
         $firmwareDir = Join-Path $Repo 'firmware'
         $ok = (Invoke-Logged $log $firmwareDir 'cmake' @('--preset', $board)) -and
               (Invoke-Logged $log $firmwareDir 'cmake' @('--build', '--preset', $board))
-        $build = Join-Path $env:USERPROFILE ".cache\roambt\firmware\$board"
-        $uf2 = Join-Path $build 'roambt_m4.uf2'
+        $build = Join-Path $env:USERPROFILE ".cache\blueteeth\firmware\$board"
+        $uf2 = Join-Path $build 'blueteeth_m4.uf2'
         if ($ok -and (Test-Path $uf2)) {
             $dest = Join-Path $FirmwareOut $board
             New-Item -ItemType Directory -Force $dest | Out-Null
             Copy-Item $uf2 $dest
             # The partition table is for RP2350 boards only; an RP2040 build
             # folder may still hold one from an older configuration.
-            $table = Join-Path $build 'roambt_pt.uf2'
+            $table = Join-Path $build 'blueteeth_pt.uf2'
             $cache = Join-Path $build 'CMakeCache.txt'
             $rp2350 = (Test-Path $cache) -and (Select-String -Path $cache -Pattern '^PICO_PLATFORM:\w+=rp2350' -Quiet)
             if ($rp2350 -and (Test-Path $table)) { Copy-Item $table $dest }
             $Results["firmware $board"] = 'ok'
         } else {
-            $why = if ($ok) { 'built, but no roambt_m4.uf2' } else { 'did not build' }
+            $why = if ($ok) { 'built, but no blueteeth_m4.uf2' } else { 'did not build' }
             $Results["firmware $board"] = "FAILED: $why (logs\firmware-$board.log)"
             $MissingBoards += $board
         }
@@ -211,14 +211,14 @@ if ($SkipFirmware) {
         $folder = "esp32_$board"
         Write-Host "building firmware: $folder..."
         $log = Join-Path $Logs "firmware-$folder.log"
-        $build = Join-Path $env:USERPROFILE ".cache\roambt\firmware\$folder"
+        $build = Join-Path $env:USERPROFILE ".cache\blueteeth\firmware\$folder"
         $ok = $false
         $why = 'did not build'
         if (-not (Test-Path $export)) {
             $why = "ESP-IDF not found at $IdfPath (pass -IdfPath)"
         } else {
             # In its own PowerShell, so ESP-IDF's environment stays there.
-            $command = ". '$export' *> `$null; idf.py -B '$build' -DROAMBT_ESP32_BOARD=$board build"
+            $command = ". '$export' *> `$null; idf.py -B '$build' -DBLUETEETH_ESP32_BOARD=$board build"
             $ok = Invoke-Logged $log (Join-Path $Repo 'firmware\esp32') 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command)
         }
         $flasherArgs = Join-Path $build 'flasher_args.json'
@@ -256,12 +256,12 @@ if ($SkipInstaller) {
         $usbip = Get-UsbipSetup $lock
         $Results['usbip-win2'] = "ok: $($lock.version), SHA-256 and signature ($($lock.signer)) match"
         $notice = @(
-            "usbip-win2 $($lock.version) is bundled with Roam BT's Windows installer, unchanged:",
+            "usbip-win2 $($lock.version) is bundled with Blueteeth's Windows installer, unchanged:",
             "the signed installer $($lock.url)",
             "(SHA-256 $($lock.sha256)).",
             '',
             "Source code of this exact version: $($lock.source)",
-            "Licence: $($lock.licence), reproduced below. Roam BT itself is MIT licensed.",
+            "Licence: $($lock.licence), reproduced below. Blueteeth itself is MIT licensed.",
             '',
             (Get-Content -Raw (Join-Path $Repo 'packaging\windows\usbip-win2-LICENSE.txt'))
         ) -join "`r`n"
@@ -290,9 +290,9 @@ if ($SkipInstaller) {
             $ok = Invoke-Logged (Join-Path $Logs 'installer.log') $Repo $iscc @(
                 '/Q', "/DAppVersion=$Version", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
                 "/DUsbipSetup=$usbip", "/DUsbipVersion=$($lock.version)", "/DUsbipSha256=$($lock.sha256)",
-                (Join-Path $Repo 'packaging\windows\roambt.iss'))
+                (Join-Path $Repo 'packaging\windows\blueteeth.iss'))
         }
-        $Setup = Join-Path $OutDir "RoamBT-$Version-setup.exe"
+        $Setup = Join-Path $OutDir "Blueteeth-$Version-setup.exe"
         $Results['installer'] = if ($ok -and (Test-Path $Setup)) { "ok: $Setup" } else { 'FAILED (logs\installer.log)' }
         if (-not ($ok -and (Test-Path $Setup))) { $Setup = $null }
     }
@@ -307,14 +307,14 @@ Set-Content -Encoding ascii (Join-Path $OutDir 'SHA256SUMS.txt') $sums
 $manifest = [ordered]@{
     version          = $Version
     notes_url        = ''
-    service_sha256   = (Get-FileHash -Algorithm SHA256 (Join-Path $Stage 'roambt-service.exe')).Hash.ToLower()
+    service_sha256   = (Get-FileHash -Algorithm SHA256 (Join-Path $Stage 'blueteeth-service.exe')).Hash.ToLower()
     firmware_version = $FirmwareVersion
 }
 $manifest | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $OutDir 'release-manifest.json')
 
 # --- Summary ----------------------------------------------------------------------------
 Write-Host ''
-Write-Host "Roam BT $Version, firmware $FirmwareVersion"
+Write-Host "Blueteeth $Version, firmware $FirmwareVersion"
 foreach ($key in $Results.Keys) { Write-Host ('  {0,-18} {1}' -f $key, $Results[$key]) }
 Write-Host "  output             $OutDir"
 Write-Host '  next               fill in notes_url in release-manifest.json and sign it (docs/releases.md);'

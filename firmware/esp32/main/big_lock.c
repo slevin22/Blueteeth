@@ -10,15 +10,15 @@
 
 #include "lwip/tcpip.h"
 
-void roambt_big_lock(void);
-void roambt_big_unlock(void);
+void blueteeth_big_lock(void);
+void blueteeth_big_unlock(void);
 
-void roambt_big_lock(void)
+void blueteeth_big_lock(void)
 {
     LOCK_TCPIP_CORE();
 }
 
-void roambt_big_unlock(void)
+void blueteeth_big_unlock(void)
 {
     UNLOCK_TCPIP_CORE();
 }

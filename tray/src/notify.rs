@@ -18,7 +18,7 @@
 //! - A device that signs in to the window from the network (the state's
 //!   `lan.sessions`, docs/lan-window.md) is shown at every level but off,
 //!   so the owner notices one that wasn't theirs.
-//! - A newer Roam BT found by the service's once-a-day check (the state's
+//! - A newer Blueteeth found by the service's once-a-day check (the state's
 //!   `update.available`, docs/releases.md) is shown once per version, at
 //!   every level but off.
 
@@ -123,14 +123,14 @@ pub struct LanDetail {
     pub sessions: Vec<LanSession>,
 }
 
-/// A newer Roam BT the service found (`update.available` in the state).
+/// A newer Blueteeth the service found (`update.available` in the state).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Available {
     /// Its version, as `1.2.3`.
     pub version: String,
 }
 
-/// The service's look for new versions of Roam BT.
+/// The service's look for new versions of Blueteeth.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct UpdateDetail {
     /// A newer version, verified; none when there isn't one or the check
@@ -149,7 +149,7 @@ pub struct Detail {
     /// Devices signed in from the network (a service without it: none).
     #[serde(default)]
     pub lan: LanDetail,
-    /// A newer Roam BT (a service without the check: none).
+    /// A newer Blueteeth (a service without the check: none).
     #[serde(default)]
     pub update: UpdateDetail,
 }
@@ -297,7 +297,7 @@ fn sign_in_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
         }
         out.push(notice(
             &format!("lan:{}", session.id),
-            "A device signed in to Roam BT".to_owned(),
+            "A device signed in to Blueteeth".to_owned(),
             format!(
                 "{} at {}. If that wasn't you, remove it on the Network page.",
                 session.agent, session.ip
@@ -306,7 +306,7 @@ fn sign_in_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     }
 }
 
-/// A newer Roam BT than at the last poll.
+/// A newer Blueteeth than at the last poll.
 fn update_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     let Some(available) = &next.update.available else {
         return;
@@ -316,8 +316,8 @@ fn update_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     }
     out.push(notice(
         "update",
-        format!("Roam BT {} is available", available.version),
-        "Home in the Roam BT window says what's new.".to_owned(),
+        format!("Blueteeth {} is available", available.version),
+        "Home in the Blueteeth window says what's new.".to_owned(),
     ));
 }
 
@@ -348,7 +348,7 @@ fn tidy(notices: Vec<Notice>, shown: &mut BTreeMap<String, Instant>, now: Instan
         lines.push(format!("and {more} more"));
         kept = vec![Notice {
             source: SERVICE_KEY.to_owned(),
-            title: format!("Roam BT: {} changes", kept.len()),
+            title: format!("Blueteeth: {} changes", kept.len()),
             body: lines.join("\n"),
         }];
     }
@@ -382,7 +382,7 @@ impl Notifier {
                 }
                 let stopped = notice(
                     SERVICE_KEY,
-                    "The Roam BT service stopped answering".to_owned(),
+                    "The Blueteeth service stopped answering".to_owned(),
                     "Devices can't connect until it runs again.".to_owned(),
                 );
                 return tidy(vec![stopped], &mut self.shown, now);
@@ -690,7 +690,10 @@ mod tests {
         );
         assert!(n.observe(Poll::Unreachable, rules, at(10)).is_empty());
         let stopped = n.observe(Poll::Unreachable, rules, at(12));
-        assert_eq!(titles(&stopped), ["The Roam BT service stopped answering"]);
+        assert_eq!(
+            titles(&stopped),
+            ["The Blueteeth service stopped answering"]
+        );
         assert!(n.observe(Poll::Unreachable, rules, at(14)).is_empty());
         assert!(n.observe(Poll::Unreachable, rules, at(100)).is_empty());
     }
@@ -791,7 +794,7 @@ mod tests {
             d
         };
         let shown = diff(&many(true), &many(false), ALL);
-        assert_eq!(titles(&shown), ["Roam BT: 5 changes"]);
+        assert_eq!(titles(&shown), ["Blueteeth: 5 changes"]);
         assert_eq!(
             shown[0].body,
             "Pad D0 disconnected\nPad D1 disconnected\nand 3 more"
@@ -812,7 +815,7 @@ mod tests {
             battery_warning: 0,
         };
         let shown = diff(&before, &after, problems);
-        assert_eq!(titles(&shown), ["A device signed in to Roam BT"]);
+        assert_eq!(titles(&shown), ["A device signed in to Blueteeth"]);
         assert!(shown[0].body.contains("Safari on iPhone at 192.168.1.30"));
         // Already signed in: nothing new.
         assert!(diff(&after, &after, problems).is_empty());
@@ -827,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_roambt_is_shown_once_unless_off() {
+    fn a_newer_blueteeth_is_shown_once_unless_off() {
         let before = base();
         let mut after = base();
         after.update.available = Some(Available {
@@ -839,7 +842,7 @@ mod tests {
         };
         assert_eq!(
             titles(&diff(&before, &after, problems)),
-            ["Roam BT 1.2.0 is available"]
+            ["Blueteeth 1.2.0 is available"]
         );
         // The same version again: nothing new.
         assert!(diff(&after, &after, problems).is_empty());

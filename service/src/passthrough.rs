@@ -109,9 +109,9 @@ pub(crate) fn product_name(dev: &DevConnected) -> String {
         return dev.name.clone();
     }
     match dev.transport {
-        Transport::Classic => "Bluetooth device (Roam BT)".to_owned(),
-        Transport::Le => "Bluetooth LE device (Roam BT)".to_owned(),
-        Transport::Other(_) => "Roam BT device".to_owned(),
+        Transport::Classic => "Bluetooth device (Blueteeth)".to_owned(),
+        Transport::Le => "Bluetooth LE device (Blueteeth)".to_owned(),
+        Transport::Other(_) => "Blueteeth device".to_owned(),
     }
 }
 
@@ -167,7 +167,7 @@ pub fn build(
             serial_index: 3,
         },
         configuration,
-        strings: vec!["Roam BT".into(), product_name(dev), serial(dev)],
+        strings: vec!["Blueteeth".into(), product_name(dev), serial(dev)],
         report_descriptors: vec![(0, dev.descriptor.clone())],
     };
     let handler = PassthroughHandler {
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn names_and_serial_come_from_the_device() {
         let dev = keyboard();
-        assert_eq!(product_name(&dev), "Bluetooth device (Roam BT)");
+        assert_eq!(product_name(&dev), "Bluetooth device (Blueteeth)");
         assert_eq!(serial(&dev), "B4EE2500002A");
         let named = DevConnected {
             name: "TH80".into(),

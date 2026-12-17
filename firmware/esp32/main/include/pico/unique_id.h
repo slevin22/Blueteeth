@@ -1,8 +1,8 @@
 // ESP32 stand-in for the Pico SDK's pico/unique_id.h. The node's serial is
 // E532 then the chip's factory MAC (16 hex digits, like a Pico's): unique,
 // stable across flashing, and plainly an ESP32 in the window.
-#ifndef ROAMBT_ESP32_PICO_UNIQUE_ID_H
-#define ROAMBT_ESP32_PICO_UNIQUE_ID_H
+#ifndef BLUETEETH_ESP32_PICO_UNIQUE_ID_H
+#define BLUETEETH_ESP32_PICO_UNIQUE_ID_H
 
 #include <stddef.h>
 #include <stdint.h>

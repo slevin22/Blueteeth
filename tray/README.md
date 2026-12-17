@@ -1,6 +1,6 @@
-# Roam BT tray icon
+# Blueteeth tray icon
 
-A small program that puts a Roam BT icon in the Windows notification area. It shows
+A small program that puts a Blueteeth icon in the Windows notification area. It shows
 whether the service is running and what is connected, and opens the service's local
 web page, which is where everything else happens (plan §4.2).
 
@@ -13,7 +13,7 @@ only reads the service's status; quitting it leaves the service running.
 Windows, from this folder:
 
 ```powershell
-$env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\roambt\tray-target"
+$env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cache\blueteeth\tray-target"
 cargo run -- --demo
 ```
 
@@ -37,18 +37,18 @@ says it in words.
 | Checking (just started) | Faint grey ring |
 | Service not running, or no node plugged in | Red ring with a gap at the top right |
 
-**Left or right click** shows the menu. **Double click** opens the Roam BT window, the
-same as the menu's "Open Roam BT":
+**Left or right click** shows the menu. **Double click** opens the Blueteeth window, the
+same as the menu's "Open Blueteeth":
 
 ```text
-Roam BT: 2 devices connected
+Blueteeth: 2 devices connected
 ──────────
 Devices  ▸   Xbox Wireless Controller: connected through Node A
              TH80 keyboard: not connected
 Nodes    ▸   Node A: plugged in, 2 devices
              Node B: not plugged in
 ──────────
-Open Roam BT
+Open Blueteeth
 Add device…
 ──────────
 ✓ Start tray icon with Windows
@@ -56,7 +56,7 @@ Quit tray icon
 ```
 
 When the service isn't answering, the same items stay in the same places, greyed out,
-with the reason: "Open Roam BT (service not running)".
+with the reason: "Open Blueteeth (service not running)".
 
 ## Status API (draft)
 
@@ -88,14 +88,14 @@ General settings (see `docs/gui-plan.md` §5.7):
 | Setting | What the tray does |
 |---|---|
 | Start with Windows | Adds or removes its sign-in entry (its own menu item does the same) |
-| Open the window when it starts | Once per start, when the service first answers; "first run" uses `%LOCALAPPDATA%\RoamBT\tray-first-run-done` |
-| Window opens in | Open Roam BT, Add device… and double click use Edge `--app`, or the default browser |
+| Open the window when it starts | Once per start, when the service first answers; "first run" uses `%LOCALAPPDATA%\Blueteeth\tray-first-run-done` |
+| Window opens in | Open Blueteeth, Add device… and double click use Edge `--app`, or the default browser |
 | Notifications | Windows toasts for changes between polls (`src/notify.rs`); while on, it also reads `GET /api/v1/state` |
 
 Toasts are shown through Windows PowerShell (part of Windows), so the tray needs no extra
 crate and no unsafe code. The text reaches PowerShell in environment variables, never in
-the script. The first toast registers the name "Roam BT" under
-`HKCU\Software\Classes\AppUserModelId\RoamBT.Tray`, which Windows needs before it shows
+the script. The first toast registers the name "Blueteeth" under
+`HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray`, which Windows needs before it shows
 toasts from a program that isn't installed from the Store.
 
 ## Not done yet

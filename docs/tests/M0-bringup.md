@@ -14,9 +14,9 @@ is plugged into the PC it runs on.
 
 1. Build: in the project's `firmware` folder, run `cmake --preset pimoroni`
    and then `cmake --build --preset pimoroni`. The image is
-   `%USERPROFILE%\.cache\roambt\firmware\pimoroni\roambt_m0.uf2`.
+   `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_m0.uf2`.
 2. Flash: hold **BOOTSEL**, plug the board in, then release. A drive called
-   `RP2350` appears. Copy `roambt_m0.uf2` onto it. The drive disappears and
+   `RP2350` appears. Copy `blueteeth_m0.uf2` onto it. The drive disappears and
    the board restarts.
 3. **Expected:** the board's LED blinks, on for half a second and off for half
    a second.
@@ -31,9 +31,9 @@ is plugged into the PC it runs on.
    ```
 
    The HCI dump is now off by default. It is a debug option
-   (`-DROAMBT_DEBUG_HCI_DUMP=ON`) because it prints keys.
+   (`-DBLUETEETH_DEBUG_HCI_DUMP=ON`) because it prints keys.
 
-A board already running Roam BT firmware can be flashed without BOOTSEL:
+A board already running Blueteeth firmware can be flashed without BOOTSEL:
 `picotool load -x <file>.uf2 -t uf2 --ser <unique ID> -f`.
 
 ## Pass

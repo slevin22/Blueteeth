@@ -4,8 +4,8 @@
 //!
 //! The settings' `advanced.log_detail` adds the service's debug lines
 //! (`detailed`) at once, and `advanced.keep_logs_days` writes every kept
-//! line to a daily file, `roambt-YYYY-MM-DD.log` (UTC dates) under
-//! `%ProgramData%\RoamBT\logs\`, deleting files older than that many days
+//! line to a daily file, `blueteeth-YYYY-MM-DD.log` (UTC dates) under
+//! `%ProgramData%\Blueteeth\logs\`, deleting files older than that many days
 //! (0: no files). Nothing the service logs at any level carries keys,
 //! passwords or the window token: their types print without them.
 //!
@@ -39,13 +39,13 @@ use super::time::{civil_from_days, rfc3339};
 /// Lines kept.
 pub const CAPACITY: usize = 500;
 
-/// Lines from targets starting with this are kept (the library `roambt`
-/// and the binary `roambt_service`).
-const TARGET_PREFIX: &str = "roambt";
+/// Lines from targets starting with this are kept (the library `blueteeth`
+/// and the binary `blueteeth_service`).
+const TARGET_PREFIX: &str = "blueteeth";
 
-/// The daily files' names start with one of these: `roambt-`, or `roamba-`
-/// from before the rename to Roam BT (docs/rename.md), still pruned.
-const FILE_PREFIXES: [&str; 2] = ["roambt-", "roamba-"];
+/// The daily files' names start with one of these: `blueteeth-`, or `roamba-`
+/// from before the rename to Blueteeth (docs/rename.md), still pruned.
+const FILE_PREFIXES: [&str; 3] = ["blueteeth-", "roambt-", "roamba-"];
 
 // =============================================================================
 // Types
@@ -228,7 +228,7 @@ impl LogRing {
 
 impl Capture {
     /// Installs the logger for the process: `RUST_LOG` chooses what is
-    /// written (default `info`), and the ring gets `roambt` info and above.
+    /// written (default `info`), and the ring gets `blueteeth` info and above.
     ///
     /// # Errors
     /// If a logger is already installed.
@@ -385,10 +385,10 @@ fn today() -> i64 {
     day_of(SystemTime::now())
 }
 
-/// The daily file's name: `roambt-2026-12-16.log`.
+/// The daily file's name: `blueteeth-2026-12-16.log`.
 fn file_name(day: i64) -> String {
     let (year, month, date) = civil_from_days(day);
-    format!("roambt-{year:04}-{month:02}-{date:02}.log")
+    format!("blueteeth-{year:04}-{month:02}-{date:02}.log")
 }
 
 /// Deletes daily files in `dir` older than `keep_days` days before `day`
@@ -398,15 +398,20 @@ fn prune(dir: &Path, day: i64, keep_days: u16) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let oldest_kept = file_name(day - i64::from(keep_days.max(1)) + 1);
+    // The `YYYY-MM-DD` of a daily file, whichever name it has.
+    let date = |name: &str| {
+        let rest = FILE_PREFIXES.iter().find_map(|p| name.strip_prefix(p))?;
+        let date = rest.strip_suffix(".log")?;
+        let digits = |b: u8| b.is_ascii_digit() || b == b'-';
+        (date.len() == 10 && date.bytes().all(digits)).then(|| date.to_owned())
+    };
+    let Some(oldest_kept) = date(&file_name(day - i64::from(keep_days.max(1)) + 1)) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let daily = name.len() == oldest_kept.len()
-            && FILE_PREFIXES.iter().any(|p| name.starts_with(p))
-            && name.ends_with(".log");
-        // Same-length ISO dates (after a same-length prefix) sort as text.
-        let date = |n: &str| n.get(FILE_PREFIXES[0].len()..).map(str::to_owned);
-        if daily && date(&name) < date(&oldest_kept) {
+        // ISO dates sort as text.
+        if date(&name).is_some_and(|d| d < oldest_kept) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -432,7 +437,7 @@ mod tests {
         assert_eq!(node_serial("node 2307AB"), Some("2307AB"));
         assert_eq!(node_serial("nodes are scanned"), None);
         assert_eq!(node_serial("node : odd"), None);
-        assert_eq!(node_serial("Roam BT service running"), None);
+        assert_eq!(node_serial("Blueteeth service running"), None);
     }
 
     #[test]
@@ -473,18 +478,20 @@ mod tests {
 
     #[test]
     fn daily_files_are_written_and_old_ones_deleted() {
-        let dir = std::env::temp_dir().join(format!("roambt-logs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-logs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(file_name(20_438), "roambt-2025-12-16.log");
+        assert_eq!(file_name(20_438), "blueteeth-2025-12-16.log");
         let day = today();
         for d in day - 9..day {
             fs::write(dir.join(file_name(d)), "old\n").unwrap();
         }
         fs::write(dir.join("notes.txt"), "mine").unwrap();
         // Files from before the rename are pruned by the same rule.
-        let old_name = |d: i64| file_name(d).replacen("roambt-", "roamba-", 1);
+        let old_name = |d: i64| file_name(d).replacen("blueteeth-", "roamba-", 1);
         fs::write(dir.join(old_name(day - 9)), "old\n").unwrap();
+        let newer_name = file_name(day - 8).replacen("blueteeth-", "roambt-", 1);
+        fs::write(dir.join(newer_name), "old\n").unwrap();
         fs::write(dir.join(old_name(day - 1)), "old\n").unwrap();
         let ring = LogRing::default();
         // Configuring prunes at once.
@@ -535,7 +542,8 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "node A: Evil\\nnode B: forged");
 
-        let dir = std::env::temp_dir().join(format!("roambt-logs-escape-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("blueteeth-logs-escape-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         ring.configure(false, 1, Some(dir.clone()));
         let at = SystemTime::now();
@@ -554,7 +562,7 @@ mod tests {
         let ring = LogRing::default();
         let debug = Metadata::builder()
             .level(Level::Debug)
-            .target("roambt::profile")
+            .target("blueteeth::profile")
             .build();
         let other = Metadata::builder()
             .level(Level::Info)

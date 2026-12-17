@@ -16,9 +16,9 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::Duration;
 
+use blueteeth::demo_devices::{self, CircleMotion};
+use blueteeth::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 use log::{error, info};
-use roambt::demo_devices::{self, CircleMotion};
-use roambt::server::{DeviceHandle, Server, DEFAULT_ADDRESS};
 
 // =============================================================================
 // Constants

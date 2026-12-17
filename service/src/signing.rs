@@ -2,8 +2,8 @@
 //!
 //! This PC has one firmware signing key pair (ECDSA P-256), made once:
 //!
-//! - the private key in `%LOCALAPPDATA%\RoamBT\signing\firmware-signing.key`
-//!   (`~/.local/share/roambt/signing/` elsewhere): the 32-byte scalar, in a
+//! - the private key in `%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.key`
+//!   (`~/.local/share/blueteeth/signing/` elsewhere): the 32-byte scalar, in a
 //!   folder only this user can use. Never replaced once made, never logged.
 //! - the public key beside it, `firmware-signing.pub`, as text: the SEC1
 //!   uncompressed point (65 bytes, `04‖X‖Y`) in hex. A copy goes into
@@ -61,7 +61,7 @@ pub const KEY_FILE: &str = "firmware-signing.key";
 pub const PUBLIC_FILE: &str = "firmware-signing.pub";
 
 /// How to make the key, as the window and errors say it.
-pub const MAKE_COMMAND: &str = "roambt-service --make-signing-key";
+pub const MAKE_COMMAND: &str = "blueteeth-service --make-signing-key";
 
 // =============================================================================
 // Types
@@ -205,16 +205,16 @@ pub fn verify(
         .is_ok()
 }
 
-/// The key's folder: `%LOCALAPPDATA%\RoamBT\signing` on Windows,
-/// `~/.local/share/roambt/signing` elsewhere.
+/// The key's folder: `%LOCALAPPDATA%\Blueteeth\signing` on Windows,
+/// `~/.local/share/blueteeth/signing` elsewhere.
 #[must_use]
 pub fn default_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(base).join("RoamBT").join("signing"))
+        Some(PathBuf::from(base).join("Blueteeth").join("signing"))
     } else {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(home).join(".local/share/roambt/signing"))
+        Some(PathBuf::from(home).join(".local/share/blueteeth/signing"))
     }
 }
 
@@ -308,7 +308,7 @@ pub fn create(dir: &Path) -> Result<Created, SigningError> {
 pub fn public_text(public: &[u8; 65]) -> String {
     let hex: String = public.iter().map(|b| format!("{b:02x}")).collect();
     format!(
-        "# Roam BT firmware signing public key: ECDSA P-256, SEC1 uncompressed, hex.\n\
+        "# Blueteeth firmware signing public key: ECDSA P-256, SEC1 uncompressed, hex.\n\
          # Made by `{MAKE_COMMAND}`; the firmware build embeds it (docs/ota.md §9).\n\
          {hex}\n"
     )
@@ -385,7 +385,7 @@ mod tests {
 
     fn temporary_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("roambt-signing-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("blueteeth-signing-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

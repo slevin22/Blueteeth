@@ -34,28 +34,31 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The tray's entry under [`RUN_KEY`].
 #[cfg(target_os = "windows")]
-const RUN_VALUE: &str = "Roam BT tray";
+const RUN_VALUE: &str = "Blueteeth tray";
 
-/// The tray's entry under [`RUN_KEY`] before the rename to Roam BT
+/// The tray's entry under [`RUN_KEY`] before the rename to Blueteeth
 /// (docs/rename.md): moved to [`RUN_VALUE`], and removed whenever that is
 /// written or removed.
 #[cfg(target_os = "windows")]
-const OLD_RUN_VALUE: &str = "Roamba tray";
+const OLD_RUN_VALUES: [&str; 2] = ["Roam BT tray", "Roamba tray"];
 
 /// The name notifications are shown under. Windows shows toasts only for a
 /// known app ID; an unpackaged program makes one known by naming it here,
 /// for this user only.
 #[cfg(target_os = "windows")]
-const APP_ID: &str = "RoamBT.Tray";
+const APP_ID: &str = "Blueteeth.Tray";
 
 /// Where [`APP_ID`] is described to Windows.
 #[cfg(target_os = "windows")]
-const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\RoamBT.Tray";
+const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray";
 
 /// The app ID's key from before the rename (docs/rename.md), removed at
 /// start by [`remove_old_app_id`].
 #[cfg(target_os = "windows")]
-const OLD_APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Roamba.Tray";
+const OLD_APP_ID_KEYS: [&str; 2] = [
+    r"HKCU\Software\Classes\AppUserModelId\RoamBT.Tray",
+    r"HKCU\Software\Classes\AppUserModelId\Roamba.Tray",
+];
 
 /// Starts a console program without a console window flashing up.
 #[cfg(target_os = "windows")]
@@ -63,7 +66,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The XDG autostart entry's file name, the same in the package's system
 /// folder and the user's.
-pub const AUTOSTART_FILE: &str = "roambt-tray.desktop";
+pub const AUTOSTART_FILE: &str = "blueteeth-tray.desktop";
 
 /// Where the package puts the autostart entry for every user.
 pub const SYSTEM_AUTOSTART_DIR: &str = "/etc/xdg/autostart";
@@ -88,8 +91,8 @@ const TOAST_SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
 [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]; \
 $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
 $lines = $xml.GetElementsByTagName('text'); \
-[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:ROAMBT_TOAST_TITLE)); \
-[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:ROAMBT_TOAST_BODY)); \
+[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:BLUETEETH_TOAST_TITLE)); \
+[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:BLUETEETH_TOAST_BODY)); \
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)";
 
@@ -171,14 +174,14 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
 }
 
 /// The installed service beside the tray program `tray_exe`
-/// (`roambt-service.exe` in the same folder, as the installer lays them
+/// (`blueteeth-service.exe` in the same folder, as the installer lays them
 /// out).
 #[must_use]
 pub fn service_beside(tray_exe: &Path) -> PathBuf {
     tray_exe.with_file_name(if cfg!(target_os = "windows") {
-        "roambt-service.exe"
+        "blueteeth-service.exe"
     } else {
-        "roambt-service"
+        "blueteeth-service"
     })
 }
 
@@ -224,8 +227,8 @@ pub fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
 }
 
 /// The folder the service keeps its window token in and the tray its
-/// first-run file: `%LOCALAPPDATA%\RoamBT` on Windows,
-/// `~/.local/share/roambt` elsewhere (as the service); the old folder from
+/// first-run file: `%LOCALAPPDATA%\Blueteeth` on Windows,
+/// `~/.local/share/blueteeth` elsewhere (as the service); the old folder from
 /// before the rename while it hasn't moved yet ([`crate::rename`]). `None`
 /// without that variable.
 #[must_use]
@@ -270,9 +273,9 @@ pub fn autostart_entry(exe: &Path, enabled: bool) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let mut text = format!(
-        "[Desktop Entry]\nType=Application\nName=Roam BT tray\n\
-         Comment=Roam BT status in the notification area\nExec=\"{quoted}\"\n\
-         Icon=roambt\nTerminal=false\nNoDisplay=true\n\
+        "[Desktop Entry]\nType=Application\nName=Blueteeth tray\n\
+         Comment=Blueteeth status in the notification area\nExec=\"{quoted}\"\n\
+         Icon=blueteeth\nTerminal=false\nNoDisplay=true\n\
          X-GNOME-Autostart-enabled={enabled}\n"
     );
     if !enabled {
@@ -324,13 +327,17 @@ pub fn open_url(url: &str) -> io::Result<()> {
 pub fn remove_old_app_id() -> bool {
     #[cfg(target_os = "windows")]
     {
-        Command::new("reg.exe")
-            .args(["delete", OLD_APP_ID_KEY, "/f"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .is_ok_and(|status| status.success())
+        let mut any = false;
+        for key in OLD_APP_ID_KEYS {
+            any |= Command::new("reg.exe")
+                .args(["delete", key, "/f"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .is_ok_and(|status| status.success());
+        }
+        any
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -339,7 +346,7 @@ pub fn remove_old_app_id() -> bool {
 }
 
 /// Names the tray's app ID for Windows (once per run), so its toasts show
-/// as "Roam BT". Only this user's settings are touched.
+/// as "Blueteeth". Only this user's settings are touched.
 #[cfg(target_os = "windows")]
 fn register_app_id() -> bool {
     static DONE: OnceLock<bool> = OnceLock::new();
@@ -353,7 +360,7 @@ fn register_app_id() -> bool {
                 "/t",
                 "REG_SZ",
                 "/d",
-                "Roam BT",
+                "Blueteeth",
                 "/f",
             ])
             .stdout(Stdio::null())
@@ -391,8 +398,8 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
                 "-Command",
                 &TOAST_SCRIPT.replace("{APP_ID}", APP_ID),
             ])
-            .env("ROAMBT_TOAST_TITLE", title)
-            .env("ROAMBT_TOAST_BODY", body)
+            .env("BLUETEETH_TOAST_TITLE", title)
+            .env("BLUETEETH_TOAST_BODY", body)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -403,7 +410,13 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
     #[cfg(not(target_os = "windows"))]
     {
         Command::new("notify-send")
-            .args(["--app-name=Roam BT", "--icon=roambt", "--", title, body])
+            .args([
+                "--app-name=Blueteeth",
+                "--icon=blueteeth",
+                "--",
+                title,
+                body,
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -437,7 +450,7 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
-/// Moves the sign-in entry from its name before the rename to Roam BT
+/// Moves the sign-in entry from its name before the rename to Blueteeth
 /// (docs/rename.md) to the new one, keeping whether it is on. `Ok(true)`
 /// if there was one to move.
 ///
@@ -447,13 +460,15 @@ pub fn autostart_enabled() -> bool {
 pub fn migrate_autostart() -> io::Result<bool> {
     #[cfg(target_os = "windows")]
     {
-        let old = Command::new("reg.exe")
-            .args(["query", RUN_KEY, "/v", OLD_RUN_VALUE])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .is_ok_and(|status| status.success());
+        let old = OLD_RUN_VALUES.iter().any(|value| {
+            Command::new("reg.exe")
+                .args(["query", RUN_KEY, "/v", value])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .is_ok_and(|status| status.success())
+        });
         if !old {
             return Ok(false);
         }
@@ -469,15 +484,19 @@ pub fn migrate_autostart() -> io::Result<bool> {
         ) else {
             return Ok(false);
         };
-        let old = dir.join(crate::rename::OLD_AUTOSTART_FILE);
-        let Ok(text) = std::fs::read_to_string(&old) else {
-            return Ok(false);
-        };
-        if !dir.join(AUTOSTART_FILE).exists() {
-            set_autostart(autostart_entry_enabled(&text))?;
+        let mut any = false;
+        for name in crate::rename::OLD_AUTOSTART_FILES {
+            let old = dir.join(name);
+            let Ok(text) = std::fs::read_to_string(&old) else {
+                continue;
+            };
+            if !dir.join(AUTOSTART_FILE).exists() {
+                set_autostart(autostart_entry_enabled(&text))?;
+            }
+            std::fs::remove_file(old)?;
+            any = true;
         }
-        std::fs::remove_file(old)?;
-        Ok(true)
+        Ok(any)
     }
 }
 
@@ -504,13 +523,15 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()?;
-        // The old name's entry goes either way (it may not be there).
-        let _ = Command::new("reg.exe")
-            .args(["delete", RUN_KEY, "/v", OLD_RUN_VALUE, "/f"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        // The old names' entries go either way (they may not be there).
+        for value in OLD_RUN_VALUES {
+            let _ = Command::new("reg.exe")
+                .args(["delete", RUN_KEY, "/v", value, "/f"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
         if status.success() {
             Ok(())
         } else {
@@ -550,22 +571,22 @@ mod tests {
 
     #[test]
     fn the_service_is_looked_for_beside_the_tray() {
-        let service = service_beside(Path::new("app").join("roambt-tray.exe").as_path());
+        let service = service_beside(Path::new("app").join("blueteeth-tray.exe").as_path());
         let name = if cfg!(target_os = "windows") {
-            "roambt-service.exe"
+            "blueteeth-service.exe"
         } else {
-            "roambt-service"
+            "blueteeth-service"
         };
         assert_eq!(service, Path::new("app").join(name));
     }
 
     #[test]
     fn autostart_entries_start_or_hide() {
-        let on = autostart_entry(Path::new("/usr/bin/roambt-tray"), true);
+        let on = autostart_entry(Path::new("/usr/bin/blueteeth-tray"), true);
         assert!(on.starts_with("[Desktop Entry]\n"));
-        assert!(on.contains("Exec=\"/usr/bin/roambt-tray\"\n"));
+        assert!(on.contains("Exec=\"/usr/bin/blueteeth-tray\"\n"));
         assert!(autostart_entry_enabled(&on));
-        let off = autostart_entry(Path::new("/usr/bin/roambt-tray"), false);
+        let off = autostart_entry(Path::new("/usr/bin/blueteeth-tray"), false);
         assert!(off.contains("Hidden=true\n"));
         assert!(!autostart_entry_enabled(&off));
         let odd = autostart_entry(Path::new("/opt/a \"b\""), true);
@@ -574,7 +595,7 @@ mod tests {
 
     #[test]
     fn the_users_autostart_entry_wins_over_the_packages() {
-        let on = "[Desktop Entry]\nExec=roambt-tray\n";
+        let on = "[Desktop Entry]\nExec=blueteeth-tray\n";
         let off = "[Desktop Entry]\nHidden=true\n";
         assert!(xdg_autostart_enabled(None, Some(on)));
         assert!(!xdg_autostart_enabled(Some(off), Some(on)));
@@ -602,7 +623,7 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)] // tests fail loudly by design
     fn programs_are_found_on_the_path() {
-        let dir = std::env::temp_dir().join(format!("roambt-path-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blueteeth-path-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("chromium"), "").unwrap();
         let path = std::env::join_paths([PathBuf::from("nowhere"), dir.clone()]).unwrap();

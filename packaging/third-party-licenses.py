@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes THIRD-PARTY-LICENSES.txt for a Roam BT release (docs/packaging.md):
+"""Writes THIRD-PARTY-LICENSES.txt for a Blueteeth release (docs/packaging.md):
 every crate compiled into the given programs for the given target, with its
 licence expression and the licence files the crate ships.
 
@@ -67,9 +67,9 @@ def main():
             all_crates[(name, version)] = (licence, folder)
 
     with open(args.out, "w", encoding="utf-8", newline="\n") as out:
-        out.write("Roam BT: licences of the third-party crates built into it\n")
+        out.write("Blueteeth: licences of the third-party crates built into it\n")
         out.write(f"Target: {args.target}; {len(all_crates)} crates.\n")
-        out.write("Roam BT itself: see LICENSE.txt.\n\n")
+        out.write("Blueteeth itself: see LICENSE.txt.\n\n")
         for (name, version), (licence, folder) in sorted(all_crates.items()):
             out.write("=" * 78 + "\n")
             out.write(f"{name} {version}\nLicence: {licence}\n")

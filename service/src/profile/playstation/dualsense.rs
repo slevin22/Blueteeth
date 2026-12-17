@@ -27,7 +27,7 @@
 //!   are never forwarded: 0x0A would re-pair the pad, 0xF4/0xF5 are firmware
 //!   updates, and 0x08 would turn the Bluetooth link off.
 //!
-//! The report descriptor is Roam BT's own, with the real one's report IDs
+//! The report descriptor is Blueteeth's own, with the real one's report IDs
 //! and sizes.
 //!
 //! **As an Xbox 360 controller** ([`build_xbox360`]): the same input
@@ -150,7 +150,7 @@ const IDENTIFY_LEDS: u8 = 0x1F;
 /// Feature writes dropped with a log line: pairing, firmware update.
 const NEVER_FORWARDED: [u8; 3] = [0x0A, 0xF4, 0xF5];
 
-/// Roam BT's DualSense report descriptor: report 0x01 laid out as the USB
+/// Blueteeth's DualSense report descriptor: report 0x01 laid out as the USB
 /// DualSense's (sticks and triggers, counter, hat, 15 buttons, then the
 /// rest as vendor data), output 0x02, and the feature reports PC software
 /// reads or writes.
@@ -285,7 +285,7 @@ pub fn build(
         },
         configuration,
         strings: vec![
-            "Roam BT".into(),
+            "Blueteeth".into(),
             passthrough::product_name(dev),
             passthrough::serial(dev),
         ],
@@ -316,9 +316,9 @@ pub fn build_xbox360(
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let shared = new_shared(dev, outputs, tuning);
     let product = if dev.product_id == EDGE {
-        "DualSense Edge (Roam BT)"
+        "DualSense Edge (Blueteeth)"
     } else {
-        "DualSense (Roam BT)"
+        "DualSense (Blueteeth)"
     };
     let handler = XboxHandler {
         shared: shared.clone(),

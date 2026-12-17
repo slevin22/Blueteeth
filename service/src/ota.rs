@@ -77,7 +77,7 @@ impl Deref for UpdateRequest {
 }
 
 /// The error shown when a node refuses an update's signature.
-pub const NOT_SIGNED: &str = "The update isn't signed by this PC's Roam BT key. This node's \
+pub const NOT_SIGNED: &str = "The update isn't signed by this PC's Blueteeth key. This node's \
      firmware was built with another PC's key (or none): flash it once over USB (a Pico by \
      BOOTSEL, an ESP32 from the Firmware page) with firmware built on this PC";
 
@@ -339,7 +339,7 @@ mod tests {
                 data: (0..size).map(|i| (i % 253) as u8).collect(),
                 sha256: [7; 32],
                 version: [0, 9, 1],
-                name: "roambt_m4".into(),
+                name: "blueteeth_m4".into(),
                 board: None,
                 family: crate::firmware::RP2350_ARM_S,
             }),
@@ -570,7 +570,7 @@ mod tests {
             t,
         );
         assert_eq!(a, vec![Action::Failed(NOT_SIGNED.into())]);
-        assert!(NOT_SIGNED.starts_with("The update isn't signed by this PC's Roam BT key"));
+        assert!(NOT_SIGNED.starts_with("The update isn't signed by this PC's Blueteeth key"));
 
         let (mut u, _) = Updater::start(image(100), t);
         let a = u.on_message(
