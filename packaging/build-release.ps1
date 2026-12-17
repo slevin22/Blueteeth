@@ -10,8 +10,12 @@ Where everything goes. Default: %USERPROFILE%\.cache\roambt\dist\<version>
 (outside the synced folder).
 
 .PARAMETER AllowMissingBoards
-Finish with success even if Pico 2 W or Pico W firmware didn't build (they
-are still reported). The Pimoroni board must always build.
+Finish with success even if Pico 2 W, Pico W or ESP32 firmware didn't build
+(they are still reported). The Pimoroni board must always build.
+
+.PARAMETER IdfPath
+ESP-IDF v5.5, for the ESP32 boards (docs/esp32.md). Default: $env:IDF_PATH,
+else %USERPROFILE%\esp\esp-idf.
 
 .PARAMETER SkipFirmware
 Don't build firmware (the installer then has none).
@@ -26,6 +30,7 @@ packaging\build-release.ps1 -OutDir C:\temp\dist
 param(
     [string]$OutDir,
     [switch]$AllowMissingBoards,
+    [string]$IdfPath,
     [switch]$SkipFirmware,
     [switch]$SkipInstaller
 )
@@ -35,6 +40,7 @@ Set-StrictMode -Version Latest
 
 $Repo = Split-Path -Parent $PSScriptRoot
 $Boards = @('pimoroni', 'pico2_w', 'pico_w')   # firmware/CMakePresets.json
+$EspBoards = @('atom_u')                       # firmware/esp32/main/boards.h
 $Results = [ordered]@{}
 
 function Get-CrateVersion([string]$Manifest) {
@@ -196,6 +202,43 @@ if ($SkipFirmware) {
             $MissingBoards += $board
         }
     }
+    # ESP32 boards: an ESP-IDF build each; the app image plus what the
+    # Firmware page flashes a new board with (flasher_args.json and the
+    # files it names: bootloader, partition table, update data).
+    if (-not $IdfPath) { $IdfPath = if ($env:IDF_PATH) { $env:IDF_PATH } else { Join-Path $env:USERPROFILE 'esp\esp-idf' } }
+    $export = Join-Path $IdfPath 'export.ps1'
+    foreach ($board in $EspBoards) {
+        $folder = "esp32_$board"
+        Write-Host "building firmware: $folder..."
+        $log = Join-Path $Logs "firmware-$folder.log"
+        $build = Join-Path $env:USERPROFILE ".cache\roambt\firmware\$folder"
+        $ok = $false
+        $why = 'did not build'
+        if (-not (Test-Path $export)) {
+            $why = "ESP-IDF not found at $IdfPath (pass -IdfPath)"
+        } else {
+            # In its own PowerShell, so ESP-IDF's environment stays there.
+            $command = ". '$export' *> `$null; idf.py -B '$build' -DROAMBT_ESP32_BOARD=$board build"
+            $ok = Invoke-Logged $log (Join-Path $Repo 'firmware\esp32') 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command)
+        }
+        $flasherArgs = Join-Path $build 'flasher_args.json'
+        if ($ok -and (Test-Path $flasherArgs)) {
+            $dest = Join-Path $FirmwareOut $folder
+            New-Item -ItemType Directory -Force $dest | Out-Null
+            Copy-Item $flasherArgs $dest
+            $files = (Get-Content -Raw $flasherArgs | ConvertFrom-Json).flash_files.PSObject.Properties.Value
+            foreach ($file in $files) {
+                $target = Join-Path $dest $file
+                New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+                Copy-Item (Join-Path $build $file) $target
+            }
+            $Results["firmware $folder"] = 'ok'
+        } else {
+            if ($ok) { $why = 'built, but no flasher_args.json' }
+            $Results["firmware $folder"] = "FAILED: $why (logs\firmware-$folder.log)"
+            $MissingBoards += $folder
+        }
+    }
     if (Test-Path $FirmwareOut) { Copy-Item -Recurse $FirmwareOut (Join-Path $Stage 'firmware') }
 }
 
@@ -256,7 +299,7 @@ if ($SkipInstaller) {
 }
 
 # --- Checksums and the manifest draft -------------------------------------------------
-$sums = Get-ChildItem -Recurse -File $Stage, $OutDir -Include *.exe, *.uf2 |
+$sums = Get-ChildItem -Recurse -File $Stage, $OutDir -Include *.exe, *.uf2, *.bin |
     Where-Object { $_.FullName -notlike "$Logs*" } |
     Sort-Object FullName -Unique |
     ForEach-Object { '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower(), $_.FullName.Substring($OutDir.Length + 1).Replace('\', '/') }

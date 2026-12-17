@@ -80,7 +80,9 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   - Size: the setup is about 30 MB, of which usbip-win2's is 25 MB (stored as is).
 - **Firmware**: every board's UF2 files the release built go to `firmware\<board>\` beside the
   service; the Firmware page offers `firmware\pimoroni\roambt_m4.uf2` when no development build
-  exists.
+  exists. ESP32 boards get `firmware\esp32_<board>\`: the app image (`roambt_esp32_<board>.bin`,
+  for updates) plus `flasher_args.json` and the files it names (bootloader, partition table,
+  update data), which the Firmware page writes to a new board (`docs/esp32.md`).
 - **Shortcuts**: Start menu "Roam BT" runs `roambt-tray.exe --open` (opens the window) and "Roam BT
   tray". The uninstaller stops both programs, removes the `Run` value and the program folder;
   settings and keys in `%ProgramData%\RoamBT` and `%LOCALAPPDATA%\RoamBT` stay (as with the
@@ -108,7 +110,7 @@ and the distribution's own tools compute the library dependencies.
 | `roambt-usbip@.service`, `roambt-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/roambt/` | attaching as root (below) |
 | `50-roambt-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the active local user start/stop that unit only |
 | `modules-load.conf` | `/usr/lib/modules-load.d/roambt.conf` | loads `vhci-hcd` at boot |
-| `70-roambt.rules` | `/usr/lib/udev/rules.d/` | `uaccess` on the nodes (1209:0002), so the user's service can open them |
+| `70-roambt.rules` | `/usr/lib/udev/rules.d/` | `uaccess` on the nodes (1209:0002) and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), so the user's service can open them without joining `dialout` |
 | `roambt.desktop` | `/usr/share/applications/` | app menu "Roam BT": `roambt-tray --open` |
 | `roambt-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
 | brand mark | `/usr/share/icons/hicolor/scalable/apps/roambt.svg` | |
@@ -151,7 +153,8 @@ installed (else `xdg-open`), notifications use `notify-send`, start at sign-in i
 
 1. On Windows: `packaging\build-release.ps1 [-OutDir <dir>]` (default
    `%USERPROFILE%\.cache\roambt\dist\<version>`, outside the synced folder): release service and
-   tray, firmware for every board (`pimoroni`, `pico2_w`, `pico_w`; a board that fails to build is
+   tray, firmware for every board (`pimoroni`, `pico2_w`, `pico_w`, and `esp32_atom_u` with ESP-IDF
+   v5.5 from `-IdfPath`, `IDF_PATH` or `%USERPROFILE%\esp\esp-idf`; a board that fails to build is
    reported in the summary, the rest go on), the installer, `SHA256SUMS.txt`, and an unsigned
    `release-manifest.json` draft. Needs Inno Setup 6 (per user:
    `winget install JRSoftware.InnoSetup --scope user`).

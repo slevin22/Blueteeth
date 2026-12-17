@@ -3,3 +3,12 @@
 # interface and update the firmware. `uaccess` gives the active local
 # session access; no group to join.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="0002", TAG+="uaccess"
+
+# ESP32 nodes (docs/esp32.md) talk through the board's USB-serial chip, whose
+# port is otherwise the `dialout` group's: FTDI, Silicon Labs CP210x, WCH
+# CH34x/CH9102 and Espressif's own, the chips the service looks for
+# (service/src/tunnel/link.rs NODE_SERIAL_VENDORS).
+SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="0403", TAG+="uaccess"
+SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="10c4", TAG+="uaccess"
+SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="1a86", TAG+="uaccess"
+SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="303a", TAG+="uaccess"

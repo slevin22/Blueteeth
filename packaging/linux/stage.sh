@@ -6,7 +6,9 @@
 #
 # BIN_DIR holds the release roambt-service and roambt-tray; REPO is the
 # source tree; FIRMWARE_DIR (optional) holds <board>/roambt_m4.uf2 and
-# roambt_pt.uf2 for each board built (packaging/build-release.ps1).
+# roambt_pt.uf2 for each Pico board built, and for each ESP32 board
+# esp32_<board>/ with flasher_args.json and the files it names
+# (packaging/build-release.ps1).
 set -euo pipefail
 
 dest=$1
@@ -38,5 +40,12 @@ if [[ -n $firmware && -d $firmware ]]; then
                 install -Dm0644 "$board/$file" "$dest/usr/share/roambt/firmware/$name/$file"
             fi
         done
+        # An ESP32 board: its whole folder (app image, flasher_args.json,
+        # bootloader, partition table, update data).
+        if [[ -f $board/flasher_args.json ]]; then
+            (cd "$board" && find . -type f -print0) | while IFS= read -r -d '' file; do
+                install -Dm0644 "$board/${file#./}" "$dest/usr/share/roambt/firmware/$name/${file#./}"
+            done
+        fi
     done
 fi

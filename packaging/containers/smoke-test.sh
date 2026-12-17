@@ -78,6 +78,12 @@ check "vhci-hcd is loaded at boot" grep -qx vhci-hcd /usr/lib/modules-load.d/roa
 if [[ -d /usr/share/roambt/firmware ]]; then
     check "firmware for the Pimoroni board" test -s /usr/share/roambt/firmware/pimoroni/roambt_m4.uf2
     echo "      boards: $(ls /usr/share/roambt/firmware | tr '\n' ' ')"
+    for esp in /usr/share/roambt/firmware/esp32_*/; do
+        [[ -d $esp ]] || continue
+        check "ESP32 firmware $(basename "$esp"): app image and flashing files" \
+            test -s "$esp/flasher_args.json" -a -s "$esp/bootloader/bootloader.bin" \
+            -a -s "$esp/partition_table/partition-table.bin" -a -s "$esp/ota_data_initial.bin"
+    done
 else
     echo "NOTE  no firmware in this package (built without packaging/build-release.ps1's UF2 files)"
 fi
