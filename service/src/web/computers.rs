@@ -696,10 +696,23 @@ pub fn merge_pairing(
             if ours.is_object() {
                 let running = ours["running"] == true || scan["running"] == true;
                 ours["running"] = json!(running);
-                let seconds = ours["seconds"].as_u64().max(scan["seconds"].as_u64());
-                ours["seconds"] = json!(seconds);
-                let elapsed = ours["elapsed_s"].as_u64().min(scan["elapsed_s"].as_u64());
-                ours["elapsed_s"] = json!(elapsed);
+                // Either side's, when only one has it (`Option::min` would
+                // give none).
+                let both = |key: &str, pick: fn(u64, u64) -> u64| match (
+                    ours[key].as_u64(),
+                    scan[key].as_u64(),
+                ) {
+                    (Some(a), Some(b)) => Some(pick(a, b)),
+                    (a, b) => a.or(b),
+                };
+                let seconds = both("seconds", u64::max);
+                let elapsed = both("elapsed_s", u64::min);
+                if let Some(seconds) = seconds {
+                    ours["seconds"] = json!(seconds);
+                }
+                if let Some(elapsed) = elapsed {
+                    ours["elapsed_s"] = json!(elapsed);
+                }
                 if let (Some(a), Some(b)) = (ours["nodes"].as_array_mut(), scan["nodes"].as_array())
                 {
                     a.extend(b.iter().cloned());
@@ -751,7 +764,13 @@ pub fn merge_pairing(
         }
     }
     // The best node of each result, and strongest first, over every server.
-    if let Some(results) = pairing["scan"]["results"].as_array_mut() {
+    // Read without indexing for writing: `value["key"]` on a null makes it
+    // an object, and a scan of `{"results": null}` crashed the Pair page.
+    if let Some(results) = pairing
+        .get_mut("scan")
+        .and_then(|s| s.get_mut("results"))
+        .and_then(Value::as_array_mut)
+    {
         for r in results.iter_mut() {
             let best = r["signals"]
                 .as_array()
@@ -819,6 +838,23 @@ mod pairing_merge_tests {
         assert_eq!(here["pair"]["server"], "DESK");
         assert_eq!(here["pair"]["server_id"], "RC1");
         assert_eq!(here["asks"][0]["id"], 7);
+
+        // Nobody searching: still no search (not an object with no results).
+        let mut quiet = json!({ "scan": null, "pair": null, "asks": [] });
+        let idle = json!({ "scan": null, "pair": null, "asks": [] });
+        merge_pairing(
+            &mut quiet,
+            &[("RC1".into(), "DESK".into(), idle)],
+            &BTreeMap::new(),
+        );
+        assert_eq!(quiet["scan"], Value::Null);
+        // A server on an older version sends no pairing at all.
+        merge_pairing(
+            &mut quiet,
+            &[("RC1".into(), "DESK".into(), Value::Null)],
+            &BTreeMap::new(),
+        );
+        assert_eq!(quiet, json!({ "scan": null, "pair": null, "asks": [] }));
 
         // A pairing here wins over one elsewhere; no search here takes theirs.
         let mut mine = json!({ "scan": null, "pair": { "node": "A" }, "asks": [] });

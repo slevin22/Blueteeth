@@ -222,7 +222,7 @@ export function realNodes(st) { return st.nodes.filter((n) => !n.computer); }
 export function nodeName(st, serial) {
   if (!serial) return null;
   const n = nodeBySerial(st, serial);
-  return n ? (n.name || '…' + n.serial.slice(-4)) : '…' + String(serial).slice(-4);
+  return n ? (n.name || '…' + String(n.serial || '').slice(-4)) : '…' + String(serial).slice(-4);
 }
 export function isPad(d) { return !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
 export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }

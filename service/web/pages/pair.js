@@ -64,7 +64,7 @@ function findPanel(st, scan, able, which, old) {
   const order = ui.pairOrder || (ui.pairOrder = { seq: 0, at: {}, elapsed: -1 });
   if (!scan || scan.elapsed_s < order.elapsed) { order.seq = 0; order.at = {}; }
   order.elapsed = scan ? scan.elapsed_s : -1;
-  const all = (scan ? scan.results : []).slice();
+  const all = (Array.isArray(scan?.results) ? scan.results : []).slice();
   for (const r of all) if (!(r.address in order.at)) order.at[r.address] = order.seq++;
   // Strongest first is the service's own order (it moves as signals change); first heard holds still.
   const bySignal = ui.pairSort === 'signal';
@@ -233,7 +233,7 @@ export default function pair({ chip }) {
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('p', { class: 'lbl' }, 'Where to look'),
       group({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); },
-        options: [['all', 'All rooms']].concat(able.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
+        options: [['all', 'All rooms']].concat(able.map((n) => [n.serial, n.name || '…' + String(n.serial || '').slice(-4)])) }),
       h('p', { class: 'note' }, 'In all rooms, the node that hears it best pairs it. It works in every room afterwards.'),
       old.length && able.length ? h('p', { class: 'note' }, names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to look.') : null),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
