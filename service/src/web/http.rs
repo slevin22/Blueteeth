@@ -2753,6 +2753,34 @@ mod tests {
     }
 
     #[test]
+    fn a_node_on_usb_has_no_home_server() {
+        use crate::web::model::Link;
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let home = |body: &str| {
+            answer(w.handle(&request("POST", "/api/v1/nodes/N1/settings", &[AUTH], body)))
+        };
+        shared.model().node_found("N1", Link::Usb);
+        let usb = home(r#"{"home": "RC0000000000000B"}"#);
+        assert_eq!(usb.status, 409);
+        assert!(body(&usb)["error"].as_str().unwrap().contains("on USB"));
+        // Any server stays possible (it is what USB means).
+        assert_eq!(home(r#"{"home": null}"#).status, 200);
+        // On Wi-Fi the choice is checked against the cluster instead.
+        shared.model().node_found("N1", Link::Wifi);
+        let wifi = home(r#"{"home": "RC0000000000000B"}"#);
+        assert_eq!(wifi.status, 409);
+        assert!(body(&wifi)["error"]
+            .as_str()
+            .unwrap()
+            .contains("isn't in the cluster"));
+    }
+
+    #[test]
     fn node_bluetooth_is_kept_and_sent_when_the_node_can_take_it() {
         use crate::web::model::Link;
         let shared = Arc::new(Shared::new(

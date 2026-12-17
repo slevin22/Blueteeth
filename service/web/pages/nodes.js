@@ -451,10 +451,14 @@ function homeRow(st, n, save) {
   const cl = st.computers?.cluster;
   if (!cl?.in_cluster) return null;
   const servers = (cl.members || []).filter((m) => m.state !== 'removed');
+  // A node on USB always stays with the PC it's plugged into (owner, 2026-12-17).
+  const usb = n.plugged_in && n.link === 'usb';
   return h('div', null, h('p', { class: 'lbl' }, 'Home server'),
-    group({ label: 'Home server', value: n.home || '', onPick: (v) => save({ home: v || null }),
+    group({ label: 'Home server', value: usb ? '' : n.home || '', disabled: usb, onPick: (v) => save({ home: v || null }),
       options: [['', 'Any server'], ...servers.map((m) => [m.id, m.this ? 'This PC' : m.name])] }),
-    h('p', { class: 'note' }, 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached. A node on USB stays with its PC.'));
+    h('p', { class: 'note' }, usb
+      ? 'Not available for nodes on USB: it stays with the PC it’s plugged into.'
+      : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached.'));
 }
 
 // Room name and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.

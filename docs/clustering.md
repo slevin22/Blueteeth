@@ -362,6 +362,10 @@ beacons, and the one holding it over Wi-Fi closes the link (a USB link stays). I
 hasn't shown up at home within 30 s (home's status), the others beacon for it again and keep it
 for 10 minutes before trying again, so a home that can't reach the node never strands it.
 
+A node on USB has no home server (owner, 2026-12-17): it always stays with the PC it's plugged
+into. The choice is greyed out on its page ("Not available for nodes on USB"), and the service
+refuses to set one while the node is on USB.
+
 ## Window
 
 - Home: rooms from every node in the cluster; each device says where it plays. A server's

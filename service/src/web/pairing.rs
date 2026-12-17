@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde_json::{json, Value};
 
-use super::model::address_text;
+use super::model::{address_text, Link};
 use super::settings::{Config, Pairing};
 use super::Shared;
 use crate::tunnel::bonds::{Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK};
@@ -1772,6 +1772,19 @@ impl Shared {
             }
         }
         if let Some(Some(home)) = &change.home {
+            // A node on USB always stays with the PC it's plugged into
+            // (owner, 2026-12-17): no home server for it.
+            let on_usb = self
+                .model()
+                .nodes
+                .iter()
+                .any(|n| n.serial == serial && n.plugged_in && n.link == Link::Usb);
+            if on_usb {
+                return Err(refused(
+                    409,
+                    "A node on USB stays with the PC it's plugged into; a home server is only for Wi-Fi",
+                ));
+            }
             let known = self
                 .computers()
                 .members()
