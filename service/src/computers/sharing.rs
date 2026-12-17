@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use log::{info, warn};
 use serde_json::Value;
@@ -80,6 +80,9 @@ const PRUNE_EVERY_MS: u64 = 60 * 60 * 1000;
 /// Reads and writes this computer's settings (the window's store).
 pub trait SettingsIo: Send + Sync {
     /// The settings now.
+    ///
+    /// The sharing engine never calls these while holding its table, so
+    /// they may take any lock (settings, pairings, identity, nodes).
     fn read(&self) -> Config;
     /// Replaces the settings with `next` (another computer's changes): saves
     /// the file and applies them as a change from the window would.
@@ -103,6 +106,50 @@ pub trait SettingsIo: Send + Sync {
 #[derive(Default)]
 pub struct Sharing {
     state: Mutex<Option<State>>,
+    /// The settings store: read before the table is locked and written
+    /// after it's let go, never under it (2026-12-17: the window held the
+    /// settings while reading the table, and the tick the other way round).
+    io: Mutex<Option<Arc<dyn SettingsIo>>>,
+}
+
+/// This computer's settings, pairings and identity, read before the table
+/// is locked.
+struct Local {
+    config: Config,
+    bonds: Value,
+    identity: Option<String>,
+}
+
+impl Local {
+    fn read(io: &dyn SettingsIo) -> Self {
+        Self {
+            config: io.read(),
+            bonds: io.read_bonds(),
+            identity: io.read_identity(),
+        }
+    }
+}
+
+/// What the table's changes call for here, done once it's let go.
+#[derive(Default)]
+struct Effects {
+    settings: Option<Config>,
+    bonds: Vec<(String, Option<Value>)>,
+    identity: Option<String>,
+}
+
+impl Effects {
+    fn apply(self, io: &dyn SettingsIo) {
+        if let Some(next) = self.settings {
+            io.write(next);
+        }
+        for (address, bond) in self.bonds {
+            io.bond(&address, bond.as_ref());
+        }
+        if let Some(identity) = self.identity {
+            io.identity(&identity);
+        }
+    }
 }
 
 struct State {
@@ -112,7 +159,6 @@ struct State {
     /// One per link and direction (`true`: the connection this computer
     /// dialled), so two connections' parts never mix.
     sessions: HashMap<(String, bool), Session>,
-    io: Box<dyn SettingsIo>,
     files: Option<(PathBuf, PathBuf)>,
     /// Not yet caught up from the cluster: publish nothing of its own.
     adopting: bool,
@@ -311,18 +357,22 @@ impl Sharing {
         if adopting {
             info!("sharing: taking the cluster's settings once linked");
         }
+        *lock(&self.io) = Some(Arc::from(io));
         *lock(&self.state) = Some(State {
             own_id: own_id.to_owned(),
             table,
             clock: Clock::new(own_id),
             sessions: HashMap::new(),
-            io,
             files,
             adopting,
             dirty: false,
             pruned_ms: 0,
             seeded: std::collections::HashSet::new(),
         });
+    }
+
+    fn io(&self) -> Option<Arc<dyn SettingsIo>> {
+        lock(&self.io).clone()
     }
 
     /// Whether [`Sharing::start`] ran.
@@ -362,11 +412,15 @@ impl Sharing {
     /// the table if it changed, and prunes old markers now and then.
     /// Returns the changes as messages for every link.
     pub fn tick(&self, now_ms: u64) -> Vec<Message> {
+        let Some(io) = self.io() else {
+            return Vec::new();
+        };
+        let local = Local::read(&*io);
         let mut guard = lock(&self.state);
         let Some(state) = guard.as_mut() else {
             return Vec::new();
         };
-        let changes = Self::stamp_local(state, now_ms);
+        let changes = Self::stamp_local(state, &local, now_ms);
         if now_ms.saturating_sub(state.pruned_ms) >= PRUNE_EVERY_MS {
             state.pruned_ms = now_ms;
             if state.table.prune(now_ms) > 0 {
@@ -392,13 +446,31 @@ impl Sharing {
     /// One received share message part from computer `id`, on the
     /// connection this computer dialled (`dialled`) or the one it took.
     pub fn receive(&self, id: &str, dialled: bool, part: &Message) -> Received {
-        let mut guard = lock(&self.state);
-        let Some(state) = guard.as_mut() else {
+        let Some(io) = self.io() else {
             return Received::default();
         };
+        let here = Local::read(&*io);
+        let mut effects = Effects::default();
+        let received = match lock(&self.state).as_mut() {
+            Some(state) => Self::receive_in(state, &here, &mut effects, id, dialled, part),
+            None => Received::default(),
+        };
+        effects.apply(&*io);
+        received
+    }
+
+    /// [`receive`](Self::receive) with the table locked.
+    fn receive_in(
+        state: &mut State,
+        here: &Local,
+        effects: &mut Effects,
+        id: &str,
+        dialled: bool,
+        part: &Message,
+    ) -> Received {
         // Edits made here since the last tick are stamped first, or
         // settings written from the table below would undo them.
-        let local = Self::stamp_local(state, share::now_ms());
+        let local = Self::stamp_local(state, here, share::now_ms());
         let local = if local.is_empty() {
             Vec::new()
         } else {
@@ -463,7 +535,7 @@ impl Sharing {
         // A default this server seeded, replaced by another server's seed
         // made at the same time: this server keeps its own value.
         let own_values: HashMap<String, Value> =
-            per_server_fields(&state.io.read()).into_iter().collect();
+            per_server_fields(&here.config).into_iter().collect();
         let mut kept = Vec::new();
         for change in &reply.taken {
             if !state.seeded.remove(&change.key) {
@@ -506,7 +578,7 @@ impl Sharing {
             info!("sharing: caught up from {id}; settings shared from now on");
             // This server's own values stay: those that differ from the
             // cluster's defaults become its overrides.
-            let kept = Self::stamp_per_server(state, share::now_ms());
+            let kept = Self::stamp_per_server(state, &here.config, share::now_ms());
             if !kept.is_empty() {
                 let parts = as_parts(&Share::Changes(kept));
                 received.replies.extend(parts.iter().cloned());
@@ -515,47 +587,46 @@ impl Sharing {
         }
         if !state.adopting {
             if settings_changed || just_joined {
-                Self::write_settings(state);
+                Self::write_settings(state, &here.config, effects);
             }
-            Self::apply_secrets(state, &reply.taken);
+            Self::apply_secrets(state, &reply.taken, effects);
         }
         received
     }
 
     /// Stamps what changed here (settings, pairings, identity) since last
     /// looked; nothing while adopting.
-    fn stamp_local(state: &mut State, now_ms: u64) -> Vec<Change> {
+    fn stamp_local(state: &mut State, here: &Local, now_ms: u64) -> Vec<Change> {
         if state.adopting {
             return Vec::new();
         }
-        let doc = to_shared(&state.io.read(), &state.own_id);
+        let doc = to_shared(&here.config, &state.own_id);
         let mut changes = state
             .table
             .set_document(SETTINGS, &doc, &mut state.clock, now_ms);
-        let bonds = state.io.read_bonds();
         changes.extend(
             state
                 .table
-                .set_document(BONDS, &bonds, &mut state.clock, now_ms),
+                .set_document(BONDS, &here.bonds, &mut state.clock, now_ms),
         );
-        if let Some(identity) = state.io.read_identity() {
+        if let Some(identity) = &here.identity {
             changes.extend(state.table.set(
                 IDENTITY,
-                Value::String(identity),
+                Value::String(identity.clone()),
                 &mut state.clock,
                 now_ms,
             ));
         }
-        changes.extend(Self::stamp_per_server(state, now_ms));
+        changes.extend(Self::stamp_per_server(state, &here.config, now_ms));
         changes
     }
 
     /// Records this server's per-server values: an edit here changes its
     /// override (made if its value now differs from the default); a field
     /// with no default yet seeds the default.
-    fn stamp_per_server(state: &mut State, now_ms: u64) -> Vec<Change> {
+    fn stamp_per_server(state: &mut State, config: &Config, now_ms: u64) -> Vec<Change> {
         let mut changes = Vec::new();
-        for (path, value) in per_server_fields(&state.io.read()) {
+        for (path, value) in per_server_fields(config) {
             let own = per_server_key(&state.own_id, &path);
             let default = per_server_key(DEFAULT_ID, &path);
             let key = match (state.table.get(&own), state.table.get(&default)) {
@@ -577,7 +648,7 @@ impl Sharing {
 
     /// Hands pairings and the identity taken from another computer to this
     /// one's books.
-    fn apply_secrets(state: &State, taken: &[Change]) {
+    fn apply_secrets(state: &State, taken: &[Change], effects: &mut Effects) {
         let mut addresses: Vec<&str> = taken
             .iter()
             .filter_map(|c| c.key.strip_prefix(BONDS)?.split('/').next())
@@ -586,21 +657,23 @@ impl Sharing {
         for address in addresses {
             let bond = state.table.document(&format!("{BONDS}{address}/"));
             let has_record = bond.get("record").is_some();
-            state.io.bond(address, has_record.then_some(&bond));
+            effects
+                .bonds
+                .push((address.to_owned(), has_record.then_some(bond)));
         }
         if taken.iter().any(|c| c.key == IDENTITY) {
             if let Some(Value::String(identity)) = state.table.get(IDENTITY) {
-                state.io.identity(identity);
+                effects.identity = Some(identity.clone());
             }
         }
     }
 
-    fn write_settings(state: &mut State) {
+    fn write_settings(state: &State, current: &Config, effects: &mut Effects) {
         let doc = state.table.document(SETTINGS);
-        let next = from_shared(&doc, &state.io.read(), &state.own_id)
+        let next = from_shared(&doc, current, &state.own_id)
             .and_then(|next| with_per_server(next, &state.table, &state.own_id));
         match next {
-            Ok(next) => state.io.write(next),
+            Ok(next) => effects.settings = Some(next),
             Err(e) => warn!("sharing: the shared settings don't fit this version ({e}); kept"),
         }
     }
@@ -658,14 +731,33 @@ impl Sharing {
         path: &str,
         value: Option<Value>,
     ) -> Result<Vec<Message>, String> {
-        let mut guard = lock(&self.state);
-        let state = guard.as_mut().ok_or("Sharing hasn't started")?;
-        let current = state.io.read();
-        if !per_server_fields(&current).iter().any(|(p, _)| p == path) {
+        let io = self.io().ok_or("Sharing hasn't started")?;
+        let here = Local::read(&*io);
+        let mut effects = Effects::default();
+        let result = {
+            let mut guard = lock(&self.state);
+            let state = guard.as_mut().ok_or("Sharing hasn't started")?;
+            Self::set_per_server_in(state, &here, &mut effects, server, path, value)
+        };
+        effects.apply(&*io);
+        result
+    }
+
+    /// [`set_per_server`](Self::set_per_server) with the table locked.
+    fn set_per_server_in(
+        state: &mut State,
+        here: &Local,
+        effects: &mut Effects,
+        server: Option<&str>,
+        path: &str,
+        value: Option<Value>,
+    ) -> Result<Vec<Message>, String> {
+        let current = &here.config;
+        if !per_server_fields(current).iter().any(|(p, _)| p == path) {
             return Err(format!("{path} isn't a setting that can differ per server"));
         }
         if let Some(value) = &value {
-            let mut doc = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+            let mut doc = serde_json::to_value(current).map_err(|e| e.to_string())?;
             put(&mut doc, path, value.clone());
             serde_json::from_value::<Config>(doc)
                 .map_err(|_| format!("That isn't a valid value for {path}"))?;
@@ -675,7 +767,7 @@ impl Sharing {
         }
         let now = share::now_ms();
         // Edits here not yet stamped go first, or writing below undoes them.
-        let mut changes = Self::stamp_local(state, now);
+        let mut changes = Self::stamp_local(state, here, now);
         let key = per_server_key(server.unwrap_or(DEFAULT_ID), path);
         changes.extend(match value {
             Some(value) => state.table.set(&key, value, &mut state.clock, now),
@@ -686,7 +778,7 @@ impl Sharing {
         }
         state.dirty = true;
         if !state.adopting {
-            Self::write_settings(state);
+            Self::write_settings(state, current, effects);
         }
         Ok(as_parts(&Share::Changes(changes)))
     }

@@ -3715,8 +3715,20 @@ mod tests {
 
     impl FakeNode {
         fn connect(address: SocketAddr, key: &NodeKey) -> Self {
-            let (mut reader, mut writer, stream) =
-                net::connect_as_node(address, NODE_SERIAL, key).unwrap();
+            // As a real node does: try again if the server turned it away
+            // (at most two handshakes per address, and every test is on
+            // 127.0.0.1).
+            let mut tries = 0;
+            let (mut reader, mut writer, stream) = loop {
+                match net::connect_as_node(address, NODE_SERIAL, key) {
+                    Ok(link) => break link,
+                    Err(e) => {
+                        tries += 1;
+                        assert!(tries < 20, "the node can't connect: {e:?}");
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            };
             let (send, queue) = mpsc::channel::<Message>();
             let (handed, got) = mpsc::channel();
             let stopped = Arc::new(Mutex::new(None));
@@ -3969,8 +3981,8 @@ mod tests {
         wait_until("the den's slot disabled on main", || {
             matches!(
                 hub(&main).slot_uses()[usize::from(den_slot)],
-                SlotUse::Disabled { .. }
-            ) && main.keys.computer_key(&den_id).unwrap().is_none()
+                SlotUse::Disabled { .. } // Windows refuses reading a file that's being deleted: not yet.
+            ) && matches!(main.keys.computer_key(&den_id), Ok(None))
         });
         node.give(report(&[main_entry, desk_entry, den_entry]));
         wait_for(
@@ -4038,6 +4050,45 @@ mod tests {
         main.close();
         desk.close();
         den.close();
+    }
+
+    #[test]
+    fn the_window_state_and_the_sharing_tick_never_wait_on_each_other() {
+        // The sharing tick holds the shared table while it reads the
+        // settings; the window's state must not hold the settings while it
+        // reads the table (2026-12-17: the service hung).
+        let main = Computer::new("dlmain", false);
+        let desk = Computer::new("dldesk", false);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let (desk_id, _) = hub(&desk).this();
+        wait_until("the desk has a slot on main", || {
+            hub(&main)
+                .members()
+                .get(&desk_id)
+                .is_some_and(|m| m.slot.is_some())
+        });
+        let (done, finished) = mpsc::channel();
+        for _ in 0..4 {
+            let window = http::Window::new(main.options.shared.clone(), "t".repeat(32), 47_800);
+            let shared = main.options.shared.clone();
+            let done = done.clone();
+            thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    let _ = window.state_json();
+                    let _ = blueteeth::mqtt::snapshot::read_state(&shared);
+                }
+                let _ = done.send(());
+            });
+        }
+        for _ in 0..4 {
+            assert!(
+                finished.recv_timeout(Duration::from_secs(30)).is_ok(),
+                "the window state hung"
+            );
+        }
     }
 
     #[test]

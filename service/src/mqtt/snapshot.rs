@@ -113,7 +113,9 @@ pub fn read_state(shared: &Shared) -> Value {
     let now = Instant::now();
     let mut state = shared.model().state_json(&config, &json!({}), now);
     shared.decorate_state(&mut state, &config, now);
-    shared.decorate_computers(&mut state, &config, now);
+    let port = config.settings.network.port;
+    drop(config);
+    shared.decorate_computers(&mut state, port, now);
     state
 }
 

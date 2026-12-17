@@ -404,7 +404,10 @@ impl Shared {
     /// Adds `computers` to the state, names main computers' links (and
     /// marks them, so the window never offers them node actions), and
     /// names where each routed device plays.
-    pub fn decorate_computers(&self, state: &mut Value, config: &Config, now: Instant) {
+    ///
+    /// Call it with the settings unlocked: it reads the shared table, whose
+    /// lock the sharing tick holds while it reads the settings.
+    pub fn decorate_computers(&self, state: &mut Value, port: u16, now: Instant) {
         let connected: Vec<String> = self
             .model()
             .nodes
@@ -412,11 +415,9 @@ impl Shared {
             .filter(|n| n.plugged_in && n.link == Link::Computer)
             .map(|n| n.serial.clone())
             .collect();
-        state["computers"] = self.computers.json(
-            &|id| connected.iter().any(|c| c == id),
-            config.settings.network.port,
-            now,
-        );
+        state["computers"] =
+            self.computers
+                .json(&|id| connected.iter().any(|c| c == id), port, now);
         state["computers"]["cluster"] = self.computers.cluster_json(now);
         self.merge_remote(state);
         if let Some(nodes) = state["nodes"].as_array_mut() {

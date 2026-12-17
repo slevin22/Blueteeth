@@ -911,6 +911,11 @@ The Network page and node "Connection" setting above are its UI.
   - To work out with the owner first: what the client is underneath (today's join code flow and
     the computer-as-a-node link, or something smaller), which settings, if any, a client keeps,
     names and branding (ask the branding side chat), and one installer with a choice or two.
+- **Cluster first on the Network page (owner, 2026-12-17, not started).** Next time the window
+  changes, the cluster section (servers, key slots, join and remove) moves to the top of the
+  Network page.
+- **Tray: start, stop and restart the service (owner, 2026-12-17, not started).** Menu items in
+  the tray, built before the next build; with the boot-time service they control that service.
 - **The service starts at boot, as the system (owner, 2026-12-16, not started).** Today the
   host service only runs once someone signs in, so nodes and devices wait for a sign-in. It
   should run as a system service that starts at boot: a Windows service (LocalSystem) instead of

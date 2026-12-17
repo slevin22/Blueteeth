@@ -764,7 +764,7 @@ impl Window {
         self.shared.decorate_state(&mut state, &config, now);
         let grace = Duration::from_secs(u64::from(config.settings.roaming.grace_s));
         self.shared.decorate_reconnects(&mut state, grace, now);
-        self.shared.decorate_computers(&mut state, &config, now);
+        let port = config.settings.network.port;
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state["security"] = json!({ "folder_protected": crate::private_files::folder_protected() });
@@ -772,6 +772,8 @@ impl Window {
         state["update"] = self.updates.json(looking);
         let on = config.settings.network.lan_window;
         drop(config);
+        // Settings unlocked first (see decorate_computers).
+        self.shared.decorate_computers(&mut state, port, now);
         let session = match asker {
             Asker::Pc => None,
             Asker::Lan(id) => Some(id.as_str()),
