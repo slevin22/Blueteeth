@@ -3830,6 +3830,24 @@ mod tests {
             37,
             "main's change kept"
         );
+        // A pairing made on main reaches the desk, and a forget comes back.
+        let pad = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let mut bytes = vec![1, 0];
+        bytes.extend_from_slice(&pad);
+        bytes.push(4);
+        bytes.extend_from_slice(&[7; 16]);
+        let record = blueteeth::tunnel::message::BondRecord::new(bytes).unwrap();
+        let _ = main.shared().bonds().import(record, "Pad");
+        wait_until("main's pairing on the desk", || {
+            desk.shared()
+                .bonds()
+                .entry(&pad)
+                .is_some_and(|e| e.name == "Pad")
+        });
+        let _ = desk.shared().forget_device(pad);
+        wait_until("the desk's forget on main", || {
+            main.shared().bonds().entry(&pad).is_none()
+        });
 
         // The DS4 plays on the desk; a node brings it to main.
         let dev = ds4();

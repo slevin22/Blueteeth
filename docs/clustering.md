@@ -251,8 +251,12 @@ every item it holds that the others don't, instead of reviving them; the window 
   ports, log detail, log days, firmware file and update address.
 - **"This PC"** (`this` in the default computer and a device's computer) is shared as the
   server's id and read back as `this` on that server.
-- Not yet shared: pairings (the bonds master copy) and the shared Bluetooth identity; the slot
-  table and member list items.
+- **Pairings** are shared as secret items `secret/bonds/<address>/record` (hex) and `.../name`;
+  the shared Bluetooth identity as `secret/identity`. Taken from another server, a pairing goes
+  into that server's master copy and on to its nodes as a backup import would; a forget is a
+  deleted marker, and the server forgets it on its nodes too. A joining server keeps its own
+  pairings (they merge) but takes the cluster's identity.
+- Not yet shared: the slot table and member list items.
 
 **Mixed versions.** Every share message carries a sharing version. A server keeps and passes on
 items it doesn't understand, untouched, so a newer server's settings survive an older one. A

@@ -1203,7 +1203,7 @@ impl Shared {
     }
 
     /// Sends what a bond change asks and writes the file if it changed.
-    fn apply_bonds(&self, book: &BondBook, outcome: crate::tunnel::bonds::Outcome) {
+    pub(super) fn apply_bonds(&self, book: &BondBook, outcome: crate::tunnel::bonds::Outcome) {
         if outcome.changed {
             let path = self
                 .bond_file

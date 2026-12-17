@@ -31,7 +31,9 @@ use super::pairing::Refused;
 use super::settings::Config;
 use super::Shared;
 use crate::computers::{self, Computers, JoinCode, Removed};
+use crate::tunnel::bonds::Imported;
 use crate::tunnel::keys::KeyStore;
+use crate::tunnel::message::{BondRecord, SharedIdentity};
 
 // =============================================================================
 // Helpers
@@ -281,4 +283,107 @@ impl computers::sharing::SettingsIo for SharedSettings {
             shared.settings_from_cluster(next);
         }
     }
+
+    fn read_bonds(&self) -> Value {
+        let Some(shared) = self.0.upgrade() else {
+            return json!({});
+        };
+        let book = shared.bonds();
+        let bonds: serde_json::Map<String, Value> = book
+            .entries()
+            .map(|(address, entry)| {
+                (
+                    super::model::address_text(address),
+                    json!({ "record": hex(entry.record.as_bytes()), "name": entry.name }),
+                )
+            })
+            .collect();
+        Value::Object(bonds)
+    }
+
+    fn bond(&self, address: &str, bond: Option<&Value>) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let Some(bytes) = address_bytes(address) else {
+            warn!("sharing: a pairing for {address:?}, not an address; ignored");
+            return;
+        };
+        let mut book = shared.bonds();
+        let outcome = match bond {
+            None => {
+                if book.entry(&bytes).is_none() {
+                    return;
+                }
+                info!("sharing: {address} forgotten on another computer");
+                book.forget(bytes).0
+            }
+            Some(bond) => {
+                let record = bond
+                    .get("record")
+                    .and_then(Value::as_str)
+                    .and_then(unhex)
+                    .and_then(BondRecord::new)
+                    .filter(|record| record.address() == bytes);
+                let Some(record) = record else {
+                    warn!("sharing: the pairing for {address} can't be read; ignored");
+                    return;
+                };
+                let name = bond.get("name").and_then(Value::as_str).unwrap_or("");
+                let (outcome, what) = book.import(record, name);
+                if what != Imported::Same {
+                    info!("sharing: {address} paired on another computer; copying it to the nodes");
+                }
+                outcome
+            }
+        };
+        shared.apply_bonds(&book, outcome);
+    }
+
+    fn read_identity(&self) -> Option<String> {
+        let shared = self.0.upgrade()?;
+        let book = shared.identity();
+        book.shared().map(|identity| hex(identity.as_bytes()))
+    }
+
+    fn identity(&self, identity: &str) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let Some(identity) = unhex(identity).and_then(|bytes| SharedIdentity::from_slice(&bytes))
+        else {
+            warn!("sharing: the shared Bluetooth identity can't be read; kept this one");
+            return;
+        };
+        let mut book = shared.identity();
+        if book.shared() == Some(&identity) {
+            return;
+        }
+        if let Some(outcome) = book.adopt(identity, Instant::now()) {
+            info!("sharing: the shared Bluetooth address is the cluster's now");
+            shared.apply_imported_identity(&book, outcome);
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+fn address_bytes(text: &str) -> Option<[u8; 6]> {
+    let parts: Vec<u8> = text
+        .split(':')
+        .map(|p| u8::from_str_radix(p, 16).ok())
+        .collect::<Option<_>>()?;
+    parts.try_into().ok()
 }

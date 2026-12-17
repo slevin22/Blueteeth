@@ -470,7 +470,11 @@ impl Shared {
     }
 
     /// Writes `identity.bin` and sends the pushes.
-    fn apply_imported_identity(&self, book: &identity::IdentityBook, outcome: identity::Outcome) {
+    pub(super) fn apply_imported_identity(
+        &self,
+        book: &identity::IdentityBook,
+        outcome: identity::Outcome,
+    ) {
         if outcome.changed {
             let path = self
                 .identity_file

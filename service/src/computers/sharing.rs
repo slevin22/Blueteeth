@@ -34,6 +34,12 @@ use crate::web::settings::Config;
 
 /// Where the settings file's fields are in the table.
 pub const SETTINGS: &str = "settings/";
+/// Where the pairings are: `secret/bonds/<address>/record` (the record,
+/// keys and all, as hex) and `.../name` (secret items: stored apart, never
+/// logged).
+pub const BONDS: &str = "secret/bonds/";
+/// The shared Bluetooth identity (hex), a secret item.
+pub const IDENTITY: &str = "secret/identity";
 /// Fields about one computer, kept off the table (paths in the settings
 /// document, `/` between levels; a whole section when it names one).
 pub const LOCAL: &[&str] = &[
@@ -64,6 +70,19 @@ pub trait SettingsIo: Send + Sync {
     /// Replaces the settings with `next` (another computer's changes): saves
     /// the file and applies them as a change from the window would.
     fn write(&self, next: Config);
+    /// The pairings now: `{address: {"record": hex, "name": text}}`.
+    fn read_bonds(&self) -> Value {
+        Value::Object(serde_json::Map::new())
+    }
+    /// Another computer's pairing for `address`: `{"record", "name"}` to
+    /// keep (and copy to this computer's nodes), `None` to forget.
+    fn bond(&self, _address: &str, _bond: Option<&Value>) {}
+    /// The shared Bluetooth identity now (hex), if there is one.
+    fn read_identity(&self) -> Option<String> {
+        None
+    }
+    /// Another computer's shared Bluetooth identity (hex): adopt it.
+    fn identity(&self, _identity: &str) {}
 }
 
 /// This computer's side of the sharing.
@@ -274,13 +293,7 @@ impl Sharing {
         let Some(state) = guard.as_mut() else {
             return Vec::new();
         };
-        let mut changes = Vec::new();
-        if !state.adopting {
-            let doc = to_shared(&state.io.read(), &state.own_id);
-            changes = state
-                .table
-                .set_document(SETTINGS, &doc, &mut state.clock, now_ms);
-        }
+        let changes = Self::stamp_local(state, now_ms);
         if now_ms.saturating_sub(state.pruned_ms) >= PRUNE_EVERY_MS {
             state.pruned_ms = now_ms;
             if state.table.prune(now_ms) > 0 {
@@ -312,14 +325,7 @@ impl Sharing {
         };
         // Edits made here since the last tick are stamped first, or
         // settings written from the table below would undo them.
-        let local = if state.adopting {
-            Vec::new()
-        } else {
-            let doc = to_shared(&state.io.read(), &state.own_id);
-            state
-                .table
-                .set_document(SETTINGS, &doc, &mut state.clock, share::now_ms())
-        };
+        let local = Self::stamp_local(state, share::now_ms());
         let local = if local.is_empty() {
             Vec::new()
         } else {
@@ -379,10 +385,60 @@ impl Sharing {
             state.adopting = false;
             info!("sharing: caught up from {id}; settings shared from now on");
         }
-        if settings_changed && !state.adopting {
-            Self::write_settings(state);
+        if !state.adopting {
+            if settings_changed {
+                Self::write_settings(state);
+            }
+            Self::apply_secrets(state, &reply.taken);
         }
         received
+    }
+
+    /// Stamps what changed here (settings, pairings, identity) since last
+    /// looked; nothing while adopting.
+    fn stamp_local(state: &mut State, now_ms: u64) -> Vec<Change> {
+        if state.adopting {
+            return Vec::new();
+        }
+        let doc = to_shared(&state.io.read(), &state.own_id);
+        let mut changes = state
+            .table
+            .set_document(SETTINGS, &doc, &mut state.clock, now_ms);
+        let bonds = state.io.read_bonds();
+        changes.extend(
+            state
+                .table
+                .set_document(BONDS, &bonds, &mut state.clock, now_ms),
+        );
+        if let Some(identity) = state.io.read_identity() {
+            changes.extend(state.table.set(
+                IDENTITY,
+                Value::String(identity),
+                &mut state.clock,
+                now_ms,
+            ));
+        }
+        changes
+    }
+
+    /// Hands pairings and the identity taken from another computer to this
+    /// one's books.
+    fn apply_secrets(state: &State, taken: &[Change]) {
+        let mut addresses: Vec<&str> = taken
+            .iter()
+            .filter_map(|c| c.key.strip_prefix(BONDS)?.split('/').next())
+            .collect();
+        addresses.dedup();
+        for address in addresses {
+            let bond = state.table.document(&format!("{BONDS}{address}/"));
+            let has_record = bond.get("record").is_some();
+            state.io.bond(address, has_record.then_some(&bond));
+        }
+        if taken.iter().any(|c| c.key == IDENTITY) {
+            if let Some(Value::String(identity)) = state.table.get(IDENTITY) {
+                state.io.identity(identity);
+            }
+        }
     }
 
     fn write_settings(state: &mut State) {
@@ -567,6 +623,93 @@ mod tests {
             b.receive("RC0000000000000A", false, part);
         }
         assert_eq!(b_store.get().settings.players.on_leave, "close");
+    }
+
+    /// A store with pairings and an identity, as the window's books hold
+    /// them.
+    type BookState = (serde_json::Map<String, Value>, Option<String>);
+    #[derive(Clone, Default)]
+    struct Books(Arc<Mutex<BookState>>);
+
+    struct WithBooks(Store, Books);
+
+    impl SettingsIo for WithBooks {
+        fn read(&self) -> Config {
+            self.0.read()
+        }
+        fn write(&self, next: Config) {
+            self.0.write(next);
+        }
+        fn read_bonds(&self) -> Value {
+            Value::Object(lock(&self.1 .0).0.clone())
+        }
+        fn bond(&self, address: &str, bond: Option<&Value>) {
+            let mut books = lock(&self.1 .0);
+            match bond {
+                Some(bond) => books.0.insert(address.into(), bond.clone()),
+                None => books.0.remove(address),
+            };
+        }
+        fn read_identity(&self) -> Option<String> {
+            lock(&self.1 .0).1.clone()
+        }
+        fn identity(&self, identity: &str) {
+            lock(&self.1 .0).1 = Some(identity.into());
+        }
+    }
+
+    fn computer_with_books(id: &str, adopting: bool) -> (Sharing, Books) {
+        let books = Books::default();
+        let sharing = Sharing::default();
+        sharing.start(
+            id,
+            None,
+            Box::new(WithBooks(Store::default(), books.clone())),
+            adopting,
+        );
+        (sharing, books)
+    }
+
+    #[test]
+    fn pairings_and_the_identity_are_shared_and_merged_on_joining() {
+        let (a, a_books) = computer_with_books("RC0000000000000A", false);
+        let (b, b_books) = computer_with_books("RC0000000000000B", true);
+        lock(&a_books.0).0.insert(
+            "AA:AA:AA:AA:AA:AA".into(),
+            json!({"record": "a1", "name": "pad"}),
+        );
+        lock(&a_books.0).1 = Some("1d".into());
+        // B, joining, has a pairing of its own: kept, and shared once caught up.
+        lock(&b_books.0).0.insert(
+            "BB:BB:BB:BB:BB:BB".into(),
+            json!({"record": "b1", "name": ""}),
+        );
+        a.tick(1_000);
+        b.tick(1_000);
+        link(("RC0000000000000A", &a), ("RC0000000000000B", &b));
+        assert_eq!(lock(&b_books.0).0["AA:AA:AA:AA:AA:AA"]["record"], "a1");
+        assert_eq!(
+            lock(&b_books.0).1.as_deref(),
+            Some("1d"),
+            "the cluster's identity"
+        );
+        let from_b = b.tick(2_000);
+        for part in &from_b {
+            a.receive("RC0000000000000B", true, part);
+        }
+        assert_eq!(lock(&a_books.0).0["BB:BB:BB:BB:BB:BB"]["record"], "b1");
+        // Forgotten on A: forgotten on B.
+        lock(&a_books.0).0.remove("AA:AA:AA:AA:AA:AA");
+        for part in &a.tick(3_000) {
+            b.receive("RC0000000000000A", false, part);
+        }
+        assert!(!lock(&b_books.0).0.contains_key("AA:AA:AA:AA:AA:AA"));
+        // The records live only under the secret prefix.
+        assert!(a
+            .changes()
+            .iter()
+            .filter(|c| c.key.contains("record"))
+            .all(|c| c.key.starts_with(crate::share::SECRET_PREFIX)));
     }
 
     #[test]
