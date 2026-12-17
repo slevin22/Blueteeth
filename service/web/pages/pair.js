@@ -27,7 +27,8 @@ const RESULT = {
   node_gone: 'The node went offline while pairing. Check it is connected and try again.',
   failed: 'Pairing failed. Try again.',
 };
-const NEEDS = 'Needs node firmware 0.10 — update it from the Firmware page.';
+// Names joined for a sentence: "A", "A and B", "A, B and C".
+const andList = (xs) => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
 
 // Six digits in two groups of three, spaced by CSS: a typed-in space would be a wrong passkey.
 function passkeyText(n) {
@@ -182,7 +183,9 @@ export default function pair({ chip }) {
   const scan = p.scan;
   const job = p.pair;
   const live = st.nodes.filter((n) => n.plugged_in);
-  const able = f.pairing ? live.filter((n) => n.pairing === true) : [];
+  // Only this PC's own nodes pair from its window; another server's pair from that server's.
+  const here = live.filter((n) => !n.held_by);
+  const able = f.pairing ? here.filter((n) => n.pairing === true) : [];
   const which = ui.pairNode !== 'all' && able.some((n) => n.serial === ui.pairNode) ? ui.pairNode : 'all';
   const cur = job ? (job.result === 'paired' ? 3 : 2) : scan ? 1 : 0;
 
@@ -192,8 +195,18 @@ export default function pair({ chip }) {
   let why = null;
   if (!f.pairing) why = notice('This Blueteeth service cannot pair from the window yet. Use `scan` and `pair` on the node console.');
   else if (!live.length) why = notice('No node is connected. Plug one in by USB, or connect it over Wi-Fi.', 'info');
-  else if (!able.length) why = notice(NEEDS, 'info');
-  const old = live.filter((n) => n.pairing === false);
+  const old = here.filter((n) => n.pairing === false);
+  const names = (ns) => andList(ns.map((n) => nodeName(st, n.serial)));
+  if (!why && !able.length) {
+    if (old.length) {
+      why = notice(names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to pair — update ' + (old.length === 1 ? 'it' : 'them') + ' from the Firmware page.', 'info');
+    } else if (!here.length) {
+      const holders = [...new Set(live.map((n) => n.held_by.name))];
+      why = notice('This PC has no nodes of its own: ' + names(live) + (live.length === 1 ? ' is' : ' are') + ' held by ' + andList(holders) + '. Pair from Blueteeth on ' + andList(holders) + '.', 'info');
+    } else {
+      why = notice('Waiting for ' + names(here) + ' to say whether ' + (here.length === 1 ? 'it pairs' : 'they pair') + '…', 'info');
+    }
+  }
 
   const ready = h('section', { class: 'panel col3', 'aria-labelledby': 'ready-h' },
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
@@ -202,7 +215,7 @@ export default function pair({ chip }) {
       group({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; emit(); },
         options: [['all', 'All rooms']].concat(able.map((n) => [n.serial, n.name || '…' + n.serial.slice(-4)])) }),
       h('p', { class: 'note' }, 'In all rooms, the node that hears it best pairs it. It works in every room afterwards.'),
-      old.length && able.length ? h('p', { class: 'note' }, old.map((n) => n.name || n.serial).join(', ') + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 to look.') : null),
+      old.length && able.length ? h('p', { class: 'note' }, names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to look.') : null),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
     why);
 
