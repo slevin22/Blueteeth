@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Roam BT: after 0.1.0</h1>
-<p class="lede">16 Dec, night. ESP32 nodes work end to end from the window on the M5Stack ATOM U: the service finds the board by itself, flashes a blank one from the Firmware page (2 minutes), updates it with signed firmware and rollback (about 2.5 minutes over USB), and gives it the shared Bluetooth address. docs/esp32.md and the window’s guide list the compatible ESP32 models and their limits. Still to try on the ESP32: a controller through the node firmware, Classic controllers, and running on Wi-Fi only. Node firmware is 0.11.27 (an ESP32-only change; updating the Picos is optional).</p>
+<p class="lede">16 Dec, night. ESP32 nodes work end to end from the window on the M5Stack ATOM U: the service finds the board by itself, flashes a blank one from the Firmware page (2 minutes), updates it with signed firmware and rollback (about 2.5 minutes over USB), and gives it the shared Bluetooth address. docs/esp32.md and the window’s guide list the compatible ESP32 models and their limits. An Xbox controller now pairs with the ATOM U and stays connected. Still to try on the ESP32: Classic controllers, and running on Wi-Fi only. Node firmware is 0.11.34 (an ESP32-only change; updating the Picos is optional).</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -131,11 +131,10 @@ const tasks=[
 ['done','Window and docs: ESP32 boards, compatible models and their limits'],
 ['done','Refresh button on the tray-only page; red Bluetooth-off badge'],
 ['done','Installer and Linux packages ship the ESP32 firmware'],
-['now','ESP32: controllers dropped right after connecting; fix in 0.11.29 waits for a controller test'],
+['done','ESP32: controllers dropped right after connecting; fixed in 0.11.33 (receive buffers were too small)'],
 ['wait','Later: RGB and dimmable lights on all boards; Home links to Nodes/Devices; rename to Blueteeth']];
 const tests=[
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
-['ESP32: a controller','Wake the Xbox controller near the ATOM U (node 0.11.29): it should connect and stay. Up to 0.11.28 it dropped a second after connecting'],
 ['ESP32: Wi-Fi only','Enter Wi-Fi for the ATOM U on the Nodes page, then power it from a charger: it should come back over Wi-Fi'],
 ['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
 ['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],
@@ -161,6 +160,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['7ae1565','ESP32: controllers stay connected (receive buffers, 0.11.34)'],
 ['6338f90','ESP32: scan less while connected, Wi-Fi radio off when unused (0.11.29)'],
 ['672edac','Installer and Linux packages ship the ESP32 firmware'],
 ['89719a7','ESP32 boards and their limits in the window’s guide'],
