@@ -1,0 +1,1131 @@
+//! Cluster membership and key slots (docs/clustering.md, "Membership and
+//! trust", "Key slots"; build step 5).
+//!
+//! Two kinds of shared items (see [`super::sharing`]) describe the cluster:
+//!
+//! - `members/<id>`: `{name, slot, since, join, removed}`. `slot` is the key
+//!   slot the server uses; `since` orders claims (0 for a server that held
+//!   nodes before clusters); `join` is a random id that changes each time the
+//!   server joins, so a removed member can come back only by joining again
+//!   (the sharing engine's rule).
+//! - `slots/<n>`: `{state: "in_use", signing: hex, signing_fingerprint}` or
+//!   `{state: "disabled", signing_fingerprint}`. `signing` is the slot's
+//!   firmware signing public key; no secret is ever shared here.
+//!
+//! Each server claims a slot with its own signing key. On a clash (two
+//! servers that both default to slot 0, or two joining at once) the earlier
+//! claim keeps the slot and the other moves to a free one.
+//!
+//! **Nodes.** After every `SYNC` a node reports its slots (`SLOTS`). The
+//! server holding it compares them with the cluster: a slot disabled in the
+//! cluster is disabled on the node; a slot in use whose signing key the node
+//! lacks is filled. A server fills its own slot itself (the link key for the
+//! node is in its key store); for another server's slot it asks that server
+//! (`check`), which answers with the keys (`fill`), which the holder passes
+//! to the node and forgets. The holder sees those link keys in passing: the
+//! owner accepted this (they're sealed in the link like every other frame).
+//!
+//! **Requests between servers** (`CLUSTER`, `protocol/tunnel.md` §21.5): a
+//! JSON object with `t`: `check`, `fill`, `code_for`, `code`, `introduce`,
+//! `busy`, `rotate`. Never logged: `fill` holds keys, `code` a join code.
+//!
+//! **Joining.** The server that adds a new one asks it for a join code for
+//! each other member in turn (`code_for` → `code`) and hands each member its
+//! code (`introduce`); each member then joins the new server as it would
+//! from the window, so every pair has its own link key.
+//!
+//! **Removing.** `members/<id>` is marked removed, and if no other member
+//! shares its slot, the slot is disabled (nodes follow as above). Every
+//! member drops its links and keys for a removed member when it sees it.
+//!
+//! **New keys.** A server rotates by making a new signing key, dropping its
+//! node link keys and moving to a free slot (or refilling its own); the old
+//! slot is disabled. A server whose slot another disabled rotates itself.
+//!
+//! **Lost or compromised.** As removing, and then every remaining member
+//! makes new keys: a holder sees other slots' link keys in passing, so a
+//! compromised member may have kept some.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::{info, warn};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
+use crate::signing;
+use crate::tunnel::message::{Message, ShareBody, SlotInfo, SlotKeys, SLOT_COUNT};
+use crate::tunnel::net::NodeKey;
+
+/// Where the members are in the shared table.
+pub const MEMBERS: &str = "members/";
+/// Where the slot table is.
+pub const SLOTS: &str = "slots/";
+/// The cluster request version.
+pub const VERSION: u8 = 1;
+/// How long an introduction waits for the new server's join code.
+const CODE_WAIT: Duration = Duration::from_secs(10);
+/// How long a holder waits before asking again about the same slot.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
+/// Slot states in `SLOTS` (§20.4).
+const NODE_IN_USE: u8 = 1;
+
+// =============================================================================
+// The tables
+// =============================================================================
+
+/// One cluster slot, as the shared table says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotUse {
+    /// No server uses it.
+    Empty,
+    /// In use, with this signing public key.
+    InUse {
+        /// The slot's firmware signing public key.
+        signing: [u8; 65],
+    },
+    /// Disabled; it had this signing key.
+    Disabled {
+        /// The first 8 bytes of SHA-256 of the signing key it had.
+        signing_fingerprint: [u8; 8],
+    },
+}
+
+impl SlotUse {
+    fn from_value(value: &Value) -> Self {
+        let text = |field: &str| value.get(field).and_then(Value::as_str);
+        match text("state") {
+            Some("in_use") => text("signing")
+                .and_then(unhex)
+                .and_then(|b| <[u8; 65]>::try_from(b.as_slice()).ok())
+                .map_or(Self::Empty, |signing| Self::InUse { signing }),
+            Some("disabled") => Self::Disabled {
+                signing_fingerprint: text("signing_fingerprint")
+                    .and_then(unhex)
+                    .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
+                    .unwrap_or_default(),
+            },
+            _ => Self::Empty,
+        }
+    }
+
+    /// The item's value.
+    #[must_use]
+    pub fn to_value(&self) -> Option<Value> {
+        match self {
+            Self::Empty => None,
+            Self::InUse { signing } => Some(json!({
+                "state": "in_use",
+                "signing": hex(signing),
+                "signing_fingerprint": hex(&fingerprint(signing)),
+            })),
+            Self::Disabled {
+                signing_fingerprint,
+            } => Some(json!({
+                "state": "disabled",
+                "signing_fingerprint": hex(signing_fingerprint),
+            })),
+        }
+    }
+}
+
+/// A member of the cluster, as the shared table says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    /// Its computer id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The key slot it uses, once it has claimed one.
+    pub slot: Option<u8>,
+    /// When it claimed its place (ms; 0: it held nodes before clusters).
+    pub since: u64,
+    /// Changes each time it joins.
+    pub join: String,
+    /// Removed from the cluster.
+    pub removed: bool,
+}
+
+impl Member {
+    fn from_value(id: &str, value: &Value) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            slot: value
+                .get("slot")
+                .and_then(Value::as_u64)
+                .and_then(|s| u8::try_from(s).ok())
+                .filter(|s| usize::from(*s) < SLOT_COUNT),
+            since: value
+                .get("since")
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX),
+            join: value
+                .get("join")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            removed: value.get("removed").and_then(Value::as_bool) == Some(true),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "name": self.name,
+            "slot": self.slot,
+            "since": self.since,
+            "join": self.join,
+            "removed": self.removed,
+        })
+    }
+
+    /// Whether this member's claim comes before `other`'s.
+    fn earlier_than(&self, other: &Self) -> bool {
+        (self.since, &self.id) < (other.since, &other.id)
+    }
+}
+
+/// The slot table from the shared items under [`SLOTS`].
+#[must_use]
+pub fn slot_uses(items: &[(String, Value)]) -> [SlotUse; SLOT_COUNT] {
+    let mut uses: [SlotUse; SLOT_COUNT] = std::array::from_fn(|_| SlotUse::Empty);
+    for (key, value) in items {
+        if let Ok(n) = key.parse::<usize>() {
+            if let Some(slot) = uses.get_mut(n) {
+                *slot = SlotUse::from_value(value);
+            }
+        }
+    }
+    uses
+}
+
+/// The members from the shared items under [`MEMBERS`].
+#[must_use]
+pub fn members(items: &[(String, Value)]) -> BTreeMap<String, Member> {
+    items
+        .iter()
+        .filter(|(id, _)| is_computer_id(id))
+        .map(|(id, value)| (id.clone(), Member::from_value(id, value)))
+        .collect()
+}
+
+/// The first empty slot, other than `except`.
+#[must_use]
+pub fn free_slot(uses: &[SlotUse; SLOT_COUNT], except: Option<u8>) -> Option<u8> {
+    (0..SLOT_COUNT as u8).find(|n| Some(*n) != except && uses[usize::from(*n)] == SlotUse::Empty)
+}
+
+/// The first 8 bytes of SHA-256 of `bytes` (§20.4's fingerprints).
+#[must_use]
+pub fn fingerprint(bytes: &[u8]) -> [u8; 8] {
+    let digest = Sha256::digest(bytes);
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest[..8]);
+    out
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+// =============================================================================
+// Nodes
+// =============================================================================
+
+/// What a node's slots need, by what the cluster says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeAction {
+    /// The slot is in use in the cluster with a signing key the node lacks:
+    /// ask its server for the keys (with what the node has now).
+    Fill {
+        /// The slot.
+        slot: u8,
+        /// What the node reports for it.
+        node: SlotInfo,
+    },
+    /// The slot is disabled in the cluster but in use on the node.
+    Disable(u8),
+}
+
+/// What a node with `node` slots needs (fills first, then disables, so a
+/// server moving slots never cuts itself off).
+#[must_use]
+pub fn reconcile(
+    node: &[SlotInfo; SLOT_COUNT],
+    cluster: &[SlotUse; SLOT_COUNT],
+) -> Vec<NodeAction> {
+    let mut fills = Vec::new();
+    let mut disables = Vec::new();
+    for (n, (info, slot)) in node.iter().zip(cluster).enumerate() {
+        let n = n as u8;
+        match slot {
+            SlotUse::InUse { signing } => {
+                if info.state != NODE_IN_USE || info.signing_fingerprint != fingerprint(signing) {
+                    fills.push(NodeAction::Fill {
+                        slot: n,
+                        node: *info,
+                    });
+                }
+            }
+            SlotUse::Disabled { .. } if info.state == NODE_IN_USE => {
+                disables.push(NodeAction::Disable(n));
+            }
+            _ => {}
+        }
+    }
+    fills.extend(disables);
+    fills
+}
+
+/// The keys to fill a slot this server uses, for a node that reports
+/// `node` for it: `None` if it has them already. `stored` is this server's
+/// link key for the node; a new one is made (and must be stored) when there
+/// is none, or when the node's slot was disabled with it.
+fn fill_keys(
+    stored: Option<NodeKey>,
+    node: &SlotInfo,
+    signing: &[u8; 65],
+) -> Result<Option<(NodeKey, bool)>, String> {
+    let has_signing = node.signing_fingerprint == fingerprint(signing);
+    if let Some(key) = &stored {
+        let same_link = node.link_fingerprint == fingerprint(key.as_bytes());
+        if node.state == NODE_IN_USE && has_signing && same_link {
+            return Ok(None);
+        }
+        // A disabled slot takes only a new link key (§20.4).
+        if !(node.state != NODE_IN_USE && same_link) {
+            return Ok(Some((key.clone(), false)));
+        }
+    }
+    NodeKey::generate()
+        .map(|key| Some((key, true)))
+        .map_err(|e| e.to_string())
+}
+
+// =============================================================================
+// The hub's side
+// =============================================================================
+
+/// Sends a message to a node this computer holds.
+pub type NodeOut = Box<dyn Fn(&str, Message) + Send + Sync>;
+
+/// What the hub keeps for the cluster.
+#[derive(Default)]
+pub(crate) struct State {
+    signing_dir: Option<PathBuf>,
+    /// Sends a message to a node this computer holds.
+    node_out: Option<NodeOut>,
+    /// Introductions waiting for a join code from a new member, by the
+    /// member it's for.
+    codes: HashMap<String, mpsc::Sender<(String, u16)>>,
+    /// Fills asked for: (node, slot, what it reported) and when.
+    asked: HashMap<(String, u8, [u8; 8], [u8; 8]), Instant>,
+    /// Said once: no signing key, removed from the cluster.
+    warned_no_key: bool,
+    warned_removed: bool,
+}
+
+fn request(body: &Value) -> Message {
+    Message::Cluster {
+        version: VERSION,
+        body: ShareBody(body.to_string().into_bytes()),
+    }
+}
+
+impl Computers {
+    /// Where this computer's signing key is, and how to reach the nodes it
+    /// holds. Run before sharing starts.
+    pub fn set_cluster_io(&self, signing_dir: Option<PathBuf>, node_out: NodeOut) {
+        let mut cluster = lock(&self.cluster);
+        cluster.signing_dir = signing_dir;
+        cluster.node_out = Some(node_out);
+    }
+
+    fn signing_public(&self) -> Option<[u8; 65]> {
+        let dir = lock(&self.cluster).signing_dir.clone()?;
+        signing::public_key(&dir)
+    }
+
+    /// The members, as the shared table says.
+    #[must_use]
+    pub fn members(&self) -> BTreeMap<String, Member> {
+        members(&self.sharing.under(MEMBERS))
+    }
+
+    /// The slot table, as the shared table says.
+    #[must_use]
+    pub fn slot_uses(&self) -> [SlotUse; SLOT_COUNT] {
+        slot_uses(&self.sharing.under(SLOTS))
+    }
+
+    fn publish(&self, key: &str, value: Option<Value>) {
+        let parts = self.sharing.set(key, value);
+        self.share_out(&parts, None);
+    }
+
+    /// Waits up to 10 s for this computer's link to `id` to be up.
+    fn wait_connected(&self, id: &str) -> bool {
+        let deadline = Instant::now() + CODE_WAIT;
+        loop {
+            let up = self
+                .inner()
+                .joined
+                .get(id)
+                .is_some_and(|peer| peer.state == LinkState::Connected);
+            if up {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn send_to(&self, id: &str, message: Message) -> bool {
+        let inner = self.inner();
+        match inner.joined.get(id) {
+            Some(peer) if peer.state == LinkState::Connected => {
+                peer.tx.send(Out::Share(message)).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    /// Once a second, after sharing's own tick: takes in removals, keeps
+    /// this computer's member item and slot claim, and moves or rotates
+    /// when its slot is taken or disabled.
+    pub(crate) fn cluster_tick(self: &Arc<Self>) {
+        if !self.sharing.started() || self.sharing.adopting() {
+            return;
+        }
+        let (own_id, own_name, keys) = {
+            let inner = self.inner();
+            (inner.id.clone(), inner.name.clone(), inner.keys.clone())
+        };
+        let Some(keys) = keys else { return };
+        let all = self.members();
+        // Removals made elsewhere.
+        for member in all.values().filter(|m| m.removed && m.id != own_id) {
+            let known = {
+                let inner = self.inner();
+                inner.joined.contains_key(&member.id) || inner.used_by.contains_key(&member.id)
+            };
+            if known {
+                info!(
+                    "cluster: {} ({}) was removed on another server",
+                    member.name, member.id
+                );
+                self.remove(&member.id);
+            }
+        }
+        let own = all.get(&own_id);
+        if own.is_some_and(|m| m.removed) {
+            let mut cluster = lock(&self.cluster);
+            if !cluster.warned_removed {
+                cluster.warned_removed = true;
+                warn!("cluster: another server removed this PC from the cluster");
+            }
+            return;
+        }
+        let Some(public) = self.signing_public() else {
+            let mut cluster = lock(&self.cluster);
+            if !cluster.warned_no_key {
+                cluster.warned_no_key = true;
+                warn!("cluster: no firmware signing key on this PC, so it has no key slot");
+            }
+            return;
+        };
+        let mut me = own.cloned().unwrap_or_else(|| Member {
+            id: own_id.clone(),
+            name: own_name.clone(),
+            slot: None,
+            // A server that held nodes before clusters keeps their slot.
+            since: if keys.node_serials().is_empty() {
+                crate::share::now_ms()
+            } else {
+                0
+            },
+            join: new_join_id(),
+            removed: false,
+        });
+        me.name.clone_from(&own_name);
+        let uses = self.slot_uses();
+        let mut slot = keys.own_slot();
+        match &uses[usize::from(slot)] {
+            SlotUse::InUse { signing } if *signing == public => {}
+            SlotUse::Disabled {
+                signing_fingerprint,
+            } if *signing_fingerprint == fingerprint(&public) => {
+                warn!("cluster: this PC's key slot {slot} was disabled on another server; making new keys");
+                if let Err(e) = self.rotate_own() {
+                    warn!("cluster: can't make new keys: {e}");
+                }
+                return;
+            }
+            SlotUse::InUse { .. } => {
+                let holder = all
+                    .values()
+                    .find(|m| m.id != own_id && !m.removed && m.slot == Some(slot));
+                if holder.is_some_and(|h| h.earlier_than(&me)) {
+                    let Some(free) = free_slot(&uses, Some(slot)) else {
+                        warn!("cluster: all 8 key slots are in use; this PC has none (sharing slots comes later)");
+                        return;
+                    };
+                    info!(
+                        "cluster: key slot {slot} is another server's; this PC takes slot {free}"
+                    );
+                    if let Err(e) = keys.set_own_slot(free) {
+                        warn!("cluster: can't keep this PC's slot: {e}");
+                        return;
+                    }
+                    slot = free;
+                }
+                self.publish(
+                    &format!("{SLOTS}{slot}"),
+                    SlotUse::InUse { signing: public }.to_value(),
+                );
+            }
+            SlotUse::Empty | SlotUse::Disabled { .. } => {
+                if !keys.has_own_slot() {
+                    let _ = keys.set_own_slot(slot);
+                }
+                info!("cluster: this PC uses key slot {slot}");
+                self.publish(
+                    &format!("{SLOTS}{slot}"),
+                    SlotUse::InUse { signing: public }.to_value(),
+                );
+            }
+        }
+        me.slot = Some(slot);
+        self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
+    }
+
+    /// Makes new keys for this computer: a new signing key, new link keys
+    /// for its nodes (as the nodes are filled), and a free slot if there is
+    /// one (else its own, refilled). The old slot is disabled.
+    ///
+    /// # Errors
+    /// Why not (no key folder, no slot, a file error).
+    pub fn rotate_own(&self) -> Result<u8, String> {
+        let dir = lock(&self.cluster)
+            .signing_dir
+            .clone()
+            .ok_or("no folder for the signing key")?;
+        let keys = self.inner().keys.clone().ok_or("no key folder")?;
+        let own_id = self.inner().id.clone();
+        let old = keys.own_slot();
+        let old_public = signing::public_key(&dir);
+        let uses = self.slot_uses();
+        let slot = free_slot(&uses, Some(old)).unwrap_or(old);
+        replace_signing_key(&dir)?;
+        let public = signing::public_key(&dir).ok_or("the new signing key can't be read")?;
+        for serial in keys.node_serials() {
+            if let Err(e) = keys.forget_node_key(&serial) {
+                warn!("cluster: can't delete an old link key: {e}");
+            }
+        }
+        keys.set_own_slot(slot).map_err(|e| e.to_string())?;
+        if slot != old {
+            if let Some(old_public) = old_public {
+                self.publish(
+                    &format!("{SLOTS}{old}"),
+                    SlotUse::Disabled {
+                        signing_fingerprint: fingerprint(&old_public),
+                    }
+                    .to_value(),
+                );
+            }
+        }
+        self.publish(
+            &format!("{SLOTS}{slot}"),
+            SlotUse::InUse { signing: public }.to_value(),
+        );
+        if let Some(mut me) = self.members().remove(&own_id) {
+            me.slot = Some(slot);
+            self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
+        }
+        info!("cluster: new keys made; this PC uses key slot {slot} now");
+        Ok(slot)
+    }
+
+    /// Asks member `id` to make new keys for itself (the window's "New
+    /// keys"); this computer's own id rotates here.
+    ///
+    /// # Errors
+    /// Why not.
+    pub fn rotate(&self, id: &str) -> Result<(), String> {
+        if id == self.inner().id {
+            return self.rotate_own().map(|_| ());
+        }
+        if self.send_to(id, request(&json!({"t": "rotate"}))) {
+            Ok(())
+        } else {
+            Err("That server isn't connected".into())
+        }
+    }
+
+    /// Removes member `id` from the cluster (the window's "Remove", and
+    /// "Lost or compromised"): marked removed for every member, its slot
+    /// disabled if no other member uses it, and its links and keys dropped
+    /// here.
+    pub fn remove_member(&self, id: &str, compromised: bool) -> Option<super::Removed> {
+        if let Some(mut member) = self.members().remove(id) {
+            member.removed = true;
+            self.publish(&format!("{MEMBERS}{id}"), Some(member.to_value()));
+            let shared = self
+                .members()
+                .values()
+                .any(|m| m.id != id && !m.removed && m.slot == member.slot);
+            if let (Some(slot), false) = (member.slot, shared) {
+                if let SlotUse::InUse { signing } = &self.slot_uses()[usize::from(slot)] {
+                    self.publish(
+                        &format!("{SLOTS}{slot}"),
+                        SlotUse::Disabled {
+                            signing_fingerprint: fingerprint(signing),
+                        }
+                        .to_value(),
+                    );
+                    info!(
+                        "cluster: key slot {slot} disabled for every node{}",
+                        if compromised {
+                            " (lost or compromised)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+        }
+        let removed = self.remove(id);
+        if compromised {
+            // It may have collected other slots' link keys (holders see
+            // them in passing): every remaining member makes new keys.
+            let own_id = self.inner().id.clone();
+            for member in self.members().into_values() {
+                if member.removed || member.id == own_id {
+                    continue;
+                }
+                if !self.send_to(&member.id, request(&json!({"t": "rotate"}))) {
+                    warn!(
+                        "cluster: {} isn't connected; make new keys there when it's back",
+                        member.name
+                    );
+                }
+            }
+            if let Err(e) = self.rotate_own() {
+                warn!("cluster: can't make new keys: {e}");
+            }
+        }
+        removed
+    }
+
+    /// A new member was added here (the window's "Add a server"): makes it
+    /// known, and introduces it to every other member in the background.
+    pub(crate) fn welcome(self: &Arc<Self>, id: &str, name: &str, address: SocketAddr) {
+        let existing = self.members().remove(id);
+        if existing.as_ref().is_none_or(|m| m.removed) {
+            let member = Member {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                slot: None,
+                since: crate::share::now_ms(),
+                join: new_join_id(),
+                removed: false,
+            };
+            self.publish(&format!("{MEMBERS}{id}"), Some(member.to_value()));
+        }
+        let hub = self.clone();
+        let (id, name) = (id.to_owned(), name.to_owned());
+        let spawned = thread::Builder::new()
+            .name("introductions".into())
+            .spawn(move || hub.introduce(&id, &name, address));
+        if let Err(e) = spawned {
+            warn!("cluster: can't start introductions: {e}");
+        }
+    }
+
+    fn introduce(&self, new_id: &str, new_name: &str, address: SocketAddr) {
+        let own_id = self.inner().id.clone();
+        let others: Vec<String> = self
+            .members()
+            .into_values()
+            .filter(|m| !m.removed && m.id != own_id && m.id != new_id)
+            .map(|m| m.id)
+            .collect();
+        if !others.is_empty() && !self.wait_connected(new_id) {
+            warn!("cluster: {new_name} didn't connect; introduce it to the others by hand");
+            return;
+        }
+        for other in others {
+            if !self.wait_connected(&other) {
+                warn!("cluster: {other} isn't connected; introduce {new_name} to it by hand");
+                continue;
+            }
+            let mut code = None;
+            for _ in 0..10 {
+                let (tx, rx) = mpsc::channel();
+                lock(&self.cluster).codes.insert(other.clone(), tx);
+                if !self.send_to(new_id, request(&json!({"t": "code_for", "for": other}))) {
+                    break;
+                }
+                match rx.recv_timeout(CODE_WAIT) {
+                    Ok(answer) if !answer.0.is_empty() => {
+                        code = Some(answer);
+                        break;
+                    }
+                    // Busy with another member's code: try again soon.
+                    Ok(_) => thread::sleep(Duration::from_secs(2)),
+                    Err(_) => break,
+                }
+            }
+            lock(&self.cluster).codes.remove(&other);
+            let Some((code, port)) = code else {
+                warn!("cluster: couldn't introduce {new_name} to {other}; join them by hand");
+                continue;
+            };
+            let address =
+                SocketAddr::new(address.ip(), if port == 0 { address.port() } else { port });
+            let sent = self.send_to(
+                &other,
+                request(&json!({
+                    "t": "introduce", "id": new_id, "name": new_name,
+                    "address": address.to_string(), "code": code,
+                })),
+            );
+            if sent {
+                info!("cluster: introducing {new_name} to {other}");
+                // The code is used once; let it be used before the next.
+                thread::sleep(Duration::from_secs(3));
+            }
+        }
+    }
+
+    /// A node this computer holds reported its slots: what to send it now
+    /// (fills of this computer's own slot, then disables). Fills of other
+    /// servers' slots are asked of them and sent when they answer.
+    pub fn node_slots(&self, node: &str, slots: &[SlotInfo; SLOT_COUNT]) -> Vec<Message> {
+        if is_computer_id(node) || !self.sharing.started() {
+            return Vec::new();
+        }
+        let uses = self.slot_uses();
+        let (own_id, keys) = {
+            let inner = self.inner();
+            (inner.id.clone(), inner.keys.clone())
+        };
+        let Some(keys) = keys else { return Vec::new() };
+        let own_slot = keys.own_slot();
+        let public = self.signing_public();
+        let all = self.members();
+        let mut out = Vec::new();
+        for action in reconcile(slots, &uses) {
+            match action {
+                NodeAction::Disable(slot) => {
+                    info!("node {node}: disabling key slot {slot}, as the cluster has it");
+                    out.push(Message::SlotDisable { slot });
+                }
+                NodeAction::Fill { slot, node: info } => {
+                    let ours = matches!(&uses[usize::from(slot)],
+                        SlotUse::InUse { signing } if Some(*signing) == public);
+                    if slot == own_slot && ours {
+                        if let Some(message) = self.own_fill(node, &info) {
+                            info!("node {node}: filling key slot {slot} (this PC's)");
+                            out.push(message);
+                        }
+                        continue;
+                    }
+                    let key = (
+                        node.to_owned(),
+                        slot,
+                        info.link_fingerprint,
+                        info.signing_fingerprint,
+                    );
+                    {
+                        let mut cluster = lock(&self.cluster);
+                        let now = Instant::now();
+                        cluster
+                            .asked
+                            .retain(|_, at| now.duration_since(*at) < ASK_AGAIN);
+                        if cluster.asked.contains_key(&key) {
+                            continue;
+                        }
+                        cluster.asked.insert(key, now);
+                    }
+                    let server = all
+                        .values()
+                        .find(|m| !m.removed && m.id != own_id && m.slot == Some(slot));
+                    if let Some(server) = server {
+                        let asked = self.send_to(
+                            &server.id,
+                            request(&json!({
+                                "t": "check", "node": node, "slot": slot,
+                                "state": info.state,
+                                "link_fingerprint": hex(&info.link_fingerprint),
+                                "signing_fingerprint": hex(&info.signing_fingerprint),
+                            })),
+                        );
+                        if asked {
+                            info!("node {node}: asking {} for key slot {slot}", server.name);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The `SLOT_SET` for this computer's own slot on `node`, if it needs one.
+    fn own_fill(&self, node: &str, info: &SlotInfo) -> Option<Message> {
+        let keys = self.inner().keys.clone()?;
+        let public = self.signing_public()?;
+        let stored = match keys.key(node) {
+            Ok(stored) => stored,
+            Err(e) => {
+                warn!("node {node}: can't read its link key: {e}");
+                return None;
+            }
+        };
+        match fill_keys(stored, info, &public) {
+            Ok(None) => None,
+            Ok(Some((key, new))) => {
+                if new {
+                    if let Err(e) = keys.set_key(node, &key) {
+                        warn!("node {node}: can't keep a new link key: {e}");
+                        return None;
+                    }
+                }
+                Some(Message::SlotSet {
+                    slot: keys.own_slot(),
+                    keys: Box::new(SlotKeys::new(*key.as_bytes(), public)),
+                })
+            }
+            Err(e) => {
+                warn!("node {node}: can't make a link key: {e}");
+                None
+            }
+        }
+    }
+
+    /// A cluster request or answer from member `from`: what to send back on
+    /// the same connection.
+    pub fn cluster_in(self: &Arc<Self>, from: &str, message: &Message) -> Vec<Message> {
+        let Message::Cluster { version, body } = message else {
+            return Vec::new();
+        };
+        if *version != VERSION {
+            return Vec::new();
+        }
+        let Ok(body) = serde_json::from_slice::<Value>(&body.0) else {
+            warn!("cluster: a request from {from} that isn't JSON; ignored");
+            return Vec::new();
+        };
+        let text = |field: &str| body.get(field).and_then(Value::as_str).unwrap_or_default();
+        let number = |field: &str| {
+            body.get(field)
+                .and_then(Value::as_u64)
+                .and_then(|n| u8::try_from(n).ok())
+        };
+        match text("t") {
+            "check" => {
+                let (Some(slot), Some(state)) = (number("slot"), number("state")) else {
+                    return Vec::new();
+                };
+                let node = text("node");
+                let info = SlotInfo {
+                    state,
+                    counter: 0,
+                    changed_by: 0,
+                    link_fingerprint: fixed(text("link_fingerprint")),
+                    signing_fingerprint: fixed(text("signing_fingerprint")),
+                };
+                self.answer_check(node, slot, &info).into_iter().collect()
+            }
+            "fill" => {
+                self.take_fill(from, &body);
+                Vec::new()
+            }
+            "code_for" => {
+                let busy = lock(&self.desk).open_for(Instant::now()).is_some();
+                let answer = if busy {
+                    json!({"t": "busy", "for": text("for")})
+                } else {
+                    match self.open_code() {
+                        Ok((code, _)) => json!({
+                            "t": "code", "for": text("for"), "code": code.grouped(),
+                            "port": self.inner().listen_port,
+                        }),
+                        Err(_) => json!({"t": "busy", "for": text("for")}),
+                    }
+                };
+                vec![request(&answer)]
+            }
+            "code" | "busy" => {
+                let answer = if text("t") == "code" {
+                    (text("code").to_owned(), number_u16(&body, "port"))
+                } else {
+                    (String::new(), 0)
+                };
+                if let Some(tx) = lock(&self.cluster).codes.get(text("for")) {
+                    let _ = tx.send(answer);
+                }
+                Vec::new()
+            }
+            "introduce" => {
+                self.introduced(from, &body);
+                Vec::new()
+            }
+            "rotate" => {
+                info!("cluster: {from} asked this PC to make new keys");
+                if let Err(e) = self.rotate_own() {
+                    warn!("cluster: can't make new keys: {e}");
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn answer_check(&self, node: &str, slot: u8, info: &SlotInfo) -> Option<Message> {
+        let keys = self.inner().keys.clone()?;
+        let public = self.signing_public()?;
+        let ours = matches!(&self.slot_uses()[usize::from(slot).min(SLOT_COUNT - 1)],
+            SlotUse::InUse { signing } if *signing == public);
+        if keys.own_slot() != slot || !ours || is_computer_id(node) {
+            return None;
+        }
+        let stored = keys.key(node).ok()?;
+        let (key, new) = fill_keys(stored, info, &public).ok()??;
+        if new && keys.set_key(node, &key).is_err() {
+            return None;
+        }
+        info!("node {node}: sending key slot {slot} to its holder");
+        Some(request(&json!({
+            "t": "fill", "node": node, "slot": slot,
+            "link_key": hex(key.as_bytes()), "signing": hex(&public),
+        })))
+    }
+
+    fn take_fill(&self, from: &str, body: &Value) {
+        let text = |field: &str| body.get(field).and_then(Value::as_str).unwrap_or_default();
+        let Some(slot) = body
+            .get("slot")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| usize::from(*n) < SLOT_COUNT)
+        else {
+            return;
+        };
+        // Only the slot's own server may fill it, with the slot's key.
+        let from_member = self.members().remove(from);
+        let signing = unhex(text("signing")).and_then(|b| <[u8; 65]>::try_from(b.as_slice()).ok());
+        let link = unhex(text("link_key")).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+        let (Some(signing), Some(link)) = (signing, link) else {
+            return;
+        };
+        let matches_table = self.slot_uses()[usize::from(slot)] == SlotUse::InUse { signing };
+        if from_member.is_none_or(|m| m.removed || m.slot != Some(slot)) || !matches_table {
+            warn!("cluster: {from} sent keys for key slot {slot}, which isn't its own; ignored");
+            return;
+        }
+        let node = text("node").to_owned();
+        let message = Message::SlotSet {
+            slot,
+            keys: Box::new(SlotKeys::new(link, signing)),
+        };
+        let cluster = lock(&self.cluster);
+        if let Some(out) = &cluster.node_out {
+            info!("node {node}: filling key slot {slot} for {from}");
+            out(&node, message);
+        }
+    }
+
+    fn introduced(self: &Arc<Self>, from: &str, body: &Value) {
+        let text = |field: &str| body.get(field).and_then(Value::as_str).unwrap_or_default();
+        let id = text("id").to_owned();
+        if !is_computer_id(&id) || self.inner().joined.contains_key(&id) {
+            return;
+        }
+        let (Some(code), Ok(address)) = (
+            JoinCode::parse(text("code")),
+            text("address").parse::<SocketAddr>(),
+        ) else {
+            warn!("cluster: an introduction from {from} that can't be read; ignored");
+            return;
+        };
+        let name = text("name").to_owned();
+        info!("cluster: {from} introduced {name} ({id}); linking to it");
+        let hub = self.clone();
+        let spawned = thread::Builder::new()
+            .name("introduced".into())
+            .spawn(move || {
+                if let Err(e) = hub.add_member(address, &code, false) {
+                    warn!("cluster: couldn't link to {name}: {e}");
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("cluster: can't start linking: {e}");
+        }
+    }
+}
+
+fn fixed(text: &str) -> [u8; 8] {
+    unhex(text)
+        .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
+        .unwrap_or_default()
+}
+
+fn number_u16(body: &Value, field: &str) -> u16 {
+    body.get(field)
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+fn new_join_id() -> String {
+    NodeKey::generate().map_or_else(
+        |_| format!("{:x}", crate::share::now_ms()),
+        |key| hex(&key.as_bytes()[..8]),
+    )
+}
+
+/// Replaces the signing key in `dir` with a new one (rotation: the old one
+/// is deleted, not kept).
+fn replace_signing_key(dir: &Path) -> Result<(), String> {
+    for file in [signing::KEY_FILE, signing::PUBLIC_FILE] {
+        match std::fs::remove_file(dir.join(file)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("can't delete the old signing key: {e}")),
+        }
+    }
+    signing::create(dir).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    fn key(byte: u8) -> [u8; 65] {
+        [byte; 65]
+    }
+
+    fn info(state: u8, link: [u8; 8], signing: [u8; 8]) -> SlotInfo {
+        SlotInfo {
+            state,
+            counter: 1,
+            changed_by: 0,
+            link_fingerprint: link,
+            signing_fingerprint: signing,
+        }
+    }
+
+    #[test]
+    fn slot_items_round_trip() {
+        for slot in [
+            SlotUse::InUse { signing: key(4) },
+            SlotUse::Disabled {
+                signing_fingerprint: fingerprint(&key(4)),
+            },
+        ] {
+            let value = slot.to_value().unwrap();
+            assert_eq!(SlotUse::from_value(&value), slot);
+        }
+        let uses = slot_uses(&[
+            (
+                "1".into(),
+                SlotUse::InUse { signing: key(1) }.to_value().unwrap(),
+            ),
+            ("9".into(), json!({})),
+        ]);
+        assert_eq!(uses[1], SlotUse::InUse { signing: key(1) });
+        assert_eq!(free_slot(&uses, None), Some(0));
+        assert_eq!(free_slot(&uses, Some(0)), Some(2));
+    }
+
+    #[test]
+    fn nodes_are_filled_first_then_disabled() {
+        let mut cluster: [SlotUse; SLOT_COUNT] = std::array::from_fn(|_| SlotUse::Empty);
+        cluster[0] = SlotUse::Disabled {
+            signing_fingerprint: fingerprint(&key(1)),
+        };
+        cluster[1] = SlotUse::InUse { signing: key(2) };
+        cluster[2] = SlotUse::InUse { signing: key(3) };
+        let mut node = [SlotInfo::EMPTY; SLOT_COUNT];
+        node[0] = info(1, [1; 8], fingerprint(&key(1)));
+        node[2] = info(1, [3; 8], fingerprint(&key(3)));
+        // A slot the cluster doesn't know is left alone.
+        node[5] = info(1, [5; 8], [5; 8]);
+        let actions = reconcile(&node, &cluster);
+        assert_eq!(
+            actions,
+            vec![
+                NodeAction::Fill {
+                    slot: 1,
+                    node: SlotInfo::EMPTY
+                },
+                NodeAction::Disable(0)
+            ]
+        );
+    }
+
+    #[test]
+    fn fills_reuse_the_key_unless_the_slot_was_disabled_with_it() {
+        let signing = key(7);
+        let stored = NodeKey::from_bytes([9; 32]);
+        let stored_fp = fingerprint(stored.as_bytes());
+        // Has it all: nothing.
+        let full = info(1, stored_fp, fingerprint(&signing));
+        assert!(fill_keys(Some(stored.clone()), &full, &signing)
+            .unwrap()
+            .is_none());
+        // Empty: the stored key.
+        let (k, new) = fill_keys(Some(stored.clone()), &SlotInfo::EMPTY, &signing)
+            .unwrap()
+            .unwrap();
+        assert_eq!((k.as_bytes(), new), (stored.as_bytes(), false));
+        // Disabled with the stored key: a new one.
+        let disabled = info(2, stored_fp, [0; 8]);
+        let (k, new) = fill_keys(Some(stored.clone()), &disabled, &signing)
+            .unwrap()
+            .unwrap();
+        assert!(new && k.as_bytes() != stored.as_bytes());
+        // None stored: a new one.
+        assert!(
+            fill_keys(None, &SlotInfo::EMPTY, &signing)
+                .unwrap()
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn members_order_claims_by_since_then_id() {
+        let a = Member::from_value("RC000000000000AA", &json!({"since": 0, "slot": 0}));
+        let b = Member::from_value("RC000000000000BB", &json!({"since": 5, "slot": 0}));
+        assert!(a.earlier_than(&b) && !b.earlier_than(&a));
+        let round = Member::from_value(&a.id, &a.to_value());
+        assert_eq!(round, a);
+        assert_eq!(a.slot, Some(0));
+    }
+}

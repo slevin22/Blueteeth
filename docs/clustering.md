@@ -256,7 +256,31 @@ every item it holds that the others don't, instead of reviving them; the window 
   into that server's master copy and on to its nodes as a backup import would; a forget is a
   deleted marker, and the server forgets it on its nodes too. A joining server keeps its own
   pairings (they merge) but takes the cluster's identity.
-- Not yet shared: the slot table and member list items.
+- **Members and slots (step 5, `service/src/computers/cluster.rs`, `protocol/tunnel.md`
+  §21.5):** each server claims a slot with its own firmware signing key (`slots/<n>`) and keeps
+  its member item (`members/<id>`). When two claim one slot (two PCs that both default to slot
+  0), the one that held nodes before clusters keeps it, else the earlier claim; the other moves
+  to a free slot. A node's holder fills the cluster's slots the node lacks after every `SYNC`
+  (its own slot itself; another server's slot by asking that server, which sends the keys
+  through the holder) and disables the cluster's disabled slots.
+- **Joining:** "Add a server" works from any member; the member that added it introduces it to
+  every other member (asks the new server for a join code per member and hands it over), so
+  every pair links with its own key. A server introduced this way keeps its settings (it
+  already has the cluster's).
+- **Removing** marks the member removed and disables its slot; every member drops its links and
+  keys when it sees that. **New keys** (from any member's window): the server makes a new
+  signing key, drops its node link keys and moves to a free slot (or refills its own); the old
+  slot is disabled and the nodes are refilled as they report. A server that finds its own slot
+  disabled by another makes new keys by itself.
+- **Lost or compromised** removes the server and then has **every** remaining server make new
+  keys: a node's holder sees other slots' link keys in passing, so a compromised server may have
+  kept some. (For the security review: a member can ask any slot's server for a node's keys;
+  limiting `check` to a node's actual holder needs the holder to be known cluster-wide.)
+- **Tested** in one process with three servers: claims, introductions, fills, removal, new keys,
+  compromise, and a node moving to another server with the key that server gave it. The same
+  with a real Wi-Fi node waits for the second PC to run this build.
+- Not built yet: servers sharing a slot once all 8 are used (a server finds no free slot and
+  says so), and clients.
 
 **Mixed versions.** Every share message carries a sharing version. A server keeps and passes on
 items it doesn't understand, untouched, so a newer server's settings survive an older one. A

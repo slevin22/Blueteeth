@@ -1435,7 +1435,7 @@ impl Shared {
             .collect()
     }
 
-    pub(super) fn send_to_node(&self, serial: &str, message: Message) -> bool {
+    pub(crate) fn send_to_node(&self, serial: &str, message: Message) -> bool {
         self.outputs()
             .get(serial)
             .is_some_and(|o| o.send(message).is_ok())

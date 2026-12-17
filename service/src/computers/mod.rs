@@ -45,6 +45,7 @@ use crate::tunnel::message::{DevConnected, Message};
 use crate::tunnel::net::{self, NodeKey};
 use crate::web::settings::Config;
 
+pub mod cluster;
 pub mod join;
 pub mod peer;
 pub mod sharing;
@@ -229,6 +230,8 @@ pub struct Computers {
     grace_ms: AtomicU64,
     /// The shared settings (clusters).
     sharing: sharing::Sharing,
+    /// Membership and key slots (clusters).
+    cluster: Mutex<cluster::State>,
 }
 
 // =============================================================================
@@ -344,6 +347,7 @@ impl Default for Computers {
             tokens: AtomicU64::new(0),
             grace_ms: AtomicU64::new(5000),
             sharing: sharing::Sharing::default(),
+            cluster: Mutex::default(),
         }
     }
 }
@@ -474,6 +478,7 @@ impl Computers {
             .spawn(move || loop {
                 let parts = hub.sharing.tick(sharing::now_ms());
                 hub.share_out(&parts, None);
+                hub.cluster_tick();
                 thread::sleep(Duration::from_secs(1));
             });
         if let Err(e) = spawned {
@@ -875,6 +880,17 @@ impl Computers {
         address: SocketAddr,
         code: &JoinCode,
     ) -> Result<(String, String), String> {
+        self.add_member(address, code, true)
+    }
+
+    /// [`Computers::add`]; `welcome`: this computer introduces the new one
+    /// to the cluster's other members (not when it was itself introduced).
+    pub(crate) fn add_member(
+        self: &Arc<Self>,
+        address: SocketAddr,
+        code: &JoinCode,
+        welcome: bool,
+    ) -> Result<(String, String), String> {
         let (keys, id, name, port) = {
             let inner = self.inner();
             (
@@ -931,6 +947,9 @@ impl Computers {
         );
         self.spawn_peer(&accepted.id);
         self.bump();
+        if welcome && self.sharing.started() {
+            self.welcome(&accepted.id, &accepted.name, address);
+        }
         Ok((accepted.id, accepted.name))
     }
 }
@@ -979,6 +998,12 @@ impl Computers {
             (inner.keys.clone(), inner.id.clone(), inner.name.clone())
         };
         let offered_port = Mutex::new(None);
+        // Joining a cluster for the first time takes its settings; being
+        // introduced to another member of the same cluster doesn't.
+        let first = {
+            let inner = self.inner();
+            inner.joined.is_empty() && inner.used_by.is_empty()
+        };
         let result = join::serve(stream, &self.desk, |offer| {
             let Some(keys) = &keys else {
                 return Err(JoinError::Malformed);
@@ -1003,7 +1028,9 @@ impl Computers {
                 Self::save(&inner);
                 drop(inner);
                 // It takes the cluster's settings (clusters).
-                self.sharing.join_cluster();
+                if first {
+                    self.sharing.join_cluster();
+                }
                 // Both ways (clusters): link back to it, on the port it
                 // gave.
                 let port = *lock(&offered_port);

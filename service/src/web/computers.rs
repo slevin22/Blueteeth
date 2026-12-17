@@ -106,9 +106,22 @@ impl Shared {
     /// cluster (`crate::computers::sharing`): the table in the data folder
     /// and `secrets` (`None`: in memory only). Run after
     /// [`Shared::start_computers`].
-    pub fn start_sharing(self: &Arc<Self>, secrets: Option<std::path::PathBuf>) {
+    pub fn start_sharing(
+        self: &Arc<Self>,
+        secrets: Option<std::path::PathBuf>,
+        signing_dir: Option<std::path::PathBuf>,
+    ) {
         let files = crate::private_files::data_folder().zip(secrets);
         let io = SharedSettings(Arc::downgrade(self));
+        let weak = Arc::downgrade(self);
+        self.computers.set_cluster_io(
+            signing_dir,
+            Box::new(move |node, message| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.send_to_node(node, message);
+                }
+            }),
+        );
         self.computers.start_sharing(files, Box::new(io));
     }
 
@@ -206,7 +219,7 @@ impl Shared {
     /// # Errors
     /// 404 if there's no such computer.
     pub fn remove_computer(&self, id: &str) -> Result<Value, Refused> {
-        match self.computers.remove(id) {
+        match self.computers.remove_member(id, false) {
             Some(Removed::Joined(id)) => {
                 let mut config = self.config();
                 let mut next = config.clone();

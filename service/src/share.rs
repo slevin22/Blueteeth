@@ -446,7 +446,7 @@ fn refused(key: &str, held: &Value, incoming: Option<&Value>) -> bool {
         return held.get("state").and_then(Value::as_str) == Some("disabled")
             && incoming.is_none_or(|v| {
                 v.get("state").and_then(Value::as_str) != Some("disabled")
-                    && v.get("link_fingerprint") == held.get("link_fingerprint")
+                    && v.get("signing_fingerprint") == held.get("signing_fingerprint")
             });
     }
     if key.starts_with(MEMBER_PREFIX) {
@@ -874,11 +874,11 @@ mod tests {
     fn a_disabled_slot_stays_disabled_until_refilled_with_a_new_key() {
         let mut table = Table::new();
         let mut clock = Clock::new("A");
-        let disabled = json!({"state": "disabled", "link_fingerprint": "0011"});
+        let disabled = json!({"state": "disabled", "signing_fingerprint": "0011"});
         table.set("slots/2", disabled, &mut clock, 10);
         let back = change(
             "slots/2",
-            Some(json!({"state": "in_use", "link_fingerprint": "0011"})),
+            Some(json!({"state": "in_use", "signing_fingerprint": "0011"})),
             stamp(99, 0, "B"),
         );
         assert_eq!(table.apply(&back, &mut clock), Applied::Refused);
@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(table.apply(&removed, &mut clock), Applied::Refused);
         let refilled = change(
             "slots/2",
-            Some(json!({"state": "in_use", "link_fingerprint": "2233"})),
+            Some(json!({"state": "in_use", "signing_fingerprint": "2233"})),
             stamp(99, 2, "B"),
         );
         assert_eq!(table.apply(&refilled, &mut clock), Applied::Taken);

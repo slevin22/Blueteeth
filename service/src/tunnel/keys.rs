@@ -268,6 +268,51 @@ impl KeyStore {
             .unwrap_or(0)
     }
 
+    /// Whether this server's slot was ever chosen (a `slot` file exists).
+    #[must_use]
+    pub fn has_own_slot(&self) -> bool {
+        self.dir.join("slot").exists()
+    }
+
+    /// Sets this server's key slot (§20), 0 to 7.
+    ///
+    /// # Errors
+    /// An I/O error, or `InvalidInput` for a slot over 7.
+    pub fn set_own_slot(&self, slot: u8) -> io::Result<()> {
+        if slot >= 8 {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "slots are 0 to 7"));
+        }
+        private_files::write_private(&self.dir.join("slot"), format!("{slot}\n").as_bytes())
+    }
+
+    /// The serials with a node key here (this server's slot's link keys),
+    /// computers' keys left out.
+    #[must_use]
+    pub fn node_serials(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut serials: Vec<String> = entries
+            .filter_map(|e| {
+                let name = e.ok()?.file_name().into_string().ok()?;
+                let serial = name.strip_prefix("node-")?.strip_suffix(".key")?.to_owned();
+                (check_serial(&serial).is_ok() && !crate::computers::is_computer_id(&serial))
+                    .then_some(serial)
+            })
+            .collect();
+        serials.sort();
+        serials
+    }
+
+    /// Deletes the node's link key only (new keys for this server's slot).
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn forget_node_key(&self, serial: &str) -> Result<(), KeyError> {
+        remove_if_there(&self.path(serial, "key")?)?;
+        Ok(())
+    }
+
     /// Deletes the node's key, its setup note and its version 2 mark, if it
     /// has them.
     ///

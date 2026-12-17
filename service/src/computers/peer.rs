@@ -279,7 +279,7 @@ fn write(
 
 /// Reads the joined computer's frames until the link drops or `done`.
 fn read(
-    hub: &Computers,
+    hub: &Arc<Computers>,
     id: &str,
     generation: u64,
     mut reader: LinkReader,
@@ -310,6 +310,12 @@ fn read(
             Ok(Message::Pong { cookie, .. }) => {
                 let round_trip = micros_since(start).wrapping_sub(cookie);
                 hub.round_trip(id, u64::from(round_trip));
+                None
+            }
+            Ok(message @ Message::Cluster { .. }) => {
+                for reply in hub.cluster_in(id, &message) {
+                    let _ = tx.send(Out::Control(generation, reply));
+                }
                 None
             }
             Ok(message @ Message::Share { .. }) => {

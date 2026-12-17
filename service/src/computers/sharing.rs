@@ -449,6 +449,54 @@ impl Sharing {
         }
     }
 
+    /// One item's value, if it's there and not deleted.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<Value> {
+        lock(&self.state).as_ref()?.table.get(key).cloned()
+    }
+
+    /// The live items under `prefix`, keyed by what follows it.
+    #[must_use]
+    pub fn under(&self, prefix: &str) -> Vec<(String, Value)> {
+        lock(&self.state).as_ref().map_or_else(Vec::new, |state| {
+            state
+                .table
+                .live_under(prefix)
+                .map(|(k, v)| (k.to_owned(), v.clone()))
+                .collect()
+        })
+    }
+
+    /// Sets (or with `None` deletes) one item here; returns the change as
+    /// messages for every link (empty if nothing changed or not started).
+    pub fn set(&self, key: &str, value: Option<Value>) -> Vec<Message> {
+        let mut guard = lock(&self.state);
+        let Some(state) = guard.as_mut() else {
+            return Vec::new();
+        };
+        let now = share::now_ms();
+        let change = match value {
+            Some(value) => state.table.set(key, value, &mut state.clock, now),
+            None => state.table.delete(key, &mut state.clock, now),
+        };
+        match change {
+            Some(change) => {
+                state.dirty = true;
+                as_parts(&Share::Changes(vec![change]))
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether this computer is still taking the cluster's state (joined,
+    /// not yet caught up): it publishes nothing of its own until then.
+    #[must_use]
+    pub fn adopting(&self) -> bool {
+        lock(&self.state)
+            .as_ref()
+            .is_some_and(|state| state.adopting)
+    }
+
     /// The table's items (for tests and the window).
     #[must_use]
     pub fn changes(&self) -> Vec<Change> {

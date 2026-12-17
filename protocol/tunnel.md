@@ -1304,10 +1304,35 @@ and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter
 - **Clients** receive changes but never send them: a server refuses `SHARE_CHANGES` from a
   client and never sends one `SHARE_FETCH`.
 - **Rules a stamp can't override:** an item `slots/<n>` whose value has `"state": "disabled"`
-  is only replaced by one with a different `link_fingerprint`; an item `members/<id>` whose value
+  is only replaced by one with a different `signing_fingerprint`; an item `members/<id>` whose value
   has `"removed": true` only by one with a different `join`.
 - **Keys:** the settings file's fields under `settings/` (one item per field, path parts
   joined by `/`, a `/` in a part written `~1` and a `~` as `~0`), `slots/<n>`, `members/<id>`,
   and secret items (pairings, the shared Bluetooth address and its keys) under `secret/`, which
   are stored apart and never logged. Items a server doesn't understand are kept and passed on
   as they are.
+
+### 21.5 Cluster requests: `CLUSTER`
+
+| Type | Name | Payload |
+|---|---|---|
+| `0xA4` | `CLUSTER` | version u8 (1), then a JSON object with `t` saying which request |
+
+Sent on either connection of a pair once synced; the answer, if any, goes back on the same
+connection. **May hold keys and join codes: never logged.**
+
+| `t` | From → to | Fields | Answer |
+|---|---|---|---|
+| `check` | a node's holder → the server on a slot | `node`, `slot`, and the node's `state`, `link_fingerprint`, `signing_fingerprint` for it (hex) | `fill` if the node lacks the slot's keys |
+| `fill` | that server → the holder | `node`, `slot`, `link_key` (hex, 32 bytes), `signing` (hex, 65 bytes) | none; the holder sends `SLOT_SET` to the node and forgets the keys. Refused unless the sender's member item has that slot and `slots/<slot>` has that signing key |
+| `code_for` | the server that added a new one → the new one | `for`: the member to introduce | `code` (`for`, `code`, `port`: its listener) or `busy` (a code is open: ask again) |
+| `introduce` | that server → each other member | `id`, `name`, `address` (ip:port), `code` | none; the member joins the new server as from the window (§19.1) |
+| `rotate` | any member → a member | — | none; the member makes new keys |
+
+The shared items it relies on (§21.4 keys): `members/<id>` = `{name, slot, since, join,
+removed}`, and `slots/<n>` = `{state: "in_use", signing, signing_fingerprint}` or
+`{state: "disabled", signing_fingerprint}` (hex). A server claims a slot with its own signing
+key; when two claim one slot, the member with the lower `since` (then id) keeps it and the other
+moves to a free slot. After each `SLOTS` from a node, its holder fills the slots in use in the
+cluster that the node lacks (its own slot itself, others by `check`) and disables on the node
+the slots disabled in the cluster.

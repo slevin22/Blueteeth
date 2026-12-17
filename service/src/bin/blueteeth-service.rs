@@ -1857,6 +1857,11 @@ fn run_session(
         };
         match message {
             // Sharing between computers (clusters): answered on this link.
+            Ok(message @ Message::Cluster { .. }) if computer => {
+                for reply in options.shared.computers().cluster_in(node, &message) {
+                    let _ = outputs.send(reply);
+                }
+            }
             Ok(message @ Message::Share { .. }) if computer => {
                 for reply in options.shared.computers().share_in(node, false, &message) {
                     let _ = outputs.send(reply);
@@ -1918,6 +1923,10 @@ fn run_session(
                         format!("slot {link_slot}")
                     }
                 );
+                // Clusters: the node's slots follow the cluster's.
+                for change in options.shared.computers().node_slots(node, &slots) {
+                    let _ = outputs.send(change);
+                }
             }
             Ok(Message::SlotResult {
                 slot,
@@ -2846,7 +2855,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
     shared.load_identity(options.keys.as_ref().map(|k| k.dir().join(IDENTITY_FILE)));
     shared.start_computers(options.keys.clone());
-    shared.start_sharing(options.keys.as_ref().map(|keys| keys.dir().to_path_buf()));
+    shared.start_sharing(
+        options.keys.as_ref().map(|keys| keys.dir().to_path_buf()),
+        signing::default_dir(),
+    );
     ensure_signing_key(&shared);
     host_us(); // starts the clock
     start_window(&shared);
@@ -3600,7 +3612,9 @@ mod tests {
                 .patch_settings(&json!({"network": {"wifi_nodes": wifi_nodes}}))
                 .unwrap();
             options.shared.start_computers(Some(keys.clone()));
-            options.shared.start_sharing(None);
+            let signing_dir = keys.dir().join("signing");
+            blueteeth::signing::create(&signing_dir).unwrap();
+            options.shared.start_sharing(None, Some(signing_dir));
             let (server, active) = (Server::new(), ActiveNodes::default());
             let handler = {
                 let options = options.clone();
@@ -3767,6 +3781,199 @@ mod tests {
                 .try_iter()
                 .any(|m| matches!(m, Message::OutputReport { dev: d, .. } if d == dev))
         }
+    }
+
+    #[test]
+    fn a_cluster_claims_slots_introduces_members_and_keeps_node_slots() {
+        use blueteeth::computers::cluster::{fingerprint, SlotUse};
+        use blueteeth::tunnel::message::{SlotInfo, SLOT_COUNT};
+        let main = Computer::new("c3main", true);
+        let desk = Computer::new("c3desk", false);
+        let den = Computer::new("c3den", false);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let public =
+            |c: &Computer| blueteeth::signing::public_key(&c.keys.dir().join("signing")).unwrap();
+        let slot_of = |on: &Computer, id: &str| hub(on).members().get(id).and_then(|m| m.slot);
+        // Main held a node before clusters.
+        let node_key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let (main_id, _) = hub(&main).this();
+
+        // The desk joins: each claims its own slot (main keeps 0).
+        let (code, _) = hub(&desk).open_code().unwrap();
+        let (desk_id, _) = hub(&main).add(desk.listener.local_addr(), &code).unwrap();
+        wait_until("both slots claimed", || {
+            let (a, b) = (slot_of(&main, &main_id), slot_of(&main, &desk_id));
+            a.is_some() && b.is_some() && a != b && slot_of(&desk, &desk_id) == b
+        });
+        assert_eq!(main.keys.own_slot(), 0, "main kept its slot");
+
+        // The den joins through main and is introduced to the desk.
+        let (code, _) = hub(&den).open_code().unwrap();
+        let (den_id, _) = hub(&main).add(den.listener.local_addr(), &code).unwrap();
+        wait_until("the den and the desk linked", || {
+            desk.keys.computer_key(&den_id).unwrap().is_some()
+                && den.keys.key(&desk_id).unwrap().is_some()
+        });
+        wait_until("three slots, the same everywhere", || {
+            let slots: Vec<_> = [&main_id, &desk_id, &den_id]
+                .iter()
+                .map(|id| slot_of(&main, id))
+                .collect();
+            slots.iter().all(Option::is_some)
+                && slots[0] != slots[1]
+                && slots[1] != slots[2]
+                && slots[0] != slots[2]
+                && [&desk, &den].iter().all(|c| {
+                    [&main_id, &desk_id, &den_id]
+                        .iter()
+                        .all(|id| slot_of(c, id) == slot_of(&main, id))
+                })
+        });
+        let desk_slot = slot_of(&main, &desk_id).unwrap();
+        let den_slot = slot_of(&main, &den_id).unwrap();
+
+        // A node with only main's slot: main fills the desk's and the
+        // den's, with their keys.
+        let node = FakeNode::connect(main.listener.local_addr(), &node_key);
+        let report = |slots: &[(u8, [u8; 8], [u8; 8])]| {
+            let mut all = [SlotInfo::EMPTY; SLOT_COUNT];
+            for (n, link, signing) in slots {
+                all[usize::from(*n)] = SlotInfo {
+                    state: 1,
+                    counter: 1,
+                    changed_by: 0,
+                    link_fingerprint: *link,
+                    signing_fingerprint: *signing,
+                };
+            }
+            Message::Slots {
+                link_slot: 0,
+                slots: Box::new(all),
+            }
+        };
+        let main_entry = (
+            0,
+            fingerprint(node_key.as_bytes()),
+            fingerprint(&public(&main)),
+        );
+        let wait_for = |what: &str, want: &dyn Fn(&Message) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(Instant::now() < deadline, "timed out waiting: {what}");
+                if let Ok(m) = node.got.recv_timeout(Duration::from_millis(50)) {
+                    if want(&m) {
+                        return m;
+                    }
+                }
+            }
+        };
+        wait_until("the node linked to main", || {
+            main.shared()
+                .model()
+                .node_link(NODE_SERIAL)
+                .is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        node.give(report(&[main_entry]));
+        let mut filled = std::collections::BTreeMap::new();
+        while filled.len() < 2 {
+            if let Message::SlotSet { slot, keys } =
+                wait_for("the fills", &|m| matches!(m, Message::SlotSet { .. }))
+            {
+                filled.insert(slot, keys.as_bytes().to_vec());
+            }
+        }
+        for (computer, slot) in [(&desk, desk_slot), (&den, den_slot)] {
+            let bytes = &filled[&slot];
+            let link = computer.keys.key(NODE_SERIAL).unwrap().unwrap();
+            assert_eq!(&bytes[..32], link.as_bytes(), "its link key");
+            assert_eq!(&bytes[32..], public(computer).as_slice(), "its signing key");
+        }
+        let entry = |computer: &Computer, slot: u8| {
+            let link = computer.keys.key(NODE_SERIAL).unwrap().unwrap();
+            (
+                slot,
+                fingerprint(link.as_bytes()),
+                fingerprint(&public(computer)),
+            )
+        };
+        let (desk_entry, den_entry) = (entry(&desk, desk_slot), entry(&den, den_slot));
+
+        // The den is lost: removed on the desk, its slot disabled; main
+        // disables it on the node and drops its link.
+        let removed = hub(&desk).remove_member(&den_id, false);
+        assert!(removed.is_some());
+        wait_until("the den's slot disabled on main", || {
+            matches!(
+                hub(&main).slot_uses()[usize::from(den_slot)],
+                SlotUse::Disabled { .. }
+            ) && main.keys.computer_key(&den_id).unwrap().is_none()
+        });
+        node.give(report(&[main_entry, desk_entry, den_entry]));
+        wait_for(
+            "the den's slot disabled",
+            &|m| matches!(m, Message::SlotDisable { slot } if *slot == den_slot),
+        );
+
+        // New keys for the desk, asked from main: a new slot, the old one
+        // disabled, and the node gets both changes.
+        let old_public = public(&desk);
+        hub(&main).rotate(&desk_id).unwrap();
+        wait_until("the desk on a new slot", || {
+            slot_of(&main, &desk_id).is_some_and(|s| s != desk_slot)
+                && matches!(
+                    hub(&main).slot_uses()[usize::from(desk_slot)],
+                    SlotUse::Disabled { .. }
+                )
+        });
+        assert_ne!(public(&desk), old_public, "a new signing key");
+        let new_slot = slot_of(&main, &desk_id).unwrap();
+        node.give(report(&[main_entry, desk_entry]));
+        // The fill comes when the desk answers, so the disable may come first.
+        let (mut set, mut disabled) = (false, false);
+        while !(set && disabled) {
+            match wait_for("the desk's new slot filled and old one disabled", &|m| {
+                matches!(m, Message::SlotSet { .. } | Message::SlotDisable { .. })
+            }) {
+                Message::SlotSet { slot, .. } if slot == new_slot => set = true,
+                Message::SlotDisable { slot } if slot == desk_slot => disabled = true,
+                _ => {}
+            }
+        }
+
+        // Failover: main goes away; the node links to the desk with the
+        // key the desk gave it for its own slot, and the desk takes it.
+        drop(node);
+        wait_until("main lost the node", || {
+            main.shared()
+                .model()
+                .node_link(NODE_SERIAL)
+                .is_none_or(|(_, f)| f.is_none())
+        });
+        desk.settings(&json!({"network": {"wifi_nodes": true}}));
+        let desk_key = desk.keys.key(NODE_SERIAL).unwrap().unwrap();
+        let node = FakeNode::connect(desk.listener.local_addr(), &desk_key);
+        wait_until("the node held by the desk", || {
+            desk.shared()
+                .model()
+                .node_link(NODE_SERIAL)
+                .is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        drop(node);
+
+        // Main is lost: the desk removes it as compromised, disabling its
+        // slot, and makes new keys itself.
+        let desk_before = desk.keys.own_slot();
+        let desk_public = public(&desk);
+        assert!(hub(&desk).remove_member(&main_id, true).is_some());
+        assert!(matches!(
+            hub(&desk).slot_uses()[0],
+            SlotUse::Disabled { .. }
+        ));
+        assert_ne!(desk.keys.own_slot(), desk_before, "the desk moved slot");
+        assert_ne!(public(&desk), desk_public, "with a new signing key");
+        main.close();
+        desk.close();
+        den.close();
     }
 
     #[test]

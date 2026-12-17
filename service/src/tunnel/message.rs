@@ -104,6 +104,7 @@ pub mod kind {
     pub const SHARE_INDEX: u8 = 0xA1;
     pub const SHARE_FETCH: u8 = 0xA2;
     pub const SHARE_CHANGES: u8 = 0xA3;
+    pub const CLUSTER: u8 = 0xA4;
     pub const NODE_SETTINGS: u8 = 0x7F;
 }
 
@@ -884,6 +885,15 @@ pub enum Message {
         /// The slot, 0 to 7.
         slot: u8,
     },
+    /// Server ↔ server: a cluster request or answer (§21.5): version u8,
+    /// then a JSON object. MAY HOLD KEYS (slot fills, join codes): never
+    /// log `body`.
+    Cluster {
+        /// The sender's cluster version.
+        version: u8,
+        /// The JSON text.
+        body: ShareBody,
+    },
     /// Server ↔ server: one part of a sharing message (§21,
     /// `crate::share`): `SHARE_DIGEST`, `SHARE_INDEX`, `SHARE_FETCH` or
     /// `SHARE_CHANGES`. MAY HOLD SECRETS (shared pairings): never log `body`.
@@ -1400,6 +1410,7 @@ impl Message {
             Self::SlotDisable { .. } => kind::SLOT_DISABLE,
             Self::SlotResult { .. } => kind::SLOT_RESULT,
             Self::Share { kind, .. } => *kind,
+            Self::Cluster { .. } => kind::CLUSTER,
             Self::DevDrop { .. } => kind::DEV_DROP,
             Self::DevDropped { .. } => kind::DEV_DROPPED,
             Self::UnknownDevice(_) => kind::UNKNOWN_DEVICE,
@@ -1836,6 +1847,10 @@ impl Message {
                 slot: c.u8()?,
                 status: c.u8()?,
                 counter: c.u32()?,
+            },
+            kind::CLUSTER => Self::Cluster {
+                version: c.u8()?,
+                body: ShareBody(std::mem::take(&mut c.bytes).to_vec()),
             },
             kind::SHARE_DIGEST | kind::SHARE_INDEX | kind::SHARE_FETCH | kind::SHARE_CHANGES => {
                 let version = c.u8()?;
@@ -2297,6 +2312,10 @@ impl Message {
             } => {
                 out.extend_from_slice(&[*slot, *status]);
                 out.extend_from_slice(&counter.to_le_bytes());
+            }
+            Self::Cluster { version, body } => {
+                out.push(*version);
+                out.extend_from_slice(&body.0);
             }
             Self::Share {
                 version,
@@ -3260,6 +3279,13 @@ mod tests {
             assert!(!format!("{part:?}").contains("secret"), "{part:?}");
         }
         assert!(Message::decode(kind::SHARE_DIGEST, &[1]).is_err());
+        let cluster = Message::Cluster {
+            version: 1,
+            body: ShareBody(br#"{"t":"x"}"#.to_vec()),
+        };
+        let bytes = cluster.encode().unwrap();
+        assert_eq!(Message::decode(kind::CLUSTER, &bytes).unwrap(), cluster);
+        assert!(Message::decode(kind::CLUSTER, &[]).is_err());
         let last = Message::decode(kind::SHARE_CHANGES, &[1, 0]).unwrap();
         assert!(matches!(last, Message::Share { more: false, ref body, .. } if body.0.is_empty()));
     }
