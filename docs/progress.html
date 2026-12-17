@@ -157,7 +157,10 @@ const tasks=[
 ['done','Settings that differ per server: a cluster default and each server\'s own value (General and Advanced in the window; MQTT and Network edit This PC\'s own)'],
 ['done','Clustering step 7: main/joined pairs become a cluster on their own; node homes (Home server on the Nodes page)'],
 ['done','Clustering step 8: security review; nine findings fixed (members only, keys only to the holder, sturdier share rules, limits); the rest noted in docs/clustering.md'],
-['wait','Clustering on the real PCs: install this build on both, then failover with a Wi-Fi node'],
+['done','Clustering on the real PCs: both run the new build; DESK-PC has key slot 1 and filled it on the Wi-Fi Pico'],
+['done','Fixed a service hang: the sharing thread and the window waited on each other'],
+['wait','Failover with a Wi-Fi node'],
+['now','The service starts at boot as a Windows service; the tray starts, stops and restarts it'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['wait','Later: a joined computer shows offline while it plays devices (bug, fixed by clustering)'],
 ['wait','Later: separate Blueteeth server and client installers'],
@@ -188,6 +191,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['3bf3fd6','Fix a hang between sharing and the window'],
 ['c69902e','Security review fixes for clusters'],
 ['1f56b7c','Only node actions run for another server'],
 ['a3e04f4','Per-server settings (cluster default, each server\'s own) and node homes'],
