@@ -36,6 +36,8 @@
 ; upgrade over such an install stops its programs and removes its Run value, shortcuts and programs. Its data folders are moved by the
 ; service itself on first start, never by setup.
 #define OldRunValue "Roam BT tray"
+; The Windows Firewall rule that lets nodes and servers reach the service.
+#define FirewallRule "Blueteeth service"
 #define OlderRunValue "Roamba tray"
 
 [Setup]
@@ -121,6 +123,12 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "{#OlderRunValue}";
 Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\blueteeth-tray.exe"""; Tasks: autostart
 
 [Run]
+; Lets nodes and the other servers reach the service: a service running as
+; SYSTEM gets no "allow access" prompt, so without this rule Windows Firewall
+; drops them. Every connection is still checked by key (docs/tunnel.md). The
+; old rule is removed first, so upgrades don't stack copies.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile=any"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
 ; Registers (or updates) the Windows service and starts it (docs/packaging.md).
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
 Filename: "{app}\blueteeth-tray.exe"; Description: "Show the Blueteeth tray icon now"; Flags: postinstall nowait skipifsilent runasoriginaluser
@@ -129,6 +137,7 @@ Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (n
 [UninstallRun]
 ; Stops and removes the Windows service before its program goes.
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--uninstall-service"; RunOnceId: "RemoveService"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; RunOnceId: "RemoveFirewallRule"; Flags: runhidden waituntilterminated
 
 [UninstallDelete]
 Type: files; Name: "{app}\usbip-win2-setup.log"

@@ -38,6 +38,12 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
     because the service's planted-file check only trusts files owned by its own account, SYSTEM or
     Administrators.
 
+  It also adds a Windows Firewall rule, "Blueteeth service", that lets connections in to
+  `blueteeth-service.exe` on every network profile, as the old per-user copy's "allow access"
+  answer did: a service running as SYSTEM gets no such prompt, and without the rule nodes and other
+  servers can't reach it (found 2026-12-17). Every connection is still checked by key. Uninstall
+  removes the rule.
+
   After installing it runs `blueteeth-service.exe --install-service`, which creates or updates the
   service: automatic start; restarted by Windows on failure (after 5 s, 10 s and 60 s, the count
   reset after a day); and permissions (`sc sdset`) that let anyone signed in on the PC start, stop
