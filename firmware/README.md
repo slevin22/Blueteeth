@@ -43,7 +43,7 @@ are kept working but only built for releases.
 | `src/tunnel_node.*` | M4: the node's end of the protocol: device table, `SYNC`/`PING`/`OUTPUT_REPORT` handling; `hid_classic` and `hid_le` feed it |
 | `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |
 | `tests/` | Host unit tests for pure modules (own CMake project, preset `host`) |
-| `.clang-format` | C formatting (`docs/CODING_STANDARDS.md` §1.5) |
+| `.clang-format` | C formatting (`docs/CODING_STANDARDS.md` §1.6) |
 
 ## Build
 

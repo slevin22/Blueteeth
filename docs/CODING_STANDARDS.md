@@ -40,7 +40,20 @@ choices is explained to the owner and asked about first.
   console only when the owner runs `export`, and that command is removed or gated behind
   a build flag before M6.
 
-### 1.3 Protocol constants
+### 1.3 Private details
+
+- **Nothing about the owner's home or people goes into the repository**, its commit messages or
+  its releases: names, e-mail addresses, Wi-Fi names, the home network's addresses, user folders,
+  and real Bluetooth addresses and node serials. Docs, tests and the demo use example values:
+  `192.168.1.x`, `C:\Users\you`, `owner@example.com`, `28:CD:C1:00:00:A1`, `2307530000006681`.
+- `.githooks/check-private` refuses a commit, a commit message or a push that has any. Switch it
+  on once per clone: `git config core.hooksPath .githooks`, then
+  `.githooks/check-private learn`, which lists this PC's own details in `.git/` (never
+  committed). Run `learn` again after adding a node or pairing a device.
+- Never go around it with `--no-verify`. Release builds leave the build PC's folders out of the
+  programs (`packaging/build-release.ps1`).
+
+### 1.4 Protocol constants
 
 - Every protocol number is a **named constant that cites its source**: spec name and
   section, or the file and line in the reference implementation when there is no spec
@@ -56,7 +69,7 @@ choices is explained to the owner and asked about first.
   little-endian (plan §4.3). Never cast a byte buffer to a struct pointer or rely on host
   byte order.
 
-### 1.4 Section banners
+### 1.5 Section banners
 
 General §5.3 applies. Both languages use the same banner shape:
 
@@ -69,7 +82,7 @@ General §5.3 applies. Both languages use the same banner shape:
 Order: file header comment, imports/includes, constants, types, helpers, core logic,
 public API or entry point, then tests (Rust).
 
-### 1.5 Formatters versus alignment
+### 1.6 Formatters versus alignment
 
 General §2.1 says alignment wins over formatter output. Formatters are still enforced in
 CI (§4), so:
@@ -83,7 +96,7 @@ CI (§4), so:
   and `match` tables that map codes to names. Everything else is left to `rustfmt`.
   Don't skip whole modules.
 
-### 1.6 Tests
+### 1.7 Tests
 
 - Pure logic gets unit tests: wire encode/decode, descriptor builders, report
   translation, arbitration decisions, the tunnel framer.
@@ -100,7 +113,7 @@ CI (§4), so:
 
 ### 2.1 Tooling
 
-- `rustfmt` with default settings, plus §1.5.
+- `rustfmt` with default settings, plus §1.6.
 - `cargo clippy --all-targets -- -D warnings`. Lints are only silenced with
   `#[allow(clippy::...)]` on the smallest item, plus a comment saying why.
 - Pin the toolchain in `service/rust-toolchain.toml` and set `rust-version` in
@@ -160,7 +173,7 @@ CI (§4), so:
 - C11 with GNU extensions (`-std=gnu11`), because the Pico SDK needs them.
 - `-Wall -Wextra -Werror` on our own sources only. The SDK, BTstack and TinyUSB are
   compiled with their own flags, since we can't fix their warnings.
-- `.clang-format` at `firmware/.clang-format` (§1.5): 4-space indent, 100 columns,
+- `.clang-format` at `firmware/.clang-format` (§1.6): 4-space indent, 100 columns,
   braces on the same line except for functions.
 
 ### 3.2 Names and files

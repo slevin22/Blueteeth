@@ -1,0 +1,90 @@
+#!/bin/bash
+# Refuses private details: the home network, this PC's user name, e-mail
+# addresses, real devices (docs/CODING_STANDARDS.md §1.3).
+#
+#   check-private staged        the lines about to be committed
+#   check-private all           every tracked file
+#   check-private text <file>   one file (a commit message)
+#   check-private learn         refresh the list of this PC's own details
+#
+# General rules are below. The details themselves (this PC's nodes, devices,
+# networks) are in .git/private-details.txt, one per line, which git never
+# commits; `learn` fills it. It never prints a detail, only where it is.
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit 1
+list=$(git rev-parse --git-path private-details.txt)
+
+# E-mail addresses other than example, .invalid and the known ones; home
+# folders other than the examples' "you".
+emails='[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|io|dev|me|blue|edu|gov|uk|ca)\b'
+emails_ok='@example\.(com|net|org)|noreply@anthropic\.com|contact@bluekitchen-gmbh\.com|contact@georgerobotics\.com|vadimgrn@gmail\.com'
+homes='([Uu]sers(\\\\|\\|/)|/home/)[A-Za-z0-9._-]+'
+homes_ok='([Uu]sers(\\\\|\\|/)|/home/)(you|x|user|me|build|builder|blueteeth|Public)$'
+
+learn() {
+    # Git Bash doesn't always pass %ProgramData% on (0x23 is its folder id).
+    local data="${PROGRAMDATA:-${ProgramData:-$(cygpath -F 0x23 2>/dev/null)}}/Blueteeth" found
+    [[ -d $data ]] || data="$HOME/.config/blueteeth"
+    found=$(
+        {
+            # Nodes' serials and devices' addresses, from settings and logs.
+            find "$data" -path '*/secrets' -prune -o -type f -print0 2>/dev/null |
+                xargs -0 -r grep -ahoE '\b([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|\b[0-9A-F]{16}\b|\b(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))(\.[0-9]{1,3}){2,3}\b'
+            netsh wlan show profiles 2>/dev/null | tr -d '\r' | sed -nE 's/^ .*: (.{4,})$/\1/p'
+            git config user.email
+            hostname
+        } | sort -u
+    )
+    # The home network as a whole, not only the addresses seen.
+    found+=$'\n'$(grep -xE '(10|172|192)(\.[0-9]+){3}' <<< "$found" | sed -E 's/[0-9]+$//' | sort -u)
+    { [[ -f $list ]] && cat "$list"; printf '%s\n' "$found"; } | grep -vE '^.{0,3}$' |
+        grep -vxE '([0-9A-Fa-f]{2}:){5}00|0+[0-9]?|(AA:BB:CC|11:22:33|01:02:03|aa:bb:cc).*|0123456789ABCDEF|192\.168\.(1|4)\.[0-9]*|255\..*' |
+        sort -u > "$list.new" && mv "$list.new" "$list"
+    echo "check-private: $(wc -l < "$list") details of this PC on the list ($list)"
+}
+
+# Reads "where:line" text; prints where a detail is. Fails if there is one.
+scan() {
+    local text=$1 bad=0 hits
+    hits=$(grep -aE "$emails" "$text" | while IFS= read -r line; do
+        grep -oE "$emails" <<< "$line" | grep -qvE "$emails_ok" && printf '%s\n' "${line%%$'\t'*}"; done)
+    [[ -n $hits ]] && { echo "e-mail address in:"; sort <<< "$hits" | uniq -c; bad=1; }
+    hits=$(grep -aE "$homes" "$text" | while IFS= read -r line; do
+        grep -oE "$homes" <<< "$line" | grep -qvE "$homes_ok" && printf '%s\n' "${line%%$'\t'*}"; done)
+    [[ -n $hits ]] && { echo "someone's home folder in:"; sort <<< "$hits" | uniq -c; bad=1; }
+    if [[ -s $list ]]; then
+        # Addresses also without colons, spaced, as C/Rust bytes, reversed.
+        hits=$(
+            {
+                cat "$list"
+                grep -xE '([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}' "$list" | while IFS=: read -r a b c d e f; do
+                    for m in "$a:$b:$c:$d:$e:$f" "$f:$e:$d:$c:$b:$a"; do
+                        printf '%s\n' "$m" "${m//:/}" "${m//:/ }" "${m//:/-}" "0x${m//:/, 0x}"
+                    done
+                done
+            } | sort -u | grep -aiFf - "$text" | cut -f1)
+        [[ -n $hits ]] && { echo "one of this PC's own details in:"; sort <<< "$hits" | uniq -c; bad=1; }
+    fi
+    return $bad
+}
+
+tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+case "${1:-}" in
+learn) learn; exit ;;
+staged)
+    file=""
+    git diff --cached --no-color --no-ext-diff --text -U0 | tr -d '\r\0' | while IFS= read -r line; do
+        case $line in
+        '+++ '*) file=${line#+++ b/} ;;
+        '+'*) printf '%s\t%s\n' "$file" "${line:1}" ;;
+        esac
+    done > "$tmp" ;;
+all) git grep -aI --no-color --full-name -e '' | sed 's/:/\t/' | tr -d '\r\0' > "$tmp" ;;
+text) sed 's/^/the message\t/' "$2" | grep -vE '^the message	#' > "$tmp" ;;
+*) echo "usage: check-private staged | all | text <file> | learn" >&2; exit 2 ;;
+esac
+if ! scan "$tmp"; then
+    echo "Private details stay out of this repository: use an example value instead" >&2
+    echo "(docs/CODING_STANDARDS.md §1.3)." >&2
+    exit 1
+fi

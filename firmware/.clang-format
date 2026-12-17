@@ -1,4 +1,4 @@
-# Firmware C style (docs/CODING_STANDARDS.md §1.5 and §3.1).
+# Firmware C style (docs/CODING_STANDARDS.md §1.6 and §3.1).
 # The Align* options keep the vertical alignment the general standards ask for.
 BasedOnStyle: LLVM
 IndentWidth: 4

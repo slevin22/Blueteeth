@@ -18,7 +18,11 @@ ESP-IDF v5.5, for the ESP32 boards (docs/esp32.md). Default: $env:IDF_PATH,
 else %USERPROFILE%\esp\esp-idf.
 
 .PARAMETER SkipFirmware
-Don't build firmware (the installer then has none).
+Don't build firmware (the installer then has none, unless -FirmwareFrom).
+
+.PARAMETER FirmwareFrom
+A folder of firmware images built before (an earlier output's firmware\), used
+as they are instead of building them.
 
 .PARAMETER SkipInstaller
 Don't build the installer.
@@ -32,6 +36,7 @@ param(
     [switch]$AllowMissingBoards,
     [string]$IdfPath,
     [switch]$SkipFirmware,
+    [string]$FirmwareFrom,
     [switch]$SkipInstaller
 )
 
@@ -155,12 +160,22 @@ Write-Host "Blueteeth $Version (firmware $FirmwareVersion) -> $OutDir"
 # --- Service and tray -------------------------------------------------------------
 $Target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $env:USERPROFILE '.cache\blueteeth\target-release' }
 $env:CARGO_TARGET_DIR = $Target
+# The programs name their source files in error messages: leave out this PC's
+# folders (docs/CODING_STANDARDS.md 1.3). Cargo's own flag separator, as the
+# folders may have spaces.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$Repo=blueteeth",
+    "--remap-path-prefix=$cargoHome=cargo") -join [char]0x1f
 foreach ($crate in @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })) {
     Write-Host "building $($crate.Bin)..."
     $ok = Invoke-Logged (Join-Path $Logs "$($crate.Bin).log") (Join-Path $Repo $crate.Dir) 'cargo' @('build', '--release', '--locked', '--bin', $crate.Bin)
     $Results[$crate.Bin] = if ($ok) { 'ok' } else { "FAILED (logs\$($crate.Bin).log)" }
     if (-not $ok) { throw "$($crate.Bin) didn't build; see $Logs\$($crate.Bin).log" }
-    Copy-Item (Join-Path $Target "release\$($crate.Bin).exe") $Stage
+    $exe = Join-Path $Target "release\$($crate.Bin).exe"
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
+    if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "$($crate.Bin) contains this PC's folder names" }
+    Copy-Item $exe $Stage
 }
 Copy-Item (Join-Path $Repo 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
 Copy-Item (Join-Path $Repo 'LICENSE-EXCEPTION.txt') $Stage
@@ -174,7 +189,16 @@ if (-not $ok) { throw "the licence list failed; see $Logs\licences.log" }
 
 # --- Firmware, every board --------------------------------------------------------
 $MissingBoards = @()
-if ($SkipFirmware) {
+if ($FirmwareFrom) {
+    if (-not (Test-Path (Join-Path $FirmwareFrom 'pimoroni\blueteeth_m4.uf2'))) { throw "no firmware images in $FirmwareFrom" }
+    $from = (Resolve-Path $FirmwareFrom).Path
+    if ($from -ne $FirmwareOut) {
+        if (Test-Path $FirmwareOut) { Remove-Item -Recurse -Force $FirmwareOut }
+        Copy-Item -Recurse $from $FirmwareOut
+    }
+    Copy-Item -Recurse $FirmwareOut (Join-Path $Stage 'firmware')
+    $Results['firmware'] = "ok: as built before, from $from"
+} elseif ($SkipFirmware) {
     $Results['firmware'] = 'skipped'
 } else {
     if (Test-Path $FirmwareOut) { Remove-Item -Recurse -Force $FirmwareOut }
