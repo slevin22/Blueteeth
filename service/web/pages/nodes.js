@@ -398,6 +398,17 @@ function statusPage(n, ns, on, save) {
     enabled && pageOn && url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ' + url) : null);
 }
 
+// Clusters: the server the node goes back to whenever that server is connected, or any server.
+function homeRow(st, n, save) {
+  const cl = st.computers?.cluster;
+  if (!cl?.in_cluster) return null;
+  const servers = (cl.members || []).filter((m) => m.state !== 'removed');
+  return h('div', null, h('p', { class: 'lbl' }, 'Home server'),
+    group({ label: 'Home server', value: n.home || '', onPick: (v) => save({ home: v || null }),
+      options: [['', 'Any server'], ...servers.map((m) => [m.id, m.this ? 'This PC' : m.name])] }),
+    h('p', { class: 'note' }, 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached. A node on USB stays with its PC.'));
+}
+
 // Room name and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
 function settingsSection(st, n, f) {
   const ns = n.settings || { supported: null, keys: [] };
@@ -426,6 +437,7 @@ function settingsSection(st, n, f) {
         slider({ id: 'corr-' + n.serial, label: 'Signal correction in dB', min: -20, max: 20, value: n.signal_offset_db || 0,
           fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
         h('p', { class: 'note' }, 'Added to what this node hears when Blueteeth picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
+      homeRow(st, n, save),
       on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
         group({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
         h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null),

@@ -282,6 +282,11 @@ pub struct NodeSettings {
     /// §5.4 "RSSI offset"). Only written when not 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub signal_offset_db: i8,
+    /// Clusters: the server the node goes back to whenever that server is
+    /// connected (its id); `None`: any server (docs/clustering.md "Where
+    /// a node lives").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 /// The whole settings file.
@@ -451,6 +456,7 @@ impl Default for NodeSettings {
             name: None,
             bluetooth: true,
             signal_offset_db: 0,
+            home: None,
         }
     }
 }
@@ -667,6 +673,12 @@ impl Config {
             .entry(serial.to_owned())
             .or_default()
             .signal_offset_db = offset;
+        self.drop_default_node(serial);
+    }
+
+    /// Sets node `serial`'s home server (clusters; `None`: any server).
+    pub fn set_node_home(&mut self, serial: &str, home: Option<&str>) {
+        self.nodes.entry(serial.to_owned()).or_default().home = home.map(str::to_owned);
         self.drop_default_node(serial);
     }
 
@@ -1110,6 +1122,7 @@ mod tests {
                 name: Some("Living room".into()),
                 bluetooth: true,
                 signal_offset_db: -6,
+                home: Some("RC0000000000000B".into()),
             },
         );
         config.nodes.insert(
@@ -1118,6 +1131,7 @@ mod tests {
                 name: None,
                 bluetooth: false,
                 signal_offset_db: 0,
+                home: None,
             },
         );
         let text = toml::to_string_pretty(&config).unwrap();

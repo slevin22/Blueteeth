@@ -179,7 +179,7 @@ changes at once and the servers reconcile.
 
 - One item per setting field, keyed by its path in the settings file under `settings/`:
   `settings/devices/<address>/plays_on`, `settings/devices/<address>/name`,
-  `settings/nodes/<serial>/home`, `settings/overrides/<server id>/network/port`, and so on (the
+  `settings/nodes/<serial>/home`, `per_server/default/network/port` (a cluster default), `per_server/<server id>/network/port` (one server's own value), and so on (the
   wire format is protocol/tunnel.md §21). Two servers editing different fields of the
   same device never conflict; only the same field can.
 - One item per pairing (by device address), per member (server or client), per slot entry
@@ -246,9 +246,17 @@ every item it holds that the others don't, instead of reviving them; the window 
 - **Adopting:** a server that joins a cluster takes the cluster's settings: it drops its own
   items and publishes nothing of its own until it has caught up once from a server already in
   it. In a pair joined before clusters, the joined computer is the one that adopts.
-- **Kept on each server until per-server overrides are built:** all of General and MQTT, and
-  Network's Wi-Fi nodes, discovery, port and phone access, and Advanced's USB/IP and window
-  ports, log detail, log days, firmware file and update address.
+- **Per-server settings (built 2026-12-17):** all of General and MQTT, and Network's Wi-Fi
+  nodes, discovery, port and phone access, and Advanced's USB/IP and window ports, log detail,
+  log days and update address. Each field has a cluster default (`per_server/default/<field>`)
+  and optional per-server values (`per_server/<server id>/<field>`); a server applies its own
+  value, else the default. An edit on a server's own settings page becomes its own value when
+  it differs from the default. The first server to share a field seeds its default; a PC
+  joining a cluster keeps its values, those that differ becoming its own. If two linked servers
+  seed one default at once, the one whose seed loses keeps its value as its own. Advanced's
+  firmware file (a path on that PC) is never shared. Window: Settings → General and Advanced
+  show the cluster default and each server under it ("Set its own", "Use the default"); MQTT
+  and Network still edit This PC's own value only.
 - **"This PC"** (`this` in the default computer and a device's computer) is shared as the
   server's id and read back as `this` on that server.
 - **Pairings** are shared as secret items `secret/bonds/<address>/record` (hex) and `.../name`;
@@ -322,6 +330,13 @@ server is back, the server holding the node stops beaconing for it and closes it
 the node moves home within about 15 s (its devices pause for that long). With no home set, any
 server is fine: the node stays with whichever server it reached until that link breaks.
 
+Built (2026-12-17): `settings/nodes/<serial>/home` (a server id, shared), chosen on the Nodes
+page ("Home server": Any server, This PC, each server) and passed to the holder like any node
+setting. While the home server is connected, every other server leaves the node out of its
+beacons, and the one holding it over Wi-Fi closes the link (a USB link stays). If the node
+hasn't shown up at home within 30 s (home's status), the others beacon for it again and keep it
+for 10 minutes before trying again, so a home that can't reach the node never strands it.
+
 ## Window
 
 - Home: rooms from every node in the cluster; each device says where it plays. A server's
@@ -369,6 +384,12 @@ On the first start of the new service, an existing main and its joined servers b
 cluster: main takes slot 0 (its current node keys and signing key), and each joined server
 gets a new slot, pushed to the nodes once they run the slot firmware. Until then they keep
 working as main and joined.
+
+As built: nothing runs once for this. Each server publishes its own member item when sharing
+starts; a server that held node keys before clusters claims with `since` 0, so main keeps slot
+0 and the others move to free slots; the joined computer adopts the cluster's settings, keeping
+its per-server values as its own; and each node's holder fills the new slots after its next
+`SLOTS`.
 
 ## Not in this version
 

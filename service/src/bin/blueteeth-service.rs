@@ -1774,6 +1774,11 @@ fn run_session(
             players_epoch = Some(epoch);
             show_players(node, &mut presenting, &mut shown_players, &options.shared);
         }
+        // Clusters: a Wi-Fi node whose home server is connected goes there.
+        if wifi && !computer && now >= next_ping && options.shared.node_goes_home(node) {
+            info!("node {node}: going to its home server; closing its Wi-Fi link");
+            break Ok(());
+        }
         if now >= next_ping {
             options.shared.identity_tick(now);
             cookie = cookie.wrapping_add(1);
@@ -2604,9 +2609,15 @@ fn update_wifi_listener(
             if beacons {
                 let stop = Arc::new(AtomicBool::new(false));
                 let store = keys_for_beacon;
+                let shared = options.shared.clone();
                 match blueteeth::discovery::Beaconer::spawn(
                     stop.clone(),
-                    move || blueteeth::discovery::store_beacon_keys(&store),
+                    // Clusters: no beacons for a node going to its home server.
+                    move || {
+                        let mut keys = blueteeth::discovery::store_beacon_keys(&store);
+                        keys.retain(|key| !shared.node_goes_home(key.serial()));
+                        keys
+                    },
                     network.port,
                 ) {
                     Ok(handle) => {
@@ -3932,6 +3943,11 @@ mod tests {
             "/api/v1/nodes/0000000000000000/identify",
         );
         assert_ne!(alone, direct, "an unknown node is answered here");
+        // Node homes: main lets the node go to the desk (connected), not to
+        // itself or to no one.
+        assert!(hub(&main).leaves_for_home(NODE_SERIAL, Some(desk_id.as_str())));
+        assert!(!hub(&main).leaves_for_home(NODE_SERIAL, Some(main_id.as_str())));
+        assert!(!hub(&main).leaves_for_home(NODE_SERIAL, None));
 
         let entry = |computer: &Computer, slot: u8| {
             let link = computer.keys.key(NODE_SERIAL).unwrap().unwrap();

@@ -196,6 +196,10 @@ pub struct NodeChange {
     pub tx_power_dbm: Option<i8>,
     /// The node's own status page on or off (sent to the node).
     pub status_page: Option<bool>,
+    /// Clusters: the server it goes back to (an id), or `null` for any
+    /// server (kept by the service, shared).
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    pub home: Option<Option<String>>,
 }
 
 /// A status light value from the window.
@@ -1740,7 +1744,17 @@ impl Shared {
                 return Err(refused(409, "The node has just gone"));
             }
         }
-        if change.name.is_some() || change.signal_offset_db.is_some() {
+        if let Some(Some(home)) = &change.home {
+            let known = self
+                .computers()
+                .members()
+                .get(home)
+                .is_some_and(|m| !m.removed);
+            if !known {
+                return Err(refused(409, "That server isn't in the cluster"));
+            }
+        }
+        if change.name.is_some() || change.signal_offset_db.is_some() || change.home.is_some() {
             let mut config = self.config();
             let mut next = config.clone();
             if let Some(name) = &change.name {
@@ -1748,6 +1762,9 @@ impl Shared {
             }
             if let Some(offset) = change.signal_offset_db {
                 next.set_node_signal_offset(serial, offset);
+            }
+            if let Some(home) = &change.home {
+                next.set_node_home(serial, home.as_deref());
             }
             if let Some(path) = &self.config_path {
                 next.save(path)
@@ -1861,6 +1878,7 @@ impl Shared {
                     }
                     node["settings"] = settings;
                     node["signal_offset_db"] = json!(offset(&serial));
+                    node["home"] = json!(config.nodes.get(&serial).and_then(|n| n.home.clone()));
                     node["pairing"] = json!(match radio.pairing_supported(&serial) {
                         Some(s) => Some(s),
                         None => fw.map(|f| f >= PAIRING_FIRMWARE),

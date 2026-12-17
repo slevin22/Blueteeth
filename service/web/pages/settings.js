@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, LAN, ONLY_HERE } from '../api.js';
+import { store, patchSettings, emit, LAN, ONLY_HERE, setPerServer } from '../api.js';
 import { h, group, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
@@ -38,6 +38,35 @@ function roomRows(r, p) {
 
 // Over the network the service refuses changes to these sections. A disabled fieldset disables every input,
 // select and button inside it, and it is rebuilt with the page, so nothing can be missed.
+// A setting that can differ per server. Outside a cluster the row is this PC's value, as before. In a cluster the row
+// is the cluster default, and under it each server ("This PC" first): the default greyed out with "Set its own", or
+// its own value with "Use the default". make({ value, onPick, id, disabled }) draws the control.
+function perServer(path, { label, hint, mine, setMine, make, id }) {
+  const cl = store.state?.computers?.cluster;
+  const ps = cl?.per_server;
+  if (!ps || !ps.fields?.includes(path)) return row({ label, forId: id, hint, control: make({ value: mine, onPick: setMine, id }) });
+  const def = path in ps.defaults ? ps.defaults[path] : mine;
+  const members = (cl.members || []).filter((m) => m.state !== 'removed').sort((a, b) => (b.this ? 1 : 0) - (a.this ? 1 : 0));
+  const own = members.filter((m) => path in (ps.servers[m.id] || {}));
+  const lines = members.map((m) => {
+    const name = m.this ? 'This PC' : m.name;
+    const mineHere = ps.servers[m.id] || {};
+    const sub = id ? id + '-' + m.id : null;
+    if (!(path in mineHere)) {
+      return h('div', { class: 'psrow' }, h('span', { class: 'psname' }, name),
+        h('span', { class: 'psdef', title: 'Uses the cluster default' }, make({ value: def, onPick: () => {}, id: sub, disabled: true })),
+        h('button', { type: 'button', class: 'act', 'aria-label': 'Set its own ' + label.toLowerCase() + ' for ' + name, onclick: () => setPerServer(m.id, path, def) }, 'Set its own'));
+    }
+    return h('div', { class: 'psrow own' }, h('span', { class: 'psname' }, name, h('span', { class: 'psmark', title: 'Its own value' }, ' •')),
+      make({ value: mineHere[path], onPick: (v) => setPerServer(m.id, path, v), id: sub }),
+      h('button', { type: 'button', class: 'act', 'aria-label': 'Use the default ' + label.toLowerCase() + ' on ' + name, onclick: () => setPerServer(m.id, path, null) }, 'Use the default'));
+  });
+  return h('div', { class: 'psset' },
+    row({ label, forId: id, hint: (hint ? hint + ' ' : '') + 'Cluster default' + (own.length ? '; ' + own.length + ' of ' + members.length + ' servers use their own.' : ', used by every server.'),
+      control: make({ value: def, onPick: (v) => setPerServer('default', path, v), id }) }),
+    h('div', { class: 'pslist', role: 'group', 'aria-label': label + ' on each server' }, lines));
+}
+
 function lock(rows, said = false) {
   if (!LAN) return rows;
   return [said ? null : notice(ONLY_HERE + ': change these in Blueteeth on the computer.', 'info'), h('fieldset', { class: 'locked', disabled: true }, rows)];
@@ -55,13 +84,15 @@ function sectionBody(sec, set) {
   const P = (grp) => (o) => patchSettings({ [grp]: o });
   if (sec === 'general') {
     const g = set.general, p = P('general');
+    const G = (key, label, options, hint) => perServer('general/' + key, { label, hint, mine: g[key], setMine: (v) => p({ [key]: v }),
+      make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
     return [
-      row({ label: 'Start with Windows', control: group({ label: 'Start with Windows', value: g.autostart, onPick: (v) => p({ autostart: v }), options: onOff }), hint: 'The service always runs; this is the tray icon.' }),
-      row({ label: 'Open the window when it starts', control: group({ label: 'Open the window when it starts', value: g.open_on_start, onPick: (v) => p({ open_on_start: v }), options: [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']] }), hint: 'When the tray icon starts, as at sign-in.' }),
-      row({ label: 'Window opens in', control: group({ label: 'Window opens in', value: g.window, onPick: (v) => p({ window: v }), options: [['app', 'Its own app window'], ['browser', 'My browser']] }), hint: 'From the tray icon. Its own app window needs Microsoft Edge; without it, your browser.' }),
-      row({ label: 'Look', control: group({ label: 'Look', value: g.theme, onPick: (v) => p({ theme: v }), options: [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']] }), hint: 'Follow Windows: light or dark as Windows (or this device) is set. Changes at once.' }),
-      row({ label: 'Notifications', control: group({ label: 'Notifications', value: g.notifications, onPick: (v) => p({ notifications: v }), options: [['connections', 'Connections'], ['battery', 'Low battery'], ['problems', 'Problems only'], ['off', 'Off']] }), hint: 'Shown by the tray icon. Each includes the ones after it. Problems: a node goes offline, an update fails, the service stops.' }),
-      row({ label: 'Check for new versions of Blueteeth', control: group({ label: 'Check for new versions of Blueteeth', value: g.check_updates, onPick: (v) => p({ check_updates: v }), options: onOff }), hint: 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page; nothing is downloaded or installed.' + checkedText() }),
+      G('autostart', 'Start with Windows', onOff, 'The service always runs; this is the tray icon.'),
+      G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
+      G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge; without it, your browser.'),
+      G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']], 'Follow Windows: light or dark as Windows (or this device) is set. Changes at once.'),
+      G('notifications', 'Notifications', [['connections', 'Connections'], ['battery', 'Low battery'], ['problems', 'Problems only'], ['off', 'Off']], 'Shown by the tray icon. Each includes the ones after it. Problems: a node goes offline, an update fails, the service stops.'),
+      G('check_updates', 'Check for new versions of Blueteeth', onOff, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page; nothing is downloaded or installed.' + checkedText()),
     ];
   }
   if (sec === 'controllers') {
@@ -86,21 +117,28 @@ function sectionBody(sec, set) {
     ];
   }
   if (sec === 'rooms') return roomRows(set.roaming, P('roaming'));
-  if (sec === 'mqtt') return lock(mqttRows(set));
+  if (sec === 'mqtt') {
+    const inCluster = store.state?.computers?.cluster?.in_cluster;
+    return [inCluster ? notice('In a cluster, these are this PC’s own: each server keeps its own Home Assistant settings.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
+  }
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
   // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.
-  const port = (key, id, label, max, hint) => row({ label, forId: id, hint, control: h('div', null, field({ id, mono: true, type: 'number', min: 1024, max, value: a[key], label, width: 100, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, key, v.trim() !== '' && x >= 1024 && x <= max, 'Use a number from 1024 to ' + max + '.')) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, key)) });
+  const port = (key, id, label, max, hint) => perServer('advanced/' + key, { label, id, hint, mine: a[key], setMine: (x) => p({ [key]: x }),
+    make: ({ value, onPick, id: fid, disabled }) => h('div', null, field({ id: fid, mono: true, type: 'number', min: 1024, max, value, label, width: 100, disabled, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, key, v.trim() !== '' && x >= 1024 && x <= max, 'Use a number from 1024 to ' + max + '.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, key)) });
+  const A = (key, label, options, hint) => perServer('advanced/' + key, { label, hint, mine: a[key], setMine: (v) => p({ [key]: v }),
+    make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
   const top = [
     port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Blueteeth restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
     port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from phones and tablets” on (Network), phones and tablets use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
     row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated. Same as --passthrough today.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),
-    row({ label: 'Log detail', control: group({ label: 'Log detail', value: a.log_detail, onPick: (v) => p({ log_detail: v }), options: [['normal', 'Normal'], ['detailed', 'Detailed']] }), hint: 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.' }),
-    row({ label: 'Keep logs for', control: group({ label: 'Keep logs for', value: a.keep_logs_days, onPick: (v) => p({ keep_logs_days: v }), options: [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']] }), hint: 'A file a day in %ProgramData%\\Blueteeth\\logs; older ones are deleted. The Log page always shows the last 500 lines.' }),
-    row({ label: 'Update address', forId: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
-      control: h('div', null, field({ id: 'a-upd', mono: true, value: a.update_url || '', label: 'Update address', width: 260, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) p({ update_url: x }); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
+    A('log_detail', 'Log detail', [['normal', 'Normal'], ['detailed', 'Detailed']], 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.'),
+    A('keep_logs_days', 'Keep logs for', [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']], 'A file a day in %ProgramData%\\Blueteeth\\logs; older ones are deleted. The Log page always shows the last 500 lines.'),
+    perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
+      mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
+      make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
   ];
   // The diagnostics row stays usable over the network.
   return [...lock(top), diagnosticsRow(), ...lock([resetRow()], true)];

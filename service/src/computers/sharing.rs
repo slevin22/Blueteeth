@@ -8,8 +8,11 @@
 //! another computer's share messages and, when they change settings,
 //! writes the settings file from the table.
 //!
-//! Settings about one computer stay on it ([`LOCAL`]) until per-computer
-//! overrides are built. "This computer" (`this` in `computers.default` and
+//! Settings about one server ([`LOCAL`]) have a cluster default and, per
+//! server, an optional override ([`PER_SERVER`]); each server applies its
+//! own override, else the default. A server joining a cluster keeps its own
+//! values: those that differ from the cluster's defaults become its
+//! overrides. [`ONLY_HERE`] fields are never shared. "This computer" (`this` in `computers.default` and
 //! a device's `computer`) is shared as the computer's id and read back as
 //! `this` on that computer.
 //!
@@ -40,8 +43,17 @@ pub const SETTINGS: &str = "settings/";
 pub const BONDS: &str = "secret/bonds/";
 /// The shared Bluetooth identity (hex), a secret item.
 pub const IDENTITY: &str = "secret/identity";
-/// Fields about one computer, kept off the table (paths in the settings
-/// document, `/` between levels; a whole section when it names one).
+/// Where per-server fields are in the table: `per_server/default/<field>`
+/// for the cluster default, `per_server/<server id>/<field>` for a server's
+/// override.
+pub const PER_SERVER: &str = "per_server/";
+/// The "server" holding the cluster defaults under [`PER_SERVER`].
+pub const DEFAULT_ID: &str = "default";
+/// Per-server fields never shared at all (a path on that PC).
+pub const ONLY_HERE: &[&str] = &["advanced/firmware_file"];
+/// Fields about one server (paths in the settings document, `/` between
+/// levels; a whole section when it names one): shared under [`PER_SERVER`],
+/// never as plain settings.
 pub const LOCAL: &[&str] = &[
     "general",
     "mqtt",
@@ -104,6 +116,10 @@ struct State {
     adopting: bool,
     dirty: bool,
     pruned_ms: u64,
+    /// Cluster defaults this server seeded (no default yet) and hasn't
+    /// heard back about: if another server's seed wins, this server keeps
+    /// its own value as an override.
+    seeded: std::collections::HashSet<String>,
 }
 
 /// What a received share message calls for.
@@ -166,6 +182,60 @@ fn each_computer_field(doc: &mut Value, mut f: impl FnMut(&mut Value)) {
             }
         }
     }
+}
+
+/// Collects the leaf fields of `value` at `path` (objects are walked into).
+fn leaves(path: &str, value: &Value, out: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                leaves(&format!("{path}/{name}"), value, out);
+            }
+        }
+        _ => out.push((path.to_owned(), value.clone())),
+    }
+}
+
+/// This server's per-server fields, one per leaf: (path, value), such as
+/// `("advanced/window_port", 47800)`.
+#[must_use]
+pub fn per_server_fields(config: &Config) -> Vec<(String, Value)> {
+    let doc = serde_json::to_value(config).unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for path in LOCAL {
+        if let Some(value) = doc.pointer(&format!("/{path}")) {
+            leaves(path, value, &mut out);
+        }
+    }
+    out.retain(|(path, _)| !ONLY_HERE.iter().any(|only| path == only));
+    out
+}
+
+fn per_server_key(server: &str, path: &str) -> String {
+    format!("{PER_SERVER}{server}/{path}")
+}
+
+/// `config` with its per-server fields set from `table`: this server's
+/// override, else the cluster default, else as it was.
+///
+/// # Errors
+/// If the result isn't a valid settings file.
+fn with_per_server(config: Config, table: &Table, own_id: &str) -> Result<Config, String> {
+    let mut doc = serde_json::to_value(&config).map_err(|e| e.to_string())?;
+    let mut changed = false;
+    for (path, value) in per_server_fields(&config) {
+        let effective = table
+            .get(&per_server_key(own_id, &path))
+            .or_else(|| table.get(&per_server_key(DEFAULT_ID, &path)));
+        if let Some(effective) = effective.filter(|e| **e != value) {
+            put(&mut doc, &path, effective.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(config);
+    }
+    serde_json::from_value(doc).map_err(|e| e.to_string())
 }
 
 /// The settings as shared: without [`LOCAL`] fields, `this` as `own_id`.
@@ -249,6 +319,7 @@ impl Sharing {
             adopting,
             dirty: false,
             pruned_ms: 0,
+            seeded: std::collections::HashSet::new(),
         });
     }
 
@@ -367,7 +438,13 @@ impl Sharing {
         }
         let got_changes = matches!(part, Message::Share { kind, .. }
             if *kind == crate::tunnel::message::kind::SHARE_CHANGES);
-        let settings_changed = reply.taken.iter().any(|c| c.key.starts_with(SETTINGS));
+        let own_prefix = per_server_key(&state.own_id, "");
+        let default_prefix = per_server_key(DEFAULT_ID, "");
+        let settings_changed = reply.taken.iter().any(|c| {
+            c.key.starts_with(SETTINGS)
+                || c.key.starts_with(&own_prefix)
+                || c.key.starts_with(&default_prefix)
+        });
         let mut received = Received {
             replies: local.clone(),
             pass_on: local,
@@ -381,12 +458,61 @@ impl Sharing {
                 .pass_on
                 .extend(as_parts(&Share::Changes(reply.taken.clone())));
         }
+        // A default this server seeded, replaced by another server's seed
+        // made at the same time: this server keeps its own value.
+        let own_values: HashMap<String, Value> =
+            per_server_fields(&state.io.read()).into_iter().collect();
+        let mut kept = Vec::new();
+        for change in &reply.taken {
+            if !state.seeded.remove(&change.key) {
+                continue;
+            }
+            let Some(path) = change.key.strip_prefix(&default_prefix) else {
+                continue;
+            };
+            let own = per_server_key(&state.own_id, path);
+            match own_values.get(path) {
+                Some(value)
+                    if state.table.get(&own).is_none()
+                        && state.table.get(&change.key) != Some(value) =>
+                {
+                    kept.extend(state.table.set(
+                        &own,
+                        value.clone(),
+                        &mut state.clock,
+                        share::now_ms(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        // A seed race is settled in the first exchange with another server.
+        let digest = matches!(part, Message::Share { kind, .. }
+            if *kind == crate::tunnel::message::kind::SHARE_DIGEST);
+        if got_changes || digest {
+            state.seeded.clear();
+        }
+        if !kept.is_empty() {
+            let parts = as_parts(&Share::Changes(kept));
+            received.replies.extend(parts.iter().cloned());
+            received.pass_on.extend(parts);
+        }
+        let mut just_joined = false;
         if state.adopting && (got_changes || caught_up_by_digest) {
             state.adopting = false;
+            just_joined = true;
             info!("sharing: caught up from {id}; settings shared from now on");
+            // This server's own values stay: those that differ from the
+            // cluster's defaults become its overrides.
+            let kept = Self::stamp_per_server(state, share::now_ms());
+            if !kept.is_empty() {
+                let parts = as_parts(&Share::Changes(kept));
+                received.replies.extend(parts.iter().cloned());
+                received.pass_on.extend(parts);
+            }
         }
         if !state.adopting {
-            if settings_changed {
+            if settings_changed || just_joined {
                 Self::write_settings(state);
             }
             Self::apply_secrets(state, &reply.taken);
@@ -418,6 +544,32 @@ impl Sharing {
                 now_ms,
             ));
         }
+        changes.extend(Self::stamp_per_server(state, now_ms));
+        changes
+    }
+
+    /// Records this server's per-server values: an edit here changes its
+    /// override (made if its value now differs from the default); a field
+    /// with no default yet seeds the default.
+    fn stamp_per_server(state: &mut State, now_ms: u64) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (path, value) in per_server_fields(&state.io.read()) {
+            let own = per_server_key(&state.own_id, &path);
+            let default = per_server_key(DEFAULT_ID, &path);
+            let key = match (state.table.get(&own), state.table.get(&default)) {
+                (Some(o), _) if *o == value => None,
+                (Some(_), _) => Some(own),
+                (None, None) => Some(default),
+                (None, Some(d)) if *d == value => None,
+                (None, Some(_)) => Some(own),
+            };
+            if let Some(key) = key {
+                if key.starts_with(&per_server_key(DEFAULT_ID, "")) {
+                    state.seeded.insert(key.clone());
+                }
+                changes.extend(state.table.set(&key, value, &mut state.clock, now_ms));
+            }
+        }
         changes
     }
 
@@ -443,7 +595,9 @@ impl Sharing {
 
     fn write_settings(state: &mut State) {
         let doc = state.table.document(SETTINGS);
-        match from_shared(&doc, &state.io.read(), &state.own_id) {
+        let next = from_shared(&doc, &state.io.read(), &state.own_id)
+            .and_then(|next| with_per_server(next, &state.table, &state.own_id));
+        match next {
             Ok(next) => state.io.write(next),
             Err(e) => warn!("sharing: the shared settings don't fit this version ({e}); kept"),
         }
@@ -486,6 +640,88 @@ impl Sharing {
             }
             None => Vec::new(),
         }
+    }
+
+    /// Sets a per-server field: the cluster default (`server` `None`) or a
+    /// server's override (`value` `None` clears it, back to the default),
+    /// and applies it here if it changes this server's value. Returns the
+    /// changes as messages for every link.
+    ///
+    /// # Errors
+    /// An unknown field, a value of the wrong kind, clearing the default, or
+    /// sharing not started (said for the window).
+    pub fn set_per_server(
+        &self,
+        server: Option<&str>,
+        path: &str,
+        value: Option<Value>,
+    ) -> Result<Vec<Message>, String> {
+        let mut guard = lock(&self.state);
+        let state = guard.as_mut().ok_or("Sharing hasn't started")?;
+        let current = state.io.read();
+        if !per_server_fields(&current).iter().any(|(p, _)| p == path) {
+            return Err(format!("{path} isn't a setting that can differ per server"));
+        }
+        if let Some(value) = &value {
+            let mut doc = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+            put(&mut doc, path, value.clone());
+            serde_json::from_value::<Config>(doc)
+                .map_err(|_| format!("That isn't a valid value for {path}"))?;
+        }
+        if server.is_none() && value.is_none() {
+            return Err("The cluster default can't be cleared".to_owned());
+        }
+        let now = share::now_ms();
+        // Edits here not yet stamped go first, or writing below undoes them.
+        let mut changes = Self::stamp_local(state, now);
+        let key = per_server_key(server.unwrap_or(DEFAULT_ID), path);
+        changes.extend(match value {
+            Some(value) => state.table.set(&key, value, &mut state.clock, now),
+            None => state.table.delete(&key, &mut state.clock, now),
+        });
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        state.dirty = true;
+        if !state.adopting {
+            Self::write_settings(state);
+        }
+        Ok(as_parts(&Share::Changes(changes)))
+    }
+
+    /// The per-server fields for the window: `{fields: [path, ...],
+    /// defaults: {path: value}, servers: {id: {path: value}}}` (overrides
+    /// only).
+    #[must_use]
+    pub fn per_server_json(&self) -> Value {
+        let guard = lock(&self.state);
+        let Some(state) = guard.as_ref() else {
+            return Value::Null;
+        };
+        // The field list is the same in every settings file; reading this
+        // server's here would wait on a caller holding the settings.
+        let fields: Vec<String> = per_server_fields(&Config::default())
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        let mut defaults = serde_json::Map::new();
+        let mut servers = serde_json::Map::new();
+        for (key, value) in state.table.live_under(PER_SERVER) {
+            let Some((server, path)) = key.split_once('/') else {
+                continue;
+            };
+            if server == DEFAULT_ID {
+                defaults.insert(path.to_owned(), value.clone());
+            } else {
+                let entry = servers
+                    .entry(server.to_owned())
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                if let Value::Object(fields) = entry {
+                    fields.insert(path.to_owned(), value.clone());
+                }
+            }
+        }
+        serde_json::json!({ "fields": fields, "defaults": defaults, "servers": servers })
     }
 
     /// Whether this computer is still taking the cluster's state (joined,
@@ -766,6 +1002,100 @@ mod tests {
         b_store.edit(|c| c.settings.controllers.rumble = 99);
         assert!(b.tick(1_000).is_empty());
         assert!(b.changes().is_empty());
+    }
+
+    /// Delivers `parts` from `from` to each of `to`, and their replies back.
+    fn to_all(from: (&str, &Sharing), to: &[(&str, &Sharing)], parts: &[Message]) {
+        for other in to {
+            deliver(from, *other, parts.to_vec());
+        }
+    }
+
+    #[test]
+    fn per_server_defaults_reach_servers_without_their_own() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        let (a, a_store) = computer(A, false);
+        let (b, b_store) = computer(B, true);
+        b_store.edit(|c| c.settings.network.port = 50001);
+        a.tick(1_000);
+        link((A, &a), (B, &b));
+        // B joined: its own port became its override; the rest match.
+        let json = b.per_server_json();
+        assert_eq!(json["servers"][B]["network/port"], json!(50001));
+        assert_eq!(json["defaults"]["network/port"], json!(47130));
+        assert!(json["fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("advanced/window_port")));
+        assert!(!json["fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("advanced/firmware_file")));
+
+        // A new default reaches A, not B (overridden).
+        let parts = a
+            .set_per_server(None, "network/port", Some(json!(47200)))
+            .unwrap();
+        to_all((A, &a), &[(B, &b)], &parts);
+        assert_eq!(a_store.get().settings.network.port, 47200);
+        assert_eq!(b_store.get().settings.network.port, 50001);
+        // Cleared from A's window, B's override goes: B takes the default.
+        let parts = a.set_per_server(Some(B), "network/port", None).unwrap();
+        to_all((A, &a), &[(B, &b)], &parts);
+        assert_eq!(b_store.get().settings.network.port, 47200);
+        // A default for a field neither overrides reaches both.
+        let parts = b
+            .set_per_server(None, "advanced/log_detail", Some(json!("detailed")))
+            .unwrap();
+        to_all((B, &b), &[(A, &a)], &parts);
+        assert_eq!(a_store.get().settings.advanced.log_detail, "detailed");
+        assert_eq!(b_store.get().settings.advanced.log_detail, "detailed");
+        // An edit on A's own settings page is A's override only.
+        a_store.edit(|c| c.settings.general.theme = "light".into());
+        let parts = a.tick(5_000);
+        to_all((A, &a), &[(B, &b)], &parts);
+        assert_eq!(
+            b.per_server_json()["servers"][A]["general/theme"],
+            json!("light")
+        );
+        assert_ne!(b_store.get().settings.general.theme, "light");
+
+        assert!(
+            a.set_per_server(None, "network/port", None).is_err(),
+            "default can't be cleared"
+        );
+        assert!(
+            a.set_per_server(None, "network/port", Some(json!("x")))
+                .is_err(),
+            "wrong kind"
+        );
+        assert!(
+            a.set_per_server(None, "controllers/rumble", Some(json!(1)))
+                .is_err(),
+            "shared, not per server"
+        );
+    }
+
+    #[test]
+    fn defaults_seeded_at_once_keep_each_servers_value() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        let (a, a_store) = computer(A, false);
+        let (b, b_store) = computer(B, false);
+        a_store.edit(|c| c.settings.general.theme = "dark".into());
+        b_store.edit(|c| c.settings.general.theme = "light".into());
+        a.tick(1_000);
+        b.tick(2_000);
+        link((A, &a), (B, &b));
+        link((A, &a), (B, &b));
+        assert_eq!(a_store.get().settings.general.theme, "dark");
+        assert_eq!(b_store.get().settings.general.theme, "light");
+        assert_eq!(
+            a.per_server_json(),
+            b.per_server_json(),
+            "both see the same"
+        );
     }
 
     #[test]

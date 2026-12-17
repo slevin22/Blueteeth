@@ -19,6 +19,10 @@
 //! - `POST /api/v1/computers/<id>/new-keys`: that server (or this one)
 //!   makes new keys.
 //! - `POST /api/v1/computers/leave`: this server leaves the cluster.
+//! - `POST /api/v1/computers/settings`: `{server, path, value}` sets a
+//!   setting that can differ per server: `server` `"default"` for the
+//!   cluster default, `"this"` or a member's id for its own value (`value`
+//!   `null`: back to the default).
 //!
 //! [`answer`] is a hook in [`super::http`] after the host, origin and token
 //! checks, like [`super::tools::answer`].
@@ -70,6 +74,41 @@ fn action_on<'a>(rest: &'a str, suffix: &str) -> Option<&'a str> {
         .filter(|id| computers::is_computer_id(id))
 }
 
+/// `POST /api/v1/computers/settings`.
+fn per_server_setting(shared: &Shared, body: &[u8]) -> Result<Value, Refused> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        server: String,
+        path: String,
+        value: Value,
+    }
+    let Ok(body) = serde_json::from_slice::<Body>(body) else {
+        return Err(refused(400, "send {\"server\", \"path\", \"value\"}"));
+    };
+    let own_id = shared.computers().own_id();
+    let server = match body.server.as_str() {
+        "default" => None,
+        "this" => Some(own_id.as_str()),
+        id => Some(id),
+    };
+    let value = (!body.value.is_null()).then_some(body.value);
+    shared
+        .computers()
+        .set_per_server(server, &body.path, value)
+        .map_err(|why| refused(409, &why))?;
+    info!(
+        "window: {} for {} set",
+        body.path,
+        server.map_or("the cluster default", |id| if id == own_id {
+            "this PC"
+        } else {
+            id
+        })
+    );
+    shared.presentation_changed();
+    Ok(json!({ "set": true }))
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -98,6 +137,7 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
                 .map(|()| json!({ "asked": id }))
                 .map_err(|why| refused(409, why))
         }
+        ("POST", "/settings") => per_server_setting(shared, body),
         ("POST", "/join-code") => shared.open_join_code(),
         ("DELETE", "/join-code") => {
             shared.computers().cancel_code();
@@ -285,6 +325,14 @@ impl Shared {
             Some(Removed::Main(id)) => Ok(json!({ "removed": id })),
             None => Err(refused(404, "No such computer")),
         }
+    }
+
+    /// Whether node `serial` should go to its home server now (clusters):
+    /// see [`Computers::leaves_for_home`].
+    #[must_use]
+    pub fn node_goes_home(&self, serial: &str) -> bool {
+        let home = self.config().nodes.get(serial).and_then(|n| n.home.clone());
+        self.computers.leaves_for_home(serial, home.as_deref())
     }
 
     /// This server's nodes (its own, not other servers' links) and the

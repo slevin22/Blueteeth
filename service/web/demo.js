@@ -225,7 +225,19 @@ export function createBackend() {
       const state = servers.length ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
       return { slot: n, state, fingerprint: state === 'empty' ? null : print(n + 1), servers };
     });
-    return { members, slots, removed: false, in_cluster: c.joined.length > 0 };
+    const in_cluster = c.joined.length > 0;
+    return { members, slots, removed: false, in_cluster, per_server: in_cluster ? perServerView() : null };
+  }
+  // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
+  const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications', 'general/check_updates',
+    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'advanced/usbip_port', 'advanced/window_port',
+    'advanced/log_detail', 'advanced/keep_logs_days', 'advanced/update_url'];
+  const perServer = { defaults: {}, servers: { [DESK]: { 'general/theme': 'light', 'advanced/keep_logs_days': 30 } } };
+  const at = (path) => path.split('/').reduce((o, k) => o?.[k], settings);
+  const putAt = (path, v) => { const ks = path.split('/'); ks.slice(0, -1).reduce((o, k) => o[k], settings)[ks.at(-1)] = v; };
+  function perServerView() {
+    for (const f of PER_SERVER) if (!(f in perServer.defaults)) perServer.defaults[f] = at(f);
+    return { fields: PER_SERVER, defaults: { ...perServer.defaults }, servers: JSON.parse(JSON.stringify(perServer.servers)) };
   }
   const freeSlot = () => { const used = [state.computers.this.slot, ...state.computers.joined.map((p) => p.slot)]; for (let n = 0; n < 8; n++) if (!used.includes(n) && !state.computers.disabled.includes(n)) return n; return null; };
 
@@ -436,7 +448,7 @@ export function createBackend() {
   function nodeSettings(nd, body) {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
-    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page'];
+    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
@@ -452,6 +464,7 @@ export function createBackend() {
     }
     if ('name' in body) nd.name = body.name && body.name.trim() ? body.name.trim() : 'Node ' + nd.serial.slice(-4);
     if ('signal_offset_db' in body) nd.signal_offset_db = body.signal_offset_db;
+    if ('home' in body) nd.home = body.home;
     for (const k of toNode) nd.settings[k] = body[k];
     if ('max_devices' in body) nd.max_devices = body.max_devices;
     return { applies: 'tx_power_dbm' in body ? 'restart' : 'now' };
@@ -817,6 +830,19 @@ export function createBackend() {
         state.computers.cluster = clusterView();
         recompute();
         return { id, name };
+      }
+      if (path === '/computers/settings' && method === 'POST') {
+        const { server, path: f, value } = body || {};
+        if (!PER_SERVER.includes(f)) throw err(409, f + " isn't a setting that can differ per server");
+        const me = state.computers.this.id;
+        const id = server === 'this' ? me : server;
+        if (id === 'default') { if (value == null) throw err(409, "The cluster default can't be cleared"); perServer.defaults[f] = value; }
+        else if (value == null) delete (perServer.servers[id] || {})[f];
+        else (perServer.servers[id] ||= {})[f] = value;
+        const mine = perServer.servers[me]?.[f];
+        putAt(f, mine !== undefined ? mine : perServer.defaults[f]);
+        state.computers.cluster = clusterView();
+        return { set: true };
       }
       if (path === '/computers/leave' && method === 'POST') {
         const c = state.computers;

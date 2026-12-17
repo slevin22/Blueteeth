@@ -1307,7 +1307,9 @@ and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter
   is only replaced by one with a different `signing_fingerprint`; an item `members/<id>` whose value
   has `"removed": true` only by one with a different `join`.
 - **Keys:** the settings file's fields under `settings/` (one item per field, path parts
-  joined by `/`, a `/` in a part written `~1` and a `~` as `~0`), `slots/<n>`, `members/<id>`,
+  joined by `/`, a `/` in a part written `~1` and a `~` as `~0`), settings that can differ per
+  server under `per_server/default/<field>` (the cluster default) and `per_server/<server id>/<field>`
+  (that server's own value), `slots/<n>`, `members/<id>`,
   and secret items (pairings, the shared Bluetooth address and its keys) under `secret/`, which
   are stored apart and never logged. Items a server doesn't understand are kept and passed on
   as they are.

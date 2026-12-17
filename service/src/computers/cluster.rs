@@ -347,6 +347,19 @@ const STATUS_EVERY: Duration = Duration::from_secs(2);
 const STATUS_FRESH: Duration = Duration::from_secs(6);
 /// How long a passed-on window request waits for its answer.
 const FORWARD_WAIT: Duration = Duration::from_secs(15);
+/// How long a node let go to its home server may take to show up there.
+const HOME_WAIT: Duration = Duration::from_secs(30);
+/// How long a node that didn't reach its home server stays where it is
+/// before it's let go again.
+const HOME_RETRY: Duration = Duration::from_secs(600);
+
+/// A node whose home is another server.
+enum Homing {
+    /// Let go (no beacons, its Wi-Fi link closed) at this time.
+    Released(Instant),
+    /// It didn't reach its home: kept until this time.
+    Held(Instant),
+}
 
 /// What the hub keeps for the cluster.
 #[derive(Default)]
@@ -372,6 +385,8 @@ pub(crate) struct State {
     /// Passed-on window requests waiting for their answer, by number.
     waiting: HashMap<u64, mpsc::Sender<(u16, Vec<u8>)>>,
     next_request: u64,
+    /// Nodes whose home is another server, by serial.
+    homing: HashMap<String, Homing>,
 }
 
 /// A cluster message as parts, each small enough for one frame.
@@ -955,12 +970,85 @@ impl Computers {
                 json!({"slot": n, "state": state, "fingerprint": print, "servers": servers})
             })
             .collect();
+        let in_cluster = all.values().any(|m| !m.removed && m.id != own_id);
         json!({
             "members": members,
             "slots": slots,
             "removed": removed_here,
-            "in_cluster": all.values().any(|m| !m.removed && m.id != own_id),
+            "in_cluster": in_cluster,
+            "per_server": if in_cluster { self.sharing.per_server_json() } else { Value::Null },
         })
+    }
+
+    /// Whether this server should let node `serial` go to its `home`
+    /// server now: home is another member, connected. Let go, the node
+    /// gets no beacons here and its Wi-Fi link closes; if it hasn't shown
+    /// up at home within [`HOME_WAIT`], it's kept here for [`HOME_RETRY`].
+    #[must_use]
+    pub fn leaves_for_home(&self, serial: &str, home: Option<&str>) -> bool {
+        let own_id = self.own_id();
+        let home_up = home.filter(|h| *h != own_id).filter(|h| {
+            self.inner()
+                .joined
+                .get(*h)
+                .is_some_and(|p| p.state == LinkState::Connected)
+        });
+        let Some(home) = home_up else {
+            lock(&self.cluster).homing.remove(serial);
+            return false;
+        };
+        let arrived = self.holder_of_node(serial).as_deref() == Some(home);
+        let name = self.name_of(home).unwrap_or_else(|| home.to_owned());
+        let now = Instant::now();
+        let mut cluster = lock(&self.cluster);
+        match cluster.homing.get(serial) {
+            Some(Homing::Held(until)) if now < *until => false,
+            Some(Homing::Released(at)) if !arrived && now.duration_since(*at) > HOME_WAIT => {
+                warn!("node {serial}: it didn't reach its home server {name}; it stays with this PC for 10 minutes");
+                cluster
+                    .homing
+                    .insert(serial.to_owned(), Homing::Held(now + HOME_RETRY));
+                false
+            }
+            Some(Homing::Released(_)) => true,
+            _ => {
+                if !arrived {
+                    info!("node {serial}: its home server {name} is connected; letting the node go there");
+                }
+                cluster
+                    .homing
+                    .insert(serial.to_owned(), Homing::Released(now));
+                true
+            }
+        }
+    }
+
+    /// This server's id.
+    #[must_use]
+    pub fn own_id(&self) -> String {
+        self.inner().id.clone()
+    }
+
+    /// Sets a per-server setting from a window: the cluster default
+    /// (`server` `None`) or a member's own value (`value` `None`: back to
+    /// the default), sent on to the others.
+    ///
+    /// # Errors
+    /// Why it can't be set, for the window.
+    pub fn set_per_server(
+        &self,
+        server: Option<&str>,
+        path: &str,
+        value: Option<Value>,
+    ) -> Result<(), String> {
+        if let Some(id) = server {
+            if self.members().get(id).is_none_or(|m| m.removed) {
+                return Err("That server isn't in the cluster".to_owned());
+            }
+        }
+        let parts = self.sharing.set_per_server(server, path, value)?;
+        self.share_out(&parts, None);
+        Ok(())
     }
 
     /// A new member was added here (the window's "Add a server"): makes it
