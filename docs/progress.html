@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth 0.2.0</h1>
-<p class="lede">17 Dec. Clustering has started: nodes on firmware 0.12.0 hold 8 key slots, one per server, and the service speaks the new link. Next: sharing settings between servers. 0.12.0 isn't on any node yet; that waits for your go-ahead to swap the running service.</p>
+<p class="lede">17 Dec. Clustering has started: nodes on firmware 0.12.0 hold 8 key slots, one per server, and the service speaks the new link. The sharing engine is built too (no database). Next: two-way links between servers. 0.12.0 isn't on any node yet; that waits for your go-ahead to swap the running service.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -63,7 +63,7 @@ const steps=[
 [6,'Steam controllers','done','2015 (BLE firmware) and 2026 controllers presented as Xbox 360; lizard mode turned off. Unit-tested only.'],
 [7,'Joy-Con 2, Switch 2 Pro, GameCube','done','Firmware 0.7.2 finishes their connection. Tested by you: the Joy-Con 2 pair works. Pro 2 and GameCube untested.'],
 [8,'Wii U Pro as Xbox 360','done','Firmware 0.7 answers the Wii binary PIN; Wii Remote protocol run in the service. Unit-tested only (no controller to hand).'],
-[9,'Clustering: servers as true peers (docs/clustering.md)','now','Design agreed. Done: key slots in node firmware 0.12.0 and in the service. Next: sharing, links between servers, joining, window, moving over, security review.']];
+[9,'Clustering: servers as true peers (docs/clustering.md)','now','Design agreed. Done: key slots in node firmware 0.12.0 and in the service; the sharing engine. Next: links between servers, joining, window, moving over, security review.']];
 const tasks=[
 ['done','Plan: how it opens, sections, workflows, every setting'],
 ['done','Mockup: Home, Devices (Joy-Con single or pair), Players, Add'],
@@ -144,7 +144,8 @@ const tasks=[
 ['done','Clustering design: true peers, 8 key slots, shared settings with per-server overrides, no database'],
 ['done','Fix 1: a node short of memory asks again instead of calling an update unsigned'],
 ['done','Key slots: node firmware 0.12.0 and the service (link v3, slot beacons, test vectors shared by both)'],
-['wait','Clustering: share settings and pairings between servers'],
+['done','Clustering: sharing engine: stamped items, newest wins, catch-up, shared.json'],
+['wait','Clustering: two-way links between servers, carrying the sharing'],
 ['wait','Later: version number at the bottom of the nav bar (next window change)'],
 ['wait','Later: no "node offline" pop-ups during node updates; look into ATOM U Wi-Fi dropouts'],
 ['wait','Later: a joined computer shows offline while it plays devices (bug, fixed by clustering)'],
@@ -176,6 +177,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['227ebe3','Service: sharing engine for clusters'],
 ['1c69e41','Service: key slots (link v3, slot beacons, slot messages)'],
 ['2af4101','Node firmware 0.12.0: key slots for clusters'],
 ['014b0bc','Fix 1: updates no longer fail as unsigned when a node is short of memory'],
