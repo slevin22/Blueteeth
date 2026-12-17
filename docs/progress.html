@@ -183,6 +183,8 @@ const tasks=[
 ['done','Other devices sign in with an OpenID Connect account (Settings → Sign-in); not yet tried with a real provider'],
 ['done','Other devices sign in with an LDAP account (LDAPS only, written here with no new crates); not yet tried with a real directory'],
 ['wait','Later: "Sign in on this PC too" (SAML left out)'],
+['done','The service chooses a room sooner and no longer skips a node after one miss'],
+['done','Pairing again no longer loses a working pairing (not yet tried on a controller)'],
 ['done','Blueteeth clients: play controllers and run their nodes, manage nothing'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['done','One installer that asks Server or client'],
@@ -216,6 +218,9 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['26c1a5d','Sign in other devices with an LDAP account'],
+['3665385','Pairing again keeps the old pairing until the new one works'],
+['d6b13f5','Rooms chosen as soon as every node has reported'],
 ['e021049','Sign in other devices with an OpenID Connect account'],
 ['7930093','Three-computer container test runs as a cluster'],
 ['4c5f85c','Blueteeth clients: play and run nodes, manage nothing'],
