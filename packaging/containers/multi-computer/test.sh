@@ -2,7 +2,7 @@
 # Several Blueteeth computers on one network (docs/packaging.md, "Container
 # tests"; docs/multi-computer.md), driven through their HTTP APIs:
 #
-#   1. desk and den join main with join codes;
+#   1. desk and den join main's cluster with codes main shows (docs/clustering.md);
 #   2. a fake node (blueteeth-fake-node) connects to main over the network link
 #      with a DualShock 4;
 #   3. the pad is routed to desk: it appears there (and not on den), and
@@ -66,7 +66,8 @@ expect_ok() {
     local what=$1
     if [[ $status == 200 ]]; then pass "$what"; else fail "$what (HTTP $status: $2)"; fi
 }
-device_on() { state_has "$1" ".devices[] | select(.address == \"$pad\" and .connected)"; }
+# Connected here: every server lists every device, another's with held_by.
+device_on() { state_has "$1" ".devices[] | select(.address == \"$pad\" and .connected and .held_by == null)"; }
 device_not_on() { ! device_on "$1"; }
 fake_log() { $engine exec blueteeth-mc-main cat /tmp/fake-node.log 2>/dev/null; }
 # jq, from inside a container (the host may have none).
@@ -77,8 +78,8 @@ den_not_listed() { ! den_listed; }
 cleanup() {
     if ((fails)); then
         for computer in main desk den; do
-            echo "---- $computer: service log (last 40 lines)"
-            $engine logs --tail 40 "blueteeth-mc-$computer" 2>&1 | sed 's/^/      /'
+            echo "---- $computer: service log (last 150 lines, USB listing left out)"
+            $engine logs "blueteeth-mc-$computer" 2>&1 | grep -v "can.t list USB devices" | tail -n 150 | sed 's/^/      /'
         done
         echo "---- fake node"
         fake_log | tail -n 20 | sed 's/^/      /'
@@ -100,33 +101,46 @@ done
 api main PATCH /api/v1/settings '{"network": {"wifi_nodes": true}}'
 expect_ok "main: Wi-Fi nodes on" "$body"
 declare -A ids=() addresses=()
+for computer in main desk den; do
+    addresses[$computer]=$($engine exec "blueteeth-mc-$computer" hostname -i | awk '{print $1}')
+    ids[$computer]=$($engine exec "blueteeth-mc-$computer" bash -c 'rapi GET /api/v1/state | head -n -1 | jq -r ".computers.this.id"')
+done
+# Clusters (docs/clustering.md): a server already in the cluster (main) shows
+# a code, and the new server joins with it and main's address.
+api main POST /api/v1/computers/join-code
+shown=$(jqx -r '.address // empty' <<<"$body")
+[[ -n $shown ]] && addresses[main]=$shown
+[[ -n ${addresses[main]} ]] ||
+    addresses[main]=$($engine exec blueteeth-mc-desk getent hosts main | awk '{print $1}')
+echo "      main's address: ${addresses[main]:-none}"
 for computer in desk den; do
-    api "$computer" POST /api/v1/computers/join-code
+    if [[ $computer == den ]]; then
+        # A code with one character changed is refused first.
+        api main POST /api/v1/computers/join-code
+        code=$(jqx -r '.code' <<<"$body")
+        last=${code: -1}
+        [[ $last == A ]] && other=B || other=A
+        api den POST /api/v1/computers "{\"code\": \"${code%?}$other\", \"address\": \"${addresses[main]}\"}"
+        if [[ $status != 200 && $status != 000 ]]; then
+            pass "a wrong code is refused (HTTP $status)"
+        else
+            fail "a wrong code wasn't refused (HTTP $status: $body)"
+        fi
+    fi
+    api main POST /api/v1/computers/join-code
     answer=$body
-    expect_ok "$computer: join code shown" "$answer"
+    expect_ok "main: join code shown for $computer" "$answer"
     code=$(jqx -r '.code' <<<"$answer")
-    address=$(jqx -r '.address // empty' <<<"$answer")
-    [[ -n $address ]] || address=$($engine exec "blueteeth-mc-$computer" hostname -i | awk '{print $1}')
-    addresses[$computer]=$address
-    api main POST /api/v1/computers "{\"code\": \"$code\", \"address\": \"$address\"}"
-    answer=$body
-    expect_ok "main: $computer joined with its code ($address)" "$answer"
-    ids[$computer]=$(jqx -r '.id // empty' <<<"$answer")
+    # The address main shows beside the code, as a person would type it.
+    shown=$(jqx -r '.address // empty' <<<"$answer")
+    [[ -n $shown ]] && addresses[main]=$shown
+    api "$computer" POST /api/v1/computers "{\"code\": \"$code\", \"address\": \"${addresses[main]}\"}"
+    expect_ok "$computer: joined main's cluster with its code (${addresses[main]})" "$body"
     wait_for "main: link to $computer connected" 30 \
         state_has main ".computers.joined[] | select(.id == \"${ids[$computer]}\" and .state == \"connected\")"
-    wait_for "$computer: used by main" 30 state_has "$computer" '.computers.used_by[] | select(.connected)'
+    wait_for "$computer: link to main connected" 30 \
+        state_has "$computer" ".computers.joined[] | select(.id == \"${ids[main]}\" and .state == \"connected\")"
 done
-# A code with one character changed is refused.
-api desk POST /api/v1/computers/join-code
-code=$(jqx -r '.code' <<<"$body")
-last=${code: -1}
-[[ $last == A ]] && other=B || other=A
-api main POST /api/v1/computers "{\"code\": \"${code%?}$other\", \"address\": \"${addresses[desk]}\"}"
-if [[ $status != 200 && $status != 000 ]]; then
-    pass "a wrong code is refused (HTTP $status)"
-else
-    fail "a wrong code wasn't refused (HTTP $status: $body)"
-fi
 
 # --- 2. The fake node --------------------------------------------------------------
 $engine exec -d blueteeth-mc-main bash -c \

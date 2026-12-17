@@ -1105,6 +1105,42 @@ mod tests {
     }
 
     #[test]
+    fn a_device_moved_on_after_its_player_was_set_where_it_played() {
+        // The multi-computer test: main sends a pad to desk, desk pins
+        // its player, then main sends it to den.
+        const MAIN: &str = "RC0000000000000A";
+        const DESK: &str = "RC0000000000000B";
+        const DEN: &str = "RC0000000000000C";
+        let (a, a_store) = computer(MAIN, false);
+        let (b, b_store) = computer(DESK, false);
+        a.tick(1_000);
+        b.tick(1_000);
+        link((MAIN, &a), (DESK, &b));
+        let send = |from: (&str, &Sharing), to: (&str, &Sharing), now: u64| {
+            let live = from.1.tick(now);
+            for part in &live {
+                let _ = to.1.receive(from.0, true, part);
+            }
+        };
+        a_store.edit(|c| {
+            c.devices.insert("AA".into(), device("pad", DESK));
+        });
+        send((MAIN, &a), (DESK, &b), 2_000);
+        assert_eq!(b_store.get().devices["AA"].computer, "this");
+        b_store.edit(|c| c.devices.get_mut("AA").unwrap().player = "3".into());
+        send((DESK, &b), (MAIN, &a), 3_000);
+        assert_eq!(a_store.get().devices["AA"].player, "3");
+        assert_eq!(a_store.get().devices["AA"].computer, DESK);
+        a_store.edit(|c| c.devices.get_mut("AA").unwrap().computer = DEN.into());
+        send((MAIN, &a), (DESK, &b), 4_000);
+        assert_eq!(b_store.get().devices["AA"].computer, DEN, "desk follows");
+        send((DESK, &b), (MAIN, &a), 5_000);
+        send((MAIN, &a), (DESK, &b), 6_000);
+        assert_eq!(a_store.get().devices["AA"].computer, DEN, "main keeps den");
+        assert_eq!(a_store.get().devices["AA"].player, "3");
+    }
+
+    #[test]
     fn an_edit_not_yet_ticked_survives_a_change_from_elsewhere() {
         let (a, a_store) = computer("RC0000000000000A", false);
         let (b, b_store) = computer("RC0000000000000B", false);
