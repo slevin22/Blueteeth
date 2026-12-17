@@ -201,7 +201,8 @@ export default function pair({ chip }) {
   const f = st.features || {};
   const ui = store.ui;
   const p = st.pairing || { scan: null, pair: null };
-  const scan = p.scan;
+  // A search without its lists (never sent now; from a server on another version) counts as none.
+  const scan = p.scan && Array.isArray(p.scan.results) && Array.isArray(p.scan.nodes) ? p.scan : null;
   const job = p.pair;
   // Every node of the cluster, whichever server holds it (each server starts its own nodes' search);
   // another server linked in as a node isn't one.
