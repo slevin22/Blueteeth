@@ -1,7 +1,7 @@
 # Blueteeth clusters — design (2026-12-17), draft for the owner
 
-**Status: design, rewritten 2026-12-17 around key slots at the owner's request; not yet
-approved; nothing built.** Replaces the main/joined model of `docs/multi-computer.md` (built
+**Status: design, rewritten 2026-12-17 around key slots at the owner's request; 8 slots and
+single-computer slot changes approved; nothing built.** Replaces the main/joined model of `docs/multi-computer.md` (built
 2026-12-16) with true peers, as the owner chose on 2026-12-17: any computer can hold nodes,
 every computer's window manages everything, and when a computer goes away the others carry on
 without it. Also in scope: clearer joining steps, and the bug where a joined computer shows
@@ -22,8 +22,8 @@ offline on Home while devices play on it (gui-plan §9).
 
 ## Key slots
 
-Each node keeps a small, fixed number of **key slots**: **8** (owner, 2026-12-17: "up to x
-keys", so nodes aren't loaded too heavily; 8 is the proposal for x). The cluster has the same 8
+Each node keeps a small, fixed number of **key slots**: **8** (owner, 2026-12-17: up to a fixed
+number of keys, so nodes aren't loaded too heavily; 8 approved the same day). The cluster has the same 8
 slots. Each slot is either **empty**, **in use** or **disabled**.
 
 - **What a slot holds, cluster side:** a 32-byte **slot secret** and an ECDSA P-256 **signing
@@ -45,24 +45,24 @@ slots. Each slot is either **empty**, **in use** or **disabled**.
   current signing key become slot 0 when it updates to the slot firmware, so nothing is set up
   again.
 
-## Changing a node's slots: two computers must agree
+## Changing a node's slots: any computer in use (decided)
 
-A computer that is taken over holds a valid slot. If one slot alone could change the others, it
-could disable every other slot and keep the nodes for itself. So:
+The owner chose (2026-12-17) that **any computer on a slot in use can add, replace or disable a
+node's slots on its own**, over its link or over USB. A two-computer cluster is expected to be
+common, and it must never lock itself out: with one computer down or lost, the other can still
+manage every slot.
 
-- **Adding, replacing or disabling a slot needs two in-use slots to agree**: the same change
-  (slot number, new key's fingerprint, or "disable") is sent to the node by computers on two
-  different slots, over their own links, within 60 s. The node applies it once the second
-  arrives, and answers both.
-- **Over USB, one is enough.** A computer with the node plugged in can change any slot on its
-  own: physical access already wins today (`NET_SETUP`).
-- **A node with only one slot in use** (a cluster of one computer, or every computer sharing
-  slot 0) takes changes from that slot alone; there is no second slot to ask.
-- **A slot can never disable or replace itself by agreeing with itself**: the two must be
-  different slots. A slot that is disabled can't take part in anything.
-- Consequence in a cluster of two computers on two slots: one computer alone can't revoke the
-  other over Wi-Fi. The window says so and offers USB (plug each node in once) or a third
-  computer. With three or more slots in use, any two honest computers can revoke a third.
+- A slot can't be refilled by a computer on a disabled slot: a disabled slot takes part in
+  nothing.
+- **Risk, accepted for now:** a computer that is taken over could disable every other slot and
+  keep the nodes. Recovery: plug each node into a healthy computer over USB once (USB always
+  wins, as `NET_SETUP` does today), which can re-enable or refill every slot. The window says
+  this on the "Lost or compromised" action.
+- Each node logs every slot change with the slot that made it, and the window shows the last
+  change per node, so an unexpected one is visible.
+- **Held off, not dropped:** requiring two slots to agree on a change (with a fallback for
+  one- and two-computer clusters) can be added later without changing the slot record; the
+  message already says which slot proposed it.
 - A node holding a link to a revoked computer learns of the change only when that link drops
   (it can't hear the others while linked). The cluster remembers disabled slots and tells every
   node as soon as it connects to a healthy computer; the window shows any node that hasn't heard
@@ -84,7 +84,7 @@ could disable every other slot and keep the nodes for itself. So:
 - **New messages** (service ↔ node): `SLOTS_GET` / `SLOTS` (which slots are in use, disabled or
   empty, with each key's fingerprint and change counter; never a key), `SLOT_PROPOSE` (slot
   number, change kind, new link key and signing public key if adding, sealed inside the link
-  like every other frame), `SLOT_RESULT` (waiting for a second slot, applied, refused and why).
+  like every other frame), `SLOT_RESULT` (applied, or refused and why).
 - **Old firmware:** a node still on single-key firmware only talks to slot 0's computers; the
   window says it needs the update before the rest of the cluster can reach it.
 - Flash and RAM: about 1 KB of flash for the record, a few hundred bytes of RAM; both boards
@@ -105,8 +105,8 @@ could disable every other slot and keep the nodes for itself. So:
   2. On the **new computer**: Network → "Join a cluster", type the code and that computer's
      address.
   3. The new computer gets a link key with every member, a slot (a new one, or shared), and
-     the cluster's settings and shared data. For a new slot, two members push it to every node
-     (one, while the cluster has only one slot in use).
+     the cluster's settings and shared data. For a new slot, the member it joined through pushes
+     it to every node (others do it for nodes that member can't reach).
 - **Removing a computer:** from any other window. Its links are dropped everywhere. If it had a
   slot of its own, the slot is disabled on every node. If it shared a slot, that slot is
   disabled and its slot-mates are rotated to a fresh one.
@@ -122,9 +122,8 @@ could disable every other slot and keep the nodes for itself. So:
   can).
 - A device's reports go from its node's holder straight to the computer it plays on; outputs
   (rumble, lights) come back the same way. No chains: at most one hop between computers.
-- New service-only messages on that link carry the shared state (below), forward requests from
-  one window to the computer that holds a node, and carry the second agreement for slot
-  changes.
+- New service-only messages on that link carry the shared state (below) and forward requests from
+  one window to the computer that holds a node.
 
 ## Shared state
 
@@ -133,8 +132,8 @@ could disable every other slot and keep the nodes for itself. So:
   which are disabled; no secrets) are shared by every member.
 - Each change carries a time and the id of the computer that made it. When two computers change
   the same item, the newer change wins; on a tie the higher computer id wins. Different items
-  never conflict. Slot changes are the exception: they follow the two-slot rule above, and a
-  disabled slot stays disabled whatever arrives later.
+  never conflict. One exception: a
+  disabled slot stays disabled whatever arrives later, until it is refilled with new keys.
 - A computer that was off catches up from the others when it comes back. A cluster split in
   two (a network fault) keeps working on both sides and merges by the same rule when it heals.
 - Per-computer items stay local: the window's port, the "Phone access" setting, autostart,
@@ -184,7 +183,7 @@ client would be a member that holds no nodes and shows a smaller window).
 ## Build order
 
 1. Firmware: slot record, link version 3, beacon version 2, signed updates by slot, slot
-   messages with the two-slot rule; host tests with vectors; both boards built and measured.
+   messages; host tests with vectors; both boards built and measured.
 2. Service: slot table and keys, link version 3, beacons per slot; old nodes still on slot 0.
 3. Shared state: change records, merge rule, catch-up; tests with three services in one
    process.
