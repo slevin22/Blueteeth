@@ -30,6 +30,8 @@
 //!   main playing a node to each joined computer for the devices routed
 //!   there.
 //! - [`migrate`]: moving the data folders from before the rename to Blueteeth.
+//! - [`share`]: shared state between the servers of a cluster: stamped
+//!   items, newest wins, catch-up by digest (docs/clustering.md).
 //! - [`web`]: the Blueteeth window: settings, live state, log lines and the
 //!   local web server for the page.
 
@@ -59,6 +61,7 @@ pub mod private_files;
 pub mod profile;
 pub mod report_requests;
 pub mod server;
+pub mod share;
 pub mod signing;
 pub mod tunnel;
 pub mod updates;

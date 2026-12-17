@@ -130,6 +130,7 @@ than its layout is an error.
 | `0x62`–`0x6F` | feature reports | | reserved |
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
 | `0x90`–`0x94` | key slots | | §20 (firmware 0.12.0) |
+| `0xA0`–`0xA3` | sharing between servers | | §21 (servers only; nodes never see them) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
 0 to 254. It's valid from that device's `DEV_CONNECTED` until its
@@ -1263,3 +1264,45 @@ characters; addresses are `a.b.c.d`; ports, timestamps and slots are decimal.
 - `reject2 <serial> <link key> <slot> <beacon>`: a datagram a node holding that link key in that
   slot refuses: a changed tag byte, a changed slot byte (tag left), version byte 1 on 40 bytes,
   39 bytes, and a correctly tagged beacon naming slot 8.
+
+## 21. Sharing between servers
+
+Servers of a cluster keep one shared table of items (docs/clustering.md, "Sharing: how it
+works"; `service/src/share.rs`). These messages go only between servers, and from a server to a
+client, over the encrypted links between them; a node never sends or receives them.
+
+Every share message has the same payload: the sender's **sharing version** (u8, now 1), a
+**flags** byte (bit 0: more parts of this message follow; other bits 0) and a part of the
+**body**. A body longer than one frame (2046 bytes a part) is sent as several parts of the same
+kind, in order, all but the last with bit 0 set; the receiver joins them. Parts of two messages
+are never interleaved on one link (a part of another kind before the last part is an error and
+both are dropped). A body over 4 MiB joined is refused.
+
+| Kind | Name | Body |
+|---|---|---|
+| `0xA0` | `SHARE_DIGEST` | 32 bytes: SHA-256 over every item's key and stamp, in key order |
+| `0xA1` | `SHARE_INDEX` | JSON: `[[key, stamp], ...]` for every item |
+| `0xA2` | `SHARE_FETCH` | JSON: `[key, ...]`, the items wanted |
+| `0xA3` | `SHARE_CHANGES` | JSON: `[{"key", "value", "stamp"}, ...]`; `value` null for a deleted marker |
+
+A stamp is `{"ms": u64, "counter": u32, "server": id}`; stamps compare by `ms`, then `counter`,
+then `server` (bytewise). The digest hashes, per item in key order: the key's length (u64 LE)
+and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter` (u32 LE).
+
+- **On linking up**, and every 60 s, each side sends `SHARE_DIGEST`. A side whose digest differs
+  answers with `SHARE_INDEX`; a side receiving an index answers with `SHARE_FETCH` for the keys
+  whose stamp there is higher or that it lacks (none: no answer); `SHARE_FETCH` is answered with
+  `SHARE_CHANGES` holding those items.
+- **A change made on a server** is sent at once to every linked server and client as
+  `SHARE_CHANGES`. A server that takes a change it didn't have (a higher stamp) sends it on once
+  to its other links; an equal or lower stamp is dropped.
+- **Clients** receive changes but never send them: a server refuses `SHARE_CHANGES` from a
+  client and never sends one `SHARE_FETCH`.
+- **Rules a stamp can't override:** an item `slots/<n>` whose value has `"state": "disabled"`
+  is only replaced by one with a different `link_fingerprint`; an item `members/<id>` whose value
+  has `"removed": true` only by one with a different `join`.
+- **Keys:** the settings file's fields under `settings/` (one item per field, path parts
+  joined by `/`, a `/` in a part written `~1` and a `~` as `~0`), `slots/<n>`, `members/<id>`,
+  and secret items (pairings, the shared Bluetooth address and its keys) under `secret/`, which
+  are stored apart and never logged. Items a server doesn't understand are kept and passed on
+  as they are.

@@ -100,6 +100,10 @@ pub mod kind {
     pub const SLOT_SET: u8 = 0x92;
     pub const SLOT_DISABLE: u8 = 0x93;
     pub const SLOT_RESULT: u8 = 0x94;
+    pub const SHARE_DIGEST: u8 = 0xA0;
+    pub const SHARE_INDEX: u8 = 0xA1;
+    pub const SHARE_FETCH: u8 = 0xA2;
+    pub const SHARE_CHANGES: u8 = 0xA3;
     pub const NODE_SETTINGS: u8 = 0x7F;
 }
 
@@ -521,6 +525,23 @@ impl Drop for SlotKeys {
     }
 }
 
+/// Part of a sharing message's body, which may hold shared pairings:
+/// `Debug` shows only its length, and it is wiped when dropped.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct ShareBody(pub Vec<u8>);
+
+impl fmt::Debug for ShareBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ShareBody({} bytes)", self.0.len())
+    }
+}
+
+impl Drop for ShareBody {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 /// A message (§4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -862,6 +883,19 @@ pub enum Message {
     SlotDisable {
         /// The slot, 0 to 7.
         slot: u8,
+    },
+    /// Server ↔ server: one part of a sharing message (§21,
+    /// `crate::share`): `SHARE_DIGEST`, `SHARE_INDEX`, `SHARE_FETCH` or
+    /// `SHARE_CHANGES`. MAY HOLD SECRETS (shared pairings): never log `body`.
+    Share {
+        /// Which of the four, as its kind (`kind::SHARE_*`).
+        kind: u8,
+        /// The sender's sharing version.
+        version: u8,
+        /// More parts of the same message follow.
+        more: bool,
+        /// This part of the body.
+        body: ShareBody,
     },
     /// Node → service: the answer to `SLOT_SET` or `SLOT_DISABLE` (§20.4).
     SlotResult {
@@ -1365,6 +1399,7 @@ impl Message {
             Self::SlotSet { .. } => kind::SLOT_SET,
             Self::SlotDisable { .. } => kind::SLOT_DISABLE,
             Self::SlotResult { .. } => kind::SLOT_RESULT,
+            Self::Share { kind, .. } => *kind,
             Self::DevDrop { .. } => kind::DEV_DROP,
             Self::DevDropped { .. } => kind::DEV_DROPPED,
             Self::UnknownDevice(_) => kind::UNKNOWN_DEVICE,
@@ -1802,6 +1837,16 @@ impl Message {
                 status: c.u8()?,
                 counter: c.u32()?,
             },
+            kind::SHARE_DIGEST | kind::SHARE_INDEX | kind::SHARE_FETCH | kind::SHARE_CHANGES => {
+                let version = c.u8()?;
+                let more = c.u8()? & 0x01 != 0;
+                Self::Share {
+                    kind,
+                    version,
+                    more,
+                    body: ShareBody(std::mem::take(&mut c.bytes).to_vec()),
+                }
+            }
             kind::DEV_DROP => Self::DevDrop {
                 address: c.array()?,
             },
@@ -2252,6 +2297,15 @@ impl Message {
             } => {
                 out.extend_from_slice(&[*slot, *status]);
                 out.extend_from_slice(&counter.to_le_bytes());
+            }
+            Self::Share {
+                version,
+                more,
+                body,
+                ..
+            } => {
+                out.extend_from_slice(&[*version, u8::from(*more)]);
+                out.extend_from_slice(&body.0);
             }
             Self::UnknownDevice(device) => {
                 let name_length = u8::try_from(device.name.len())
@@ -3182,5 +3236,31 @@ mod tests {
                 "no key in Debug: {shown}"
             );
         }
+    }
+
+    #[test]
+    fn share_parts_round_trip_and_hide_their_body() {
+        for kind in [
+            kind::SHARE_DIGEST,
+            kind::SHARE_INDEX,
+            kind::SHARE_FETCH,
+            kind::SHARE_CHANGES,
+        ] {
+            let part = Message::Share {
+                kind,
+                version: 1,
+                more: true,
+                body: ShareBody(b"secret-pairing".to_vec()),
+            };
+            assert_eq!(part.kind(), kind);
+            let payload = part.encode().unwrap();
+            assert_eq!(&payload[..2], &[1, 1]);
+            assert_eq!(&payload[2..], b"secret-pairing");
+            assert_eq!(Message::decode(kind, &payload).unwrap(), part);
+            assert!(!format!("{part:?}").contains("secret"), "{part:?}");
+        }
+        assert!(Message::decode(kind::SHARE_DIGEST, &[1]).is_err());
+        let last = Message::decode(kind::SHARE_CHANGES, &[1, 0]).unwrap();
+        assert!(matches!(last, Message::Share { more: false, ref body, .. } if body.0.is_empty()));
     }
 }

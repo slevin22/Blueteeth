@@ -1,0 +1,1259 @@
+//! Shared state between the servers of a cluster (docs/clustering.md,
+//! "Sharing: how it works"). No database: a table of items, each a key, a
+//! JSON value (or a deleted marker) and a stamp from a hybrid logical clock.
+//! For each item the higher stamp wins, so every server that has seen the
+//! same changes holds the same table, whatever order they came in.
+//!
+//! - [`Stamp`] and [`Clock`]: the hybrid logical clock.
+//! - [`Table`]: the items; [`Table::set`] and [`Table::delete`] make local
+//!   changes, [`Table::apply`] takes one from another server, and
+//!   [`Table::digest`], [`Table::index`] and [`Table::wanted`] are the
+//!   catch-up comparison (`SHARE_DIGEST`, `SHARE_INDEX`, `SHARE_FETCH`).
+//! - [`flatten`] and [`unflatten`]: a JSON document (the settings file) as
+//!   one item per field, and back.
+//! - [`Table::load`] and [`Table::save`]: `shared.json` in the data folder,
+//!   and secret items in `shared-secrets.json` in the secrets folder.
+//!
+//! - [`Session`]: one link's side of the exchange: what to answer each
+//!   share message with, and which changes were taken (to pass on).
+//!
+//! Exceptions to "higher stamp wins" ([`Table::apply`]): a disabled key
+//! slot stays disabled until refilled with a new key, and a removed member
+//! stays removed until it joins again (a new join id).
+
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::private_files;
+use crate::tunnel::frame::MAX_PAYLOAD;
+use crate::tunnel::message::{kind, Message, ShareBody};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// The sharing version every share message carries.
+pub const SHARE_VERSION: u8 = 1;
+/// Deleted markers are dropped this long after their stamp (90 days).
+pub const MARKER_LIFETIME_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+/// The shared file in the data folder.
+pub const SHARED_FILE: &str = "shared.json";
+/// The secret items' file in the secrets folder.
+pub const SECRETS_FILE: &str = "shared-secrets.json";
+/// Key prefix of the slot table's entries (`slots/<n>`).
+pub const SLOT_PREFIX: &str = "slots/";
+/// Key prefix of the member list's entries (`members/<id>`).
+pub const MEMBER_PREFIX: &str = "members/";
+/// Key prefix of secret items (pairings, the shared Bluetooth identity):
+/// saved to [`SECRETS_FILE`], never logged.
+pub const SECRET_PREFIX: &str = "secret/";
+/// The most a share message's body may be once its parts are joined (a
+/// large cluster's table is tens of KB).
+pub const MAX_BODY: usize = 4 * 1024 * 1024;
+/// The body bytes in one part: the frame's payload less version and flags.
+const PART_BODY: usize = MAX_PAYLOAD - 2;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// When and where a change was made: wall time in ms, a counter for changes
+/// in the same ms, and the server's id. Ordered in that order, so every
+/// server picks the same winner.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Stamp {
+    /// Milliseconds since 1970 (or later, if a clock seen was ahead).
+    pub ms: u64,
+    /// Changes within the same `ms`.
+    pub counter: u32,
+    /// The server that made the change.
+    pub server: String,
+}
+
+/// A hybrid logical clock: stamps follow wall time, but never go backwards
+/// and always sort after every stamp seen ([`Clock::observe`]).
+#[derive(Debug, Clone)]
+pub struct Clock {
+    server: String,
+    ms: u64,
+    counter: u32,
+}
+
+/// One item: its value (`None`: a deleted marker) and its stamp.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    /// The value; `None` once deleted.
+    pub value: Option<Value>,
+    /// The change that set it.
+    pub stamp: Stamp,
+}
+
+/// A change as sent between servers (`SHARE_CHANGES`, `SHARE_FETCH`'s
+/// answer): the key, and the item it now holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    /// The item's key, such as `devices/58:2F:40:00:00:D3/name`.
+    pub key: String,
+    /// Its value and stamp.
+    #[serde(flatten)]
+    pub item: Item,
+}
+
+/// What [`Table::apply`] did with a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// Newer than what was held: taken (pass it on).
+    Taken,
+    /// Already held, or older: nothing to do.
+    Stale,
+    /// Refused by a rule: a disabled slot or a removed member.
+    Refused,
+}
+
+/// The shared items, by key.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Table {
+    items: BTreeMap<String, Item>,
+}
+
+/// What the files hold: the sharing version, and the items.
+#[derive(Debug, Serialize, Deserialize)]
+struct File {
+    version: u8,
+    items: BTreeMap<String, Item>,
+}
+
+// =============================================================================
+// Public API: the clock
+// =============================================================================
+
+impl Clock {
+    /// A clock for `server`, starting at nothing seen.
+    #[must_use]
+    pub fn new(server: &str) -> Self {
+        Self {
+            server: server.to_owned(),
+            ms: 0,
+            counter: 0,
+        }
+    }
+
+    /// The server this clock stamps for.
+    #[must_use]
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// A new stamp at wall time `now_ms`: later than every stamp made or seen.
+    pub fn stamp(&mut self, now_ms: u64) -> Stamp {
+        if now_ms > self.ms {
+            self.ms = now_ms;
+            self.counter = 0;
+        } else {
+            self.counter = self.counter.saturating_add(1);
+            if self.counter == u32::MAX {
+                self.ms += 1;
+                self.counter = 0;
+            }
+        }
+        Stamp {
+            ms: self.ms,
+            counter: self.counter,
+            server: self.server.clone(),
+        }
+    }
+
+    /// Notes a stamp from another server: the next stamp made sorts after it.
+    pub fn observe(&mut self, seen: &Stamp) {
+        if (seen.ms, seen.counter) > (self.ms, self.counter) {
+            self.ms = seen.ms;
+            self.counter = seen.counter;
+        }
+    }
+}
+
+/// Wall time now in ms since 1970 (0 if the clock is before 1970).
+#[must_use]
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+// =============================================================================
+// Public API: the table
+// =============================================================================
+
+impl Table {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The item under `key` (deleted markers too).
+    #[must_use]
+    pub fn item(&self, key: &str) -> Option<&Item> {
+        self.items.get(key)
+    }
+
+    /// The value under `key`; `None` if there is none or it was deleted.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.items.get(key)?.value.as_ref()
+    }
+
+    /// How many items, deleted markers included.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether there are no items at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Every live (not deleted) value whose key starts with `prefix`, the
+    /// prefix taken off.
+    pub fn live_under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a Value)> {
+        self.items
+            .range(prefix.to_owned()..)
+            .take_while(move |(k, _)| k.starts_with(prefix))
+            .filter_map(move |(k, item)| Some((&k[prefix.len()..], item.value.as_ref()?)))
+    }
+
+    /// Sets `key` to `value` here, stamped now: the change to send on.
+    /// Setting a value that's already there makes no change (`None`).
+    pub fn set(&mut self, key: &str, value: Value, clock: &mut Clock, now: u64) -> Option<Change> {
+        if self.get(key) == Some(&value) {
+            return None;
+        }
+        Some(self.put(key, Some(value), clock, now))
+    }
+
+    /// Deletes `key` here, stamped now (a deleted marker stays, §Deletions):
+    /// the change to send on. `None` if there's nothing to delete.
+    pub fn delete(&mut self, key: &str, clock: &mut Clock, now: u64) -> Option<Change> {
+        self.get(key)?;
+        Some(self.put(key, None, clock, now))
+    }
+
+    fn put(&mut self, key: &str, value: Option<Value>, clock: &mut Clock, now: u64) -> Change {
+        if let Some(held) = self.items.get(key) {
+            clock.observe(&held.stamp);
+        }
+        let item = Item {
+            value,
+            stamp: clock.stamp(now),
+        };
+        self.items.insert(key.to_owned(), item.clone());
+        Change {
+            key: key.to_owned(),
+            item,
+        }
+    }
+
+    /// Takes a change from another server if its stamp is higher than the
+    /// one held and no rule refuses it. The clock observes it either way.
+    pub fn apply(&mut self, change: &Change, clock: &mut Clock) -> Applied {
+        clock.observe(&change.item.stamp);
+        let held = self.items.get(&change.key);
+        if held.is_some_and(|held| held.stamp >= change.item.stamp) {
+            return Applied::Stale;
+        }
+        if let Some(held) = held.and_then(|h| h.value.as_ref()) {
+            if refused(&change.key, held, change.item.value.as_ref()) {
+                return Applied::Refused;
+            }
+        }
+        self.items.insert(change.key.clone(), change.item.clone());
+        Applied::Taken
+    }
+
+    /// A fingerprint of the whole table (every key and stamp, not values):
+    /// equal digests, nothing to catch up.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        for (key, item) in &self.items {
+            for part in [key.as_bytes(), item.stamp.server.as_bytes()] {
+                hash.update((part.len() as u64).to_le_bytes());
+                hash.update(part);
+            }
+            hash.update(item.stamp.ms.to_le_bytes());
+            hash.update(item.stamp.counter.to_le_bytes());
+        }
+        hash.finalize().into()
+    }
+
+    /// Every key with its stamp (`SHARE_INDEX`).
+    #[must_use]
+    pub fn index(&self) -> Vec<(String, Stamp)> {
+        self.items
+            .iter()
+            .map(|(k, item)| (k.clone(), item.stamp.clone()))
+            .collect()
+    }
+
+    /// The keys of another server's index whose stamp is higher than this
+    /// table's, or that this table lacks: what to ask it for (`SHARE_FETCH`).
+    #[must_use]
+    pub fn wanted(&self, theirs: &[(String, Stamp)]) -> Vec<String> {
+        theirs
+            .iter()
+            .filter(|(key, stamp)| self.items.get(key).is_none_or(|held| held.stamp < *stamp))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// The items under `keys` that are held, as changes (the answer to a
+    /// `SHARE_FETCH`).
+    #[must_use]
+    pub fn changes_for(&self, keys: &[String]) -> Vec<Change> {
+        keys.iter()
+            .filter_map(|key| {
+                Some(Change {
+                    key: key.clone(),
+                    item: self.items.get(key)?.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Drops deleted markers older than [`MARKER_LIFETIME_MS`] at `now`.
+    /// Returns how many went.
+    pub fn prune(&mut self, now: u64) -> usize {
+        let before = self.items.len();
+        self.items.retain(|_, item| {
+            item.value.is_some() || now.saturating_sub(item.stamp.ms) < MARKER_LIFETIME_MS
+        });
+        before - self.items.len()
+    }
+
+    /// Sets every leaf of `document` under `prefix` (see [`flatten`]) and
+    /// deletes the items under `prefix` it no longer has: the changes made.
+    pub fn set_document(
+        &mut self,
+        prefix: &str,
+        document: &Value,
+        clock: &mut Clock,
+        now: u64,
+    ) -> Vec<Change> {
+        let leaves = flatten(prefix, document);
+        let gone: Vec<String> = self
+            .live_under(prefix)
+            .map(|(rest, _)| format!("{prefix}{rest}"))
+            .filter(|key| !leaves.contains_key(key))
+            .collect();
+        let mut changes: Vec<Change> = leaves
+            .into_iter()
+            .filter_map(|(key, value)| self.set(&key, value, clock, now))
+            .collect();
+        changes.extend(gone.iter().filter_map(|key| self.delete(key, clock, now)));
+        changes
+    }
+
+    /// The live items under `prefix` as one document (see [`unflatten`]).
+    #[must_use]
+    pub fn document(&self, prefix: &str) -> Value {
+        unflatten(self.live_under(prefix))
+    }
+
+    /// Reads the table from `shared.json` in `data_dir` and
+    /// `shared-secrets.json` in `secrets_dir`. Missing files are an empty
+    /// table; a file with a newer sharing version is still read (unknown
+    /// items are kept as they are).
+    ///
+    /// # Errors
+    /// An I/O error other than not found, or a file that isn't valid.
+    pub fn load(data_dir: &Path, secrets_dir: &Path) -> io::Result<Self> {
+        let mut table = Self::new();
+        for (dir, name) in [(data_dir, SHARED_FILE), (secrets_dir, SECRETS_FILE)] {
+            let bytes = match private_files::read(&dir.join(name)) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let file: File = serde_json::from_slice(&bytes).map_err(|e| {
+                // Never the contents: the secrets file holds keys.
+                io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!("{name}: {}", e.classify_name()),
+                )
+            })?;
+            table.items.extend(file.items);
+        }
+        Ok(table)
+    }
+
+    /// Writes the table: secret items ([`SECRET_PREFIX`]) to
+    /// `shared-secrets.json` in `secrets_dir`, the rest to `shared.json` in
+    /// `data_dir`, each through a temporary file renamed over the old one.
+    ///
+    /// # Errors
+    /// Any I/O error.
+    pub fn save(&self, data_dir: &Path, secrets_dir: &Path) -> io::Result<()> {
+        let (secret, shared): (BTreeMap<_, _>, BTreeMap<_, _>) = self
+            .items
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .partition(|(k, _)| k.starts_with(SECRET_PREFIX));
+        for (dir, name, items) in [
+            (data_dir, SHARED_FILE, shared),
+            (secrets_dir, SECRETS_FILE, secret),
+        ] {
+            let file = File {
+                version: SHARE_VERSION,
+                items,
+            };
+            let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+            private_files::create_dir(dir)?;
+            private_files::write_private(&dir.join(name), &bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// Short name of a serde_json error's kind, for messages that mustn't quote
+/// the file.
+trait ClassifyName {
+    fn classify_name(&self) -> &'static str;
+}
+
+impl ClassifyName for serde_json::Error {
+    fn classify_name(&self) -> &'static str {
+        match self.classify() {
+            serde_json::error::Category::Io => "can't be read",
+            serde_json::error::Category::Syntax => "isn't valid JSON",
+            serde_json::error::Category::Data => "doesn't have the expected layout",
+            serde_json::error::Category::Eof => "is cut short",
+        }
+    }
+}
+
+/// Whether a rule refuses replacing `held` under `key` with `incoming`
+/// (docs/clustering.md, "Exceptions to newest wins").
+fn refused(key: &str, held: &Value, incoming: Option<&Value>) -> bool {
+    if key.starts_with(SLOT_PREFIX) {
+        // A disabled slot stays disabled until refilled with a new key.
+        return held.get("state").and_then(Value::as_str) == Some("disabled")
+            && incoming.is_none_or(|v| {
+                v.get("state").and_then(Value::as_str) != Some("disabled")
+                    && v.get("link_fingerprint") == held.get("link_fingerprint")
+            });
+    }
+    if key.starts_with(MEMBER_PREFIX) {
+        // A removed member stays removed until it joins again (a new join id).
+        return held.get("removed").and_then(Value::as_bool) == Some(true)
+            && incoming.is_none_or(|v| {
+                v.get("removed").and_then(Value::as_bool) != Some(true)
+                    && v.get("join") == held.get("join")
+            });
+    }
+    false
+}
+
+// =============================================================================
+// Public API: documents as items
+// =============================================================================
+
+/// Every leaf of `document` as an item: objects are walked, each field's
+/// key appended to `prefix` with `/` between levels; anything else (a
+/// string, number, bool, null or a list) is one item. Keys with `/` in
+/// them are escaped (`~1`, and `~` as `~0`, as JSON Pointer does). An empty
+/// object is one item, so it isn't lost.
+#[must_use]
+pub fn flatten(prefix: &str, document: &Value) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    walk(prefix, document, &mut out);
+    out
+}
+
+fn walk(path: &str, value: &Value, out: &mut BTreeMap<String, Value>) {
+    match value {
+        Value::Object(fields) if !fields.is_empty() => {
+            for (name, inner) in fields {
+                let name = name.replace('~', "~0").replace('/', "~1");
+                let joined = if path.is_empty() || path.ends_with('/') {
+                    format!("{path}{name}")
+                } else {
+                    format!("{path}/{name}")
+                };
+                walk(&joined, inner, out);
+            }
+        }
+        other => {
+            out.insert(path.to_owned(), other.clone());
+        }
+    }
+}
+
+/// The document [`flatten`] made `items` from (keys without the prefix).
+#[must_use]
+pub fn unflatten<'a>(items: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Value {
+    let mut root = Value::Object(Map::new());
+    for (key, value) in items {
+        let parts: Vec<String> = key
+            .split('/')
+            .map(|p| p.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        let mut at = &mut root;
+        for (i, part) in parts.iter().enumerate() {
+            if !at.is_object() {
+                *at = Value::Object(Map::new());
+            }
+            let Value::Object(fields) = at else {
+                break;
+            };
+            if i + 1 == parts.len() {
+                // An empty object (one item) must not replace fields
+                // already filled in under it.
+                let keep = value.as_object().is_some_and(Map::is_empty)
+                    && fields.get(part).is_some_and(Value::is_object);
+                if !keep {
+                    fields.insert(part.clone(), value.clone());
+                }
+                break;
+            }
+            at = fields
+                .entry(part.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+        }
+    }
+    root
+}
+
+// =============================================================================
+// Public API: one link's exchange
+// =============================================================================
+
+/// A share message, whole (its parts joined).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Share {
+    /// `SHARE_DIGEST`: the sender's [`Table::digest`].
+    Digest([u8; 32]),
+    /// `SHARE_INDEX`: the sender's [`Table::index`].
+    Index(Vec<(String, Stamp)>),
+    /// `SHARE_FETCH`: keys the sender wants.
+    Fetch(Vec<String>),
+    /// `SHARE_CHANGES`: items, live or as they're asked for.
+    Changes(Vec<Change>),
+}
+
+/// Why a share message was refused. The link stays up; the message is
+/// dropped (and logged without its body).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ShareError {
+    /// A body that isn't what its kind holds.
+    #[error("a {0} message that can't be read")]
+    Malformed(&'static str),
+    /// Parts joined past [`MAX_BODY`].
+    #[error("a share message over {MAX_BODY} bytes")]
+    TooLarge,
+    /// Parts of one kind interrupted by another.
+    #[error("a share message's parts were interleaved with another's")]
+    Interleaved,
+    /// Changes sent by a client (clients receive changes, never send them).
+    #[error("changes from a client refused")]
+    FromClient,
+    /// Not a share message's kind.
+    #[error("not a share message")]
+    NotShare,
+}
+
+/// What to do after a share message: what to send back on the same link,
+/// and the changes taken, to pass on to the other links.
+#[derive(Debug, Default)]
+pub struct Reply {
+    /// Messages to send back.
+    pub send: Vec<Share>,
+    /// Changes newly taken: pass each on once to the other links.
+    pub taken: Vec<Change>,
+    /// Changes refused by a rule (a disabled slot, a removed member).
+    pub refused: usize,
+}
+
+/// One link's side of the sharing: joins parts and answers messages.
+#[derive(Debug, Default)]
+pub struct Session {
+    peer_is_client: bool,
+    joining: Option<(u8, Vec<u8>)>,
+}
+
+impl Share {
+    fn kind(&self) -> u8 {
+        match self {
+            Self::Digest(_) => kind::SHARE_DIGEST,
+            Self::Index(_) => kind::SHARE_INDEX,
+            Self::Fetch(_) => kind::SHARE_FETCH,
+            Self::Changes(_) => kind::SHARE_CHANGES,
+        }
+    }
+
+    /// The message as tunnel messages: one or more parts, each within a
+    /// frame, all but the last marked `more`.
+    ///
+    /// # Errors
+    /// If it can't be written as JSON, or is over [`MAX_BODY`].
+    pub fn to_parts(&self) -> Result<Vec<Message>, ShareError> {
+        let body = match self {
+            Self::Digest(digest) => Ok(digest.to_vec()),
+            Self::Index(index) => serde_json::to_vec(index),
+            Self::Fetch(keys) => serde_json::to_vec(keys),
+            Self::Changes(changes) => serde_json::to_vec(changes),
+        }
+        .map_err(|_| ShareError::Malformed(self.name()))?;
+        if body.len() > MAX_BODY {
+            return Err(ShareError::TooLarge);
+        }
+        let kind = self.kind();
+        let mut chunks: Vec<&[u8]> = body.chunks(PART_BODY).collect();
+        if chunks.is_empty() {
+            chunks.push(&[]);
+        }
+        let last = chunks.len() - 1;
+        Ok(chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, chunk)| Message::Share {
+                kind,
+                version: SHARE_VERSION,
+                more: i < last,
+                body: ShareBody(chunk.to_vec()),
+            })
+            .collect())
+    }
+
+    fn name(&self) -> &'static str {
+        kind_name(self.kind())
+    }
+
+    fn from_body(kind: u8, body: &[u8]) -> Result<Self, ShareError> {
+        let bad = || ShareError::Malformed(kind_name(kind));
+        Ok(match kind {
+            kind::SHARE_DIGEST => Self::Digest(body.try_into().map_err(|_| bad())?),
+            kind::SHARE_INDEX => Self::Index(serde_json::from_slice(body).map_err(|_| bad())?),
+            kind::SHARE_FETCH => Self::Fetch(serde_json::from_slice(body).map_err(|_| bad())?),
+            kind::SHARE_CHANGES => Self::Changes(serde_json::from_slice(body).map_err(|_| bad())?),
+            _ => return Err(ShareError::NotShare),
+        })
+    }
+}
+
+fn kind_name(kind: u8) -> &'static str {
+    match kind {
+        kind::SHARE_DIGEST => "SHARE_DIGEST",
+        kind::SHARE_INDEX => "SHARE_INDEX",
+        kind::SHARE_FETCH => "SHARE_FETCH",
+        kind::SHARE_CHANGES => "SHARE_CHANGES",
+        _ => "share",
+    }
+}
+
+impl Session {
+    /// A session with a server (`peer_is_client` false) or a client.
+    #[must_use]
+    pub fn new(peer_is_client: bool) -> Self {
+        Self {
+            peer_is_client,
+            joining: None,
+        }
+    }
+
+    /// The first message on a new link, and every 60 s: this table's digest.
+    #[must_use]
+    pub fn greeting(table: &Table) -> Share {
+        Share::Digest(table.digest())
+    }
+
+    /// Takes one received part. `Ok(None)` while parts are still coming;
+    /// then the whole message, answered against `table`.
+    ///
+    /// # Errors
+    /// See [`ShareError`]; the part (and any joined so far) is dropped.
+    pub fn receive(
+        &mut self,
+        part: &Message,
+        table: &mut Table,
+        clock: &mut Clock,
+    ) -> Result<Option<Reply>, ShareError> {
+        let Message::Share {
+            kind, more, body, ..
+        } = part
+        else {
+            return Err(ShareError::NotShare);
+        };
+        let mut joined = match self.joining.take() {
+            Some((joining, _)) if joining != *kind => return Err(ShareError::Interleaved),
+            Some((_, bytes)) => bytes,
+            None => Vec::new(),
+        };
+        if joined.len() + body.0.len() > MAX_BODY {
+            joined.zeroize_now();
+            return Err(ShareError::TooLarge);
+        }
+        joined.extend_from_slice(&body.0);
+        if *more {
+            self.joining = Some((*kind, joined));
+            return Ok(None);
+        }
+        let message = Share::from_body(*kind, &joined);
+        joined.zeroize_now();
+        self.answer(message?, table, clock).map(Some)
+    }
+
+    /// Answers a whole message against `table`.
+    ///
+    /// # Errors
+    /// [`ShareError::FromClient`] for changes from a client.
+    pub fn answer(
+        &mut self,
+        message: Share,
+        table: &mut Table,
+        clock: &mut Clock,
+    ) -> Result<Reply, ShareError> {
+        let mut reply = Reply::default();
+        match message {
+            Share::Digest(theirs) => {
+                if theirs != table.digest() {
+                    reply.send.push(Share::Index(table.index()));
+                }
+            }
+            // Nothing is taken from a client, so nothing is asked of one.
+            Share::Index(_) if self.peer_is_client => {}
+            Share::Index(theirs) => {
+                let wanted = table.wanted(&theirs);
+                if !wanted.is_empty() {
+                    reply.send.push(Share::Fetch(wanted));
+                }
+            }
+            Share::Fetch(keys) => reply.send.push(Share::Changes(table.changes_for(&keys))),
+            Share::Changes(changes) => {
+                if self.peer_is_client {
+                    return Err(ShareError::FromClient);
+                }
+                for change in changes {
+                    match table.apply(&change, clock) {
+                        Applied::Taken => reply.taken.push(change),
+                        Applied::Stale => {}
+                        Applied::Refused => reply.refused += 1,
+                    }
+                }
+            }
+        }
+        Ok(reply)
+    }
+}
+
+/// Wipes a buffer that may have held shared secrets.
+trait ZeroizeNow {
+    fn zeroize_now(&mut self);
+}
+
+impl ZeroizeNow for Vec<u8> {
+    fn zeroize_now(&mut self) {
+        zeroize::Zeroize::zeroize(self);
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stamp(ms: u64, counter: u32, server: &str) -> Stamp {
+        Stamp {
+            ms,
+            counter,
+            server: server.into(),
+        }
+    }
+
+    fn change(key: &str, value: Option<Value>, s: Stamp) -> Change {
+        Change {
+            key: key.into(),
+            item: Item { value, stamp: s },
+        }
+    }
+
+    #[test]
+    fn stamps_order_by_time_then_counter_then_server() {
+        assert!(stamp(1, 9, "z") < stamp(2, 0, "a"));
+        assert!(stamp(2, 0, "z") < stamp(2, 1, "a"));
+        assert!(stamp(2, 1, "a") < stamp(2, 1, "b"));
+    }
+
+    #[test]
+    fn the_clock_never_goes_back_and_passes_what_it_sees() {
+        let mut clock = Clock::new("A");
+        let first = clock.stamp(100);
+        let same_ms = clock.stamp(100);
+        let wall_went_back = clock.stamp(50);
+        assert!(first < same_ms && same_ms < wall_went_back);
+        // A slow clock still sorts after a change it has seen.
+        clock.observe(&stamp(5_000, 3, "B"));
+        let after = clock.stamp(200);
+        assert!(after > stamp(5_000, 3, "B"), "{after:?}");
+        assert_eq!(after.server, "A");
+    }
+
+    #[test]
+    fn the_higher_stamp_wins_in_any_order() {
+        let a = change("general/theme", Some(json!("dark")), stamp(10, 0, "A"));
+        let b = change("general/theme", Some(json!("light")), stamp(10, 0, "B"));
+        for order in [[&a, &b], [&b, &a]] {
+            let mut table = Table::new();
+            let mut clock = Clock::new("C");
+            for c in order {
+                table.apply(c, &mut clock);
+            }
+            assert_eq!(table.get("general/theme"), Some(&json!("light")));
+        }
+        let mut table = Table::new();
+        let mut clock = Clock::new("C");
+        assert_eq!(table.apply(&b, &mut clock), Applied::Taken);
+        assert_eq!(table.apply(&b, &mut clock), Applied::Stale, "duplicate");
+        assert_eq!(table.apply(&a, &mut clock), Applied::Stale, "older");
+    }
+
+    #[test]
+    fn a_change_made_after_seeing_another_wins_even_with_a_slow_clock() {
+        let mut fast = Table::new();
+        let mut fast_clock = Clock::new("A");
+        let first = fast.set("x", json!(1), &mut fast_clock, 1_000_000).unwrap();
+        let mut slow = Table::new();
+        let mut slow_clock = Clock::new("B");
+        slow.apply(&first, &mut slow_clock);
+        let second = slow.set("x", json!(2), &mut slow_clock, 10).unwrap();
+        assert_eq!(fast.apply(&second, &mut fast_clock), Applied::Taken);
+        assert_eq!(fast.get("x"), Some(&json!(2)));
+    }
+
+    #[test]
+    fn setting_the_same_value_or_deleting_nothing_makes_no_change() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        assert!(table.set("x", json!(1), &mut clock, 5).is_some());
+        assert!(table.set("x", json!(1), &mut clock, 6).is_none());
+        assert!(table.delete("y", &mut clock, 7).is_none());
+    }
+
+    #[test]
+    fn deleted_markers_keep_items_deleted_then_go_after_90_days() {
+        let mut a = Table::new();
+        let mut a_clock = Clock::new("A");
+        let set = a
+            .set("devices/X/name", json!("pad"), &mut a_clock, 1_000)
+            .unwrap();
+        let gone = a.delete("devices/X/name", &mut a_clock, 2_000).unwrap();
+        // A server that was off still has the old value: it doesn't come back.
+        let mut b = Table::new();
+        let mut b_clock = Clock::new("B");
+        b.apply(&set, &mut b_clock);
+        b.apply(&gone, &mut b_clock);
+        assert_eq!(b.get("devices/X/name"), None);
+        assert_eq!(b.apply(&set, &mut b_clock), Applied::Stale);
+        assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS - 1), 0);
+        assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS), 1);
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn a_disabled_slot_stays_disabled_until_refilled_with_a_new_key() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        let disabled = json!({"state": "disabled", "link_fingerprint": "0011"});
+        table.set("slots/2", disabled, &mut clock, 10);
+        let back = change(
+            "slots/2",
+            Some(json!({"state": "in_use", "link_fingerprint": "0011"})),
+            stamp(99, 0, "B"),
+        );
+        assert_eq!(table.apply(&back, &mut clock), Applied::Refused);
+        let removed = change("slots/2", None, stamp(99, 1, "B"));
+        assert_eq!(table.apply(&removed, &mut clock), Applied::Refused);
+        let refilled = change(
+            "slots/2",
+            Some(json!({"state": "in_use", "link_fingerprint": "2233"})),
+            stamp(99, 2, "B"),
+        );
+        assert_eq!(table.apply(&refilled, &mut clock), Applied::Taken);
+    }
+
+    #[test]
+    fn a_removed_member_stays_removed_until_it_joins_again() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        table.set(
+            "members/S2",
+            json!({"removed": true, "join": "j1"}),
+            &mut clock,
+            10,
+        );
+        let stale = change(
+            "members/S2",
+            Some(json!({"name": "Den", "join": "j1"})),
+            stamp(99, 0, "S2"),
+        );
+        assert_eq!(table.apply(&stale, &mut clock), Applied::Refused);
+        let rejoined = change(
+            "members/S2",
+            Some(json!({"name": "Den", "join": "j2"})),
+            stamp(99, 1, "A"),
+        );
+        assert_eq!(table.apply(&rejoined, &mut clock), Applied::Taken);
+    }
+
+    #[test]
+    fn catching_up_by_digest_index_and_fetch() {
+        let mut a = Table::new();
+        let mut a_clock = Clock::new("A");
+        let mut b = Table::new();
+        let mut b_clock = Clock::new("B");
+        for (i, key) in ["k1", "k2", "k3"].iter().enumerate() {
+            let c = a.set(key, json!(i), &mut a_clock, 10).unwrap();
+            b.apply(&c, &mut b_clock);
+        }
+        assert_eq!(a.digest(), b.digest());
+        // B is off; A changes k2 and adds k4; B changes k3 (later).
+        a.set("k2", json!("new"), &mut a_clock, 20);
+        a.set("k4", json!(4), &mut a_clock, 21);
+        b.set("k3", json!("b's"), &mut b_clock, 30);
+        assert_ne!(a.digest(), b.digest());
+        let b_wants = b.wanted(&a.index());
+        let a_wants = a.wanted(&b.index());
+        assert_eq!(b_wants, ["k2", "k4"]);
+        assert_eq!(a_wants, ["k3"]);
+        for c in a.changes_for(&b_wants) {
+            b.apply(&c, &mut b_clock);
+        }
+        for c in b.changes_for(&a_wants) {
+            a.apply(&c, &mut a_clock);
+        }
+        assert_eq!(a, b);
+        assert_eq!(a.digest(), b.digest());
+    }
+
+    #[test]
+    fn a_split_cluster_merges_by_the_rules() {
+        // Both halves edit the same field and different fields while split.
+        let mut a = Table::new();
+        let mut a_clock = Clock::new("A");
+        let mut b = Table::new();
+        let mut b_clock = Clock::new("B");
+        let base = a
+            .set("devices/X/name", json!("pad"), &mut a_clock, 1)
+            .unwrap();
+        b.apply(&base, &mut b_clock);
+        a.set("devices/X/name", json!("from A"), &mut a_clock, 100);
+        a.set("devices/X/player", json!("1"), &mut a_clock, 101);
+        b.set("devices/X/name", json!("from B"), &mut b_clock, 200);
+        let (a_before, b_before) = (a.clone(), b.clone());
+        for c in a_before.changes_for(&b.wanted(&a_before.index())) {
+            b.apply(&c, &mut b_clock);
+        }
+        for c in b_before.changes_for(&a.wanted(&b_before.index())) {
+            a.apply(&c, &mut a_clock);
+        }
+        assert_eq!(a, b);
+        assert_eq!(
+            a.get("devices/X/name"),
+            Some(&json!("from B")),
+            "later edit"
+        );
+        assert_eq!(
+            a.get("devices/X/player"),
+            Some(&json!("1")),
+            "other field kept"
+        );
+    }
+
+    #[test]
+    fn documents_flatten_to_one_item_per_field_and_back() {
+        let doc = json!({
+            "general": {"theme": "dark", "start_with_pc": true},
+            "devices": {"58:2F:40:00:00:D3": {"name": "pad", "player": "auto"}},
+            "odd": {"a/b": 1, "c~d": [1, 2]},
+            "empty": {},
+        });
+        let items = flatten("settings/", &doc);
+        assert_eq!(items.get("settings/general/theme"), Some(&json!("dark")));
+        assert_eq!(
+            items.get("settings/devices/58:2F:40:00:00:D3/player"),
+            Some(&json!("auto"))
+        );
+        assert_eq!(items.get("settings/odd/a~1b"), Some(&json!(1)));
+        assert_eq!(items.get("settings/odd/c~0d"), Some(&json!([1, 2])));
+        assert_eq!(items.get("settings/empty"), Some(&json!({})));
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        table.set_document("settings/", &doc, &mut clock, 5);
+        assert_eq!(table.document("settings/"), doc);
+    }
+
+    #[test]
+    fn the_settings_file_round_trips_through_items() {
+        use crate::web::settings::{Config, DeviceSettings};
+        let mut config = Config::default();
+        config.devices.insert(
+            "58:2F:40:00:00:D3".into(),
+            DeviceSettings {
+                name: Some("Den pad".into()),
+                ..DeviceSettings::default()
+            },
+        );
+        config.nodes.insert("<serial>".into(), Default::default());
+        let doc = serde_json::to_value(&config).unwrap();
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        let changes = table.set_document("settings/", &doc, &mut clock, 5);
+        assert!(changes.len() > 20, "one item per field: {}", changes.len());
+        let back: Config = serde_json::from_value(table.document("settings/")).unwrap();
+        assert_eq!(back, config);
+    }
+
+    #[test]
+    fn set_document_changes_only_what_changed_and_deletes_what_went() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        let doc = json!({"a": 1, "b": {"c": 2, "d": 3}});
+        assert_eq!(table.set_document("s/", &doc, &mut clock, 5).len(), 3);
+        let next = json!({"a": 1, "b": {"c": 9}});
+        let changes = table.set_document("s/", &next, &mut clock, 6);
+        let keys: Vec<_> = changes
+            .iter()
+            .map(|c| (c.key.as_str(), c.item.value.is_some()))
+            .collect();
+        assert_eq!(keys, [("s/b/c", true), ("s/b/d", false)]);
+        assert_eq!(table.document("s/"), next);
+        // Other prefixes are left alone.
+        table.set("t/x", json!(1), &mut clock, 7);
+        table.set_document("s/", &json!({}), &mut clock, 8);
+        assert_eq!(table.get("t/x"), Some(&json!(1)));
+    }
+
+    #[test]
+    fn unknown_items_survive_and_files_round_trip_with_secrets_apart() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-share-{}", now_ms()));
+        let data = dir.join("data");
+        let secrets = dir.join("secrets");
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        table.set("settings/general/theme", json!("dark"), &mut clock, 1);
+        table.set(
+            "secret/bonds/58:2F:40:00:00:D3",
+            json!("c2VjcmV0"),
+            &mut clock,
+            2,
+        );
+        table.set("from_a_newer_version/x", json!({"y": 1}), &mut clock, 3);
+        table.set("gone", json!(1), &mut clock, 4);
+        table.delete("gone", &mut clock, 5);
+        table.save(&data, &secrets).unwrap();
+        let shared = std::fs::read_to_string(data.join(SHARED_FILE)).unwrap();
+        let secret = std::fs::read_to_string(secrets.join(SECRETS_FILE)).unwrap();
+        assert!(
+            !shared.contains("c2VjcmV0"),
+            "secrets stay out of shared.json"
+        );
+        assert!(secret.contains("c2VjcmV0") && !secret.contains("theme"));
+        assert_eq!(Table::load(&data, &secrets).unwrap(), table);
+        assert_eq!(
+            Table::load(&dir.join("none"), &dir.join("none")).unwrap(),
+            Table::new()
+        );
+        std::fs::write(
+            secrets.join(SECRETS_FILE),
+            b"{\"version\":1,\"items\":{\"secret/k\":\"c2VjcmV0",
+        )
+        .unwrap();
+        let error = Table::load(&data, &secrets).unwrap_err().to_string();
+        assert!(!error.contains("c2VjcmV0"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Runs the exchange between two tables until neither has more to say,
+    /// as two linked servers would: greetings first, answers sent back,
+    /// every message split into parts and joined again.
+    fn sync(a: &mut (Table, Clock, Session), b: &mut (Table, Clock, Session)) -> usize {
+        let mut to_b: Vec<Share> = vec![Session::greeting(&a.0)];
+        let mut to_a: Vec<Share> = vec![Session::greeting(&b.0)];
+        let mut rounds = 0;
+        while !(to_a.is_empty() && to_b.is_empty()) {
+            rounds += 1;
+            assert!(rounds < 10, "the exchange ends");
+            let mut next_a = Vec::new();
+            let mut next_b = Vec::new();
+            for message in to_b.drain(..) {
+                for part in message.to_parts().unwrap() {
+                    if let Some(reply) = b.2.receive(&part, &mut b.0, &mut b.1).unwrap() {
+                        next_a.extend(reply.send);
+                    }
+                }
+            }
+            for message in to_a.drain(..) {
+                for part in message.to_parts().unwrap() {
+                    if let Some(reply) = a.2.receive(&part, &mut a.0, &mut a.1).unwrap() {
+                        next_b.extend(reply.send);
+                    }
+                }
+            }
+            to_a = next_a;
+            to_b = next_b;
+        }
+        rounds
+    }
+
+    #[test]
+    fn two_servers_catch_up_through_messages_split_into_parts() {
+        let mut a = (Table::new(), Clock::new("A"), Session::new(false));
+        let mut b = (Table::new(), Clock::new("B"), Session::new(false));
+        // Enough items that every message needs several parts.
+        for i in 0..400 {
+            a.0.set(
+                &format!("settings/devices/{i:04}/name"),
+                json!(format!("pad {i}")),
+                &mut a.1,
+                10,
+            );
+        }
+        b.0.set("settings/general/theme", json!("dark"), &mut b.1, 20);
+        assert!(Share::Index(a.0.index()).to_parts().unwrap().len() > 2);
+        sync(&mut a, &mut b);
+        assert_eq!(a.0, b.0);
+        assert_eq!(a.0.len(), 401);
+        // In step, the greeting is the whole exchange.
+        assert_eq!(sync(&mut a, &mut b), 1);
+    }
+
+    #[test]
+    fn three_servers_spread_a_change_and_catch_up_one_that_was_off() {
+        let mut a = (Table::new(), Clock::new("A"), Session::new(false));
+        let mut b = (Table::new(), Clock::new("B"), Session::new(false));
+        let mut c = (Table::new(), Clock::new("C"), Session::new(false));
+        // C is off. A change on A goes live to B, which passes it on (to C
+        // when C is back: here, by catching up from B alone).
+        let change =
+            a.0.set("settings/general/theme", json!("dark"), &mut a.1, 5)
+                .unwrap();
+        let reply =
+            b.2.answer(Share::Changes(vec![change.clone()]), &mut b.0, &mut b.1)
+                .unwrap();
+        assert_eq!(reply.taken, std::slice::from_ref(&change), "taken: pass it on");
+        let again =
+            b.2.answer(Share::Changes(vec![change]), &mut b.0, &mut b.1)
+                .unwrap();
+        assert!(again.taken.is_empty(), "a duplicate isn't passed on again");
+        sync(&mut b, &mut c);
+        assert_eq!(c.0.get("settings/general/theme"), Some(&json!("dark")));
+        assert_eq!(a.0, c.0);
+    }
+
+    #[test]
+    fn a_client_catches_up_from_a_server_but_never_changes_it() {
+        let mut server = (Table::new(), Clock::new("S"), Session::new(true));
+        // The client's session sees a server: the default rules.
+        let mut client = (Table::new(), Clock::new("C"), Session::new(false));
+        server
+            .0
+            .set("settings/general/theme", json!("dark"), &mut server.1, 5);
+        client.0.set(
+            "settings/general/theme",
+            json!("its own"),
+            &mut client.1,
+            99,
+        );
+        client.0.set("client/only", json!(1), &mut client.1, 99);
+        let before = server.0.clone();
+        sync(&mut server, &mut client);
+        assert_eq!(server.0, before, "the server took nothing");
+        assert_eq!(
+            client.0.get("settings/general/theme"),
+            Some(&json!("its own")),
+            "newer stays"
+        );
+    }
+
+    #[test]
+    fn clients_receive_but_never_send_changes() {
+        let mut server = (Table::new(), Clock::new("S"), Session::new(true));
+        let change = change(
+            "settings/general/theme",
+            Some(json!("x")),
+            stamp(9, 0, "client"),
+        );
+        assert_eq!(
+            server
+                .2
+                .answer(Share::Changes(vec![change]), &mut server.0, &mut server.1)
+                .unwrap_err(),
+            ShareError::FromClient
+        );
+        assert!(server.0.is_empty());
+    }
+
+    #[test]
+    fn bad_parts_are_refused() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        let mut session = Session::new(false);
+        let part = |kind, more, body: &[u8]| Message::Share {
+            kind,
+            version: SHARE_VERSION,
+            more,
+            body: ShareBody(body.to_vec()),
+        };
+        assert_eq!(
+            session
+                .receive(
+                    &part(kind::SHARE_DIGEST, false, &[1; 31]),
+                    &mut table,
+                    &mut clock
+                )
+                .unwrap_err(),
+            ShareError::Malformed("SHARE_DIGEST")
+        );
+        assert!(session
+            .receive(&part(kind::SHARE_INDEX, true, b"["), &mut table, &mut clock)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            session
+                .receive(
+                    &part(kind::SHARE_FETCH, false, b"]"),
+                    &mut table,
+                    &mut clock
+                )
+                .unwrap_err(),
+            ShareError::Interleaved
+        );
+        let big = vec![b' '; PART_BODY];
+        let mut result = Ok(None);
+        for _ in 0..=MAX_BODY / PART_BODY {
+            result = session.receive(
+                &part(kind::SHARE_CHANGES, true, &big),
+                &mut table,
+                &mut clock,
+            );
+            if result.is_err() {
+                break;
+            }
+        }
+        assert_eq!(result.unwrap_err(), ShareError::TooLarge);
+        assert!(session
+            .receive(&Message::Ping { cookie: 1 }, &mut table, &mut clock)
+            .is_err());
+    }
+}

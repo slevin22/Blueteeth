@@ -174,9 +174,10 @@ changes at once and the servers reconcile.
 
 **Items.** The shared data is a table of items, each with a key, a value and a stamp:
 
-- One item per setting field, keyed by a path: `devices/<address>/plays_on`,
-  `devices/<address>/name`, `nodes/<serial>/home`, `servers/<id>/name`,
-  `overrides/<server id>/window_port`, and so on. Two servers editing different fields of the
+- One item per setting field, keyed by its path in the settings file under `settings/`:
+  `settings/devices/<address>/plays_on`, `settings/devices/<address>/name`,
+  `settings/nodes/<serial>/home`, `settings/overrides/<server id>/network/port`, and so on (the
+  wire format is protocol/tunnel.md §21). Two servers editing different fields of the
   same device never conflict; only the same field can.
 - One item per pairing (by device address), per member (server or client), per slot entry
   (state and key fingerprints, no secrets), and the shared Bluetooth address.
