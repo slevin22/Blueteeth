@@ -224,7 +224,12 @@ pub enum Route {
     NotFound,
 }
 
+/// Marks a request passed on from another server (clusters), so it's never
+/// passed on again.
+const FORWARDED: &str = "X-Blueteeth-Forwarded";
+
 /// The window's request handler.
+#[derive(Clone)]
 pub struct Window {
     shared: Arc<Shared>,
     token: String,
@@ -358,13 +363,81 @@ impl Window {
     /// A handler with `lan` for other devices' sign-ins.
     #[must_use]
     pub fn with_lan(shared: Arc<Shared>, token: String, port: u16, lan: Arc<Lan>) -> Self {
-        Self {
+        let window = Self {
             shared,
             token,
             port,
             streams: Arc::new(AtomicUsize::new(0)),
             lan,
             updates: Arc::new(Checker::new(updates::release_keys())),
+        };
+        // Clusters: requests other servers pass on for the nodes this one
+        // holds run here, as if asked in this window.
+        let me = window.clone();
+        window
+            .shared
+            .computers()
+            .set_forwarded(Arc::new(move |method, path, body| {
+                me.forwarded(method, path, body)
+            }));
+        window
+    }
+
+    /// Runs a request another server passed on (clusters): already checked
+    /// there; never passed on again.
+    fn forwarded(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
+        let request = Incoming {
+            method: method.to_owned(),
+            url: path.to_owned(),
+            headers: vec![(FORWARDED.to_owned(), "1".to_owned())],
+            body,
+            body_too_large: false,
+        };
+        match self.dispatch(&request, &Asker::Pc) {
+            Reply::Answer(answer) => (answer.status, answer.body),
+            Reply::Events => (400, br#"{"error":"not here"}"#.to_vec()),
+        }
+    }
+
+    /// The other server to pass `route` on to: it's about a node (or a
+    /// device's node) another server holds and this one doesn't.
+    fn holder_elsewhere(&self, route: &Route) -> Option<String> {
+        match route {
+            Route::SetNodeWifi(s)
+            | Route::ForgetNodeWifi(s)
+            | Route::ScanNodeWifi(s)
+            | Route::UpdateNode(s)
+            | Route::SetNodeBluetooth(s)
+            | Route::NodeSettings(s)
+            | Route::IdentifyNode(s)
+            | Route::RestartNode(s)
+            | Route::NodeIdentity(s) => {
+                let here = self
+                    .shared
+                    .model()
+                    .nodes
+                    .iter()
+                    .any(|n| n.serial == *s && n.plugged_in);
+                if here {
+                    None
+                } else {
+                    self.shared.computers().holder_of_node(s)
+                }
+            }
+            Route::ReconnectBluetooth(a) | Route::IdentifyDevice(a) | Route::DiagnoseDevice(a) => {
+                let here = self
+                    .shared
+                    .model()
+                    .devices
+                    .iter()
+                    .any(|d| d.address == *a && d.connected);
+                if here {
+                    None
+                } else {
+                    self.shared.computers().holder_of_device(a)
+                }
+            }
+            _ => None,
         }
     }
 
@@ -495,6 +568,29 @@ impl Window {
         }
         if let Some(answer) = self.lan_answer(&request.method, &request.url, asker) {
             return Reply::Answer(answer);
+        }
+        let passed_on = request
+            .headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(FORWARDED));
+        if !passed_on {
+            if let Some(id) = self.holder_elsewhere(&route) {
+                let answer = self.shared.computers().forward_request(
+                    &id,
+                    &request.method,
+                    &request.url,
+                    &request.body,
+                );
+                return Reply::Answer(match answer {
+                    Ok((status, body)) => Answer {
+                        status,
+                        content_type: Some("application/json"),
+                        headers: Vec::new(),
+                        body,
+                    },
+                    Err(why) => error(502, &why),
+                });
+            }
         }
         if let Some(answer) =
             crate::mqtt::web::answer(&self.shared, &request.method, path, &request.body)

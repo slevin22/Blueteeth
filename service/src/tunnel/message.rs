@@ -885,13 +885,16 @@ pub enum Message {
         /// The slot, 0 to 7.
         slot: u8,
     },
-    /// Server ↔ server: a cluster request or answer (§21.5): version u8,
-    /// then a JSON object. MAY HOLD KEYS (slot fills, join codes): never
-    /// log `body`.
+    /// Server ↔ server: one part of a cluster request or answer (§21.5):
+    /// version u8, flags u8 (bit 0: more parts follow), then that part of a
+    /// JSON object. MAY HOLD KEYS (slot fills, join codes, Wi-Fi
+    /// passwords): never log `body`.
     Cluster {
         /// The sender's cluster version.
         version: u8,
-        /// The JSON text.
+        /// More parts of the same message follow.
+        more: bool,
+        /// This part of the JSON text.
         body: ShareBody,
     },
     /// Server ↔ server: one part of a sharing message (§21,
@@ -1850,6 +1853,7 @@ impl Message {
             },
             kind::CLUSTER => Self::Cluster {
                 version: c.u8()?,
+                more: c.u8()? & 0x01 != 0,
                 body: ShareBody(std::mem::take(&mut c.bytes).to_vec()),
             },
             kind::SHARE_DIGEST | kind::SHARE_INDEX | kind::SHARE_FETCH | kind::SHARE_CHANGES => {
@@ -2313,8 +2317,12 @@ impl Message {
                 out.extend_from_slice(&[*slot, *status]);
                 out.extend_from_slice(&counter.to_le_bytes());
             }
-            Self::Cluster { version, body } => {
-                out.push(*version);
+            Self::Cluster {
+                version,
+                more,
+                body,
+            } => {
+                out.extend_from_slice(&[*version, u8::from(*more)]);
                 out.extend_from_slice(&body.0);
             }
             Self::Share {
@@ -3281,11 +3289,12 @@ mod tests {
         assert!(Message::decode(kind::SHARE_DIGEST, &[1]).is_err());
         let cluster = Message::Cluster {
             version: 1,
+            more: true,
             body: ShareBody(br#"{"t":"x"}"#.to_vec()),
         };
         let bytes = cluster.encode().unwrap();
         assert_eq!(Message::decode(kind::CLUSTER, &bytes).unwrap(), cluster);
-        assert!(Message::decode(kind::CLUSTER, &[]).is_err());
+        assert!(Message::decode(kind::CLUSTER, &[1]).is_err());
         let last = Message::decode(kind::SHARE_CHANGES, &[1, 0]).unwrap();
         assert!(matches!(last, Message::Share { more: false, ref body, .. } if body.0.is_empty()));
     }

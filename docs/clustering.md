@@ -306,6 +306,12 @@ changes it has seen; deleted markers keep items deleted; unknown items survive a
 - Any window can change any shared setting; it's saved there and sent to the others.
 - Actions on a node (pair, Bluetooth on/off, node settings, reconnect, update, flash over USB)
   go to the node's holder, which runs them; the window shows the result as today.
+  Built (2026-12-17): each server sends the others its own nodes and their devices every 2 s
+  (`status`, tunnel.md §21.5), shown with "Held by"; a node request (Wi-Fi, scan, update,
+  Bluetooth, settings, identify, restart, identity) or a device's reconnect-Bluetooth,
+  identify or diagnose for a node another server holds is passed on to it (`http`) and its
+  answer shown. Still here: pairing (it scans on the local nodes), and flashing over USB (the
+  board is on the PC it's plugged into).
 - Updates: any server signs with its own slot's signing key.
 - Player numbers stay per server (each runs its own slot table).
 

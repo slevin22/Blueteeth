@@ -329,7 +329,24 @@ fn fill_keys(
 // =============================================================================
 
 /// Sends a message to a node this computer holds.
-pub type NodeOut = Box<dyn Fn(&str, Message) + Send + Sync>;
+pub type NodeOut = Arc<dyn Fn(&str, Message) + Send + Sync>;
+/// This server's nodes and devices for the others: `{"nodes": [...],
+/// "devices": [...]}`, as its window's state has them.
+pub type StatusOut = Arc<dyn Fn() -> Value + Send + Sync>;
+/// Runs a window request passed on from another server: (method, path,
+/// body) → (HTTP status, body).
+pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
+
+/// The most a joined cluster message may be.
+const MAX_JOINED: usize = 1 << 20;
+/// A part's body: the most a frame carries, less version and flags.
+const PART: usize = 2048 - 2;
+/// How often a server sends the others its nodes and devices.
+const STATUS_EVERY: Duration = Duration::from_secs(2);
+/// How long another server's status counts without a new one.
+const STATUS_FRESH: Duration = Duration::from_secs(6);
+/// How long a passed-on window request waits for its answer.
+const FORWARD_WAIT: Duration = Duration::from_secs(15);
 
 /// What the hub keeps for the cluster.
 #[derive(Default)]
@@ -345,22 +362,181 @@ pub(crate) struct State {
     /// Said once: no signing key, removed from the cluster.
     warned_no_key: bool,
     warned_removed: bool,
+    /// Parts received so far, per link and direction.
+    parts: HashMap<(String, bool), Vec<u8>>,
+    status_out: Option<StatusOut>,
+    forward: Option<Forwarded>,
+    /// The other servers' nodes and devices, and when they came.
+    remote: HashMap<String, (Instant, Value)>,
+    status_sent: Option<Instant>,
+    /// Passed-on window requests waiting for their answer, by number.
+    waiting: HashMap<u64, mpsc::Sender<(u16, Vec<u8>)>>,
+    next_request: u64,
 }
 
-fn request(body: &Value) -> Message {
-    Message::Cluster {
-        version: VERSION,
-        body: ShareBody(body.to_string().into_bytes()),
-    }
+/// A cluster message as parts, each small enough for one frame.
+fn request(body: &Value) -> Vec<Message> {
+    let text = body.to_string().into_bytes();
+    let chunks: Vec<&[u8]> = if text.is_empty() {
+        vec![&[]]
+    } else {
+        text.chunks(PART).collect()
+    };
+    let last = chunks.len() - 1;
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, chunk)| Message::Cluster {
+            version: VERSION,
+            more: i < last,
+            body: ShareBody(chunk.to_vec()),
+        })
+        .collect()
 }
 
 impl Computers {
     /// Where this computer's signing key is, and how to reach the nodes it
     /// holds. Run before sharing starts.
-    pub fn set_cluster_io(&self, signing_dir: Option<PathBuf>, node_out: NodeOut) {
+    pub fn set_cluster_io(
+        &self,
+        signing_dir: Option<PathBuf>,
+        node_out: NodeOut,
+        status_out: StatusOut,
+    ) {
         let mut cluster = lock(&self.cluster);
         cluster.signing_dir = signing_dir;
         cluster.node_out = Some(node_out);
+        cluster.status_out = Some(status_out);
+    }
+
+    /// Where window requests passed on from other servers are run (the
+    /// window, once it's up).
+    pub fn set_forwarded(&self, forward: Forwarded) {
+        lock(&self.cluster).forward = Some(forward);
+    }
+
+    /// The other servers' nodes and devices, fresh ones only: (server id,
+    /// server name, `{"nodes", "devices"}`).
+    #[must_use]
+    pub fn remote_status(&self) -> Vec<(String, String, Value)> {
+        let now = Instant::now();
+        let all = self.members();
+        let cluster = lock(&self.cluster);
+        let mut out: Vec<(String, String, Value)> = cluster
+            .remote
+            .iter()
+            .filter(|(id, (at, _))| {
+                now.duration_since(*at) < STATUS_FRESH && all.get(*id).is_some_and(|m| !m.removed)
+            })
+            .map(|(id, (_, status))| {
+                let name = all.get(id).map(|m| m.name.clone()).unwrap_or_default();
+                (id.clone(), name, status.clone())
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The other server holding node `serial` now, if one does.
+    #[must_use]
+    pub fn holder_of_node(&self, serial: &str) -> Option<String> {
+        self.remote_status()
+            .into_iter()
+            .find_map(|(id, _, status)| {
+                status["nodes"]
+                    .as_array()?
+                    .iter()
+                    .any(|n| n["serial"] == serial && n["plugged_in"] == true)
+                    .then_some(id)
+            })
+    }
+
+    /// The other server holding the node device `address` is connected
+    /// through, if one does.
+    #[must_use]
+    pub fn holder_of_device(&self, address: &str) -> Option<String> {
+        self.remote_status()
+            .into_iter()
+            .find_map(|(id, _, status)| {
+                status["devices"]
+                    .as_array()?
+                    .iter()
+                    .any(|d| d["address"] == address && d["connected"] == true)
+                    .then_some(id)
+            })
+    }
+
+    /// Passes a window request on to server `id` and waits for its answer.
+    ///
+    /// # Errors
+    /// Why it couldn't be asked or didn't answer, for the window.
+    pub fn forward_request(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), String> {
+        let (tx, rx) = mpsc::channel();
+        let number = {
+            let mut cluster = lock(&self.cluster);
+            cluster.next_request += 1;
+            let number = cluster.next_request;
+            cluster.waiting.insert(number, tx);
+            number
+        };
+        let name = self.name_of(id).unwrap_or_else(|| id.to_owned());
+        let sent = self.send_to(
+            id,
+            request(&json!({
+                "t": "http", "n": number, "method": method, "path": path,
+                "body": String::from_utf8_lossy(body),
+            })),
+        );
+        let answer = if sent {
+            rx.recv_timeout(FORWARD_WAIT)
+                .map_err(|_| format!("{name} didn't answer in time"))
+        } else {
+            Err(format!("{name} isn't connected"))
+        };
+        lock(&self.cluster).waiting.remove(&number);
+        answer
+    }
+
+    /// Sends this server's nodes and devices to every connected member,
+    /// every [`STATUS_EVERY`].
+    fn send_status(&self) {
+        let status_out = {
+            let mut cluster = lock(&self.cluster);
+            let now = Instant::now();
+            if cluster
+                .status_sent
+                .is_some_and(|at| now.duration_since(at) < STATUS_EVERY)
+            {
+                return;
+            }
+            cluster.status_sent = Some(now);
+            cluster.status_out.clone()
+        };
+        let Some(status_out) = status_out else { return };
+        let ids: Vec<String> = {
+            let inner = self.inner();
+            inner
+                .joined
+                .iter()
+                .filter(|(_, p)| p.state == LinkState::Connected)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let mut status = status_out();
+        status["t"] = json!("status");
+        let parts = request(&status);
+        for id in ids {
+            self.send_to(&id, parts.clone());
+        }
     }
 
     fn signing_public(&self) -> Option<[u8; 65]> {
@@ -404,12 +580,12 @@ impl Computers {
         }
     }
 
-    fn send_to(&self, id: &str, message: Message) -> bool {
+    fn send_to(&self, id: &str, parts: Vec<Message>) -> bool {
         let inner = self.inner();
         match inner.joined.get(id) {
-            Some(peer) if peer.state == LinkState::Connected => {
-                peer.tx.send(Out::Share(message)).is_ok()
-            }
+            Some(peer) if peer.state == LinkState::Connected => parts
+                .into_iter()
+                .all(|part| peer.tx.send(Out::Share(part)).is_ok()),
             _ => false,
         }
     }
@@ -418,7 +594,11 @@ impl Computers {
     /// this computer's member item and slot claim, and moves or rotates
     /// when its slot is taken or disabled.
     pub(crate) fn cluster_tick(self: &Arc<Self>) {
-        if !self.sharing.started() || self.sharing.adopting() {
+        if !self.sharing.started() {
+            return;
+        }
+        self.send_status();
+        if self.sharing.adopting() {
             return;
         }
         let (own_id, own_name, keys) = {
@@ -971,14 +1151,39 @@ impl Computers {
 
     /// A cluster request or answer from member `from`: what to send back on
     /// the same connection.
-    pub fn cluster_in(self: &Arc<Self>, from: &str, message: &Message) -> Vec<Message> {
-        let Message::Cluster { version, body } = message else {
+    pub fn cluster_in(
+        self: &Arc<Self>,
+        from: &str,
+        dialled: bool,
+        message: &Message,
+    ) -> Vec<Message> {
+        let Message::Cluster {
+            version,
+            more,
+            body: part,
+        } = message
+        else {
             return Vec::new();
         };
         if *version != VERSION {
             return Vec::new();
         }
-        let Ok(body) = serde_json::from_slice::<Value>(&body.0) else {
+        let whole = {
+            let mut cluster = lock(&self.cluster);
+            let key = (from.to_owned(), dialled);
+            let buffer = cluster.parts.entry(key.clone()).or_default();
+            buffer.extend_from_slice(&part.0);
+            if buffer.len() > MAX_JOINED {
+                cluster.parts.remove(&key);
+                warn!("cluster: a message from {from} over 1 MiB; dropped");
+                return Vec::new();
+            }
+            if *more {
+                return Vec::new();
+            }
+            ShareBody(cluster.parts.remove(&key).unwrap_or_default())
+        };
+        let Ok(body) = serde_json::from_slice::<Value>(&whole.0) else {
             warn!("cluster: a request from {from} that isn't JSON; ignored");
             return Vec::new();
         };
@@ -1001,7 +1206,7 @@ impl Computers {
                     link_fingerprint: fixed(text("link_fingerprint")),
                     signing_fingerprint: fixed(text("signing_fingerprint")),
                 };
-                self.answer_check(node, slot, &info).into_iter().collect()
+                self.answer_check(node, slot, &info).unwrap_or_default()
             }
             "fill" => {
                 self.take_fill(from, &body);
@@ -1020,7 +1225,7 @@ impl Computers {
                         Err(_) => json!({"t": "busy", "for": text("for")}),
                     }
                 };
-                vec![request(&answer)]
+                request(&answer)
             }
             "code" | "busy" => {
                 let answer = if text("t") == "code" {
@@ -1037,6 +1242,29 @@ impl Computers {
                 self.introduced(from, &body);
                 Vec::new()
             }
+            "status" => {
+                lock(&self.cluster)
+                    .remote
+                    .insert(from.to_owned(), (Instant::now(), body));
+                Vec::new()
+            }
+            "http" => {
+                self.run_forwarded(from, &body);
+                Vec::new()
+            }
+            "http_answer" => {
+                let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
+                let status = body
+                    .get("status")
+                    .and_then(Value::as_u64)
+                    .and_then(|s| u16::try_from(s).ok())
+                    .unwrap_or(502);
+                let answer = text("body").as_bytes().to_vec();
+                if let Some(tx) = lock(&self.cluster).waiting.get(&number) {
+                    let _ = tx.send((status, answer));
+                }
+                Vec::new()
+            }
             "rotate" => {
                 info!("cluster: {from} asked this PC to make new keys");
                 if let Err(e) = self.rotate_own() {
@@ -1048,7 +1276,7 @@ impl Computers {
         }
     }
 
-    fn answer_check(&self, node: &str, slot: u8, info: &SlotInfo) -> Option<Message> {
+    fn answer_check(&self, node: &str, slot: u8, info: &SlotInfo) -> Option<Vec<Message>> {
         let keys = self.inner().keys.clone()?;
         let public = self.signing_public()?;
         let ours = matches!(&self.slot_uses()[usize::from(slot).min(SLOT_COUNT - 1)],
@@ -1095,10 +1323,43 @@ impl Computers {
             slot,
             keys: Box::new(SlotKeys::new(link, signing)),
         };
-        let cluster = lock(&self.cluster);
-        if let Some(out) = &cluster.node_out {
+        let out = lock(&self.cluster).node_out.clone();
+        if let Some(out) = out {
             info!("node {node}: filling key slot {slot} for {from}");
             out(&node, message);
+        }
+    }
+
+    /// Runs a window request another server passed on (in its own thread:
+    /// it may take a while), and sends the answer back.
+    fn run_forwarded(self: &Arc<Self>, from: &str, body: &Value) {
+        let Some(forward) = lock(&self.cluster).forward.clone() else {
+            return;
+        };
+        let text = |field: &str| {
+            body.get(field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
+        let (method, path, request_body) = (text("method"), text("path"), text("body"));
+        let (hub, from) = (self.clone(), from.to_owned());
+        let spawned = thread::Builder::new()
+            .name("forwarded".into())
+            .spawn(move || {
+                info!("window: {method} {path}, passed on from {from}");
+                let (status, answer) = forward(&method, &path, request_body.into_bytes());
+                hub.send_to(
+                    &from,
+                    request(&json!({
+                        "t": "http_answer", "n": number, "status": status,
+                        "body": String::from_utf8_lossy(&answer),
+                    })),
+                );
+            });
+        if let Err(e) = spawned {
+            warn!("cluster: can't run a request from another server: {e}");
         }
     }
 
@@ -1181,6 +1442,25 @@ mod tests {
             link_fingerprint: link,
             signing_fingerprint: signing,
         }
+    }
+
+    #[test]
+    fn long_requests_go_as_parts_that_join_back() {
+        let long = json!({ "t": "status", "x": "y".repeat(PART * 2) });
+        let parts = request(&long);
+        assert_eq!(parts.len(), 3);
+        let mut joined = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let Message::Cluster { more, body, .. } = part else {
+                panic!()
+            };
+            assert_eq!(*more, i < 2);
+            assert!(body.0.len() <= PART);
+            assert!(part.encode().is_ok(), "fits one frame");
+            joined.extend_from_slice(&body.0);
+        }
+        assert_eq!(serde_json::from_slice::<Value>(&joined).unwrap(), long);
+        assert_eq!(request(&json!({})).len(), 1);
     }
 
     #[test]

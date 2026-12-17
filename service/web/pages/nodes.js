@@ -75,12 +75,14 @@ function card(st, n, sel) {
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push([id.shared === false ? 'Own address' : 'Bluetooth', id.address, id.shared === false ? 'changed' : '']);
   // A link with a short name: the whole card read out would be far too long (the details follow it).
-  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
+  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.held_by ? 'held by ' + n.held_by.name + ', ' : '') + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
   return h('a', { class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), href: '#/nodes/' + encodeURIComponent(n.serial), 'aria-current': on ? 'true' : null, 'aria-label': label,
     onclick: () => { store.ui.node = n.serial; } },
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
       bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
     h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + linkName(n)),
+    // Clusters: a node another server holds; changes made here are passed on to it.
+    n.held_by ? h('span', { class: 'sm muted' }, 'Held by ' + n.held_by.name) : null,
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
     st.features?.wifi_setup ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,

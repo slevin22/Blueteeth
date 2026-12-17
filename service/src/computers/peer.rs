@@ -313,7 +313,7 @@ fn read(
                 None
             }
             Ok(message @ Message::Cluster { .. }) => {
-                for reply in hub.cluster_in(id, &message) {
+                for reply in hub.cluster_in(id, true, &message) {
                     let _ = tx.send(Out::Control(generation, reply));
                 }
                 None

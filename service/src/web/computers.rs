@@ -146,12 +146,18 @@ impl Shared {
         let files = crate::private_files::data_folder().zip(secrets);
         let io = SharedSettings(Arc::downgrade(self));
         let weak = Arc::downgrade(self);
+        let weak_status = Arc::downgrade(self);
         self.computers.set_cluster_io(
             signing_dir,
-            Box::new(move |node, message| {
+            Arc::new(move |node, message| {
                 if let Some(shared) = weak.upgrade() {
                     shared.send_to_node(node, message);
                 }
+            }),
+            Arc::new(move || {
+                weak_status
+                    .upgrade()
+                    .map_or_else(|| json!({}), |shared| shared.local_status())
             }),
         );
         self.computers.start_sharing(files, Box::new(io));
@@ -281,6 +287,72 @@ impl Shared {
         }
     }
 
+    /// This server's nodes (its own, not other servers' links) and the
+    /// devices connected through them, as its window's state has them: what
+    /// the other servers of the cluster show.
+    #[must_use]
+    pub fn local_status(&self) -> Value {
+        let config = self.config();
+        let now = Instant::now();
+        let mut state = self.model().state_json(&config, &json!({}), now);
+        self.decorate_state(&mut state, &config, now);
+        drop(config);
+        let nodes: Vec<Value> = state["nodes"]
+            .as_array()
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .filter(|n| {
+                        n["plugged_in"] == true
+                            && !n["serial"].as_str().is_some_and(computers::is_computer_id)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let serials: Vec<&Value> = nodes.iter().map(|n| &n["serial"]).collect();
+        let devices: Vec<Value> = state["devices"]
+            .as_array()
+            .map(|devices| {
+                devices
+                    .iter()
+                    .filter(|d| d["connected"] == true && serials.contains(&&d["node"]))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        json!({ "nodes": nodes, "devices": devices })
+    }
+
+    /// Adds the other servers' nodes and devices to the state (clusters),
+    /// each with `held_by`; this server's own entry wins while it holds
+    /// the node or has the device connected.
+    fn merge_remote(&self, state: &mut Value) {
+        for (id, name, status) in self.computers.remote_status() {
+            let held_by = json!({ "id": id, "name": name });
+            for (list, key, live) in [
+                ("nodes", "serial", "plugged_in"),
+                ("devices", "address", "connected"),
+            ] {
+                let Some(theirs) = status[list].as_array() else {
+                    continue;
+                };
+                let Some(ours) = state[list].as_array_mut() else {
+                    continue;
+                };
+                for entry in theirs {
+                    let mut entry = entry.clone();
+                    entry["held_by"] = held_by.clone();
+                    match ours.iter_mut().find(|o| o[key] == entry[key]) {
+                        Some(o) if o[live] == true => {}
+                        Some(o) => *o = entry,
+                        None => ours.push(entry),
+                    }
+                }
+            }
+        }
+    }
+
     /// Adds `computers` to the state, names main computers' links (and
     /// marks them, so the window never offers them node actions), and
     /// names where each routed device plays.
@@ -298,6 +370,7 @@ impl Shared {
             now,
         );
         state["computers"]["cluster"] = self.computers.cluster_json(now);
+        self.merge_remote(state);
         if let Some(nodes) = state["nodes"].as_array_mut() {
             for node in nodes {
                 let serial = node["serial"].as_str().unwrap_or_default().to_owned();

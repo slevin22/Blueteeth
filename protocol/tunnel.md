@@ -1316,10 +1316,12 @@ and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter
 
 | Type | Name | Payload |
 |---|---|---|
-| `0xA4` | `CLUSTER` | version u8 (1), then a JSON object with `t` saying which request |
+| `0xA4` | `CLUSTER` | version u8 (1), flags u8 (bit 0: more parts follow), then that part of a JSON object with `t` saying which request |
 
 Sent on either connection of a pair once synced; the answer, if any, goes back on the same
-connection. **May hold keys and join codes: never logged.**
+connection. A message longer than one frame is sent as parts, in order, the last with bit 0
+clear; the receiver joins them per connection (at most 1 MiB). **May hold keys, join codes and
+Wi-Fi passwords: never logged.**
 
 | `t` | From → to | Fields | Answer |
 |---|---|---|---|
@@ -1328,6 +1330,8 @@ connection. **May hold keys and join codes: never logged.**
 | `code_for` | the server that added a new one → the new one | `for`: the member to introduce | `code` (`for`, `code`, `port`: its listener) or `busy` (a code is open: ask again) |
 | `introduce` | that server → each other member | `id`, `name`, `address` (ip:port), `code` | none; the member joins the new server as from the window (§19.1) |
 | `rotate` | any member → a member | — | none; the member makes new keys |
+| `status` | each server → every connected member, every 2 s | `nodes`, `devices`: the server's own connected nodes and the devices connected through them, as in its `GET /api/v1/state` | none; the others show them with "held by" for 6 s after the last one |
+| `http` | a server → the server holding a node | `n` (number), `method`, `path`, `body` (text): a window request about that node, or a device connected through it | `http_answer` (`n`, `status`, `body`) within 15 s. Run as if asked in the holder's window, and never passed on again |
 
 The shared items it relies on (§21.4 keys): `members/<id>` = `{name, slot, since, join,
 removed}`, and `slots/<n>` = `{state: "in_use", signing, signing_fingerprint}` or

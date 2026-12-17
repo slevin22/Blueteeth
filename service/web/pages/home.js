@@ -32,6 +32,7 @@ function deviceRow(st, d, weakDbm) {
 
 // Where a connected device plays: here, or on another Blueteeth computer.
 function where(d) {
+  if (d.held_by && !d.plays_on) return 'Connected, held by ' + d.held_by.name;
   if (!d.plays_on) return 'Connected';
   return (d.waiting ? 'Waiting for ' : 'Plays on ') + (d.plays_on_name || 'another computer');
 }
@@ -45,7 +46,9 @@ function nodeColumn(st, n, devs, weakDbm) {
         h('div', { class: 'sm muted' }, n.computer ? (n.plugged_in ? 'Server · ' + n.devices + ' playing here' : 'Server · offline')
           : n.plugged_in ? (n.link === 'wifi' ? 'Wi-Fi' : 'USB') + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
           // Over Settings' latency warning (network.latency_warn_ms).
-          n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null))),
+          n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,
+          // Clusters: a node another server holds.
+          n.held_by ? ' · held by ' + n.held_by.name : null))),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),
       !n.plugged_in ? h('div', { class: 'dashed' }, n.computer ? 'Offline. It sends the devices it plays here when it is back.' : offlineText(n) + '. Its devices connect in the other rooms.') : null,

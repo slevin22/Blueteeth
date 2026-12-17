@@ -1858,7 +1858,7 @@ fn run_session(
         match message {
             // Sharing between computers (clusters): answered on this link.
             Ok(message @ Message::Cluster { .. }) if computer => {
-                for reply in options.shared.computers().cluster_in(node, &message) {
+                for reply in options.shared.computers().cluster_in(node, false, &message) {
                     let _ = outputs.send(reply);
                 }
             }
@@ -3894,6 +3894,45 @@ mod tests {
             assert_eq!(&bytes[..32], link.as_bytes(), "its link key");
             assert_eq!(&bytes[32..], public(computer).as_slice(), "its signing key");
         }
+        // The desk's window shows main's node, held by main, and passes a
+        // node action on to main, which answers as its own window would.
+        let window =
+            |c: &Computer| http::Window::new(c.options.shared.clone(), "t".repeat(32), 47_800);
+        let ask = |w: &http::Window, method: &str, url: &str| {
+            let request = http::Incoming {
+                method: method.into(),
+                url: url.into(),
+                headers: vec![
+                    ("Host".into(), "127.0.0.1:47800".into()),
+                    (http::TOKEN_HEADER.into(), "t".repeat(32)),
+                ],
+                body: Vec::new(),
+                body_too_large: false,
+            };
+            match w.handle(&request) {
+                http::Reply::Answer(a) => (a.status, String::from_utf8_lossy(&a.body).into_owned()),
+                http::Reply::Events => (0, String::new()),
+            }
+        };
+        let (main_window, desk_window) = (window(&main), window(&desk));
+        wait_until("main's node in the desk's window", || {
+            let state = desk_window.state_json();
+            state["nodes"].as_array().unwrap().iter().any(|n| {
+                n["serial"] == NODE_SERIAL
+                    && n["plugged_in"] == true
+                    && n["held_by"]["id"] == main_id
+            })
+        });
+        let url = format!("/api/v1/nodes/{NODE_SERIAL}/identify");
+        let direct = ask(&main_window, "POST", &url);
+        assert_eq!(ask(&desk_window, "POST", &url), direct, "passed on to main");
+        let alone = ask(
+            &window(&den),
+            "POST",
+            "/api/v1/nodes/0000000000000000/identify",
+        );
+        assert_ne!(alone, direct, "an unknown node is answered here");
+
         let entry = |computer: &Computer, slot: u8| {
             let link = computer.keys.key(NODE_SERIAL).unwrap().unwrap();
             (
