@@ -3943,6 +3943,9 @@ mod tests {
             "/api/v1/nodes/0000000000000000/identify",
         );
         assert_ne!(alone, direct, "an unknown node is answered here");
+        // Only node actions are run for another server.
+        let refused = hub(&desk).forward_request(&main_id, "PATCH", "/api/v1/settings", b"{}");
+        assert_eq!(refused.map(|(status, _)| status), Ok(403));
         // Node homes: main lets the node go to the desk (connected), not to
         // itself or to no one.
         assert!(hub(&main).leaves_for_home(NODE_SERIAL, Some(desk_id.as_str())));

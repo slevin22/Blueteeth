@@ -224,6 +224,34 @@ pub enum Route {
     NotFound,
 }
 
+/// What a request that may be passed on to another server is about.
+enum About<'a> {
+    /// A node, by serial.
+    Node(&'a str),
+    /// A device, by address (its node's holder runs it).
+    Device(&'a str),
+}
+
+/// The node or device `route` acts on, if it's one a window passes on to
+/// the server holding the node (clusters); `None` for everything else.
+fn passed_on_about(route: &Route) -> Option<About<'_>> {
+    match route {
+        Route::SetNodeWifi(s)
+        | Route::ForgetNodeWifi(s)
+        | Route::ScanNodeWifi(s)
+        | Route::UpdateNode(s)
+        | Route::SetNodeBluetooth(s)
+        | Route::NodeSettings(s)
+        | Route::IdentifyNode(s)
+        | Route::RestartNode(s)
+        | Route::NodeIdentity(s) => Some(About::Node(s)),
+        Route::ReconnectBluetooth(a) | Route::IdentifyDevice(a) | Route::DiagnoseDevice(a) => {
+            Some(About::Device(a))
+        }
+        _ => None,
+    }
+}
+
 /// Marks a request passed on from another server (clusters), so it's never
 /// passed on again.
 const FORWARDED: &str = "X-Blueteeth-Forwarded";
@@ -386,12 +414,23 @@ impl Window {
     /// Runs a request another server passed on (clusters): already checked
     /// there; never passed on again.
     fn forwarded(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
+        // Only the node and device actions a window passes on: another
+        // server can't use this to change anything else here.
+        if passed_on_about(&route(method, path)).is_none() {
+            warn!(
+                "window: refused {method} {path} passed on from another server: not a node action"
+            );
+            return (
+                403,
+                br#"{"error":"only node actions are passed on"}"#.to_vec(),
+            );
+        }
         let request = Incoming {
             method: method.to_owned(),
             url: path.to_owned(),
             headers: vec![(FORWARDED.to_owned(), "1".to_owned())],
+            body_too_large: body.len() > MAX_BODY,
             body,
-            body_too_large: false,
         };
         match self.dispatch(&request, &Asker::Pc) {
             Reply::Answer(answer) => (answer.status, answer.body),
@@ -402,16 +441,8 @@ impl Window {
     /// The other server to pass `route` on to: it's about a node (or a
     /// device's node) another server holds and this one doesn't.
     fn holder_elsewhere(&self, route: &Route) -> Option<String> {
-        match route {
-            Route::SetNodeWifi(s)
-            | Route::ForgetNodeWifi(s)
-            | Route::ScanNodeWifi(s)
-            | Route::UpdateNode(s)
-            | Route::SetNodeBluetooth(s)
-            | Route::NodeSettings(s)
-            | Route::IdentifyNode(s)
-            | Route::RestartNode(s)
-            | Route::NodeIdentity(s) => {
+        match passed_on_about(route)? {
+            About::Node(s) => {
                 let here = self
                     .shared
                     .model()
@@ -424,7 +455,7 @@ impl Window {
                     self.shared.computers().holder_of_node(s)
                 }
             }
-            Route::ReconnectBluetooth(a) | Route::IdentifyDevice(a) | Route::DiagnoseDevice(a) => {
+            About::Device(a) => {
                 let here = self
                     .shared
                     .model()
@@ -437,7 +468,6 @@ impl Window {
                     self.shared.computers().holder_of_device(a)
                 }
             }
-            _ => None,
         }
     }
 
