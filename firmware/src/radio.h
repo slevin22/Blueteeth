@@ -25,10 +25,10 @@ bool radio_enabled(void);
 bool radio_restart(void);
 
 #if ROAMBT_TX_POWER
-// Gives the radio the stored transmit power (node_settings_tx_power()):
-// right after it starts, for everything, and when the setting changes, for
-// LE (Classic takes a new power only before it first transmits, so after a
-// restart). In the platform code (esp32/main/tx_power_esp32.c).
+// Gives the radio the stored transmit power (node_settings_tx_power()): right
+// after it starts, for everything, and when the setting changes, for new LE
+// connections (Classic takes a new power only before it first transmits, so
+// after a restart). In the platform code (esp32/main/tx_power_esp32.c).
 void radio_tx_power_apply(bool starting);
 #endif
 
