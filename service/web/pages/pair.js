@@ -66,7 +66,9 @@ function findPanel(st, scan, able, which, old) {
   order.elapsed = scan ? scan.elapsed_s : -1;
   const all = (scan ? scan.results : []).slice();
   for (const r of all) if (!(r.address in order.at)) order.at[r.address] = order.seq++;
-  all.sort((a, b) => order.at[a.address] - order.at[b.address]);
+  // Strongest first is the service's own order (it moves as signals change); first heard holds still.
+  const bySignal = ui.pairSort === 'signal';
+  if (!bySignal) all.sort((a, b) => order.at[a.address] - order.at[b.address]);
   const controllers = all.filter((r) => r.controller);
   const others = all.filter((r) => !r.controller);
   const shown = ui.pairOthers ? all : controllers;
@@ -86,13 +88,16 @@ function findPanel(st, scan, able, which, old) {
   const skipped = ui.scanSkipped ? ui.scanSkipped.filter((s) => !said.has(s.node)).map((s) => notice(nodeName(st, s.node) + ' does not look: ' + lower(s.why) + '.', 'info')) : null;
 
   let list;
-  const group = (id, title, rows) => h('div', { class: 'stack6', 'data-key': 'grp-' + id },
+  const foundGroup = (id, title, rows) => h('div', { class: 'stack6', 'data-key': 'grp-' + id },
     h('h3', { class: 'h3', id: 'found-' + id }, title + ' (' + rows.length + ')'),
     h('div', { class: 'stack6', role: 'list', 'aria-labelledby': 'found-' + id }, rows.map((r) => resultRow(st, r, which, !able.length))));
   if (shown.length) {
     list = h('div', { class: 'stack12' },
-      controllers.length ? group('ctl', 'Controllers', controllers) : h('p', { class: 'sm muted' }, running ? 'No controllers yet…' : 'No controllers found.'),
-      ui.pairOthers && others.length ? group('oth', 'Other devices', others) : null);
+      h('div', { class: 'wrap gap12 center' }, h('span', { class: 'sm muted' }, 'Order'),
+        group({ label: 'Order', value: bySignal ? 'signal' : 'heard', onPick: (v) => { ui.pairSort = v; emit(); },
+          options: [['heard', 'First heard'], ['signal', 'Strongest signal']] })),
+      controllers.length ? foundGroup('ctl', 'Controllers', controllers) : h('p', { class: 'sm muted' }, running ? 'No controllers yet…' : 'No controllers found.'),
+      ui.pairOthers && others.length ? foundGroup('oth', 'Other devices', others) : null);
   }
   else if (running) list = h('p', { class: 'sm muted' }, hidden ? 'Only other kinds of devices so far.' : 'Nothing yet…');
   else if (scan) list = h('p', { class: 'sm muted' }, hidden ? 'No controllers found.' : 'Nothing found. Is it in pairing mode? Many devices stop after a minute: start it again, then look again.');
