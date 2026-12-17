@@ -69,7 +69,7 @@ def main():
     with open(args.out, "w", encoding="utf-8", newline="\n") as out:
         out.write("Blueteeth: licences of the third-party crates built into it\n")
         out.write(f"Target: {args.target}; {len(all_crates)} crates.\n")
-        out.write("Blueteeth itself: see LICENSE.txt.\n\n")
+        out.write("Blueteeth itself: GPL-3.0-only, see LICENSE.txt and LICENSE-EXCEPTION.txt.\n\n")
         for (name, version), (licence, folder) in sorted(all_crates.items()):
             out.write("=" * 78 + "\n")
             out.write(f"{name} {version}\nLicence: {licence}\n")

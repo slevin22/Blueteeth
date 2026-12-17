@@ -29,10 +29,14 @@ install -Dm0644 "$here/blueteeth.desktop" "$dest/usr/share/applications/blueteet
 install -Dm0644 "$here/blueteeth-tray.desktop" "$dest/etc/xdg/autostart/blueteeth-tray.desktop"
 install -Dm0644 "$repo/docs/brand/blueteeth-mark.svg" "$dest/usr/share/icons/hicolor/scalable/apps/blueteeth.svg"
 install -Dm0644 "$repo/docs/packaging.md" "$dest/usr/share/doc/blueteeth/packaging.md"
-install -Dm0644 "$repo/packaging/LICENSE.txt" "$dest/usr/share/licenses/blueteeth/LICENSE.txt"
+install -Dm0644 "$repo/LICENSE" "$dest/usr/share/licenses/blueteeth/LICENSE.txt"
+install -Dm0644 "$repo/LICENSE-EXCEPTION.txt" "$dest/usr/share/licenses/blueteeth/LICENSE-EXCEPTION.txt"
 install -Dm0644 "$bin/THIRD-PARTY-LICENSES.txt" "$dest/usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES.txt"
 
 if [[ -n $firmware && -d $firmware ]]; then
+    if [[ -f $firmware/THIRD-PARTY-LICENSES.txt ]]; then
+        install -Dm0644 "$firmware/THIRD-PARTY-LICENSES.txt" "$dest/usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES-firmware.txt"
+    fi
     for board in "$firmware"/*/; do
         name=$(basename "$board")
         for file in blueteeth_m4.uf2 blueteeth_pt.uf2; do

@@ -1,5 +1,11 @@
 # Blueteeth
 
+> [!WARNING]
+> **This project is vibecoded.** Nearly all of the code, firmware and documentation was written by
+> an AI (Claude) under a person's direction, and hasn't had a line-by-line review by a human. It
+> handles your input devices, runs on your network and updates firmware. Look it over before you
+> rely on it, and use it at your own risk.
+
 Pair a Bluetooth controller, keyboard or mouse once, then use it in any room. Your PC stays where
 it is.
 
@@ -152,6 +158,11 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 
 ## Licence
 
-MIT. See [packaging/LICENSE.txt](packaging/LICENSE.txt). Third-party licences are listed with
+Blueteeth is licensed under the [GNU General Public License, version 3](LICENSE), with an
+[additional permission](LICENSE-EXCEPTION.txt) that lets the node firmware be combined with the
+Bluetooth and Wi-Fi libraries it needs. One of them, BTstack, is free for **non-commercial use
+only** on ESP32 boards (`docs/esp32.md`). Version 0.1.0 was released under the MIT licence.
+
+Third-party licences are listed with
 each release. The Windows installer bundles usbip-win2, which is BSD 2-Clause licensed; its
 notice and source link are in the installer and in [docs/packaging.md](docs/packaging.md).

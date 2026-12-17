@@ -1,0 +1,32 @@
+Blueteeth
+Copyright (c) 2026 The Blueteeth authors
+
+Blueteeth is free software: you can redistribute it and/or modify it under the
+terms of version 3 of the GNU General Public License as published by the Free
+Software Foundation, with the additional permission below. It is distributed
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. The licence's text is in the file LICENSE
+(LICENSE.txt in an installed copy).
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify the Blueteeth node firmware, or any covered work, by linking or
+combining it with any of the following (or a modified version of them), the
+licensors of Blueteeth grant you additional permission to convey the resulting
+work:
+
+  - BTstack, by BlueKitchen GmbH
+  - cyw43-driver, by George Robotics Pty Ltd, and the firmware for Infineon
+    (Cypress) wireless chips that comes with it
+  - the Raspberry Pi Pico SDK
+  - ESP-IDF, by Espressif Systems, including the libraries it ships only in
+    binary form
+
+Corresponding Source for a non-source form of such a combination need not
+include the source code for those parts. They stay under their own licences,
+which you must also follow. BTstack and cyw43-driver allow only
+non-commercial use, except with Raspberry Pi's chips, which Raspberry Pi has
+licensed them for.
+
+As section 7 says, you may remove this additional permission from your own
+copy.

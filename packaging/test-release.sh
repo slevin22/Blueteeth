@@ -75,7 +75,8 @@ record() {
 step "copying the source ($repo)"
 src="$work/src"
 mkdir -p "$src"
-parts=(service tray packaging protocol docs/brand docs/packaging.md firmware/signing)
+parts=(service tray packaging protocol docs/brand docs/packaging.md firmware/signing
+    LICENSE LICENSE-EXCEPTION.txt)
 if command -v git >/dev/null && git -C "$repo" -c safe.directory='*' rev-parse >/dev/null 2>&1; then
     # Tracked and new files, as git sees them (nothing ignored).
     (cd "$repo" && git -c safe.directory='*' ls-files -co --exclude-standard -z -- \

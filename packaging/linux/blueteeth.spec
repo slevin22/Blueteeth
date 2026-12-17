@@ -7,7 +7,7 @@ Name:           blueteeth
 Version:        %{blueteeth_version}
 Release:        1%{?dist}
 Summary:        %{blueteeth_summary}
-License:        MIT
+License:        GPL-3.0-only
 URL:            https://github.com/slevin22/Roam-BT
 # The package was called roambt, and roamba before that (docs/rename.md):
 # this one replaces them on upgrade.

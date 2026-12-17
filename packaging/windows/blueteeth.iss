@@ -84,6 +84,7 @@ Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an olde
 Source: "{#StageDir}\blueteeth-service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\blueteeth-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE-EXCEPTION.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\firmware\*"; DestDir: "{app}\firmware"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 #ifdef UsbipSetup

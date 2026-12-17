@@ -58,7 +58,7 @@ for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blue
     /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules /usr/lib/modules-load.d/blueteeth.conf \
     /usr/lib/udev/rules.d/70-blueteeth.rules /usr/share/applications/blueteeth.desktop \
     /etc/xdg/autostart/blueteeth-tray.desktop /usr/share/icons/hicolor/scalable/apps/blueteeth.svg \
-    /usr/share/licenses/blueteeth/LICENSE.txt /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES.txt; do
+    /usr/share/licenses/blueteeth/LICENSE.txt /usr/share/licenses/blueteeth/LICENSE-EXCEPTION.txt /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES.txt; do
     check "installed: $path" test -s "$path"
 done
 check "programs are executable" test -x /usr/bin/blueteeth-service -a -x /usr/bin/blueteeth-tray -a -x /usr/libexec/blueteeth/blueteeth-usbip

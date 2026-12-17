@@ -162,7 +162,8 @@ foreach ($crate in @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = '
     if (-not $ok) { throw "$($crate.Bin) didn't build; see $Logs\$($crate.Bin).log" }
     Copy-Item (Join-Path $Target "release\$($crate.Bin).exe") $Stage
 }
-Copy-Item (Join-Path $Repo 'packaging\LICENSE.txt') $Stage
+Copy-Item (Join-Path $Repo 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
+Copy-Item (Join-Path $Repo 'LICENSE-EXCEPTION.txt') $Stage
 $python = (Get-Command python3 -ErrorAction SilentlyContinue), (Get-Command python -ErrorAction SilentlyContinue) | Where-Object { $_ } | Select-Object -First 1
 if (-not $python) { throw 'Python 3 is needed for the third-party licence list' }
 $ok = Invoke-Logged (Join-Path $Logs 'licences.log') $Repo $python.Source @(
@@ -239,7 +240,28 @@ if ($SkipFirmware) {
             $MissingBoards += $folder
         }
     }
-    if (Test-Path $FirmwareOut) { Copy-Item -Recurse $FirmwareOut (Join-Path $Stage 'firmware') }
+    # The licences of the libraries built into the firmware go with it.
+    $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
+    $notices = [ordered]@{
+        'BTstack'                                     = "$sdk\lib\btstack\LICENSE"
+        'BTstack, on Raspberry Pi hardware'           = "$sdk\src\rp2_common\pico_btstack\LICENSE.RP"
+        'Raspberry Pi Pico SDK'                       = "$sdk\LICENSE.TXT"
+        'cyw43-driver (Pico)'                         = "$sdk\lib\cyw43-driver\LICENSE"
+        'cyw43-driver, on Raspberry Pi hardware'      = "$sdk\lib\cyw43-driver\LICENSE.RP"
+        'TinyUSB (Pico)'                              = "$sdk\lib\tinyusb\LICENSE"
+        'lwIP'                                        = "$sdk\lib\lwip\COPYING"
+        'Mbed TLS'                                    = "$sdk\lib\mbedtls\LICENSE"
+        'ESP-IDF (ESP32)'                             = "$IdfPath\LICENSE"
+    }
+    if (Test-Path $FirmwareOut) {
+        $text = @('Blueteeth node firmware: licences of the libraries built into it.', 'Blueteeth itself: GPL-3.0-only with an additional permission (LICENSE, LICENSE-EXCEPTION.txt).')
+        foreach ($name in $notices.Keys) {
+            if (-not (Test-Path $notices[$name])) { throw "no licence file for $($name): $($notices[$name])" }
+            $text += '', ('=' * 78), $name, ('=' * 78), '', [System.IO.File]::ReadAllText($notices[$name])
+        }
+        $text -join "`r`n" | Set-Content -Encoding utf8 (Join-Path $FirmwareOut 'THIRD-PARTY-LICENSES.txt')
+        Copy-Item -Recurse $FirmwareOut (Join-Path $Stage 'firmware')
+    }
 }
 
 # --- Installer ------------------------------------------------------------------------
@@ -261,13 +283,13 @@ if ($SkipInstaller) {
             "(SHA-256 $($lock.sha256)).",
             '',
             "Source code of this exact version: $($lock.source)",
-            "Licence: $($lock.licence), reproduced below. Blueteeth itself is MIT licensed.",
+            "Licence: $($lock.licence), reproduced below. Blueteeth itself is under the GNU GPL, version 3.",
             '',
             (Get-Content -Raw (Join-Path $Repo 'packaging\windows\usbip-win2-LICENSE.txt'))
         ) -join "`r`n"
         New-Item -ItemType Directory -Force (Join-Path $Stage 'usbip-win2') | Out-Null
         Set-Content -Encoding utf8 (Join-Path $Stage 'usbip-win2\NOTICE.txt') $notice
-        $shown = (Get-Content -Raw (Join-Path $Stage 'LICENSE.txt')) + "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + $notice
+        $shown = (Get-Content -Raw (Join-Path $Stage 'LICENSE-EXCEPTION.txt')) + "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + (Get-Content -Raw (Join-Path $Stage 'LICENSE.txt')) + "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + $notice
         Set-Content -Encoding utf8 (Join-Path $Stage 'LICENSE-installer.txt') $shown
 
         # The installer's usbip-win2 logic, unit-tested (installs nothing).

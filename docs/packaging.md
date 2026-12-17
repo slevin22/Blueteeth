@@ -68,10 +68,11 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
     else uses it.
   - *Licence*: usbip-win2 is **BSD 2-Clause** (its `LICENSE.txt` at the tag; earlier notes here
     said GPL-3.0, which was wrong). That allows redistributing the binary if its copyright notice,
-    conditions and disclaimer go with it. The installer's licence page shows Blueteeth's MIT licence,
+    conditions and disclaimer go with it. The installer's licence page shows Blueteeth's licence (GPL 3.0),
     then a notice naming the bundled version, its download URL and hash, its source at
     <https://github.com/vadimgrn/usbip-win2/tree/v.0.9.8.1>, and its licence text. The same notice
-    is installed as `{app}\usbip-win2\NOTICE.txt`. Blueteeth stays MIT.
+    is installed as `{app}\usbip-win2\NOTICE.txt`. The two are
+    separate programs in one installer, so each keeps its own licence.
   - *Tests*: `packaging/windows/tests/usbip-win2-test.iss` unit-tests the shared logic in
     `usbip-win2.isi` (version comparison, what is offered, the switches, how a run is judged, the
     hash check, that `ShellExec` returns the exit code). It's a setup whose `InitializeSetup` runs
@@ -115,7 +116,7 @@ and the distribution's own tools compute the library dependencies.
 | `blueteeth-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
 | brand mark | `/usr/share/icons/hicolor/scalable/apps/blueteeth.svg` | |
 | firmware | `/usr/share/blueteeth/firmware/<board>/` | as on Windows |
-| `LICENSE.txt`, `THIRD-PARTY-LICENSES.txt` | `/usr/share/licenses/blueteeth/` | MIT, and every crate built in with its licence files (`packaging/third-party-licenses.py`) |
+| `LICENSE.txt`, `LICENSE-EXCEPTION.txt`, `THIRD-PARTY-LICENSES.txt`, `THIRD-PARTY-LICENSES-firmware.txt` | `/usr/share/licenses/blueteeth/` | GPL 3.0 and its additional permission for the firmware, the firmware's libraries, and every crate built in with its licence files (`packaging/third-party-licenses.py`) |
 
 Dependencies: `usbip` (Debian, Fedora) or `linux-tools-generic` (Ubuntu, which has no `usbip`
 package), `polkitd`/`polkit`, `systemd`, `kmod`; recommended `libnotify-bin`/`libnotify` (for
