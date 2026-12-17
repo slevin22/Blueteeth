@@ -35,9 +35,15 @@ enum {
     HID_LE_NAME_MAX = 68,
 
     // Scan continuously (window == interval), in 0.625 ms units:
-    // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10).
+    // 48 = 30 ms (Core 5.3, Vol 4, Part E, 7.8.10). The ESP32's controller
+    // can't keep a new link alive under a continuous scan (it timed out
+    // right after encrypting), so there it scans 30 ms of every 100 ms.
+#if ROAMBT_ESP32
+    HID_LE_SCAN_INTERVAL = 160,
+#else
     HID_LE_SCAN_INTERVAL = 48,
-    HID_LE_SCAN_WINDOW   = 48,
+#endif
+    HID_LE_SCAN_WINDOW = 48,
     HID_LE_SCAN_ACTIVE   = 1, // active, so scans also get names from scan responses
     HID_LE_SCAN_FILTER   = 0, // accept all advertisements
 
@@ -354,9 +360,11 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
     // Interval in 1.25 ms units (Core 5.3, Vol 4, Part E, 7.7.65.1): how
     // often the device may send, so it bounds the report rate.
     uint16_t interval = gap_subevent_le_connection_complete_get_conn_interval(packet);
-    printf("[le] %s: connected, interval %u.%02u ms, latency %u\n", bd_addr_to_str(address),
-           (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
-           (unsigned)gap_subevent_le_connection_complete_get_conn_latency(packet));
+    printf("[le] %s: connected, interval %u.%02u ms, latency %u, timeout %u ms\n",
+           bd_addr_to_str(address), (unsigned)(interval * 125 / 100),
+           (unsigned)(interval * 125 % 100),
+           (unsigned)gap_subevent_le_connection_complete_get_conn_latency(packet),
+           (unsigned)gap_subevent_le_connection_complete_get_supervision_timeout(packet) * 10);
 
     if (link != NULL) {
         pairing_connected(address, handle);
@@ -383,8 +391,11 @@ static void hid_le_on_connection_update(const uint8_t *packet)
     }
     // Devices often ask for a different interval just after connecting.
     uint16_t interval = hci_subevent_le_connection_update_complete_get_conn_interval(packet);
-    printf("[le] %s: interval now %u.%02u ms (status 0x%02x)\n", bd_addr_to_str(link->address),
-           (unsigned)(interval * 125 / 100), (unsigned)(interval * 125 % 100),
+    printf("[le] %s: interval now %u.%02u ms, latency %u, timeout %u ms (status 0x%02x)\n",
+           bd_addr_to_str(link->address), (unsigned)(interval * 125 / 100),
+           (unsigned)(interval * 125 % 100),
+           (unsigned)hci_subevent_le_connection_update_complete_get_conn_latency(packet),
+           (unsigned)hci_subevent_le_connection_update_complete_get_supervision_timeout(packet) * 10,
            hci_subevent_le_connection_update_complete_get_status(packet));
 }
 
@@ -847,6 +858,11 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 
 void hid_le_init(void)
 {
+#if ROAMBT_ESP32
+    // BTstack's defaults, but a 2 s supervision timeout instead of 720 ms:
+    // the ESP32 shares its radio with Wi-Fi and can go quiet for longer.
+    gap_set_connection_parameters(0x0060, 0x0030, 0x0008, 0x0018, 4, 200, 0, 0);
+#endif
     hids_client_init(hid_le_descriptors, sizeof hid_le_descriptors);
     device_information_service_client_init();
 

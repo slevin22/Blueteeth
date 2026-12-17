@@ -10,7 +10,7 @@ So far one board is built: the **M5Stack ATOM U**. Other ESP32 boards need a sma
 each (see Other boards). How the port came about, and the radio measurements, are in
 `docs/research/esp32-test.md`.
 
-## What's been checked (2026-12-16, firmware 0.11.26, ATOM U)
+## What's been checked (2026-12-17, firmware 0.11.29, ATOM U)
 
 | | |
 |---|---|
@@ -20,7 +20,7 @@ each (see Other boards). How the port came about, and the radio measurements, ar
 | Update from the window over USB, signed, restart, kept | yes: 1 MB in 2.5 minutes |
 | First flash from the Firmware page (ROM loader) | yes: 2 minutes; pairings and settings kept |
 | Wi-Fi scan from the window | yes; joining was checked on the test firmware |
-| A controller relayed to the PC | an LE controller paired and played on the test firmware; **not yet on the node firmware** |
+| A controller relayed to the PC | an LE controller paired and played on the test firmware. On the node firmware up to 0.11.28 an Xbox controller connected and then dropped about a second after encrypting, every time; 0.11.29 scans less (below) and **hasn't been tried with a controller yet** |
 | Classic controllers (PlayStation, Switch) | **not yet** |
 | Running over Wi-Fi only, update over Wi-Fi | **not yet** |
 
@@ -57,7 +57,7 @@ PSRAM (WROVER) is not used, so it neither helps nor hurts.
   to 8 devices at once, but more than one at once hasn't been tried.
 - **One radio for Wi-Fi and Bluetooth.** As on the Pico, but the ESP32 squeezes Wi-Fi harder:
   with a controller connected and Wi-Fi under heavy load, some reports came 50–100 ms late.
-  On USB the Wi-Fi radio is idle, so this matters only for nodes on Wi-Fi.
+  On USB the Wi-Fi radio is off, so this matters only for nodes on Wi-Fi.
 - **The link over USB is a serial port**, through the board's USB-serial chip: 115200 baud on
   the ATOM U, so about 11 KB/s. Plenty for controllers; an update over USB takes about
   2.5 minutes. FTDI chips also hold small packets for up to 16 ms; the node pads each frame to
@@ -68,6 +68,15 @@ PSRAM (WROVER) is not used, so it neither helps nor hurts.
 - **The shared address** is set as the ESP32's radio starts: when the window gives a node the
   shared address, its Bluetooth restarts (as on a Pico), and if the radio still reports the
   old address, the whole node restarts once.
+- **Scanning while connected.** A node keeps scanning for Bluetooth devices while it has
+  some connected, to measure signal for choosing rooms. A Pico scans continuously; the ESP32
+  lost every new LE link that way, so it scans 30 ms of every 100 ms. Room choice still sees
+  a controller's adverts when it wakes, a little more slowly.
+- **Wi-Fi radio off when not used.** With no network set (a node on USB), the ESP32's Wi-Fi
+  radio is off, so Bluetooth has the whole radio; it comes on to scan or join and for the
+  setup network.
+- **Link timeout.** The ESP32 asks for a 2 s LE supervision timeout instead of BTstack's
+  720 ms, so a busy radio doesn't drop a device as quickly.
 - **LE connection speed.** Some controllers' own request for a 7.5 ms interval never completes
   on the ESP32's controller, so the node asks for it itself once a controller's HID is up.
 - **The status light** is whatever the board has: on the ATOM U an RGB LED, with the same

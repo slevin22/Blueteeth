@@ -74,6 +74,7 @@ static btstack_timer_source_t wifi_timer;
 static bool                   wifi_scanning;
 static bool                   wifi_paused;
 static bool                   wifi_ap_on;
+static bool                   wifi_radio_on; // esp_wifi_start'ed
 static uint32_t               wifi_up_ms;
 static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
 static int                    wifi_seen_count;
@@ -109,6 +110,38 @@ static const char *wifi_status_text(int status)
     }
 }
 
+// The radio is shared with Bluetooth: started only while a network is set,
+// a scan runs or the setup network is up, so a node on USB with no Wi-Fi
+// gives Bluetooth all of it (a started, idle Wi-Fi radio made new LE links
+// time out on the ATOM U).
+static void wifi_radio(bool on)
+{
+    if (on == wifi_radio_on) {
+        return;
+    }
+    if (on) {
+        esp_err_t err = esp_wifi_start();
+        if (err != ESP_OK) {
+            printf("[wifi] can't start the radio (%s)\n", esp_err_to_name(err));
+            return;
+        }
+        // Power saving adds tens of ms of latency (gui-plan §5.6: off).
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        printf("[wifi] radio on\n");
+    } else {
+        esp_wifi_stop();
+        wifi_event_status = CYW43_LINK_DOWN;
+        printf("[wifi] radio off (not needed)\n");
+    }
+    wifi_radio_on = on;
+}
+
+// The radio on if anything needs it, else off.
+static void wifi_radio_settle(void)
+{
+    wifi_radio(wifi_configured || wifi_scanning || wifi_ap_on);
+}
+
 static void wifi_leave(void)
 {
     esp_wifi_disconnect();
@@ -135,6 +168,7 @@ static void wifi_join(void)
     bool secured                   = network.password_length > 0;
     memset(&network, 0, sizeof network);
     wifi_configured = true;
+    wifi_radio(true);
 
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
     memset(&config, 0, sizeof config);
@@ -264,6 +298,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         tunnel_node_wifi_scan_done(ok);
         node_page_scan_done(ok);
         wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // resume joining
+        wifi_radio_settle();
     }
     if (wifi_configured && !wifi_scanning && !wifi_paused) {
         int      status = wifi_event_status;
@@ -328,9 +363,7 @@ void wifi_init(void)
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_on_event, NULL);
     esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, wifi_on_event, NULL);
     esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_start();
-    esp_wifi_set_ps(WIFI_PS_NONE);
-    wifi_join();
+    wifi_join(); // starts the radio if a network is set
     btstack_run_loop_set_timer_handler(&wifi_timer, &wifi_on_timer);
     btstack_run_loop_set_timer(&wifi_timer, WIFI_CHECK_MS);
     btstack_run_loop_add_timer(&wifi_timer);
@@ -392,6 +425,7 @@ void wifi_forget(void)
     wifi_configured  = false;
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_ssid[0]     = '\0';
+    wifi_radio_settle();
     tunnel_node_wifi_changed();
 }
 
@@ -400,6 +434,7 @@ bool wifi_scan_start(void)
     if (wifi_scanning) {
         return true;
     }
+    wifi_radio(true);
     if (wifi_event_status != CYW43_LINK_UP) {
         wifi_leave(); // a join in progress blocks scanning
     }
@@ -407,6 +442,7 @@ bool wifi_scan_start(void)
     esp_err_t err        = esp_wifi_scan_start(NULL, false);
     if (err != ESP_OK) {
         printf("[wifi] can't start a scan (%s)\n", esp_err_to_name(err));
+        wifi_radio_settle();
         return false;
     }
     wifi_scanning = true;
@@ -487,6 +523,7 @@ bool wifi_ap_start(const char *ssid)
         return false;
     }
     wifi_ap_on = true;
+    wifi_radio(true);
     return true;
 }
 
@@ -496,6 +533,7 @@ void wifi_ap_stop(void)
         esp_wifi_set_mode(WIFI_MODE_STA);
         wifi_ap_on = false;
     }
+    wifi_radio_settle();
     netif_set_default(esp_netif_get_netif_impl(wifi_sta));
 }
 
