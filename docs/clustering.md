@@ -1,6 +1,6 @@
 # Blueteeth clusters — design (2026-12-17), draft for the owner
 
-**Status: draft, not approved, nothing built.** Replaces the main/joined model of
+**Status: design, owner's choices made 2026-12-17 (below); nothing built.** Replaces the main/joined model of
 `docs/multi-computer.md` (built 2026-12-16) with true peers, as the owner chose on 2026-12-17:
 any computer can hold nodes, every computer's window manages everything, and when a computer
 goes away the others carry on without it. Also in scope: clearer joining steps, and the bug
@@ -47,9 +47,9 @@ Nothing new is needed in the firmware:
 - Removing a computer deletes its link keys everywhere. It still has copies of the node keys,
   so the window offers to give every node a new key (needs each node on USB once, as today's
   `NET_SETUP`) and says so plainly.
-- Security cost of true peers: **every member holds every secret**, so taking over any one
-  computer gives the whole cluster. That is the price of "any computer can take over"; today
-  only the main has them.
+- Security cost of true peers, accepted by the owner (2026-12-17): **every member holds every
+  secret**, so taking over any one computer gives the whole cluster. That is the price of "any
+  computer can take over"; today only the main has them.
 
 ## Links between computers
 
@@ -80,25 +80,21 @@ Nothing new is needed in the firmware:
   USB) go to the node's holder, which runs them; the window shows the result as today.
 - Player numbers stay per computer (each runs its own slot table).
 
-## Signing node updates (open question 1)
+## Signing node updates (decided: shared)
 
-The nodes trust one signing key, built into their firmware. Two ways to let any computer
-update them:
+The nodes trust one signing key, built into their firmware. The owner chose (2026-12-17) to
+**share it with every member**, like the other cluster secrets, so any computer can update
+nodes on its own. Cost, accepted: any member taken over can sign firmware the nodes accept.
+The key is copied to a new member when it joins; a member that leaves or is removed keeps its
+copy, so the window says that a new key means rebuilding the firmware and flashing every node
+over USB once.
 
-- **A. Share the signing key** with every member, like the other secrets. Any computer can
-  update nodes on its own. Same cost as above: any member taken over can sign firmware.
-- **B. Keep the key on one computer**, which signs on request for the others (the signature is
-  over the image's version, size and hash, so only those travel). Updates then need that
-  computer on.
+## Where a node lives (decided: optional home)
 
-Recommended: **B** to start; moving the key later is a copy.
-
-## Where a node lives (open question 2)
-
-A node stays with whichever computer it reached until that link breaks. Optionally each node
-can have a **home** computer: when the home computer is back, the computer holding the node
-stops beaconing for it and closes its link, so it moves home within about 15 s (its devices
-pause for that long). Without a home, nodes stay where they are.
+Each node can have a **home** computer (owner, 2026-12-17). With a home set: when the home
+computer is back, the computer holding the node stops beaconing for it and closes its link, so
+the node moves home within about 15 s (its devices pause for that long). With no home set, any
+computer is fine: the node stays with whichever computer it reached until that link breaks.
 
 ## Window
 
@@ -131,5 +127,5 @@ client would be a member that holds no nodes and shows a smaller window).
 3. Secrets in the cluster: joining v3 (copies secrets), every member beacons for every node,
    node failover tested with a real Wi-Fi node by switching its holder off.
 4. Window: cluster-wide views, requests forwarded to holders, joining steps, the offline fix.
-5. Migration from main/joined; signing as decided; node homes if wanted.
+5. Migration from main/joined; the signing key shared with members; node homes.
 6. Security review of the whole (join v3, secrets copy, forwarded requests).
