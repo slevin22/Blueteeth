@@ -209,6 +209,11 @@ carry that service's characteristics: input 0x05 is the common state
 notification, input 0x06 a command response; output 0x01 is written to the
 vibration characteristic and output 0x02 to the command characteristic, as
 given. `GET_REPORT` answers "no such report". See `firmware/src/switch2.h`.
+A node connects one that `PAIR` named, or whose advert carries the shared Bluetooth address.
+Anyone in range can read that address and advertise it, so the service takes a Switch 2
+controller only if it was paired from the window before: it doesn't choose a node for any other
+(`ADV_SEEN` kind 2), and answers its `DEV_CONNECTED` with `DEV_DROP`. These controllers have no
+keys, so one that copies a paired controller's own address can't be told apart from it.
 
 **`DEV_DISCONNECTED`** (node → service): the device is gone.
 
@@ -964,11 +969,11 @@ least **10 s** (since it was last connected, or since start-up), checks each dat
    the same timestamp, its nonce is a different one. The node keeps the last accepted
    timestamp and nonce in RAM, and in flash with every address it stores, so beacons from
    before the last move are refused after a restart too. A `NET_SETUP` forgets them (the next
-   service's clock may be behind). From firmware 0.11.12, when the last accepted beacon was
-   accepted since the node started, a beacon dated more than a day (86400 s) plus the time
-   since then ahead of it is refused too, so a beacon dated far ahead (made with a stolen key)
-   can't make every genuine one stale. A node that accepted such a beacon anyway (after a
-   restart, or before 0.11.12) is cleared by a `NET_SETUP` over USB.
+   service's clock may be behind). There is no limit on how far ahead a beacon is dated. (Firmware
+   0.11.12 to 0.11.36 refused one dated more than a day ahead of the last; an old beacon replayed
+   just after a restart then kept the genuine ones out for as long as it was old.) A beacon dated
+   far ahead can only be made with a stolen key, and the `NET_SETUP` that replaces the key
+   forgets it.
 4. The node checks at most 256 well-formed datagrams a second (exactly 39 bytes, passing rule
    1), and at most 16 a second from any one source address; the rest are dropped unchecked.
    Malformed datagrams cost nothing and don't count (firmware 0.11.11: 16 datagrams a second,

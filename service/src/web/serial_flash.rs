@@ -30,14 +30,12 @@ use serde_json::{json, Value};
 use super::Shared;
 use crate::esp_rom::{self, Progress};
 use crate::firmware::{self, version_text, Board, ESP32};
-use crate::tunnel::link::{self, ProbeBackoff};
+use crate::tunnel::link::ProbeBackoff;
 
 /// How long a fresh node has to answer on its port after a flash.
 const NODE_WAIT: Duration = Duration::from_secs(40);
 /// How long the port is tried before giving up (the scan may hold it).
 const OPEN_WAIT: Duration = Duration::from_secs(8);
-/// How long a list of ports is reused.
-const LIST_AGE: Duration = Duration::from_secs(2);
 
 /// Where a flash is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,11 +83,22 @@ pub struct SerialJob {
     pub serial: Option<String>,
 }
 
+/// What the node scan found on a port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// A node answered.
+    Node,
+    /// Opened, and nothing answered as a node.
+    Silent,
+    /// It couldn't be opened.
+    Busy,
+}
+
 /// The serial ports, the nodes on them, and the flash of one.
 #[derive(Debug, Default)]
 pub struct SerialPorts {
-    /// Ports that could hold an ESP32 board, and when they were listed.
-    listed: Option<(Instant, Vec<String>)>,
+    /// Ports that could hold an ESP32 board, as last listed.
+    listed: Vec<String>,
     /// Port → the node running on it.
     nodes: HashMap<String, String>,
     /// Ports that didn't answer as a node.
@@ -110,13 +119,20 @@ impl SerialPorts {
         !flashing && (!found || self.probes.due(port, now))
     }
 
-    /// The node scan's answer from `port`: whether a node answered.
-    pub fn probed(&mut self, port: &str, answered: bool, now: Instant) {
-        if answered {
-            self.probes.forget(port);
-        } else {
-            self.probes.failed(port, now);
+    /// The node scan's answer from `port`.
+    pub fn probed(&mut self, port: &str, probe: Probe, now: Instant) {
+        match probe {
+            Probe::Node => self.probes.answered(port),
+            Probe::Silent => self.probes.failed(port, now),
+            Probe::Busy => self.probes.busy(port, now),
         }
+    }
+
+    /// The USB-serial ports there are now, from the node scan. Kept here, so
+    /// nothing that holds the settings waits for a driver to list them.
+    pub fn set_listed(&mut self, ports: Vec<String>) {
+        self.probes.listed(&ports);
+        self.listed = ports;
     }
 
     fn running(&self) -> bool {
@@ -126,18 +142,6 @@ impl SerialPorts {
                 SerialStep::Connecting | SerialStep::Writing | SerialStep::WaitingForNode
             )
         })
-    }
-
-    /// The ports (listed at most every [`LIST_AGE`]).
-    fn ports(&mut self, now: Instant) -> Vec<String> {
-        match &self.listed {
-            Some((at, ports)) if now.duration_since(*at) < LIST_AGE => ports.clone(),
-            _ => {
-                let ports = link::node_serial_ports();
-                self.listed = Some((now, ports.clone()));
-                ports
-            }
-        }
     }
 
     fn job_json(&self) -> Value {
@@ -191,13 +195,12 @@ impl Shared {
     /// The settings are locked by the caller: `config` is them.
     pub fn decorate_serial(&self, state: &mut Value, config: &super::settings::Config) {
         let configured = super::configured_firmware_path(config);
-        let now = Instant::now();
         let (ports, job) = {
-            let mut serial = self.serial_ports();
+            let serial = self.serial_ports();
             let ports: Vec<Value> = serial
-                .ports(now)
-                .into_iter()
-                .map(|port| json!({ "port": port, "node": serial.nodes.get(&port) }))
+                .listed
+                .iter()
+                .map(|port| json!({ "port": port, "node": serial.nodes.get(port) }))
                 .collect();
             (ports, serial.job_json())
         };
@@ -242,7 +245,7 @@ pub fn start_serial_flash_request(
 /// thread. Returns the version.
 ///
 /// # Errors
-/// Why it wasn't started: a port that isn't one of [`link::node_serial_ports`],
+/// Why it wasn't started: a port that isn't a listed USB-serial one,
 /// one running a node, a flash under way, or no firmware.
 pub fn start_serial_flash(
     shared: &Arc<Shared>,
@@ -259,7 +262,7 @@ pub fn start_serial_flash(
     let files = esp_rom::load_build(&folder).map_err(|e| e.to_string())?;
     {
         let mut serial = shared.serial_ports();
-        if !serial.ports(Instant::now()).iter().any(|p| p == port) {
+        if !serial.listed.iter().any(|p| p == port) {
             return Err(format!("{port} isn't a USB-serial port Roam BT can flash"));
         }
         if let Some(node) = serial.nodes.get(port) {
@@ -362,13 +365,13 @@ mod tests {
         let now = Instant::now();
         let mut serial = SerialPorts::default();
         assert!(serial.may_probe("COM9", true, now));
-        serial.probed("COM9", false, now);
+        serial.probed("COM9", Probe::Silent, now);
         assert!(!serial.may_probe("COM9", true, now), "waits its turn");
         assert!(
             serial.may_probe("COM9", false, now),
             "listed by hand: every scan"
         );
-        serial.probed("COM9", true, now);
+        serial.probed("COM9", Probe::Node, now);
         assert!(serial.may_probe("COM9", true, now));
         serial.job = Some(SerialJob {
             port: "COM9".into(),

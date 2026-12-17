@@ -292,22 +292,19 @@ static void test_replay(void)
     CHECK(!beacon_fresh(&last, &other_nonce));
 }
 
-static void test_too_far_ahead(void)
+// An old beacon replayed to a node that has accepted none since it started
+// must not keep the genuine ones out, however much newer they are.
+static void test_old_replay_gives_way(void)
 {
     beacon_replay_t last;
     memset(&last, 0, sizeof last);
-    beacon_t far = {.timestamp = 1000 + 200000, .nonce = {1}};
-    CHECK(beacon_not_too_far_ahead(&last, &far, 86400)); // nothing accepted yet
-    beacon_t first = {.timestamp = 1000, .nonce = {2}};
-    beacon_accept(&last, &first);
-    CHECK(!beacon_not_too_far_ahead(&last, &far, 86400));
-    beacon_t day = {.timestamp = 1000 + 86400, .nonce = {3}};
-    CHECK(beacon_not_too_far_ahead(&last, &day, 86400));
-    beacon_t past = {.timestamp = 10, .nonce = {4}};
-    CHECK(beacon_not_too_far_ahead(&last, &past, 86400)); // rule 3's own check refuses it
-    last.timestamp = 0xFFFFFF00u;
-    beacon_t top = {.timestamp = 0xFFFFFFFFu, .nonce = {5}};
-    CHECK(beacon_not_too_far_ahead(&last, &top, 86400));
+    beacon_t old = {.timestamp = 1000, .nonce = {1}};
+    CHECK(beacon_fresh(&last, &old));
+    beacon_accept(&last, &old);
+    beacon_t genuine = {.timestamp = 1000 + 90 * 86400, .nonce = {2}};
+    CHECK(beacon_fresh(&last, &genuine));
+    beacon_accept(&last, &genuine);
+    CHECK(!beacon_fresh(&last, &old));
 }
 
 static void test_parse_rejects_null_and_sizes(void)
@@ -324,7 +321,7 @@ int main(void)
     RUN_TEST(test_sha256_known_answers);
     RUN_TEST(test_vectors);
     RUN_TEST(test_replay);
-    RUN_TEST(test_too_far_ahead);
+    RUN_TEST(test_old_replay_gives_way);
     RUN_TEST(test_parse_rejects_null_and_sizes);
     return test_harness_summary();
 }

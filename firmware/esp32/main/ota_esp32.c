@@ -215,6 +215,22 @@ void ota_service_reached(void)
     }
 }
 
+// Gives up an update being received. Nothing is selected to boot until one is
+// complete, so the running image stays.
+static void ota_drop(void)
+{
+    if (ota_active) {
+        printf("[ota] unfinished update dropped at %lu bytes\n", (unsigned long)ota_next);
+        esp_ota_abort(ota_handle);
+        ota_active = false;
+    }
+}
+
+void ota_session_started(void)
+{
+    ota_drop();
+}
+
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
 {
     uint8_t status = OTA_READY_OK;
@@ -223,9 +239,10 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
         printf("[ota] update refused: not signed\n");
     } else if (length != OTA_BEGIN_SIZE && length != OTA_BEGIN_FLAGS_SIZE) {
         status = OTA_READY_BAD;
-    } else if (ota_written || ota_active || (ota_trial && !ota_confirmed)) {
+    } else if (ota_written || (ota_trial && !ota_confirmed)) {
         status = OTA_READY_BUSY;
     } else {
+        ota_drop(); // one whose link went away: a new BEGIN starts over
         ota_target = esp_ota_get_next_update_partition(NULL);
         if (ota_target == NULL) {
             status = OTA_READY_NO_TABLE;

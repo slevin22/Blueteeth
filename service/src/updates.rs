@@ -1,8 +1,7 @@
 //! Looking for new versions of Roam BT itself (docs/releases.md).
 //!
-//! While `general.check_updates` is on and `advanced.update_url` is set,
-//! the service fetches a small JSON manifest from that HTTPS address once
-//! a day ([`Checker`]):
+//! While `general.check_updates` is on, the service fetches a small JSON manifest over HTTPS once a day, from
+//! `advanced.update_url` or, if that's empty, [`DEFAULT_URL`] ([`Checker`]):
 //!
 //! ```json
 //! {"version": "0.2.0", "notes_url": "https://…", "service_sha256": "<64 hex>",
@@ -44,10 +43,17 @@ use crate::signing::{self, SigningKey};
 /// signed, and older versions checking new ones, depend on it.
 pub const MESSAGE_TAG: &str = "roamba-release-v1";
 
+/// Where Roam BT's own releases are, used while `advanced.update_url` is
+/// empty. GitHub answers 404 while the repository is private; the check
+/// then just tries again later.
+pub const DEFAULT_URL: &str =
+    "https://github.com/slevin22/Roam-BT/releases/latest/download/release-manifest.json";
+
 /// How often a manifest is fetched while checking is on.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// After a failed fetch, how long until the next try.
+/// After a failed fetch, how long until the next try; twice as long after
+/// each failure in a row, up to [`CHECK_EVERY`].
 pub const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Largest manifest read.
@@ -118,6 +124,8 @@ struct Inner {
     status: Status,
     /// The address last tried, when, and whether it worked.
     last: Option<(String, Instant, bool)>,
+    /// Failures in a row.
+    failures: u32,
 }
 
 // =============================================================================
@@ -220,6 +228,17 @@ pub fn url_ok(url: &str) -> bool {
             && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
 
+/// The address to look at for the `advanced.update_url` setting: that, or
+/// [`DEFAULT_URL`] if it's empty.
+#[must_use]
+pub fn address(setting: &str) -> &str {
+    if setting.is_empty() {
+        DEFAULT_URL
+    } else {
+        setting
+    }
+}
+
 /// The release keys: the one the build embeds and this PC's own, those
 /// that parse.
 #[must_use]
@@ -264,13 +283,22 @@ impl Checker {
             let mut inner = self.inner();
             inner.status = Status::default();
             inner.last = None;
+            inner.failures = 0;
             return false;
         }
-        let due = match &self.inner().last {
-            None => true,
-            Some((last_url, at, worked)) => {
-                let wait = if *worked { CHECK_EVERY } else { RETRY_AFTER };
-                last_url != url || now.saturating_duration_since(*at) >= wait
+        let due = {
+            let inner = self.inner();
+            let retry = RETRY_AFTER * (1 << inner.failures.saturating_sub(1).min(5));
+            match &inner.last {
+                None => true,
+                Some((last_url, at, worked)) => {
+                    let wait = if *worked {
+                        CHECK_EVERY
+                    } else {
+                        retry.min(CHECK_EVERY)
+                    };
+                    last_url != url || now.saturating_duration_since(*at) >= wait
+                }
             }
         };
         if !due {
@@ -293,11 +321,19 @@ impl Checker {
                     checked: Some(SystemTime::now()),
                     error: None,
                 };
+                inner.failures = 0;
                 inner.last = Some((url.to_owned(), now, true));
             }
             Err(error) => {
-                log::warn!("updates: couldn't check {url}: {error}");
+                // Said once for each reason: being offline, or no release
+                // there yet, isn't a problem with Roam BT.
+                if inner.status.error.as_ref() == Some(&error) {
+                    log::debug!("updates: still couldn't check {url}: {error}");
+                } else {
+                    log::info!("updates: couldn't check {url}: {error}; tries again by itself");
+                }
                 inner.status.error = Some(error);
+                inner.failures = inner.failures.saturating_add(1);
                 inner.last = Some((url.to_owned(), now, false));
             }
         }
@@ -380,7 +416,7 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(tls)
         .https_only(true)
-        .max_redirects(3)
+        .max_redirects(5)
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent(format!("roambt-service/{VERSION}"))
         .build()
@@ -625,6 +661,29 @@ mod tests {
             down
         ));
         assert!(checker.tick(true, "https://c.example/m", now + RETRY_AFTER, down));
+        // Then after two, four … hours, at most a day; what's known stays.
+        let hour = RETRY_AFTER;
+        assert!(!checker.tick(true, "https://c.example/m", now + 2 * hour, down));
+        let mut at = now + 3 * hour;
+        assert!(checker.tick(true, "https://c.example/m", at, down));
+        for _ in 0..40 {
+            at += CHECK_EVERY;
+            assert!(checker.tick(true, "https://c.example/m", at, down));
+        }
+        assert!(!checker.tick(true, "https://c.example/m", at + CHECK_EVERY / 2, down));
+        // Back again: a day until the next, as if nothing happened.
+        let back = signed("99.0.0");
+        at += CHECK_EVERY;
+        assert!(checker.tick(true, "https://c.example/m", at, |_: &str| Ok(back.clone())));
+        assert_eq!(checker.status().error, None);
+        assert!(checker.status().available.is_some());
+        at += CHECK_EVERY;
+        assert!(checker.tick(true, "https://c.example/m", at, down));
+        assert!(checker.status().available.is_some(), "still known offline");
+        assert!(checker.tick(true, "https://c.example/m", at + hour, down));
+        assert!(url_ok(DEFAULT_URL));
+        assert_eq!(address(""), DEFAULT_URL);
+        assert_eq!(address("https://c.example/m"), "https://c.example/m");
         assert_eq!(checker.json(true)["error"], "connection refused");
     }
 

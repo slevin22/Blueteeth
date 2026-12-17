@@ -343,6 +343,11 @@ static bool ota_version_allowed(const uint8_t version[3], bool older)
     return fw_version_allowed(version, ota_running_version, stored ? minimum : NULL, older);
 }
 
+void ota_session_started(void)
+{
+    ota_active = false;
+}
+
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
 {
     uint8_t status = OTA_READY_OK;

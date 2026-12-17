@@ -111,9 +111,8 @@ the `.rpm` obsoletes it.
 
 ## Update check
 
-`advanced.update_url` stays empty by default. The GitHub address,
-`https://github.com/slevin22/Roam-BT/releases/latest/download/release-manifest.json`, only works
-while the repository is public (see `docs/releases.md`).
+An empty `advanced.update_url` means Roam BT's own releases on GitHub, which only answer while the
+repository is public (see `docs/releases.md`).
 
 ## Tests
 

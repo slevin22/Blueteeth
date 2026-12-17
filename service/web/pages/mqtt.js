@@ -4,7 +4,7 @@
 // last error come from GET /mqtt, asked every few seconds while this section is open. Only on this PC: phones and
 // tablets can't reach /mqtt.
 import { store, patchSettings, emit, LAN, ONLY_HERE, mqttGet, mqttSend } from '../api.js';
-import { h, group, field, row, hhmm, notice } from '../dom.js';
+import { h, group, field, row, hhmm, notice, badInput, inputNote } from '../dom.js';
 
 const onOff = [[true, 'On'], [false, 'Off']];
 const POLL_MS = 3000;
@@ -61,7 +61,7 @@ function passwordRow(v) {
   if (LAN) return row({ label: 'Password', control: h('span', { class: 'muted' }, ONLY_HERE), hint: 'Set on this PC.' });
   const has = v && v.password;
   const now = has === 'set' ? 'A password is saved for this broker.'
-    : has === 'other_broker' ? 'The saved password was for another broker, user name or port, so it isn’t sent. Enter it again.'
+    : has === 'other_broker' ? 'The saved password was for another broker, user name or port, or for TLS, so it isn’t sent. Enter it again.'
       : 'None saved.';
   const u = ui();
   return row({ label: 'Password', forId: 'mq-pw',
@@ -85,7 +85,7 @@ export function mqttRows(set) {
     row({ label: 'Broker address', forId: 'mq-host', hint: 'Its host name or IP address, such as homeassistant.local or 192.168.1.10.',
       control: field({ id: 'mq-host', mono: true, value: m.host, label: 'Broker address', width: 220, placeholder: 'homeassistant.local', onCommit: (x) => p({ host: x.trim() }) }) }),
     row({ label: 'Port', forId: 'mq-port', hint: '1883, or 8883 with TLS.',
-      control: field({ id: 'mq-port', mono: true, type: 'number', min: 1, max: 65535, value: m.port, label: 'Port', width: 100, onCommit: (x) => { const n = num(x); if (n >= 1 && n <= 65535) p({ port: n }); else emit(); } }) }),
+      control: h('div', null, field({ id: 'mq-port', mono: true, type: 'number', min: 1, max: 65535, value: m.port, label: 'Port', width: 100, onCommit: (x) => { const n = num(x); if (!badInput(store.ui.portErr, 'mqtt', x.trim() !== '' && n >= 1 && n <= 65535, 'Use a number from 1 to 65535.')) p({ port: n }); else emit(); } }), inputNote(store.ui.portErr, 'mqtt')) }),
     row({ label: 'TLS', control: group({ label: 'TLS', value: !!m.tls, onPick: (x) => p(Object.assign({ tls: x }, x && m.port === 1883 ? { port: 8883 } : !x && m.port === 8883 ? { port: 1883 } : {})), options: onOff }),
       hint: 'Encrypts the connection and checks the broker’s certificate against the ones this PC trusts, or a CA file you give.' }),
     m.tls ? row({ label: 'CA file', forId: 'mq-ca', hint: 'Only for a broker with its own certificate authority: its PEM file on this PC. Empty trusts the certificates Windows trusts.',

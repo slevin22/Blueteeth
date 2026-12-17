@@ -104,6 +104,8 @@ else
 fi
 check "desktop entries are valid" desktop-file-validate /usr/share/applications/roambt.desktop /etc/xdg/autostart/roambt-tray.desktop
 check "attach helper refuses a bad bus ID" bash -c '/usr/libexec/roambt/roambt-usbip attach "3240-1-1;id"; [ $? -eq 2 ]'
+check "attach helper refuses a server that isn't the service" \
+    bash -c '/usr/libexec/roambt/roambt-usbip attach "47999-1-1" 2>&1 | grep -q "isn.t the Roam BT service"'
 check "polkit rule only names the attach unit" \
     grep -q '\^roambt-usbip@\[0-9\]' /usr/share/polkit-1/rules.d/50-roambt-usbip.rules
 check "tray runs (prints its usage)" bash -c '/usr/bin/roambt-tray --no-such-option 2>&1 | grep -q "usage: roambt-tray"'

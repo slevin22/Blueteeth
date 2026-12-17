@@ -165,6 +165,12 @@ export function field({ id, value, label, mono, width, onCommit, type, disabled,
   });
 }
 
+// A number or text field that refused its value: the message lives in a store.ui object (errs), because the page is
+// rebuilt from the store every second and morph() keeps the old elements. badInput() sets or clears it;
+// inputNote() is the message to put by the field.
+export function badInput(errs, key, ok, msg) { if (ok) delete errs[key]; else errs[key] = msg; return !ok; }
+export function inputNote(errs, key) { return errs[key] ? h('p', { class: 'sm bad nomar', role: 'alert' }, errs[key]) : null; }
+
 // One settings row: label | control | hint.
 export function row({ label, forId, control, hint }) {
   return h('div', { class: 'set' },

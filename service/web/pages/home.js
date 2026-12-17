@@ -94,7 +94,7 @@ export default function home({ chip }) {
       st.service.usbip
         ? h('li', { class: 'muted' }, checkIcon(), 'usbip-win2 driver')
         : h('li', { class: 'warnt' }, triIcon(12), 'usbip-win2 driver not found')),
-    h('a', { class: 'pri add', href: '#/pair' }, h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
+    h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
 
   const rooms = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),

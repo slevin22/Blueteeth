@@ -4,28 +4,26 @@ How Roam BT learns that a newer version of itself exists. Code: `service/src/upd
 
 ## What it does, and doesn't
 
-- With **Settings → General → Check for new versions of Roam BT** On (the default) and
-  **Settings → Advanced → Update address** set, the service fetches one small JSON file (the
-  *release manifest*) from that address about a minute after it starts and then once a day
-  (an hour after a failed try).
+- With **Settings → General → Check for new versions of Roam BT** On (the default) the service
+  fetches one small JSON file (the *release manifest*) about a minute after it starts and then
+  once a day. The address is **Settings → Advanced → Update address**, or, while that's empty,
+  Roam BT's own releases on GitHub (`updates::DEFAULT_URL`).
+- **If it can't be reached** (offline, GitHub down, the repository still private, no release with
+  a manifest yet), nothing else is affected: it runs on its own thread, gives up after 30 s, and
+  tries again after 1 hour, then 2, 4 and so on, up to a day. The log says so once for each
+  reason, General says the last check didn't get through, and there's no notification.
 - The address must be `https://`. The fetch uses the system's trusted certificates, refuses plain
-  HTTP also after a redirect (at most 3), reads at most 64 KiB and gives up after 30 s.
+  HTTP also after a redirect (at most 5), reads at most 64 KiB and gives up after 30 s.
 - The manifest counts only when its signature is by a Roam BT release key (below) and its version
   is newer than the running service. Then the window shows "Roam BT X is available" on Home and
   the Firmware page, with a link to its release notes, and the tray icon shows a notification
   once per version (at every Notifications level but Off).
 - **Nothing is downloaded, installed or run.** The manifest only says that a version exists.
   Updating stays a manual step (the installer).
-- The Update address is empty by default, so no Roam BT makes network requests for updates
-  unless someone sets one.
 - **GitHub releases.** Releases are published at <https://github.com/slevin22/Roam-BT/releases>.
-  The address of the latest release's manifest is
-  `https://github.com/slevin22/Roam-BT/releases/latest/download/release-manifest.json`, but it
-  only works while the repository is **public**: GitHub refuses anonymous downloads from a
-  private repository, and the check sends no credentials, so with a private repository it fails
-  (the window shows the error). Until the repository is public, leave the Update address empty,
-  or upload the signed manifest somewhere public over `https://` and use that address. That is
-  also why it isn't the default.
+  The latest one's manifest is at
+  `https://github.com/slevin22/Roam-BT/releases/latest/download/release-manifest.json`. GitHub
+  answers 404 for it while the repository is private, as the check sends no credentials.
 - The result is in `GET /api/v1/state` as `update`:
   `{"on", "current", "available": {"version", "notes_url", "firmware_version"} | null, "checked", "error"}`.
 

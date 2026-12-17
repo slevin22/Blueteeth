@@ -194,7 +194,7 @@ pub struct Advanced {
     /// the service ships with (for now the development build).
     pub firmware_file: String,
     /// Where Roam BT looks for new versions: an `https://` address of a
-    /// signed release manifest (`crate::updates`); empty: don't check.
+    /// signed release manifest; empty: Roam BT's own (`crate::updates`).
     pub update_url: String,
 }
 

@@ -59,6 +59,10 @@ void ota_init(void);
 // The service is talking to us: confirms a trial image (rom_explicit_buy).
 void ota_service_reached(void);
 
+// A new session with the service (SYNC): an update the last one left
+// unfinished is given up.
+void ota_session_started(void);
+
 // UPDATE_BEGIN: fills `reply` (status u8, chunk u16 LE); returns its length.
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply);
 

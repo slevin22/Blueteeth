@@ -70,7 +70,6 @@ enum {
     NET_BEACON_SOURCES    = 8,
     // A beacon further ahead of the last one accepted since start-up than
     // this (plus the time since) is refused (§18 rule 3).
-    NET_BEACON_AHEAD_S    = 86400,
     NET_REPLAY_SIZE       = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
 };
 
@@ -161,10 +160,6 @@ static uint32_t         net_checks;        // in the second from net_check_secon
 static uint32_t         net_beacons_accepted;
 static uint32_t         net_beacons_refused;
 static uint32_t         net_moves;
-// The last beacon accepted was accepted since start-up (not loaded from
-// flash), at this time: bounds how far ahead the next may be.
-static bool             net_replay_live;
-static uint32_t         net_replay_ms;
 // Checks per source address in the second from net_check_second_ms.
 static uint32_t         net_source_address[NET_BEACON_SOURCES];
 static uint32_t         net_source_checks[NET_BEACON_SOURCES];
@@ -783,18 +778,13 @@ static void net_on_beacon(void *arg, struct udp_pcb *pcb, struct pbuf *p, const 
     if (!net_beacon_budget(from)) {
         return;
     }
-    uint32_t ahead_s = NET_BEACON_AHEAD_S;
-    if (net_replay_live) {
-        ahead_s += (net_now_ms() - net_replay_ms) / 1000;
-    }
-    if (!net_beacon_verified(data, &beacon) || !beacon_fresh(&net_replay, &beacon) ||
-        (net_replay_live && !beacon_not_too_far_ahead(&net_replay, &beacon, ahead_s))) {
+    // No limit on how far ahead it's dated: with one, an old beacon replayed
+    // after a restart kept the genuine ones out (§18 rule 3).
+    if (!net_beacon_verified(data, &beacon) || !beacon_fresh(&net_replay, &beacon)) {
         net_beacons_refused++;
         return;
     }
     beacon_accept(&net_replay, &beacon);
-    net_replay_live = true;
-    net_replay_ms   = net_now_ms();
     net_beacons_accepted++;
     uint16_t port = (uint16_t)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8));
     if (memcmp(&net_setup[NET_KEY_SIZE], beacon.address, 4) != 0 || port != beacon.port) {
@@ -887,7 +877,6 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     // A new setup forgets beacons: the next service's clock may be behind.
     tlv->delete_tag(context, NET_REPLAY_TAG);
     memset(&net_replay, 0, sizeof net_replay);
-    net_replay_live = false;
     net_store_due = false;
     net_close(NULL); // a new key: any old connection is stale
     net_next_try_ms = net_now_ms();

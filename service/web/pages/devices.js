@@ -243,12 +243,15 @@ function moveBox(d, set) {
   else if (choice === 'always') why = 'Always: it moves to a nearer room when its signal stays weak' + (typeOn ? '.' : ', though ' + plural.toLowerCase() + ' don’t.');
   else why = 'Default: ' + plural + (typeOn ? ' move, so it moves to a nearer room when its signal stays weak.' : ' stay put (Settings → Choosing a room), so it does too.');
   const older = d.moving?.older_nodes || [];
+  const wouldMove = r.handoff && kind && (choice === 'always' || (choice === 'default' && typeOn));
+  const nowhere = wouldMove && d.moving?.nowhere === true;
   return h('div', { class: 'colc' },
     h('p', { class: 'lbl' }, 'Move mid-session'),
     group({ label: 'Move mid-session', value: choice, onPick: (v) => patchDevice(d.address, { handoff: v }),
       options: [['default', 'Default'], ['always', 'Always'], ['never', 'Never']] }),
     h('p', { class: 'sm nomar' }, 'Type: ' + (kind ? kind.word : 'Not known yet')),
     h('p', { class: 'note' }, why),
+    nowhere ? h('p', { class: 'note' }, 'It stays for now: no other node that is connected with Bluetooth on could take it.') : null,
     r.handoff && older.length ? h('p', { class: 'note' }, older.join(' and ') + (older.length === 1 ? ' has' : ' have') + ' older node firmware that moves every device whatever this says. Update to 0.11.18 from the Firmware page.') : null);
 }
 

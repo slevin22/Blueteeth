@@ -19,9 +19,10 @@
 
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use log::{debug, info, warn};
 use thiserror::Error;
@@ -105,6 +106,30 @@ struct Registry {
     /// Device numbers are never reused while the server runs, so a client
     /// still holding an old bus ID can't reach a different device.
     last_devnum: AtomicU32,
+    /// Connections that haven't attached a device.
+    asking: AtomicUsize,
+}
+
+/// Connections that may be open without a device attached. Any program on
+/// this computer can connect.
+const MAX_ASKING: usize = 32;
+/// How long a connection has to say what it wants.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One connection's place among those without a device, given up on drop.
+struct Asking(Arc<Registry>);
+
+impl Asking {
+    fn start(registry: &Arc<Registry>) -> Option<Self> {
+        let place = Self(registry.clone());
+        (registry.asking.fetch_add(1, Ordering::Relaxed) < MAX_ASKING).then_some(place)
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.asking.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Registry {
@@ -237,9 +262,13 @@ impl Server {
                 }
             };
             let registry = self.registry.clone();
+            let Some(asking) = Asking::start(&registry) else {
+                debug!("too many connections asking at once; one closed");
+                continue;
+            };
             thread::spawn(move || {
                 let peer = stream.peer_addr().ok();
-                if let Err(error) = handle_connection(stream, &registry) {
+                if let Err(error) = handle_connection(stream, &registry, asking) {
                     log_connection_end(peer, &error);
                 }
             });
@@ -267,9 +296,14 @@ fn log_connection_end(peer: Option<SocketAddr>, error: &ServerError) {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, registry: &Registry) -> Result<(), ServerError> {
+fn handle_connection(
+    mut stream: TcpStream,
+    registry: &Registry,
+    asking: Asking,
+) -> Result<(), ServerError> {
     // Input reports are small and latency matters more than throughput.
     stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
 
     match usbip::read_op_request(&mut stream)? {
         OpRequest::DevList => {
@@ -295,12 +329,14 @@ fn handle_connection(mut stream: TcpStream, registry: &Registry) -> Result<(), S
                 )?;
                 return Ok(());
             };
-            import(stream, entry)
+            // An attached device can be quiet for as long as it likes.
+            stream.set_read_timeout(None)?;
+            import(stream, entry, asking)
         }
     }
 }
 
-fn import(mut stream: TcpStream, entry: &ExportedSlot) -> Result<(), ServerError> {
+fn import(mut stream: TcpStream, entry: &ExportedSlot, asking: Asking) -> Result<(), ServerError> {
     {
         let mut slot = entry.lock()?;
         if slot.removed {
@@ -324,6 +360,7 @@ fn import(mut stream: TcpStream, entry: &ExportedSlot) -> Result<(), ServerError
         usbip::write_message(&mut stream, &usbip::encode_import_reply(Ok(&exported))?)?;
         slot.client = Some(stream.try_clone()?);
     }
+    drop(asking);
     info!("{}: attached", entry.busid);
 
     let result = run_urb_loop(&mut stream, entry);
@@ -363,5 +400,26 @@ fn run_urb_loop(stream: &mut TcpStream, entry: &ExportedSlot) -> Result<(), Serv
                 usbip::write_message(client, message)?;
             }
         }
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connections_without_a_device_are_limited() {
+        let registry = Arc::new(Registry::default());
+        let mut open: Vec<Asking> = (0..MAX_ASKING)
+            .filter_map(|_| Asking::start(&registry))
+            .collect();
+        assert_eq!(open.len(), MAX_ASKING);
+        assert!(Asking::start(&registry).is_none());
+        open.pop();
+        assert!(Asking::start(&registry).is_some());
     }
 }

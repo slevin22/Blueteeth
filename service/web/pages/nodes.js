@@ -61,10 +61,11 @@ export function bluetoothInfo(n) {
   return { wanted: bt.wanted, enabled, unsupported, off, waiting };
 }
 
-function card(st, n, sel, newest) {
+function card(st, n, sel) {
   const on = n.serial === sel;
   const bt = st.features?.node_bluetooth ? bluetoothInfo(n) : null;
-  const old = isOlder(n.firmware, newest);
+  const avail = availFor(st, n); // the firmware for this node's own board
+  const old = isOlder(n.firmware, avail);
   const slots = Array.from({ length: n.max_devices || 5 }, (_, i) => i);
   const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' device slots in use' : offlineText(n);
   const kv = [
@@ -74,7 +75,7 @@ function card(st, n, sel, newest) {
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push([id.shared === false ? 'Own address' : 'Bluetooth', id.address, id.shared === false ? 'changed' : '']);
   // A link with a short name: the whole card read out would be far too long (the details follow it).
-  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old ? ', firmware update available' : '');
+  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
   return h('a', { class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), href: '#/nodes/' + encodeURIComponent(n.serial), 'aria-current': on ? 'true' : null, 'aria-label': label,
     onclick: () => { store.ui.node = n.serial; } },
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
@@ -337,7 +338,7 @@ function wifiSection(st, n) {
   const actions = h('div', { class: 'wrap gap8' },
     open ? null : h('button', { type: 'button', class: 'act solid', disabled: blocked, onclick: () => { ui.wifiForm = n.serial; ui.wifiForget = null; if (ui.wifi[n.serial] && ui.wifi[n.serial].state === 'error') ui.wifi[n.serial] = undefined; emit(); } }, configured ? 'Change network' : 'Set up Wi-Fi'),
     configured && !askForget ? h('button', { type: 'button', class: 'act danger', disabled: blocked, onclick: () => { ui.wifiForget = n.serial; emit(); } }, 'Forget network') : null,
-    configured && askForget ? h('span', { class: 'confirm' },
+    configured && askForget ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget the network on ' + (n.name || 'this node') + '?' },
       h('span', null, 'Forget ' + (n.wifi.ssid || 'this network') + ' on ' + (n.name || 'this node') + '? It will only work over USB until you set Wi-Fi up again.'),
       h('button', { type: 'button', class: 'act danger', disabled: blocked, onclick: async () => { ui.wifiForget = null; await forgetNodeWifi(n.serial); } }, 'Forget network'),
       h('button', { type: 'button', class: 'act', onclick: () => { ui.wifiForget = null; emit(); } }, 'Keep')) : null);
@@ -455,7 +456,6 @@ function settingsSection(st, n, f) {
 export default function nodes({ route, chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
-  const newest = newestFirmware(st);
   const picked = route.arg && st.nodes.find((n) => n.serial === route.arg);
   const sel = picked || st.nodes.find((n) => n.serial === store.ui.node) || st.nodes[0];
 
@@ -463,7 +463,7 @@ export default function nodes({ route, chip }) {
     h('span', { class: 'muted' }, 'Your controllers see all nodes as one Bluetooth adapter.'));
 
   const cards = h('div', { class: 'cards' },
-    st.nodes.map((n) => card(st, n, sel && sel.serial, newest)),
+    st.nodes.map((n) => card(st, n, sel && sel.serial)),
     h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
       h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Roam BT on it from the Firmware page.'),
       h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')));

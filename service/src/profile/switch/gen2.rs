@@ -37,7 +37,7 @@ use log::warn;
 
 use super::link::{Event, FULL_LEN};
 use super::{ack, report, sub};
-use crate::tunnel::message::Message;
+use crate::tunnel::message::{DevConnected, Message, Transport};
 
 // =============================================================================
 // Constants
@@ -52,6 +52,16 @@ pub const JOYCON2_L: u16 = 0x2067;
 pub const PRO2: u16 = 0x2069;
 /// NSO GameCube controller (Switch 2).
 pub const GAMECUBE: u16 = 0x2073;
+
+/// The product IDs a node takes for Switch 2 controllers (firmware
+/// `switch2.c`).
+const PRODUCTS: std::ops::RangeInclusive<u16> = 0x2060..=0x207F;
+
+/// Whether a device was announced as a Switch 2 controller.
+#[must_use]
+pub fn is_gen2(dev: &DevConnected) -> bool {
+    dev.transport == Transport::Le && dev.vendor_id == 0x057E && PRODUCTS.contains(&dev.product_id)
+}
 
 /// Tunnel report IDs (firmware `switch2.h`).
 const IN_STATE: u8 = 0x05;

@@ -6,7 +6,7 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null, serialAsk: null, portErr: {} },
   demo: false,
   live: false,        // event stream connected
   offlineSince: null, // when the event stream dropped (null: up, or not started yet)
@@ -101,8 +101,22 @@ const real = {
     let ctrl = null;
     let timer = null;
     let delay = 1000;
+    let dog = null;
+    let last = 0;
+    // The service sends the state about every second. If a sleeping PC or a silent network drop leaves us
+    // waiting, abort so the reconnect below runs. A hidden tab throttles timers, so check the time again.
+    const watch = (c) => {
+      clearTimeout(dog);
+      dog = setTimeout(() => {
+        if (stopped || c !== ctrl) return;
+        if (Date.now() - last >= 10000) c.abort(); else watch(c);
+      }, Math.max(1000, 10000 - (Date.now() - last)));
+    };
     const connect = async () => {
       ctrl = new AbortController();
+      const mine = ctrl;
+      last = Date.now();
+      watch(mine); // covers the wait for the response headers too
       try {
         const r = await fetch('/api/v1/events', { credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'text/event-stream' }), signal: ctrl.signal });
         if (r.status === 401) { stopped = true; store.unauthorized = true; onStatus(false); return; }
@@ -115,6 +129,7 @@ const real = {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
+          last = Date.now();
           buf += text.decode(value, { stream: true });
           let end;
           while ((end = buf.indexOf('\n\n')) >= 0) {
@@ -124,13 +139,14 @@ const real = {
           if (buf.length > 4 * 1024 * 1024) break; // not the Roam BT service
         }
       } catch (e) { /* dropped, refused or stopped */ }
+      clearTimeout(dog);
       if (stopped) return;
       onStatus(false);
       timer = setTimeout(connect, delay);
       delay = Math.min(delay * 2, 15000);
     };
     connect();
-    return () => { stopped = true; clearTimeout(timer); if (ctrl) ctrl.abort(); };
+    return () => { stopped = true; clearTimeout(timer); clearTimeout(dog); if (ctrl) ctrl.abort(); };
   },
 };
 

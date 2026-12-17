@@ -695,6 +695,15 @@ impl Radio {
         (status == 0).then(|| job.name.clone())
     }
 
+    /// Whether the last pairing from the window is of `address`, and runs or
+    /// worked.
+    #[must_use]
+    pub fn pairing_or_paired(&self, address: &Address) -> bool {
+        self.pair
+            .as_ref()
+            .is_some_and(|job| job.address == *address && (job.result.is_none() || job.step == 4))
+    }
+
     /// The owner's answer to the prompt: the `PAIR_INPUT` and its node.
     ///
     /// # Errors

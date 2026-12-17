@@ -34,7 +34,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread;
@@ -228,6 +228,8 @@ struct RoomNode {
 pub struct Rooms {
     devices: BTreeMap<Address, DeviceRoom>,
     nodes: BTreeMap<String, RoomNode>,
+    /// Switch 2 controllers refused, each logged once.
+    refused_switch2: BTreeSet<Address>,
 }
 
 // =============================================================================
@@ -998,6 +1000,10 @@ impl Shared {
     /// line with the service's. With no other node to take them, devices
     /// aren't handed off whatever the settings say: it would only drop them.
     pub fn room_settings_listed(&self, serial: &str) {
+        let _sending = self
+            .room_sending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut roaming = self.config().settings.roaming.clone();
         roaming.handoff = roaming.handoff && self.another_could_take(serial);
         let wanted = wanted_settings(&roaming);
@@ -1067,10 +1073,44 @@ impl Shared {
         }
     }
 
+    /// Whether the owner has paired the Switch 2 controller at `address`
+    /// (or is pairing it now). These don't bond, and a node connects any
+    /// whose advert names the shared Bluetooth address, which anyone in
+    /// range can read and copy: so one never paired here is refused.
+    #[must_use]
+    pub fn switch2_known(&self, address: &Address) -> bool {
+        let text = address_text(address);
+        // One lock at a time.
+        let pairing = self.radio().pairing_or_paired(address);
+        let named = self.model().remembered.contains_key(&text);
+        let kept = self.config().devices.contains_key(&text);
+        pairing || named || kept
+    }
+
+    /// Says once for each address (up to a few) that it was refused.
+    pub fn switch2_refused(&self, serial: &str, address: &Address) {
+        let first = {
+            let refused = &mut self.rooms().refused_switch2;
+            refused.len() < 32 && refused.insert(*address)
+        };
+        if first {
+            warn!(
+                "node {serial}: {} says it's a Switch 2 controller of yours, but it was never \
+                 paired here; not connected. If it's yours, pair it on the Pair page",
+                address_text(address)
+            );
+        }
+    }
+
     /// Handles a room message from a node; gives back any other message.
     pub fn room_message(&self, serial: &str, message: Message) -> Option<Message> {
         let now = Instant::now();
         match message {
+            Message::AdvSeen {
+                address, kind: 2, ..
+            } if !self.switch2_known(&address) => {
+                self.switch2_refused(serial, &address);
+            }
             Message::AdvSeen {
                 address_type,
                 address,
@@ -1198,6 +1238,11 @@ impl Shared {
         let name = |n: &str| super::node_name(config, n);
         let older = self.older_movers(config);
         let roaming = &config.settings.roaming;
+        let connected: Vec<String> = self.outputs().keys().cloned().collect();
+        let stuck: Vec<String> = connected
+            .into_iter()
+            .filter(|n| !self.another_could_take(n))
+            .collect();
         let rooms = self.rooms();
         let now = Instant::now();
         if let Some(devices) = state["devices"].as_array_mut() {
@@ -1217,6 +1262,10 @@ impl Shared {
                     "moves": roaming.handoff
                         && hid_kind::may_move(kind, roaming.handoff_kinds(), choice),
                     "older_nodes": older,
+                    // Connected where no other node could take it.
+                    "nowhere": device["node"]
+                        .as_str()
+                        .is_some_and(|n| stuck.iter().any(|s| s == n)),
                 });
             }
         }

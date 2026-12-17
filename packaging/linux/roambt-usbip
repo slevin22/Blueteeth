@@ -22,16 +22,49 @@ busid=${BASH_REMATCH[2]}
 usbip=$(command -v usbip || true)
 [[ -n $usbip ]] || { echo "roambt-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
 
+# Whether the server on 127.0.0.1:$port is the installed Roam BT service: any
+# program can listen on a free port, and must not get a USB device of its own
+# making attached by root. The listening socket's inode (/proc/net/tcp) has to
+# be open in a process running the packaged program.
+from_the_service() {
+    local want inode="" fields exe fd
+    want=$(printf '0100007F:%04X' "$port")
+    while read -ra fields; do # address, remote, state (0A: listening) ... inode
+        if [[ ${fields[1]} == "$want" && ${fields[3]} == 0A ]]; then
+            inode=${fields[9]}
+            break
+        fi
+    done < /proc/net/tcp
+    [[ -n $inode && $inode != 0 ]] || return 1
+    for exe in /proc/[0-9]*/exe; do
+        case $(readlink "$exe" 2>/dev/null || true) in
+        /usr/bin/roambt-service | "/usr/bin/roambt-service (deleted)") ;; # replaced by an upgrade
+        *) continue ;;
+        esac
+        for fd in "${exe%/exe}"/fd/*; do
+            [[ $(readlink "$fd" 2>/dev/null || true) == "socket:[$inode]" ]] && return 0
+        done
+    done
+    return 1
+}
+
 case $action in
 attach)
+    from_the_service || { echo "roambt-usbip: 127.0.0.1:$port isn't the Roam BT service" >&2; exit 1; }
     modprobe vhci-hcd 2>/dev/null || true
     exec "$usbip" --tcp-port "$port" attach -r 127.0.0.1 -b "$busid"
     ;;
 detach)
     # `usbip port` lists "Port NN: ..." then the remote "usbip://host:port/busid".
-    vport=$("$usbip" port 2>/dev/null | awk -v want="usbip://127.0.0.1:$port/$busid" '
-        /^Port [0-9]+:/ { p = $2; sub(":", "", p) }
-        index($0, want) && p != "" { print p + 0; exit }')
+    vport="" seen=""
+    while read -r line; do
+        if [[ $line =~ ^Port\ ([0-9]+): ]]; then
+            seen=$((10#${BASH_REMATCH[1]}))
+        elif [[ "$line " == *"usbip://127.0.0.1:$port/$busid "* ]]; then
+            vport=$seen
+            break
+        fi
+    done < <("$usbip" port 2>/dev/null)
     if [[ -n $vport ]]; then
         exec "$usbip" detach -p "$vport"
     fi

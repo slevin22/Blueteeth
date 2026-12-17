@@ -135,7 +135,10 @@ template unit plus a polkit rule** (no setuid helper, no sudoers):
 - `roambt-usbip@<port>-<busid>.service` (root, oneshot) runs
   `usbip --tcp-port <port> attach -r 127.0.0.1 -b <busid>`, and on stop detaches that device. The
   address is fixed: it can only attach from a USB/IP server on this computer (the service's own,
-  on `advanced.usbip_port`). The helper script checks the instance's format again.
+  on `advanced.usbip_port`). The helper script checks the instance's format again, and
+  that the server listening on that port is the installed `/usr/bin/roambt-service`: otherwise any
+  program of the user's could listen on a port and have root attach a made-up USB device. (It
+  doesn't stop a program that can already take over the user's own service process.)
 - The polkit rule allows `start`/`stop` of units matching exactly that name pattern, without a
   password, for a **local, active** session only.
 - The service (`roambt::linux_attach`) runs `systemctl start --no-ask-password …` on its attach

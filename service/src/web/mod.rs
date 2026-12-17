@@ -200,6 +200,9 @@ pub struct Shared {
     identity_file: Mutex<Option<PathBuf>>,
     /// Choosing a room: readings, decisions, refusals (§14).
     rooms: Mutex<rooms::Rooms>,
+    /// Held while a node's room settings are worked out and sent, so two
+    /// threads can't send theirs in the wrong order.
+    room_sending: Mutex<()>,
     /// Wakes the room chooser's thread when a burst starts.
     room_wake: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     /// Reconnects asked for from the window, and Bluetooth drops under way.
@@ -253,6 +256,7 @@ impl Shared {
             identity: Mutex::new(IdentityBook::default()),
             identity_file: Mutex::new(None),
             rooms: Mutex::new(rooms::Rooms::default()),
+            room_sending: Mutex::new(()),
             room_wake: Mutex::new(None),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),

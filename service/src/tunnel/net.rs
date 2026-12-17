@@ -1197,7 +1197,7 @@ impl Listener {
                 let (keys, handler, greeting) = (keys.clone(), handler.clone(), greeting.clone());
                 let join = join.clone();
                 thread::spawn(move || {
-                    // The handshake count drops once the handler takes over.
+                    // The handshake count drops once the node has proved its key.
                     let counted = Arc::new(AtomicBool::new(true));
                     let release = {
                         let (counted, greeting) = (counted.clone(), greeting.clone());
@@ -1207,10 +1207,18 @@ impl Listener {
                             }
                         }
                     };
-                    let release_in_handler = release.clone();
-                    let wrapped = move |incoming: Incoming| {
-                        release_in_handler();
-                        handler(incoming);
+                    // Until it has proved its key: a hello alone, which
+                    // anyone can send, keeps its place in the count.
+                    let release_when_proven = release.clone();
+                    let wrapped = move |mut incoming: Incoming| {
+                        let before = incoming.proven.take();
+                        let release = release_when_proven.clone();
+                        handler(incoming.when_proven(Box::new(move || {
+                            release();
+                            if let Some(before) = before {
+                                before();
+                            }
+                        })));
                     };
                     greet(stream, peer, &keys, &wrapped, join.as_ref());
                     release();

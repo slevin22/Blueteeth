@@ -503,3 +503,4 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .flow-h{display:none}
   .flow-v{display:block}
 }
+.locked{border:0;margin:0;padding:0;min-width:0}

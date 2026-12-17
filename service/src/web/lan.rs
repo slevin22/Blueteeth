@@ -631,6 +631,7 @@ pub fn local_only(path: &str) -> bool {
         "/api/v1/pairings/",
         "/api/v1/settings/reset",
         "/api/v1/boards/",
+        "/api/v1/serial/",
         "/api/v1/computers",
         "/api/v1/lan/code",
         "/api/v1/lan/sessions",
@@ -640,6 +641,19 @@ pub fn local_only(path: &str) -> bool {
     PREFIXES.iter().any(|p| lower.starts_with(p))
         || lower.contains("signing")
         || lower.contains("key")
+}
+
+/// The settings sections only this PC changes: `advanced` names the firmware
+/// file this PC signs and the update address, `mqtt` the broker the stored
+/// password goes to.
+const LOCAL_SECTIONS: &[&str] = &["advanced", "mqtt"];
+
+/// Whether a settings patch changes a section that's only for this PC.
+#[must_use]
+pub fn local_settings(patch: &serde_json::Value) -> bool {
+    patch
+        .as_object()
+        .is_some_and(|sections| LOCAL_SECTIONS.iter().any(|s| sections.contains_key(*s)))
 }
 
 /// Whether another device may use `method` `path` (without the query):
@@ -1120,6 +1134,7 @@ mod tests {
             "/api/v1/pairings/import",
             "/api/v1/settings/reset",
             "/api/v1/boards/E/flash",
+            "/api/v1/serial/flash",
             "/api/v1/computers",
             "/api/v1/computers/join-code",
             "/api/v1/lan/code",
@@ -1140,6 +1155,13 @@ mod tests {
         assert!(lan_allowed("GET", "/index.html"));
         // Unknown: refused.
         assert!(!lan_allowed("POST", "/api/v1/something-new"));
+        // Sections that decide what this PC signs, or where a password goes.
+        use serde_json::json;
+        assert!(local_settings(&json!({"advanced": {"firmware_file": "x"}})));
+        assert!(local_settings(
+            &json!({"roaming": {}, "mqtt": {"tls": false}})
+        ));
+        assert!(!local_settings(&json!({"roaming": {"grace_s": 5}})));
     }
 
     #[test]

@@ -272,7 +272,8 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     let looked = window.updates.spawn(move || {
         let config = settings.config();
         let s = &config.settings;
-        (s.general.check_updates, s.advanced.update_url.clone())
+        let url = crate::updates::address(&s.advanced.update_url);
+        (s.general.check_updates, url.to_owned())
     });
     if let Err(e) = looked {
         warn!("window: can't look for new versions of Roam BT: {e}");
@@ -521,7 +522,7 @@ impl Window {
             Route::State => ok(&self.state_json_for(asker)),
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
             Route::GetSettings => ok(&json!(self.shared.config().settings)),
-            Route::PatchSettings => self.patch_settings(&request.body),
+            Route::PatchSettings => self.patch_settings(&request.body, asker),
             Route::Log(after) => {
                 let lines = self.shared.logs.after(after);
                 let config = self.shared.config();
@@ -641,8 +642,7 @@ impl Window {
         state["firmware_available"] = json!(available);
         state["boot_boards"] = self.shared.boards().json(Instant::now());
         state["security"] = json!({ "folder_protected": crate::private_files::folder_protected() });
-        let looking = config.settings.general.check_updates
-            && !config.settings.advanced.update_url.is_empty();
+        let looking = config.settings.general.check_updates;
         state["update"] = self.updates.json(looking);
         let on = config.settings.network.lan_window;
         drop(config);
@@ -818,11 +818,14 @@ impl Window {
         ok(&json!({ "device": device, "applies": applies }))
     }
 
-    fn patch_settings(&self, body: &[u8]) -> Answer {
+    fn patch_settings(&self, body: &[u8], asker: &Asker) -> Answer {
         let patch = match parse_body(body) {
             Ok(patch) => patch,
             Err(answer) => return answer,
         };
+        if matches!(asker, Asker::Lan(_)) && lan::local_settings(&patch) {
+            return error(403, lan::ONLY_HERE);
+        }
         let mut config = self.shared.config();
         let mut next = config.clone();
         let applies = match next.patch_settings(&patch) {
@@ -1707,6 +1710,19 @@ mod tests {
         assert!(lan.get("code_open_s").is_none());
         // Changes need the HTTPS origin.
         assert_eq!(with("PATCH", "/api/v1/settings", &[], "{}").status, 403);
+        // What this PC signs and where a password goes: only on this PC.
+        for body in [
+            r#"{"advanced": {"firmware_file": "x.uf2"}}"#,
+            r#"{"roaming": {"grace_s": 5}, "mqtt": {"tls": false}}"#,
+        ] {
+            let refused = with("PATCH", "/api/v1/settings", &[LAN_ORIGIN], body);
+            assert_eq!(refused.status, 403, "{body}");
+        }
+        let taken = r#"{"roaming": {"grace_s": 5}}"#;
+        let taken = with("PATCH", "/api/v1/settings", &[LAN_ORIGIN], taken);
+        assert_eq!(taken.status, 200);
+        let flash = with("POST", "/api/v1/serial/flash", &[LAN_ORIGIN], "{}");
+        assert_eq!(flash.status, 403);
         assert_eq!(
             with(
                 "PATCH",
@@ -2902,6 +2918,50 @@ mod tests {
 
         shared.radio_gone("B");
         assert_eq!(sent(&a), Some(level(0)), "nor once it's gone");
+    }
+
+    #[test]
+    fn a_switch2_controller_never_paired_here_is_not_taken() {
+        use crate::web::model::Link;
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        shared.node_attached("A", tx);
+        shared.model().node_found("A", Link::Usb);
+        shared.model().node_hello("A", [0, 11, 37], 1, 8);
+        shared.radio_hello("A", [0, 11, 37]);
+        const PAD: [u8; 6] = [0x3C, 0xFA, 0x06, 0x00, 0x00, 0xC2];
+        let text = "3C:FA:06:00:00:C2";
+        let seen = |kind| Message::AdvSeen {
+            address_type: 0,
+            address: PAD,
+            rssi: -50,
+            kind,
+            flags: 0,
+        };
+        let heard = || {
+            let readings = shared
+                .model()
+                .signal
+                .json(text, Instant::now(), SystemTime::now());
+            readings.to_string().contains("-50")
+        };
+        assert!(!shared.switch2_known(&PAD));
+        shared.radio_message("A", seen(2));
+        assert!(!heard(), "its advert isn't even counted");
+        // Once paired (so named), it's taken.
+        shared.model().remember_name(text, "Joy-Con 2 (R)");
+        assert!(shared.switch2_known(&PAD));
+        shared.radio_message("A", seen(2));
+        assert!(heard());
+        drop(rx);
+        // With no other node, it can't move anywhere.
+        let mut state = json!({"devices": [{"address": text, "node": "A"}]});
+        shared.decorate_rooms(&mut state, &shared.config());
+        assert_eq!(state["devices"][0]["moving"]["nowhere"], true);
     }
 
     #[test]

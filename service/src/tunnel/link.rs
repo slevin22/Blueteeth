@@ -11,7 +11,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -242,24 +242,33 @@ pub fn node_serial_ports() -> Vec<String> {
 }
 
 /// When to try a serial port again that didn't answer as a node: after 5 s,
-/// then twice as long each time, up to [`PROBE_BACKOFF_MAX`]. Another
-/// device on the same kind of chip is then opened (and sent a `PING`) only
-/// now and then.
+/// then twice as long each time, up to [`PROBE_BACKOFF_MAX`]; and after
+/// [`PROBE_TRIES`] not until it's plugged in again ([`Self::listed`]), so
+/// another device on the same kind of chip is soon left alone. A port that
+/// has had a node is tried for good.
 #[derive(Debug, Default)]
 pub struct ProbeBackoff {
     ports: HashMap<String, (Instant, u32)>,
+    /// Ports a node has answered on since they were plugged in.
+    had_node: HashSet<String>,
 }
 
 /// The first wait after a port didn't answer.
 const PROBE_BACKOFF_FIRST: Duration = Duration::from_secs(5);
+/// The wait after a port was in use by another program.
+const PROBE_BUSY_WAIT: Duration = Duration::from_secs(30);
 /// The longest wait between tries of a port that doesn't answer.
 pub const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// Tries of a port that never answered (over about 5 minutes).
+const PROBE_TRIES: u32 = 7;
 
 impl ProbeBackoff {
     /// Whether `port` may be tried at `now`.
     #[must_use]
     pub fn due(&self, port: &str, now: Instant) -> bool {
-        self.ports.get(port).is_none_or(|&(next, _)| now >= next)
+        self.ports.get(port).is_none_or(|&(next, tries)| {
+            now >= next && (tries < PROBE_TRIES || self.had_node.contains(port))
+        })
     }
 
     /// `port` didn't answer as a node at `now`.
@@ -271,9 +280,27 @@ impl ProbeBackoff {
         *entry = (now + wait, entry.1 + 1);
     }
 
-    /// `port` answered (or went away): it's tried at once next time.
+    /// `port` couldn't be opened (another program has it) at `now`: nothing
+    /// was sent, so this isn't one of its tries.
+    pub fn busy(&mut self, port: &str, now: Instant) {
+        self.ports.entry(port.to_owned()).or_insert((now, 0)).0 = now + PROBE_BUSY_WAIT;
+    }
+
+    /// `port` answered.
+    pub fn answered(&mut self, port: &str) {
+        self.ports.remove(port);
+        self.had_node.insert(port.to_owned());
+    }
+
+    /// `port` is tried at once next time, as if just plugged in.
     pub fn forget(&mut self, port: &str) {
         self.ports.remove(port);
+    }
+
+    /// The ports there are now: one that went away starts afresh.
+    pub fn listed(&mut self, ports: &[String]) {
+        self.ports.retain(|port, _| ports.contains(port));
+        self.had_node.retain(|port| ports.contains(port));
     }
 }
 
@@ -343,6 +370,18 @@ pub fn fence(reader: &mut LinkReader, writer: &mut LinkWriter) -> Result<FenceSt
     Err(LinkError::NoFence)
 }
 
+/// Whether a frame numbered `seq` where `expected` was due shows that the
+/// node started counting again, rather than that frames were lost on the way.
+fn restarted(expected: u16, seq: u16) -> bool {
+    /// Frames a link can lose in one go and still be the same session.
+    const LOST_AT_MOST: u16 = 1000;
+    let gap = seq.wrapping_sub(expected);
+    match seq {
+        0 => expected != 0,
+        _ => gap > u16::MAX / 2 || (seq < LOST_AT_MOST && gap > LOST_AT_MOST),
+    }
+}
+
 impl LinkReader {
     /// The next frame, or `None` once `deadline` passes.
     ///
@@ -390,7 +429,9 @@ impl LinkReader {
     fn checked(&mut self, frame: Frame) -> Result<Option<Frame>, LinkError> {
         // A node starts counting at 0; after a fence, a jump back to 0 (not
         // the wrap from 65535) means it restarted under an open link.
-        if self.fenced && frame.seq == 0 && self.expected_seq.is_some_and(|e| e != 0) {
+        // So does any other step back, or a leap to a low number: its first
+        // frames were lost (a serial line garbles some as a board starts).
+        if self.fenced && self.expected_seq.is_some_and(|e| restarted(e, frame.seq)) {
             self.expected_seq = None;
             return Err(LinkError::Restarted);
         }
@@ -512,6 +553,13 @@ mod tests {
         assert_eq!(seqs(&mut reader), [Ok(65534), Ok(65535), Ok(0), Ok(1)]);
         let mut reader = reader_over(&[0, 1]);
         assert_eq!(seqs(&mut reader), [Ok(0), Ok(1)]);
+        // Its first frames lost: still a restart, from low or high numbers.
+        assert!(restarted(500, 2));
+        assert!(restarted(60_000, 3));
+        // Frames lost on the way, also across the wrap, aren't one.
+        assert!(!restarted(500, 520));
+        assert!(!restarted(65_530, 4));
+        assert!(!restarted(2000, 9000));
         assert_eq!(reader.lost, 0);
     }
 
@@ -524,8 +572,9 @@ mod tests {
         assert!(!probes.due("COM9", start + Duration::from_secs(4)));
         assert!(probes.due("COM9", start + Duration::from_secs(5)));
         assert!(probes.due("COM3", start), "other ports aren't held back");
-        // 5, 10, 20 … s, then at most 5 minutes.
+        // 5, 10, 20 … s, then at most 5 minutes, on a port that had a node.
         let mut at = start;
+        probes.answered("COM9");
         for _ in 0..20 {
             probes.failed("COM9", at);
             at += Duration::from_secs(1);
@@ -534,5 +583,22 @@ mod tests {
         assert!(probes.due("COM9", at + PROBE_BACKOFF_MAX));
         probes.forget("COM9");
         assert!(probes.due("COM9", at));
+        // One that never had a node is given up on, until it's plugged in again.
+        let much_later = start + Duration::from_secs(100_000);
+        for _ in 0..PROBE_TRIES {
+            assert!(probes.due("COM3", much_later));
+            probes.failed("COM3", start);
+        }
+        assert!(!probes.due("COM3", much_later));
+        probes.listed(&["COM3".into()]);
+        assert!(!probes.due("COM3", much_later));
+        probes.listed(&[]);
+        assert!(probes.due("COM3", much_later));
+        // In use by another program: not counted.
+        for _ in 0..20 {
+            probes.busy("COM4", start);
+        }
+        assert!(!probes.due("COM4", start));
+        assert!(probes.due("COM4", much_later));
     }
 }

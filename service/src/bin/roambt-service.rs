@@ -111,6 +111,7 @@ use roambt::web::devtools::IDENTIFY_FOR;
 use roambt::web::logs::{Capture, LogRing};
 use roambt::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
 use roambt::web::reconnect::can_drop;
+use roambt::web::serial_flash::Probe;
 use roambt::web::settings::{self, Config};
 use roambt::web::{http, token, Shared};
 
@@ -1856,6 +1857,16 @@ fn run_session(
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
                 routing.take(options, dev.dev, 0x08);
+                if !computer
+                    && profile::switch::gen2::is_gen2(&dev)
+                    && !options.shared.switch2_known(&dev.address)
+                {
+                    options.shared.switch2_refused(node, &dev.address);
+                    let _ = outputs.send(Message::DevDrop {
+                        address: dev.address,
+                    });
+                    continue;
+                }
                 lock_joycons(&options.joycons).connected(dev.address);
                 requests.forget(dev.dev);
                 if !computer {
@@ -2115,7 +2126,10 @@ fn wifi_only(serial: &str) -> bool {
 /// or the comma-separated list in `ROAMBT_SERIAL_NODES` (`COM9`), or none
 /// if that's `off`. Whether each was found by itself: one that didn't
 /// answer as a node then waits its turn (the window's `SerialPorts`).
-fn serial_node_ports() -> Vec<(String, bool)> {
+fn serial_node_ports(shared: &Shared) -> Vec<(String, bool)> {
+    // Listed before the lock is taken: a driver can be slow to answer.
+    let listed = link::node_serial_ports();
+    shared.serial_ports().set_listed(listed.clone());
     match std::env::var("ROAMBT_SERIAL_NODES") {
         Ok(list) if list.trim().eq_ignore_ascii_case("off") => Vec::new(),
         Ok(list) if !list.trim().is_empty() => list
@@ -2124,17 +2138,14 @@ fn serial_node_ports() -> Vec<(String, bool)> {
             .filter(|p| !p.is_empty())
             .map(|p| (p.to_owned(), false))
             .collect(),
-        _ => link::node_serial_ports()
-            .into_iter()
-            .map(|port| (port, true))
-            .collect(),
+        _ => listed.into_iter().map(|port| (port, true)).collect(),
     }
 }
 
 /// Starts a thread for each serial node not already running. Its name is
 /// the USB-serial chip's serial number, or the port if that's unknown.
 fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
-    for (port, found) in serial_node_ports() {
+    for (port, found) in serial_node_ports(&options.shared) {
         // Not while the Firmware page flashes it, nor before its turn.
         if !options
             .shared
@@ -2150,12 +2161,12 @@ fn start_serial_nodes(server: &Server, options: &Options, active: &ActiveNodes) 
         };
         let (server, options, active) = (server.clone(), options.clone(), active.clone());
         thread::spawn(move || {
-            let answered = run_serial_port(&port, &server, &options, &active);
+            let probe = run_serial_port(&port, &server, &options, &active);
             if found {
                 options
                     .shared
                     .serial_ports()
-                    .probed(&port, answered, Instant::now());
+                    .probed(&port, probe, Instant::now());
             }
             release_node(&active, &port_key, &port_stop);
         });
@@ -2167,34 +2178,39 @@ const SERIAL_NUMBER_WAIT: Duration = Duration::from_millis(1500);
 
 /// One serial port: opened, fenced, asked who it is, then run as that node.
 /// Shown only once it answers, so a board running something else never
-/// flickers in the window. Whether it answered as a node.
-fn run_serial_port(port: &str, server: &Server, options: &Options, active: &ActiveNodes) -> bool {
+/// flickers in the window. What answered.
+fn run_serial_port(port: &str, server: &Server, options: &Options, active: &ActiveNodes) -> Probe {
     let (mut reader, mut writer) = match link::open_serial(port) {
         Ok(pair) => pair,
         Err(e) => {
             debug!("serial port {port}: {e}");
-            return false;
+            return Probe::Busy;
         }
     };
     if let Err(e) = link::fence(&mut reader, &mut writer) {
         debug!("serial port {port}: {e}");
-        return false;
+        return Probe::Silent;
     }
     // The node's serial number from its NODE_BOARD (firmware 0.11.26); before
-    // that, the USB-serial chip's, or the port's name.
-    let serial = serial_number_from_board(&mut reader)
+    // that, the USB-serial chip's, or the port's name. Only characters the
+    // window's addresses for a node can hold (a port is /dev/ttyUSB0 on Linux).
+    let serial: String = serial_number_from_board(&mut reader)
         .or_else(|| link::serial_port_number(port))
-        .unwrap_or_else(|| port.to_owned());
+        .unwrap_or_else(|| port.to_owned())
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(32)
+        .collect();
     if computers::is_computer_id(&serial) {
         warn_once(&format!(
             "serial port {port} gives the computer id {serial}; ignored"
         ));
-        return true;
+        return Probe::Node;
     }
     // On a serial port now: its Wi-Fi link, if any, is closed (claim) and
     // the next scan takes it.
     let Some(stop) = claim(active, &serial, Link::Usb) else {
-        return true;
+        return Probe::Node;
     };
     // Again from the start: run_fenced wants the node's HELLO and device list.
     let result = link::fence(&mut reader, &mut writer)
@@ -2213,7 +2229,7 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         Err(e) => warn!("node {serial}: stopped: {e}"),
     }
     release_node(active, &serial, &stop);
-    true
+    Probe::Node
 }
 
 /// Reads the frames after a fence until the node's `NODE_BOARD`, and returns
@@ -2321,16 +2337,25 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
     // A main computer using this one connects as a node with its id.
     let computer = computers::is_computer_id(&serial);
     if computer && !options.shared.computers().is_used_by(&serial) {
-        warn!("computer {serial} at {peer}: not one using this PC; refused");
+        net::warn_refused(
+            peer.ip(),
+            &format!("computer {serial} at {peer}: not one using this PC; refused"),
+        );
         return;
     }
     if !computer && !options.shared.config().settings.network.wifi_nodes {
-        warn!("node {serial}: Wi-Fi nodes are off; refusing its connection from {peer}");
+        net::warn_refused(
+            peer.ip(),
+            &format!("node {serial}: Wi-Fi nodes are off; refusing its connection from {peer}"),
+        );
         return;
     }
     let link = if computer { Link::Computer } else { Link::Wifi };
     if is_active(active, &serial) {
-        warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
+        net::warn_refused(
+            peer.ip(),
+            &format!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}"),
+        );
         return;
     }
     // Anyone can send a hello with a real node's serial: the connection is
@@ -2340,14 +2365,22 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
     let (mut reader, mut writer) = match incoming.accept() {
         Ok(tunnel) => tunnel,
         Err(e) => {
-            warn!("node {serial}: Wi-Fi connection from {peer} failed: {e}");
+            net::warn_refused(
+                peer.ip(),
+                &format!("node {serial}: Wi-Fi connection from {peer} failed: {e}"),
+            );
             return;
         }
     };
     let stats = match link::fence(&mut reader, &mut writer) {
         Ok(stats) => stats,
         Err(e) => {
-            warn!("node {serial}: Wi-Fi connection from {peer} didn't prove its key ({e}); closed");
+            net::warn_refused(
+                peer.ip(),
+                &format!(
+                    "node {serial}: Wi-Fi connection from {peer} didn't prove its key ({e}); closed"
+                ),
+            );
             return;
         }
     };

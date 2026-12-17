@@ -115,7 +115,9 @@ use only**; anything commercial needs a licence from BlueKitchen. Personal use a
 
 **Found by itself.** The service tries every USB-serial port on one of the chips above as a
 node (a short `PING`). A port that doesn't answer is tried again after 5 s, then twice as long
-each time, up to every 5 minutes, so another device on such a chip is mostly left alone.
+each time, and after 7 tries (about 5 minutes) not until it's plugged in again, so another device
+on such a chip is soon left alone. A port that has had a node is tried for good, every 5 minutes at
+most. A port another program has open is looked at again after 30 s; nothing is sent to it.
 `ROAMBT_SERIAL_NODES` (an environment variable for the service) can list the ports to try
 instead (`COM9,COM12`), tried every 2 s, or be `off`.
 

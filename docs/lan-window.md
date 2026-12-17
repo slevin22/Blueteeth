@@ -47,7 +47,8 @@ in to Roam BT" when a new session appears, unless its notifications are off.
 - the same CSP and security headers as locally.
 
 **Only on this PC** (403 "Only on this PC", and disabled with that hint in the page): pairings
-export and import, reset, flashing boards, join codes and adding or removing computers, signing
+export and import, reset, flashing boards (Pico and ESP32), the `advanced` and `mqtt` settings
+(they name the firmware file this PC signs, and where the MQTT password goes), join codes and adding or removing computers, signing
 keys (any API path with "signing" or "key" in it), and the sign-in code and signed-in devices.
 API paths the module doesn't know are refused on the network too, so a route added later stays
 local until it is listed (`lan::lan_allowed`).

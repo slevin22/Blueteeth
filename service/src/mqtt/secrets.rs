@@ -69,7 +69,8 @@ pub enum PasswordState {
     None,
     /// One for this broker.
     Set(Password),
-    /// One for another broker (host, port or user name changed): not sent.
+    /// One for another broker (host, port or user name changed, or
+    /// TLS turned off): not sent.
     OtherBroker,
 }
 
@@ -101,6 +102,9 @@ struct Stored {
     port: u16,
     username: String,
     password: String,
+    /// Entered for a TLS connection (files from before this have none).
+    #[serde(default)]
+    tls: bool,
 }
 
 impl Drop for Stored {
@@ -154,6 +158,7 @@ impl Secrets {
             port: settings.port,
             username: settings.username.clone(),
             password: password.to_owned(),
+            tls: settings.tls,
         };
         let text = Zeroizing::new(serde_json::to_string(&stored).map_err(io::Error::other)?);
         private_files::create_dir(dir)?;
@@ -177,6 +182,8 @@ impl Secrets {
         if stored.host == broker_host(settings)
             && stored.port == settings.port
             && stored.username == settings.username
+            // One entered for TLS is never sent in the clear.
+            && (settings.tls || !stored.tls)
         {
             PasswordState::Set(Password(Zeroizing::new(stored.password.clone())))
         } else {
@@ -359,6 +366,15 @@ pub(crate) mod tests {
         ] {
             assert_eq!(secrets.password_for(&other), PasswordState::OtherBroker);
         }
+        // Entered for TLS: not sent once TLS is off, but sent again with it.
+        let tls = MqttSettings {
+            tls: true,
+            ..broker()
+        };
+        assert!(matches!(secrets.password_for(&tls), PasswordState::Set(_)));
+        secrets.set_password(&tls, "hunter2").unwrap();
+        assert_eq!(secrets.password_for(&broker()), PasswordState::OtherBroker);
+        assert!(matches!(secrets.password_for(&tls), PasswordState::Set(_)));
         // Never in the settings.
         let toml = toml::to_string(&broker()).unwrap();
         assert!(!toml.contains("hunter2"));

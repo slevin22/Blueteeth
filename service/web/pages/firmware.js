@@ -133,6 +133,7 @@ function serialArea(st) {
     return h('span', { class: 'block', 'aria-live': 'polite' }, out);
   }
   const free = ports.filter((p) => !p.node);
+  if (store.ui.serialAsk && !free.some((p) => p.port === store.ui.serialAsk)) store.ui.serialAsk = null; // the port went away
   for (const p of ports.filter((q) => q.node)) {
     out.push(h('span', { class: 'block sm muted topgap12' }, h('b', { class: 'mono' }, p.port), ' runs ' + nodeName(st, p.node) + '. Update it from the list of nodes.'));
   }
@@ -145,7 +146,15 @@ function serialArea(st) {
         h('select', { id, class: 'fld', disabled: busy, onchange: (e) => { store.ui.serialAs[p.port] = e.target.value; emit(); } },
           kinds.map((k) => h('option', { value: k.sdk, selected: k.sdk === as }, k.name)))));
     }
-    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashSerial(p.port, as); } },
+    if (store.ui.serialAsk === p.port && !busy && !LAN) {
+      // Asked first: it could be someone's other project on that board.
+      out.push(h('div', { class: 'confirm topgap12', role: 'alertdialog', 'aria-label': 'Flash Roam BT onto ' + p.port + '?', 'aria-describedby': 'ser-why-' + p.port },
+        h('span', { id: 'ser-why-' + p.port }, h('b', null, 'Flash Roam BT onto ' + p.port + '? '), 'This replaces whatever is on the board on that port. It can’t be undone.'),
+        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.serialAsk = null; flashSerial(p.port, as); } }, 'Replace it and flash'),
+        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.serialAsk = null; emit(); } }, 'Not now')));
+      continue;
+    }
+    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { store.ui.serialAsk = p.port; emit(); } },
       busy && local?.port === p.port ? 'Starting…' : 'Flash Roam BT onto ' + p.port));
   }
   if (!free.length && !busy) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for an ESP32 board on a USB-serial port…'));

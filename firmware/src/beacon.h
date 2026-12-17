@@ -74,12 +74,6 @@ bool beacon_tag_matches(const beacon_t *beacon, const uint8_t mac[BEACON_TAG_SIZ
 // least as new and, at the same timestamp, another nonce.
 bool beacon_fresh(const beacon_replay_t *last, const beacon_t *beacon);
 
-// Whether the beacon's timestamp is at most `ahead_s` seconds past the last
-// one accepted (true if none was). A beacon made with a stolen key and dated
-// far ahead would otherwise make every genuine one stale (§18 rule 3).
-bool beacon_not_too_far_ahead(const beacon_replay_t *last, const beacon_t *beacon,
-                              uint32_t ahead_s);
-
 // Records an accepted beacon as the last one.
 void beacon_accept(beacon_replay_t *last, const beacon_t *beacon);
 

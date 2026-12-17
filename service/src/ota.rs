@@ -255,13 +255,13 @@ impl Updater {
             6 if self.older => {
                 return self.fail(
                     "The node doesn't go back below 0.11.13 (older firmware takes unsigned \
-                     updates). Flash it by USB drive (BOOTSEL) instead",
+                     updates). Plug it into this PC and flash it from the Firmware page instead",
                 )
             }
             6 => {
                 return self.fail(
                     "The node refuses firmware older than what it runs or has run. Going back \
-                     needs your confirmation in the window, or a flash by USB drive (BOOTSEL)",
+                     needs your confirmation in the window, or a flash over USB from the Firmware page",
                 )
             }
             7 => return self.fail(crate::firmware::NO_UPDATES_WHY),

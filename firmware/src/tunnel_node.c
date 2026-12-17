@@ -736,6 +736,9 @@ static void tunnel_node_send_storage_report(void)
 static void tunnel_node_on_sync(void)
 {
     room_on_sync(); // first come until the service sends ARBITRATION
+#if ROAMBT_OTA
+    ota_session_started(); // an update the last session left unfinished
+#endif
     tunnel_node_send_hello();
     tunnel_node_send_board();
     tunnel_node_send_radio();
