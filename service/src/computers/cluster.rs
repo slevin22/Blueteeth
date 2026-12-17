@@ -337,6 +337,9 @@ pub type StatusOut = Arc<dyn Fn() -> Value + Send + Sync>;
 /// body) → (HTTP status, body).
 pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
 
+/// Where a passed-on request's answer goes: (HTTP status, body).
+type AnswerTx = mpsc::Sender<(u16, Vec<u8>)>;
+
 /// The most a joined cluster message may be.
 const MAX_JOINED: usize = 1 << 20;
 /// A part's body: the most a frame carries, less version and flags.
@@ -347,6 +350,10 @@ const STATUS_EVERY: Duration = Duration::from_secs(2);
 const STATUS_FRESH: Duration = Duration::from_secs(6);
 /// How long a passed-on window request waits for its answer.
 const FORWARD_WAIT: Duration = Duration::from_secs(15);
+/// The most window requests from other servers run here at once.
+const MAX_FORWARDED: usize = 4;
+/// How long after making new keys for another server a new ask is ignored.
+const ROTATE_AGAIN: Duration = Duration::from_secs(600);
 /// How long a node let go to its home server may take to show up there.
 const HOME_WAIT: Duration = Duration::from_secs(30);
 /// How long a node that didn't reach its home server stays where it is
@@ -369,7 +376,7 @@ pub(crate) struct State {
     node_out: Option<NodeOut>,
     /// Introductions waiting for a join code from a new member, by the
     /// member it's for.
-    codes: HashMap<String, mpsc::Sender<(String, u16)>>,
+    codes: HashMap<String, (String, mpsc::Sender<(String, u16)>)>,
     /// Fills asked for: (node, slot, what it reported) and when.
     asked: HashMap<(String, u8, [u8; 8], [u8; 8]), Instant>,
     /// Said once: no signing key, removed from the cluster.
@@ -383,7 +390,11 @@ pub(crate) struct State {
     remote: HashMap<String, (Instant, Value)>,
     status_sent: Option<Instant>,
     /// Passed-on window requests waiting for their answer, by number.
-    waiting: HashMap<u64, mpsc::Sender<(u16, Vec<u8>)>>,
+    waiting: HashMap<u64, (String, AnswerTx)>,
+    /// Passed-on window requests running here now.
+    running: usize,
+    /// When another server last had this one make new keys.
+    rotated_for: Option<Instant>,
     next_request: u64,
     /// Nodes whose home is another server, by serial.
     homing: HashMap<String, Homing>,
@@ -497,7 +508,7 @@ impl Computers {
             let mut cluster = lock(&self.cluster);
             cluster.next_request += 1;
             let number = cluster.next_request;
-            cluster.waiting.insert(number, tx);
+            cluster.waiting.insert(number, (id.to_owned(), tx));
             number
         };
         let name = self.name_of(id).unwrap_or_else(|| id.to_owned());
@@ -987,6 +998,8 @@ impl Computers {
     #[must_use]
     pub fn leaves_for_home(&self, serial: &str, home: Option<&str>) -> bool {
         let own_id = self.own_id();
+        let members = self.members();
+        let home = home.filter(|h| members.get(*h).is_some_and(|m| !m.removed));
         let home_up = home.filter(|h| *h != own_id).filter(|h| {
             self.inner()
                 .joined
@@ -1096,7 +1109,9 @@ impl Computers {
             let mut code = None;
             for _ in 0..10 {
                 let (tx, rx) = mpsc::channel();
-                lock(&self.cluster).codes.insert(other.clone(), tx);
+                lock(&self.cluster)
+                    .codes
+                    .insert(other.clone(), (new_id.to_owned(), tx));
                 if !self.send_to(new_id, request(&json!({"t": "code_for", "for": other}))) {
                     break;
                 }
@@ -1149,6 +1164,7 @@ impl Computers {
         let public = self.signing_public();
         let all = self.members();
         let mut out = Vec::new();
+        let mut status_sent = false;
         for action in reconcile(slots, &uses) {
             match action {
                 NodeAction::Disable(slot) => {
@@ -1186,6 +1202,13 @@ impl Computers {
                         .values()
                         .find(|m| !m.removed && m.id != own_id && m.slot == Some(slot));
                     if let Some(server) = server {
+                        // The slot's server fills only for the node's holder:
+                        // send this server's status first, so it knows.
+                        if !status_sent {
+                            status_sent = true;
+                            lock(&self.cluster).status_sent = None;
+                            self.send_status();
+                        }
                         let asked = self.send_to(
                             &server.id,
                             request(&json!({
@@ -1281,7 +1304,18 @@ impl Computers {
                 .and_then(Value::as_u64)
                 .and_then(|n| u8::try_from(n).ok())
         };
-        match text("t") {
+        // Only current members are answered (a removed or unknown server
+        // gets nothing); a joining server that hasn't caught up yet asks
+        // its introducer to try again.
+        let kind = text("t");
+        if !self.members().get(from).is_some_and(|m| !m.removed) {
+            if kind == "code_for" && self.sharing.adopting() {
+                return request(&json!({"t": "busy", "for": text("for")}));
+            }
+            log::debug!("cluster: {kind} from {from}, not a member; ignored");
+            return Vec::new();
+        }
+        match kind {
             "check" => {
                 let (Some(slot), Some(state)) = (number("slot"), number("state")) else {
                     return Vec::new();
@@ -1294,18 +1328,25 @@ impl Computers {
                     link_fingerprint: fixed(text("link_fingerprint")),
                     signing_fingerprint: fixed(text("signing_fingerprint")),
                 };
-                self.answer_check(node, slot, &info).unwrap_or_default()
+                self.answer_check(from, node, slot, &info)
+                    .unwrap_or_default()
             }
             "fill" => {
                 self.take_fill(from, &body);
                 Vec::new()
             }
             "code_for" => {
-                let busy = lock(&self.desk).open_for(Instant::now()).is_some();
+                let for_id = text("for");
+                let known = self.members().get(for_id).is_some_and(|m| !m.removed);
+                if !known && !self.sharing.adopting() {
+                    warn!("cluster: {from} asked for a code for {for_id}, which isn't a member; refused");
+                    return Vec::new();
+                }
+                let busy = !known || lock(&self.desk).open_for(Instant::now()).is_some();
                 let answer = if busy {
                     json!({"t": "busy", "for": text("for")})
                 } else {
-                    match self.open_intro_code() {
+                    match self.open_intro_code(for_id) {
                         Ok(code) => json!({
                             "t": "code", "for": text("for"), "code": code.grouped(),
                             "port": self.inner().listen_port,
@@ -1321,8 +1362,11 @@ impl Computers {
                 } else {
                     (String::new(), 0)
                 };
-                if let Some(tx) = lock(&self.cluster).codes.get(text("for")) {
-                    let _ = tx.send(answer);
+                // Only from the server the code was asked of.
+                if let Some((asked, tx)) = lock(&self.cluster).codes.get(text("for")) {
+                    if asked == from {
+                        let _ = tx.send(answer);
+                    }
                 }
                 Vec::new()
             }
@@ -1348,12 +1392,29 @@ impl Computers {
                     .and_then(|s| u16::try_from(s).ok())
                     .unwrap_or(502);
                 let answer = text("body").as_bytes().to_vec();
-                if let Some(tx) = lock(&self.cluster).waiting.get(&number) {
-                    let _ = tx.send((status, answer));
+                // Only from the server the request went to.
+                if let Some((asked, tx)) = lock(&self.cluster).waiting.get(&number) {
+                    if asked == from {
+                        let _ = tx.send((status, answer));
+                    }
                 }
                 Vec::new()
             }
             "rotate" => {
+                {
+                    let mut cluster = lock(&self.cluster);
+                    let now = Instant::now();
+                    if cluster
+                        .rotated_for
+                        .is_some_and(|at| now.duration_since(at) < ROTATE_AGAIN)
+                    {
+                        warn!(
+                            "cluster: {from} asked for new keys again within 10 minutes; ignored"
+                        );
+                        return Vec::new();
+                    }
+                    cluster.rotated_for = Some(now);
+                }
                 info!("cluster: {from} asked this PC to make new keys");
                 if let Err(e) = self.rotate_own() {
                     warn!("cluster: can't make new keys: {e}");
@@ -1364,7 +1425,25 @@ impl Computers {
         }
     }
 
-    fn answer_check(&self, node: &str, slot: u8, info: &SlotInfo) -> Option<Vec<Message>> {
+    fn answer_check(
+        &self,
+        from: &str,
+        node: &str,
+        slot: u8,
+        info: &SlotInfo,
+    ) -> Option<Vec<Message>> {
+        // Keys go only to the server holding the node now (its status says).
+        let holds = self.remote_status().iter().any(|(id, _, status)| {
+            id == from
+                && status["nodes"].as_array().is_some_and(|n| {
+                    n.iter()
+                        .any(|n| n["serial"] == node && n["plugged_in"] == true)
+                })
+        });
+        if !holds {
+            warn!("cluster: {from} asked for key slot {slot} of node {node}, which it doesn't hold; refused");
+            return None;
+        }
         let keys = self.inner().keys.clone()?;
         let public = self.signing_public()?;
         let ours = matches!(&self.slot_uses()[usize::from(slot).min(SLOT_COUNT - 1)],
@@ -1432,12 +1511,29 @@ impl Computers {
         };
         let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
         let (method, path, request_body) = (text("method"), text("path"), text("body"));
+        {
+            let mut cluster = lock(&self.cluster);
+            if cluster.running >= MAX_FORWARDED {
+                drop(cluster);
+                self.send_to(
+                    from,
+                    request(&json!({"t": "http_answer", "n": number, "status": 503,
+                        "body": "{\"error\":\"busy; try again\"}"})),
+                );
+                return;
+            }
+            cluster.running += 1;
+        }
         let (hub, from) = (self.clone(), from.to_owned());
         let spawned = thread::Builder::new()
             .name("forwarded".into())
             .spawn(move || {
                 info!("window: {method} {path}, passed on from {from}");
                 let (status, answer) = forward(&method, &path, request_body.into_bytes());
+                {
+                    let mut cluster = lock(&hub.cluster);
+                    cluster.running = cluster.running.saturating_sub(1);
+                }
                 hub.send_to(
                     &from,
                     request(&json!({
@@ -1447,6 +1543,8 @@ impl Computers {
                 );
             });
         if let Err(e) = spawned {
+            let mut cluster = lock(&self.cluster);
+            cluster.running = cluster.running.saturating_sub(1);
             warn!("cluster: can't run a request from another server: {e}");
         }
     }

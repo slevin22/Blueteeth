@@ -157,7 +157,7 @@ impl Clock {
         } else {
             self.counter = self.counter.saturating_add(1);
             if self.counter == u32::MAX {
-                self.ms += 1;
+                self.ms = self.ms.saturating_add(1);
                 self.counter = 0;
             }
         }
@@ -176,6 +176,10 @@ impl Clock {
         }
     }
 }
+
+/// How far ahead of this server's clock a received stamp may be (a day:
+/// clocks that are wrong by more need fixing anyway).
+const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Wall time now in ms since 1970 (0 if the clock is before 1970).
 #[must_use]
@@ -263,6 +267,11 @@ impl Table {
     /// Takes a change from another server if its stamp is higher than the
     /// one held and no rule refuses it. The clock observes it either way.
     pub fn apply(&mut self, change: &Change, clock: &mut Clock) -> Applied {
+        // A stamp far ahead of this clock could never be replaced (and would
+        // drag every later stamp with it): refused.
+        if change.item.stamp.ms > now_ms().max(clock.ms).saturating_add(MAX_AHEAD_MS) {
+            return Applied::Refused;
+        }
         clock.observe(&change.item.stamp);
         let held = self.items.get(&change.key);
         if held.is_some_and(|held| held.stamp >= change.item.stamp) {
@@ -440,13 +449,30 @@ impl ClassifyName for serde_json::Error {
 
 /// Whether a rule refuses replacing `held` under `key` with `incoming`
 /// (docs/clustering.md, "Exceptions to newest wins").
+/// The signing key fingerprint of a slot item (hex): worked out from its
+/// `signing` key when it has one, never taken from what the sender wrote.
+fn signing_print(value: &Value) -> Option<String> {
+    if let Some(signing) = value.get("signing").and_then(Value::as_str) {
+        let bytes: Option<Vec<u8>> = (0..signing.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(signing.get(i..i + 2)?, 16).ok())
+            .collect();
+        let digest = Sha256::digest(bytes?);
+        return Some(digest[..8].iter().map(|b| format!("{b:02x}")).collect());
+    }
+    value
+        .get("signing_fingerprint")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+}
+
 fn refused(key: &str, held: &Value, incoming: Option<&Value>) -> bool {
     if key.starts_with(SLOT_PREFIX) {
         // A disabled slot stays disabled until refilled with a new key.
         return held.get("state").and_then(Value::as_str) == Some("disabled")
             && incoming.is_none_or(|v| {
                 v.get("state").and_then(Value::as_str) != Some("disabled")
-                    && v.get("signing_fingerprint") == held.get("signing_fingerprint")
+                    && signing_print(v).is_none_or(|p| Some(p) == signing_print(held))
             });
     }
     if key.starts_with(MEMBER_PREFIX) {
@@ -868,6 +894,62 @@ mod tests {
         assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS - 1), 0);
         assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS), 1);
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn a_slot_cant_come_back_with_its_old_key_under_a_false_fingerprint() {
+        let old = "04".to_owned() + &"ab".repeat(64);
+        let print: String = Sha256::digest(unhex_for_test(&old))[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        table.set(
+            "slots/3",
+            json!({"state": "disabled", "signing_fingerprint": print}),
+            &mut clock,
+            10,
+        );
+        let sneaky = change(
+            "slots/3",
+            Some(
+                json!({"state": "in_use", "signing": old, "signing_fingerprint": "0000000000000000"}),
+            ),
+            stamp(99, 0, "B"),
+        );
+        assert_eq!(table.apply(&sneaky, &mut clock), Applied::Refused);
+    }
+
+    fn unhex_for_test(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn stamps_far_in_the_future_are_refused() {
+        let mut table = Table::new();
+        let mut clock = Clock::new("A");
+        let ahead = now_ms() + 2 * MAX_AHEAD_MS;
+        let far = change(
+            "members/X",
+            Some(json!({"name": "x"})),
+            stamp(ahead, 0, "B"),
+        );
+        assert_eq!(table.apply(&far, &mut clock), Applied::Refused);
+        let near = change(
+            "members/X",
+            Some(json!({"name": "x"})),
+            stamp(now_ms() + 1000, 0, "B"),
+        );
+        assert_eq!(table.apply(&near, &mut clock), Applied::Taken);
+        let mut worn = Clock::new("C");
+        worn.observe(&stamp(u64::MAX, u32::MAX - 1, "B"));
+        let _ = worn.stamp(0);
+        let last = worn.stamp(0);
+        assert_eq!(last.ms, u64::MAX, "no overflow");
     }
 
     #[test]

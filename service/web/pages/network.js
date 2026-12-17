@@ -198,7 +198,7 @@ function computers(st, set) {
   const asking = (x) => ui.confirmComputer && ui.confirmComputer.id === x.id ? ui.confirmComputer.kind : null;
   const CONFIRM = {
     remove: (x) => ['Remove ' + x.name + '?', 'Its key slot is disabled on every node, every server drops its link to it, and the devices that play there follow the default again.', 'Remove', () => removeComputer(x.id)],
-    lost: (x) => [x.name + ' is lost or compromised?', 'It is removed and its key slot disabled on every node, then every server makes new keys. A node it holds right now keeps it until that link drops: restart the node, or plug it into a server by USB.', 'Remove and make new keys', () => lostServer(x.id)],
+    lost: (x) => [x.name + ' is lost or compromised?', 'It is removed and its key slot disabled on every node, then every server makes new keys. A node it holds right now keeps it until that link drops: restart the node, or plug it into a server by USB. It still has its copy of your pairings and the shared Bluetooth address, which can’t be taken back: if it was stolen, pair your controllers again.', 'Remove and make new keys', () => lostServer(x.id)],
     leave: () => ['Leave the cluster?', 'This PC’s key slot is disabled on every node and its links to the other servers end. It goes on alone, with new keys and the settings it has now.', 'Leave', () => leaveCluster()],
   };
   const confirmRow = (x) => {

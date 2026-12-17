@@ -397,6 +397,32 @@ A node linked to two servers at once; more than one hop between servers; discove
 servers without typing an address; building the client installer itself (designed
 above, built after the servers work).
 
+## Security review (step 8, 2026-12-17)
+
+A read of the whole (links, slots, sharing, joining, passed-on requests). Fixed:
+
+- Cluster requests are answered only from current members; a joining server not caught up
+  yet answers `busy`. An introduction code lets in only the member it was made for, and
+  `code`/`busy` and `http_answer` count only from the server asked.
+- `check` gives a slot's keys only to the member whose status shows it holding that node (the
+  holder sends its status just before asking).
+- A disabled slot's rule works out the signing fingerprint from `signing` itself; stamps more
+  than a day ahead of the local clock are refused; the clock can't overflow.
+- Passed-on requests: only the node and device actions a window passes on (403 otherwise), at
+  most 4 at once. `rotate` from another server at most once per 10 minutes.
+- Never shared: `advanced/firmware_file` and `mqtt/ca_file` (paths another server could
+  point at its own image or certificate authority). A node's home must be a current member.
+
+Known and kept:
+
+- Every member can get every slot's link key for a node it holds (`check`), and holds the
+  pairings and the shared Bluetooth identity. A lost or compromised server therefore makes
+  every member make new keys, and the window says to pair controllers again if it was stolen.
+- Members are trusted with each other's per-server settings (MQTT host, update address);
+  updates are still signature-checked.
+- Wrong join codes from anyone on the network can trip the overall lockout, blocking joins
+  and introductions for its duration.
+
 ## Build order
 
 1. Firmware: slot record, link version 3, beacon version 2, signed updates by slot, slot

@@ -49,8 +49,10 @@ pub const IDENTITY: &str = "secret/identity";
 pub const PER_SERVER: &str = "per_server/";
 /// The "server" holding the cluster defaults under [`PER_SERVER`].
 pub const DEFAULT_ID: &str = "default";
-/// Per-server fields never shared at all (a path on that PC).
-pub const ONLY_HERE: &[&str] = &["advanced/firmware_file"];
+/// Per-server fields never shared at all: paths on that PC, which another
+/// server could otherwise point at its own files (a firmware image to sign,
+/// a certificate authority to trust with the MQTT password).
+pub const ONLY_HERE: &[&str] = &["advanced/firmware_file", "mqtt/ca_file"];
 /// Fields about one server (paths in the settings document, `/` between
 /// levels; a whole section when it names one): shared under [`PER_SERVER`],
 /// never as plain settings.

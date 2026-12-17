@@ -236,6 +236,8 @@ pub struct Computers {
     /// window's "Add a server"); otherwise it lets a member link to this one
     /// (an introduction).
     code_admits: AtomicBool,
+    /// With an introduction code open: the only member it lets in.
+    intro_for: Mutex<Option<String>>,
 }
 
 // =============================================================================
@@ -353,6 +355,7 @@ impl Default for Computers {
             sharing: sharing::Sharing::default(),
             cluster: Mutex::default(),
             code_admits: AtomicBool::new(true),
+            intro_for: Mutex::new(None),
         }
     }
 }
@@ -986,14 +989,17 @@ impl Computers {
     pub fn open_code(&self) -> Result<(JoinCode, Duration), Duration> {
         let code = lock(&self.desk).open(Instant::now())?;
         self.code_admits.store(true, Ordering::Relaxed);
+        *lock(&self.intro_for) = None;
         info!("computers: a join code is open for 10 minutes");
         Ok((code, join::CODE_LIFETIME))
     }
 
-    /// Opens a join code for a member introducing itself (clusters).
-    pub(crate) fn open_intro_code(&self) -> Result<JoinCode, Duration> {
+    /// Opens a join code for member `for_id` introducing itself
+    /// (clusters): it lets in that member only.
+    pub(crate) fn open_intro_code(&self, for_id: &str) -> Result<JoinCode, Duration> {
         let code = lock(&self.desk).open(Instant::now())?;
         self.code_admits.store(false, Ordering::Relaxed);
+        *lock(&self.intro_for) = Some(for_id.to_owned());
         Ok(code)
     }
 
@@ -1014,11 +1020,16 @@ impl Computers {
         // A code from "Add a server" admits a server into this cluster; any
         // other is an introduction from a member.
         let admits = self.code_admits.load(Ordering::Relaxed);
+        let intro_for = lock(&self.intro_for).clone();
         let result = join::serve(stream, &self.desk, |offer| {
             let Some(keys) = &keys else {
                 return Err(JoinError::Malformed);
             };
             if offer.id == this_id {
+                return Err(JoinError::Malformed);
+            }
+            // An introduction code lets in only the member it was made for.
+            if !admits && intro_for.as_deref() != Some(offer.id.as_str()) {
                 return Err(JoinError::Malformed);
             }
             keys.set_key(&offer.id, &offer.key)
