@@ -192,7 +192,19 @@ const tasks=[
 ['done','Blueteeth clients: play controllers and run their nodes, manage nothing'],
 ['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
 ['done','One installer that asks Server or client'],
-['wait','Later: RGB and dimmable lights on ESP32 boards (ESP32 firmware tabled)']];
+['wait','Later: RGB and dimmable lights on ESP32 boards (ESP32 firmware tabled)'],
+['done','Search list can sort by signal'],
+['done','One server chooses the room for every node of the cluster'],
+['done','Pair page no longer crashes in a cluster'],
+['done','Forget device drops a device that is still connected'],
+['done','A node turning Bluetooth off ends its connections; the Bluetooth switch responds at once, sits first, and has Solo'],
+['done','A node pairing a device again isn\'t sent its old pairing meanwhile'],
+['done','The window knows a software node (no Wi-Fi setup, comes with Blueteeth)'],
+['done','The installer brings the software node and Realtek\'s firmware; licences updated (software node: non-commercial use)'],
+['now','Software node: the shared Bluetooth address (side chat)'],
+['now','Software node: a page that writes adapters.toml (side chat)'],
+['wait','Software node: switching the adapter to WinUSB (needs your decision)'],
+['wait','Later: Test page for a device playing on another server']];
 const tests=[
 ['Pico fitted light (0.13.0)','Wire an LED, RGB LED or WS2812 to a free GPIO, pick it under Light fitted on the Nodes page: blue pulse standing by, flashing blue pairing, dim green connected; Brightness dims it'],
 ['Linux system service','Install the .deb or .rpm on a Linux PC: Blueteeth runs at boot without anyone signed in; the tray opens the window; a Pico node attaches devices; a Pico update drive (may need help: not the service user\'s)'],
@@ -222,6 +234,16 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['b9d7f27','The installer brings the software node; licences for BTstack and Realtek'],
+['97488ea','The window knows a software node'],
+['7b9e46c','A node pairing a device again isn\'t sent its old pairing'],
+['e542da3','Bluetooth off ends a node\'s connections; instant switch; Solo'],
+['6197372','Forget drops a connected device'],
+['7f6fc7e','Say when a CONNECT is given up on'],
+['1c5f1ef','A malformed search shows as none'],
+['de9c785','The Pair page crashed in a cluster'],
+['45378e0','One server chooses the room for every node'],
+['13c7142','Search list: order by signal'],
 ['22b5031','Every window pairs through every node of the cluster'],
 ['721991a','Pairing messages name the node'],
 ['76a6625','Blueteeth\'s own sign-in accounts'],
