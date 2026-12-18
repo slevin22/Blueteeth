@@ -973,3 +973,9 @@ The Network page and node "Connection" setting above are its UI.
   some 4 hours after boot. A power cycle cleared it for a while. Find whether it's the node's
   Wi-Fi (power save, memory, the TCP stack stalling), the network, or the 5 s silence limit being
   too tight while it's busy (Bluetooth and an update at once).
+- **The controller Test page with a device playing on another server (owner, 2026-12-17, not
+  started).** The Test page reads the browser's Gamepad API, so it only sees a device Windows has
+  on the PC the browser runs on; one routed to another server ("Plays on") shows nothing. Either
+  make the page work wherever the device plays (show that server's reports, for instance from
+  the service's own decoded input), or route the device to the server running the test for as
+  long as the page is open, then back.
