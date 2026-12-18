@@ -79,9 +79,10 @@ too briefly to reconnect reliably through this adapter.
    changing the wrong device can stop it working), choose **WinUSB** and **Replace Driver**.
 3. The software node and Realtek's firmware for the adapter come with the installer, in the
    `software-node` folder where Blueteeth is installed: `blueteeth-pc.exe`, `rtl8761bu_fw.bin` and
-   `rtl8761bu_config.bin` (firmware version 0xDFC6D922, unmodified from linux-firmware commit
-   `1de22a39`). The software node is for personal, non-commercial use only (see Licence). Our tests
-   also tried the older 0x09A98A6B (commit `45dc5f0b8e2f`); neither was clearly better.
+   `rtl8761bu_config.bin` (firmware version 0x09A98A6B, unmodified from linux-firmware commit
+   `45dc5f0b8e2f`, the version our tests passed on). The software node is for personal,
+   non-commercial use only (see Licence). The newer 0xDFC6D922 is reported to cause frequent
+   reconnects with Xbox controllers and hasn't been tested since the controller's update.
 4. Building it yourself instead: from `firmware/pc` with the Visual Studio build tools and BTstack
    at the Pico SDK 2.2.0 commit, with `-DBLUETEETH_PC_TUNNEL=ON`; the commands are in
    `firmware/pc/README.md`. Run `blueteeth-pc` with no options: it lists the adapters it can use,

@@ -5,16 +5,18 @@
 ; refuses to build unless every SHA-256 matches. Realtek's licence allows
 ; redistribution in binary form only, without modification, with its notice
 ; (shipped as the licence file below); no reverse engineering.
-; To move to another version, change every line together: the commit, each
+; This is the version every passing test ran (stage 1 after the controller's
+; update, and the service runs); 0xDFC6D922 (1de22a39) needs a reconnect test
+; first. To move to another version, change every line together: the commit, each
 ; file's hash (Get-FileHash on the downloaded file) and the firmware version
 ; (bytes 8 to 11 of the _fw file, little-endian).
 [realtek-firmware]
-commit=1de22a39246513ce431de0971a6376093a94c5c1
+commit=45dc5f0b8e2f2d43312d22511cb26658b9ee2c80
 base=https://gitlab.com/kernel-firmware/linux-firmware/-/raw
-version=0xDFC6D922
-source=https://gitlab.com/kernel-firmware/linux-firmware/-/tree/1de22a39246513ce431de0971a6376093a94c5c1/rtl_bt
+version=0x09A98A6B
+source=https://gitlab.com/kernel-firmware/linux-firmware/-/tree/45dc5f0b8e2f2d43312d22511cb26658b9ee2c80/rtl_bt
 fw=rtl_bt/rtl8761bu_fw.bin
-fw_sha256=1d7a9597349ad89344fa16c1913d3e39e9a12e966e417ca16871bc79bbe59edb
+fw_sha256=148baa25c3db17148047e2ca970b62b0a7a75b960b4762ea20f045b7977cff76
 config=rtl_bt/rtl8761bu_config.bin
 config_sha256=6c28a3f07c6a30ed208c4b64862a23f02b7d93543ea980edd24df16bab45095f
 licence=LICENCE.rtlwifi_firmware.txt

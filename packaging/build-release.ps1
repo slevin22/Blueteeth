@@ -331,8 +331,12 @@ if ($FirmwareFrom) {
 # blueteeth-pc, the tunnel variant, with BTstack from the Pico SDK; Realtek's
 # firmware files beside it, unmodified; their licences in its folder.
 $SoftwareNotice = $null
+# Built only from committed source: firmware/pc is still being changed.
+$softwareTracked = (& git -C $Repo ls-files -- 'firmware/pc/CMakeLists.txt') -ne $null
 if ($SkipSoftwareNode) {
     $Results['software node'] = 'skipped'
+} elseif (-not $softwareTracked) {
+    $Results['software node'] = 'skipped: firmware/pc is not committed yet'
 } else {
     $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
     $btstack = Join-Path $sdk 'lib\btstack'
@@ -340,8 +344,10 @@ if ($SkipSoftwareNode) {
     $build = Join-Path $OutDir 'software-node-build'
     $log = Join-Path $Logs 'software-node.log'
     Write-Host 'building the software node...'
+    # The C runtime built in (/MT): the installer carries no runtime of its own.
     $ok = (Invoke-Logged $log $Repo 'cmake' @('-S', 'firmware\pc', '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
-            "-DBTSTACK_ROOT=$btstack", '-DBLUETEETH_PC_TUNNEL=ON')) -and
+            "-DBTSTACK_ROOT=$btstack", '-DBLUETEETH_PC_TUNNEL=ON', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
+            '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded')) -and
           (Invoke-Logged $log $Repo 'cmake' @('--build', $build, '--config', 'Release', '--target', 'blueteeth-pc'))
     $exe = Join-Path $build 'Release\blueteeth-pc.exe'
     if (-not $ok -or -not (Test-Path $exe)) { throw "the software node didn't build; see $log" }

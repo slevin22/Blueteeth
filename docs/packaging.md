@@ -157,7 +157,13 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
   names (the node reads them so). Realtek's licence (`LICENCE.rtlwifi_firmware.txt` at that commit,
   also pinned): redistribution in binary form only, without modification, with its notice; no
   endorsement; no reverse engineering; its patent licence covers use with an OSI-approved
-  operating system only.
+  operating system only. The shipped files are never changed; for the shared address the node
+  writes its own changed copy of the 6-byte config file (plus one address entry) into its private
+  data folder on the user's PC and loads that. Nothing changed is passed on, but the licence
+  permits use only "without modification", so that copy is a question for the owner.
+- The pinned version is 0x09A98A6B (commit `45dc5f0b8e2f`), what every passing test ran.
+  `build-release.ps1` builds the node only once `firmware/pc` is committed (until then it's
+  skipped, with a note), with the C runtime built in (`/MT`), so no runtime is installed.
 - **BTstack** allows personal, non-commercial use only (its clause 4), so the software node does
   too; `LICENSE-EXCEPTION.txt` lets it be combined with Blueteeth. Its notice and Realtek's are in
   `software-node\THIRD-PARTY-LICENSES.txt` and on the installer's licence page.
