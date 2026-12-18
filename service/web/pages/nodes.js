@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes } from '../dom.js';
-import { wifiInfo, linkName, offlineText } from '../wifi.js';
+import { wifiInfo, linkName, offlineText, isSoftware } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -93,7 +93,7 @@ function card(st, n, sel) {
     n.held_by ? h('span', { class: 'sm muted' }, 'Held by ' + n.held_by.name) : null,
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
-    st.features?.wifi_setup ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
+    st.features?.wifi_setup && !isSoftware(n) ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
     h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])),
     st.features?.ota ? cardUpdate(st, n) : null,
     id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own address: not the shared Bluetooth address') : null);
@@ -205,7 +205,8 @@ function updateSection(st, n) {
     h('div', { class: 'wifist' }, h('span', { class: newer ? 'strong' : 'muted' }, status),
       newer ? h('span', { class: 'mono sm changed' }, '▲ ' + avail + ' available') : null),
     // A Pico W: no updates over the link, and why (greyed out rather than hidden).
-    !boardUpdates(n) ? h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', disabled: true, title: n.board.why }, 'Update'), h('span', { class: 'sm muted' }, n.board.why)) : null,
+    isSoftware(n) ? h('p', { class: 'sm muted' }, n.board.why) : null,
+    !boardUpdates(n) && !isSoftware(n) ? h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', disabled: true, title: n.board.why }, 'Update'), h('span', { class: 'sm muted' }, n.board.why)) : null,
     boardUpdates(n) && !avail ? h('p', { class: 'sm muted' }, 'No node firmware ' + (n.board ? 'for the ' + n.board.name + ' ' : '') + 'to install on this PC.') : null,
     newer && !n.plugged_in ? notice('Connect the node, by USB or Wi-Fi, to update it.', 'info') : null,
     newer && n.plugged_in && tooOld ? notice('This node\'s firmware can\'t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see the Firmware page); after that, updates come from here.', 'info') : null,
@@ -395,7 +396,7 @@ function wifiSection(st, n) {
     h('h3', { id: 'wf-h', class: 'h3' }, 'Wi-Fi'),
     h('div', { class: 'wifist' }, h('span', { class: info.kind === 'bad' ? 'bad strong' : info.kind === 'ok' ? 'strong' : 'muted' }, info.text)),
     n.wifi && n.wifi.state === 'not_found' ? h('p', { class: 'sm muted' }, 'The node only sees 2.4 GHz networks. Scan to see which it can find.') : null,
-    h('p', { class: 'sm muted' }, n.plugged_in ? 'Talking to this PC by ' + linkName(n) + '.' : offlineText(n) + '.'),
+    h('p', { class: 'sm muted' }, !n.plugged_in ? offlineText(n) + '.' : isSoftware(n) ? 'Runs on ' + (n.held_by ? n.held_by.name : 'this PC') + ', with its own Bluetooth adapter.' : 'Talking to this PC by ' + linkName(n) + '.'),
     allow,
     onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
     !onWifi && !n.plugged_in ? notice('Plug the node in by USB to set up Wi-Fi.', 'info') : null,
@@ -586,7 +587,7 @@ export default function nodes({ route, chip }) {
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.identity ? identitySection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
-    f.wifi_setup ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
+    f.wifi_setup && !isSoftware(sel) ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
   // On a phone the cards and one node's settings take turns (app.css .split).
   return h('main', { class: 'main split' + (picked ? ' picked' : '') }, head, cards, settings);

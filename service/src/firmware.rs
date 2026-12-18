@@ -177,6 +177,14 @@ pub const BOARDS: [Board; 4] = [
     },
 ];
 
+/// The board name a software node reports (`firmware/pc`: a PC's own
+/// Bluetooth adapter run by a Blueteeth program).
+pub const SOFTWARE_BOARD: &str = "pc";
+
+/// How a software node is updated.
+pub const SOFTWARE_UPDATES_WHY: &str = "A software node comes with Blueteeth: installing a \
+    newer Blueteeth on its PC updates it.";
+
 /// Why a board takes no updates over the tunnel, for the window.
 pub const NO_UPDATES_WHY: &str = "The Pico W (RP2040) has no room for a second firmware \
     and can't try one before keeping it, so it's updated by USB only: hold BOOTSEL, plug it \

@@ -1,7 +1,7 @@
 import { store, emit, flashBoard, flashSerial, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, nodeName, realNodes } from '../dom.js';
 import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, availFor, boardUpdates } from './nodes.js';
-import { offlineText } from '../wifi.js';
+import { offlineText, isSoftware } from '../wifi.js';
 
 const STEPS = [
   ['Check the board', 'A Pimoroni Pico Plus 2 W, a Raspberry Pi Pico 2 W or a Raspberry Pi Pico W. A Pico W takes updates by USB only.'],
@@ -215,7 +215,9 @@ export default function firmware({ chip }) {
     h('h2', { id: 'up-h', class: 'h2' }, 'Your nodes'),
     st.nodes.length ? st.nodes.map((n) => {
       const avail = availFor(st, n);
-      const old = isOlder(n.firmware, avail || newest);
+      // A software node is updated with Blueteeth itself, never from here.
+      const soft = isSoftware(n);
+      const old = !soft && isOlder(n.firmware, avail || newest);
       const u = updateInfo(st, n);
       const can = ota && old && n.plugged_in && avail && boardUpdates(n) && !isOlder(n.firmware, '0.9.0');
       const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
@@ -226,7 +228,7 @@ export default function firmware({ chip }) {
           h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
+          : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
         ask);
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,

@@ -3,10 +3,13 @@ import { dbm } from './dom.js';
 
 const TUNNEL = { idle: 'tunnel idle', connecting: 'tunnel connecting…', handshake: 'tunnel handshaking…', connected: 'tunnel connected' };
 
-export function linkName(n) { return n.link === 'wifi' ? 'Wi-Fi' : 'USB'; }
+export function linkName(n) { return n.link === 'wifi' ? 'Wi-Fi' : isSoftware(n) ? 'software' : 'USB'; }
+
+// A software node: a PC's own Bluetooth adapter run by Blueteeth (board `pc`); no Wi-Fi, no firmware to flash.
+export function isSoftware(n) { return !!(n && n.board && (n.board.software || n.board.sdk === 'pc')); }
 
 // A node that can't be reached, with the likely reason: "Offline: not plugged in" or "Offline: no Wi-Fi".
-export function offlineText(n) { return 'Offline: ' + (n.link === 'wifi' ? 'no Wi-Fi' : 'not plugged in'); }
+export function offlineText(n) { return 'Offline: ' + (n.link === 'wifi' ? 'no Wi-Fi' : isSoftware(n) ? 'not running' : 'not plugged in'); }
 
 // -> { kind: 'ok' | 'busy' | 'bad' | 'none', text, short }
 export function wifiInfo(n) {

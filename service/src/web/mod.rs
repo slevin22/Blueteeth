@@ -109,6 +109,9 @@ pub enum NodeWifiError {
     /// The node's firmware is too old to scan for networks.
     #[error("Update the node to firmware 0.8.3 to scan")]
     OldScanFirmware,
+    /// A software node: it runs on a PC and has no Wi-Fi of its own.
+    #[error("A software node runs on its PC and has no Wi-Fi to set up")]
+    Software,
 }
 
 /// Why a firmware update wasn't started.
@@ -530,6 +533,10 @@ impl Shared {
 
     /// The firmware of a node that's on USB.
     fn usb_firmware(&self, serial: &str) -> Result<[u8; 3], NodeWifiError> {
+        let (board, _) = self.model().board_of(serial);
+        if board == crate::firmware::SOFTWARE_BOARD {
+            return Err(NodeWifiError::Software);
+        }
         let Some((Link::Usb, firmware)) = self.model().node_link(serial) else {
             return Err(NodeWifiError::NotOnUsb);
         };

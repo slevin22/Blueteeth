@@ -1286,12 +1286,26 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
 /// A node's `board`: `{sdk, name, updates, why}`; `why` says how it's
 /// updated when it takes no updates over the tunnel.
 fn board_json(board: &NodeBoard) -> Value {
+    use crate::firmware::{NO_UPDATES_WHY, SOFTWARE_BOARD, SOFTWARE_UPDATES_WHY};
     let known = crate::firmware::board(&board.sdk);
+    // A software node (a PC's own adapter): no Wi-Fi, no firmware image.
+    let software = board.sdk == SOFTWARE_BOARD;
+    let name = if software {
+        "Software node"
+    } else {
+        known.map_or(board.sdk.as_str(), |b| b.name)
+    };
+    let why = if software {
+        SOFTWARE_UPDATES_WHY
+    } else {
+        NO_UPDATES_WHY
+    };
     json!({
         "sdk": board.sdk,
-        "name": known.map_or(board.sdk.as_str(), |b| b.name),
-        "updates": board.updates,
-        "why": (!board.updates).then_some(crate::firmware::NO_UPDATES_WHY),
+        "name": name,
+        "software": software,
+        "updates": board.updates && !software,
+        "why": (!board.updates || software).then_some(why),
     })
 }
 
