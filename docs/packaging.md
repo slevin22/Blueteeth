@@ -165,7 +165,8 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
   command sets the RTL8761B's address. BTstack's Realtek driver marks it unsupported, and Linux's
   `btrtl.c` has no address setter (its vendor commands only download firmware, read the ROM
   version, read a register, drop the firmware and take a core dump). The changed config copy is
-  the only known way.
+  the only known way. **Decided by the owner (2026-12-17): ship this way**, with the shipped
+  files unmodified and the changed copy made only on the user's PC.
 - The pinned version is 0x09A98A6B (commit `45dc5f0b8e2f`), what every passing test ran.
   `build-release.ps1` builds the node only once `firmware/pc` is committed (until then it's
   skipped, with a note), with the C runtime built in (`/MT`), so no runtime is installed.
