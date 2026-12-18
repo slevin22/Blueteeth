@@ -101,11 +101,10 @@ enum {
 #define PC_SERIAL_PREFIX_0 0x50
 #define PC_SERIAL_PREFIX_1 0x43
 
-// Realtek's two files, under the names BTstack's own table gives them (linux-firmware's, without ".bin").
-#define PC_FIRMWARE_FILE     "rtl8761bu_fw"
-#define PC_CONFIG_FILE       "rtl8761bu_config"
-#define PC_FIRMWARE_FILE_OLD "rtl8761bu_fw"
-#define PC_CONFIG_FILE_OLD   "rtl8761bu_config"
+// Realtek's two files, under the names BTstack's own table gives them (linux-firmware's, without ".bin"): BTstack
+// opens exactly these (pc_stack_init), so the release ships them so named (packaging/build-release.ps1).
+#define PC_FIRMWARE_FILE "rtl8761bu_fw"
+#define PC_CONFIG_FILE   "rtl8761bu_config"
 #define PC_TLV_FILE          "blueteeth.tlv"
 
 // =============================================================================
@@ -202,21 +201,17 @@ static bool pc_file_exists(const char *folder, const char *name)
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// Finds Realtek's two files in the folder, under either pair of names, and keeps their full paths.
+// Finds Realtek's two files in the folder and keeps their full paths.
 static char pc_firmware_path[PC_STORAGE_PATH_MAX];
 static char pc_config_path[PC_STORAGE_PATH_MAX];
 
 static bool pc_pick_files(const char *folder)
 {
-    bool published = pc_file_exists(folder, PC_FIRMWARE_FILE) && pc_file_exists(folder, PC_CONFIG_FILE);
-    if (!published &&
-        !(pc_file_exists(folder, PC_FIRMWARE_FILE_OLD) && pc_file_exists(folder, PC_CONFIG_FILE_OLD))) {
+    if (!pc_file_exists(folder, PC_FIRMWARE_FILE) || !pc_file_exists(folder, PC_CONFIG_FILE)) {
         return false;
     }
-    snprintf(pc_firmware_path, sizeof pc_firmware_path, "%s\\%s", folder,
-             published ? PC_FIRMWARE_FILE : PC_FIRMWARE_FILE_OLD);
-    snprintf(pc_config_path, sizeof pc_config_path, "%s\\%s", folder,
-             published ? PC_CONFIG_FILE : PC_CONFIG_FILE_OLD);
+    snprintf(pc_firmware_path, sizeof pc_firmware_path, "%s\\%s", folder, PC_FIRMWARE_FILE);
+    snprintf(pc_config_path, sizeof pc_config_path, "%s\\%s", folder, PC_CONFIG_FILE);
     return true;
 }
 

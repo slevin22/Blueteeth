@@ -369,7 +369,18 @@ if ($SkipSoftwareNode) {
     $libwdi = Join-Path $winusbBuild '_deps\libwdi-src'
     $lock = Read-RealtekLock
     $fw, $config, $licence = Get-RealtekFiles $lock
-    Copy-Item $fw, $config $dest
+    # Under the names BTstack builds the paths with (linux-firmware's without
+    # ".bin"): it finds the adapter's entry in its table only that way, and
+    # the node looks for exactly these (firmware/pc/pc_main.c). Shipped with
+    # ".bin" in 0.4.0, the installed node couldn't start (exit 5).
+    $shippedFw = Join-Path $dest 'rtl8761bu_fw'
+    $shippedConfig = Join-Path $dest 'rtl8761bu_config'
+    Copy-Item $fw $shippedFw
+    Copy-Item $config $shippedConfig
+    $nodeText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
+    foreach ($name in 'rtl8761bu_fw', 'rtl8761bu_config') {
+        if ($nodeText -notmatch [regex]::Escape($name)) { throw "blueteeth-pc doesn't look for $name; the staged firmware names don't match it" }
+    }
     $SoftwareNotice = @(
         'The software node (software-node\blueteeth-pc.exe) runs a PC''s own Bluetooth adapter as a',
         'Blueteeth node. It is built with BTstack, by BlueKitchen GmbH, which is licensed for',
@@ -382,7 +393,8 @@ if ($SkipSoftwareNode) {
         'available from Blueteeth; you may change libwdi and build the program again with it',
         '(firmware/pc/winusb).',
         '',
-        "Realtek's firmware for the adapter ($([System.IO.Path]::GetFileName($fw)), $([System.IO.Path]::GetFileName($config)),",
+        "Realtek's firmware for the adapter (rtl8761bu_fw and rtl8761bu_config: linux-firmware's",
+        "$([System.IO.Path]::GetFileName($fw)) and $([System.IO.Path]::GetFileName($config)), named as BTstack looks for them,",
         "version $($lock.version)) is included unmodified from linux-firmware: $($lock.source)",
         'It is under Realtek''s licence, reproduced below: redistribution in binary form only, without',
         'modification; no reverse engineering.',

@@ -78,8 +78,8 @@ too briefly to reconnect reliably through this adapter.
    **Options → List All Devices**, choose the device whose USB ID reads `2C0A 8761` (check it:
    changing the wrong device can stop it working), choose **WinUSB** and **Replace Driver**.
 3. The software node and Realtek's firmware for the adapter come with the installer, in the
-   `software-node` folder where Blueteeth is installed: `blueteeth-pc.exe`, `rtl8761bu_fw.bin` and
-   `rtl8761bu_config.bin` (firmware version 0x09A98A6B, unmodified from linux-firmware commit
+   `software-node` folder where Blueteeth is installed: `blueteeth-pc.exe`, `rtl8761bu_fw` and
+   `rtl8761bu_config` (linux-firmware's `.bin` files under the names BTstack looks for; firmware version 0x09A98A6B, unmodified from linux-firmware commit
    `45dc5f0b8e2f`, the version our tests passed on). The software node is for personal,
    non-commercial use only (see Licence). The newer 0xDFC6D922 is reported to cause frequent
    reconnects with Xbox controllers and hasn't been tested since the controller's update.
