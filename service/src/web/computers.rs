@@ -222,17 +222,23 @@ impl Shared {
     }
 
     /// Replaces the settings with `next` from another computer: saved, and
-    /// applied as a change from the window would be.
-    fn settings_from_cluster(&self, next: Config) {
+    /// applied as a change from the window would be. Edits made here since
+    /// `base` was read stay (`sharing::keep_edits_since`); the next tick
+    /// shares them.
+    fn settings_from_cluster(&self, base: &Config, next: Config) {
+        let mut config = self.config();
+        let next = crate::computers::sharing::keep_edits_since(base, &config, next);
+        if *config == next {
+            return;
+        }
+        if *base != *config {
+            info!("sharing: kept the edits made here meanwhile");
+        }
         if let Some(path) = &self.config_path {
             if let Err(e) = next.save(path) {
                 warn!("sharing: can't save {}: {e}", path.display());
                 return;
             }
-        }
-        let mut config = self.config();
-        if *config == next {
-            return;
         }
         let before = std::mem::replace(&mut *config, next).settings.roaming;
         self.player_rules_changed(&config);
@@ -534,9 +540,9 @@ impl computers::sharing::SettingsIo for SharedSettings {
             .unwrap_or_default()
     }
 
-    fn write(&self, next: Config) {
+    fn write(&self, base: &Config, next: Config) {
         if let Some(shared) = self.0.upgrade() {
-            shared.settings_from_cluster(next);
+            shared.settings_from_cluster(base, next);
         }
     }
 

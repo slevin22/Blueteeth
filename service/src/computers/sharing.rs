@@ -101,8 +101,11 @@ pub trait SettingsIo: Send + Sync {
     /// they may take any lock (settings, pairings, identity, nodes).
     fn read(&self) -> Config;
     /// Replaces the settings with `next` (another computer's changes): saves
-    /// the file and applies them as a change from the window would.
-    fn write(&self, next: Config);
+    /// the file and applies them as a change from the window would. `next`
+    /// was made from `base`, the settings as read before; a field edited
+    /// here since (the window doesn't wait for the sharing) must be kept:
+    /// [`keep_edits_since`].
+    fn write(&self, base: &Config, next: Config);
     /// The pairings now: `{address: {"record": hex, "name": text}}`.
     fn read_bonds(&self) -> Value {
         Value::Object(serde_json::Map::new())
@@ -172,7 +175,8 @@ impl Local {
 /// What the table's changes call for here, done once it's let go.
 #[derive(Default)]
 struct Effects {
-    settings: Option<Config>,
+    /// The settings as read before (the base), and the table's.
+    settings: Option<(Config, Config)>,
     bonds: Vec<(String, Option<Value>)>,
     identity: Option<String>,
     /// The MQTT password record (`Some(None)`: removed), if it changed.
@@ -182,8 +186,8 @@ struct Effects {
 
 impl Effects {
     fn apply(self, io: &dyn SettingsIo) {
-        if let Some(next) = self.settings {
-            io.write(next);
+        if let Some((base, next)) = self.settings {
+            io.write(&base, next);
         }
         for (address, bond) in self.bonds {
             io.bond(&address, bond.as_ref());
@@ -280,6 +284,65 @@ fn each_computer_field(doc: &mut Value, mut f: impl FnMut(&mut Value)) {
             }
         }
     }
+}
+
+/// The settings from the table (`next`, made from `base`, the settings as
+/// read then) with every field edited here since kept as `current` has it.
+///
+/// Without this, an edit made in the window while another computer's
+/// change was being applied was lost: the window doesn't wait for the
+/// sharing, and `next` replaced the settings whole (2026-12-18, the
+/// container test: a device set to play on one server went back to the
+/// one before, when a player pin from that server arrived in the same
+/// second). The kept edits are stamped at the next tick, newer than what
+/// was received, so every computer ends with them.
+#[must_use]
+pub fn keep_edits_since(base: &Config, current: &Config, next: Config) -> Config {
+    if base == current {
+        return next;
+    }
+    let as_value = |c: &Config| serde_json::to_value(c).ok();
+    let (Some(b), Some(c), Some(n)) = (as_value(base), as_value(current), as_value(&next)) else {
+        return next;
+    };
+    match merge_edits(Some(&b), Some(&c), Some(n)) {
+        Some(merged) => serde_json::from_value(merged).unwrap_or(next),
+        None => next,
+    }
+}
+
+/// [`keep_edits_since`] on values (`None`: not there): `next`, except where
+/// `current` differs from `base`.
+fn merge_edits(
+    base: Option<&Value>,
+    current: Option<&Value>,
+    next: Option<Value>,
+) -> Option<Value> {
+    if base == current {
+        return next;
+    }
+    let (Some(Value::Object(current)), Some(Value::Object(mut next))) = (current, next.clone())
+    else {
+        // A leaf (or a field added or removed) edited here: kept.
+        return current.cloned();
+    };
+    let base = base.and_then(Value::as_object);
+    let mut names: Vec<String> = current.keys().cloned().collect();
+    names.extend(next.keys().cloned());
+    names.extend(base.into_iter().flat_map(|b| b.keys().cloned()));
+    names.sort();
+    names.dedup();
+    for name in names {
+        let merged = merge_edits(
+            base.and_then(|b| b.get(&name)),
+            current.get(&name),
+            next.remove(&name),
+        );
+        if let Some(value) = merged {
+            next.insert(name, value);
+        }
+    }
+    Some(Value::Object(next))
 }
 
 /// Collects the leaf fields of `value` at `path` (objects are walked into).
@@ -800,7 +863,7 @@ impl Sharing {
         let next = from_shared(&doc, current, &state.own_id)
             .and_then(|next| with_per_server(next, &state.table, &state.own_id));
         match next {
-            Ok(next) => effects.settings = Some(next),
+            Ok(next) => effects.settings = Some((current.clone(), next)),
             Err(e) => warn!("sharing: the shared settings don't fit this version ({e}); kept"),
         }
     }
@@ -993,8 +1056,9 @@ mod tests {
         fn read(&self) -> Config {
             lock(&self.0).clone()
         }
-        fn write(&self, next: Config) {
-            *lock(&self.0) = next;
+        fn write(&self, base: &Config, next: Config) {
+            let mut config = lock(&self.0);
+            *config = keep_edits_since(base, &config, next);
         }
     }
 
@@ -1143,6 +1207,42 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_made_while_a_change_is_applied_is_kept() {
+        // Main read its settings, desk's player pin came in, and meanwhile
+        // the window sent the pad to den: both stay.
+        let mut base = Config::default();
+        base.devices
+            .insert("AA".into(), device("pad", "RC0000000000000B"));
+        let mut current = base.clone();
+        current.devices.get_mut("AA").unwrap().computer = "RC0000000000000C".into();
+        let mut next = base.clone();
+        next.devices.get_mut("AA").unwrap().player = "3".into();
+        let merged = keep_edits_since(&base, &current, next.clone());
+        assert_eq!(merged.devices["AA"].computer, "RC0000000000000C");
+        assert_eq!(merged.devices["AA"].player, "3");
+        // Nothing edited meanwhile: the table's settings as they are.
+        assert_eq!(keep_edits_since(&base, &base, next.clone()), next);
+    }
+
+    #[test]
+    fn devices_added_or_removed_meanwhile_stay_so() {
+        let mut base = Config::default();
+        base.devices.insert("AA".into(), device("pad", "this"));
+        let mut current = base.clone();
+        current
+            .devices
+            .insert("BB".into(), device("new pad", "this"));
+        current.devices.remove("AA");
+        let mut next = base.clone();
+        next.devices
+            .insert("CC".into(), device("their pad", "this"));
+        let merged = keep_edits_since(&base, &current, next);
+        assert!(merged.devices.contains_key("BB"), "added here");
+        assert!(!merged.devices.contains_key("AA"), "removed here");
+        assert!(merged.devices.contains_key("CC"), "added there");
+    }
+
+    #[test]
     fn an_edit_not_yet_ticked_survives_a_change_from_elsewhere() {
         let (a, a_store) = computer("RC0000000000000A", false);
         let (b, b_store) = computer("RC0000000000000B", false);
@@ -1179,8 +1279,8 @@ mod tests {
         fn read(&self) -> Config {
             self.0.read()
         }
-        fn write(&self, next: Config) {
-            self.0.write(next);
+        fn write(&self, base: &Config, next: Config) {
+            self.0.write(base, next);
         }
         fn read_bonds(&self) -> Value {
             Value::Object(lock(&self.1 .0).0.clone())
@@ -1265,8 +1365,8 @@ mod tests {
         fn read(&self) -> Config {
             self.0.read()
         }
-        fn write(&self, next: Config) {
-            self.0.write(next);
+        fn write(&self, base: &Config, next: Config) {
+            self.0.write(base, next);
         }
         fn read_mqtt(&self) -> MqttSecrets {
             let books = lock(&self.1 .0);

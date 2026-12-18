@@ -200,6 +200,10 @@ counter, then server id, so every server picks the same winner).
 - A change made in a window is stamped, applied and saved on that server, then sent at once to
   every connected server and client over the encrypted links they already share (§19.2), as
   new service-only messages: `SHARE_CHANGES` (a batch of items with stamps).
+- A server applying changes from another server writes its settings field by field: a field
+  edited in its own window while the changes were being applied keeps that edit, and the edit is
+  stamped and sent next (the window doesn't wait for the sharing; before 2026-12-18 such an edit
+  could be lost when a change for the same device arrived in the same second).
 - A server that applies a change it didn't already have passes it on once to the others, so a
   change still spreads when one link is down. Duplicates are recognised by their stamp and
   dropped.
