@@ -15,10 +15,11 @@
 // =============================================================================
 
 use std::ffi::OsString;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,7 +58,7 @@ const END_WAIT: Duration = Duration::from_secs(10);
 /// The program's exit codes (`firmware/pc/README.md`).
 const EXIT_USAGE: i32 = 2;
 /// See [`EXIT_USAGE`]: the service asked for a restart.
-const EXIT_RESTART: i32 = 8;
+pub const EXIT_RESTART: i32 = 8;
 
 // =============================================================================
 // Types
@@ -160,6 +161,48 @@ pub struct Backoff {
 #[derive(Debug)]
 pub struct Running {
     child: Child,
+    said: Said,
+}
+
+/// The last lines the program wrote to its standard error: why it ended,
+/// when it ended before opening its log (a folder or file it can't use).
+#[derive(Debug, Clone, Default)]
+pub struct Said(Arc<Mutex<Vec<String>>>);
+
+/// How many of its last lines are kept, and how long each may be.
+const SAID_LINES: usize = 4;
+const SAID_LINE_MAX: usize = 300;
+
+impl Said {
+    /// The lines kept, oldest first.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        self.0.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    /// Reads the program's standard error to its end, keeping the last
+    /// lines; a thread, so the program never stalls on a full pipe.
+    fn collect(&self, from: impl Read + Send + 'static) {
+        let said = self.clone();
+        let spawned = thread::Builder::new()
+            .name("node-stderr".into())
+            .spawn(move || {
+                for line in BufReader::new(from).lines() {
+                    let Ok(line) = line else { break };
+                    let line: String = line.trim().chars().take(SAID_LINE_MAX).collect();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut lines) = said.0.lock() {
+                        if lines.len() == SAID_LINES {
+                            lines.remove(0);
+                        }
+                        lines.push(line);
+                    }
+                }
+            });
+        drop(spawned);
+    }
 }
 
 /// The program's output, read by a thread so that reads time out.
@@ -320,29 +363,47 @@ pub fn start(adapter: &Adapter) -> Result<(LinkReader, LinkWriter, Running), Chi
         .args(adapter.arguments())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        // Its text goes to its log file; a pipe nobody reads would stall it.
-        .stderr(Stdio::null());
+        // Its text goes to its log file once it's open; before that (or
+        // without one) here, read by a thread (`Said`).
+        .stderr(Stdio::piped());
     hide_window(&mut command);
     let failed = |source| ChildError::Start {
         program: adapter.program.clone(),
         source,
     };
     let mut child = command.spawn().map_err(failed)?;
+    let said = Said::default();
+    if let Some(stderr) = child.stderr.take() {
+        said.collect(stderr);
+    }
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-        let mut running = Running { child };
+        let mut running = Running {
+            child,
+            said: said.clone(),
+        };
         running.kill();
         return Err(ChildError::NoPipes);
     };
     let reader = match pipe_read(output) {
         Ok(reader) => reader,
         Err(source) => {
-            let mut running = Running { child };
+            let mut running = Running {
+                child,
+                said: said.clone(),
+            };
             running.kill();
             return Err(failed(source));
         }
     };
     let (reader, writer) = link::from_pipes(reader, input);
-    Ok((reader, writer, Running { child }))
+    Ok((
+        reader,
+        writer,
+        Running {
+            child,
+            said: said.clone(),
+        },
+    ))
 }
 
 /// What to do after the program ended with `code` (`None`: killed, or it
@@ -377,6 +438,12 @@ impl Backoff {
 }
 
 impl Running {
+    /// What the program wrote to its standard error (see [`Said`]).
+    #[must_use]
+    pub fn said(&self) -> Said {
+        self.said.clone()
+    }
+
     /// The program's exit code if it has ended already.
     pub fn ended(&mut self) -> Option<Option<i32>> {
         match self.child.try_wait() {
@@ -544,6 +611,22 @@ mod tests {
             }
         };
         assert_eq!(ended.unwrap_err().kind(), ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn the_last_lines_the_program_said_are_kept() {
+        let text = "one\n\ntwo\nthree\nfour\nfive: can't open the log\n";
+        let said = Said::default();
+        said.collect(io::Cursor::new(text.as_bytes().to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while said.lines().last().map(String::as_str) != Some("five: can't open the log") {
+            assert!(Instant::now() < deadline, "not read: {:?}", said.lines());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            said.lines(),
+            ["two", "three", "four", "five: can't open the log"]
+        );
     }
 
     #[test]

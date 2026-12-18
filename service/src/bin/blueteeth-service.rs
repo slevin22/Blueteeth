@@ -2625,7 +2625,19 @@ fn run_adapter(
     while !ended() {
         let began = Instant::now();
         note_status(&adapter.device, "starting");
-        let code = run_adapter_once(name, adapter, server, options, active, flags);
+        let (code, said) = run_adapter_once(name, adapter, server, options, active, flags);
+        // Why it ended, in its own words, when it said anything (it does
+        // when it can't start: a folder or file it can't use).
+        let said = said.lines();
+        let reason = said
+            .last()
+            .map(|l| format!(" (it said: {l})"))
+            .unwrap_or_default();
+        if code.is_some_and(|c| c != 0 && c != child::EXIT_RESTART) {
+            for line in &said {
+                info!("{name}: the program said: {line}");
+            }
+        }
         if flags.quit.load(Ordering::Relaxed) {
             info!("{name}: ended");
             note_status(&adapter.device, "stopped");
@@ -2642,7 +2654,7 @@ fn run_adapter(
                 warn!("{name}: not started again: {why}; check the adapters file");
                 note_status(
                     &adapter.device,
-                    &format!("not started again: {}", adapter_exit_text(code)),
+                    &format!("not started again: {}{reason}", adapter_exit_text(code)),
                 );
                 return;
             }
@@ -2656,7 +2668,7 @@ fn run_adapter(
                 note_status(
                     &adapter.device,
                     &format!(
-                        "ended: {}; trying again in {} s",
+                        "ended: {}{reason}; trying again in {} s",
                         adapter_exit_text(code),
                         wait.as_secs()
                     ),
@@ -2680,22 +2692,23 @@ fn run_adapter_once(
     options: &Options,
     active: &ActiveNodes,
     flags: &AdapterFlags,
-) -> Option<i32> {
+) -> (Option<i32>, child::Said) {
     use blueteeth::web::adapters::{note_node, note_status};
     let (mut reader, mut writer, mut running) = match child::start(adapter) {
         Ok(started) => started,
         Err(e) => {
             warn_once(&format!("{name}: {e}"));
             note_status(&adapter.device, &format!("can't start the program: {e}"));
-            return None;
+            return (None, child::Said::default());
         }
     };
+    let said = running.said();
     let deadline = Instant::now() + ADAPTER_START_WAIT;
     while let Err(e) = link::fence(&mut reader, &mut writer) {
         if running.ended().is_some() || Instant::now() >= deadline || flags.halt() {
             info!("{name}: no answer from the program: {e}");
             drop(writer);
-            return running.end();
+            return (running.end(), said);
         }
     }
     let serial: String = serial_number_from_board(&mut reader)
@@ -2707,7 +2720,7 @@ fn run_adapter_once(
     if serial.is_empty() || computers::is_computer_id(&serial) {
         warn_once(&format!("{name}: it gave no usable serial number; ignored"));
         drop(writer);
-        return running.end();
+        return (running.end(), said);
     }
     note_node(&adapter.device, &serial);
     let Some(stop) = claim(active, &serial, Link::Usb) else {
@@ -2716,7 +2729,7 @@ fn run_adapter_once(
         ));
         note_status(&adapter.device, "its node is running already elsewhere");
         drop(writer);
-        return running.end();
+        return (running.end(), said);
     };
     // The watcher ends the node through this when the adapter leaves the
     // file, is stopped or is restarted.
@@ -2747,7 +2760,7 @@ fn run_adapter_once(
         *slot = None;
     }
     release_node(active, &serial, &stop);
-    running.end()
+    (running.end(), said)
 }
 
 /// Starts a thread for each node not already running.
