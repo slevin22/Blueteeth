@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, stopAdapter } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware } from '../wifi.js';
 
@@ -563,6 +563,54 @@ function settingsSection(st, n, f) {
           h('span', { class: 'muted' }, 'Protocol'), h('span', { class: 'mono' }, n.protocol != null ? String(n.protocol) : '—')))));
 }
 
+// This PC's own Bluetooth adapters, which can run as software nodes (docs/pc-adapter-plan.md §12). Only on this PC:
+// using one may install a driver.
+function adaptersCard() {
+  if (LAN) return null;
+  if (!store.ui.adaptersAt || Date.now() - store.ui.adaptersAt > 10000) setTimeout(loadAdapters, 0);
+  const page = store.ui.adapters;
+  if (!page || !page.supported) return null;
+  const list = page.adapters || [];
+  const job = page.job;
+  const busy = !!(job && !job.done);
+  const askUse = store.ui.adapterAsk;
+  const askBack = store.ui.adapterBackAsk;
+  const rows = list.map((a) => {
+    const working = busy && job.key === a.key;
+    let state;
+    if (a.used) state = a.plugged_in ? 'Runs as a software node.' : 'Runs as a software node when it’s plugged in.';
+    else if (a.winusb) state = 'Ready to use.';
+    else state = 'Windows uses it for its own Bluetooth now.';
+    const buttons = a.used
+      ? [h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => stopAdapter(a.key, false) }, 'Stop using'),
+        a.plugged_in ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => { store.ui.adapterBackAsk = a.key; emit(); } }, 'Give back to Windows') : null]
+      : [h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => {
+        if (a.winusb) useAdapter(a.key); else { store.ui.adapterAsk = a.key; emit(); }
+      } }, 'Use as a node')];
+    const confirmUse = askUse === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use this adapter as a node?', 'aria-describedby': 'ad-why-' + a.key },
+      h('span', { id: 'ad-why-' + a.key }, h('b', null, 'Use this adapter as a node? '),
+        'Windows stops using it for its own Bluetooth. Blueteeth gives it Windows’ WinUSB driver, signed with a certificate made for this PC only, whose private key is deleted straight away. You can give it back to Windows later.'),
+      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterAsk = null; useAdapter(a.key); } }, 'Use it'),
+      h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterAsk = null; emit(); } }, 'Cancel')) : null;
+    const confirmBack = askBack === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Give this adapter back to Windows?', 'aria-describedby': 'ad-back-' + a.key },
+      h('span', { id: 'ad-back-' + a.key }, h('b', null, 'Give it back to Windows? '),
+        'Its software node stops, and devices connected through it disconnect. Blueteeth removes its driver and certificate, and Windows uses the adapter for its own Bluetooth again.'),
+      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterBackAsk = null; stopAdapter(a.key, true); } }, 'Give back'),
+      h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterBackAsk = null; emit(); } }, 'Cancel')) : null;
+    let result = null;
+    if (working) result = h('p', { class: 'sm muted', role: 'status' }, job.doing === 'use' ? 'Setting it up… This can take a minute.' : 'Stopping…');
+    else if (job && job.done && job.key === a.key && !job.ok) result = h('p', { class: 'sm bad', role: 'alert' }, job.message);
+    return h('div', { class: 'adapter', 'data-key': 'ad-' + a.key },
+      h('span', { class: 'strong' }, a.description || 'Bluetooth adapter'),
+      h('span', { class: 'block sm muted' }, 'Realtek RTL8761BU. ' + state),
+      h('div', { class: 'adbtns' }, buttons),
+      confirmUse, confirmBack, result);
+  });
+  return h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adapters on this PC'),
+    list.length ? rows : h('span', { class: 'sm muted' }, 'Plug in a supported USB Bluetooth adapter (Realtek RTL8761BU) to run it as a software node on this PC.'),
+    store.ui.adapterError ? h('p', { class: 'sm bad', role: 'alert' }, store.ui.adapterError) : null);
+}
+
 export default function nodes({ route, chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
@@ -576,7 +624,8 @@ export default function nodes({ route, chip }) {
     st.nodes.map((n) => card(st, n, sel && sel.serial)),
     h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
       h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Blueteeth on it from the Firmware page.'),
-      h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')));
+      h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')),
+    adaptersCard());
 
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
     h('a', { class: 'back', href: '#/nodes' }, '← All nodes'),

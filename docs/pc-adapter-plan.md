@@ -275,3 +275,33 @@ service on the desktop:
    Windows itself uses would cut off its Bluetooth.
 4. Realtek's firmware files: check their licence; ship them, or fetch them with the owner's yes.
 5. Names shown in the window: ask the branding session first.
+
+## 13. Setup from the window, as built (2026-12-17)
+
+Items 1 to 4 of §12 are built; the owner chose a self-signed driver (as Zadig makes one).
+
+- **Nodes page, "Adapters on this PC"** (only in the window on this PC; the routes are
+  `lan::local_only`): each supported adapter plugged in, or listed in `adapters.toml`, with
+  **Use as a node**, **Stop using** and **Give back to Windows**. An adapter Windows still uses
+  asks first: Windows stops using it for its own Bluetooth.
+- **Use as a node** (`service/src/web/adapters.rs`): if the adapter isn't on WinUSB,
+  `software-node\blueteeth-winusb.exe install` runs (as SYSTEM, from the service). With libwdi it
+  writes `blueteeth-winusb.inf` (provider "Blueteeth", Windows' `winusb.inf` inside) and its
+  catalog into `%ProgramData%\Blueteeth\winusb-driver\`, makes a certificate for this PC
+  ("Blueteeth adapter driver (this PC only)"), adds it to the machine's Root and TrustedPublisher
+  stores, signs the catalog, **deletes the certificate's private key**, and installs the package.
+  Success is judged by Windows' result: the adapter's driver comes from the Blueteeth package.
+  Then the adapter is added to `adapters.toml` with its own data folder
+  (`%ProgramData%\Blueteeth\adapter-<key>`) and log (`logs\adapter-<key>-node.log`).
+- **The service watches `adapters.toml`** every 2 s: a new adapter starts, one that left the file
+  ends (its node stops, the program's input closes). No restart.
+- **Give back to Windows**: the adapter leaves the file, then `blueteeth-winusb uninstall` removes
+  the package, only if its provider is "Blueteeth" (never Zadig's or anyone else's), which
+  reinstalls the best driver left, and removes the certificate from both stores. It affects every
+  adapter of that model using the package.
+- Only the supported model (2C0A:8761) is ever touched, by its USB ID, so the PC's built-in
+  Bluetooth isn't.
+- Tested on the desktop with the helper alone (2026-12-17): install over Zadig's package, then
+  uninstall back to it, then install again; certificates present without a private key, then
+  removed; the node ran after each. Not yet tested: the page and the watcher with an installer
+  build.

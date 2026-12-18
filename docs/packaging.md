@@ -167,8 +167,11 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
 - **BTstack** allows personal, non-commercial use only (its clause 4), so the software node does
   too; `LICENSE-EXCEPTION.txt` lets it be combined with Blueteeth. Its notice and Realtek's are in
   `software-node\THIRD-PARTY-LICENSES.txt` and on the installer's licence page.
-- Not yet: switching the adapter to WinUSB, and writing `adapters.toml` (a window page, planned:
-  `docs/pc-adapter-plan.md` §12).
+- **blueteeth-winusb** (`firmware/pc/winusb`) is staged beside the node: it gives the adapter
+  Windows' WinUSB driver, and gives it back. Built on libwdi 1.5.1 (the library inside Zadig,
+  LGPL-3.0), which CMake fetches at a pinned commit, so the build PC needs Git. Its INF uses
+  Windows' own `winusb.inf`; nothing else is installed. libwdi's licence is in
+  `THIRD-PARTY-LICENSES.txt` and on the licence page. How it's used: `docs/pc-adapter-plan.md` §13.
 
 ## Linux: one .deb, one .rpm
 

@@ -496,6 +496,39 @@ export async function setNodeBluetooth(serial, enabled) {
 // ---------- flashing a new board ----------
 // Asks the service to install Blueteeth on a board in boot mode, as `board` (an SDK name from its `boards`; null:
 // the default for its chip); progress arrives in `boot_boards` in the state.
+// ---------- this PC's own Bluetooth adapters (the software node; only on this PC) ----------
+// store.ui.adapters is GET /adapters: { supported, why?, adapters: [{ key, description, winusb, driver, used,
+// plugged_in }], job: { key, doing, done, ok, message } | null }.
+let adaptersLoading = false;
+export async function loadAdapters() {
+  if (LAN || adaptersLoading) return;
+  adaptersLoading = true;
+  try {
+    store.ui.adapters = await backend.get('/adapters');
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.adapters = { supported: false, why: failed(e) };
+  }
+  adaptersLoading = false;
+  store.ui.adaptersAt = Date.now();
+  emit();
+  const job = store.ui.adapters && store.ui.adapters.job;
+  if (job && !job.done) setTimeout(loadAdapters, 1500);
+}
+
+async function adapterAction(key, action, body) {
+  store.ui.adapterError = null;
+  try {
+    await backend.send('POST', '/adapters/' + encodeURIComponent(key) + '/' + action, body);
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.adapterError = failed(e);
+  }
+  await loadAdapters();
+}
+export function useAdapter(key) { return adapterAction(key, 'use'); }
+export function stopAdapter(key, giveBack) { return adapterAction(key, 'stop', { give_back: !!giveBack }); }
+
 export async function flashBoard(drive, board) {
   store.ui.flash = { state: 'starting', drive };
   emit();

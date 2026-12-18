@@ -67,6 +67,8 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
   };
   const accounts = [{ user: 'ana', created: 1797000000 }];
+  // The software node's adapters page (GET /adapters): one adapter Windows still uses.
+  const adapters = { supported: true, adapters: [{ key: '0a1b2c3d4e5f', description: 'Bluetooth Radio', winusb: false, driver: 'BTHUSB', used: false, plugged_in: true }], job: null };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
@@ -525,6 +527,7 @@ export function createBackend() {
       if (p === '/accounts') return { accounts: clone(accounts) };
       if (p === '/settings') return clone(settings);
       if (p === '/mqtt') return mqttView();
+      if (p === '/adapters') return clone(adapters);
       if (p === '/signal') {
         const a = sig[(q.get('device') || '').toUpperCase()] || [];
         const nodes = [];
@@ -556,6 +559,18 @@ export function createBackend() {
     },
     async send(method, path, body) {
       await new Promise((r) => setTimeout(r, 120));
+      const ad = path.match(/^\/adapters\/([0-9a-f]{12})\/(use|stop)$/);
+      if (ad && method === 'POST') {
+        const a = adapters.adapters.find((x) => x.key === ad[1]);
+        if (!a) throw err(409, 'that adapter isn’t plugged in');
+        adapters.job = { key: a.key, doing: ad[2], done: false, ok: false, message: '' };
+        setTimeout(() => {
+          if (ad[2] === 'use') { a.winusb = true; a.driver = 'WinUSB'; a.used = true; }
+          else { a.used = false; if (body && body.give_back) { a.winusb = false; a.driver = 'BTHUSB'; } }
+          adapters.job = { ...adapters.job, done: true, ok: true, message: 'done' };
+        }, 2500);
+        return { working: true };
+      }
       if (path === '/accounts' && method === 'POST') {
         const user = String(body.user || '').trim().toLowerCase();
         if (!/^[a-z0-9._@-]{1,64}$/.test(user)) throw err(400, 'A user name is 1 to 64 letters, digits, dots, dashes, underscores or @.');

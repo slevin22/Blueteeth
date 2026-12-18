@@ -45,6 +45,7 @@ use log::{info, warn};
 use serde_json::{json, Value};
 
 use super::accounts;
+use super::adapters;
 use super::assets;
 use super::boards;
 use super::computers;
@@ -193,6 +194,13 @@ pub enum Route {
     FlashSerial,
     /// `POST /api/v1/devices/<address>/forget`: unpair it everywhere.
     ForgetDevice(String),
+    /// `GET /api/v1/adapters`: this PC's own Bluetooth adapters (the
+    /// software node), only on this PC.
+    Adapters,
+    /// `POST /api/v1/adapters/<key>/use`: run one as a software node.
+    UseAdapter(String),
+    /// `POST /api/v1/adapters/<key>/stop`: stop running it.
+    StopAdapter(String),
     /// `POST /api/v1/devices/<address>/reconnect`: unplug its virtual USB
     /// device and plug a fresh one in; Bluetooth stays connected.
     ReconnectDevice(String),
@@ -1121,6 +1129,18 @@ impl Window {
                     Err(e) => error(409, &e.to_string()),
                 }
             }
+            Route::Adapters => json_answer(200, &adapters::page_json()),
+            Route::UseAdapter(key) => match adapters::start_use(&key) {
+                Ok(()) => json_answer(202, &json!({ "working": true })),
+                Err(e) => error(409, &e),
+            },
+            Route::StopAdapter(key) => {
+                let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                match adapters::start_stop(&key, &body) {
+                    Ok(()) => json_answer(202, &json!({ "working": true })),
+                    Err(e) => error(409, &e),
+                }
+            }
             Route::FlashSerial => {
                 match super::serial_flash::start_serial_flash_request(&self.shared, &request.body) {
                     Ok((port, version)) => json_answer(
@@ -1942,6 +1962,13 @@ pub fn route(method: &str, url: &str) -> Route {
                 only("POST", Route::NodeIdentity((*serial).to_owned()))
             }
             ["serial", "flash"] => only("POST", Route::FlashSerial),
+            ["adapters"] => only("GET", Route::Adapters),
+            ["adapters", key, "use"] if valid_adapter_key(key) => {
+                only("POST", Route::UseAdapter((*key).to_owned()))
+            }
+            ["adapters", key, "stop"] if valid_adapter_key(key) => {
+                only("POST", Route::StopAdapter((*key).to_owned()))
+            }
             ["boards", drive, "flash"] if boards::valid_drive(drive) => {
                 only("POST", Route::FlashBoard(drive.to_ascii_uppercase()))
             }
@@ -2098,6 +2125,14 @@ fn percent_decode(text: &str) -> Option<String> {
 }
 
 /// A node serial as the URL gives it: 1 to 32 ASCII letters and digits.
+/// An adapter's key on the adapters page (adapters::key): 12 hex digits.
+fn valid_adapter_key(text: &str) -> bool {
+    text.len() == 12
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 fn valid_serial(text: &str) -> bool {
     (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
@@ -2824,6 +2859,9 @@ mod tests {
         let cookie = signed_in(&w);
         for (method, url) in [
             ("POST", "/api/v1/pairings/export"),
+            ("GET", "/api/v1/adapters"),
+            ("POST", "/api/v1/adapters/0123456789ab/use"),
+            ("POST", "/api/v1/adapters/0123456789ab/stop"),
             ("POST", "/api/v1/pairings/import"),
             ("POST", "/api/v1/settings/reset"),
             ("POST", "/api/v1/boards/E/flash"),

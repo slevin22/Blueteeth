@@ -47,6 +47,7 @@ use crate::tunnel::identity::IdentityBook;
 use crate::tunnel::message::{DevConnected, Message};
 
 pub mod accounts;
+pub mod adapters;
 pub mod assets;
 pub mod backup;
 pub mod boards;

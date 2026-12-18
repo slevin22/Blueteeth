@@ -101,6 +101,7 @@ use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing;
 use blueteeth::tunnel::bonds::BOND_FILE;
+use blueteeth::tunnel::child;
 use blueteeth::tunnel::identity::IDENTITY_FILE;
 use blueteeth::tunnel::keys::KeyStore;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
@@ -2409,6 +2410,230 @@ fn serial_number_from_board(reader: &mut LinkReader) -> Option<String> {
     None
 }
 
+/// How long an adapter's program has, from its start, to answer the first
+/// fence: it answers once its radio is up (loading the adapter's firmware
+/// takes a few seconds), or after 5 s without one.
+const ADAPTER_START_WAIT: Duration = Duration::from_secs(20);
+
+/// One adapter's runner, as the watcher keeps it.
+struct AdapterRunner {
+    /// Set to have it end its program and not start it again.
+    quit: Arc<AtomicBool>,
+    /// The running node's stop flag, while it runs as a node.
+    node_stop: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+}
+
+impl AdapterRunner {
+    fn quit(&self) {
+        self.quit.store(true, Ordering::Relaxed);
+        if let Ok(stop) = self.node_stop.lock() {
+            if let Some(stop) = stop.as_ref() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Runs this computer's own Bluetooth adapters as nodes
+/// (docs/pc-adapter-plan.md): reads the adapters file every few seconds,
+/// starts a runner for each new adapter, and ends the runners of adapters
+/// that left it, so the window's Bluetooth adapters page needs no restart.
+fn start_adapter_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
+    let Some(path) = blueteeth::web::adapters::adapters_path() else {
+        return;
+    };
+    let (server, options, active) = (server.clone(), options.clone(), active.clone());
+    let spawned = thread::Builder::new()
+        .name("adapters".into())
+        .spawn(move || watch_adapters(&path, &server, &options, &active));
+    if let Err(e) = spawned {
+        warn!("adapters: can't start: {e}");
+    }
+}
+
+fn watch_adapters(path: &Path, server: &Server, options: &Options, active: &ActiveNodes) {
+    let mut runners: HashMap<child::Adapter, AdapterRunner> = HashMap::new();
+    let mut last_error = String::new();
+    while !blueteeth::winservice::stopping() {
+        match child::load(path) {
+            Ok(adapters) => {
+                last_error.clear();
+                runners.retain(|adapter, runner| {
+                    let keep = adapters.contains(adapter);
+                    if !keep {
+                        info!(
+                            "adapters: {} left the adapters file; ending it",
+                            adapter_name(adapter)
+                        );
+                        runner.quit();
+                    }
+                    keep
+                });
+                for adapter in adapters {
+                    if runners.contains_key(&adapter) {
+                        continue;
+                    }
+                    let name = adapter_name(&adapter);
+                    let runner = AdapterRunner {
+                        quit: Arc::new(AtomicBool::new(false)),
+                        node_stop: Arc::new(Mutex::new(None)),
+                    };
+                    let (quit, node_stop) = (runner.quit.clone(), runner.node_stop.clone());
+                    let (server, options, active, a) = (
+                        server.clone(),
+                        options.clone(),
+                        active.clone(),
+                        adapter.clone(),
+                    );
+                    let spawned = thread::Builder::new().name(name.clone()).spawn(move || {
+                        run_adapter(&name, &a, &server, &options, &active, &quit, &node_stop);
+                    });
+                    match spawned {
+                        Ok(_) => {
+                            runners.insert(adapter, runner);
+                        }
+                        Err(e) => warn!("adapters: can't start a thread: {e}"),
+                    }
+                }
+            }
+            Err(e) => {
+                // Keep what runs; say so once per new fault.
+                let text = e.to_string();
+                if text != last_error {
+                    warn!("adapters: {text}; nothing changed");
+                    last_error = text;
+                }
+            }
+        }
+        let until = Instant::now() + blueteeth::web::adapters::WATCH_EVERY;
+        while Instant::now() < until && !blueteeth::winservice::stopping() {
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+/// An adapter's name in the log: its data folder's name ("adapter-…").
+fn adapter_name(adapter: &child::Adapter) -> String {
+    adapter.data.file_name().map_or_else(
+        || "adapter".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Keeps one adapter's program running until the service stops or `quit`
+/// is set: started again at once after a restart the service asked for,
+/// otherwise after a growing wait, and not at all if it refused its
+/// arguments.
+fn run_adapter(
+    name: &str,
+    adapter: &child::Adapter,
+    server: &Server,
+    options: &Options,
+    active: &ActiveNodes,
+    quit: &AtomicBool,
+    node_stop: &Mutex<Option<Arc<AtomicBool>>>,
+) {
+    let ended = || blueteeth::winservice::stopping() || quit.load(Ordering::Relaxed);
+    let mut backoff = child::Backoff::default();
+    while !ended() {
+        let began = Instant::now();
+        let code = run_adapter_once(name, adapter, server, options, active, quit, node_stop);
+        if quit.load(Ordering::Relaxed) {
+            info!("{name}: ended");
+            return;
+        }
+        match child::after_exit(code) {
+            child::Next::Now => {}
+            child::Next::Never(why) => {
+                warn!("{name}: not started again: {why}; check the adapters file");
+                return;
+            }
+            child::Next::Later => {
+                let wait = backoff.next(began.elapsed());
+                debug!("{name}: ended ({code:?}); again in {} s", wait.as_secs());
+                let until = Instant::now() + wait;
+                while Instant::now() < until && !ended() {
+                    thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+}
+
+/// One run of an adapter's program: started, fenced, asked who it is, then
+/// run as that node, like a node on a serial port. Its exit code.
+fn run_adapter_once(
+    name: &str,
+    adapter: &child::Adapter,
+    server: &Server,
+    options: &Options,
+    active: &ActiveNodes,
+    quit: &AtomicBool,
+    node_stop: &Mutex<Option<Arc<AtomicBool>>>,
+) -> Option<i32> {
+    let (mut reader, mut writer, mut running) = match child::start(adapter) {
+        Ok(started) => started,
+        Err(e) => {
+            warn_once(&format!("{name}: {e}"));
+            return None;
+        }
+    };
+    let deadline = Instant::now() + ADAPTER_START_WAIT;
+    while let Err(e) = link::fence(&mut reader, &mut writer) {
+        if running.ended().is_some() || Instant::now() >= deadline || quit.load(Ordering::Relaxed) {
+            debug!("{name}: no answer: {e}");
+            drop(writer);
+            return running.end();
+        }
+    }
+    let serial: String = serial_number_from_board(&mut reader)
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(32)
+        .collect();
+    if serial.is_empty() || computers::is_computer_id(&serial) {
+        warn_once(&format!("{name}: it gave no usable serial number; ignored"));
+        drop(writer);
+        return running.end();
+    }
+    let Some(stop) = claim(active, &serial, Link::Usb) else {
+        warn_once(&format!(
+            "{name}: node {serial} is running already; two adapters may share an address"
+        ));
+        drop(writer);
+        return running.end();
+    };
+    // The watcher ends the node through this when the adapter leaves the file.
+    if let Ok(mut slot) = node_stop.lock() {
+        *slot = Some(stop.clone());
+    }
+    if quit.load(Ordering::Relaxed) {
+        stop.store(true, Ordering::Relaxed);
+    }
+    // Again from the start: run_fenced wants the node's HELLO and device list.
+    let result = link::fence(&mut reader, &mut writer)
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|stats| {
+            info!("node {serial}: found ({name})");
+            options.shared.model().node_found(&serial, Link::Usb);
+            // Takes the reader and the writer: the program's input closes
+            // when the session ends, which is how it is told to stop.
+            let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+            options.shared.model().node_stopped(&serial);
+            result
+        });
+    match result {
+        Ok(()) => info!("node {serial}: stopped"),
+        Err(e) => warn!("node {serial}: stopped: {e}"),
+    }
+    if let Ok(mut slot) = node_stop.lock() {
+        *slot = None;
+    }
+    release_node(active, &serial, &stop);
+    running.end()
+}
+
 /// Starts a thread for each node not already running.
 fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
     let nodes = match link::find_nodes() {
@@ -2983,6 +3208,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     info!("Blueteeth service running; waiting for nodes");
     let active = ActiveNodes::default();
     let mut listening = WifiListening::default();
+    start_adapter_nodes(&server, &options, &active);
     while !blueteeth::winservice::stopping() {
         update_wifi_listener(&mut listening, &server, &options, &active);
         start_new_nodes(&server, &options, &active);

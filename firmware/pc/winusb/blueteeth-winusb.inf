@@ -1,0 +1,39 @@
+; #INF_FILENAME#: gives a Blueteeth adapter Windows' own WinUSB driver.
+; Made on this PC by blueteeth-winusb (libwdi) and signed with a certificate
+; made for this PC only, whose private key was deleted after signing.
+[Strings]
+DeviceName = "#DEVICE_DESCRIPTION#"
+VendorName = "#DEVICE_MANUFACTURER#"
+DeviceID   = "#DEVICE_HARDWARE_ID#"
+DeviceGUID = "#DEVICE_INTERFACE_GUID#"
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = "USBDevice"
+ClassGuid   = {88bae032-5a81-49f0-bc3d-a4ff138216d6}
+Provider    = "Blueteeth"
+CatalogFile = #CAT_FILENAME#
+DriverVer   = 12/17/2026, 1.0.0.0
+
+[Manufacturer]
+%VendorName% = Blueteeth_WinUSB,NTamd64,NTarm64
+
+[Blueteeth_WinUSB.NTamd64]
+%DeviceName% = USB_Install, USB\%DeviceID%
+
+[Blueteeth_WinUSB.NTarm64]
+%DeviceName% = USB_Install, USB\%DeviceID%
+
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = AddDeviceInterfaceGUID
+
+[AddDeviceInterfaceGUID]
+HKR,,DeviceInterfaceGUIDs,0x10000,%DeviceGUID%

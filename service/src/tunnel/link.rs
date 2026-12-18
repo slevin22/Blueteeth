@@ -330,6 +330,17 @@ pub fn from_streams(
     pair(Box::new(reader), Box::new(writer), true)
 }
 
+/// A tunnel over the pipes of a program this service started (`child`):
+/// plain tunnel bytes, with reads that return [`ErrorKind::TimedOut`] when
+/// nothing has arrived. To the owner it is a node on this computer, not on
+/// the network, so its errors read as the cable ones do.
+pub fn from_pipes(
+    reader: impl Read + Send + 'static,
+    writer: impl Write + Send + 'static,
+) -> (LinkReader, LinkWriter) {
+    pair(Box::new(reader), Box::new(writer), false)
+}
+
 /// The opening handshake (protocol/tunnel.md §3): `PING` with a fresh
 /// cookie, then `SYNC`, and everything before the matching `PONG` dropped.
 /// The next frames are the node's `HELLO` and its devices.

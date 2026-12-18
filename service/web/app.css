@@ -250,6 +250,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .ncard.btoff>:not(:first-child){opacity:.55}
 .btbadge{margin-left:auto;height:22px;border:1.5px solid var(--failed);color:var(--failed);background:color-mix(in srgb,var(--failed) 14%,transparent);font-weight:700;white-space:nowrap}
 .dashedcard{border:2px dashed var(--edge);background:none;justify-content:center;gap:8px}
+/* Adapters on this PC (Nodes page): one block per adapter. */
+.adapter{display:flex;flex-direction:column;gap:2px;padding-top:8px;border-top:1px solid var(--edge)}
+.adbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .slotbar{display:flex;gap:4px;margin:8px 0 2px}
 .slotbar span{flex:1;height:10px;border-radius:3px;background:var(--line)}
 .slotbar span.u{background:var(--live)}

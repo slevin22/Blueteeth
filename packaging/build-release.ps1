@@ -356,6 +356,17 @@ if ($SkipSoftwareNode) {
     $dest = Join-Path $Stage 'software-node'
     New-Item -ItemType Directory -Force $dest | Out-Null
     Copy-Item $exe $dest
+    # blueteeth-winusb: gives the adapter WinUSB with a driver package signed on
+    # the owner's PC (libwdi, LGPL-3.0, fetched at a pinned commit).
+    $winusbBuild = Join-Path $OutDir 'winusb-build'
+    $ok = (Invoke-Logged $log $Repo 'cmake' @('-S', 'firmware\pc\winusb', '-B', $winusbBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64')) -and
+          (Invoke-Logged $log $Repo 'cmake' @('--build', $winusbBuild, '--config', 'Release', '--target', 'blueteeth-winusb'))
+    $winusb = Join-Path $winusbBuild 'Release\blueteeth-winusb.exe'
+    if (-not $ok -or -not (Test-Path $winusb)) { throw "blueteeth-winusb didn't build; see $log" }
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($winusb))
+    if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "blueteeth-winusb contains this PC's folder names" }
+    Copy-Item $winusb, (Join-Path $winusbBuild 'Release\blueteeth-winusb.inf') $dest
+    $libwdi = Join-Path $winusbBuild '_deps\libwdi-src'
     $lock = Read-RealtekLock
     $fw, $config, $licence = Get-RealtekFiles $lock
     Copy-Item $fw, $config $dest
@@ -365,6 +376,12 @@ if ($SkipSoftwareNode) {
         'personal, non-commercial use only (clause 4 below): so is the software node. Blueteeth''s',
         'other parts are not limited this way.',
         '',
+        'blueteeth-winusb.exe, which gives the adapter Windows'' WinUSB driver, is built with libwdi',
+        '1.5.1 by Pete Batard (https://github.com/pbatard/libwdi, commit 9b23b82a), under the GNU',
+        'Lesser General Public License 3.0, reproduced below. Its source and Blueteeth''s are',
+        'available from Blueteeth; you may change libwdi and build the program again with it',
+        '(firmware/pc/winusb).',
+        '',
         "Realtek's firmware for the adapter ($([System.IO.Path]::GetFileName($fw)), $([System.IO.Path]::GetFileName($config)),",
         "version $($lock.version)) is included unmodified from linux-firmware: $($lock.source)",
         'It is under Realtek''s licence, reproduced below: redistribution in binary form only, without',
@@ -373,7 +390,9 @@ if ($SkipSoftwareNode) {
         ('=' * 78), 'BTstack', ('=' * 78), '',
         [System.IO.File]::ReadAllText((Join-Path $btstack 'LICENSE')),
         '', ('=' * 78), 'Realtek Bluetooth firmware', ('=' * 78), '',
-        [System.IO.File]::ReadAllText($licence)
+        [System.IO.File]::ReadAllText($licence),
+        '', ('=' * 78), 'libwdi (GNU Lesser General Public License 3.0)', ('=' * 78), '',
+        [System.IO.File]::ReadAllText((Join-Path $libwdi 'COPYING-LGPL'))
     ) -join "`r`n"
     Set-Content -Encoding utf8 (Join-Path $dest 'THIRD-PARTY-LICENSES.txt') $SoftwareNotice
     $Results['software node'] = "ok: Realtek firmware $($lock.version), SHA-256 match"
