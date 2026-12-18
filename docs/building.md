@@ -1,0 +1,46 @@
+# Building Blueteeth from source
+
+**Service and tray** (Rust; the toolchain version is pinned in `rust-toolchain.toml`):
+
+```powershell
+cd service; cargo build --release
+```
+
+```powershell
+cd tray; cargo build --release
+```
+
+`blueteeth-service --no-attach` runs without attaching devices to Windows or Linux, which is useful
+for testing.
+
+**Firmware** (C, Pico SDK 2.2.0, Arm GNU Toolchain 14.2, CMake, Ninja):
+
+```powershell
+cd firmware; cmake --preset pimoroni; cmake --build --preset pimoroni
+```
+
+Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
+`~/.cache/blueteeth/firmware/<preset>/`. The firmware embeds the update-signing public key from
+`firmware/signing/`.
+
+**Tests:**
+- Service and tray: `cargo test` and `cargo clippy --all-targets -- -D warnings`.
+- Firmware logic on the PC: `firmware/tests`, preset `host`, then `ctest --preset host`.
+
+**Releases:**
+- `packaging/build-release.ps1` builds the installer and the firmware for every board.
+- `packaging/test-release.sh` tests the Fedora, Debian and Ubuntu packages, and runs a
+  three-computer network test, in Podman or Docker containers.
+- Other boards and Linux are built only for releases. See [docs/packaging.md](docs/packaging.md).
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `firmware/` | Node firmware (C: BTstack, TinyUSB, lwIP, mbedtls) |
+| `service/` | Blueteeth service (Rust): nodes, USB/IP, the window, MQTT, other computers |
+| `service/web/` | The window (plain HTML, CSS and JS, built into the service) |
+| `tray/` | Tray app (Rust) |
+| `protocol/` | Node ↔ service protocol and test vectors |
+| `packaging/` | Installer, `.deb`/`.rpm`, release scripts, container tests |
+| `docs/` | Design and how-tos |

@@ -1,242 +1,183 @@
 # Blueteeth
 
+**Pair a Bluetooth controller, keyboard or mouse once, then use it in any room of your home, while
+your PC stays where it is.**
+
+[Download](https://github.com/slevin22/Blueteeth/releases) · [Guide](#documentation) ·
+[Supported hardware](#requirements) · [Limitations](#limitations) · [Report a problem](#getting-help)
+
+![The Blueteeth window's Devices page: a list of controllers, a keyboard and a mouse, each with
+its room, signal and player number, and one controller's settings open beside it](docs/images/devices-page.jpg)
+
 > [!WARNING]
-> **This project is vibecoded.** Nearly all of the code, firmware and documentation was written by
-> an AI (Claude) under a person's direction, and hasn't had a line-by-line review by a human. It
+> **Beta, and vibecoded.** Nearly all of the code, firmware and documentation was written by an
+> AI (Claude) under a person's direction, and hasn't had a line-by-line review by a human. It
 > handles your input devices, runs on your network and updates firmware. Look it over before you
-> rely on it, and use it at your own risk.
+> rely on it, and use it at your own risk. Settings files may still change between releases.
 
-Pair a Bluetooth controller, keyboard or mouse once, then use it in any room. Your PC stays where
-it is.
+## How it works
 
-Each room has a small **node**: a Pico W-class board on a USB extender or on Wi-Fi. All nodes
-appear as one Bluetooth adapter, so a device connects to whichever room it's in. The node passes
-the device's input to the **Blueteeth service** on the PC. To Windows or Linux, the device looks like
-a normal wired one.
+Each room gets a small **node**: a Pico W-class board on a USB extender, or on Wi-Fi with any USB
+charger. All nodes act as one Bluetooth adapter, so a controller connects to whichever room it's
+in. The node passes its input to the **Blueteeth service** on your PC, and Windows or Linux sees an
+ordinary wired controller.
 
 ```mermaid
 flowchart LR
     C[Controller, keyboard or mouse] -- Bluetooth --> N[Nearest node, in its room]
     N -- USB cable or Wi-Fi, encrypted --> S[Blueteeth service on the PC]
-    S -- USB/IP --> W[Windows or Linux sees a normal controller]
+    S -- USB/IP --> W[Windows or Linux sees a normal wired controller]
 ```
 
-## What it does
+Plain Bluetooth reaches one room. A long USB cable reaches one spot. Blueteeth gives you every room
+with one pairing per controller.
 
-- **One pairing, every room.** Every node uses the same Bluetooth address and keeps a copy of
-  every pairing.
-- **Choosing a room.** If a device wakes within range of two rooms, the stronger or preferred room
-  takes it. A dropped controller is held for a while, so it can come back in any room.
-- **Controllers that just work:**
-  - Xbox, PlayStation (DualShock 4, DualSense, Edge), Switch Pro, Joy-Con (together or on their own).
-  - Switch 2 controllers and GameCube, Steam controllers, Wii U Pro, and generic gamepads.
-  - Keyboards and mice.
+## Features
 
-  Controllers can show up as the matching wired controller or as an Xbox 360 controller.
-- **Players.** Player numbers can be assigned automatically or pinned, and are shown on the
-  controller's lights.
-- **A window to run it.** It opens from the tray or in the browser at `http://127.0.0.1:47800`.
-  You can also open it from a phone over HTTPS with a sign-in code. It includes a short guide with
-  flowcharts.
-- **Nodes:**
-  - Firmware updates are signed by your PC, and a node never accepts an older version.
-  - Each node has its own read-only status page, and can be set up on Wi-Fi without a PC.
-- **More than one computer.** Other Blueteeth computers can borrow devices with a join code.
-- **Home Assistant.** Nodes and devices can show up in Home Assistant over MQTT, and accept
-  commands from it.
+- **One pairing, every room.** Every node shares one Bluetooth address and a copy of every
+  pairing. Wake a controller anywhere and it connects there. The strongest room wins, or you can
+  prefer the room it used last or nodes plugged into a computer.
+- **Your controllers, as games expect them.** Xbox, PlayStation (DualShock 4, DualSense, Edge),
+  Switch Pro, Joy-Con (as a pair or one each), Switch 2 and GameCube, Steam and Wii U Pro
+  controllers, generic gamepads, keyboards and mice. Each shows up as its matching wired controller,
+  so Steam and games use their own support, or as an Xbox 360 controller.
+- **Players that stay put.** Player numbers can be automatic or pinned to a controller, and are
+  shown on its lights.
+- **Run it from anywhere.** A window on the PC, from the tray or at `http://127.0.0.1:47800`, also
+  opens from phones and tablets over HTTPS. Sign in with a code shown on the PC, or an account:
+  Blueteeth accounts, OpenID Connect (such as Authentik) or LDAP. Admins, Operators and Read-only
+  roles control who may change what.
+- **Several PCs.** Join PCs into a cluster that shares settings and pairings. Choose where each
+  controller plays, and give rooms to whichever PC is on.
+- **Home Assistant.** Nodes and devices appear over MQTT. You can see batteries and signal, and
+  set players, where a device plays, and its icon and colour. Buttons identify, reconnect and
+  forget devices.
+- **Safe updates.** Node firmware is signed by your PC and updated from the window, with automatic
+  rollback on the Pimoroni board.
 
-## Hardware
+The [Guide](#documentation) in the window covers the rest, with flowcharts.
+
+## Requirements
+
+**A PC** running Windows 10 or 11 (64-bit), or Fedora, Debian or Ubuntu. On Windows, Blueteeth
+uses [usbip-win2](https://github.com/vadimgrn/usbip-win2) to hand devices to Windows, and the
+installer brings it.
+
+**A node for each room:**
 
 | Board | Status | Firmware updates |
 |---|---|---|
-| Pimoroni Pico Plus 2 W | Used and tested every day | From the window, signed, with automatic rollback |
-| Raspberry Pi Pico 2 W | Builds; not yet tested on hardware | From the window, like the Pimoroni |
+| [Pimoroni Pico Plus 2 W](https://shop.pimoroni.com/products/pimoroni-pico-plus-2-w) | Used and tested every day | From the window, signed, with automatic rollback |
+| Raspberry Pi Pico 2 W | Builds; not yet tested on hardware | From the window |
 | Raspberry Pi Pico W | Builds; not yet tested on hardware | USB drive (BOOTSEL) only |
+| M5Stack ATOM U (ESP32) | Parked for now; personal, non-commercial use only | Over USB |
+| A PC's spare Realtek RTL8761BU USB adapter (`2C0A:8761`) | Works on Windows; set up by hand | With Blueteeth |
 
-Details are in [docs/boards.md](docs/boards.md).
-
-### A PC's own Bluetooth adapter as a node
-
-A spare USB Bluetooth adapter on a PC that runs Blueteeth can be a node too, with no Pico. A small
-program, the **software node** (`blueteeth-pc`), runs the adapter, and the service starts it like
-any other node. Windows keeps its own Bluetooth on the PC's other adapter.
-
-**Tested and working** with this Realtek RTL8761BU adapter, USB ID `2C0A:8761`:
-[amazon.com/dp/B0F1G6XT38](https://www.amazon.com/dp/B0F1G6XT38). Listings can change the chip
-inside, so check the USB ID when it arrives. It pairs and reconnects Xbox controllers (Bluetooth
-LE) and Switch Pro controllers (Classic), at about 67 reports a second. It's set up by hand, not
-from the window, one adapter per PC.
-
-Update the controller's own firmware first. Before an update, the Xbox controller tested advertised
-too briefly to reconnect reliably through this adapter.
-
-**Windows**
-
-1. If you use Bluetooth on this PC, keep it on the PC's other adapter. Windows can't use the one
-   you give to Blueteeth.
-2. Switch the adapter to the WinUSB driver: run [Zadig](https://zadig.akeo.ie), pick
-   **Options → List All Devices**, choose the device whose USB ID reads `2C0A 8761` (check it:
-   changing the wrong device can stop it working), choose **WinUSB** and **Replace Driver**.
-3. The software node and Realtek's firmware for the adapter come with the installer, in the
-   `software-node` folder where Blueteeth is installed: `blueteeth-pc.exe`, `rtl8761bu_fw` and
-   `rtl8761bu_config` (linux-firmware's `.bin` files under the names BTstack looks for; firmware version 0x09A98A6B, unmodified from linux-firmware commit
-   `45dc5f0b8e2f`, the version our tests passed on). The software node is for personal,
-   non-commercial use only (see Licence). The newer 0xDFC6D922 is reported to cause frequent
-   reconnects with Xbox controllers and hasn't been tested since the controller's update.
-4. Building it yourself instead: from `firmware/pc` with the Visual Studio build tools and BTstack
-   at the Pico SDK 2.2.0 commit, with `-DBLUETEETH_PC_TUNNEL=ON`; the commands are in
-   `firmware/pc/README.md`. Run `blueteeth-pc` with no options: it lists the adapters it can use,
-   with each one's device path.
-5. Add the adapter to `adapters.toml`, beside the service's `config.toml`, and restart the
-   service. The file is read only when the service starts, and a misspelt key stops every adapter
-   from starting.
-
-   ```toml
-   [[adapter]]
-   program  = 'C:\path\to\blueteeth-pc.exe'
-   device   = '<the device path it listed>'
-   data     = 'C:\path\to\its\own\data\folder'
-   firmware = 'C:\path\to\the\realtek\files'
-   log      = 'C:\path\to\node.log'          # optional
-   ```
-
-   - **The data folder** holds the adapter's pairings. It must be new or empty; the program makes
-     it private to the account that creates it. Each adapter needs its own.
-   - **When Blueteeth runs as the Windows service**, the program, the firmware folder and the data
-     folder must be usable by the service's account.
-
-   It then appears on the Nodes page like a node on USB, takes the shared address, and pairs and
-   plays like any other node.
-
-To give the adapter back to Windows: in Device Manager, find it under **Universal Serial Bus
-devices**, **Uninstall device** with "remove the driver" ticked, then **Action → Scan for hardware
-changes**.
-
-**Linux:** not yet. The software node is built for Windows only for now. On Linux the adapter
-still works as an ordinary Bluetooth adapter, with the kernel's `btusb` driver and the
-`rtl8761bu` files from linux-firmware (most distributions install them already).
-
-**Other adapters.** Only `2C0A:8761` is accepted today; any other adapter needs its USB ID added
-and a test first. Our best guess at what will work: other RTL8761B-family adapters (RTL8761BU,
-RTL8761BUV), sold as "Bluetooth 5.0" or "5.1" USB adapters, such as the TP-Link UB500, because
-they use the same chip and firmware. Newer RTL8761CU adapters ("Bluetooth 5.3") need different
-firmware and are untested. Adapters with Broadcom, CSR, Intel or other chips aren't supported.
-
-Details: [docs/pc-adapter-plan.md](docs/pc-adapter-plan.md).
+Each node needs a USB cable to a PC (an extender reaches other rooms), or power and your 2.4 GHz
+Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),
+[PC adapter](docs/software-node.md).
 
 ## Install
 
-Releases are on [GitHub](https://github.com/slevin22/Blueteeth/releases). Upgrading from a Roamba
-build (the project's name before 2026-12-16)? Your settings, pairings and keys move to the new
-folders by themselves; see [docs/rename.md](docs/rename.md).
+1. Download `Blueteeth-<version>-setup.exe` from the
+   [latest release](https://github.com/slevin22/Blueteeth/releases/latest) and run it. It installs
+   for your user, without administrator rights.
+2. If usbip-win2 isn't installed yet, the setup installs it. Windows asks for administrator
+   approval once, USB devices drop out for a moment, and Windows needs a restart afterwards.
+3. Open Blueteeth from its tray icon. Hold the board's **BOOTSEL** button while you plug it in, then
+   press **Firmware → Flash Blueteeth**. The board restarts as a node, and **Nodes** shows it
+   online.
+4. Put the controller in pairing mode and press **Pair → Start looking**.
 
-**Windows 10/11**
-1. Run `Blueteeth-<version>-setup.exe`. Blueteeth installs for your user only, with no administrator
-   rights, and can start with Windows.
-2. If [usbip-win2](https://github.com/vadimgrn/usbip-win2) isn't installed, the setup installs
-   the copy it bundles: Windows asks for administrator approval once, USB devices drop out for a
-   moment, and Windows needs a restart afterwards. If an older usbip-win2 is installed, the setup
-   offers to update it. If you decline, Blueteeth still installs, and you can get usbip-win2 from its
-   [releases page](https://github.com/vadimgrn/usbip-win2/releases) later. Uninstalling Blueteeth
-   leaves usbip-win2 installed.
-3. Open the window from the tray icon. To set up your first node, go to **Firmware → Flash
-   Blueteeth** with the board plugged in and BOOTSEL held.
+You should see it on the **Devices** page as connected, and games see a wired controller. To add a
+room, flash another board and plug it in there, or give it your Wi-Fi on its **Nodes** page.
 
-**Fedora / Debian / Ubuntu:** install the `.rpm` or `.deb`. The service runs as a systemd user
-service, and USB devices attach through a small system unit allowed by polkit.
+**Fedora, Debian and Ubuntu:** install the `.rpm` or `.deb` from the same release. The service
+runs as a systemd user service.
 
-To open the window from phones and tablets on Windows, allow its HTTPS port on private networks:
+**Phones and tablets** open the window over HTTPS on port 47801. Turn it on under **Network →
+Phone access**. On Windows, allow the port on private networks:
 
 ```powershell
 netsh advfirewall firewall add rule name="Blueteeth window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private
 ```
 
-## Build from source
+Upgrading from a Roamba build (the name before 2026-12-16)? Settings, pairings and keys move by
+themselves: see [docs/rename.md](docs/rename.md).
 
-**Service and tray** (Rust; the toolchain version is pinned in `rust-toolchain.toml`):
+## Limitations
 
-```powershell
-cd service; cargo build --release
-```
-
-```powershell
-cd tray; cargo build --release
-```
-
-`blueteeth-service --no-attach` runs without attaching devices to Windows or Linux, which is useful
-for testing.
-
-**Firmware** (C, Pico SDK 2.2.0, Arm GNU Toolchain 14.2, CMake, Ninja):
-
-```powershell
-cd firmware; cmake --preset pimoroni; cmake --build --preset pimoroni
-```
-
-Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
-`~/.cache/blueteeth/firmware/<preset>/`. The firmware embeds the update-signing public key from
-`firmware/signing/`.
-
-**Tests:**
-- Service and tray: `cargo test` and `cargo clippy --all-targets -- -D warnings`.
-- Firmware logic on the PC: `firmware/tests`, preset `host`, then `ctest --preset host`.
-
-**Releases:**
-- `packaging/build-release.ps1` builds the installer and the firmware for every board.
-- `packaging/test-release.sh` tests the Fedora, Debian and Ubuntu packages, and runs a
-  three-computer network test, in Podman or Docker containers.
-- Other boards and Linux are built only for releases. See [docs/packaging.md](docs/packaging.md).
-
-## Layout
-
-| Path | What |
-|---|---|
-| `firmware/` | Node firmware (C: BTstack, TinyUSB, lwIP, mbedtls) |
-| `service/` | Blueteeth service (Rust): nodes, USB/IP, the window, MQTT, other computers |
-| `service/web/` | The window (plain HTML, CSS and JS, built into the service) |
-| `tray/` | Tray app (Rust) |
-| `protocol/` | Node ↔ service protocol and test vectors |
-| `packaging/` | Installer, `.deb`/`.rpm`, release scripts, container tests |
-| `docs/` | Design and how-tos |
-
-## Docs
-
-| Doc | About |
-|---|---|
-| [docs/plan.md](docs/plan.md) | The design: goals, architecture, milestones |
-| [docs/gui-plan.md](docs/gui-plan.md) | The window, its settings and its glossary of terms |
-| [protocol/tunnel.md](protocol/tunnel.md) | The node ↔ service protocol |
-| [docs/ota.md](docs/ota.md) | Signed firmware updates and resets |
-| [docs/room-choosing.md](docs/room-choosing.md) | How a device's room is chosen |
-| [docs/multi-computer.md](docs/multi-computer.md) | Several Blueteeth computers |
-| [docs/lan-window.md](docs/lan-window.md) | Opening the window from phones and tablets |
-| [docs/mqtt.md](docs/mqtt.md) | Home Assistant over MQTT |
-| [docs/boards.md](docs/boards.md) | Supported boards |
-| [docs/packaging.md](docs/packaging.md) · [docs/releases.md](docs/releases.md) | Packaging, releases, update check |
-| [docs/rename.md](docs/rename.md) | The renames, from Roamba and Roam BT: what changed, what kept the old name and why, moving the data |
-| [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) | Coding standards |
+- **Bluetooth input devices only:** controllers, keyboards, mice and remotes. No headsets,
+  speakers or other audio.
+- **Room choosing steers Bluetooth LE devices** (Xbox controllers, most keyboards and mice).
+  Classic devices (PlayStation, Switch, Wii U) connect to whichever node they reach first.
+- **Moving a device mid-game to a better room** is experimental and off by default.
+- **Pico 2 W and Pico W** build but haven't been tested on hardware yet.
+- **The ESP32 node and the PC-adapter node** are for personal, non-commercial use only (their
+  Bluetooth library's licence).
+- **The PC-adapter node** is set up by hand, one adapter per PC, on Windows only.
+- **It doesn't pass devices on to other Bluetooth receivers**, such as Joy-Cons to a Switch. That
+  is being researched: [docs/bt-passthrough.md](docs/bt-passthrough.md).
+- **Security trade-offs:** phone access opens an HTTPS port on your network, and nodes on Wi-Fi
+  talk to the PC over your network (encrypted). Both are off until you turn them on.
 
 ## Security in brief
 
-- **Links:** Wi-Fi links between nodes and the PC are encrypted and authenticated, with fresh keys
-  for every connection.
-- **Firmware updates:** nodes install only firmware signed by your PC's key.
-- **Your data:** Blueteeth's data folder is readable only by you, and secrets are kept apart in it.
-  Link keys, Wi-Fi passwords and the window token are never logged.
-- **The window:** it answers only on this PC unless you turn on phone access, which needs a
-  sign-in code.
+- Wi-Fi links between nodes and the PC are encrypted and authenticated, with fresh keys for every
+  connection.
+- Nodes install only firmware signed by your PC's key, and never an older version.
+- Blueteeth's data folder is readable only by you. Link keys, Wi-Fi passwords and the window token
+  are never logged.
+- The window answers only on the PC unless phone access is on. Phone access needs a sign-in, and
+  roles limit what each account may change.
+
+## Documentation
+
+| To | Read |
+|---|---|
+| Learn the window, step by step | The **Guide** page in the window (each page's **?** opens its part) |
+| Set up phones, tablets and account sign-in | [Phone access](docs/lan-window.md) · [Sign-in, roles, Authentik](docs/sign-in.md) |
+| Connect Home Assistant | [MQTT](docs/mqtt.md) |
+| Use several PCs | [Clusters](docs/clustering.md) · [Several computers](docs/multi-computer.md) |
+| Understand room choosing | [Room choosing](docs/room-choosing.md) |
+| Update nodes | [Signed updates](docs/ota.md) |
+| Use a PC's own adapter as a node | [Software node](docs/software-node.md) |
+| Build, test and package | [Building](docs/building.md) · [Packaging](docs/packaging.md) · [Releases](docs/releases.md) |
+| Read the design | [Plan](docs/plan.md) · [Window plan and glossary](docs/gui-plan.md) · [Node protocol](protocol/tunnel.md) |
+
+## Getting help
+
+- **Something not working?** Start with **Guide → When something's wrong** in the window. Then
+  check the **Log** page and its **Problems** filter.
+- **Report a bug** in [GitHub Issues](https://github.com/slevin22/Blueteeth/issues). Attach the file
+  from **Log → Save diagnostics…**, which leaves out keys and passwords, and say which board and
+  controller you use.
+- **Security problems:** report them privately through GitHub's
+  [security advisories](https://github.com/slevin22/Blueteeth/security/advisories/new), not in a
+  public issue.
+
+## Contributing
+
+Issues and pull requests are welcome. Building and testing are in
+[docs/building.md](docs/building.md), and the coding rules are in
+[docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md). Commits follow Conventional Commits, and
+every change needs `cargo clippy` and the tests to pass.
 
 ## Licence
 
 Blueteeth is licensed under the [GNU General Public License, version 3](LICENSE), with an
 [additional permission](LICENSE-EXCEPTION.txt) that lets the node firmware be combined with the
-Bluetooth and Wi-Fi libraries it needs. One of them, BTstack, is free for **non-commercial use
-only** except on Raspberry Pi's chips. So the ESP32 firmware (`docs/esp32.md`) and the software
-node (`blueteeth-pc`, a PC's own adapter as a node) are for **personal, non-commercial use only**;
-the Pico firmware isn't limited this way. The software node loads Realtek's firmware onto its
-adapter: it's shipped unmodified from linux-firmware under Realtek's licence (redistribution in
-binary form only, with its notice; no reverse engineering; its patent licence covers only use with
-an open-source operating system). Version 0.1.0 was released under the MIT licence.
+Bluetooth and Wi-Fi libraries it needs. Version 0.1.0 was released under the MIT licence.
 
-Third-party licences are listed with
-each release. The Windows installer bundles usbip-win2, which is BSD 2-Clause licensed; its
-notice and source link are in the installer and in [docs/packaging.md](docs/packaging.md).
+- **BTstack**, the nodes' Bluetooth library, is free for non-commercial use only, except on
+  Raspberry Pi's chips. So the ESP32 firmware and the software node are for personal,
+  non-commercial use only. The Pico firmware isn't limited this way.
+- **Realtek's firmware**, for the PC-adapter node, ships unmodified from linux-firmware under
+  Realtek's licence: binary redistribution only, with its notice. Its patent licence covers only
+  use with an open-source operating system.
+- **usbip-win2**, bundled with the Windows installer, is BSD 2-Clause licensed. Its notice and
+  source link are in the installer and in [docs/packaging.md](docs/packaging.md).
+- Third-party licences are listed with each release.
+
+Xbox, PlayStation, DualSense, Nintendo Switch, Joy-Con, Steam and Raspberry Pi are trademarks of
+their owners. Blueteeth isn't affiliated with or endorsed by any of them.
