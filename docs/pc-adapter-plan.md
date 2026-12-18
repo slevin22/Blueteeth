@@ -228,3 +228,50 @@ The Xbox controller's firmware was updated during the tests (it now reports vers
   restart, and pairing while the service is connected.
 - **Unexplained:** one strong connect request to the controller while the node was stopped; two
   presses just after the update that the sniffer didn't record.
+
+## 11. Stage 2 as built (2026-12-17)
+
+**Node side** (`firmware/pc`, the tunnel variant): see `firmware/pc/README.md` for the options,
+the exit codes and the test harness (`firmware/pc/test`).
+
+**Service side** (`service/src/tunnel/child.rs`, started from `blueteeth-service.rs`):
+
+- The adapters are listed in `adapters.toml`, beside `config.toml`; read once when the service
+  starts. No file, no adapters. An unknown key is an error and nothing is started.
+
+  ```toml
+  [[adapter]]
+  program  = 'C:\path\to\blueteeth-pc.exe'   # the tunnel variant
+  device   = '<the adapter''s device path>'
+  data     = 'C:\path\to\its\own\data\folder'
+  firmware = 'C:\path\to\the\realtek\files'
+  log      = 'C:\path\to\node.log'           # optional
+  ```
+
+- One thread per adapter starts the program with `--tunnel`, waits up to 20 s for its first
+  answer, reads its serial number from `NODE_BOARD`, and runs it as any other node. The window
+  shows it as a node on USB for now.
+- When the session ends the program's input is closed and it has 10 s to end before it is killed.
+- After exit code 8 (a restart the service asked for) it is started again at once; after 2
+  (arguments refused) not at all; otherwise after 1 s, doubling to 60 s, and from 1 s again after
+  a run of 30 s or more.
+
+**Not yet run with an adapter:** all of it. Tested here: the file, the exit codes, the waits and
+the pipe reader (unit tests); the node's usage cases (harness, `--no-radio`).
+
+**Open:** the service treats the node as a USB node and may offer it Wi-Fi setup, which it
+answers with an error; a setup page in the window; the lock names in `pc_storage.c` if the
+service runs in another Windows session.
+
+## 12. Next, once the service test passes: setup without hand-made files (owner, 2026-12-17)
+
+The owner expected the installer to set the adapter up. To plan when the node has run under the
+service on the desktop:
+
+1. The installer includes the node program. Needs the owner's decision on BTstack's licence (§7).
+2. A page in the window lists the adapters found and lets the owner choose one; the service writes
+   `adapters.toml` itself and starts the node without a service restart.
+3. Switching the chosen adapter's driver to WinUSB, and back. Never automatic: taking the adapter
+   Windows itself uses would cut off its Bluetooth.
+4. Realtek's firmware files: check their licence; ship them, or fetch them with the owner's yes.
+5. Names shown in the window: ask the branding session first.

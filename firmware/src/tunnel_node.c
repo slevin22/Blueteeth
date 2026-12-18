@@ -456,21 +456,31 @@ static btstack_timer_source_t tunnel_node_restart_timer;
 // Every setting this node supports, with its value. Transmit power only
 // where the radio can set it (the ESP32): the CYW43439 has no documented
 // way to (see protocol/tunnel.md §13).
+//
+// The PC node (firmware/pc) has no light, no BOOTSEL button and no beacon to
+// find the service by: it lists none of the three, and
+// tunnel_node_on_settings() skips them there like keys it doesn't know.
 static void tunnel_node_send_settings(void)
 {
     const node_settings_room_t *room = node_settings_room();
     const uint8_t values[][2] = {
         {TUNNEL_SETTING_MAX_DEVICES, node_settings_max_devices()},
+#if !BLUETEETH_PC
         {TUNNEL_SETTING_STATUS_LIGHT, node_settings_light()},
+#endif
         {TUNNEL_SETTING_WEAK_BELOW, (uint8_t)room->weak_below},
         {TUNNEL_SETTING_REFUSE_FOR, room->refuse_s},
         {TUNNEL_SETTING_HANDOFF_BELOW, (uint8_t)room->handoff_below},
         {TUNNEL_SETTING_HANDOFF_FOR, room->handoff_s},
         {TUNNEL_SETTING_HANDOFF_COOL, room->cooldown_s},
         {TUNNEL_SETTING_HANDOFF_KINDS, node_settings_handoff_kinds()},
+#if !BLUETEETH_PC
         {TUNNEL_SETTING_BOOTSEL_PAIRING, node_settings_bootsel_pairing() ? 1 : 0},
+#endif
         {TUNNEL_SETTING_UNKNOWN_DEVICES, node_settings_unknown_devices()},
+#if !BLUETEETH_PC
         {TUNNEL_SETTING_FIND_SERVICE, node_settings_find_service() ? 1 : 0},
+#endif
 #if BLUETEETH_WIFI
         {TUNNEL_SETTING_STATUS_PAGE, node_settings_status_page() ? 1 : 0},
 #endif
@@ -531,11 +541,13 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
                 node_settings_set_max_devices(value[0]);
             }
             break;
+#if !BLUETEETH_PC
         case TUNNEL_SETTING_STATUS_LIGHT:
             if (length == 1) {
                 node_settings_set_light(value[0]); // out of range: skipped
             }
             break;
+#endif
         case TUNNEL_SETTING_HANDOFF_KINDS:
             if (length == 1) {
                 node_settings_set_handoff_kinds(value[0]); // out of range: skipped
@@ -550,21 +562,25 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
                 node_settings_set_room(key, value[0]); // out of range: skipped
             }
             break;
+#if !BLUETEETH_PC
         case TUNNEL_SETTING_BOOTSEL_PAIRING:
             if (length == 1 && value[0] <= 1) {
                 node_settings_set_bootsel_pairing(value[0] == 1);
             }
             break;
+#endif
         case TUNNEL_SETTING_UNKNOWN_DEVICES:
             if (length == 1) {
                 node_settings_set_unknown_devices(value[0]); // out of range: skipped
             }
             break;
+#if !BLUETEETH_PC
         case TUNNEL_SETTING_FIND_SERVICE:
             if (length == 1 && value[0] <= 1) {
                 node_settings_set_find_service(value[0] == 1);
             }
             break;
+#endif
 #if BLUETEETH_WIFI
         case TUNNEL_SETTING_STATUS_PAGE:
             if (length == 1 && value[0] <= 1) {
@@ -638,6 +654,11 @@ static bool                   tunnel_node_identity_valid; // something sent sinc
 static bool                   tunnel_node_identity_bonds_known;
 static uint8_t                tunnel_node_identity_bonds;
 
+#if BLUETEETH_PC
+// pc_address.c: fills `address` with the address the radio has, if that is known; false if not.
+extern bool pc_address_actual(uint8_t address[6]);
+#endif
+
 // Read afresh each time (SYNC can come before any start-up code has run).
 static void tunnel_node_identity_read(tunnel_identity_t *identity)
 {
@@ -647,6 +668,10 @@ static void tunnel_node_identity_read(tunnel_identity_t *identity)
         tunnel_node_identity_bonds_known = true;
     }
     identity_address(identity->active);
+#if BLUETEETH_PC
+    // The PC adapter may not have taken the wanted address: report the one the radio really has, once known.
+    pc_address_actual(identity->active);
+#endif
     identity_factory_address(identity->factory);
     identity->flags = (uint8_t)((identity_imported() ? TUNNEL_IDENTITY_FLAG_IMPORTED : 0) |
                                 (identity_keys_ready() ? TUNNEL_IDENTITY_FLAG_KEYS_READY : 0));
@@ -837,10 +862,12 @@ static void tunnel_node_on_sync(void)
     tunnel_node_send_slots();
 #endif
     tunnel_node_send_storage_report();
+#if BLUETEETH_WIFI
     char net_report[200];
     if (net_link_take_report(net_report, sizeof net_report)) {
         tunnel_node_send_log(TUNNEL_LOG_WARNING, net_report);
     }
+#endif
 #if BLUETEETH_OTA
     if (ota_take_watchdog_restart()) {
         tunnel_node_send_log(TUNNEL_LOG_WARNING,
@@ -1243,6 +1270,11 @@ bool tunnel_node_service_present(void)
 void tunnel_node_radio_changed(void)
 {
     tunnel_node_send_radio();
+}
+
+void tunnel_node_identity_changed(void)
+{
+    tunnel_node_send_identity(false);
 }
 
 int tunnel_node_device_list(tunnel_node_device_info_t *out, int max)

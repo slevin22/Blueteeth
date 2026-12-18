@@ -876,6 +876,26 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
             hid_le_fresh        = false;
             hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
             hid_trace_link(HCI_CON_HANDLE_INVALID);
+            // The links are gone with the radio. Their disconnection events
+            // come after this one and no longer find a link, so the service
+            // is told here; otherwise it lists the devices as connected for
+            // good and no node is asked to connect them again.
+            for (size_t i = 0; i < sizeof hid_le_links / sizeof hid_le_links[0]; i++) {
+                hid_le_link_t *link = &hid_le_links[i];
+                if (!link->used) {
+                    continue;
+                }
+                printf("[le] %s: disconnected (the radio went off)\n",
+                       bd_addr_to_str(link->address));
+                if (link->switch2) {
+                    switch2_disconnected(link->handle,
+                                         ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+                } else {
+                    report_log_forget("le", link->hids_cid);
+                    tunnel_node_device_down(TUNNEL_TRANSPORT_LE, link->hids_cid,
+                                            ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+                }
+            }
             memset(hid_le_links, 0, sizeof hid_le_links);
         }
         break;

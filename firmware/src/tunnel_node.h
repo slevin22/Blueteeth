@@ -122,6 +122,9 @@ void tunnel_node_print_status(void);
 // Bluetooth was switched on or off from the console: tells the service.
 void tunnel_node_radio_changed(void);
 
+// The address the radio really has may have changed (PC node: after an address change); sends IDENTITY if it did.
+void tunnel_node_identity_changed(void);
+
 // A connected device, for the node's own status page: no address, no keys.
 typedef struct {
     uint8_t transport;                 // TUNNEL_TRANSPORT_*
