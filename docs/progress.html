@@ -204,9 +204,13 @@ const tasks=[
 ['done','Software node: takes the shared Bluetooth address; a controller paired on a Pico connects through it (tested on the desktop)'],
 ['done','Nodes page: Adapters on this PC: use an adapter as a node, stop, give it back to Windows; no service restart'],
 ['done','Software node: Blueteeth switches the adapter to WinUSB itself (self-signed driver, private key deleted; tested both ways on the desktop)'],
-['now','Software node: test installer with the page, on the desktop'],
+['done','Software node: test installer with the page, on the desktop (the page works)'],
+['done','Software node: no Realtek command sets the address; ships with its own config copy (your decision)'],
+['done','Adapters card: Stop, Start and Restart (Restart also revives a stuck node); Give back to Windows removes the node everywhere'],
+['now','Linux packages tested in containers (Fedora, Debian, Ubuntu, three linked services)'],
 ['wait','Later: Test page for a device playing on another server']];
 const tests=[
+['Software node Restart (2726803)','Install Blueteeth-0.3.0-2726803-adapter-setup.exe on the desktop; on the Adapters card press Restart on the stuck node: it comes back. Then Give back to Windows: the node leaves the Nodes page on both servers'],
 ['Pico fitted light (0.13.0)','Wire an LED, RGB LED or WS2812 to a free GPIO, pick it under Light fitted on the Nodes page: blue pulse standing by, flashing blue pairing, dim green connected; Brightness dims it'],
 ['Linux system service','Install the .deb or .rpm on a Linux PC: Blueteeth runs at boot without anyone signed in; the tray opens the window; a Pico node attaches devices; a Pico update drive (may need help: not the service user\'s)'],
 ['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
@@ -235,6 +239,9 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['2726803','Adapters card: Stop, Start and Restart; Give back to Windows removes the node from the window and the cluster'],
+['f2a81c0','Shipping the software node with its own config copy'],
+['833e2d8','Pico 0.13.1: LE controllers released when Bluetooth goes off'],
 ['82c32ce','Adapters on this PC: set up the software node from the window; WinUSB driver switch'],
 ['241f9f5','The software node: shared address fixed, true address reported; LE links reported down at radio off'],
 ['b9d7f27','The installer brings the software node; licences for BTstack and Realtek'],
