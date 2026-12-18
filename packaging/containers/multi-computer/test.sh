@@ -102,7 +102,7 @@ api main PATCH /api/v1/settings '{"network": {"wifi_nodes": true}}'
 expect_ok "main: Wi-Fi nodes on" "$body"
 declare -A ids=() addresses=()
 for computer in main desk den; do
-    addresses[$computer]=$($engine exec "blueteeth-mc-$computer" hostname -i | awk '{print $1}')
+    addresses[$computer]=$($engine inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "blueteeth-mc-$computer" | cut -d' ' -f1)
     ids[$computer]=$($engine exec "blueteeth-mc-$computer" bash -c 'rapi GET /api/v1/state | head -n -1 | jq -r ".computers.this.id"')
 done
 # Clusters (docs/clustering.md): a server already in the cluster (main) shows
@@ -111,7 +111,7 @@ api main POST /api/v1/computers/join-code
 shown=$(jqx -r '.address // empty' <<<"$body")
 [[ -n $shown ]] && addresses[main]=$shown
 [[ -n ${addresses[main]} ]] ||
-    addresses[main]=$($engine exec blueteeth-mc-desk getent hosts main | awk '{print $1}')
+    addresses[main]=$($engine exec blueteeth-mc-desk getent hosts main | cut -d' ' -f1)
 echo "      main's address: ${addresses[main]:-none}"
 for computer in desk den; do
     if [[ $computer == den ]]; then
