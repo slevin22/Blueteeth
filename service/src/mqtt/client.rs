@@ -996,6 +996,9 @@ mod tests {
         fn identify_device(&self, address: &str) -> Result<String, String> {
             self.actions.identify_device(address)
         }
+        fn disconnect_bluetooth(&self, address: &str) -> Result<String, String> {
+            self.actions.disconnect_bluetooth(address)
+        }
     }
 
     impl Service for FakeService {

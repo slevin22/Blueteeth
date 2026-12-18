@@ -8,6 +8,7 @@
 //! | | `pair` | pairs the first device in pairing mode it finds |
 //! | `<base>/device/<id>/command` | `reconnect` | unplugs and plugs it in again, in Windows |
 //! | | `reconnect_bluetooth` | its node drops the Bluetooth link so it connects again |
+//! | | `disconnect_bluetooth` | its node drops the Bluetooth link and lets it sleep |
 //! | | `identify` | rumbles it briefly |
 //! | | `forget` | unpairs it everywhere |
 //! | `<base>/device/<id>/player/set` | `Auto` / `1` … `8` | its Player setting |
@@ -69,6 +70,8 @@ pub enum Command {
     Reconnect(String),
     /// "Reconnect Bluetooth".
     ReconnectBluetooth(String),
+    /// Drop its Bluetooth link and let it sleep.
+    DisconnectBluetooth(String),
     /// Rumble a device briefly.
     IdentifyDevice(String),
     /// Forget a device.
@@ -151,6 +154,11 @@ pub trait Actions {
     /// # Errors
     /// The window's refusal.
     fn identify_device(&self, address: &str) -> Result<String, String>;
+    /// `POST /api/v1/devices/<address>/disconnect-bluetooth`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn disconnect_bluetooth(&self, address: &str) -> Result<String, String>;
     /// `POST /api/v1/scan`, on one node or all.
     ///
     /// # Errors
@@ -244,6 +252,7 @@ pub fn parse(
         (Kind::Node(serial), "pair") => Command::NodePair(serial.to_owned()),
         (Kind::Device(id), "reconnect") => Command::Reconnect(id.to_owned()),
         (Kind::Device(id), "reconnect_bluetooth") => Command::ReconnectBluetooth(id.to_owned()),
+        (Kind::Device(id), "disconnect_bluetooth") => Command::DisconnectBluetooth(id.to_owned()),
         (Kind::Device(id), "forget") => Command::Forget(id.to_owned()),
         (Kind::Device(id), "identify") => Command::IdentifyDevice(id.to_owned()),
         (Kind::Pairing, "start") => Command::PairStart,
@@ -304,11 +313,13 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
         },
         Command::Reconnect(id)
         | Command::ReconnectBluetooth(id)
+        | Command::DisconnectBluetooth(id)
         | Command::IdentifyDevice(id)
         | Command::Forget(id) => {
             let verb = match command {
                 Command::Reconnect(_) => "reconnect",
                 Command::ReconnectBluetooth(_) => "reconnect Bluetooth of",
+                Command::DisconnectBluetooth(_) => "disconnect Bluetooth of",
                 Command::IdentifyDevice(_) => "identify",
                 _ => "forget",
             };
@@ -317,6 +328,7 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
                     let result = match command {
                         Command::Reconnect(_) => actions.reconnect(&address),
                         Command::ReconnectBluetooth(_) => actions.reconnect_bluetooth(&address),
+                        Command::DisconnectBluetooth(_) => actions.disconnect_bluetooth(&address),
                         Command::IdentifyDevice(_) => actions.identify_device(&address),
                         _ => {
                             let result = actions.forget(&address);
@@ -445,44 +457,44 @@ impl Actions for Shared {
     }
 
     fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
-        let here = self
-            .model()
-            .devices
-            .iter()
-            .any(|d| d.address == address && d.connected);
-        if !here {
-            if let Some(id) = self.computers().holder_of_device(address) {
-                pass_on(
-                    self,
-                    &id,
-                    &format!("/api/v1/devices/{address}/reconnect-bluetooth"),
-                    b"{}",
-                )?;
-                return Ok("Reconnecting".into());
-            }
+        if let Some(id) = held_elsewhere(self, address) {
+            pass_on(
+                self,
+                &id,
+                &format!("/api/v1/devices/{address}/reconnect-bluetooth"),
+                b"{}",
+            )?;
+            return Ok("Reconnecting".into());
         }
         Shared::reconnect_bluetooth(self, address).map_err(refusal)?;
         Ok("Reconnecting".into())
     }
 
+    fn disconnect_bluetooth(&self, address: &str) -> Result<String, String> {
+        if let Some(id) = held_elsewhere(self, address) {
+            pass_on(
+                self,
+                &id,
+                &format!("/api/v1/devices/{address}/disconnect-bluetooth"),
+                b"{}",
+            )?;
+        } else {
+            Shared::disconnect_bluetooth(self, address).map_err(refusal)?;
+        }
+        Ok("Disconnecting".into())
+    }
+
     fn identify_device(&self, address: &str) -> Result<String, String> {
         // As Reconnect Bluetooth: a device connected through another
         // server's node is identified there.
-        let here = self
-            .model()
-            .devices
-            .iter()
-            .any(|d| d.address == address && d.connected);
-        if !here {
-            if let Some(id) = self.computers().holder_of_device(address) {
-                pass_on(
-                    self,
-                    &id,
-                    &format!("/api/v1/devices/{address}/identify"),
-                    b"{}",
-                )?;
-                return Ok("Rumbling".into());
-            }
+        if let Some(id) = held_elsewhere(self, address) {
+            pass_on(
+                self,
+                &id,
+                &format!("/api/v1/devices/{address}/identify"),
+                b"{}",
+            )?;
+            return Ok("Rumbling".into());
         }
         Shared::identify_device(self, address).map_err(refusal)?;
         Ok("Rumbling".into())
@@ -490,7 +502,7 @@ impl Actions for Shared {
 
     fn forget(&self, address: &str) -> Result<String, String> {
         let bytes = pairing::parse(Some(address)).ok_or("No such device")?;
-        let done = self.forget_device(bytes);
+        let done = self.forget_device(bytes, false);
         Ok(format!(
             "Forgotten: removed from {} node(s) now, {} when they connect",
             done["nodes_now"], done["nodes_later"]
@@ -561,6 +573,24 @@ fn node_elsewhere(shared: &Shared, serial: &str) -> Option<String> {
     }
 }
 
+/// The server whose node holds `address`, when it isn't connected through
+/// one of this computer's own nodes (a link from another computer isn't).
+fn held_elsewhere(shared: &Shared, address: &str) -> Option<String> {
+    let here = shared.model().devices.iter().any(|d| {
+        d.address == address
+            && d.connected
+            && !d
+                .node
+                .as_deref()
+                .is_some_and(crate::computers::is_computer_id)
+    });
+    if here {
+        None
+    } else {
+        shared.computers().holder_of_device(address)
+    }
+}
+
 /// Passes a command on to server `id` as its window takes it.
 fn pass_on(shared: &Shared, id: &str, path: &str, body: &[u8]) -> Result<(), String> {
     let (status, answer) = shared.computers().forward_request(id, "POST", path, body)?;
@@ -623,6 +653,9 @@ pub(crate) mod tests {
         }
         fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
             self.call(format!("reconnect_bluetooth {address}"))
+        }
+        fn disconnect_bluetooth(&self, address: &str) -> Result<String, String> {
+            self.call(format!("disconnect_bluetooth {address}"))
         }
         fn forget(&self, address: &str) -> Result<String, String> {
             self.call(format!("forget {address}"))
@@ -736,6 +769,7 @@ pub(crate) mod tests {
         assert_eq!(pair_here.auto_pair, Some(Some("N1".into())));
         assert!(go(Command::Reconnect(id.clone())).ok);
         assert!(go(Command::ReconnectBluetooth(id.clone())).ok);
+        assert!(go(Command::DisconnectBluetooth(id.clone())).ok);
         assert!(go(Command::IdentifyDevice(id.clone())).ok);
         let forgot = go(Command::Forget(id.clone()));
         assert_eq!(forgot.forgotten.as_deref(), Some("4C:B9:9B:11:2A:01"));
@@ -750,6 +784,7 @@ pub(crate) mod tests {
                 "scan Some(\"N1\")",
                 "reconnect 4C:B9:9B:11:2A:01",
                 "reconnect_bluetooth 4C:B9:9B:11:2A:01",
+                "disconnect_bluetooth 4C:B9:9B:11:2A:01",
                 "identify 4C:B9:9B:11:2A:01",
                 "forget 4C:B9:9B:11:2A:01",
                 "scan None",
@@ -763,7 +798,7 @@ pub(crate) mod tests {
         assert!(!go(Command::Forget("0000".into())).ok);
         // Another computer's link isn't a node to restart.
         assert!(!go(Command::NodeRestart("RC0011223344556677".into())).ok);
-        assert_eq!(fake.calls().len(), 10);
+        assert_eq!(fake.calls().len(), 11);
     }
 
     #[test]

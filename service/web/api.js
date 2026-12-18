@@ -633,11 +633,12 @@ export async function dismissPair() {
   try { await backend.send('DELETE', '/pair'); await refreshState(); return true; } catch (e) { store.ui.pairError = failed(e); emit(); return false; }
 }
 
-export async function forgetDevice(address) {
+// completely: its name and settings go too; otherwise they're kept for if it's paired again.
+export async function forgetDevice(address, completely = false) {
   const key = 'device:' + address;
   setSaved(key, { state: 'saving' });
   try {
-    const r = await backend.send('POST', '/devices/' + address + '/forget', {});
+    const r = await backend.send('POST', '/devices/' + address + '/forget', completely ? { completely: true } : {});
     store.saved[key] = undefined;
     await refreshState();
     return r;
@@ -647,8 +648,14 @@ export async function forgetDevice(address) {
   }
 }
 
+// The name and settings kept for a forgotten device: removed.
+export async function dropForgotten(address) {
+  try { await backend.send('DELETE', '/forgotten/' + address); await refreshState(); return true; } catch (e) { store.ui.pairError = failed(e); emit(); return false; }
+}
+
 // ---------- device actions ----------
-// action: 'reconnect' (unplug and plug in again, in Windows) | 'reconnect-bluetooth' (the node drops the link, tunnel
+// action: 'reconnect' (unplug and plug in again, in Windows) | 'disconnect-bluetooth' (the node drops the link and
+// nothing waits for it) | 'reconnect-bluetooth' (the node drops the link, tunnel
 // §16). The service answers 202 at once; a Bluetooth reconnect's progress is the device's `bluetooth_reconnect`.
 export async function deviceAction(address, action) {
   const key = action + ':' + address;

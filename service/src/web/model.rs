@@ -1182,6 +1182,18 @@ impl Model {
             },
             "nodes": nodes,
             "devices": devices,
+            // Forgotten devices whose settings are kept for if they're
+            // paired again.
+            "forgotten": config
+                .forgotten
+                .iter()
+                .map(|(address, settings)| json!({
+                    "address": address,
+                    "name": settings.name,
+                    "icon": settings.icon,
+                    "color": settings.color,
+                }))
+                .collect::<Vec<_>>(),
             "players": self.players_json(config),
         })
     }

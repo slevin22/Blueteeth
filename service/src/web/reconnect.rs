@@ -141,6 +141,31 @@ impl Shared {
         Ok(json!({ "reconnecting": true }))
     }
 
+    /// "Disconnect Bluetooth": its node drops the link, as an idle device's
+    /// is, and nothing waits for it to come back. Most controllers switch
+    /// off; a few connect again by themselves.
+    ///
+    /// # Errors
+    /// 404 if it isn't connected; 409 if its node's firmware can't drop it.
+    pub fn disconnect_bluetooth(&self, address: &str) -> Result<Value, Refused> {
+        let bytes = parse(Some(address)).ok_or_else(not_connected)?;
+        let (node, firmware) = connected_on(&self.model(), address).ok_or_else(not_connected)?;
+        if !can_drop(firmware) {
+            return Err(Refused {
+                status: 409,
+                text: "Update the node first: this needs node firmware 0.11.1".into(),
+            });
+        }
+        self.reconnects().drops.remove(&bytes);
+        let outputs = self.outputs().get(&node).cloned();
+        let sent = outputs.is_some_and(|o| o.send(Message::DevDrop { address: bytes }).is_ok());
+        if !sent {
+            return Err(not_connected());
+        }
+        info!("window: disconnecting {address} from Bluetooth (node {node})");
+        Ok(json!({ "disconnecting": true }))
+    }
+
     /// A forgotten device still connected through one of this server's
     /// nodes: that node drops its link (its pairing is gone, so it can't
     /// come back). A device on another server's node is dropped there,

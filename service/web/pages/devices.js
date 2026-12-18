@@ -1,4 +1,5 @@
-import { store, patchDevice, forgetDevice, deviceAction, watchDiagnose, stopDiagnose, emit, LAN } from '../api.js';
+import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, LAN } from '../api.js';
+import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
 import { roomLine, roomEvents } from './signal.js';
 import { KIND, ROOM } from '../rooms.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
@@ -15,7 +16,8 @@ function listRow(st, d, cur, weakDbm) {
   const slot = slotOf(st, d);
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
-    h('span', { class: 'grow0' }, h('span', { class: 'block strong500 ell' }, devLabel(d)), h('span', { class: 'block sm muted' }, where)),
+    h('span', { class: 'grow0 iconrow' }, deviceIcon(d, 20),
+      h('span', { class: 'grow0' }, h('span', { class: 'block strong500 ell' }, devLabel(d)), h('span', { class: 'block sm muted' }, where))),
     h('span', { class: 'sm muted nowrap' }, slot ? 'Player ' + slot : ''));
 }
 
@@ -263,6 +265,7 @@ function moveBox(d, set) {
 const IDENTIFY_HINT = 'Rumbles it for a moment and flashes its lights where it has them.';
 
 const RECONNECT_HINT = 'Unplugs and plugs it back in, in Windows. Bluetooth stays connected.';
+const DISCONNECT_BT_HINT = 'Drops the Bluetooth link and lets it sleep, as when it’s left idle. Most controllers switch off; a few connect again by themselves.';
 const RECONNECT_BT_HINT = 'Drops the Bluetooth link so it connects again. Some controllers switch off instead; press their home button.';
 const BT_PHASE = {
   asked: 'Reconnecting…',
@@ -278,8 +281,11 @@ function reconnectStatus(d) {
   const rb = store.saved['reconnect-bluetooth:' + d.address];
   const line = (text, bad) => h('p', { class: 'sm nomar ' + (bad ? 'bad' : 'muted'), role: bad ? 'alert' : 'status' }, text);
   const out = [];
-  if (rc && rc.state === 'saving') out.push(line('Reconnecting…'));
-  else if (rc && rc.state === 'error') out.push(line("Couldn't reconnect: " + rc.msg, true));
+  const db = store.saved['disconnect-bluetooth:' + d.address];
+  if (db && db.state === 'error') out.push(line("Couldn't disconnect: " + db.msg, true));
+  else if (db && db.state === 'saved' && Date.now() - db.at < 8000) out.push(line('Disconnected. Wake it to connect again.'));
+  if (rc && rc.state === 'saving') out.push(line('Replugging…'));
+  else if (rc && rc.state === 'error') out.push(line("Couldn't replug: " + rc.msg, true));
   else if (rc && rc.state === 'saved' && Date.now() - rc.at < 8000) out.push(line('Plugged back in, in Windows.'));
   if (rb && rb.state === 'saving') out.push(line('Reconnecting…'));
   else if (rb && rb.state === 'error') out.push(line("Couldn't reconnect Bluetooth: " + rb.msg, true));
@@ -314,6 +320,7 @@ function detail(st, d, features, weakDbm) {
   const sp = spark(st, d, weakDbm);
   const rcBusy = store.saved['reconnect:' + d.address]?.state === 'saving';
   const rbBusy = store.saved['reconnect-bluetooth:' + d.address]?.state === 'saving' || ['asked', 'dropped'].includes(d.bluetooth_reconnect);
+  const dbBusy = store.saved['disconnect-bluetooth:' + d.address]?.state === 'saving';
   const canRc = !!features.reconnect && d.connected;
   const canRb = canRc && !!d.reconnect_bluetooth;
   const rcWhy = !features.reconnect ? 'Needs a newer Blueteeth service' : 'Connect it first';
@@ -331,6 +338,7 @@ function detail(st, d, features, weakDbm) {
     backLink(),
     h('h2', { id: 'det-h', class: 'sr', 'data-focus': '' }, devLabel(d)),
     h('div', { class: 'between wrap gap12' },
+      h('div', { class: 'headicon' }, deviceIcon(d, 40)),
       h('div', { class: 'grow' },
         h('label', { for: 'nm', class: 'lbl block' }, 'Name'),
         h('input', {
@@ -368,6 +376,7 @@ function detail(st, d, features, weakDbm) {
     h('div', { class: 'cols' },
       moveBox(d, set),
       features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null),
+    h('div', { class: 'cols' }, lookBox(d, set)),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),
@@ -384,30 +393,75 @@ function detail(st, d, features, weakDbm) {
       // Test shows the controllers of the browser it runs in: on another device, that device's, not the PC's.
       LAN ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
-        onclick: () => deviceAction(d.address, 'reconnect') }, 'Reconnect'),
+        onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug in Windows'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
+      h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
+        onclick: () => deviceAction(d.address, 'disconnect-bluetooth') }, 'Disconnect Bluetooth'),
       h('button', { type: 'button', class: 'act', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
         onclick: () => deviceAction(d.address, 'identify') }, 'Identify (rumble)'),
       h('button', { type: 'button', class: 'act', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
         onclick: () => { if (diagOpen) { stopDiagnose(); emit(); } else watchDiagnose(d.address); } }, 'Diagnose'),
       askForget
         ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
-          h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '.'),
-          h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget ' + devLabel(d)),
+          h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '. Forget keeps its name, icon and settings, so it comes back as it was if you pair it again; Forget completely removes them too.'),
+          h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget'),
+          h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address, true); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget completely'),
           h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Keep'))
         : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs a newer Blueteeth service',
           onclick: () => { store.ui.confirmForget = d.address; emit(); } },
           icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…'),
       h('div', { class: 'rchints' },
         reconnectStatus(d),
-        !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Reconnect, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
+        !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Replug, the Bluetooth buttons, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
         !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Blueteeth service.') : null,
         LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Blueteeth on the computer: there it shows what games on the computer see.') : null,
-        h('p', { class: 'note nomar' }, h('b', null, 'Reconnect: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
+        h('p', { class: 'note nomar' }, h('b', null, 'Replug in Windows: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
+        h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), canRb || !d.connected ? DISCONNECT_BT_HINT : DISCONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Identify: '), canId || !d.connected ? IDENTIFY_HINT : IDENTIFY_HINT + ' ' + idWhy + '.')),
       diagOpen && d.connected ? diagnosePanel(d) : null));
+}
+
+// Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md).
+function lookBox(d, set) {
+  const chosen = set.icon && set.icon !== 'auto' ? set.icon : 'auto';
+  const color = set.color || '';
+  const auto = autoIcon(d);
+  const pick = (id, label) => h('button', {
+    type: 'button', class: 'iconpick', 'aria-pressed': id === chosen ? 'true' : 'false', title: label, 'aria-label': label,
+    onclick: () => patchDevice(d.address, { icon: id }),
+  }, iconById(id === 'auto' ? auto : id, 22, color || null), id === 'auto' ? h('span', { class: 'autotag' }, 'Auto') : null);
+  const swatch = (c, label) => h('button', {
+    type: 'button', class: 'swatch' + (c ? '' : ' none'), 'aria-pressed': c === color ? 'true' : 'false', title: label, 'aria-label': label,
+    style: c ? { background: c } : null, onclick: () => patchDevice(d.address, { color: c }),
+  });
+  const custom = color && !DEVICE_COLORS.some(([c]) => c === color);
+  return h('div', { class: 'colc lookbox' },
+    h('p', { class: 'lbl' }, 'Icon'),
+    h('div', { class: 'icongrid', role: 'group', 'aria-label': 'Icon' },
+      pick('auto', 'Auto: by what it is (' + DEVICE_ICONS.find(([i]) => i === auto)[1] + ')'),
+      DEVICE_ICONS.map(([id, label]) => pick(id, label))),
+    h('p', { class: 'lbl' }, 'Colour'),
+    h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' },
+      swatch('', 'No colour'),
+      DEVICE_COLORS.map(([c, label]) => swatch(c, label)),
+      h('label', { class: 'swatch custom' + (custom ? ' on' : ''), title: 'Another colour', style: custom ? { background: color } : null },
+        h('input', { type: 'color', class: 'sr', value: color || '#3b82f6', 'aria-label': 'Another colour', onchange: (e) => patchDevice(d.address, { color: e.target.value }) }),
+        custom ? null : '+')),
+    h('p', { class: 'note' }, 'Shown in the list here and in Home Assistant, which also gets the colour.'));
+}
+
+// Forgotten devices whose name and settings are kept for if they're paired again.
+function forgottenBox(st) {
+  const kept = st.forgotten || [];
+  if (!kept.length) return null;
+  return h('details', { class: 'pad8 keptbox' },
+    h('summary', { class: 'sm muted' }, 'Forgotten, settings kept (' + kept.length + ')'),
+    h('p', { class: 'note' }, 'Pair one of these again and its name, icon and settings come back.'),
+    kept.map((f) => h('div', { class: 'between sm srow' },
+      h('span', { class: 'iconrow' }, deviceIcon({ name: f.name || '' }, 18, f), h('span', null, f.name || f.address)),
+      h('button', { type: 'button', class: 'act sm', title: 'Forget its settings too', onclick: () => dropForgotten(f.address) }, 'Remove'))));
 }
 
 // On a phone the list and one device take turns (app.css .split): this goes back to the list.
@@ -428,7 +482,8 @@ export default function devices({ route, chip }) {
       h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
     h('div', { class: 'pad8' }, group({ label: 'Show', view: true, value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
       options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
-    shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'));
+    shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'),
+    forgottenBox(st));
 
   let right;
   if (cur) right = detail(st, cur, st.features || {}, weakDbm);

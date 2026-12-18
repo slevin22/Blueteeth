@@ -436,6 +436,19 @@ impl Shared {
                     let mut entry = entry.clone();
                     entry["held_by"] = held_by.clone();
                     match ours.iter_mut().find(|o| o[key] == entry[key]) {
+                        // Playing here through a link from the server whose
+                        // node holds it: that server knows if it can rumble.
+                        Some(o)
+                            if o[live] == true
+                                && list == "devices"
+                                && o["node"]
+                                    .as_str()
+                                    .is_some_and(crate::computers::is_computer_id) =>
+                        {
+                            if entry[live] == true {
+                                o["identify"] = entry["identify"].clone();
+                            }
+                        }
                         Some(o) if o[live] == true => {}
                         Some(o) => *o = entry,
                         None => ours.push(entry),

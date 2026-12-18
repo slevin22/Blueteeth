@@ -1,3 +1,4 @@
+import { DEVICE_ICONS } from './icons.js';
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
 const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18';
 const SHARED = '28:CD:C1:00:00:A1';
@@ -602,6 +603,17 @@ export function createBackend() {
             if (v === null) delete d.settings[k]; else d.settings[k] = v;
             continue;
           }
+          // Icon and colour (settings.rs DEVICE_ICONS; '' or #rrggbb).
+          if (k === 'icon') {
+            if (v !== 'auto' && !DEVICE_ICONS.some(([i]) => i === v)) throw Object.assign(new Error('icon: must be auto or one of the icons the window offers'), { status: 400 });
+            d.settings.icon = v;
+            continue;
+          }
+          if (k === 'color') {
+            if (v !== '' && !/^#[0-9a-f]{6}$/i.test(v)) throw Object.assign(new Error('color: must be empty or a colour such as #3b82f6'), { status: 400 });
+            d.settings.color = v.toLowerCase();
+            continue;
+          }
           if (k === 'handoff' && !['default', 'always', 'never'].includes(v)) throw Object.assign(new Error('handoff: must be one of default, always, never'), { status: 400 });
           if (!(k in d.settings) && k !== 'handoff') throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
           d.settings[k] = v;
@@ -635,6 +647,14 @@ export function createBackend() {
         if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
         if (!d.identify) throw Object.assign(new Error("This device can't rumble through Blueteeth"), { status: 409 });
         return { identifying: true, ms: 300 };
+      }
+      const dc = path.match(/^\/devices\/([^/]+)\/disconnect-bluetooth$/);
+      if (dc && method === 'POST') {
+        const d = state.devices.find((x) => x.address === dc[1]);
+        if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
+        if (!d.reconnect_bluetooth) throw Object.assign(new Error('Update the node first: this needs node firmware 0.11.1'), { status: 409 });
+        setTimeout(() => { Object.assign(d, { connected: false, node: null, reports_per_s: 0 }); recompute(); }, 700);
+        return { disconnecting: true };
       }
       const rc = path.match(/^\/devices\/([^/]+)\/(reconnect|reconnect-bluetooth)$/);
       if (rc && method === 'POST') {
@@ -801,9 +821,19 @@ export function createBackend() {
         const d = state.devices.find((x) => x.address === addr);
         const now = syncing().filter((n) => n.plugged_in).length;
         state.devices = state.devices.filter((x) => x.address !== addr);
+        // Its settings are kept unless forgotten completely (settings.rs forget_device).
+        state.forgotten = (state.forgotten || []).filter((f) => f.address !== addr);
+        if (d && !(body && body.completely)) state.forgotten.push({ address: addr, name: d.settings.name || d.name || null, icon: d.settings.icon || 'auto', color: d.settings.color || '' });
         if (d && d.pair_with) { const mate = state.devices.find((x) => x.address === d.pair_with); if (mate) { mate.pair_with = null; mate.label = mate.settings.name || mate.name; } }
         recompute();
         return { forgotten: true, nodes_now: now, nodes_later: syncing().length - now };
+      }
+      const kept = path.match(/^\/forgotten\/([^/]+)$/);
+      if (kept && method === 'DELETE') {
+        const addr = decodeURIComponent(kept[1]).toUpperCase();
+        if (!(state.forgotten || []).some((f) => f.address === addr)) throw err(404, 'nothing is kept for that device');
+        state.forgotten = state.forgotten.filter((f) => f.address !== addr);
+        return { removed: true };
       }
       const idm = path.match(/^\/nodes\/([^/]+)\/identity$/);
       if (idm && method === 'POST') {

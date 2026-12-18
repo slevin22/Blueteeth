@@ -547,3 +547,16 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .locked{border:0;margin:0;padding:0;min-width:0}
 .lightpins{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:8px}
 .lightpins .actions{border-top:0;padding-top:0;margin-top:0;width:100%}
+/* Device icons and colours (web/icons.js) */
+.devicon{flex:none;color:var(--text)}
+.iconrow{display:flex;align-items:center;gap:10px;min-width:0}
+.headicon{display:flex;align-items:center;padding-top:18px}
+.icongrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px;margin-bottom:14px}
+.iconpick{position:relative;display:flex;align-items:center;justify-content:center;height:40px;border-radius:8px;border:1px solid var(--line,transparent);background:var(--raised);cursor:pointer}
+.iconpick[aria-pressed=true]{box-shadow:0 0 0 2px var(--text)}
+.iconpick .autotag{position:absolute;bottom:1px;right:3px;font-size:9px;color:var(--muted)}
+.swatches{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.swatch{width:26px;height:26px;border-radius:50%;border:1px solid var(--line,#8884);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);background:var(--raised)}
+.swatch[aria-pressed=true],.swatch.custom.on{box-shadow:0 0 0 2px var(--surface,#fff),0 0 0 4px var(--text)}
+.swatch.none{background:linear-gradient(135deg,transparent 45%,var(--muted) 45% 55%,transparent 55%),var(--raised)}
+.keptbox summary{cursor:pointer}

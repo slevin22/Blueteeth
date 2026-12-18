@@ -1386,7 +1386,8 @@ impl Shared {
                 if let Some(name) = name {
                     outcome.changed |= book.set_name(address, &name);
                 }
-                if outcome.changed && !had {
+                let paired_again = outcome.changed && !had;
+                if paired_again {
                     info!(
                         "node {serial}: bond for {} kept in the master copy",
                         address_text(&address)
@@ -1404,6 +1405,10 @@ impl Shared {
                     );
                 }
                 self.apply_bonds(&book, outcome);
+                drop(book); // the settings lock is taken alone
+                if paired_again {
+                    self.restore_after_pairing(&address);
+                }
             }
             Message::BondsEnd { count } => {
                 let mut book = self.bonds();
@@ -1721,7 +1726,7 @@ impl Shared {
     /// `POST /api/v1/devices/<address>/forget`: drops the device's bond from
     /// the master copy and every node (now, or when each next connects), and
     /// its settings.
-    pub fn forget_device(&self, address: Address) -> Value {
+    pub fn forget_device(&self, address: Address, completely: bool) -> Value {
         let text = address_text(&address);
         let (now, later) = {
             let mut book = self.bonds();
@@ -1731,10 +1736,16 @@ impl Shared {
             (now, later)
         };
         {
+            let own_name = self
+                .model()
+                .devices
+                .iter()
+                .find(|d| d.address == text)
+                .map(|d| d.name.clone())
+                .filter(|n| !n.is_empty() && *n != text);
             let mut config = self.config();
-            if config.devices.contains_key(&text) {
-                let mut next = config.clone();
-                next.devices.remove(&text);
+            let mut next = config.clone();
+            if next.forget_device(&text, completely, own_name.as_deref()) {
                 let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
                 match saved {
                     Ok(()) => {
@@ -1745,10 +1756,59 @@ impl Shared {
                 }
             }
         }
-        info!("window: forgot {text}: told {now} node(s) now, {later} when they connect");
+        let how = if completely {
+            "completely"
+        } else {
+            "(its settings kept for if it's paired again)"
+        };
+        info!("window: forgot {text} {how}: told {now} node(s) now, {later} when they connect");
         // Still connected: its link goes too, or it plays on, unpaired.
         self.drop_forgotten(&address);
         json!({ "forgotten": true, "nodes_now": now, "nodes_later": later })
+    }
+
+    /// A device paired again: the settings kept when it was forgotten come
+    /// back.
+    fn restore_after_pairing(&self, address: &Address) {
+        let text = address_text(address);
+        let mut config = self.config();
+        if !config.forgotten.contains_key(&text) {
+            return;
+        }
+        let mut next = config.clone();
+        next.restore_device(&text);
+        let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
+        match saved {
+            Ok(()) => {
+                *config = next;
+                self.player_rules_changed(&config);
+                info!("window: {text} paired again: its settings are back");
+            }
+            Err(e) => warn!("window: can't save the settings: {e}"),
+        }
+    }
+
+    /// The settings kept for forgotten devices: removed for `address`.
+    /// Returns whether there were any.
+    pub fn drop_forgotten_settings(&self, address: &str) -> bool {
+        let mut config = self.config();
+        if !config.forgotten.contains_key(address) {
+            return false;
+        }
+        let mut next = config.clone();
+        next.forgotten.remove(address);
+        let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
+        match saved {
+            Ok(()) => {
+                *config = next;
+                info!("window: kept settings of forgotten {address} removed");
+                true
+            }
+            Err(e) => {
+                warn!("window: can't save the settings: {e}");
+                false
+            }
+        }
     }
 
     /// Each node's signal correction, dB.

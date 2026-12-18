@@ -243,6 +243,8 @@ pub fn device_json(device: &DeviceView, signal: Option<i64>) -> Value {
         "player": device.player,
         "plays_on": device.plays_on,
         "player_choice": device.player_choice,
+        "icon": device.icon,
+        "color": device.color,
         "plays_on_choice": device.plays_on_choice,
         "server": device.server,
         "bluetooth": device.bluetooth,

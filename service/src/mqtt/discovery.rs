@@ -76,11 +76,13 @@ pub const DEVICE_ENTITIES: &[(&str, &str)] = &[
     ("sensor", "battery"),
     ("sensor", "player"),
     ("sensor", "plays_on"),
+    ("sensor", "color"),
     ("select", "player_choice"),
     ("select", "plays_on_choice"),
     ("sensor", "server"),
     ("button", "reconnect"),
     ("button", "reconnect_bluetooth"),
+    ("button", "disconnect_bluetooth"),
     ("button", "identify"),
     ("button", "forget"),
 ];
@@ -330,8 +332,12 @@ pub fn device(
     battery["device_class"] = json!("battery");
     battery["unit_of_measurement"] = json!("%");
     battery["state_class"] = json!("measurement");
-    // What it is, shown on its main entity.
+    // What it is, shown on its main entity, with its icon and colour as
+    // attributes for cards that colour by them.
     let mut status = sensor("State", "state", device.icon);
+    status["json_attributes_topic"] = json!(state);
+    status["json_attributes_template"] =
+        json!("{{ {'icon': value_json.icon, 'color': value_json.color} | tojson }}");
     status["value_template"] = json!("{{ value_json.state | capitalize }}");
     let mut forget = button("Forget", "forget", "mdi:link-off");
     forget["entity_category"] = json!("config");
@@ -360,6 +366,7 @@ pub fn device(
             "plays_on",
             sensor("Playing on now", "plays_on", "mdi:monitor"),
         ),
+        ("sensor", "color", sensor("Colour", "color", "mdi:palette")),
         (
             "select",
             "player_choice",
@@ -392,7 +399,7 @@ pub fn device(
         (
             "button",
             "reconnect",
-            button("Reconnect", "reconnect", "mdi:usb"),
+            button("Replug in Windows", "reconnect", "mdi:usb"),
         ),
         (
             "button",
@@ -401,6 +408,15 @@ pub fn device(
                 "Reconnect Bluetooth",
                 "reconnect_bluetooth",
                 "mdi:bluetooth-connect",
+            ),
+        ),
+        (
+            "button",
+            "disconnect_bluetooth",
+            button(
+                "Disconnect Bluetooth",
+                "disconnect_bluetooth",
+                "mdi:bluetooth-off",
             ),
         ),
         (

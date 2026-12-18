@@ -38,7 +38,7 @@ and watch with `mosquitto_sub -v -t 'blueteeth/#' -t 'homeassistant/#'`.
 | `<base>/status` | yes; also the last will | `online` / `offline` |
 | `<base>/state` | yes | `{"computer", "looking", "pairing", "nodes", "nodes_online", "devices_connected"}` |
 | `<base>/node/<serial>/state` | yes | `{"online", "status": "Online" or "Offline: no Wi-Fi", "offline_reason", "room", "firmware", "link": "USB"/"Wi-Fi", "devices", "bluetooth": true/false/null}` |
-| `<base>/device/<id>/state` | yes | `{"name", "connected", "state": "connected"/"asleep", "room", "signal" (dBm), "battery" (%), "player" (now), "plays_on" (the computer it plays on now, by its name: its hostname unless it was named otherwise, never "This PC"), "player_choice": "Auto" or "1"…"8" (its Player setting), "plays_on_choice": a computer's name or "Default (<name>)" (its Plays on setting), "bluetooth": "Classic Bluetooth"/"Bluetooth LE"}` |
+| `<base>/device/<id>/state` | yes | `{"name", "connected", "state": "connected"/"asleep", "room", "signal" (dBm), "battery" (%), "player" (now), "plays_on" (the computer it plays on now, by its name: its hostname unless it was named otherwise, never "This PC"), "player_choice": "Auto" or "1"…"8" (its Player setting), "plays_on_choice": a computer's name or "Default (<name>)" (its Plays on setting), "icon" (a Material Design icon, `mdi:…`), "color" (`#rrggbb` or empty), "bluetooth": "Classic Bluetooth"/"Bluetooth LE"}` |
 | `<base>/result` | no | `{"topic", "ok", "message"}`: what the last command did |
 
 Values that aren't known are `null`. State is read once a second and only changes are sent. A
@@ -58,6 +58,7 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 | | `pair` | Looks for devices in that room and pairs the first one in pairing mode |
 | `<base>/device/<id>/command` | `reconnect` | Unplugs it and plugs it in again, in Windows |
 | | `reconnect_bluetooth` | Its node drops the Bluetooth link so it connects again |
+| | `disconnect_bluetooth` | Its node drops the Bluetooth link and lets it sleep (most controllers switch off) |
 | | `identify` | Rumbles it briefly (through the server whose node holds it) |
 | | `forget` | Unpairs it on every node, and removes it from Home Assistant |
 | `<base>/device/<id>/player/set` | `Auto`, `1` … `8` | Sets its Player, as the window does |
@@ -86,7 +87,7 @@ All entities are available while `<base>/status` is `online`.
 |---|---|
 | Blueteeth (one name whichever server is connected) | Looking for devices (binary sensor); Connected through (sensor: the server connected to the broker); Pair a device, Stop pairing (buttons) |
 | <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected, Server (sensors: Server is the one holding it); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
-| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player now, Playing on now, Server (sensors: Server is the one it connects through); Player and Plays on (selects: its settings, changed from Home Assistant as in the window; Plays on lists every computer of the cluster by name); Reconnect, Reconnect Bluetooth, Identify, Forget (buttons). State has an icon of what it is: Xbox, PlayStation, Switch, Steam, keyboard, mouse or gamepad (by USB vendor, else its name) |
+| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player now, Playing on now, Server (sensors: Server is the one it connects through); Player and Plays on (selects: its settings, changed from Home Assistant as in the window; Plays on lists every computer of the cluster by name); Replug in Windows, Reconnect Bluetooth, Disconnect Bluetooth, Identify, Forget (buttons); Colour (sensor: `#rrggbb` or empty). State has the icon chosen on the device's page, else one of what it is (Xbox, PlayStation, Switch, Steam, keyboard, mouse, Bluetooth or gamepad, by USB vendor, else its name), and the attributes `icon` and `color` for cards that colour by them |
 
 Discovery configs are retained under `<prefix>/<component>/blueteeth_<hub|node|device>_<id>/<entity>/config`.
 A forgotten device's configs and state are cleared (empty retained messages). Devices forgotten

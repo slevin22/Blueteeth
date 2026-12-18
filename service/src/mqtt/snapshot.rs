@@ -89,6 +89,8 @@ pub struct DeviceView {
     /// A Material Design icon for what it is ([`device_icon`]):
     /// `mdi:microsoft-xbox-controller`, `mdi:keyboard` and so on.
     pub icon: &'static str,
+    /// Its colour, `#rrggbb`, or empty for none.
+    pub color: String,
     /// Its Player setting: "Auto" or "1" to "8" ([`PLAYER_CHOICES`]).
     pub player_choice: String,
     /// Its Plays on setting, as the select shows it: a computer's name, or
@@ -246,14 +248,21 @@ impl Snapshot {
                     battery: d["battery"].as_u64().filter(|_| connected),
                     player: d["player_slot"].as_u64().filter(|&s| s > 0),
                     plays_on,
-                    icon: device_icon(
-                        d["vendor_id"]
-                            .as_u64()
-                            .and_then(|v| u16::try_from(v).ok())
-                            .unwrap_or(0),
-                        d["kind"].as_str().unwrap_or(""),
-                        d["name"].as_str().unwrap_or(""),
-                    ),
+                    // The owner's choice, else what it is.
+                    icon: crate::web::settings::device_icon_mdi(
+                        d["settings"]["icon"].as_str().unwrap_or("auto"),
+                    )
+                    .unwrap_or_else(|| {
+                        device_icon(
+                            d["vendor_id"]
+                                .as_u64()
+                                .and_then(|v| u16::try_from(v).ok())
+                                .unwrap_or(0),
+                            d["kind"].as_str().unwrap_or(""),
+                            d["name"].as_str().unwrap_or(""),
+                        )
+                    }),
+                    color: d["settings"]["color"].as_str().unwrap_or("").to_owned(),
                     player_choice,
                     plays_on_choice,
                     connected,
@@ -339,6 +348,7 @@ pub fn device_icon(vendor_id: u16, kind: &str, name: &str) -> &'static str {
     match kind {
         "keyboard" => return "mdi:keyboard",
         "mouse" => return "mdi:mouse",
+        "other" => return "mdi:bluetooth",
         _ => {}
     }
     match vendor_id {
@@ -487,6 +497,7 @@ pub(crate) mod tests {
         assert_eq!(device_icon(0x057e, "controller", ""), "mdi:nintendo-switch");
         assert_eq!(device_icon(0x28de, "controller", ""), "mdi:steam");
         assert_eq!(device_icon(0x1234, "mouse", "Pad"), "mdi:mouse");
+        assert_eq!(device_icon(0x054c, "other", "Speaker"), "mdi:bluetooth");
         assert_eq!(
             device_icon(0, "unknown", "8BitDo SN30"),
             "mdi:gamepad-variant"

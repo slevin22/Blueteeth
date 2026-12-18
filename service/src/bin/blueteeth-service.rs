@@ -4657,7 +4657,7 @@ mod tests {
                 .entry(&pad)
                 .is_some_and(|e| e.name == "Pad")
         });
-        let _ = desk.shared().forget_device(pad);
+        let _ = desk.shared().forget_device(pad, false);
         wait_until("the desk's forget on main", || {
             main.shared().bonds().entry(&pad).is_none()
         });

@@ -354,6 +354,73 @@ pub struct DeviceSettings {
     /// not `default`.
     #[serde(skip_serializing_if = "is_default_choice")]
     pub handoff: String,
+    /// Its icon in the window and Home Assistant: `auto` (by what it is)
+    /// or an id from [`DEVICE_ICONS`]. Only written when not `auto`.
+    #[serde(skip_serializing_if = "is_auto")]
+    pub icon: String,
+    /// Its colour, `#rrggbb`, or empty for none. Only written when set.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+}
+
+/// The icons a device can have: its id, and the Material Design icon Home
+/// Assistant shows for it. The window draws its own (`web/icons.js`).
+pub const DEVICE_ICONS: &[(&str, &str)] = &[
+    ("gamepad", "mdi:gamepad-variant"),
+    ("xbox", "mdi:microsoft-xbox-controller"),
+    ("playstation", "mdi:sony-playstation"),
+    ("switch", "mdi:nintendo-switch"),
+    ("steam", "mdi:steam"),
+    ("classic", "mdi:controller-classic"),
+    ("joystick", "mdi:joystick"),
+    ("wheel", "mdi:steering"),
+    ("keyboard", "mdi:keyboard"),
+    ("mouse", "mdi:mouse"),
+    ("headset", "mdi:headset"),
+    ("headphones", "mdi:headphones"),
+    ("speaker", "mdi:speaker"),
+    ("microphone", "mdi:microphone"),
+    ("remote", "mdi:remote"),
+    ("clicker", "mdi:presentation-play"),
+    ("pen", "mdi:pen"),
+    ("trackpad", "mdi:gesture-tap"),
+    ("numpad", "mdi:dialpad"),
+    ("phone", "mdi:cellphone"),
+    ("tablet", "mdi:tablet"),
+    ("laptop", "mdi:laptop"),
+    ("watch", "mdi:watch"),
+    ("tv", "mdi:television"),
+    ("camera", "mdi:camera"),
+    ("light", "mdi:lightbulb"),
+    ("fitness", "mdi:heart-pulse"),
+    ("bluetooth", "mdi:bluetooth"),
+    ("person", "mdi:account"),
+    ("baby", "mdi:baby-face-outline"),
+    ("star", "mdi:star"),
+    ("heart", "mdi:heart"),
+    ("crown", "mdi:crown"),
+    ("trophy", "mdi:trophy"),
+    ("bolt", "mdi:lightning-bolt"),
+    ("fire", "mdi:fire"),
+    ("rocket", "mdi:rocket-launch"),
+    ("ghost", "mdi:ghost"),
+    ("alien", "mdi:alien"),
+    ("robot", "mdi:robot"),
+    ("skull", "mdi:skull"),
+    ("sword", "mdi:sword"),
+    ("cat", "mdi:cat"),
+    ("dog", "mdi:dog"),
+    ("flower", "mdi:flower"),
+    ("music", "mdi:music"),
+];
+
+/// The Material Design icon for a device icon id, if it is one.
+#[must_use]
+pub fn device_icon_mdi(id: &str) -> Option<&'static str> {
+    DEVICE_ICONS
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, mdi)| *mdi)
 }
 
 /// One node's settings, keyed by its serial number.
@@ -389,6 +456,11 @@ pub struct Config {
     pub devices: BTreeMap<String, DeviceSettings>,
     /// Per node, by serial.
     pub nodes: BTreeMap<String, NodeSettings>,
+    /// The settings of forgotten devices, by address, kept so a device
+    /// paired again comes back as it was. "Forget completely" removes them.
+    /// Only written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub forgotten: BTreeMap<String, DeviceSettings>,
 }
 
 /// When a change takes effect, as the window says it.
@@ -565,6 +637,8 @@ impl Default for DeviceSettings {
             idle_minutes: None,
             computer: crate::computers::DEFAULT.into(),
             handoff: "default".into(),
+            icon: "auto".into(),
+            color: String::new(),
         }
     }
 }
@@ -682,6 +756,7 @@ impl Config {
         if let Some(partner) = super::http::parse_address(&next.joycon_partner) {
             next.joycon_partner = partner; // in capitals, as addresses are kept
         }
+        next.color = next.color.to_ascii_lowercase();
         next.check(address)?;
         if next.player != "auto" && next.player != current.player {
             for (other, settings) in &mut self.devices {
@@ -700,6 +775,50 @@ impl Config {
         let applies = Applies::Now;
         self.devices.insert(address.to_owned(), next.clone());
         Ok((next, applies))
+    }
+
+    /// Forgets `address`: its settings and name (`own_name`, the name it
+    /// gives, when the owner hasn't named it) are kept aside, or with
+    /// `completely`, removed, and any kept from before too. Returns whether
+    /// anything changed.
+    pub fn forget_device(
+        &mut self,
+        address: &str,
+        completely: bool,
+        own_name: Option<&str>,
+    ) -> bool {
+        let settings = self.devices.remove(address);
+        if completely {
+            return settings.is_some() | self.forgotten.remove(address).is_some();
+        }
+        let own_name = own_name.map(str::trim).filter(|n| !n.is_empty());
+        let mut kept = match settings {
+            Some(settings) => settings,
+            None if own_name.is_some() => DeviceSettings::default(),
+            None => return false,
+        };
+        if kept.name.is_none() {
+            kept.name = own_name.map(|n| n.chars().take(64).collect());
+        }
+        self.forgotten.insert(address.to_owned(), kept);
+        true
+    }
+
+    /// A device paired again: its kept settings come back, without a
+    /// player number another device has taken since. Returns whether
+    /// anything changed.
+    pub fn restore_device(&mut self, address: &str) -> bool {
+        let Some(mut settings) = self.forgotten.remove(address) else {
+            return false;
+        };
+        if self.devices.contains_key(address) {
+            return true; // set again since: kept
+        }
+        if settings.player != "auto" && self.devices.values().any(|d| d.player == settings.player) {
+            settings.player = "auto".into();
+        }
+        self.devices.insert(address.to_owned(), settings);
+        true
     }
 
     /// Applies a patch to the global settings. Returns when it takes effect.
@@ -840,6 +959,11 @@ fn is_default_computer(value: &String) -> bool {
 #[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
 fn is_default_choice(value: &String) -> bool {
     value == "default"
+}
+
+#[allow(clippy::ptr_arg)] // serde's skip_serializing_if passes &String
+fn is_auto(value: &String) -> bool {
+    value == "auto"
 }
 
 impl Roaming {
@@ -1108,6 +1232,20 @@ impl DeviceSettings {
             computer_choice("computer", &self.computer, crate::computers::DEFAULT)?;
         }
         one_of("handoff", &self.handoff, &["default", "always", "never"])?;
+        if self.icon != "auto" && device_icon_mdi(&self.icon).is_none() {
+            return Err(SettingsError::Value {
+                field: "icon".into(),
+                problem: "must be auto or one of the icons the window offers".into(),
+            });
+        }
+        let hex = self.color.strip_prefix('#').unwrap_or("");
+        if !self.color.is_empty() && (hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(SettingsError::Value {
+                field: "color".into(),
+                problem: "must be empty or a colour such as #3b82f6".into(),
+            });
+        }
         let partner = &self.joycon_partner;
         if !partner.is_empty() && super::http::parse_address(partner).is_none() {
             return Err(SettingsError::Value {
@@ -1512,6 +1650,69 @@ mod tests {
             assert!(config.patch_settings(&patch).is_err(), "{patch}");
         }
         assert_eq!(config, before);
+    }
+
+    #[test]
+    fn a_device_has_an_icon_and_a_colour() {
+        let mut config = Config::default();
+        let (pad, _) = config
+            .patch_device("A", &json!({"icon": "rocket", "color": "#3B82F6"}))
+            .unwrap();
+        assert_eq!(
+            (pad.icon.as_str(), pad.color.as_str()),
+            ("rocket", "#3b82f6")
+        );
+        assert!(config.patch_device("A", &json!({"icon": "nope"})).is_err());
+        assert!(config.patch_device("A", &json!({"color": "blue"})).is_err());
+        assert!(config
+            .patch_device("A", &json!({"color": "#12345"}))
+            .is_err());
+        let (pad, _) = config
+            .patch_device("A", &json!({"icon": "auto", "color": ""}))
+            .unwrap();
+        assert_eq!(pad, DeviceSettings::default());
+        // Every icon has a Material Design name for Home Assistant.
+        assert!(DEVICE_ICONS.iter().all(|(_, mdi)| mdi.starts_with("mdi:")));
+        assert_eq!(device_icon_mdi("cat"), Some("mdi:cat"));
+        let written = serde_json::to_value(DeviceSettings::default()).unwrap();
+        assert!(written.get("icon").is_none() && written.get("color").is_none());
+    }
+
+    #[test]
+    fn forgotten_devices_come_back_as_they_were() {
+        let mut config = Config::default();
+        config
+            .patch_device(
+                "A",
+                &json!({"name": "Ana's pad", "player": "2", "icon": "cat"}),
+            )
+            .unwrap();
+        assert!(config.forget_device("A", false, Some("DualSense")));
+        assert!(!config.devices.contains_key("A"));
+        assert_eq!(config.forgotten["A"].name.as_deref(), Some("Ana's pad"));
+        // Player 2 was taken while it was gone: it comes back on Auto.
+        config.patch_device("B", &json!({"player": "2"})).unwrap();
+        assert!(config.restore_device("A"));
+        let back = config.device("A");
+        assert_eq!(
+            (back.name.as_deref(), back.icon.as_str()),
+            (Some("Ana's pad"), "cat")
+        );
+        assert_eq!(back.player, "auto");
+        assert!(config.forgotten.is_empty());
+        assert!(!config.restore_device("A"), "nothing kept now");
+
+        // Completely: nothing kept, and what was kept before goes too.
+        assert!(config.forget_device("A", false, None));
+        assert!(config.forget_device("A", true, None));
+        assert!(config.forgotten.is_empty() && !config.devices.contains_key("A"));
+        // A device with no settings of its own keeps the name it gives.
+        assert!(config.forget_device("C", false, Some("Xbox Wireless Controller")));
+        assert_eq!(
+            config.forgotten["C"].name.as_deref(),
+            Some("Xbox Wireless Controller")
+        );
+        assert!(!config.forget_device("D", false, None), "nothing to keep");
     }
 
     #[test]

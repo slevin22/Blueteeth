@@ -194,6 +194,9 @@ pub enum Route {
     FlashSerial,
     /// `POST /api/v1/devices/<address>/forget`: unpair it everywhere.
     ForgetDevice(String),
+    /// `DELETE /api/v1/forgotten/<address>`: drop the settings kept for a
+    /// forgotten device.
+    DropForgotten(String),
     /// `GET /api/v1/adapters`: this PC's own Bluetooth adapters (the
     /// software node), only on this PC.
     Adapters,
@@ -211,6 +214,9 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/reconnect-bluetooth`: have its node
     /// drop the Bluetooth link so it connects again.
     ReconnectBluetooth(String),
+    /// `POST /api/v1/devices/<address>/disconnect-bluetooth`: have its node
+    /// drop the Bluetooth link, leaving it asleep.
+    DisconnectBluetooth(String),
     /// `POST /api/v1/devices/<address>/identify`: rumble it briefly and
     /// flash its lights ([`super::devtools`]).
     IdentifyDevice(String),
@@ -262,9 +268,10 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::IdentifyNode(s)
         | Route::RestartNode(s)
         | Route::NodeIdentity(s) => Some(About::Node(s)),
-        Route::ReconnectBluetooth(a) | Route::IdentifyDevice(a) | Route::DiagnoseDevice(a) => {
-            Some(About::Device(a))
-        }
+        Route::ReconnectBluetooth(a)
+        | Route::DisconnectBluetooth(a)
+        | Route::IdentifyDevice(a)
+        | Route::DiagnoseDevice(a) => Some(About::Device(a)),
         _ => None,
     }
 }
@@ -317,7 +324,8 @@ pub const CLIENT_ONLY_SHOWS: &str =
     "This PC is a Blueteeth client: change things from one of the cluster's servers";
 
 /// What a client's window may do besides looking (`crate::role`): join a
-/// cluster, leave it, and sign out. Node actions other servers pass on
+/// cluster, leave it, sign out, and identify a device (a short rumble,
+/// passed on to the server whose node holds it). Node actions other servers pass on
 /// don't come this way (they come through `forwarded`).
 #[must_use]
 pub fn client_may_ask(method: &str, path: &str) -> bool {
@@ -328,6 +336,14 @@ pub fn client_may_ask(method: &str, path: &str) -> bool {
                 path,
                 "/api/v1/computers" | "/api/v1/computers/leave" | "/api/v1/lan/sign-out"
             ))
+        || (method == "POST" && is_identify_device(path))
+}
+
+/// `/api/v1/devices/<address>/identify`.
+fn is_identify_device(path: &str) -> bool {
+    path.strip_prefix("/api/v1/devices/")
+        .and_then(|rest| rest.strip_suffix("/identify"))
+        .is_some_and(|address| parse_address(address).is_some())
 }
 
 /// The page without the token asks here for it (its Refresh on "Open
@@ -549,12 +565,17 @@ impl Window {
                 }
             }
             About::Device(a) => {
-                let here = self
-                    .shared
-                    .model()
-                    .devices
-                    .iter()
-                    .any(|d| d.address == *a && d.connected);
+                // Connected through one of this computer's own nodes: not
+                // through a link from another computer, where the device
+                // plays here but its node is the other's.
+                let here = self.shared.model().devices.iter().any(|d| {
+                    d.address == *a
+                        && d.connected
+                        && !d
+                            .node
+                            .as_deref()
+                            .is_some_and(crate::computers::is_computer_id)
+                });
                 if here {
                     None
                 } else {
@@ -1166,12 +1187,29 @@ impl Window {
                 }
             }
             Route::ForgetDevice(address) => match pairing::parse(Some(&address)) {
-                Some(bytes) => ok(&self.shared.forget_device(bytes)),
+                Some(bytes) => {
+                    // `{"completely": true}` also drops its kept settings.
+                    let completely = serde_json::from_slice::<Value>(&request.body)
+                        .ok()
+                        .and_then(|v| v["completely"].as_bool())
+                        .unwrap_or(false);
+                    ok(&self.shared.forget_device(bytes, completely))
+                }
                 None => error(404, "not found"),
             },
+            Route::DropForgotten(address) => {
+                if self.shared.drop_forgotten_settings(&address) {
+                    ok(&json!({ "removed": true }))
+                } else {
+                    error(404, "nothing is kept for that device")
+                }
+            }
             Route::ReconnectDevice(address) => refusable(self.shared.reconnect(&address), 202),
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
+            }
+            Route::DisconnectBluetooth(address) => {
+                refusable(self.shared.disconnect_bluetooth(&address), 202)
             }
             Route::IdentifyDevice(address) => refusable(self.shared.identify_device(&address), 202),
             Route::DiagnoseDevice(address) => refusable(self.shared.diagnose(&address), 200),
@@ -1917,12 +1955,20 @@ pub fn route(method: &str, url: &str) -> Route {
                 Some(address) => only("POST", Route::ForgetDevice(address)),
                 None => Route::NotFound,
             },
+            ["forgotten", address] => match parse_address(address) {
+                Some(address) => only("DELETE", Route::DropForgotten(address)),
+                None => Route::NotFound,
+            },
             ["devices", address, "reconnect"] => match parse_address(address) {
                 Some(address) => only("POST", Route::ReconnectDevice(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "reconnect-bluetooth"] => match parse_address(address) {
                 Some(address) => only("POST", Route::ReconnectBluetooth(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "disconnect-bluetooth"] => match parse_address(address) {
+                Some(address) => only("POST", Route::DisconnectBluetooth(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "identify"] => match parse_address(address) {
@@ -2289,6 +2335,7 @@ mod tests {
             ("POST", "/api/v1/computers"),
             ("POST", "/api/v1/computers/leave"),
             ("POST", "/api/v1/lan/sign-out"),
+            ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/identify"),
         ] {
             assert!(client_may_ask(method, path), "{method} {path}");
         }
@@ -2299,6 +2346,8 @@ mod tests {
             ("DELETE", "/api/v1/computers/RC0000000000000B"),
             ("POST", "/api/v1/computers/RC0000000000000B/lost"),
             ("POST", "/api/v1/lan/code"),
+            ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/forget"),
+            ("POST", "/api/v1/devices/nope/identify"),
         ] {
             assert!(!client_may_ask(method, path), "{method} {path}");
         }
