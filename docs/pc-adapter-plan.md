@@ -282,8 +282,14 @@ Items 1 to 4 of §12 are built; the owner chose a self-signed driver (as Zadig m
 
 - **Nodes page, "Adapters on this PC"** (only in the window on this PC; the routes are
   `lan::local_only`): each supported adapter plugged in, or listed in `adapters.toml`, with
-  **Use as a node**, **Stop using** and **Give back to Windows**. An adapter Windows still uses
-  asks first: Windows stops using it for its own Bluetooth.
+  **Use as a node**, **Stop using** and **Give back to Windows**, and for one in use **Stop** /
+  **Start** and **Restart**. An adapter Windows still uses asks first: Windows stops using it for
+  its own Bluetooth. The card also shows what the service says about the program when it isn't
+  simply running (its last exit in words, the wait before the next try, or that it gave up).
+- **Stop / Start** set or clear `stopped = true` on the adapter's entry: kept set up, not run.
+  **Restart** (`POST /api/v1/adapters/<key>/restart`) ends the program, whatever state its node is
+  in, and starts it at once; a runner that gave up (the program refused its arguments) is
+  replaced by a new one, so a stuck or offline software node needs no service restart.
 - **Use as a node** (`service/src/web/adapters.rs`): if the adapter isn't on WinUSB,
   `software-node\blueteeth-winusb.exe install` runs (as SYSTEM, from the service). With libwdi it
   writes `blueteeth-winusb.inf` (provider "Blueteeth", Windows' `winusb.inf` inside) and its
@@ -295,7 +301,9 @@ Items 1 to 4 of §12 are built; the owner chose a self-signed driver (as Zadig m
   (`%ProgramData%\Blueteeth\adapter-<key>`) and log (`logs\adapter-<key>-node.log`).
 - **The service watches `adapters.toml`** every 2 s: a new adapter starts, one that left the file
   ends (its node stops, the program's input closes). No restart.
-- **Give back to Windows**: the adapter leaves the file, then `blueteeth-winusb uninstall` removes
+- **Give back to Windows** (`/remove` with `give_back`): the adapter leaves the file, its node is
+  removed from the Nodes page and from the cluster's list of nodes (`nodes/<serial>`), so no
+  server shows it offline, then `blueteeth-winusb uninstall` removes
   the package, only if its provider is "Blueteeth" (never Zadig's or anyone else's), which
   reinstalls the best driver left, and removes the certificate from both stores. It affects every
   adapter of that model using the package.

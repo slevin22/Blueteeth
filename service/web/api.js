@@ -498,7 +498,7 @@ export async function setNodeBluetooth(serial, enabled) {
 // the default for its chip); progress arrives in `boot_boards` in the state.
 // ---------- this PC's own Bluetooth adapters (the software node; only on this PC) ----------
 // store.ui.adapters is GET /adapters: { supported, why?, adapters: [{ key, description, winusb, driver, used,
-// plugged_in }], job: { key, doing, done, ok, message } | null }.
+// stopped, node, status, plugged_in }], job: { key, doing, done, ok, message } | null }.
 let adaptersLoading = false;
 export async function loadAdapters() {
   if (LAN || adaptersLoading) return;
@@ -527,7 +527,13 @@ async function adapterAction(key, action, body) {
   await loadAdapters();
 }
 export function useAdapter(key) { return adapterAction(key, 'use'); }
-export function stopAdapter(key, giveBack) { return adapterAction(key, 'stop', { give_back: !!giveBack }); }
+export function removeAdapter(key, giveBack) { return adapterAction(key, 'remove', { give_back: !!giveBack }); }
+// Its node's program, kept set up: start, stop or restart (restart works on a stuck node too).
+export async function adapterRun(key, action) {
+  await adapterAction(key, action);
+  // The service acts within a couple of seconds; the program takes a few more to come up.
+  for (const ms of [2500, 6000, 12000]) setTimeout(loadAdapters, ms);
+}
 
 export async function flashBoard(drive, board) {
   store.ui.flash = { state: 'starting', drive };

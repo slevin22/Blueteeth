@@ -80,6 +80,14 @@ pub struct Adapter {
     /// Where the program writes its text. Without it the text is dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<PathBuf>,
+    /// Stopped from the window: kept set up, but not run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopped: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The adapters file.
@@ -555,6 +563,7 @@ mod tests {
                 log: Some(PathBuf::from(
                     r"C:\ProgramData\Blueteeth\logs\adapter-1.log",
                 )),
+                stopped: false,
             },
             Adapter {
                 program: PathBuf::from("blueteeth-pc"),
@@ -562,6 +571,7 @@ mod tests {
                 data: PathBuf::from("data"),
                 firmware: PathBuf::from("fw"),
                 log: None,
+                stopped: true,
             },
         ];
         save(&path, &adapters).unwrap();

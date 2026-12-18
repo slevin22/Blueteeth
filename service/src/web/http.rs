@@ -199,8 +199,12 @@ pub enum Route {
     Adapters,
     /// `POST /api/v1/adapters/<key>/use`: run one as a software node.
     UseAdapter(String),
-    /// `POST /api/v1/adapters/<key>/stop`: stop running it.
-    StopAdapter(String),
+    /// `POST /api/v1/adapters/<key>/remove` (`{"give_back": bool}`): stop
+    /// using it as a node, and maybe give it back to Windows.
+    RemoveAdapter(String),
+    /// `POST /api/v1/adapters/<key>/start`, `/stop`, `/restart`: its node's
+    /// program, kept set up.
+    AdapterAction(String, &'static str),
     /// `POST /api/v1/devices/<address>/reconnect`: unplug its virtual USB
     /// device and plug a fresh one in; Bluetooth stays connected.
     ReconnectDevice(String),
@@ -1134,9 +1138,20 @@ impl Window {
                 Ok(()) => json_answer(202, &json!({ "working": true })),
                 Err(e) => error(409, &e),
             },
-            Route::StopAdapter(key) => {
+            Route::RemoveAdapter(key) => {
                 let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-                match adapters::start_stop(&key, &body) {
+                match adapters::start_remove(&self.shared, &key, &body) {
+                    Ok(()) => json_answer(202, &json!({ "working": true })),
+                    Err(e) => error(409, &e),
+                }
+            }
+            Route::AdapterAction(key, action) => {
+                let done = match action {
+                    "start" => adapters::set_running(&key, true),
+                    "stop" => adapters::set_running(&key, false),
+                    _ => adapters::restart(&key),
+                };
+                match done {
                     Ok(()) => json_answer(202, &json!({ "working": true })),
                     Err(e) => error(409, &e),
                 }
@@ -1966,8 +1981,18 @@ pub fn route(method: &str, url: &str) -> Route {
             ["adapters", key, "use"] if valid_adapter_key(key) => {
                 only("POST", Route::UseAdapter((*key).to_owned()))
             }
-            ["adapters", key, "stop"] if valid_adapter_key(key) => {
-                only("POST", Route::StopAdapter((*key).to_owned()))
+            ["adapters", key, "remove"] if valid_adapter_key(key) => {
+                only("POST", Route::RemoveAdapter((*key).to_owned()))
+            }
+            ["adapters", key, action @ ("start" | "stop" | "restart")]
+                if valid_adapter_key(key) =>
+            {
+                let action = match *action {
+                    "start" => "start",
+                    "stop" => "stop",
+                    _ => "restart",
+                };
+                only("POST", Route::AdapterAction((*key).to_owned(), action))
             }
             ["boards", drive, "flash"] if boards::valid_drive(drive) => {
                 only("POST", Route::FlashBoard(drive.to_ascii_uppercase()))
@@ -2862,6 +2887,8 @@ mod tests {
             ("GET", "/api/v1/adapters"),
             ("POST", "/api/v1/adapters/0123456789ab/use"),
             ("POST", "/api/v1/adapters/0123456789ab/stop"),
+            ("POST", "/api/v1/adapters/0123456789ab/remove"),
+            ("POST", "/api/v1/adapters/0123456789ab/restart"),
             ("POST", "/api/v1/pairings/import"),
             ("POST", "/api/v1/settings/reset"),
             ("POST", "/api/v1/boards/E/flash"),

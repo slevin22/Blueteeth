@@ -559,13 +559,15 @@ export function createBackend() {
     },
     async send(method, path, body) {
       await new Promise((r) => setTimeout(r, 120));
-      const ad = path.match(/^\/adapters\/([0-9a-f]{12})\/(use|stop)$/);
+      const ad = path.match(/^\/adapters\/([0-9a-f]{12})\/(use|remove|start|stop|restart)$/);
       if (ad && method === 'POST') {
         const a = adapters.adapters.find((x) => x.key === ad[1]);
         if (!a) throw err(409, 'that adapter isn’t plugged in');
+        if (ad[2] === 'start' || ad[2] === 'stop') { a.stopped = ad[2] === 'stop'; a.status = a.stopped ? 'stopped' : 'running'; return { working: true }; }
+        if (ad[2] === 'restart') { a.status = 'starting'; setTimeout(() => { a.status = 'running'; }, 2500); return { working: true }; }
         adapters.job = { key: a.key, doing: ad[2], done: false, ok: false, message: '' };
         setTimeout(() => {
-          if (ad[2] === 'use') { a.winusb = true; a.driver = 'WinUSB'; a.used = true; }
+          if (ad[2] === 'use') { a.winusb = true; a.driver = 'WinUSB'; a.used = true; a.stopped = false; a.status = 'running'; }
           else { a.used = false; if (body && body.give_back) { a.winusb = false; a.driver = 'BTHUSB'; } }
           adapters.job = { ...adapters.job, done: true, ok: true, message: 'done' };
         }, 2500);

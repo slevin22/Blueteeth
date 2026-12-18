@@ -304,6 +304,15 @@ impl Shared {
         self.model.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Removes a node that is gone for good (a software node whose adapter
+    /// went back to Windows): off the Nodes page here, and out of the
+    /// cluster's list of nodes, so no server lists it offline.
+    pub fn forget_node(&self, serial: &str) {
+        self.model().nodes.retain(|n| n.serial != serial);
+        self.computers.forget_known_node(serial);
+        log::info!("node {serial}: removed");
+    }
+
     /// Boards in boot mode and the flash, locked.
     pub fn boards(&self) -> MutexGuard<'_, Boards> {
         self.boards.lock().unwrap_or_else(PoisonError::into_inner)

@@ -9,10 +9,11 @@
 //!
 //! Only on this PC (lan::local_only): it installs a driver.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::settings;
+use super::{settings, Shared};
 use crate::tunnel::child::{self, Adapter};
 
 /// The software node's folder in the installed program's folder: the node
@@ -58,6 +59,64 @@ struct Job {
 }
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
+
+/// What the service's runner says about each adapter, by device path (lower
+/// case): the node it runs, and how its program is doing.
+#[derive(Debug, Clone, Default)]
+struct RunnerNote {
+    node: Option<String>,
+    status: String,
+}
+
+static NOTES: Mutex<Option<HashMap<String, RunnerNote>>> = Mutex::new(None);
+
+/// Adapters the window asked to restart (device paths), for the service's
+/// adapter watcher.
+static RESTARTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn with_note(device: &str, change: impl FnOnce(&mut RunnerNote)) {
+    if let Ok(mut notes) = NOTES.lock() {
+        change(
+            notes
+                .get_or_insert_with(HashMap::new)
+                .entry(device.to_ascii_lowercase())
+                .or_default(),
+        );
+    }
+}
+
+/// The service's runner: the adapter at `device` runs node `serial`.
+pub fn note_node(device: &str, serial: &str) {
+    with_note(device, |n| n.node = Some(serial.to_owned()));
+}
+
+/// The service's runner: how the adapter's program is doing, in a few words
+/// the window shows ("running", "not started again: …").
+pub fn note_status(device: &str, status: &str) {
+    with_note(device, |n| status.clone_into(&mut n.status));
+}
+
+fn note_of(device: &str) -> RunnerNote {
+    NOTES
+        .lock()
+        .ok()
+        .and_then(|n| n.as_ref()?.get(&device.to_ascii_lowercase()).cloned())
+        .unwrap_or_default()
+}
+
+fn node_of(device: &str) -> Option<String> {
+    note_of(device).node
+}
+
+/// For the service's adapter watcher: the adapters (device paths) asked to
+/// restart since it last looked.
+#[must_use]
+pub fn take_restarts() -> Vec<String> {
+    RESTARTS
+        .lock()
+        .map(|mut r| std::mem::take(&mut *r))
+        .unwrap_or_default()
+}
 
 /// The software node's folder, beside the running service.
 fn software_dir() -> Option<PathBuf> {
@@ -151,8 +210,11 @@ pub fn page_json() -> Value {
         Err(e) => return json!({ "supported": false, "why": e }),
     };
     let listed = configured();
-    let is_listed =
-        |path: &str| !path.is_empty() && listed.iter().any(|a| a.device.eq_ignore_ascii_case(path));
+    let entry = |path: &str| {
+        listed
+            .iter()
+            .find(|a| !path.is_empty() && a.device.eq_ignore_ascii_case(path))
+    };
     let mut adapters: Vec<Value> = found
         .iter()
         .map(|f| {
@@ -161,7 +223,10 @@ pub fn page_json() -> Value {
                 "description": f.description,
                 "winusb": f.driver.eq_ignore_ascii_case(WINUSB),
                 "driver": f.driver,
-                "used": is_listed(&f.path),
+                "used": entry(&f.path).is_some(),
+                "stopped": entry(&f.path).is_some_and(|a| a.stopped),
+                "node": node_of(&f.path),
+                "status": entry(&f.path).map(|_| note_of(&f.path).status),
                 "plugged_in": true,
             })
         })
@@ -177,6 +242,9 @@ pub fn page_json() -> Value {
                 "winusb": true,
                 "driver": "",
                 "used": true,
+                "stopped": adapter.stopped,
+                "node": node_of(&adapter.device),
+                "status": note_of(&adapter.device).status,
                 "plugged_in": false,
             }));
         }
@@ -246,15 +314,61 @@ pub fn start_use(key: &str) -> Result<(), String> {
     start_job(&key.clone(), "use", move || use_adapter(&key))
 }
 
-/// `POST /api/v1/adapters/<key>/stop` (`{"give_back": bool}`): stop running
-/// it; with `give_back`, then give it Windows' own driver again.
+/// `POST /api/v1/adapters/<key>/remove` (`{"give_back": bool}`): stop using
+/// it as a node; with `give_back`, then give it Windows' own driver again
+/// and remove its node from the window and the cluster.
 ///
 /// # Errors
 /// Why it can't start (another job is under way).
-pub fn start_stop(key: &str, body: &Value) -> Result<(), String> {
+pub fn start_remove(shared: &Arc<Shared>, key: &str, body: &Value) -> Result<(), String> {
     let give_back = body["give_back"] == true;
     let key = key.to_owned();
-    start_job(&key.clone(), "stop", move || stop_adapter(&key, give_back))
+    let shared = shared.clone();
+    start_job(&key.clone(), "remove", move || {
+        remove_adapter(&shared, &key, give_back)
+    })
+}
+
+/// `POST /api/v1/adapters/<key>/stop` or `/start`: stop its node but keep it
+/// set up, or run it again. The service notices within a few seconds.
+///
+/// # Errors
+/// Why not: no such adapter, or the file can't be written.
+pub fn set_running(key_wanted: &str, run: bool) -> Result<(), String> {
+    let file = adapters_path().ok_or("can't find the program's folders")?;
+    let mut adapters = configured();
+    let adapter = adapters
+        .iter_mut()
+        .find(|a| key(&a.device) == key_wanted)
+        .ok_or("that adapter isn't used as a node")?;
+    if adapter.stopped != run {
+        return Ok(());
+    }
+    adapter.stopped = !run;
+    child::save(&file, &adapters).map_err(|e| e.to_string())?;
+    info!(
+        "adapters: adapter {key_wanted} {}",
+        if run { "started" } else { "stopped" }
+    );
+    Ok(())
+}
+
+/// `POST /api/v1/adapters/<key>/restart`: end its program, whatever state
+/// its node is in (a stuck one too), and start it again at once.
+///
+/// # Errors
+/// Why not: not used as a node, or stopped.
+pub fn restart(key_wanted: &str) -> Result<(), String> {
+    let adapter = configured()
+        .into_iter()
+        .find(|a| key(&a.device) == key_wanted)
+        .ok_or("that adapter isn't used as a node")?;
+    if adapter.stopped {
+        return Err("that node is stopped; start it instead".into());
+    }
+    RESTARTS.lock().map_err(|_| "busy")?.push(adapter.device);
+    info!("adapters: adapter {key_wanted} restarting");
+    Ok(())
 }
 
 fn find(key_wanted: &str) -> Result<Found, String> {
@@ -327,6 +441,7 @@ fn use_adapter(key_wanted: &str) -> Result<String, String> {
         data,
         firmware: software,
         log: Some(logs.join(format!("{name}-node.log"))),
+        stopped: false,
     });
     child::save(&file, &adapters).map_err(|e| e.to_string())?;
     Ok(format!(
@@ -339,9 +454,13 @@ fn use_adapter(key_wanted: &str) -> Result<String, String> {
     ))
 }
 
-fn stop_adapter(key_wanted: &str, give_back: bool) -> Result<String, String> {
+fn remove_adapter(shared: &Shared, key_wanted: &str, give_back: bool) -> Result<String, String> {
     let file = adapters_path().ok_or("can't find the program's folders")?;
     let mut adapters = configured();
+    let node = adapters
+        .iter()
+        .find(|a| key(&a.device) == key_wanted)
+        .and_then(|a| node_of(&a.device));
     let before = adapters.len();
     adapters.retain(|a| key(&a.device) != key_wanted);
     let stopped = adapters.len() != before;
@@ -357,6 +476,10 @@ fn stop_adapter(key_wanted: &str, give_back: bool) -> Result<String, String> {
     }
     let adapter = find(key_wanted)?;
     let answer = run_helper(&[OsStr::new("uninstall"), OsStr::new(&adapter.device_id)]);
+    // Its node is gone for good: off the Nodes page here and in the cluster.
+    if let Some(serial) = &node {
+        shared.forget_node(serial);
+    }
     match answer {
         Ok(_) => Ok(format!(
             "adapter {key_wanted} has Windows' own driver again"

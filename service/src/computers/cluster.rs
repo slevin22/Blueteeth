@@ -708,6 +708,14 @@ impl Computers {
         mqtt_pick(&own_id, all.get(&own_id).and_then(|m| m.slot), &others)
     }
 
+    /// Takes a node out of the cluster's list of nodes (it's gone for good).
+    pub fn forget_known_node(&self, serial: &str) {
+        let key = format!("{KNOWN_NODES}{serial}");
+        if self.sharing.get(&key).is_some() {
+            self.publish(&key, None);
+        }
+    }
+
     /// Every node the cluster has seen, by serial.
     #[must_use]
     pub fn known_nodes(&self) -> Vec<String> {
