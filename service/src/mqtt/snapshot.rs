@@ -86,6 +86,9 @@ pub struct DeviceView {
     pub player: Option<u64>,
     /// The computer it plays on now, by name, while connected.
     pub plays_on: Option<String>,
+    /// A Material Design icon for what it is ([`device_icon`]):
+    /// `mdi:microsoft-xbox-controller`, `mdi:keyboard` and so on.
+    pub icon: &'static str,
     /// Its Player setting: "Auto" or "1" to "8" ([`PLAYER_CHOICES`]).
     pub player_choice: String,
     /// Its Plays on setting, as the select shows it: a computer's name, or
@@ -243,6 +246,14 @@ impl Snapshot {
                     battery: d["battery"].as_u64().filter(|_| connected),
                     player: d["player_slot"].as_u64().filter(|&s| s > 0),
                     plays_on,
+                    icon: device_icon(
+                        d["vendor_id"]
+                            .as_u64()
+                            .and_then(|v| u16::try_from(v).ok())
+                            .unwrap_or(0),
+                        d["kind"].as_str().unwrap_or(""),
+                        d["name"].as_str().unwrap_or(""),
+                    ),
                     player_choice,
                     plays_on_choice,
                     connected,
@@ -314,6 +325,47 @@ impl Snapshot {
             .iter()
             .find(|(_, name)| name == choice)
             .map(|(id, _)| id.clone())
+    }
+}
+
+/// A Material Design icon for a device: its maker's controller (by USB
+/// vendor, else by the name it gives), a keyboard, a mouse, or a gamepad.
+#[must_use]
+pub fn device_icon(vendor_id: u16, kind: &str, name: &str) -> &'static str {
+    const XBOX: &str = "mdi:microsoft-xbox-controller";
+    const PLAYSTATION: &str = "mdi:sony-playstation";
+    const SWITCH: &str = "mdi:nintendo-switch";
+    const STEAM: &str = "mdi:steam";
+    match kind {
+        "keyboard" => return "mdi:keyboard",
+        "mouse" => return "mdi:mouse",
+        _ => {}
+    }
+    match vendor_id {
+        0x045e => return XBOX,
+        0x054c => return PLAYSTATION,
+        0x057e => return SWITCH,
+        0x28de => return STEAM,
+        _ => {}
+    }
+    let name = name.to_ascii_lowercase();
+    if name.contains("xbox") {
+        XBOX
+    } else if name.contains("dualsense")
+        || name.contains("dualshock")
+        || name == "wireless controller"
+    {
+        PLAYSTATION
+    } else if name.contains("joy-con") || name.contains("pro controller") {
+        SWITCH
+    } else if name.contains("steam") {
+        STEAM
+    } else if name.contains("keyboard") {
+        "mdi:keyboard"
+    } else if name.contains("mouse") {
+        "mdi:mouse"
+    } else {
+        "mdi:gamepad-variant"
     }
 }
 
@@ -426,6 +478,19 @@ pub(crate) mod tests {
             (Some(-52), Some(80), Some(1))
         );
         assert_eq!(pad.plays_on.as_deref(), Some("GAMING-PC"));
+        assert_eq!(pad.icon, "mdi:sony-playstation", "by its name");
+        assert_eq!(snap.devices[1].icon, "mdi:keyboard");
+        assert_eq!(
+            device_icon(0x045e, "controller", "Controller"),
+            "mdi:microsoft-xbox-controller"
+        );
+        assert_eq!(device_icon(0x057e, "controller", ""), "mdi:nintendo-switch");
+        assert_eq!(device_icon(0x28de, "controller", ""), "mdi:steam");
+        assert_eq!(device_icon(0x1234, "mouse", "Pad"), "mdi:mouse");
+        assert_eq!(
+            device_icon(0, "unknown", "8BitDo SN30"),
+            "mdi:gamepad-variant"
+        );
 
         let keyboard = &snap.devices[1];
         assert!(!keyboard.connected);

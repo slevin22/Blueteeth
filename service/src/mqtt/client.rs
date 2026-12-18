@@ -993,6 +993,9 @@ mod tests {
         fn patch_device(&self, address: &str, patch: &Value) -> Result<String, String> {
             self.actions.patch_device(address, patch)
         }
+        fn identify_device(&self, address: &str) -> Result<String, String> {
+            self.actions.identify_device(address)
+        }
     }
 
     impl Service for FakeService {

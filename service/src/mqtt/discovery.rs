@@ -11,7 +11,8 @@
 //! - **Each device** (by the name the window shows): connected, state,
 //!   room, signal, battery, player now, playing on now, the selects Player
 //!   and Plays on (its settings, changed from Home Assistant as in the
-//!   window), and buttons Reconnect, Reconnect Bluetooth and Forget.
+//!   window), and buttons Reconnect, Reconnect Bluetooth, Identify (a short
+//!   rumble) and Forget. Its State shows an icon of what it is.
 //!
 //! Restart and Forget are buttons, never switches: each press sends its own
 //! word (`restart`, `forget`), which nothing else sends. Every entity is
@@ -80,6 +81,7 @@ pub const DEVICE_ENTITIES: &[(&str, &str)] = &[
     ("sensor", "server"),
     ("button", "reconnect"),
     ("button", "reconnect_bluetooth"),
+    ("button", "identify"),
     ("button", "forget"),
 ];
 
@@ -328,7 +330,8 @@ pub fn device(
     battery["device_class"] = json!("battery");
     battery["unit_of_measurement"] = json!("%");
     battery["state_class"] = json!("measurement");
-    let mut status = sensor("State", "state", "mdi:sleep");
+    // What it is, shown on its main entity.
+    let mut status = sensor("State", "state", device.icon);
     status["value_template"] = json!("{{ value_json.state | capitalize }}");
     let mut forget = button("Forget", "forget", "mdi:link-off");
     forget["entity_category"] = json!("config");
@@ -399,6 +402,11 @@ pub fn device(
                 "reconnect_bluetooth",
                 "mdi:bluetooth-connect",
             ),
+        ),
+        (
+            "button",
+            "identify",
+            button("Identify", "identify", "mdi:vibrate"),
         ),
         ("button", "forget", forget),
     ];

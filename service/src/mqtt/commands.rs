@@ -8,6 +8,7 @@
 //! | | `pair` | pairs the first device in pairing mode it finds |
 //! | `<base>/device/<id>/command` | `reconnect` | unplugs and plugs it in again, in Windows |
 //! | | `reconnect_bluetooth` | its node drops the Bluetooth link so it connects again |
+//! | | `identify` | rumbles it briefly |
 //! | | `forget` | unpairs it everywhere |
 //! | `<base>/device/<id>/player/set` | `Auto` / `1` … `8` | its Player setting |
 //! | `<base>/device/<id>/plays_on/set` | a computer's name / `Default (<name>)` | its Plays on setting |
@@ -68,6 +69,8 @@ pub enum Command {
     Reconnect(String),
     /// "Reconnect Bluetooth".
     ReconnectBluetooth(String),
+    /// Rumble a device briefly.
+    IdentifyDevice(String),
     /// Forget a device.
     Forget(String),
     /// Set a device's Player: "Auto" or "1" to "8".
@@ -143,6 +146,11 @@ pub trait Actions {
     /// # Errors
     /// The window's refusal.
     fn forget(&self, address: &str) -> Result<String, String>;
+    /// `POST /api/v1/devices/<address>/identify`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn identify_device(&self, address: &str) -> Result<String, String>;
     /// `POST /api/v1/scan`, on one node or all.
     ///
     /// # Errors
@@ -237,6 +245,7 @@ pub fn parse(
         (Kind::Device(id), "reconnect") => Command::Reconnect(id.to_owned()),
         (Kind::Device(id), "reconnect_bluetooth") => Command::ReconnectBluetooth(id.to_owned()),
         (Kind::Device(id), "forget") => Command::Forget(id.to_owned()),
+        (Kind::Device(id), "identify") => Command::IdentifyDevice(id.to_owned()),
         (Kind::Pairing, "start") => Command::PairStart,
         (Kind::Pairing, "stop") => Command::PairStop,
         _ => return Err(bad()),
@@ -293,10 +302,14 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
             }
             Err(e) => (format!("pair a device on node {serial}"), Err(e)),
         },
-        Command::Reconnect(id) | Command::ReconnectBluetooth(id) | Command::Forget(id) => {
+        Command::Reconnect(id)
+        | Command::ReconnectBluetooth(id)
+        | Command::IdentifyDevice(id)
+        | Command::Forget(id) => {
             let verb = match command {
                 Command::Reconnect(_) => "reconnect",
                 Command::ReconnectBluetooth(_) => "reconnect Bluetooth of",
+                Command::IdentifyDevice(_) => "identify",
                 _ => "forget",
             };
             match device(id) {
@@ -304,6 +317,7 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
                     let result = match command {
                         Command::Reconnect(_) => actions.reconnect(&address),
                         Command::ReconnectBluetooth(_) => actions.reconnect_bluetooth(&address),
+                        Command::IdentifyDevice(_) => actions.identify_device(&address),
                         _ => {
                             let result = actions.forget(&address);
                             if result.is_ok() {
@@ -451,6 +465,29 @@ impl Actions for Shared {
         Ok("Reconnecting".into())
     }
 
+    fn identify_device(&self, address: &str) -> Result<String, String> {
+        // As Reconnect Bluetooth: a device connected through another
+        // server's node is identified there.
+        let here = self
+            .model()
+            .devices
+            .iter()
+            .any(|d| d.address == address && d.connected);
+        if !here {
+            if let Some(id) = self.computers().holder_of_device(address) {
+                pass_on(
+                    self,
+                    &id,
+                    &format!("/api/v1/devices/{address}/identify"),
+                    b"{}",
+                )?;
+                return Ok("Rumbling".into());
+            }
+        }
+        Shared::identify_device(self, address).map_err(refusal)?;
+        Ok("Rumbling".into())
+    }
+
     fn forget(&self, address: &str) -> Result<String, String> {
         let bytes = pairing::parse(Some(address)).ok_or("No such device")?;
         let done = self.forget_device(bytes);
@@ -590,6 +627,9 @@ pub(crate) mod tests {
         fn forget(&self, address: &str) -> Result<String, String> {
             self.call(format!("forget {address}"))
         }
+        fn identify_device(&self, address: &str) -> Result<String, String> {
+            self.call(format!("identify {address}"))
+        }
         fn start_scan(&self, node: Option<&str>) -> Result<String, String> {
             self.call(format!("scan {node:?}"))
         }
@@ -646,6 +686,7 @@ pub(crate) mod tests {
             Ok(Command::ReconnectBluetooth(id.clone()))
         );
         assert_eq!(p(&dev, "FORGET"), Ok(Command::Forget(id.clone())));
+        assert_eq!(p(&dev, "identify"), Ok(Command::IdentifyDevice(id.clone())));
         assert_eq!(
             p("blueteeth/pairing/command", "start"),
             Ok(Command::PairStart)
@@ -695,6 +736,7 @@ pub(crate) mod tests {
         assert_eq!(pair_here.auto_pair, Some(Some("N1".into())));
         assert!(go(Command::Reconnect(id.clone())).ok);
         assert!(go(Command::ReconnectBluetooth(id.clone())).ok);
+        assert!(go(Command::IdentifyDevice(id.clone())).ok);
         let forgot = go(Command::Forget(id.clone()));
         assert_eq!(forgot.forgotten.as_deref(), Some("4C:B9:9B:11:2A:01"));
         assert_eq!(go(Command::PairStart).auto_pair, Some(None));
@@ -708,6 +750,7 @@ pub(crate) mod tests {
                 "scan Some(\"N1\")",
                 "reconnect 4C:B9:9B:11:2A:01",
                 "reconnect_bluetooth 4C:B9:9B:11:2A:01",
+                "identify 4C:B9:9B:11:2A:01",
                 "forget 4C:B9:9B:11:2A:01",
                 "scan None",
                 "stop",
@@ -720,7 +763,7 @@ pub(crate) mod tests {
         assert!(!go(Command::Forget("0000".into())).ok);
         // Another computer's link isn't a node to restart.
         assert!(!go(Command::NodeRestart("RC0011223344556677".into())).ok);
-        assert_eq!(fake.calls().len(), 9);
+        assert_eq!(fake.calls().len(), 10);
     }
 
     #[test]

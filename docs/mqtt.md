@@ -58,6 +58,7 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 | | `pair` | Looks for devices in that room and pairs the first one in pairing mode |
 | `<base>/device/<id>/command` | `reconnect` | Unplugs it and plugs it in again, in Windows |
 | | `reconnect_bluetooth` | Its node drops the Bluetooth link so it connects again |
+| | `identify` | Rumbles it briefly (through the server whose node holds it) |
 | | `forget` | Unpairs it on every node, and removes it from Home Assistant |
 | `<base>/device/<id>/player/set` | `Auto`, `1` … `8` | Sets its Player, as the window does |
 | `<base>/device/<id>/plays_on/set` | a computer's name, or `Default (<name>)` | Sets where it plays, as the window does |
@@ -85,7 +86,7 @@ All entities are available while `<base>/status` is `online`.
 |---|---|
 | Blueteeth (one name whichever server is connected) | Looking for devices (binary sensor); Connected through (sensor: the server connected to the broker); Pair a device, Stop pairing (buttons) |
 | <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected, Server (sensors: Server is the one holding it); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
-| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player now, Playing on now, Server (sensors: Server is the one it connects through); Player and Plays on (selects: its settings, changed from Home Assistant as in the window; Plays on lists every computer of the cluster by name); Reconnect, Reconnect Bluetooth, Forget (buttons) |
+| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player now, Playing on now, Server (sensors: Server is the one it connects through); Player and Plays on (selects: its settings, changed from Home Assistant as in the window; Plays on lists every computer of the cluster by name); Reconnect, Reconnect Bluetooth, Identify, Forget (buttons). State has an icon of what it is: Xbox, PlayStation, Switch, Steam, keyboard, mouse or gamepad (by USB vendor, else its name) |
 
 Discovery configs are retained under `<prefix>/<component>/blueteeth_<hub|node|device>_<id>/<entity>/config`.
 A forgotten device's configs and state are cleared (empty retained messages). Devices forgotten
