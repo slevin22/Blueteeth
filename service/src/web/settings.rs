@@ -195,6 +195,26 @@ pub struct Roaming {
     /// A device that drops unexpectedly or is handed off keeps its virtual
     /// USB device this long, s (0-30), so a reconnect anywhere carries on.
     pub grace_s: u8,
+    /// Prefer a node plugged into a computer (USB) over a Wi-Fi node for
+    /// controllers, while one hears it at `wired_controllers_dbm` or better.
+    pub wired_controllers: bool,
+    /// That level, dBm (-100 to -30).
+    pub wired_controllers_dbm: i8,
+    /// Prefer a node plugged into a computer (USB) over a Wi-Fi node for
+    /// mice, while one hears it at `wired_mice_dbm` or better.
+    pub wired_mice: bool,
+    /// That level, dBm (-100 to -30).
+    pub wired_mice_dbm: i8,
+    /// Prefer a node plugged into a computer (USB) over a Wi-Fi node for
+    /// keyboards, while one hears it at `wired_keyboards_dbm` or better.
+    pub wired_keyboards: bool,
+    /// That level, dBm (-100 to -30).
+    pub wired_keyboards_dbm: i8,
+    /// Prefer a node plugged into a computer (USB) over a Wi-Fi node for
+    /// other, while one hears it at `wired_other_dbm` or better.
+    pub wired_other: bool,
+    /// That level, dBm (-100 to -30).
+    pub wired_other_dbm: i8,
 }
 
 /// Nodes over the network (gui-plan §7.1). `wifi_nodes` and `port` are
@@ -570,6 +590,14 @@ impl Default for Roaming {
             handoff_keyboards: true,
             handoff_controllers: true,
             handoff_other: true,
+            wired_controllers: false,
+            wired_controllers_dbm: -75,
+            wired_mice: false,
+            wired_mice_dbm: -75,
+            wired_keyboards: false,
+            wired_keyboards_dbm: -75,
+            wired_other: false,
+            wired_other_dbm: -75,
             grace_s: 5,
         }
     }
@@ -1154,6 +1182,20 @@ impl Settings {
         within("roaming.handoff_s", r.handoff_s, 1, 60)?;
         within("roaming.handoff_cooldown_s", r.handoff_cooldown_s, 1, 255)?;
         within("roaming.grace_s", r.grace_s, 0, 30)?;
+        within(
+            "roaming.wired_controllers_dbm",
+            r.wired_controllers_dbm,
+            -100,
+            -30,
+        )?;
+        within("roaming.wired_mice_dbm", r.wired_mice_dbm, -100, -30)?;
+        within(
+            "roaming.wired_keyboards_dbm",
+            r.wired_keyboards_dbm,
+            -100,
+            -30,
+        )?;
+        within("roaming.wired_other_dbm", r.wired_other_dbm, -100, -30)?;
         let n = &self.network;
         one_of("network.discovery", &n.discovery, &["mdns", "manual"])?;
         within("network.port", n.port, 1024, 65_535)?;
@@ -1305,6 +1347,14 @@ fn settings_applies(patch: &Value) -> Applies {
                         | "handoff_keyboards"
                         | "handoff_controllers"
                         | "handoff_other"
+                        | "wired_controllers"
+                        | "wired_controllers_dbm"
+                        | "wired_mice"
+                        | "wired_mice_dbm"
+                        | "wired_keyboards"
+                        | "wired_keyboards_dbm"
+                        | "wired_other"
+                        | "wired_other_dbm"
                         | "grace_s",
                     )
                     | ("advanced", "firmware_file" | "passthrough")

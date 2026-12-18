@@ -107,6 +107,19 @@ pub enum Choice {
 // =============================================================================
 
 impl Kind {
+    /// The kind for a word [`Kind::as_str`] gives; anything else is
+    /// `Unknown`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "mouse" => Self::Mouse,
+            "keyboard" => Self::Keyboard,
+            "controller" => Self::Controller,
+            "other" => Self::Other,
+            _ => Self::Unknown,
+        }
+    }
+
     /// The word the state and log use: `mouse`, `keyboard`, `controller`,
     /// `other` or `unknown`.
     #[must_use]

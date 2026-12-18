@@ -50,6 +50,18 @@ connections, never mid-session.
 - Settings (Settings page, "Choosing a room"): window length, margin, Classic weak-link
   threshold and refuse time (sent to nodes as §13 keys 4 and 5).
 
+## Prefer plugged-in nodes (owner request 2026-12-18)
+
+On the Signal page, per kind of device (controllers, mice, keyboards, other: `roaming.wired_<kind>`,
+off by default): a node plugged into a computer by USB wins over Wi-Fi nodes, even ones that hear
+the device better, while it hears the device at `roaming.wired_<kind>_dbm` or better (after its
+signal correction; −100 to −30, default −75). The usual rules (margin, the last room) choose among
+the plugged-in nodes that qualify; the Wi-Fi nodes follow them, in order, if a connect fails. If no
+plugged-in node hears it that well, nothing changes. The device's kind is the one it had when it
+last connected; a device not seen yet counts as other. The decision says "plugged into a computer
+and heard well enough; preferred over <room> on Wi-Fi". Like all room choosing, this is for
+Bluetooth LE devices: a Classic device reconnects to whichever node it reaches first.
+
 ## Across a cluster (built 2026-12-17)
 
 The owner expected a controller paired through one server's node to connect through another

@@ -10,6 +10,9 @@
 //!
 //! - the node the device used last, unless another beats it by the margin;
 //! - otherwise the strongest; ties go to the last node, then USB over Wi-Fi;
+//! - for kinds of device set to prefer plugged-in nodes
+//!   (`roaming.wired_*`): a USB node hearing it at the set level or better
+//!   over any Wi-Fi node, the rules above choosing among those;
 //! - skipping nodes with Bluetooth off, at their device limit, or that
 //!   refused the device (`LINK_WEAK`, `CONNECT_FAILED`) recently (a node
 //!   that only timed out: from its second timeout in a row);
@@ -110,6 +113,37 @@ pub struct Rules {
     pub margin_db: i16,
     /// Prefer the last node.
     pub prefer_last: bool,
+    /// Per kind of device, prefer USB nodes hearing it at this level or
+    /// better, dBm (`None`: no preference).
+    pub wired: Wired,
+    /// Each device's kind, as last connected (`Unknown` counts as other).
+    pub kinds: BTreeMap<Address, Kind>,
+}
+
+/// The plugged-in node preference per kind of device, dBm.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Wired {
+    /// Controllers.
+    pub controllers: Option<i16>,
+    /// Mice.
+    pub mice: Option<i16>,
+    /// Keyboards.
+    pub keyboards: Option<i16>,
+    /// Anything else, or not known yet.
+    pub other: Option<i16>,
+}
+
+impl Wired {
+    /// The level for a kind of device, if it prefers plugged-in nodes.
+    #[must_use]
+    pub fn for_kind(&self, kind: Kind) -> Option<i16> {
+        match kind {
+            Kind::Controller => self.controllers,
+            Kind::Mouse => self.mice,
+            Kind::Keyboard => self.keyboards,
+            Kind::Other | Kind::Unknown => self.other,
+        }
+    }
 }
 
 /// What the service knows about a node when choosing.
@@ -153,6 +187,12 @@ pub enum Why {
     /// margin.
     KeptLast {
         /// The node that heard it best.
+        best: String,
+    },
+    /// Plugged into a computer, at the level or better: preferred over a
+    /// Wi-Fi node that heard it better.
+    Wired {
+        /// The Wi-Fi node that heard it best.
         best: String,
     },
     /// The first choice failed; this was next.
@@ -269,8 +309,57 @@ impl Rules {
             window: Duration::from_millis(u64::from(roaming.window_ms)),
             margin_db: i16::from(roaming.margin_db),
             prefer_last: roaming.prefer_last,
+            wired: Wired {
+                controllers: roaming
+                    .wired_controllers
+                    .then_some(i16::from(roaming.wired_controllers_dbm)),
+                mice: roaming
+                    .wired_mice
+                    .then_some(i16::from(roaming.wired_mice_dbm)),
+                keyboards: roaming
+                    .wired_keyboards
+                    .then_some(i16::from(roaming.wired_keyboards_dbm)),
+                other: roaming
+                    .wired_other
+                    .then_some(i16::from(roaming.wired_other_dbm)),
+            },
+            kinds: BTreeMap::new(),
         }
     }
+}
+
+/// [`choose`], preferring USB nodes that hear the device at `wired` dBm or
+/// better (after corrections) when there are any: the usual rules choose
+/// among them, and the Wi-Fi nodes follow them in the ranking.
+#[must_use]
+pub fn choose_preferring(
+    heard: &[Heard],
+    last: Option<&str>,
+    rules: &Rules,
+    wired: Option<i16>,
+) -> Decision {
+    let plain = choose(heard, last, rules);
+    let Some(level) = wired else {
+        return plain;
+    };
+    let good = |h: &Heard| h.skip.is_none() && h.usb && h.corrected >= level;
+    if !heard.iter().any(good) || heard.iter().all(|h| h.skip.is_some() || h.usb) {
+        return plain; // none good enough, or no Wi-Fi node to prefer over
+    }
+    let wired_only: Vec<Heard> = heard.iter().filter(|h| good(h)).cloned().collect();
+    let mut decision = choose(&wired_only, last, rules);
+    let best_overall = plain.ranked.first().cloned();
+    for node in plain.ranked {
+        if !decision.ranked.contains(&node) {
+            decision.ranked.push(node);
+        }
+    }
+    if let Some(best) = best_overall.filter(|b| Some(b) != decision.node.as_ref()) {
+        if heard.iter().any(|h| h.node == best && !h.usb) {
+            decision.why = Why::Wired { best };
+        }
+    }
+    decision
 }
 
 /// Picks the node (see the module notes) from each node's readings.
@@ -528,7 +617,13 @@ impl Rooms {
                     }
                 })
                 .collect();
-            let decision = choose(&heard, device.last_node.as_deref(), rules);
+            let kind = rules.kinds.get(address).copied().unwrap_or(Kind::Unknown);
+            let decision = choose_preferring(
+                &heard,
+                device.last_node.as_deref(),
+                rules,
+                rules.wired.for_kind(kind),
+            );
             if let Some(node) = &decision.node {
                 device.pending = Some(Pending {
                     node: node.clone(),
@@ -889,6 +984,10 @@ fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
             "the room it used last; {} wasn't better by the margin",
             name(best)
         ),
+        Why::Wired { best } => format!(
+            "plugged into a computer and heard well enough; preferred over {} on Wi-Fi",
+            name(best)
+        ),
         Why::Next => "the first choice failed; next best".into(),
     }
 }
@@ -906,7 +1005,19 @@ impl Shared {
     /// The rules from the settings.
     #[must_use]
     pub fn room_rules(&self) -> Rules {
-        Rules::from_settings(&self.config().settings.roaming)
+        let mut rules = Rules::from_settings(&self.config().settings.roaming);
+        if rules.wired != Wired::default() {
+            rules.kinds = self
+                .model()
+                .devices
+                .iter()
+                .filter_map(|d| {
+                    let address = super::pairing::parse(Some(&d.address))?;
+                    Some((address, hid_kind::Kind::from_word(d.kind)))
+                })
+                .collect();
+        }
+        rules
     }
 
     /// Starts the thread that decides when each window ends. Runs for the
@@ -1552,6 +1663,8 @@ mod tests {
             window: Duration::from_millis(150),
             margin_db: 6,
             prefer_last: true,
+            wired: Wired::default(),
+            kinds: BTreeMap::new(),
         }
     }
 
@@ -1600,6 +1713,57 @@ mod tests {
         };
         assert_eq!(choose(&near, Some("B"), &off).node.as_deref(), Some("A"));
         assert_eq!(choose(&near, None, &r).why, Why::Strongest);
+    }
+
+    #[test]
+    fn plugged_in_nodes_win_over_wifi_while_they_hear_it_well_enough() {
+        let r = rules();
+        // A Wi-Fi node hears it best; a USB node hears it at -70.
+        let heard_now = [heard("WIFI", -50, false), heard("USB", -70, true)];
+        let plain = choose_preferring(&heard_now, None, &r, None);
+        assert_eq!(plain.node.as_deref(), Some("WIFI"), "no preference");
+        let d = choose_preferring(&heard_now, None, &r, Some(-75));
+        assert_eq!(d.node.as_deref(), Some("USB"));
+        assert_eq!(
+            d.why,
+            Why::Wired {
+                best: "WIFI".into()
+            }
+        );
+        assert_eq!(d.ranked, vec!["USB", "WIFI"], "Wi-Fi next if it fails");
+        // Under the level: the strongest, as without it.
+        let d = choose_preferring(&heard_now, None, &r, Some(-65));
+        assert_eq!(d.node.as_deref(), Some("WIFI"));
+        assert_eq!(d.why, Why::Strongest);
+        // The corrections count, and a skipped USB node doesn't.
+        let mut skipped = heard("USB", -60, true);
+        skipped.skip = Some("full");
+        let d = choose_preferring(&[heard("WIFI", -50, false), skipped], None, &r, Some(-75));
+        assert_eq!(d.node.as_deref(), Some("WIFI"));
+        // Among USB nodes, the usual rules: the last one within the margin.
+        let two = [
+            heard("WIFI", -40, false),
+            heard("U1", -60, true),
+            heard("U2", -63, true),
+        ];
+        let d = choose_preferring(&two, Some("U2"), &r, Some(-75));
+        assert_eq!(d.node.as_deref(), Some("U2"));
+        assert_eq!(d.ranked, vec!["U2", "U1", "WIFI"]);
+        // Per kind: only the kinds set.
+        let wired = Wired {
+            controllers: Some(-75),
+            ..Wired::default()
+        };
+        assert_eq!(wired.for_kind(Kind::Controller), Some(-75));
+        assert_eq!(wired.for_kind(Kind::Mouse), None);
+        assert_eq!(wired.for_kind(Kind::Unknown), None);
+        let roaming = Roaming {
+            wired_mice: true,
+            wired_mice_dbm: -80,
+            ..Roaming::default()
+        };
+        let from = Rules::from_settings(&roaming).wired;
+        assert_eq!((from.mice, from.controllers), (Some(-80), None));
     }
 
     #[test]

@@ -137,6 +137,25 @@ export default function signal({ chip }) {
     group({ label: ROOM[key].label, disabled: dis, value, onPick, options: options || ON_OFF }));
   const weakOn = r?.weak_dbm < 0;
 
+  // Plugged-in nodes over Wi-Fi ones, per kind of device (settings.rs roaming.wired_*; rooms.rs choose_preferring).
+  const wiredRow = ([kind, label]) => {
+    const on = !!r?.['wired_' + kind];
+    const dbmKey = 'wired_' + kind + '_dbm';
+    const id = 'k-wired-' + kind;
+    return h('div', { class: 'wiredrow' },
+      h('label', { class: 'checkline' },
+        h('input', { type: 'checkbox', checked: on, disabled: dis, onchange: (e) => P({ ['wired_' + kind]: e.target.checked }) }),
+        h('span', null, label)),
+      on ? h('div', null,
+        h('label', { for: id, class: 'lbl' }, 'Unless its signal there is weaker than'),
+        slider({ id, label: label + ': unless its signal there is weaker than', min: -100, max: -30, value: Math.max(-100, Math.min(-30, r?.[dbmKey] ?? -75)),
+          fmt: (v) => '−' + Math.abs(v) + ' dBm', onCommit: (v) => P({ [dbmKey]: v }), disabled: dis })) : null);
+  };
+  const wired = h('div', null,
+    h('p', { class: 'lbl' }, 'Prefer nodes plugged into a computer'),
+    h('p', { class: 'note tight' }, 'Over Wi-Fi nodes, even ones that hear the device better, for these kinds of device. A plugged-in node has to hear it at least this well; if none does, the strongest wins as usual. Bluetooth LE devices only: Classic ones choose their node themselves.'),
+    [['controllers', 'Controllers'], ['mice', 'Mice'], ['keyboards', 'Keyboards'], ['other', 'Other devices']].map(wiredRow));
+
   const rules = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'r-h' },
     h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a room'), savedBadge(store, 'roaming')),
     choice('by_signal', r?.by_signal, (v) => P({ by_signal: v }), ROOM.by_signal.options),
@@ -146,6 +165,7 @@ export default function signal({ chip }) {
       : h('p', { class: 'note tight' }, ROOM.weak_on.off),
     knob('deny_s', 'k-deny', 1, 60, r?.deny_s, (v) => v + ' s'),
     choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
+    wired,
     choice('handoff', r?.handoff, (v) => P({ handoff: v })),
     h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; } }, 'All room settings →'));
 

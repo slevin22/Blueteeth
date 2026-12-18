@@ -560,3 +560,6 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .swatch[aria-pressed=true],.swatch.custom.on{box-shadow:0 0 0 2px var(--surface,#fff),0 0 0 4px var(--text)}
 .swatch.none{background:linear-gradient(135deg,transparent 45%,var(--muted) 45% 55%,transparent 55%),var(--raised)}
 .keptbox summary{cursor:pointer}
+/* Signal: prefer plugged-in nodes, per kind */
+.wiredrow{padding:6px 0;border-top:1px solid var(--line,#8882)}
+.checkline{display:flex;gap:8px;align-items:center;cursor:pointer}
