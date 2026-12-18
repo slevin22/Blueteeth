@@ -648,6 +648,10 @@ impl Window {
         if !lan::lan_allowed(&request.method, path) {
             return Err(error(403, lan::ONLY_HERE));
         }
+        let role = self.lan.role_of(&id, SystemTime::now());
+        if !lan::role_allows(role, &request.method, path) {
+            return Err(error(403, lan::role_refusal(role)));
+        }
         Ok(Some(id))
     }
 
@@ -723,25 +727,27 @@ impl Window {
                 .into_iter()
                 .find(|(name, _)| *name == key)
         });
-        let label = if access.local.on && local.is_some() {
+        let (label, role) = if access.local.on && local.is_some() {
             if !accounts::check(local.as_ref().map(|(_, item)| item), &password) {
                 return wrong();
             }
-            format!(
-                "{} (Blueteeth account)",
-                local.map(|(name, _)| name).unwrap_or_default()
-            )
+            let name = local.map(|(name, _)| name).unwrap_or_default();
+            let role = access
+                .roles
+                .role_for(&|list| oidc::allowed(list, &name, &[]));
+            (format!("{name} (Blueteeth account)"), role)
         } else if access.ldap.on {
             let settings = access.ldap;
             let name = settings.name.trim().to_owned();
-            let groups = match ldap::sign_in(&settings, &user, &password) {
-                Ok(groups) => groups,
-                Err(ldap::LdapError::Wrong) => return wrong(),
-                Err(ldap::LdapError::Failed(why)) => {
-                    warn!("window: can't sign {user} in with {name}: {why}");
-                    return error(502, &format!("Couldn't ask {name}: {why}."));
-                }
-            };
+            let groups =
+                match ldap::sign_in(&settings, &user, &password, access.roles.names_groups()) {
+                    Ok(groups) => groups,
+                    Err(ldap::LdapError::Wrong) => return wrong(),
+                    Err(ldap::LdapError::Failed(why)) => {
+                        warn!("window: can't sign {user} in with {name}: {why}");
+                        return error(502, &format!("Couldn't ask {name}: {why}."));
+                    }
+                };
             let bind = settings.bind_name(&user);
             if !ldap::allowed(&settings.allowed, &user, &bind, &groups) {
                 warn!("window: {user} signed in with {name} but isn't let in (Settings → Sign-in)");
@@ -754,7 +760,10 @@ impl Window {
                     ),
                 );
             }
-            format!("{user} via {name}")
+            let role = access
+                .roles
+                .role_for(&|list| ldap::allowed(list, &user, &bind, &groups));
+            (format!("{user} via {name}"), role)
         } else {
             // No such account: as long as a real check, so it doesn't show.
             let _ = accounts::check(None, &password);
@@ -764,7 +773,7 @@ impl Window {
         let agent = header(&request.headers, "User-Agent");
         match self
             .lan
-            .add_session(peer, agent, Some(label), now, SystemTime::now())
+            .add_session(peer, agent, Some(label), role, now, SystemTime::now())
         {
             Some(secret) => {
                 let mut answer = ok(&json!({ "signed_in": true }));
@@ -876,9 +885,10 @@ impl Window {
             return error(400, "no Host");
         };
         let redirect = format!("https://{host}{}", oidc::BACK);
+        let groups = self.shared.config().settings.access.roles.names_groups();
         let started = oidc::fetch_discovery(&settings.issuer).and_then(|discovery| {
             self.oidc
-                .start(&settings, discovery, &redirect, Instant::now())
+                .start(&settings, discovery, &redirect, groups, Instant::now())
         });
         match started {
             Ok(url) => Answer {
@@ -939,7 +949,7 @@ impl Window {
         };
         if !oidc::allowed(&settings.allowed, &account, &groups) {
             warn!(
-                "window: {account} signed in with {} but isn't let in (Settings → Access)",
+                "window: {account} signed in with {} but isn't let in (Settings → Sign-in)",
                 settings.name
             );
             self.lan.account_refused(now);
@@ -947,16 +957,23 @@ impl Window {
                 403,
                 &format!(
                     "{account} can't open Blueteeth. Its owner can let this account in under \
-                     Settings → Access on the PC."
+                     Settings → Sign-in on the PC."
                 ),
                 None,
             );
         }
         let label = format!("{account} via {}", settings.name.trim());
+        let role = self
+            .shared
+            .config()
+            .settings
+            .access
+            .roles
+            .role_for(&|list| oidc::allowed(list, &account, &groups));
         let agent = header(&request.headers, "User-Agent");
         match self
             .lan
-            .add_session(peer, agent, Some(label), now, SystemTime::now())
+            .add_session(peer, agent, Some(label), role, now, SystemTime::now())
         {
             Some(secret) => sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret)),
             None => sign_in_page(500, "Couldn't make a session.", None),

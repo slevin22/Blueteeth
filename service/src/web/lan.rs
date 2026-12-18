@@ -125,6 +125,71 @@ pub struct Session {
     /// "ana@example.com via Authentik"; `None` for the code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// What it may do (sessions from before roles: admin, as they were).
+    #[serde(default)]
+    pub role: Role,
+}
+
+/// What a signed-in device may do (`docs/sign-in.md` "Roles").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Everything other devices may do.
+    #[default]
+    Admin,
+    /// Look, and change devices: their settings and buttons, pairing,
+    /// forgetting.
+    Operator,
+    /// Look only.
+    ReadOnly,
+}
+
+impl Role {
+    /// The word the window shows.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Admin => "Admin",
+            Self::Operator => "Operator",
+            Self::ReadOnly => "Read only",
+        }
+    }
+}
+
+/// Whether `role` may send `method` to `path` (one [`lan_allowed`] lets
+/// through).
+#[must_use]
+pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
+    if matches!(method, "GET" | "HEAD")
+        || matches!(path, "/api/v1/lan/sign-out" | "/api/v1/diagnostics")
+    {
+        return true;
+    }
+    match role {
+        Role::Admin => true,
+        Role::ReadOnly => false,
+        Role::Operator => {
+            let lower = path.to_ascii_lowercase();
+            ["/api/v1/devices/", "/api/v1/forgotten/"]
+                .iter()
+                .any(|p| lower.starts_with(p))
+                || matches!(
+                    lower.as_str(),
+                    "/api/v1/pair" | "/api/v1/pair/input" | "/api/v1/scan"
+                )
+        }
+    }
+}
+
+/// What a role may not do, for the window.
+#[must_use]
+pub fn role_refusal(role: Role) -> &'static str {
+    match role {
+        Role::Operator => {
+            "Your account changes devices and pairing only. An admin can change the rest."
+        }
+        _ => "Your account can look but not change anything. An admin can change that.",
+    }
 }
 
 /// Why a sign-in was refused.
@@ -365,7 +430,8 @@ impl Lan {
         }
         inner.code = None;
         drop(inner);
-        self.add_session(ip, agent, None, now, wall)
+        // The code is shown on the PC: whoever reads it there is an admin.
+        self.add_session(ip, agent, None, Role::Admin, now, wall)
             .ok_or(SignInError::NoCode)
     }
 
@@ -378,6 +444,7 @@ impl Lan {
         ip: IpAddr,
         agent: Option<&str>,
         account: Option<String>,
+        role: Role,
         now: Instant,
         wall: SystemTime,
     ) -> Option<String> {
@@ -392,15 +459,17 @@ impl Lan {
             created: wall_s,
             seen: wall_s,
             account,
+            role,
         };
         info!(
-            "window: {} at {} signed in from the network{}",
+            "window: {} at {} signed in from the network{} ({})",
             session.agent,
             session.ip,
             session
                 .account
                 .as_ref()
-                .map_or(String::new(), |a| format!(" as {a}"))
+                .map_or(String::new(), |a| format!(" as {a}")),
+            role.label()
         );
         let mut inner = self.inner();
         let sessions = self.sessions_mut(&mut inner, wall_s);
@@ -458,6 +527,17 @@ impl Lan {
             self.save(&mut inner, now);
         }
         Some(id)
+    }
+
+    /// The role of session `id` (read only if it's gone).
+    #[must_use]
+    pub fn role_of(&self, id: &str, wall: SystemTime) -> Role {
+        let wall_s = seconds(wall);
+        let mut inner = self.inner();
+        self.sessions_mut(&mut inner, wall_s)
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(Role::ReadOnly, |s| s.role)
     }
 
     /// Whether the session `id` is still current.
@@ -527,6 +607,7 @@ impl Lan {
                         "id": s.id,
                         "agent": s.agent,
                         "account": s.account,
+                        "role": s.role.label(),
                         "ip": s.ip,
                         "signed_in": rfc3339(UNIX_EPOCH + Duration::from_secs(s.created)),
                         "last_seen": rfc3339(UNIX_EPOCH + Duration::from_secs(s.seen)),
@@ -1269,5 +1350,50 @@ mod tests {
             assert_eq!(c.len(), 6);
             assert!(c.bytes().all(|b| b.is_ascii_digit()));
         }
+    }
+
+    #[test]
+    fn each_role_may_do_its_part() {
+        for role in [Role::Admin, Role::Operator, Role::ReadOnly] {
+            assert!(role_allows(role, "GET", "/api/v1/state"));
+            assert!(role_allows(role, "POST", "/api/v1/lan/sign-out"));
+        }
+        let device = "/api/v1/devices/AA:BB:CC:DD:EE:FF";
+        for (method, path) in [
+            ("PATCH", device),
+            ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/identify"),
+            ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/forget"),
+            ("DELETE", "/api/v1/forgotten/AA:BB:CC:DD:EE:FF"),
+            ("POST", "/api/v1/pair"),
+            ("POST", "/api/v1/pair/input"),
+            ("POST", "/api/v1/scan"),
+            ("DELETE", "/api/v1/scan"),
+        ] {
+            assert!(role_allows(Role::Operator, method, path), "{method} {path}");
+            assert!(
+                !role_allows(Role::ReadOnly, method, path),
+                "{method} {path}"
+            );
+            assert!(role_allows(Role::Admin, method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("PATCH", "/api/v1/settings"),
+            ("POST", "/api/v1/nodes/N1/restart"),
+            ("POST", "/api/v1/nodes/N1/update"),
+            ("POST", "/api/v1/pairs"),
+        ] {
+            assert!(
+                !role_allows(Role::Operator, method, path),
+                "{method} {path}"
+            );
+            assert!(role_allows(Role::Admin, method, path), "{method} {path}");
+        }
+        // Sessions from before roles are admins, as they were.
+        let old: Session = serde_json::from_value(json!({
+            "id": "0123456789abcdef", "hash": "00", "agent": "x", "ip": "10.0.0.2",
+            "created": 1, "seen": 1
+        }))
+        .unwrap();
+        assert_eq!(old.role, Role::Admin);
     }
 }

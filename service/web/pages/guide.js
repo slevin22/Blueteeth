@@ -10,6 +10,7 @@ export const SECTIONS = [
   ['players', 'Players'],
   ['nodes', 'Nodes'],
   ['computers', 'Other computers and phones'],
+  ['signin', 'Signing in with accounts'],
   ['trouble', 'When something’s wrong'],
 ];
 
@@ -171,6 +172,27 @@ function body(id) {
         [b('Play on another PC'), ': run Blueteeth there too and make the two PCs one cluster. On this PC, open ', b('Network → Add a server'), ' to show a code. On the other PC, choose ', b('Network → Join a cluster'), ' and type the code and this PC\u2019s address. Every server then shares settings and pairings. Pick where each device plays with ', b('Plays on'), ' in Devices.'],
         [b('Use a phone or tablet'), ': on the Network page, turn on ', b('Open this window from phones and tablets'), ' under ', b('Phone access'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Sign in a phone or tablet'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days.'],
         [b('Home Assistant'), ': to see Blueteeth in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
+    ];
+    case 'signin': return [
+      p('Phones, tablets and other PCs sign in with the 6-digit code shown on a PC. You can add accounts too, under ', b('Settings → Sign-in'), ': Blueteeth accounts, an LDAP directory, or an OpenID Connect provider such as Authentik. Access settings and Blueteeth accounts are the same on every server of a cluster, and can be changed in the window of any server.'),
+      h('h3', { class: 'h3' }, 'Authentik (OpenID Connect)'),
+      h('ol', null, [
+        ['In Authentik’s admin interface, open ', b('Applications → Applications'), ' and press ', b('Create with Provider'), ' (older versions: make the provider under ', b('Applications → Providers'), ' first).'],
+        ['Name the application ', b('Blueteeth'), ' and give it the slug ', b('blueteeth'), '.'],
+        ['Choose the provider type ', b('OAuth2/OpenID Provider'), '. Set ', b('Client type'), ' to ', b('Public'), ' (Blueteeth uses PKCE and keeps no client secret).'],
+        ['Under ', b('Redirect URIs'), ', add the address shown in ', b('Settings → Sign-in'), ' on this PC: https://<this PC’s name>:47801/api/v1/lan/oidc/back. Add one for each server people open Blueteeth from.'],
+        ['Keep the default scopes (', b('openid'), ', ', b('email'), ', ', b('profile'), '). Authentik’s profile scope sends the user’s groups, so group:<name> works without anything more.'],
+        ['Save. Copy the ', b('Client ID'), ', and the ', b('OpenID Configuration Issuer'), ' from the provider’s page, such as https://auth.example.com/application/o/blueteeth/.'],
+        ['In Blueteeth, ', b('Settings → Sign-in → OpenID Connect'), ': name it (“Authentik” puts “Sign in with Authentik” on the button), paste the issuer and the client id, and fill in ', b('Who may sign in'), ' with e-mail addresses or groups such as group:family. Then turn on ', b('Sign in with an account'), '.'],
+        ['On a phone, open Blueteeth: the sign-in page has a ', b('Sign in with Authentik'), ' button under the code.'],
+      ].map((i) => h('li', null, i))),
+      p('To keep people out in Authentik too, bind a group or policy to the Blueteeth application there. Blueteeth still lets in only who ', b('Who may sign in'), ' names.'),
+      h('h3', { class: 'h3' }, 'Roles'),
+      ul(
+        [b('Admins'), ': full control.'],
+        [b('Operators'), ': full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, computers or accounts.'],
+        [b('Read only'), ': can look, not change anything.']),
+      p('Name admins and operators under ', b('Settings → Sign-in → Roles'), ', by account or group:<name> (OpenID Connect groups, or LDAP groups by their common name). Everyone else who may sign in is read only. While both lists are empty, everyone is an admin. A device signed in with the code shown on a PC is always an admin, and so is the window on the PC itself. A role is set at sign-in: to change one at once, remove that device on the ', go('#/network', 'Network'), ' page so it signs in again.'),
     ];
     case 'trouble': return [
       ladder('When a device won’t connect: is its node online? If not, plug it in or fix its Wi-Fi on the Nodes page. Is the device paired? If not, pair it on the Pair page. Is it awake and charged? If not, press its home button or charge it. If all are yes, open the device in Devices, press Diagnose, then check the Log.',

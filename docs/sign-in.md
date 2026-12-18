@@ -125,3 +125,27 @@ Left out (owner, 2026-12-17).
    built 2026-12-17, not yet tried against a real provider).
 2. LDAP, option 2 (built 2026-12-17).
 3. SAML: left out.
+
+## Roles (owner request 2026-12-18)
+
+Three roles, set when a device signs in and kept in its session (`lan::Session.role`):
+
+| Role | May |
+|---|---|
+| Admin | Everything other devices may do (as before roles) |
+| Operator | Look; change devices: `PATCH /devices/<a>`, every `/devices/<a>/…` action, `/forgotten/<a>`, `/pair`, `/pair/input`, `/scan` |
+| Read only | Look (`GET`), sign out, save diagnostics |
+
+- `access.roles.admins` and `access.roles.operators` name accounts or `group:<name>`, matched as
+  "who may sign in" is: OIDC groups from the `groups` claim, LDAP groups by DN or common name.
+  Anyone else who may sign in is read only. **Both empty: everyone is an admin**, so turning
+  roles on never locks anyone out by surprise.
+- When either list names a group, LDAP looks up the user's groups and OIDC asks for the `groups`
+  scope (only then: some providers refuse a scope they don't know). Authentik sends `groups`
+  with `profile` anyway.
+- The 6-digit code is shown on a PC, so a device signed in with it is an admin; so is the window
+  on the PC itself (the token). Sessions from before roles are admins.
+- A role is set at sign-in; to change one at once, remove the device on the Network page. The
+  Network page lists each signed-in device's role.
+- Like the rest of `access`, the roles are shared by the cluster and changed in any server's own
+  window (not from other devices). The Guide has Authentik's setup ("Signing in with accounts").

@@ -190,6 +190,7 @@ impl Oidc {
         settings: &OidcSettings,
         discovery: Discovery,
         redirect: &str,
+        groups: bool,
         now: Instant,
     ) -> Result<String, String> {
         let (Some(state), Some(nonce), Some(verifier)) =
@@ -204,6 +205,11 @@ impl Oidc {
             &state,
             &nonce,
             &challenge(&verifier),
+            groups
+                || settings
+                    .allowed
+                    .iter()
+                    .any(|a| a.trim().starts_with("group:")),
         );
         let mut pending = self.pending();
         pending.retain(|_, p| p.until > now);
@@ -246,6 +252,7 @@ pub fn authorize_url(
     state: &str,
     nonce: &str,
     challenge: &str,
+    groups: bool,
 ) -> String {
     let join = if discovery.authorization_endpoint.contains('?') {
         '&'
@@ -256,7 +263,16 @@ pub fn authorize_url(
         ("response_type", "code"),
         ("client_id", client_id),
         ("redirect_uri", redirect),
-        ("scope", "openid email profile"),
+        // `groups` only when groups are named: some providers refuse a
+        // scope they don't know.
+        (
+            "scope",
+            if groups {
+                "openid email profile groups"
+            } else {
+                "openid email profile"
+            },
+        ),
         ("state", state),
         ("nonce", nonce),
         ("code_challenge", challenge),
@@ -609,7 +625,7 @@ mod tests {
             ..OidcSettings::default()
         };
         let url = oidc
-            .start(&settings, discovery(), &pending().redirect, now)
+            .start(&settings, discovery(), &pending().redirect, false, now)
             .unwrap();
         assert!(url.starts_with("https://auth.example.com/authorize?response_type=code&client_id=blueteeth&redirect_uri=https%3A%2F%2Fdesk%3A47801%2F"));
         assert!(url.contains("&code_challenge_method=S256"));
@@ -627,7 +643,7 @@ mod tests {
         );
         assert!(oidc.take(state, now).is_none(), "once");
         let url = oidc
-            .start(&settings, discovery(), &pending().redirect, now)
+            .start(&settings, discovery(), &pending().redirect, false, now)
             .unwrap();
         let state = url
             .split('&')

@@ -204,6 +204,7 @@ pub fn sign_in(
     settings: &LdapSettings,
     user: &str,
     password: &str,
+    groups_for_roles: bool,
 ) -> Result<Vec<String>, LdapError> {
     let failed = |why: String| LdapError::Failed(why);
     let (host, port) = server(&settings.url).ok_or_else(|| failed("no ldaps:// address".into()))?;
@@ -223,8 +224,8 @@ pub fn sign_in(
         .map_err(|e| failed(format!("TLS: {e}")))?;
     let mut stream = rustls::StreamOwned::new(tls, tcp);
     let bind = settings.bind_name(user);
-    let search = settings
-        .wants_groups()
+    // Its groups, when "who may sign in" or the roles name any.
+    let search = (settings.wants_groups() || groups_for_roles)
         .then(|| group_search(settings, &bind))
         .flatten();
     talk(&mut stream, &bind, password, search.as_ref())

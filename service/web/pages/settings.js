@@ -158,6 +158,21 @@ function ldapRows(o, p) {
   ];
 }
 
+// Roles (docs/sign-in.md "Roles"): who of those signed in with an account may change what.
+function roleRows(o, p) {
+  const list = (key, id, label, hint) => row({ label, forId: id, hint,
+    control: field({ id, value: (o[key] || []).join(', '), label, width: 300, onCommit: (v) => p({ [key]: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) });
+  const none = !(o.admins || []).length && !(o.operators || []).length;
+  return [
+    h('h3', { class: 'h3' }, 'Roles'),
+    notice(none
+      ? 'Everyone who signs in with an account is an admin. Name admins or operators below, and everyone else who may sign in can only look.'
+      : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. Each role applies from the next sign-in.', 'info'),
+    list('admins', 'r-adm', 'Admins', 'Full control. Accounts (e-mail or user name) and groups as group:name, separated by commas, as in “Who may sign in”; groups work with OpenID Connect and LDAP.'),
+    list('operators', 'r-op', 'Operators', 'Full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, computers or accounts.'),
+  ];
+}
+
 function sectionBody(sec, set) {
   const P = (grp) => (o) => patchSettings({ [grp]: o });
   if (sec === 'general') {
@@ -200,7 +215,8 @@ function sectionBody(sec, set) {
     return [inCluster ? notice('One Home Assistant setup for the whole cluster. One server connects to the broker at a time; if it goes offline, another takes over. Only the CA file is each PC’s own.', 'info') : null, ...[].concat(lock(mqttRows(set)))];
   }
   if (sec === 'access') return lock([...(LAN ? [] : localRows(set.access?.local || {}, (o) => patchSettings({ access: { local: o } }))), ...accessRows(set.access?.oidc || {}, (o) => patchSettings({ access: { oidc: o } })),
-    ...ldapRows(set.access?.ldap || {}, (o) => patchSettings({ access: { ldap: o } }))]);
+    ...ldapRows(set.access?.ldap || {}, (o) => patchSettings({ access: { ldap: o } })),
+    ...roleRows(set.access?.roles || {}, (o) => patchSettings({ access: { roles: o } }))]);
   const a = set.advanced, p = P('advanced');
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
   // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.

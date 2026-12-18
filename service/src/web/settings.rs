@@ -329,6 +329,62 @@ pub struct Access {
     pub oidc: super::oidc::OidcSettings,
     /// LDAP.
     pub ldap: super::ldap::LdapSettings,
+    /// What each account may do once signed in (`docs/sign-in.md`
+    /// "Roles").
+    pub roles: Roles,
+}
+
+/// Who is an admin and who is an operator, by account or `group:<name>`,
+/// as "who may sign in" names them. Anyone else who may sign in only
+/// looks. Both empty: everyone is an admin (as before roles).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Roles {
+    /// Full control.
+    pub admins: Vec<String>,
+    /// Full control of devices: their settings and buttons, pairing and
+    /// forgetting; not nodes, settings, computers or accounts.
+    pub operators: Vec<String>,
+}
+
+impl Roles {
+    /// The role of an account `is_in` says is in a list.
+    #[must_use]
+    pub fn role_for(&self, is_in: &dyn Fn(&[String]) -> bool) -> super::lan::Role {
+        use super::lan::Role;
+        if (self.admins.is_empty() && self.operators.is_empty()) || is_in(&self.admins) {
+            Role::Admin
+        } else if is_in(&self.operators) {
+            Role::Operator
+        } else {
+            Role::ReadOnly
+        }
+    }
+
+    /// Whether either list names a group (`group:<name>`), so a sign-in
+    /// needs the account's groups.
+    #[must_use]
+    pub fn names_groups(&self) -> bool {
+        self.admins
+            .iter()
+            .chain(&self.operators)
+            .any(|a| a.trim().starts_with("group:"))
+    }
+
+    fn check(&self) -> Result<(), SettingsError> {
+        for (field, list) in [
+            ("access.roles.admins", &self.admins),
+            ("access.roles.operators", &self.operators),
+        ] {
+            if list.len() > 64 || list.iter().any(|a| a.trim().is_empty() || a.len() > 256) {
+                return Err(SettingsError::Value {
+                    field: field.into(),
+                    problem: "at most 64 accounts or groups, none empty".into(),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 // =============================================================================
@@ -1231,6 +1287,7 @@ impl Settings {
         self.mqtt.check()?;
         self.access.oidc.check()?;
         self.access.ldap.check()?;
+        self.access.roles.check()?;
         if !crate::updates::url_ok(&a.update_url) {
             return Err(SettingsError::Value {
                 field: "advanced.update_url".into(),
@@ -1700,6 +1757,51 @@ mod tests {
             assert!(config.patch_settings(&patch).is_err(), "{patch}");
         }
         assert_eq!(config, before);
+    }
+
+    #[test]
+    fn roles_come_from_accounts_and_groups() {
+        use crate::web::lan::Role;
+        use crate::web::oidc::allowed;
+        let groups = vec!["family".to_owned()];
+        let none = Roles::default();
+        assert_eq!(
+            none.role_for(&|l| allowed(l, "kid", &[])),
+            Role::Admin,
+            "as before"
+        );
+        assert!(!none.names_groups());
+        let roles = Roles {
+            admins: vec!["me@example.com".into()],
+            operators: vec!["group:family".into()],
+        };
+        assert!(roles.names_groups());
+        assert_eq!(
+            roles.role_for(&|l| allowed(l, "ME@example.com", &[])),
+            Role::Admin
+        );
+        assert_eq!(
+            roles.role_for(&|l| allowed(l, "ana", &groups)),
+            Role::Operator
+        );
+        assert_eq!(
+            roles.role_for(&|l| allowed(l, "guest", &[])),
+            Role::ReadOnly
+        );
+        // An LDAP group by its DN's first value, as "who may sign in" matches it.
+        let dn = "uid=ana,ou=people,dc=example,dc=com";
+        let ldap_groups = vec!["cn=family,ou=groups,dc=example,dc=com".to_owned()];
+        assert_eq!(
+            roles.role_for(&|l| crate::web::ldap::allowed(l, "ana", dn, &ldap_groups)),
+            Role::Operator
+        );
+        let mut config = Config::default();
+        assert!(config
+            .patch_settings(&json!({"access": {"roles": {"admins": [""]}}}))
+            .is_err());
+        assert!(config
+            .patch_settings(&json!({"access": {"roles": {"operators": ["group:family"]}}}))
+            .is_ok());
     }
 
     #[test]

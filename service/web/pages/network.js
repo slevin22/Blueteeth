@@ -163,7 +163,7 @@ function lanPanel(st) {
   const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
     h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, sessions.map((x) => h('tr', null,
-      h('td', { class: 'strong' }, x.agent, x.account ? h('div', { class: 'muted sm' }, x.account) : null),
+      h('td', { class: 'strong' }, x.agent, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role].filter(Boolean).join(' · ')) : null),
       h('td', { class: 'mono' }, x.ip),
       h('td', { class: 'muted' }, when(x.signed_in)),
       h('td', { class: 'muted' }, when(x.last_seen)),
