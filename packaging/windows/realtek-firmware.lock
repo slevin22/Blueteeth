@@ -1,0 +1,21 @@
+; Realtek's firmware for the RTL8761B family (USB ID 2C0A:8761 and others),
+; bundled with the software node in the Windows installer (docs/packaging.md,
+; docs/pc-adapter-plan.md). build-release.ps1 downloads each file from
+; linux-firmware at `commit`, unmodified and under its published name, and
+; refuses to build unless every SHA-256 matches. Realtek's licence allows
+; redistribution in binary form only, without modification, with its notice
+; (shipped as the licence file below); no reverse engineering.
+; To move to another version, change every line together: the commit, each
+; file's hash (Get-FileHash on the downloaded file) and the firmware version
+; (bytes 8 to 11 of the _fw file, little-endian).
+[realtek-firmware]
+commit=1de22a39246513ce431de0971a6376093a94c5c1
+base=https://gitlab.com/kernel-firmware/linux-firmware/-/raw
+version=0xDFC6D922
+source=https://gitlab.com/kernel-firmware/linux-firmware/-/tree/1de22a39246513ce431de0971a6376093a94c5c1/rtl_bt
+fw=rtl_bt/rtl8761bu_fw.bin
+fw_sha256=1d7a9597349ad89344fa16c1913d3e39e9a12e966e417ca16871bc79bbe59edb
+config=rtl_bt/rtl8761bu_config.bin
+config_sha256=6c28a3f07c6a30ed208c4b64862a23f02b7d93543ea980edd24df16bab45095f
+licence=LICENCE.rtlwifi_firmware.txt
+licence_sha256=a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e

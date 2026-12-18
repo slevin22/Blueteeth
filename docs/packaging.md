@@ -144,6 +144,26 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
 
 **Linux:** a systemd system unit since 0.3.1 (below), as the Windows service.
 
+### The software node (2026-12-17)
+
+`build-release.ps1` builds `blueteeth-pc` (the tunnel variant, `firmware/pc`, BTstack from the
+Pico SDK 2.2.0) and stages it in `software-node\` with Realtek's two firmware files for the
+RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder to
+`{app}\software-node`. `-SkipSoftwareNode` leaves it out.
+
+- **Realtek's files** are pinned in `packaging/windows/realtek-firmware.lock` (linux-firmware
+  commit, each file's SHA-256, the firmware version): downloaded once into
+  `~/.cache/blueteeth/downloads/`, checked every build, shipped unmodified under their published
+  names (the node reads them so). Realtek's licence (`LICENCE.rtlwifi_firmware.txt` at that commit,
+  also pinned): redistribution in binary form only, without modification, with its notice; no
+  endorsement; no reverse engineering; its patent licence covers use with an OSI-approved
+  operating system only.
+- **BTstack** allows personal, non-commercial use only (its clause 4), so the software node does
+  too; `LICENSE-EXCEPTION.txt` lets it be combined with Blueteeth. Its notice and Realtek's are in
+  `software-node\THIRD-PARTY-LICENSES.txt` and on the installer's licence page.
+- Not yet: switching the adapter to WinUSB, and writing `adapters.toml` (a window page, planned:
+  `docs/pc-adapter-plan.md` §12).
+
 ## Linux: one .deb, one .rpm
 
 Built by `packaging/linux/build-packages.sh` inside containers: the `.deb` on Ubuntu 24.04 LTS

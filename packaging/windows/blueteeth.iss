@@ -93,6 +93,9 @@ Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE-EXCEPTION.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\firmware\*"; DestDir: "{app}\firmware"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; The software node (a PC's own Bluetooth adapter as a node): blueteeth-pc,
+; Realtek's firmware files unmodified, and their licences (non-commercial use).
+Source: "{#StageDir}\software-node\*"; DestDir: "{app}\software-node"; Flags: ignoreversion skipifsourcedoesntexist
 #ifdef UsbipSetup
 ; usbip-win2's signed setup, unchanged; only extracted when it is run.
 Source: "{#UsbipSetup}"; DestDir: "{tmp}"; DestName: "usbip-win2-setup.exe"; Flags: dontcopy nocompression

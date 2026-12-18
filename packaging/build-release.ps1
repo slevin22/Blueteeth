@@ -24,6 +24,10 @@ Don't build firmware (the installer then has none, unless -FirmwareFrom).
 A folder of firmware images built before (an earlier output's firmware\), used
 as they are instead of building them.
 
+.PARAMETER SkipSoftwareNode
+Don't build the software node (blueteeth-pc, a PC's own Bluetooth adapter as a
+node) or fetch Realtek's firmware for it; the installer then has none.
+
 .PARAMETER SkipInstaller
 Don't build the installer.
 
@@ -37,6 +41,7 @@ param(
     [string]$IdfPath,
     [switch]$SkipFirmware,
     [string]$FirmwareFrom,
+    [switch]$SkipSoftwareNode,
     [switch]$SkipInstaller
 )
 
@@ -136,6 +141,38 @@ function Get-UsbipSetup($Lock) {
     $why = Test-UsbipSetup $file $Lock
     if ($why) { throw "$file isn't the pinned usbip-win2 setup: $why (delete it to download it again)" }
     $file
+}
+
+# Realtek's firmware for the software node, as pinned in realtek-firmware.lock.
+function Read-RealtekLock {
+    $lock = @{}
+    foreach ($line in Get-Content (Join-Path $Repo 'packaging\windows\realtek-firmware.lock')) {
+        if ($line -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') { $lock[$Matches[1]] = $Matches[2] }
+    }
+    foreach ($key in 'commit', 'base', 'version', 'source', 'fw', 'fw_sha256', 'config', 'config_sha256', 'licence', 'licence_sha256') {
+        if (-not $lock[$key]) { throw "realtek-firmware.lock has no $key" }
+    }
+    $lock
+}
+
+# Each pinned file, downloaded once into the cache and checked every time:
+# returns the local paths of the firmware, config and licence files.
+function Get-RealtekFiles($Lock) {
+    $dir = Join-Path $env:USERPROFILE ".cache\blueteeth\downloads\realtek-$($Lock.commit.Substring(0, 12))"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $paths = @()
+    foreach ($key in 'fw', 'config', 'licence') {
+        $file = Join-Path $dir ([System.IO.Path]::GetFileName($Lock[$key]))
+        if (-not (Test-Path $file)) {
+            Write-Host "downloading $($Lock[$key]) from linux-firmware..."
+            Invoke-WebRequest -UseBasicParsing "$($Lock.base)/$($Lock.commit)/$($Lock[$key])" -OutFile "$file.partial"
+            Move-Item -Force "$file.partial" $file
+        }
+        $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+        if ($hash -ne $Lock["$($key)_sha256"]) { throw "$file isn't the pinned $($Lock[$key]) (SHA-256 $hash; delete it to download it again)" }
+        $paths += $file
+    }
+    $paths
 }
 
 # --- Versions -------------------------------------------------------------------
@@ -290,6 +327,52 @@ if ($FirmwareFrom) {
     }
 }
 
+# --- Software node (a PC's own adapter) --------------------------------------------
+# blueteeth-pc, the tunnel variant, with BTstack from the Pico SDK; Realtek's
+# firmware files beside it, unmodified; their licences in its folder.
+$SoftwareNotice = $null
+if ($SkipSoftwareNode) {
+    $Results['software node'] = 'skipped'
+} else {
+    $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
+    $btstack = Join-Path $sdk 'lib\btstack'
+    if (-not (Test-Path (Join-Path $btstack 'LICENSE'))) { throw "BTstack not found at $btstack (set PICO_SDK_PATH)" }
+    $build = Join-Path $OutDir 'software-node-build'
+    $log = Join-Path $Logs 'software-node.log'
+    Write-Host 'building the software node...'
+    $ok = (Invoke-Logged $log $Repo 'cmake' @('-S', 'firmware\pc', '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+            "-DBTSTACK_ROOT=$btstack", '-DBLUETEETH_PC_TUNNEL=ON')) -and
+          (Invoke-Logged $log $Repo 'cmake' @('--build', $build, '--config', 'Release', '--target', 'blueteeth-pc'))
+    $exe = Join-Path $build 'Release\blueteeth-pc.exe'
+    if (-not $ok -or -not (Test-Path $exe)) { throw "the software node didn't build; see $log" }
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
+    if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "blueteeth-pc contains this PC's folder names" }
+    $dest = Join-Path $Stage 'software-node'
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    Copy-Item $exe $dest
+    $lock = Read-RealtekLock
+    $fw, $config, $licence = Get-RealtekFiles $lock
+    Copy-Item $fw, $config $dest
+    $SoftwareNotice = @(
+        'The software node (software-node\blueteeth-pc.exe) runs a PC''s own Bluetooth adapter as a',
+        'Blueteeth node. It is built with BTstack, by BlueKitchen GmbH, which is licensed for',
+        'personal, non-commercial use only (clause 4 below): so is the software node. Blueteeth''s',
+        'other parts are not limited this way.',
+        '',
+        "Realtek's firmware for the adapter ($([System.IO.Path]::GetFileName($fw)), $([System.IO.Path]::GetFileName($config)),",
+        "version $($lock.version)) is included unmodified from linux-firmware: $($lock.source)",
+        'It is under Realtek''s licence, reproduced below: redistribution in binary form only, without',
+        'modification; no reverse engineering.',
+        '',
+        ('=' * 78), 'BTstack', ('=' * 78), '',
+        [System.IO.File]::ReadAllText((Join-Path $btstack 'LICENSE')),
+        '', ('=' * 78), 'Realtek Bluetooth firmware', ('=' * 78), '',
+        [System.IO.File]::ReadAllText($licence)
+    ) -join "`r`n"
+    Set-Content -Encoding utf8 (Join-Path $dest 'THIRD-PARTY-LICENSES.txt') $SoftwareNotice
+    $Results['software node'] = "ok: Realtek firmware $($lock.version), SHA-256 match"
+}
+
 # --- Installer ------------------------------------------------------------------------
 $Setup = $null
 if ($SkipInstaller) {
@@ -316,6 +399,7 @@ if ($SkipInstaller) {
         New-Item -ItemType Directory -Force (Join-Path $Stage 'usbip-win2') | Out-Null
         Set-Content -Encoding utf8 (Join-Path $Stage 'usbip-win2\NOTICE.txt') $notice
         $shown = (Get-Content -Raw (Join-Path $Stage 'LICENSE-EXCEPTION.txt')) + "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + (Get-Content -Raw (Join-Path $Stage 'LICENSE.txt')) + "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + $notice
+        if ($SoftwareNotice) { $shown += "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + $SoftwareNotice }
         Set-Content -Encoding utf8 (Join-Path $Stage 'LICENSE-installer.txt') $shown
 
         # The installer's usbip-win2 logic, unit-tested (installs nothing).

@@ -77,18 +77,15 @@ too briefly to reconnect reliably through this adapter.
 2. Switch the adapter to the WinUSB driver: run [Zadig](https://zadig.akeo.ie), pick
    **Options → List All Devices**, choose the device whose USB ID reads `2C0A 8761` (check it:
    changing the wrong device can stop it working), choose **WinUSB** and **Replace Driver**.
-3. Get Realtek's two firmware files from the
-   [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/rtl_bt)
-   collection: `rtl_bt/rtl8761bu_fw.bin` and `rtl_bt/rtl8761bu_config.bin`. Rename them to
-   `rtl8761bu_fw` and `rtl8761bu_config` and put them in one folder. They aren't included with
-   Blueteeth. Our tests used firmware version 0x09A98A6B (linux-firmware commit `45dc5f0b8e2f`);
-   the current file is 0xDFC6D922, which some report causes frequent reconnects with Xbox
-   controllers. Neither was clearly better in our tests.
-4. Build the software node. It isn't in the installer yet: its Bluetooth library (BTstack) is
-   licensed for non-commercial use only, and shipping a built copy hasn't been decided. Build it
-   from `firmware/pc` with the Visual Studio build tools and BTstack at the Pico SDK 2.2.0 commit,
-   with `-DBLUETEETH_PC_TUNNEL=ON`; the commands are in `firmware/pc/README.md`. Run
-   `blueteeth-pc` with no options: it lists the adapters it can use, with each one's device path.
+3. The software node and Realtek's firmware for the adapter come with the installer, in the
+   `software-node` folder where Blueteeth is installed: `blueteeth-pc.exe`, `rtl8761bu_fw.bin` and
+   `rtl8761bu_config.bin` (firmware version 0xDFC6D922, unmodified from linux-firmware commit
+   `1de22a39`). The software node is for personal, non-commercial use only (see Licence). Our tests
+   also tried the older 0x09A98A6B (commit `45dc5f0b8e2f`); neither was clearly better.
+4. Building it yourself instead: from `firmware/pc` with the Visual Studio build tools and BTstack
+   at the Pico SDK 2.2.0 commit, with `-DBLUETEETH_PC_TUNNEL=ON`; the commands are in
+   `firmware/pc/README.md`. Run `blueteeth-pc` with no options: it lists the adapters it can use,
+   with each one's device path.
 5. Add the adapter to `adapters.toml`, beside the service's `config.toml`, and restart the
    service. The file is read only when the service starts, and a misspelt key stops every adapter
    from starting.
@@ -232,7 +229,12 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 Blueteeth is licensed under the [GNU General Public License, version 3](LICENSE), with an
 [additional permission](LICENSE-EXCEPTION.txt) that lets the node firmware be combined with the
 Bluetooth and Wi-Fi libraries it needs. One of them, BTstack, is free for **non-commercial use
-only** on ESP32 boards (`docs/esp32.md`). Version 0.1.0 was released under the MIT licence.
+only** except on Raspberry Pi's chips. So the ESP32 firmware (`docs/esp32.md`) and the software
+node (`blueteeth-pc`, a PC's own adapter as a node) are for **personal, non-commercial use only**;
+the Pico firmware isn't limited this way. The software node loads Realtek's firmware onto its
+adapter: it's shipped unmodified from linux-firmware under Realtek's licence (redistribution in
+binary form only, with its notice; no reverse engineering; its patent licence covers only use with
+an open-source operating system). Version 0.1.0 was released under the MIT licence.
 
 Third-party licences are listed with
 each release. The Windows installer bundles usbip-win2, which is BSD 2-Clause licensed; its
