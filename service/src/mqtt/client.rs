@@ -679,6 +679,7 @@ impl Session {
             }
         }
         let mut listed = HashSet::new();
+        let plays_on_choices = snap.plays_on_choices();
         for device in &snap.devices {
             listed.insert(device.id.clone());
             let signal = self.tracker.signal(&device.id, device.signal, now);
@@ -687,7 +688,8 @@ impl Session {
                 &topics::device_json(device, signal),
             );
             if discovery {
-                for (topic, config) in discovery::device(&topics, hub_id, device) {
+                for (topic, config) in discovery::device(&topics, hub_id, device, &plays_on_choices)
+                {
                     self.state(&topic, &config);
                 }
             }
@@ -987,6 +989,9 @@ mod tests {
         }
         fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
             self.actions.pair(address, node)
+        }
+        fn patch_device(&self, address: &str, patch: &Value) -> Result<String, String> {
+            self.actions.patch_device(address, patch)
         }
     }
 

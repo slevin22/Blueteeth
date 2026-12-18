@@ -304,6 +304,52 @@ impl Shared {
         self.model.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Changes a device's settings (`patch`, as the window's
+    /// `PATCH /api/v1/devices/<address>` takes it), saves them and applies
+    /// them at once. `who` names the asker in the log ("window", "mqtt").
+    /// The answer: `{"device", "applies"}`.
+    ///
+    /// # Errors
+    /// The HTTP status and why: 400 for a setting refused, 500 if the
+    /// settings can't be saved.
+    pub fn patch_device(
+        &self,
+        address: &str,
+        patch: &serde_json::Value,
+        who: &str,
+    ) -> Result<serde_json::Value, (u16, String)> {
+        let mut config = self.config();
+        let mut next = config.clone();
+        let applies = match next.patch_device(address, patch) {
+            Ok((_, applies)) => applies,
+            Err(e) => return Err((400, e.to_string())),
+        };
+        if let Some(path) = &self.config_path {
+            if let Err(e) = next.save(path) {
+                log::warn!("{who}: can't save {}: {e}", path.display());
+                return Err((500, format!("couldn't save the settings: {e}")));
+            }
+        }
+        *config = next;
+        self.player_rules_changed(&config);
+        let keys: Vec<&str> = patch
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        log::info!("{who}: settings of {address} changed ({})", keys.join(", "));
+        // Connected devices whose presentation changed are rebuilt now.
+        self.presentation_changed();
+        let device =
+            self.model()
+                .device_json_by_address(address, &config, std::time::Instant::now());
+        drop(config);
+        if patch.get("handoff").is_some() {
+            // Its own choice for moving mid-session goes to the nodes.
+            self.handoff_choices_changed();
+        }
+        Ok(serde_json::json!({ "device": device, "applies": applies }))
+    }
+
     /// Removes a node that is gone for good (a software node whose adapter
     /// went back to Windows): off the Nodes page here, and out of the
     /// cluster's list of nodes, so no server lists it offline.

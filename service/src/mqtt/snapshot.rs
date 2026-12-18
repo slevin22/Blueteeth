@@ -5,8 +5,9 @@
 //! Words follow the window's glossary (gui-plan §3.1): a node's room is its
 //! name; a node that can't be reached is "Offline: not plugged in" or
 //! "Offline: no Wi-Fi"; a paired device that isn't connected is asleep;
-//! "Classic Bluetooth" and "Bluetooth LE"; a device plays on **This PC** or
-//! another computer.
+//! "Classic Bluetooth" and "Bluetooth LE"; a device plays on a computer
+//! named by its own name (its hostname unless it was given another), never
+//! "This PC": Home Assistant isn't on any one of them.
 
 // =============================================================================
 // Imports
@@ -23,8 +24,11 @@ use crate::web::Shared;
 // Constants
 // =============================================================================
 
-/// What this computer is called when it has no name of its own.
-pub const THIS_PC: &str = "This PC";
+/// The player choices, as Home Assistant's Player select shows them.
+pub const PLAYER_CHOICES: &[&str] = &["Auto", "1", "2", "3", "4", "5", "6", "7", "8"];
+
+/// What "Default" is called in the Plays on select: `Default (<name>)`.
+const DEFAULT_WORD: &str = "Default";
 
 /// Device kinds a "Pair a device" from MQTT may pair, as the BOOTSEL button
 /// does (`protocol/tunnel.md` §17): input devices only.
@@ -80,8 +84,13 @@ pub struct DeviceView {
     pub battery: Option<u64>,
     /// Its player number.
     pub player: Option<u64>,
-    /// The computer it plays on: "This PC" or another computer's name.
+    /// The computer it plays on now, by name, while connected.
     pub plays_on: Option<String>,
+    /// Its Player setting: "Auto" or "1" to "8" ([`PLAYER_CHOICES`]).
+    pub player_choice: String,
+    /// Its Plays on setting, as the select shows it: a computer's name, or
+    /// "Default (<name>)".
+    pub plays_on_choice: String,
     /// The server it connects through: the one holding its node, while
     /// connected.
     pub server: Option<String>,
@@ -92,6 +101,11 @@ pub struct DeviceView {
 pub struct Snapshot {
     /// This computer's name.
     pub computer: String,
+    /// The computers a device can play on, as (setting value, name): this
+    /// one first (`this`), then the joined ones (their ids).
+    pub computers: Vec<(String, String)>,
+    /// The Plays on select's "Default (<name>)" choice.
+    pub default_choice: String,
     /// The nodes.
     pub nodes: Vec<NodeView>,
     /// The devices.
@@ -119,8 +133,11 @@ pub fn read_state(shared: &Shared) -> Value {
     let mut state = shared.model().state_json(&config, &json!({}), now);
     shared.decorate_state(&mut state, &config, now);
     let port = config.settings.network.port;
+    let default = config.settings.computers.default.clone();
     drop(config);
     shared.decorate_computers(&mut state, port, now);
+    // Where "Default" plays (`this` or a joined computer's id).
+    state["computers"]["default"] = json!(default);
     state
 }
 
@@ -132,8 +149,28 @@ impl Snapshot {
         let computer = state["computers"]["this"]["name"]
             .as_str()
             .filter(|n| !n.is_empty())
-            .unwrap_or(THIS_PC)
-            .to_owned();
+            .map_or_else(crate::computers::host_name, str::to_owned);
+        let mut computers = vec![("this".to_owned(), computer.clone())];
+        for c in state["computers"]["joined"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            if let (Some(id), Some(name)) = (c["id"].as_str(), c["name"].as_str()) {
+                let name = if name.is_empty() { id } else { name };
+                computers.push((id.to_owned(), name.to_owned()));
+            }
+        }
+        let name_of = |id: &str| {
+            computers
+                .iter()
+                .find(|(i, _)| i == id)
+                .map_or_else(|| "a removed computer".to_owned(), |(_, n)| n.clone())
+        };
+        let default_choice = format!(
+            "{DEFAULT_WORD} ({})",
+            name_of(state["computers"]["default"].as_str().unwrap_or("this"))
+        );
         let all_nodes = state["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let server_of = |n: &Value| text(&n["held_by"]["name"]).unwrap_or_else(|| computer.clone());
         let room_of = |serial: &str| {
@@ -173,11 +210,20 @@ impl Snapshot {
                     .or_else(|| text(&d["name"]))
                     .unwrap_or_else(|| "Device".into());
                 let plays_on = connected.then(|| match d["plays_on"].as_str() {
-                    None => THIS_PC.to_owned(),
+                    None => computer.clone(),
                     Some(_) => {
                         text(&d["plays_on_name"]).unwrap_or_else(|| "another computer".into())
                     }
                 });
+                let settings = &d["settings"];
+                let player_choice = match settings["player"].as_str() {
+                    Some(p) if PLAYER_CHOICES[1..].contains(&p) => p.to_owned(),
+                    _ => PLAYER_CHOICES[0].to_owned(),
+                };
+                let plays_on_choice = match settings["computer"].as_str() {
+                    None | Some("" | "default") => default_choice.clone(),
+                    Some(id) => name_of(id),
+                };
                 Some(DeviceView {
                     id: ids.device_id(&address),
                     model: text(&d["family"])
@@ -197,6 +243,8 @@ impl Snapshot {
                     battery: d["battery"].as_u64().filter(|_| connected),
                     player: d["player_slot"].as_u64().filter(|&s| s > 0),
                     plays_on,
+                    player_choice,
+                    plays_on_choice,
                     connected,
                     name,
                     address,
@@ -221,6 +269,8 @@ impl Snapshot {
             .collect();
         Self {
             computer,
+            computers,
+            default_choice,
             nodes,
             devices,
             looking,
@@ -239,6 +289,31 @@ impl Snapshot {
     #[must_use]
     pub fn device(&self, id: &str) -> Option<&DeviceView> {
         self.devices.iter().find(|d| d.id == id)
+    }
+
+    /// The Plays on select's choices: "Default (<name>)", then each
+    /// computer's name.
+    #[must_use]
+    pub fn plays_on_choices(&self) -> Vec<String> {
+        let mut choices = vec![self.default_choice.clone()];
+        for (_, name) in &self.computers {
+            if !choices.contains(name) {
+                choices.push(name.clone());
+            }
+        }
+        choices
+    }
+
+    /// The device setting (`computer`) for a Plays on choice, if it's one.
+    #[must_use]
+    pub fn plays_on_setting(&self, choice: &str) -> Option<String> {
+        if choice == self.default_choice || choice == DEFAULT_WORD {
+            return Some("default".into());
+        }
+        self.computers
+            .iter()
+            .find(|(_, name)| name == choice)
+            .map(|(id, _)| id.clone())
     }
 }
 
@@ -350,7 +425,7 @@ pub(crate) mod tests {
             (pad.signal, pad.battery, pad.player),
             (Some(-52), Some(80), Some(1))
         );
-        assert_eq!(pad.plays_on.as_deref(), Some(THIS_PC));
+        assert_eq!(pad.plays_on.as_deref(), Some("GAMING-PC"));
 
         let keyboard = &snap.devices[1];
         assert!(!keyboard.connected);

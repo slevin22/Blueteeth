@@ -136,6 +136,19 @@ impl Topics {
         format!("{}/device/{id}/command", self.base)
     }
 
+    /// `<base>/device/<id>/player/set`: `Auto` or `1` to `8`.
+    #[must_use]
+    pub fn device_player_set(&self, id: &str) -> String {
+        format!("{}/device/{id}/player/set", self.base)
+    }
+
+    /// `<base>/device/<id>/plays_on/set`: a computer's name, or
+    /// `Default (<name>)`.
+    #[must_use]
+    pub fn device_plays_on_set(&self, id: &str) -> String {
+        format!("{}/device/{id}/plays_on/set", self.base)
+    }
+
     /// `<base>/pairing/command`: `start` or `stop`.
     #[must_use]
     pub fn pairing_command(&self) -> String {
@@ -149,6 +162,8 @@ impl Topics {
             format!("{}/node/+/bluetooth/set", self.base),
             format!("{}/node/+/command", self.base),
             format!("{}/device/+/command", self.base),
+            format!("{}/device/+/player/set", self.base),
+            format!("{}/device/+/plays_on/set", self.base),
             self.pairing_command(),
         ]
     }
@@ -227,6 +242,8 @@ pub fn device_json(device: &DeviceView, signal: Option<i64>) -> Value {
         "battery": device.battery,
         "player": device.player,
         "plays_on": device.plays_on,
+        "player_choice": device.player_choice,
+        "plays_on_choice": device.plays_on_choice,
         "server": device.server,
         "bluetooth": device.bluetooth,
     })
@@ -324,7 +341,15 @@ mod tests {
         );
         assert_eq!(t.pairing_command(), "home/blueteeth/pairing/command");
         assert_eq!(t.prefix(), "homeassistant");
-        assert_eq!(t.command_filters().len(), 4);
+        assert_eq!(t.command_filters().len(), 6);
+        assert_eq!(
+            t.device_player_set("ab12"),
+            "home/blueteeth/device/ab12/player/set"
+        );
+        assert_eq!(
+            t.device_plays_on_set("ab12"),
+            "home/blueteeth/device/ab12/plays_on/set"
+        );
         assert_eq!(
             t.device_state_id("home/blueteeth/device/ab12/state"),
             Some("ab12")
@@ -360,7 +385,10 @@ mod tests {
         let pad = device_json(&snap.devices[0], Some(-52));
         assert_eq!(pad["state"], "connected");
         assert_eq!(pad["room"], "Living room");
-        assert_eq!(pad["plays_on"], "This PC");
+        // The computer's own name, never "This PC".
+        assert_eq!(pad["plays_on"], "GAMING-PC");
+        assert_eq!(pad["plays_on_choice"], "Default (GAMING-PC)");
+        assert_eq!(pad["player_choice"], "Auto");
         assert_eq!(pad["bluetooth"], "Classic Bluetooth");
         let asleep = device_json(&snap.devices[1], None);
         assert_eq!(asleep["state"], "asleep");

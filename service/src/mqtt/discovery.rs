@@ -9,8 +9,9 @@
 //!   status, room, link, firmware, devices connected, the Bluetooth switch,
 //!   and buttons Restart, Identify and Pair a device here.
 //! - **Each device** (by the name the window shows): connected, state,
-//!   room, signal, battery, player, plays on, and buttons Reconnect,
-//!   Reconnect Bluetooth and Forget.
+//!   room, signal, battery, player now, playing on now, the selects Player
+//!   and Plays on (its settings, changed from Home Assistant as in the
+//!   window), and buttons Reconnect, Reconnect Bluetooth and Forget.
 //!
 //! Restart and Forget are buttons, never switches: each press sends its own
 //! word (`restart`, `forget`), which nothing else sends. Every entity is
@@ -24,7 +25,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::snapshot::{DeviceView, NodeView};
+use super::snapshot::{DeviceView, NodeView, PLAYER_CHOICES};
 use super::topics::{Topics, OFFLINE, ONLINE};
 
 // =============================================================================
@@ -74,6 +75,8 @@ pub const DEVICE_ENTITIES: &[(&str, &str)] = &[
     ("sensor", "battery"),
     ("sensor", "player"),
     ("sensor", "plays_on"),
+    ("select", "player_choice"),
+    ("select", "plays_on_choice"),
     ("sensor", "server"),
     ("button", "reconnect"),
     ("button", "reconnect_bluetooth"),
@@ -282,7 +285,12 @@ pub fn node(topics: &Topics, hub_id: &str, node: &NodeView) -> Vec<(String, Valu
 
 /// A device's configs.
 #[must_use]
-pub fn device(topics: &Topics, hub_id: &str, device: &DeviceView) -> Vec<(String, Value)> {
+pub fn device(
+    topics: &Topics,
+    hub_id: &str,
+    device: &DeviceView,
+    plays_on_choices: &[String],
+) -> Vec<(String, Value)> {
     let object = device_object(&device.id);
     let mut ha_device = json!({
         "identifiers": [object],
@@ -342,12 +350,36 @@ pub fn device(topics: &Topics, hub_id: &str, device: &DeviceView) -> Vec<(String
         (
             "sensor",
             "player",
-            sensor("Player", "player", "mdi:numeric"),
+            sensor("Player now", "player", "mdi:numeric"),
         ),
         (
             "sensor",
             "plays_on",
-            sensor("Plays on", "plays_on", "mdi:monitor"),
+            sensor("Playing on now", "plays_on", "mdi:monitor"),
+        ),
+        (
+            "select",
+            "player_choice",
+            json!({
+                "name": "Player",
+                "state_topic": state,
+                "value_template": "{{ value_json.player_choice }}",
+                "command_topic": topics.device_player_set(&device.id),
+                "options": PLAYER_CHOICES,
+                "icon": "mdi:numeric",
+            }),
+        ),
+        (
+            "select",
+            "plays_on_choice",
+            json!({
+                "name": "Plays on",
+                "state_topic": state,
+                "value_template": "{{ value_json.plays_on_choice }}",
+                "command_topic": topics.device_plays_on_set(&device.id),
+                "options": plays_on_choices,
+                "icon": "mdi:monitor",
+            }),
         ),
         (
             "sensor",
@@ -466,8 +498,24 @@ mod tests {
     fn a_device_has_sensors_and_buttons_and_no_address() {
         let snap = Snapshot::from_state(&state(), &key());
         let pad = &snap.devices[0];
-        let configs = device(&topics(), "hub1", pad);
+        let configs = device(&topics(), "hub1", pad, &snap.plays_on_choices());
         assert_eq!(configs.len(), DEVICE_ENTITIES.len());
+        let player = by_key(&configs, "/player_choice/config");
+        assert!(player["command_topic"]
+            .as_str()
+            .unwrap()
+            .ends_with("/player/set"));
+        assert_eq!(player["options"][0], "Auto");
+        let plays_on = by_key(&configs, "/plays_on_choice/config");
+        assert_eq!(
+            plays_on["options"],
+            json!(["Default (GAMING-PC)", "GAMING-PC"])
+        );
+        assert_eq!(
+            plays_on["value_template"],
+            "{{ value_json.plays_on_choice }}"
+        );
+        assert!(!serde_json::to_string(&configs).unwrap().contains("This PC"));
         let object = format!("roamba_device_{}", pad.id);
         assert_eq!(
             configs.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),

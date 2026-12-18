@@ -1398,30 +1398,10 @@ impl Window {
             Ok(patch) => patch,
             Err(answer) => return answer,
         };
-        let mut config = self.shared.config();
-        let mut next = config.clone();
-        let applies = match next.patch_device(address, &patch) {
-            Ok((_, applies)) => applies,
-            Err(e) => return error(400, &e.to_string()),
-        };
-        if let Err(answer) = self.save(&next) {
-            return answer;
+        match self.shared.patch_device(address, &patch, "window") {
+            Ok(answer) => ok(&answer),
+            Err((status, why)) => error(status, &why),
         }
-        *config = next;
-        self.shared.player_rules_changed(&config);
-        info!("window: settings of {address} changed ({})", keys(&patch));
-        // Connected devices whose presentation changed are rebuilt now.
-        self.shared.presentation_changed();
-        let device = self
-            .shared
-            .model()
-            .device_json_by_address(address, &config, Instant::now());
-        drop(config);
-        if patch.get("handoff").is_some() {
-            // Its own choice for moving mid-session goes to the nodes.
-            self.shared.handoff_choices_changed();
-        }
-        ok(&json!({ "device": device, "applies": applies }))
     }
 
     fn patch_settings(&self, body: &[u8], asker: &Asker) -> Answer {

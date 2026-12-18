@@ -38,7 +38,7 @@ and watch with `mosquitto_sub -v -t 'blueteeth/#' -t 'homeassistant/#'`.
 | `<base>/status` | yes; also the last will | `online` / `offline` |
 | `<base>/state` | yes | `{"computer", "looking", "pairing", "nodes", "nodes_online", "devices_connected"}` |
 | `<base>/node/<serial>/state` | yes | `{"online", "status": "Online" or "Offline: no Wi-Fi", "offline_reason", "room", "firmware", "link": "USB"/"Wi-Fi", "devices", "bluetooth": true/false/null}` |
-| `<base>/device/<id>/state` | yes | `{"name", "connected", "state": "connected"/"asleep", "room", "signal" (dBm), "battery" (%), "player", "plays_on": "This PC" or a computer's name, "bluetooth": "Classic Bluetooth"/"Bluetooth LE"}` |
+| `<base>/device/<id>/state` | yes | `{"name", "connected", "state": "connected"/"asleep", "room", "signal" (dBm), "battery" (%), "player" (now), "plays_on" (the computer it plays on now, by its name: its hostname unless it was named otherwise, never "This PC"), "player_choice": "Auto" or "1"…"8" (its Player setting), "plays_on_choice": a computer's name or "Default (<name>)" (its Plays on setting), "bluetooth": "Classic Bluetooth"/"Bluetooth LE"}` |
 | `<base>/result` | no | `{"topic", "ok", "message"}`: what the last command did |
 
 Values that aren't known are `null`. State is read once a second and only changes are sent. A
@@ -59,6 +59,8 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 | `<base>/device/<id>/command` | `reconnect` | Unplugs it and plugs it in again, in Windows |
 | | `reconnect_bluetooth` | Its node drops the Bluetooth link so it connects again |
 | | `forget` | Unpairs it on every node, and removes it from Home Assistant |
+| `<base>/device/<id>/player/set` | `Auto`, `1` … `8` | Sets its Player, as the window does |
+| `<base>/device/<id>/plays_on/set` | a computer's name, or `Default (<name>)` | Sets where it plays, as the window does |
 | `<base>/pairing/command` | `start` | Looks for devices in every room and pairs the first one in pairing mode |
 | | `stop` | Stops looking |
 
@@ -83,7 +85,7 @@ All entities are available while `<base>/status` is `online`.
 |---|---|
 | Blueteeth (one name whichever server is connected) | Looking for devices (binary sensor); Connected through (sensor: the server connected to the broker); Pair a device, Stop pairing (buttons) |
 | <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected, Server (sensors: Server is the one holding it); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
-| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player, Plays on, Server (sensors: Server is the one it connects through); Reconnect, Reconnect Bluetooth, Forget (buttons) |
+| each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player now, Playing on now, Server (sensors: Server is the one it connects through); Player and Plays on (selects: its settings, changed from Home Assistant as in the window; Plays on lists every computer of the cluster by name); Reconnect, Reconnect Bluetooth, Forget (buttons) |
 
 Discovery configs are retained under `<prefix>/<component>/blueteeth_<hub|node|device>_<id>/<entity>/config`.
 A forgotten device's configs and state are cleared (empty retained messages). Devices forgotten

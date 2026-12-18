@@ -9,6 +9,8 @@
 //! | `<base>/device/<id>/command` | `reconnect` | unplugs and plugs it in again, in Windows |
 //! | | `reconnect_bluetooth` | its node drops the Bluetooth link so it connects again |
 //! | | `forget` | unpairs it everywhere |
+//! | `<base>/device/<id>/player/set` | `Auto` / `1` … `8` | its Player setting |
+//! | `<base>/device/<id>/plays_on/set` | a computer's name / `Default (<name>)` | its Plays on setting |
 //! | `<base>/pairing/command` | `start` / `stop` | pairs the first device in pairing mode any room finds / stops |
 //!
 //! Each runs through the same code and checks as the window's API
@@ -38,6 +40,10 @@ use crate::web::Shared;
 /// Longest command payload read.
 const MAX_PAYLOAD: usize = 64;
 
+/// Longest Plays on choice read: "Default (" and a computer's name of up to
+/// 63 characters (a hostname's longest) and ")", with room to spare.
+const MAX_CHOICE: usize = 128;
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -64,6 +70,20 @@ pub enum Command {
     ReconnectBluetooth(String),
     /// Forget a device.
     Forget(String),
+    /// Set a device's Player: "Auto" or "1" to "8".
+    SetPlayer {
+        /// The device.
+        id: String,
+        /// The choice, as the select sends it.
+        choice: String,
+    },
+    /// Set where a device plays: a computer's name, or "Default (…)".
+    SetPlaysOn {
+        /// The device.
+        id: String,
+        /// The choice, as the select sends it.
+        choice: String,
+    },
     /// Pair the first device in pairing mode any node finds.
     PairStart,
     /// Stop looking for devices.
@@ -138,6 +158,11 @@ pub trait Actions {
     /// # Errors
     /// The window's refusal.
     fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String>;
+    /// `PATCH /api/v1/devices/<address>` with `patch`.
+    ///
+    /// # Errors
+    /// The window's refusal.
+    fn patch_device(&self, address: &str, patch: &Value) -> Result<String, String>;
 }
 
 // =============================================================================
@@ -163,11 +188,33 @@ pub fn parse(
         ["node", serial, "bluetooth", "set"] if valid_id(serial) => Kind::Bluetooth(serial),
         ["node", serial, "command"] if valid_id(serial) => Kind::Node(serial),
         ["device", id, "command"] if valid_id(id) => Kind::Device(id),
+        ["device", id, "player", "set"] if valid_id(id) => Kind::Player(id),
+        ["device", id, "plays_on", "set"] if valid_id(id) => Kind::PlaysOn(id),
         ["pairing", "command"] => Kind::Pairing,
         _ => return Err(NotCommand::Topic),
     };
     if retained {
         return Err(NotCommand::Retained);
+    }
+    // A select sends its choice as it shows it: names keep their case.
+    if let Kind::Player(id) | Kind::PlaysOn(id) = kind {
+        let choice = std::str::from_utf8(payload)
+            .ok()
+            .filter(|_| payload.len() <= MAX_CHOICE)
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && !c.chars().any(char::is_control))
+            .ok_or_else(|| {
+                NotCommand::Payload(
+                    String::from_utf8_lossy(&payload[..payload.len().min(MAX_CHOICE)]).into_owned(),
+                )
+            })?
+            .to_owned();
+        let id = id.to_owned();
+        return Ok(if matches!(kind, Kind::Player(_)) {
+            Command::SetPlayer { id, choice }
+        } else {
+            Command::SetPlaysOn { id, choice }
+        });
     }
     let word = std::str::from_utf8(payload)
         .ok()
@@ -268,6 +315,35 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
                     (format!("{verb} {name}"), result)
                 }
                 Err(e) => (format!("{verb} device {id}"), Err(e)),
+            }
+        }
+        Command::SetPlayer { id, choice } | Command::SetPlaysOn { id, choice } => {
+            let player = matches!(command, Command::SetPlayer { .. });
+            let what = if player { "Player" } else { "Plays on" };
+            match device(id) {
+                Ok((address, name)) => {
+                    let patch = if player {
+                        super::snapshot::PLAYER_CHOICES
+                            .iter()
+                            .position(|c| c.eq_ignore_ascii_case(choice))
+                            .map(|i| {
+                                let value = if i == 0 {
+                                    "auto"
+                                } else {
+                                    super::snapshot::PLAYER_CHOICES[i]
+                                };
+                                serde_json::json!({ "player": value })
+                            })
+                            .ok_or_else(|| format!("{choice} isn't a player: Auto or 1 to 8"))
+                    } else {
+                        snap.plays_on_setting(choice)
+                            .map(|computer| serde_json::json!({ "computer": computer }))
+                            .ok_or_else(|| format!("No computer called {choice}"))
+                    };
+                    let result = patch.and_then(|p| actions.patch_device(&address, &p));
+                    (format!("set {what} of {name} to {choice}"), result)
+                }
+                Err(e) => (format!("set {what} of device {id}"), Err(e)),
             }
         }
         Command::PairStart => {
@@ -399,6 +475,12 @@ impl Actions for Shared {
         Ok("Stopped looking".into())
     }
 
+    fn patch_device(&self, address: &str, patch: &Value) -> Result<String, String> {
+        Shared::patch_device(self, address, patch, "mqtt")
+            .map(|_| "Changed".to_owned())
+            .map_err(|(_, why)| why)
+    }
+
     fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
         let bytes = pairing::parse(Some(address)).ok_or("Not a Bluetooth address")?;
         let started = Shared::start_pair(self, bytes, node).map_err(refusal)?;
@@ -417,6 +499,8 @@ enum Kind<'a> {
     Bluetooth(&'a str),
     Node(&'a str),
     Device(&'a str),
+    Player(&'a str),
+    PlaysOn(&'a str),
     Pairing,
 }
 
@@ -465,6 +549,7 @@ pub(crate) mod tests {
     use super::super::settings::MqttSettings;
     use super::super::snapshot::tests::{key, state};
     use super::*;
+    use serde_json::json;
 
     /// Records each call; refuses what's in `refuse`.
     #[derive(Default)]
@@ -513,6 +598,9 @@ pub(crate) mod tests {
         }
         fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
             self.call(format!("pair {address} {node:?}"))
+        }
+        fn patch_device(&self, address: &str, patch: &Value) -> Result<String, String> {
+            self.call(format!("patch {address} {patch}"))
         }
     }
 
@@ -633,6 +721,71 @@ pub(crate) mod tests {
         // Another computer's link isn't a node to restart.
         assert!(!go(Command::NodeRestart("RC0011223344556677".into())).ok);
         assert_eq!(fake.calls().len(), 9);
+    }
+
+    #[test]
+    fn player_and_plays_on_are_set_from_their_selects() {
+        let t = topics();
+        let id = key().device_id("4C:B9:9B:11:2A:01");
+        let p = |topic: String, payload: &str| parse(&t, &topic, payload.as_bytes(), false);
+        assert_eq!(
+            p(format!("blueteeth/device/{id}/player/set"), "3"),
+            Ok(Command::SetPlayer {
+                id: id.clone(),
+                choice: "3".into()
+            })
+        );
+        assert_eq!(
+            p(format!("blueteeth/device/{id}/plays_on/set"), "DESK-PC\n"),
+            Ok(Command::SetPlaysOn {
+                id: id.clone(),
+                choice: "DESK-PC".into()
+            })
+        );
+        assert_eq!(
+            parse(&t, &format!("blueteeth/device/{id}/player/set"), b"3", true),
+            Err(NotCommand::Retained)
+        );
+
+        let mut st = state();
+        st["computers"]["joined"] = json!([{ "id": "RC0011223344556677", "name": "DESK-PC" }]);
+        let snap = Snapshot::from_state(&st, &key());
+        assert_eq!(
+            snap.plays_on_choices(),
+            ["Default (GAMING-PC)", "GAMING-PC", "DESK-PC"]
+        );
+        let fake = Fake::default();
+        let set = |player: bool, choice: &str| {
+            let c = if player {
+                Command::SetPlayer {
+                    id: id.clone(),
+                    choice: choice.into(),
+                }
+            } else {
+                Command::SetPlaysOn {
+                    id: id.clone(),
+                    choice: choice.into(),
+                }
+            };
+            run(&c, &snap, &fake, "test")
+        };
+        assert!(set(true, "Auto").ok);
+        assert!(set(true, "4").ok);
+        assert!(!set(true, "9").ok);
+        assert!(set(false, "DESK-PC").ok);
+        assert!(set(false, "GAMING-PC").ok);
+        assert!(set(false, "Default (GAMING-PC)").ok);
+        assert!(!set(false, "NOWHERE").ok);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                r#"patch 4C:B9:9B:11:2A:01 {"player":"auto"}"#,
+                r#"patch 4C:B9:9B:11:2A:01 {"player":"4"}"#,
+                r#"patch 4C:B9:9B:11:2A:01 {"computer":"RC0011223344556677"}"#,
+                r#"patch 4C:B9:9B:11:2A:01 {"computer":"this"}"#,
+                r#"patch 4C:B9:9B:11:2A:01 {"computer":"default"}"#,
+            ]
+        );
     }
 
     #[test]
