@@ -335,7 +335,9 @@ impl Converter {
 
     /// The same controller connected again (`dev`, on whichever node): it
     /// rejoins the presented controller it left, in the same role.
+    /// Identify, if it was on, ended with the connection.
     pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Converter {
+        lock(&self.pad).end_identify();
         Pair(self.pad.clone()).join(dev, self.role, outputs)
     }
 

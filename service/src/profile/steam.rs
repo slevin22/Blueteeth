@@ -192,6 +192,8 @@ pub struct Converter {
     message: Vec<u8>,
     next_segment: u8,
     original: Original,
+    /// Identify's rumble is on, in place of the host's.
+    identifying: bool,
 }
 
 /// The host side: rumble.
@@ -257,11 +259,27 @@ pub fn build(
         message: Vec::new(),
         next_segment: 0,
         original: Original::default(),
+        identifying: false,
     };
     Ok((device, converter))
 }
 
 impl Converter {
+    /// The converter for the same controller connected again (`dev`), for
+    /// the virtual device it left: turns lizard mode off again and carries
+    /// on with the host's rumble.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Self {
+        lock(&self.writer).restart(dev.dev, outputs, self.identifying, Instant::now());
+        Self {
+            model: self.model,
+            writer: self.writer.clone(),
+            message: Vec::new(),
+            next_segment: 0,
+            original: Original::default(),
+            identifying: false,
+        }
+    }
+
     /// The Xbox 360 report for an input report, if it carried state.
     pub fn input(&mut self, report: &[u8]) -> Option<(u8, Vec<u8>)> {
         lock(&self.writer).pump(Instant::now());
@@ -285,6 +303,7 @@ impl Converter {
     /// Identify: buzzes the pads (`on`) or stops, at a fixed strength,
     /// through the same writes as the host's rumble.
     pub fn identify(&mut self, on: bool) {
+        self.identifying = on;
         let speed = if on { super::IDENTIFY_SPEED } else { 0 };
         lock(&self.writer).set_rumble(speed, speed, Instant::now());
     }
@@ -457,6 +476,22 @@ fn triton_state(report: &[u8]) -> Option<State> {
 // =============================================================================
 
 impl Writer {
+    /// Starts afresh for the controller connected again as `dev`: lizard
+    /// mode off, then the host's rumble if it's on (never Identify's, which
+    /// ended with the connection).
+    fn restart(&mut self, dev: u8, outputs: Sender<Message>, identifying: bool, now: Instant) {
+        self.dev = dev;
+        self.outputs = outputs;
+        self.queue.clear();
+        self.last_write = None;
+        if identifying {
+            self.rumble = (0, 0);
+        }
+        self.next_rumble = (self.rumble != (0, 0)).then_some(now);
+        self.lizard_off(now);
+        self.pump(now);
+    }
+
     /// Queues the writes that turn lizard mode off.
     fn lizard_off(&mut self, now: Instant) {
         match self.model {

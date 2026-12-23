@@ -321,13 +321,22 @@ impl Converter {
         !matches!(self, Self::Passthrough)
     }
 
-    /// The same device connected again: a Switch controller rejoins the
-    /// presented controller it left (its host-side state lives there);
-    /// `None` for the others, which get a fresh converter.
+    /// The same device connected again, for the virtual device it left: its
+    /// new converter shares the state the virtual device's output handler
+    /// holds, so the host's rumble and lights keep working. `None` where
+    /// they share nothing (generic gamepads, passthrough), which get a
+    /// fresh converter.
     pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Option<Converter> {
         match self {
+            Self::Xbox(converter) => Some(Self::Xbox(Box::new(converter.rejoin(dev, &outputs)))),
+            Self::Ds4(converter) => Some(Self::Ds4(Box::new(converter.rejoin(dev, outputs)))),
+            Self::DualSense(converter) => {
+                Some(Self::DualSense(Box::new(converter.rejoin(dev, outputs))))
+            }
             Self::Switch(converter) => Some(Self::Switch(Box::new(converter.rejoin(dev, outputs)))),
-            _ => None,
+            Self::Steam(converter) => Some(Self::Steam(Box::new(converter.rejoin(dev, outputs)))),
+            Self::Wii(converter) => Some(Self::Wii(Box::new(converter.rejoin(dev, outputs)))),
+            Self::Passthrough | Self::Generic(_) => None,
         }
     }
 
@@ -415,7 +424,7 @@ pub fn build(
     if !chosen_passthrough(dev, choices) {
         if let Some(converter) = xbox::Converter::for_device(dev) {
             return Ok(Presented {
-                device: xbox::device(dev, outputs, choices.tuning.clone())?,
+                device: xbox::device(dev, &converter, outputs, choices.tuning.clone())?,
                 converter: Converter::Xbox(Box::new(converter)),
             });
         }
@@ -560,9 +569,11 @@ fn chosen_passthrough(dev: &DevConnected, choices: &Choices) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use super::*;
     use crate::tunnel::message::Transport;
+    use crate::usbip::{Direction, SubmitCommand};
 
     fn dev(vendor_id: u16, product_id: u16, name: &str, descriptor: &[u8]) -> DevConnected {
         DevConnected {
@@ -797,5 +808,158 @@ mod tests {
             &plain,
             &through((0x046D, 0xB35B))
         ));
+    }
+
+    /// The host's output on the virtual device's OUT endpoint.
+    fn host_sends(presented: &mut Presented, endpoint: u32, data: &[u8]) {
+        presented.device.submit(SubmitCommand {
+            seqnum: 1,
+            devid: 1,
+            direction: Direction::Out,
+            endpoint,
+            transfer_flags: 0,
+            transfer_buffer_length: u32::try_from(data.len()).unwrap(),
+            interval: 1,
+            setup: [0; 8],
+            out_data: data.to_vec(),
+        });
+    }
+
+    /// `dev` connects, and `before` happens; then it's back after a gap, as
+    /// the service carries on with it: the virtual device stays.
+    fn back(
+        dev: &DevConnected,
+        choices: &Choices,
+        before: impl FnOnce(&mut Presented),
+    ) -> (Presented, mpsc::Receiver<Message>) {
+        let (tx, rx) = mpsc::channel();
+        let mut presented = build(dev, tx.clone(), choices).unwrap();
+        before(&mut presented);
+        let _ = reports(&rx);
+        presented.converter = presented
+            .converter
+            .rejoin(dev, tx.clone())
+            .unwrap_or_else(|| build(dev, tx, choices).unwrap().converter);
+        (presented, rx)
+    }
+
+    fn reports(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
+        rx.try_iter()
+            .map(|m| match m {
+                Message::OutputReport { report, .. } => report,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    const XBOX_RUMBLE_ON: [u8; 8] = [0x00, 0x08, 0x00, 0xFF, 0xFF, 0, 0, 0];
+    const XBOX_RUMBLE_OFF: [u8; 8] = [0x00, 0x08, 0x00, 0, 0, 0, 0, 0];
+
+    #[test]
+    fn a_steam_controller_back_after_a_gap_rumbles_for_as_long_as_the_host_asks() {
+        let dev = dev(0x28DE, 0x1303, "SteamController", &GAMEPAD);
+        let rumbles = |rx: &mpsc::Receiver<Message>| {
+            let sent = reports(rx);
+            sent.iter().filter(|r| r[0] == 0x80 && r[4] != 0).count()
+        };
+        // The host starts rumbling after it's back.
+        let (mut presented, rx) = back(&dev, &Choices::default(), |_| {});
+        host_sends(&mut presented, 2, &XBOX_RUMBLE_ON);
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            now += Duration::from_millis(20);
+            presented.converter.tick(now);
+        }
+        assert!(rumbles(&rx) >= 8, "given again while it lasts");
+        // It was rumbling all along.
+        let (mut presented, rx) = back(&dev, &Choices::default(), |p| {
+            host_sends(p, 2, &XBOX_RUMBLE_ON);
+        });
+        presented
+            .converter
+            .tick(Instant::now() + Duration::from_millis(50));
+        assert!(rumbles(&rx) >= 1, "carried on");
+    }
+
+    #[test]
+    fn a_wii_u_pro_back_after_a_gap_stops_rumbling_when_the_host_does() {
+        let dev = dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD);
+        let gap = Duration::from_millis(60);
+        let (mut presented, rx) = back(&dev, &Choices::default(), |_| {});
+        // Its init, each request answered.
+        for _ in 0..6 {
+            for sent in reports(&rx) {
+                let mut answer = vec![0x22, 0, 0, sent[0], 0];
+                if sent[0] == 0x17 {
+                    answer = vec![0x21; 22];
+                }
+                presented.converter.input(answer, Tuning::default());
+            }
+            std::thread::sleep(gap);
+            presented.converter.tick(Instant::now());
+        }
+        let _ = reports(&rx);
+        host_sends(&mut presented, 2, &XBOX_RUMBLE_ON);
+        host_sends(&mut presented, 2, &XBOX_RUMBLE_OFF);
+        std::thread::sleep(gap);
+        presented.converter.tick(Instant::now());
+        let sent = reports(&rx);
+        assert_eq!(sent.first().unwrap()[1] & 1, 1, "on at once");
+        assert_eq!(sent.last().unwrap()[1] & 1, 0, "and off again");
+    }
+
+    #[test]
+    fn a_playstation_pad_back_after_a_gap_gets_the_hosts_output_again() {
+        let ds4 = dev(0x054C, 0x09CC, "Wireless Controller", &GAMEPAD);
+        let mut output = vec![0u8; 32];
+        // Rumble and a green light bar.
+        output[..9].copy_from_slice(&[0x05, 0x03, 0, 0, 0x10, 0x80, 0, 0xFF, 0]);
+        let (mut presented, rx) = back(&ds4, &Choices::default(), |p| {
+            host_sends(p, 3, &output);
+        });
+        presented.converter.show_player(1);
+        let sent = reports(&rx);
+        assert_eq!(&sent.last().unwrap()[6..11], &[0x10, 0x80, 0, 0xFF, 0]);
+
+        let dualsense = dev(0x054C, 0x0CE6, "DualSense Wireless Controller", &GAMEPAD);
+        let mut output = vec![0u8; 48];
+        output[..3].copy_from_slice(&[0x02, 0x04, 0]);
+        output[11..14].copy_from_slice(&[0x02, 0x40, 0xA0]); // the right trigger's effect
+        let (_presented, rx) = back(&dualsense, &Choices::default(), |p| {
+            host_sends(p, 3, &output);
+        });
+        let sent = reports(&rx);
+        assert_eq!(&sent.last().unwrap()[3..50], &output[1..48]);
+    }
+
+    #[test]
+    fn identify_ends_with_the_connection() {
+        for dev in [
+            dev(0x28DE, 0x1303, "SteamController", &GAMEPAD),
+            dev(0x057E, 0x0330, "Nintendo RVL-CNT-01-UC", &GAMEPAD),
+            dev(0x057E, 0x2009, "Pro Controller", &GAMEPAD),
+        ] {
+            let choices = Choices {
+                xbox360: true,
+                ..Choices::default()
+            };
+            let (mut presented, rx) = back(&dev, &choices, |p| {
+                p.converter.identify(true, 1, &mpsc::channel().0);
+            });
+            let mut now = Instant::now();
+            for _ in 0..100 {
+                now += Duration::from_millis(50);
+                presented.converter.tick(now);
+            }
+            let rumbling = |r: &Vec<u8>| match r[0] {
+                0x80 => r[4] != 0,                           // Steam
+                0x11 | 0x12 | 0x16 | 0x17 => r[1] & 1 != 0,  // Wii U
+                0x01 if dev.vendor_id == 0x057E => r[3] > 1, // Switch
+                0x10 if r.len() > 2 => r[3] > 1,
+                0x10 => r[1] & 1 != 0,
+                _ => false,
+            };
+            assert!(!reports(&rx).iter().any(rumbling), "{}", dev.name);
+        }
     }
 }

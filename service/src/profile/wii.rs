@@ -194,6 +194,17 @@ pub fn build(
 }
 
 impl Converter {
+    /// The converter for the same controller connected again (`dev`), for
+    /// the virtual device it left: runs the init again, with the host's
+    /// player lights and rumble.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Self {
+        lock(&self.writer).restart(dev.dev, outputs, self.lights_before, Instant::now());
+        Self {
+            writer: self.writer.clone(),
+            lights_before: None,
+        }
+    }
+
     /// The Xbox 360 report for an input report, if it carried the controls.
     pub fn input(&mut self, report: &[u8]) -> Option<(u8, Vec<u8>)> {
         let now = Instant::now();
@@ -322,6 +333,30 @@ fn player_leds(pattern: u8) -> Option<u8> {
 }
 
 impl Writer {
+    /// Starts afresh for the controller connected again as `dev`. If
+    /// Identify was on (`lights_before`, the lights it replaced), it ended
+    /// with the connection.
+    fn restart(
+        &mut self,
+        dev: u8,
+        outputs: Sender<Message>,
+        lights_before: Option<u8>,
+        now: Instant,
+    ) {
+        self.dev = dev;
+        self.outputs = outputs;
+        self.queue.clear();
+        self.waiting = None;
+        self.last_send = None;
+        if let Some(leds) = lights_before {
+            self.leds = leds;
+            self.rumble = false;
+        }
+        self.rumble_due = false; // it rides in every report of the init
+        self.init();
+        self.pump(now);
+    }
+
     fn init(&mut self) {
         self.request(vec![out::LEDS, self.leds], Expect::Nothing);
         self.request(write_register(EXTENSION_INIT_1, 0x55), Expect::Ack);

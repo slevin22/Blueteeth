@@ -397,6 +397,11 @@ impl Pad {
         }
     }
 
+    /// Identify is over without a stop to send: its controller has gone.
+    pub fn end_identify(&mut self) {
+        self.identifying = false;
+    }
+
     /// The presented controls as an Xbox 360 controller's, with the dead
     /// zone: what the window's Diagnose shows, and what idle is told from.
     pub fn controls(&self) -> xbox360::State {

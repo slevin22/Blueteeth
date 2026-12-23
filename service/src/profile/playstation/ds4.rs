@@ -173,13 +173,17 @@ const REPORT_DESCRIPTOR: &[u8] = &[
 // Types
 // =============================================================================
 
-/// What the pad told the service, shared with the virtual device's handler.
+/// What the converter and the virtual device's handler share. It outlives a
+/// reconnection: the virtual device stays while the pad is away.
 #[derive(Debug, Default)]
-struct Features {
+struct Shared {
     /// USB feature 0x02, from the pad's Bluetooth 0x05.
     calibration: Option<[u8; report::CALIBRATION_LEN]>,
     /// Feature 0xA3, as the pad sent it.
     firmware: Option<Vec<u8>>,
+    /// The host's last output as it was sent on (USB form, at the rumble
+    /// strength), to send again when the pad is back.
+    host_output: Option<Vec<u8>>,
 }
 
 /// Converts a DS4's Bluetooth reports to the wired DS4's.
@@ -187,7 +191,7 @@ struct Features {
 pub struct Converter {
     dev: u8,
     outputs: Sender<Message>,
-    features: Arc<Mutex<Features>>,
+    shared: Arc<Mutex<Shared>>,
     last_switch: Option<Instant>,
     /// Presented as an Xbox 360 controller, not the wired DS4.
     xbox360: bool,
@@ -197,12 +201,16 @@ pub struct Converter {
     /// The battery and cable byte of the pad's last full report, for
     /// reports that don't carry it.
     status: u8,
+    /// The pad has just come back: the host's output goes out again once
+    /// the player number has been shown, so its light bar still wins.
+    host_output_due: bool,
 }
 
 /// The virtual Xbox 360 controller's rumble, for a DS4 presented as one.
 struct XboxHandler {
     dev: u8,
     outputs: Sender<Message>,
+    shared: Arc<Mutex<Shared>>,
     /// The last motor speeds sent (strong, weak), so repeats aren't.
     last: Option<(u8, u8)>,
     /// The rumble strength.
@@ -214,7 +222,7 @@ struct Handler {
     dev: u8,
     outputs: Sender<Message>,
     address: [u8; 6],
-    features: Arc<Mutex<Features>>,
+    shared: Arc<Mutex<Shared>>,
     /// The last USB output payload sent on, so repeats aren't.
     last_output: Option<Vec<u8>>,
     /// The rumble strength.
@@ -242,7 +250,7 @@ pub fn build(
     outputs: Sender<Message>,
     tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
-    let features = Arc::new(Mutex::new(Features::default()));
+    let shared = Arc::new(Mutex::new(Shared::default()));
     let configuration = ConfigurationBuilder::new(1, 500)
         .interface(0, 2, HID_INTERFACE, 0)
         .hid(REPORT_DESCRIPTOR.len() as u16)?
@@ -275,18 +283,19 @@ pub fn build(
         dev: dev.dev,
         outputs: outputs.clone(),
         address: dev.address,
-        features: features.clone(),
+        shared: shared.clone(),
         last_output: None,
         tuning,
     };
     let mut converter = Converter {
         dev: dev.dev,
         outputs,
-        features,
+        shared,
         last_switch: None,
         xbox360: false,
         lightbar: DEFAULT_LIGHTBAR,
         status: STATUS_UNKNOWN,
+        host_output_due: false,
     };
     converter.switch_to_full_reports(Instant::now());
     Ok((
@@ -305,9 +314,11 @@ pub fn build_xbox360(
     outputs: Sender<Message>,
     tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
+    let shared = Arc::new(Mutex::new(Shared::default()));
     let handler = XboxHandler {
         dev: dev.dev,
         outputs: outputs.clone(),
+        shared: shared.clone(),
         last: None,
         tuning,
     };
@@ -319,17 +330,49 @@ pub fn build_xbox360(
     let mut converter = Converter {
         dev: dev.dev,
         outputs,
-        features: Arc::default(),
+        shared,
         last_switch: None,
         xbox360: true,
         lightbar: DEFAULT_LIGHTBAR,
         status: STATUS_UNKNOWN,
+        host_output_due: false,
     };
     converter.switch_to_full_reports(Instant::now());
     Ok((device, converter))
 }
 
 impl Converter {
+    /// The converter for the same pad connected again (`dev`), for the
+    /// virtual device it left: switches the pad to full reports and sends
+    /// the host's last output again, which the pad has forgotten and the
+    /// host won't repeat.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Self {
+        let mut converter = Self {
+            dev: dev.dev,
+            outputs,
+            shared: self.shared.clone(),
+            last_switch: None,
+            xbox360: self.xbox360,
+            lightbar: self.lightbar,
+            status: self.status,
+            host_output_due: true,
+        };
+        converter.switch_to_full_reports(Instant::now());
+        converter.send_host_output();
+        converter
+    }
+
+    /// Sends the host's last output again, if there was one.
+    fn send_host_output(&self) {
+        if let Some(usb) = &lock(&self.shared).host_output {
+            let _ = self.outputs.send(Message::OutputReport {
+                dev: self.dev,
+                report_type: 2,
+                report: output_to_bt(usb),
+            });
+        }
+    }
+
     /// The USB endpoint and report for a Bluetooth input report, if any.
     pub fn input(&mut self, bt: &[u8]) -> Option<(u8, Vec<u8>)> {
         let usb = match (bt.first()?, bt.len()) {
@@ -390,17 +433,17 @@ impl Converter {
             );
             return;
         }
-        let mut features = lock(&self.features);
+        let mut shared = lock(&self.shared);
         match report_id {
             report::BT_CALIBRATION => match calibration_from_bt(bytes) {
-                Some(calibration) => features.calibration = Some(calibration),
+                Some(calibration) => shared.calibration = Some(calibration),
                 None => warn!(
                     "dev {}: DS4 calibration unreadable; using ideal values",
                     self.dev
                 ),
             },
             report::FIRMWARE if bytes.len() >= report::FIRMWARE_LEN => {
-                features.firmware = Some(bytes[..report::FIRMWARE_LEN].to_vec());
+                shared.firmware = Some(bytes[..report::FIRMWARE_LEN].to_vec());
             }
             _ => {}
         }
@@ -445,6 +488,9 @@ impl Converter {
             report_type: 2,
             report: output_to_bt(&usb),
         });
+        if std::mem::take(&mut self.host_output_due) {
+            self.send_host_output();
+        }
         true
     }
 
@@ -575,6 +621,7 @@ impl Handler {
                 *speed = tuning.motor(*speed);
             }
         }
+        lock(&self.shared).host_output = Some(usb.clone());
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
@@ -599,6 +646,7 @@ impl DeviceHandler for XboxHandler {
         usb[1] = VALID_RUMBLE;
         usb[WEAK_MOTOR] = weak;
         usb[STRONG_MOTOR] = strong;
+        lock(&self.shared).host_output = Some(usb.to_vec());
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
@@ -614,7 +662,7 @@ impl DeviceHandler for Handler {
         }
         let address = address_le(&self.address);
         match id {
-            report::CALIBRATION => Some(lock(&self.features).calibration.map_or_else(
+            report::CALIBRATION => Some(lock(&self.shared).calibration.map_or_else(
                 || ideal_calibration(report::CALIBRATION, report::CALIBRATION_LEN),
                 |c| c.to_vec(),
             )),
@@ -633,7 +681,7 @@ impl DeviceHandler for Handler {
                 debug_assert_eq!(answer.len(), report::MAC_LEN);
                 Some(answer)
             }
-            report::FIRMWARE => lock(&self.features).firmware.clone(),
+            report::FIRMWARE => lock(&self.shared).firmware.clone(),
             _ => None,
         }
     }
@@ -851,7 +899,7 @@ mod tests {
             dev: 3,
             outputs: tx,
             address: ds4().address,
-            features: Arc::default(),
+            shared: Arc::default(),
             last_output: None,
             tuning: TuningCell::default(),
         };
@@ -915,6 +963,7 @@ mod tests {
         let mut handler = XboxHandler {
             dev: 3,
             outputs: tx,
+            shared: Arc::default(),
             last: None,
             tuning: TuningCell::default(),
         };
@@ -942,7 +991,7 @@ mod tests {
             dev: 3,
             outputs: tx,
             address: ds4().address,
-            features: Arc::default(),
+            shared: Arc::default(),
             last_output: None,
             tuning: quarter.clone(),
         };
@@ -961,6 +1010,7 @@ mod tests {
         let mut xbox = XboxHandler {
             dev: 3,
             outputs: tx,
+            shared: Arc::default(),
             last: None,
             tuning: quarter,
         };
@@ -1006,7 +1056,7 @@ mod tests {
             dev: 3,
             outputs: mpsc::channel().0,
             address: ds4().address,
-            features: converter.features.clone(),
+            shared: converter.shared.clone(),
             last_output: None,
             tuning: TuningCell::default(),
         };
@@ -1046,7 +1096,7 @@ mod tests {
             dev: 3,
             outputs: tx,
             address: ds4().address,
-            features: Arc::default(),
+            shared: Arc::default(),
             last_output: None,
             tuning: TuningCell::default(),
         };

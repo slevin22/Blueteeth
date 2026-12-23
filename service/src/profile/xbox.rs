@@ -31,6 +31,7 @@
 // =============================================================================
 
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use log::{debug, warn};
 
@@ -42,6 +43,7 @@ use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 
 use super::pad::{self, axis};
+use super::playstation::lock;
 use super::tuning::TuningCell;
 
 // =============================================================================
@@ -162,13 +164,18 @@ pub struct Converter {
     guide: Option<Field>,
     guide_held: bool,
     state: State,
+    /// The host's rumble, shared with the virtual device's handler.
+    rumble: HostRumble,
 }
+
+/// The motor speeds (strong, weak) last sent for the host, if any.
+type HostRumble = Arc<Mutex<Option<(u8, u8)>>>;
 
 /// Sends the host's rumble to the controller.
 struct RumbleHandler {
     dev: u8,
     outputs: Sender<Message>,
-    last: Option<(u8, u8)>,
+    last: HostRumble,
     /// The rumble strength.
     tuning: TuningCell,
 }
@@ -221,10 +228,9 @@ impl DeviceHandler for RumbleHandler {
                 let (strong, weak) = (tuning.motor(strong), tuning.motor(weak));
                 // Games repeat the same speeds often; Bluetooth only needs
                 // the changes.
-                if self.last == Some((strong, weak)) {
+                if lock(&self.last).replace((strong, weak)) == Some((strong, weak)) {
                     return;
                 }
-                self.last = Some((strong, weak));
                 if self
                     .outputs
                     .send(rumble_message(self.dev, strong, weak))
@@ -365,7 +371,22 @@ impl Converter {
             guide,
             guide_held: false,
             state: State::default(),
+            rumble: HostRumble::default(),
         })
+    }
+
+    /// The converter for the same controller connected again (`dev`), for
+    /// the virtual device it left: carries on with the host's rumble, which
+    /// the controller has forgotten and the host won't repeat.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: &Sender<Message>) -> Self {
+        if let Some((strong, weak)) = lock(&self.rumble).filter(|speeds| *speeds != (0, 0)) {
+            let _ = outputs.send(rumble_message(dev.dev, strong, weak));
+        }
+        Self {
+            guide_held: false,
+            state: State::default(),
+            ..self.clone()
+        }
     }
 
     /// Which layout the controller uses.
@@ -422,12 +443,14 @@ impl Converter {
     }
 }
 
-/// The Xbox 360 controller presenting `dev`, sending rumble to `outputs`.
+/// The Xbox 360 controller presenting `dev`, whose reports `converter`
+/// reads, sending rumble to `outputs`.
 ///
 /// # Errors
 /// Only if the built-in descriptors are inconsistent, which tests rule out.
 pub fn device(
     dev: &DevConnected,
+    converter: &Converter,
     outputs: Sender<Message>,
     tuning: TuningCell,
 ) -> Result<VirtualDevice, DescriptorError> {
@@ -439,7 +462,7 @@ pub fn device(
     let handler = RumbleHandler {
         dev: dev.dev,
         outputs,
-        last: None,
+        last: converter.rumble.clone(),
         tuning,
     };
     xbox360::device(&product, &passthrough::serial(dev), Box::new(handler))
@@ -680,7 +703,7 @@ mod tests {
         let mut handler = RumbleHandler {
             dev: 1,
             outputs: tx,
-            last: None,
+            last: HostRumble::default(),
             tuning: TuningCell::default(),
         };
         handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0]);
@@ -712,7 +735,7 @@ mod tests {
         let mut handler = RumbleHandler {
             dev: 1,
             outputs: tx,
-            last: None,
+            last: HostRumble::default(),
             tuning: tuning.clone(),
         };
         let half = crate::profile::tuning::Tuning {
@@ -759,5 +782,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn back_after_a_gap_it_carries_on_with_the_hosts_rumble() {
+        let dev = controller(IdSource::UsbIf, 0x045E);
+        let (tx, rx) = mpsc::channel();
+        let converter = Converter::for_device(&dev).unwrap();
+        let mut handler = RumbleHandler {
+            dev: dev.dev,
+            outputs: tx.clone(),
+            last: converter.rumble.clone(),
+            tuning: TuningCell::default(),
+        };
+        let on = [0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0];
+        handler.interrupt_out(xbox360::OUT_ENDPOINT, &on);
+        let sent = rx.try_recv().unwrap();
+        let converter = converter.rejoin(&dev, &tx);
+        assert_eq!(rx.try_recv().unwrap(), sent, "given again");
+        // Stopped while it was away: nothing to carry on with.
+        handler.interrupt_out(xbox360::OUT_ENDPOINT, &[0, 8, 0, 0, 0, 0, 0, 0]);
+        let _ = rx.try_recv().unwrap();
+        let _ = converter.rejoin(&dev, &tx);
+        assert!(rx.try_recv().is_err());
     }
 }

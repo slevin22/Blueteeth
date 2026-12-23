@@ -369,6 +369,26 @@ impl Converter {
         converter
     }
 
+    /// The converter for the same pad connected again (`dev`), for the
+    /// virtual device it left: starts as at any connect, and sends the
+    /// host's last output (rumble, triggers, lights) again, which the pad
+    /// has forgotten and the host won't repeat.
+    pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Self {
+        {
+            let mut shared = lock(&self.shared);
+            shared.dev = dev.dev;
+            shared.outputs = outputs;
+        }
+        let mut converter = Self::new(self.shared.clone(), self.xbox360);
+        converter.status = self.status;
+        let mut shared = lock(&self.shared);
+        if let Some(usb) = shared.last_output.clone() {
+            shared.send_host(&usb);
+        }
+        drop(shared);
+        converter
+    }
+
     /// Short name of the presentation, for logs.
     pub fn family(&self) -> &'static str {
         if self.xbox360 {
