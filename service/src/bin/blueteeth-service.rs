@@ -89,6 +89,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use blueteeth::computers::{self, Route, Target};
 use blueteeth::grace::{self, GraceBook, Relay};
+use blueteeth::hex::{address_text as address, encode as hex};
 use blueteeth::hid_report::InputMap;
 use blueteeth::latency::{ClockSync, LatencyStats, Summary};
 use blueteeth::linux_attach;
@@ -348,14 +349,6 @@ fn warn_once(text: &str) {
     }
 }
 
-fn address(bytes: &[u8; 6]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":")
-}
-
 fn lock_queue(attach: &Attach) -> MutexGuard<'_, AttachQueue> {
     attach.queue.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -558,10 +551,7 @@ fn add_device(
     debug!(
         "node {node} dev {}: report descriptor {}",
         dev.dev,
-        dev.descriptor
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+        hex(&dev.descriptor)
     );
     attach.start(handle.busid());
     Ok((handle, presented.converter))
@@ -1326,10 +1316,6 @@ fn reports_to_read(dev: &DevConnected, converter: &Converter, options: &Options)
             report_id,
         })
         .collect()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Sends the host's output reports and the latency `PING`s to the node,

@@ -2274,18 +2274,6 @@ impl Shared {
     }
 }
 
-/// `AA:BB:CC:DD:EE:FF` as bytes.
-#[must_use]
-pub fn parse(text: Option<&str>) -> Option<Address> {
-    let text = text?;
-    let mut out = [0; 6];
-    let mut parts = text.split(':');
-    for byte in &mut out {
-        *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
-    }
-    parts.next().is_none().then_some(out)
-}
-
 // =============================================================================
 // Tests
 // =============================================================================
@@ -3301,13 +3289,5 @@ mod tests {
         assert_eq!(name(&other.address()), "Keyboard");
         assert_eq!(name(&PAD), "Pro Controller");
         assert_eq!(bench.state()["pairing"]["pair"]["device"], HELD);
-    }
-
-    #[test]
-    fn addresses_parse() {
-        assert_eq!(parse(Some("98:B6:E9:01:02:7C")), Some(PAD));
-        assert_eq!(parse(Some("98:B6:E9:01:02")), None);
-        assert_eq!(parse(Some("98:B6:E9:01:02:7C:00")), None);
-        assert_eq!(parse(None), None);
     }
 }

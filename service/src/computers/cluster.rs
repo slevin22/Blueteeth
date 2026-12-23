@@ -69,6 +69,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
+use crate::hex::{decode as unhex, encode as hex};
 use crate::signing;
 use crate::tunnel::keys::KeyStore;
 use crate::tunnel::message::{Message, ShareBody, SlotInfo, SlotKeys, SLOT_COUNT};
@@ -261,20 +262,6 @@ pub fn fingerprint(bytes: &[u8]) -> [u8; 8] {
     let mut out = [0u8; 8];
     out.copy_from_slice(&digest[..8]);
     out
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
 }
 
 // =============================================================================

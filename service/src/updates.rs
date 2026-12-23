@@ -32,6 +32,7 @@ use p256::ecdsa::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::hex;
 use crate::signing::{self, SigningKey};
 
 // =============================================================================
@@ -161,7 +162,7 @@ pub fn verify(text: &str, keys: &[[u8; 65]]) -> Result<Manifest, ManifestError> 
     let manifest: Manifest =
         serde_json::from_str(text).map_err(|e| ManifestError::Shape(e.to_string()))?;
     check_fields(&manifest)?;
-    let signature = hex(&manifest.signature)
+    let signature = hex::decode(&manifest.signature)
         .and_then(|b| Signature::from_slice(&b).ok())
         .ok_or(ManifestError::Signature)?;
     let message = canonical(&manifest);
@@ -187,7 +188,7 @@ pub fn sign_manifest(text: &str, key: &SigningKey) -> Result<Manifest, ManifestE
     manifest.service_sha256 = manifest.service_sha256.to_ascii_lowercase();
     check_fields(&manifest)?;
     let signature = key.sign_bytes(canonical(&manifest).as_bytes());
-    manifest.signature = signature.iter().map(|b| format!("{b:02x}")).collect();
+    manifest.signature = hex::encode(&signature);
     Ok(manifest)
 }
 
@@ -470,16 +471,6 @@ fn check_fields(m: &Manifest) -> Result<(), ManifestError> {
         return field("notes_url must be an https:// address".into());
     }
     Ok(())
-}
-
-fn hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
 }
 
 // =============================================================================

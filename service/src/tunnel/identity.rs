@@ -43,6 +43,7 @@ use thiserror::Error;
 use super::bonds::Address;
 use super::keys::{create_dir, write_private};
 use super::message::{Message, NodeIdentity, SharedIdentity, IDENTITY_LEN};
+use crate::hex::address_text as text;
 
 // =============================================================================
 // Constants
@@ -150,14 +151,6 @@ pub enum IdentityFileError {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn text(address: &Address) -> String {
-    address
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":")
-}
 
 /// `IDENTITY_PUSHED` in plain words, for the log and the window.
 #[must_use]

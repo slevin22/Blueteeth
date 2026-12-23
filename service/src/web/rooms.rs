@@ -447,7 +447,7 @@ pub fn wanted_overrides(choices: &[(String, MoveChoice)]) -> Vec<HandoffOverride
         .iter()
         .filter_map(|(address, choice)| {
             Some(HandoffOverride {
-                address: super::pairing::parse(Some(address))?,
+                address: crate::hex::address(address)?,
                 choice: choice.byte(),
             })
         })
@@ -1033,7 +1033,7 @@ impl Shared {
                 .devices
                 .iter()
                 .filter_map(|d| {
-                    let address = super::pairing::parse(Some(&d.address))?;
+                    let address = crate::hex::address(&d.address)?;
                     Some((address, hid_kind::Kind::from_word(d.kind)))
                 })
                 .collect();
@@ -1154,7 +1154,7 @@ impl Shared {
         let text = |f: &str| body.get(f).and_then(Value::as_str).unwrap_or_default();
         let number = |f: &str| body.get(f).and_then(Value::as_i64).unwrap_or_default();
         let node = text("node").to_owned();
-        let Some(address) = super::pairing::parse(Some(text("address"))) else {
+        let Some(address) = crate::hex::address(text("address")) else {
             return;
         };
         let small = |v: i64| u8::try_from(v).unwrap_or_default();
@@ -1678,7 +1678,7 @@ impl Shared {
         let now = Instant::now();
         if let Some(devices) = state["devices"].as_array_mut() {
             for device in devices {
-                let Some(address) = super::pairing::parse(device["address"].as_str()) else {
+                let Some(address) = device["address"].as_str().and_then(crate::hex::address) else {
                     continue;
                 };
                 let (room, events) = rooms.json(&address, now, &name);

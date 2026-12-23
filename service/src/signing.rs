@@ -378,7 +378,7 @@ pub fn replace(dir: &Path) -> Result<[u8; 65], SigningError> {
 /// The public key file's text: a comment, then the key in hex.
 #[must_use]
 pub fn public_text(public: &[u8; 65]) -> String {
-    let hex: String = public.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = crate::hex::encode(public);
     format!(
         "# Blueteeth firmware signing public key: ECDSA P-256, SEC1 uncompressed, hex.\n\
          # Made by `{MAKE_COMMAND}`; the firmware build embeds it (docs/ota.md §9).\n\

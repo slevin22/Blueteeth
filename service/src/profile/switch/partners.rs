@@ -39,6 +39,7 @@ use std::collections::HashMap;
 use log::info;
 
 use super::{Pair, Role};
+use crate::hex::address_text as text;
 
 // =============================================================================
 // Types
@@ -308,14 +309,6 @@ impl<H: Clone> Partners<H> {
         }
         Some((pair.clone(), handle.clone()))
     }
-}
-
-fn text(address: &Address) -> String {
-    address
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":")
 }
 
 // =============================================================================
