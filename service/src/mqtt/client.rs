@@ -1,6 +1,6 @@
 //! The MQTT connection (`rumqttc`), in its own thread.
 //!
-//! Once a second it reads the state as the window does ([`super::snapshot`]),
+//! Commands are run as they come. Once a second it reads the state as the window does ([`super::snapshot`]),
 //! and queues what changed. Node threads never wait for it: it only takes
 //! the same short locks the window's event stream takes, and nothing is
 //! ever sent to it. The queue holds one message per topic, so while the
@@ -86,6 +86,10 @@ const PAIRED_AFTER: Duration = Duration::from_secs(8);
 
 /// `rumqttc`'s request channel.
 const CHANNEL: usize = 64;
+
+/// How long to look for more once a message has come: those already here are
+/// taken together.
+const MORE_WAIT: Duration = Duration::from_millis(1);
 
 /// MQTT keep-alive.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
@@ -392,8 +396,8 @@ impl<S: Service> Runner<S> {
         self.close();
     }
 
-    /// One round: publish what changed, then serve the connection for up
-    /// to a second.
+    /// One round: publish what changed if it's time, then serve the
+    /// connection until the next is due or a command comes.
     fn step(&mut self, ids: &IdKey, hub_id: &str) {
         let Some(session) = self.session.as_mut() else {
             return;
@@ -421,8 +425,13 @@ impl<S: Service> Runner<S> {
             session.round(&snap, hub_id, &mut self.forgotten, now);
             auto_pair(self.service.as_ref(), &mut self.auto_pair, &snap, now);
         }
-        let polled = session.poll(now + ROUND);
-        match polled {
+        let deadline = if session.connected {
+            session.next_round
+        } else {
+            now + ROUND
+        };
+        let mut messages = Vec::new();
+        match session.poll(deadline, &mut messages) {
             Polled::Connected => {
                 info!("mqtt: connected to {}", session.broker);
                 let since = rfc3339(SystemTime::now());
@@ -445,11 +454,12 @@ impl<S: Service> Runner<S> {
                     s.retry_s = Some(wait.as_secs());
                 });
             }
-            Polled::Messages(messages) => {
-                for (topic, payload, retained) in messages {
-                    self.message(ids, &topic, &payload, retained);
-                }
-            }
+            Polled::Served => {}
+        }
+        // Whatever ended it: a command that came just before the link was
+        // lost has been acknowledged, so the broker won't send it again.
+        for (topic, payload, retained) in messages {
+            self.message(ids, &topic, &payload, retained);
         }
     }
 
@@ -535,8 +545,12 @@ impl<S: Service> Runner<S> {
 enum Polled {
     Connected,
     Lost(String),
-    Messages(Vec<(String, Vec<u8>, bool)>),
+    /// The time was up, or messages came.
+    Served,
 }
+
+/// A message that came: topic, payload, and whether the broker had kept it.
+type Received = (String, Vec<u8>, bool);
 
 impl Session {
     fn open(
@@ -588,9 +602,9 @@ impl Session {
     }
 
     /// Serves the connection until `deadline` (longer while connecting:
-    /// `rumqttc` gives up after 5 s itself).
-    fn poll(&mut self, deadline: Instant) -> Polled {
-        let mut messages = Vec::new();
+    /// `rumqttc` gives up after 5 s itself), or until messages have come and
+    /// no more are waiting; they go to `messages`.
+    fn poll(&mut self, deadline: Instant, messages: &mut Vec<Received>) -> Polled {
         loop {
             // Only once connected: `rumqttc` reads its channel after that, and
             // messages waiting in it would leave no room to subscribe.
@@ -601,7 +615,11 @@ impl Session {
             let wait = if self.connected {
                 deadline
                     .saturating_duration_since(now)
-                    .min(Duration::from_millis(100))
+                    .min(if messages.is_empty() {
+                        Duration::from_millis(100)
+                    } else {
+                        MORE_WAIT
+                    })
             } else {
                 CONNECT_WAIT
             };
@@ -609,6 +627,7 @@ impl Session {
                 Err(RecvTimeoutError::Timeout) if !self.connected => {
                     return self.lost("The broker didn't answer in time".into());
                 }
+                Err(RecvTimeoutError::Timeout) if !messages.is_empty() => return Polled::Served,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return self.lost("the connection closed".into())
@@ -632,7 +651,7 @@ impl Session {
                 }
             }
             if Instant::now() >= deadline && self.connected {
-                return Polled::Messages(messages);
+                return Polled::Served;
             }
         }
     }
@@ -1198,6 +1217,47 @@ mod tests {
         });
         broker.send("blueteeth/node/N1/command", b"identify", false);
         wait_for("the command", || !service.actions.calls().is_empty());
+        stop.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_command_runs_as_it_comes_and_isnt_lost_with_the_link() {
+        let broker = Broker::start();
+        let dir = temp_dir("at-once");
+        let service = Arc::new(FakeService {
+            settings: Mutex::new(MqttSettings {
+                enabled: true,
+                host: "127.0.0.1".into(),
+                port: broker.port(),
+                ..MqttSettings::default()
+            }),
+            state: Mutex::new(state()),
+            actions: Fake::default(),
+        });
+        let status: &'static Mutex<Status> = Box::leak(Box::new(Mutex::new(Status::OFF)));
+        let stop = Stop::default();
+        let secrets = Secrets::new(Some(dir.clone()));
+        let thread = spawn(service.clone(), secrets, status, stop.clone()).unwrap();
+        wait_for("published", || {
+            broker.retained("blueteeth/node/N2/state").is_some()
+        });
+        // The clean-up after connecting is over: only commands come now.
+        thread::sleep(CLEANUP);
+
+        // Five in a row, each sent once the one before has run: at the end of
+        // each round they would take five seconds.
+        let command = "blueteeth/node/N1/command";
+        let start = Instant::now();
+        for n in 1..=5 {
+            broker.send(command, b"identify", false);
+            wait_for("the command", || service.actions.calls().len() == n);
+        }
+        assert!(start.elapsed() < Duration::from_millis(2500));
+
+        broker.send_and_hang_up(command, b"restart");
+        wait_for("the last command", || service.actions.calls().len() == 6);
         stop.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

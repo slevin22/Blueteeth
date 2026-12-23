@@ -61,6 +61,14 @@ impl Broker {
         self.inner.lock().unwrap().hang_up_after = Some(messages);
     }
 
+    /// Sends a message to the subscribers and hangs up on them.
+    pub fn send_and_hang_up(&self, topic: &str, payload: &[u8]) {
+        self.send(topic, payload, false);
+        for (writer, _) in &self.inner.lock().unwrap().clients {
+            let _ = writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     /// How many CONNECTs came.
     pub fn connects(&self) -> usize {
         self.inner.lock().unwrap().connects.len()
