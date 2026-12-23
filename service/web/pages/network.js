@@ -289,12 +289,12 @@ function computers(st, set) {
       const [m, text] = serverState(x);
       const good = (x.this || x.state === 'connected') && !x.paused && !x.unfit;
       return [h('tr', null,
-        h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name), x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
+        h('td', null, h('span', { class: 'inl srvname' }, mark(m), h('span', { class: 'strong' }, x.name), x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
           x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null),
-        h('td', { class: 'mono' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
+        h('td', { class: 'mono', 'data-l': 'Address' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
         h('td', { class: good ? 'muted' : 'bad' }, text),
-        h('td', { class: 'mono' }, !x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
-        h('td', { class: 'mono' }, x.slot == null ? '—' : String(x.slot)),
+        h('td', { class: 'mono', 'data-l': 'Round trip' }, !x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
+        h('td', { class: 'mono', 'data-l': 'Key slot' }, x.slot == null ? '—' : String(x.slot)),
         h('td', null, actions(x))),
       confirmRow(x)];
     }))));
