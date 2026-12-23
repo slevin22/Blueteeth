@@ -68,7 +68,7 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
   waits ~200 ms for that to leave, and restarts into the new partition with
   `rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE, …, partition start in XIP, 0)`.
 - If the link drops mid-update, nothing changes: the running image is untouched and the next
-  `UPDATE_BEGIN` starts over.
+  `UPDATE_BEGIN` starts over. One that is refused leaves the update under way as it is.
 
 ## 4. Who may update
 
