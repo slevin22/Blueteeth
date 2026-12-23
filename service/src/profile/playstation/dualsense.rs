@@ -51,12 +51,11 @@ use super::{
     address_le, ideal_calibration, lock, put_crc, seed, xbox_state, NOT_TOUCHING, SONY_VENDOR_ID,
     STATUS_UNKNOWN,
 };
-use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
-use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
+use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
+use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
-use crate::usbip::InterfaceClass;
 use crate::xbox360::{self, Output};
 
 // =============================================================================
@@ -69,17 +68,10 @@ const EDGE: u16 = 0x0DF2;
 /// Endpoints of the real controller's HID interface.
 pub const IN_ENDPOINT: u8 = 4;
 const OUT_ENDPOINT: u8 = 3;
-const MAX_PACKET: u16 = 64;
 /// The DualSense polls every 6 ms over USB; the Edge every 1 ms.
 const INTERVAL_MS: u8 = 6;
 const EDGE_INTERVAL_MS: u8 = 1;
 const BCD_DEVICE: u16 = 0x0100;
-
-const HID_INTERFACE: InterfaceClass = InterfaceClass {
-    class: 0x03,
-    subclass: 0x00,
-    protocol: 0x00,
-};
 
 /// Report IDs and sizes, report ID included.
 #[rustfmt::skip]
@@ -273,34 +265,21 @@ pub fn build(
     } else {
         INTERVAL_MS
     };
-    let configuration = ConfigurationBuilder::new(1, 500)
-        .interface(0, 2, HID_INTERFACE, 0)
-        .hid(REPORT_DESCRIPTOR.len() as u16)?
-        .interrupt_endpoint(0x80 | IN_ENDPOINT, MAX_PACKET, interval)
-        .interrupt_endpoint(OUT_ENDPOINT, MAX_PACKET, interval)
-        .build()?;
-    let descriptors = DeviceDescriptors {
-        device: DeviceDescriptor {
-            usb_version: 0x0200,
-            class: 0,
-            subclass: 0,
-            protocol: 0,
-            max_packet_size0: 64,
-            vendor_id: SONY_VENDOR_ID,
-            product_id: dev.product_id,
-            bcd_device: BCD_DEVICE,
-            manufacturer_index: 1,
-            product_index: 2,
-            serial_index: 3,
-        },
-        configuration,
-        strings: vec![
+    let descriptors = hid_device(HidDeviceSpec {
+        vendor_id: SONY_VENDOR_ID,
+        product_id: dev.product_id,
+        bcd_device: BCD_DEVICE,
+        max_power_ma: 500,
+        in_endpoint: IN_ENDPOINT,
+        out_endpoint: OUT_ENDPOINT,
+        interval_ms: interval,
+        strings: [
             "Blueteeth".into(),
             passthrough::product_name(dev),
             passthrough::serial(dev),
         ],
-        report_descriptors: vec![(0, REPORT_DESCRIPTOR.to_vec())],
-    };
+        report_descriptor: REPORT_DESCRIPTOR,
+    })?;
     let shared = new_shared(dev, outputs, tuning);
     let handler = Handler {
         address: dev.address,
@@ -755,6 +734,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::descriptors::served;
     use crate::hid_report::InputMap;
     use crate::profile::playstation::crc_ok;
     use crate::tunnel::message::Transport;
@@ -1111,5 +1091,50 @@ mod tests {
         converter.input(&bt).unwrap();
         converter.input(&bt).unwrap();
         assert_eq!(sent(&rx).len(), 1); // once
+    }
+
+    #[test]
+    fn serves_its_descriptors_unchanged() {
+        let mut device = built().0;
+        let served = served::read(&mut device);
+        #[rustfmt::skip]
+        let device_descriptor: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x4C, 0x05, 0xE6, 0x0C, 0x00, 0x01, 0x01, 0x02, 0x03, 0x01];
+        #[rustfmt::skip]
+        let configuration: [u8; 41] = [0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFA, 0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xBA, 0x00, 0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x06, 0x07, 0x05, 0x03, 0x03, 0x40, 0x00, 0x06];
+        #[rustfmt::skip]
+        let hid: [u8; 9] = [0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xBA, 0x00];
+        assert_eq!(served.device, device_descriptor);
+        assert_eq!(served.configuration, configuration);
+        assert_eq!(served.hid, hid);
+        assert_eq!(served.report, REPORT_DESCRIPTOR);
+        assert_eq!(
+            served.strings,
+            ["Blueteeth", "DualSense Wireless Controller", "28CDC10000A1"]
+        );
+    }
+
+    #[test]
+    fn the_edge_polls_every_frame() {
+        let mut device = {
+            let (tx, _rx) = mpsc::channel();
+            build(&dualsense(EDGE), tx, TuningCell::default())
+                .unwrap()
+                .0
+        };
+        let served = served::read(&mut device);
+        #[rustfmt::skip]
+        let device_descriptor: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x4C, 0x05, 0xF2, 0x0D, 0x00, 0x01, 0x01, 0x02, 0x03, 0x01];
+        #[rustfmt::skip]
+        let configuration: [u8; 41] = [0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFA, 0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xBA, 0x00, 0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x01, 0x07, 0x05, 0x03, 0x03, 0x40, 0x00, 0x01];
+        #[rustfmt::skip]
+        let hid: [u8; 9] = [0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xBA, 0x00];
+        assert_eq!(served.device, device_descriptor);
+        assert_eq!(served.configuration, configuration);
+        assert_eq!(served.hid, hid);
+        assert_eq!(served.report, REPORT_DESCRIPTOR);
+        assert_eq!(
+            served.strings,
+            ["Blueteeth", "DualSense Wireless Controller", "28CDC10000A1"]
+        );
     }
 }

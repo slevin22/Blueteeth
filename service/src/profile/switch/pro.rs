@@ -38,13 +38,12 @@ use log::debug;
 
 use super::link::{spi_args, Event, Purpose, FULL_LEN, SPI_MAX};
 use super::{ack, report, sub, Backend, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
-use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
-use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
+use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
+use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::playstation::lock;
 use crate::profile::tuning::{self, Tuning, TuningCell};
 use crate::tunnel::message::DevConnected;
-use crate::usbip::InterfaceClass;
 use crate::xbox360;
 
 mod x360;
@@ -65,7 +64,6 @@ pub use x360::xbox_device;
 /// Endpoint 1 both ways, as on the real controller.
 pub const IN_ENDPOINT: u8 = 1;
 const OUT_ENDPOINT: u8 = 1;
-const MAX_PACKET: u16 = 64;
 const INTERVAL_MS: u8 = 8;
 const BCD_DEVICE: u16 = 0x0200;
 /// USB reports, report ID included.
@@ -84,12 +82,6 @@ const LEFT_SHARED: u8 = 0x01 | 0x08 | 0x20; // Minus, left stick, Capture
 const RIGHT_SHARED: u8 = 0x02 | 0x04 | 0x10; // Plus, right stick, Home
 /// SR and SL in bytes 3 and 5.
 const SIDE_BUTTONS: u8 = 0x30;
-
-const HID_INTERFACE: InterfaceClass = InterfaceClass {
-    class: 0x03,
-    subclass: 0x00,
-    protocol: 0x00,
-};
 
 /// Blueteeth's Pro Controller report descriptor. Report 0x30 is described as
 /// it is laid out (24 buttons, four 12-bit stick axes, then vendor bytes),
@@ -180,34 +172,21 @@ struct Handler {
 /// # Errors
 /// [`DescriptorError`] only if the built-in descriptors are inconsistent.
 pub fn device(dev: &DevConnected, pad: Arc<Mutex<Pad>>) -> Result<VirtualDevice, DescriptorError> {
-    let configuration = ConfigurationBuilder::new(1, 500)
-        .interface(0, 2, HID_INTERFACE, 0)
-        .hid(REPORT_DESCRIPTOR.len() as u16)?
-        .interrupt_endpoint(0x80 | IN_ENDPOINT, MAX_PACKET, INTERVAL_MS)
-        .interrupt_endpoint(OUT_ENDPOINT, MAX_PACKET, INTERVAL_MS)
-        .build()?;
-    let descriptors = DeviceDescriptors {
-        device: DeviceDescriptor {
-            usb_version: 0x0200,
-            class: 0,
-            subclass: 0,
-            protocol: 0,
-            max_packet_size0: 64,
-            vendor_id: NINTENDO_VENDOR_ID,
-            product_id: PRO_CONTROLLER,
-            bcd_device: BCD_DEVICE,
-            manufacturer_index: 1,
-            product_index: 2,
-            serial_index: 3,
-        },
-        configuration,
-        strings: vec![
+    let descriptors = hid_device(HidDeviceSpec {
+        vendor_id: NINTENDO_VENDOR_ID,
+        product_id: PRO_CONTROLLER,
+        bcd_device: BCD_DEVICE,
+        max_power_ma: 500,
+        in_endpoint: IN_ENDPOINT,
+        out_endpoint: OUT_ENDPOINT,
+        interval_ms: INTERVAL_MS,
+        strings: [
             "Blueteeth".into(),
             "Pro Controller".into(),
             passthrough::serial(dev),
         ],
-        report_descriptors: vec![(0, REPORT_DESCRIPTOR.to_vec())],
-    };
+        report_descriptor: REPORT_DESCRIPTOR,
+    })?;
     Ok(VirtualDevice::new(descriptors, Box::new(Handler { pad })))
 }
 
@@ -1122,8 +1101,10 @@ mod tests {
 
     use super::super::link::answer;
     use super::*;
+    use crate::descriptors::served;
     use crate::hid_report::InputMap;
     use crate::tunnel::message::Message;
+    use crate::tunnel::message::{IdSource, Transport};
 
     /// A controller the rig plays: role, its outputs, device type, flash.
     type Played = (Role, mpsc::Receiver<Message>, u8, fn(u32) -> u8);
@@ -1412,5 +1393,37 @@ mod tests {
                                                                // Left stick calibration falls back to the right's flash.
         let spi = rig.host(&subcommand(0x10, &[0x3D, 0x60, 0, 0, 1]));
         assert_eq!(spi[0][20], 0x22);
+    }
+
+    #[test]
+    fn serves_its_descriptors_unchanged() {
+        let dev = DevConnected {
+            dev: 3,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            id_source: IdSource::UsbIf,
+            vendor_id: NINTENDO_VENDOR_ID,
+            product_id: PRO_CONTROLLER,
+            version: 0x0100,
+            name: "Pro Controller".to_owned(),
+            descriptor: Vec::new(),
+        };
+        let mut device = device(&dev, Arc::new(Mutex::new(Pad::new(false)))).unwrap();
+        let served = served::read(&mut device);
+        #[rustfmt::skip]
+        let device_descriptor: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x7E, 0x05, 0x09, 0x20, 0x00, 0x02, 0x01, 0x02, 0x03, 0x01];
+        #[rustfmt::skip]
+        let configuration: [u8; 41] = [0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFA, 0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x78, 0x00, 0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x08, 0x07, 0x05, 0x01, 0x03, 0x40, 0x00, 0x08];
+        #[rustfmt::skip]
+        let hid: [u8; 9] = [0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x78, 0x00];
+        assert_eq!(served.device, device_descriptor);
+        assert_eq!(served.configuration, configuration);
+        assert_eq!(served.hid, hid);
+        assert_eq!(served.report, REPORT_DESCRIPTOR);
+        assert_eq!(
+            served.strings,
+            ["Blueteeth", "Pro Controller", "28CDC10000A1"]
+        );
     }
 }

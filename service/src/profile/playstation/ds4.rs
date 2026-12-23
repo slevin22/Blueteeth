@@ -42,12 +42,11 @@ use super::{
     address_le, crc_ok, ideal_calibration, lock, put_crc, seed, xbox_state, NOT_TOUCHING,
     SONY_VENDOR_ID, STATUS_UNKNOWN,
 };
-use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
-use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
+use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
+use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
-use crate::usbip::InterfaceClass;
 use crate::xbox360::{self, Output};
 
 // =============================================================================
@@ -60,15 +59,8 @@ const PRODUCT_IDS: [u16; 2] = [0x05C4, 0x09CC];
 /// Endpoints of the real controller's HID interface.
 pub const IN_ENDPOINT: u8 = 4;
 const OUT_ENDPOINT: u8 = 3;
-const MAX_PACKET: u16 = 64;
 const INTERVAL_MS: u8 = 5;
 const BCD_DEVICE: u16 = 0x0100;
-
-const HID_INTERFACE: InterfaceClass = InterfaceClass {
-    class: 0x03,
-    subclass: 0x00,
-    protocol: 0x00,
-};
 
 /// Report IDs and sizes, report ID included.
 #[rustfmt::skip]
@@ -251,34 +243,21 @@ pub fn build(
     tuning: TuningCell,
 ) -> Result<(VirtualDevice, Converter), DescriptorError> {
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let configuration = ConfigurationBuilder::new(1, 500)
-        .interface(0, 2, HID_INTERFACE, 0)
-        .hid(REPORT_DESCRIPTOR.len() as u16)?
-        .interrupt_endpoint(0x80 | IN_ENDPOINT, MAX_PACKET, INTERVAL_MS)
-        .interrupt_endpoint(OUT_ENDPOINT, MAX_PACKET, INTERVAL_MS)
-        .build()?;
-    let descriptors = DeviceDescriptors {
-        device: DeviceDescriptor {
-            usb_version: 0x0200,
-            class: 0,
-            subclass: 0,
-            protocol: 0,
-            max_packet_size0: 64,
-            vendor_id: SONY_VENDOR_ID,
-            product_id: dev.product_id,
-            bcd_device: BCD_DEVICE,
-            manufacturer_index: 1,
-            product_index: 2,
-            serial_index: 3,
-        },
-        configuration,
-        strings: vec![
+    let descriptors = hid_device(HidDeviceSpec {
+        vendor_id: SONY_VENDOR_ID,
+        product_id: dev.product_id,
+        bcd_device: BCD_DEVICE,
+        max_power_ma: 500,
+        in_endpoint: IN_ENDPOINT,
+        out_endpoint: OUT_ENDPOINT,
+        interval_ms: INTERVAL_MS,
+        strings: [
             "Blueteeth".into(),
             passthrough::product_name(dev),
             passthrough::serial(dev),
         ],
-        report_descriptors: vec![(0, REPORT_DESCRIPTOR.to_vec())],
-    };
+        report_descriptor: REPORT_DESCRIPTOR,
+    })?;
     let handler = Handler {
         dev: dev.dev,
         outputs: outputs.clone(),
@@ -714,6 +693,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::descriptors::served;
     use crate::hid_report::InputMap;
     use crate::tunnel::message::Transport;
 
@@ -1117,5 +1097,25 @@ mod tests {
         handler.set_report(0, ReportType::Feature, 0x13, &[0x13; 23]);
         handler.set_report(0, ReportType::Feature, 0x14, &[0x14; 17]);
         assert!(rx.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn serves_its_descriptors_unchanged() {
+        let mut device = built().0;
+        let served = served::read(&mut device);
+        #[rustfmt::skip]
+        let device_descriptor: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x4C, 0x05, 0xCC, 0x09, 0x00, 0x01, 0x01, 0x02, 0x03, 0x01];
+        #[rustfmt::skip]
+        let configuration: [u8; 41] = [0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFA, 0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xB8, 0x00, 0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x05, 0x07, 0x05, 0x03, 0x03, 0x40, 0x00, 0x05];
+        #[rustfmt::skip]
+        let hid: [u8; 9] = [0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xB8, 0x00];
+        assert_eq!(served.device, device_descriptor);
+        assert_eq!(served.configuration, configuration);
+        assert_eq!(served.hid, hid);
+        assert_eq!(served.report, REPORT_DESCRIPTOR);
+        assert_eq!(
+            served.strings,
+            ["Blueteeth", "Wireless Controller", "28CDC10000A1"]
+        );
     }
 }

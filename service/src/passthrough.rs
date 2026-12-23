@@ -19,10 +19,9 @@ use std::sync::mpsc::Sender;
 
 use log::{debug, warn};
 
-use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
-use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
+use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
+use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::tunnel::message::{DevConnected, IdSource, Message, Transport};
-use crate::usbip::InterfaceClass;
 
 // =============================================================================
 // Constants
@@ -41,18 +40,9 @@ mod test_ids {
     pub const PRODUCT_ID : u16 = 0x0001;
 }
 
-/// Plain HID interface: no boot protocol, so the host always uses the report
-/// descriptor (HID 1.11 §4.2).
-const HID_INTERFACE: InterfaceClass = InterfaceClass {
-    class: 0x03,
-    subclass: 0x00,
-    protocol: 0x00,
-};
-
 /// Full-speed interrupt endpoints: 64-byte packets, polled every 1 ms, the
 /// fastest full speed allows. Reports arrive whenever the node sends them;
 /// polling only bounds how long a ready report waits.
-const MAX_PACKET: u16 = 64;
 const INTERVAL_MS: u8 = 1;
 
 const BCD_DEVICE_UNKNOWN: u16 = 0x0100;
@@ -135,15 +125,6 @@ pub fn build(
     dev: &DevConnected,
     outputs: Sender<Message>,
 ) -> Result<VirtualDevice, DescriptorError> {
-    let report_len = u16::try_from(dev.descriptor.len())
-        .map_err(|_| DescriptorError::ConfigurationTooLong(dev.descriptor.len()))?;
-    let configuration = ConfigurationBuilder::new(1, 100)
-        .interface(0, 2, HID_INTERFACE, 0)
-        .hid(report_len)?
-        .interrupt_endpoint(0x80 | IN_ENDPOINT, MAX_PACKET, INTERVAL_MS)
-        .interrupt_endpoint(OUT_ENDPOINT, MAX_PACKET, INTERVAL_MS)
-        .build()?;
-
     let (vendor_id, product_id, bcd_device) = match dev.id_source {
         IdSource::UsbIf => (dev.vendor_id, dev.product_id, dev.version),
         _ => (
@@ -152,24 +133,17 @@ pub fn build(
             BCD_DEVICE_UNKNOWN,
         ),
     };
-    let descriptors = DeviceDescriptors {
-        device: DeviceDescriptor {
-            usb_version: 0x0200,
-            class: 0,
-            subclass: 0,
-            protocol: 0,
-            max_packet_size0: 64,
-            vendor_id,
-            product_id,
-            bcd_device,
-            manufacturer_index: 1,
-            product_index: 2,
-            serial_index: 3,
-        },
-        configuration,
-        strings: vec!["Blueteeth".into(), product_name(dev), serial(dev)],
-        report_descriptors: vec![(0, dev.descriptor.clone())],
-    };
+    let descriptors = hid_device(HidDeviceSpec {
+        vendor_id,
+        product_id,
+        bcd_device,
+        max_power_ma: 100,
+        in_endpoint: IN_ENDPOINT,
+        out_endpoint: OUT_ENDPOINT,
+        interval_ms: INTERVAL_MS,
+        strings: ["Blueteeth".into(), product_name(dev), serial(dev)],
+        report_descriptor: &dev.descriptor,
+    })?;
     let handler = PassthroughHandler {
         dev: dev.dev,
         outputs,
@@ -188,6 +162,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::descriptors::served;
 
     fn keyboard() -> DevConnected {
         DevConnected {
@@ -247,5 +222,50 @@ mod tests {
     fn builds_a_device() {
         let (tx, _rx) = mpsc::channel();
         assert!(build(&keyboard(), tx).is_ok());
+    }
+
+    #[test]
+    fn serves_its_descriptors_unchanged_for_an_unknown_device() {
+        let mut device = build(&keyboard(), mpsc::channel().0).unwrap();
+        let served = served::read(&mut device);
+        #[rustfmt::skip]
+        let device_descriptor: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x09, 0x12, 0x01, 0x00, 0x00, 0x01, 0x01, 0x02, 0x03, 0x01];
+        #[rustfmt::skip]
+        let configuration: [u8; 41] = [0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0x80, 0x32, 0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x07, 0x00, 0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x01, 0x07, 0x05, 0x02, 0x03, 0x40, 0x00, 0x01];
+        #[rustfmt::skip]
+        let hid: [u8; 9] = [0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x07, 0x00];
+        assert_eq!(served.device, device_descriptor);
+        assert_eq!(served.configuration, configuration);
+        assert_eq!(served.hid, hid);
+        assert_eq!(served.report, keyboard().descriptor);
+        assert_eq!(
+            served.strings,
+            ["Blueteeth", "Bluetooth device (Blueteeth)", "B4EE2500002A"]
+        );
+    }
+
+    #[test]
+    fn serves_the_devices_own_ids_when_it_reports_them() {
+        let known = DevConnected {
+            id_source: IdSource::UsbIf,
+            vendor_id: 0x046D,
+            product_id: 0xC52B,
+            version: 0x1234,
+            name: "TH80".into(),
+            ..keyboard()
+        };
+        let mut device = build(&known, mpsc::channel().0).unwrap();
+        let served = served::read(&mut device);
+        #[rustfmt::skip]
+        let device_descriptor: [u8; 18] = [0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x6D, 0x04, 0x2B, 0xC5, 0x34, 0x12, 0x01, 0x02, 0x03, 0x01];
+        #[rustfmt::skip]
+        let configuration: [u8; 41] = [0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0x80, 0x32, 0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x07, 0x00, 0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x01, 0x07, 0x05, 0x02, 0x03, 0x40, 0x00, 0x01];
+        #[rustfmt::skip]
+        let hid: [u8; 9] = [0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x07, 0x00];
+        assert_eq!(served.device, device_descriptor);
+        assert_eq!(served.configuration, configuration);
+        assert_eq!(served.hid, hid);
+        assert_eq!(served.report, known.descriptor);
+        assert_eq!(served.strings, ["Blueteeth", "TH80", "B4EE2500002A"]);
     }
 }

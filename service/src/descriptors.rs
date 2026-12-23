@@ -11,6 +11,7 @@
 
 use thiserror::Error;
 
+use crate::device::DeviceDescriptors;
 use crate::usbip::InterfaceClass;
 
 // =============================================================================
@@ -66,6 +67,21 @@ const HID_SPEC_RELEASE: u16 = 0x0111;
 
 /// Language ID for US English, the only language we serve (USB LANGIDs table).
 const LANGID_EN_US: u16 = 0x0409;
+
+/// Plain HID interface: no boot protocol, so the host always uses the report
+/// descriptor (HID 1.11 §4.2).
+const HID_INTERFACE: InterfaceClass = InterfaceClass {
+    class: 0x03,
+    subclass: 0x00,
+    protocol: 0x00,
+};
+
+/// Packet size of the control endpoint and of both interrupt endpoints of a
+/// full-speed HID device (USB 2.0 §5.7.3, §9.6.6).
+const HID_MAX_PACKET: u16 = 64;
+
+/// USB specification release 2.0, in BCD (USB 2.0 §9.6.1, `bcdUSB`).
+const USB_SPEC_RELEASE: u16 = 0x0200;
 
 /// A string descriptor's length byte limits it to (255 - 2) / 2 UTF-16 units.
 const MAX_STRING_UNITS: usize = 126;
@@ -351,6 +367,72 @@ impl ConfigurationBuilder {
 }
 
 // =============================================================================
+// HID devices
+// =============================================================================
+
+/// What differs between the virtual HID devices: one interface with a report
+/// descriptor, an interrupt IN endpoint and an interrupt OUT endpoint.
+#[derive(Debug, Clone)]
+pub struct HidDeviceSpec<'a> {
+    /// `idVendor`.
+    pub vendor_id: u16,
+    /// `idProduct`.
+    pub product_id: u16,
+    /// `bcdDevice`.
+    pub bcd_device: u16,
+    /// What the configuration says it draws, in mA.
+    pub max_power_ma: u16,
+    /// Interrupt IN endpoint number, without the direction bit.
+    pub in_endpoint: u8,
+    /// Interrupt OUT endpoint number.
+    pub out_endpoint: u8,
+    /// Polling interval of both endpoints, in 1 ms frames.
+    pub interval_ms: u8,
+    /// Strings 1 to 3: manufacturer, product and serial number.
+    pub strings: [String; 3],
+    /// The HID report descriptor.
+    pub report_descriptor: &'a [u8],
+}
+
+/// The descriptors of a full-speed HID device that has one interface.
+///
+/// # Errors
+/// [`DescriptorError::ConfigurationTooLong`] if the report descriptor is too
+/// long for a HID descriptor to describe.
+pub fn hid_device(spec: HidDeviceSpec<'_>) -> Result<DeviceDescriptors, DescriptorError> {
+    let report_len = u16::try_from(spec.report_descriptor.len())
+        .map_err(|_| DescriptorError::ConfigurationTooLong(spec.report_descriptor.len()))?;
+    let configuration = ConfigurationBuilder::new(1, spec.max_power_ma)
+        .interface(0, 2, HID_INTERFACE, 0)
+        .hid(report_len)?
+        .interrupt_endpoint(
+            ENDPOINT_DIR_IN | spec.in_endpoint,
+            HID_MAX_PACKET,
+            spec.interval_ms,
+        )
+        .interrupt_endpoint(spec.out_endpoint, HID_MAX_PACKET, spec.interval_ms)
+        .build()?;
+    Ok(DeviceDescriptors {
+        device: DeviceDescriptor {
+            usb_version: USB_SPEC_RELEASE,
+            class: 0,
+            subclass: 0,
+            protocol: 0,
+            max_packet_size0: HID_MAX_PACKET as u8,
+            vendor_id: spec.vendor_id,
+            product_id: spec.product_id,
+            bcd_device: spec.bcd_device,
+            manufacturer_index: 1,
+            product_index: 2,
+            serial_index: 3,
+        },
+        configuration,
+        strings: spec.strings.into(),
+        report_descriptors: vec![(0, spec.report_descriptor.to_vec())],
+    })
+}
+
+// =============================================================================
 // String descriptors
 // =============================================================================
 
@@ -372,6 +454,71 @@ pub fn string_descriptor(text: &str) -> Vec<u8> {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     bytes
+}
+
+// =============================================================================
+// Test support
+// =============================================================================
+
+/// Reads a virtual device's descriptors the way the computer does, over
+/// control transfers, so tests pin exactly what is served.
+#[cfg(test)]
+pub(crate) mod served {
+    use crate::device::VirtualDevice;
+    use crate::usbip::{Direction, SubmitCommand};
+
+    /// Everything a host can read from a one-interface HID device.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Served {
+        pub device: Vec<u8>,
+        pub configuration: Vec<u8>,
+        pub hid: Vec<u8>,
+        pub report: Vec<u8>,
+        /// Strings 1 to 3, decoded.
+        pub strings: Vec<String>,
+    }
+
+    fn get(device: &mut VirtualDevice, kind: u8, index: u8, interface: u8) -> Vec<u8> {
+        let setup = [0x80, 6, index, kind, 0, interface, 0xFF, 0x0F];
+        let command = SubmitCommand {
+            seqnum: 1,
+            devid: 0x0001_0001,
+            direction: Direction::In,
+            endpoint: 0,
+            transfer_flags: 0,
+            transfer_buffer_length: 0x0FFF,
+            interval: 0,
+            setup,
+            out_data: Vec::new(),
+        };
+        device
+            .submit(command)
+            .map(|r| r.in_data)
+            .unwrap_or_default()
+    }
+
+    /// Reads the descriptors of `device`, whose strings are 1 to 3.
+    pub fn read(device: &mut VirtualDevice) -> Served {
+        let strings = (1..=3)
+            .map(|i| {
+                let raw = get(device, 3, i, 0);
+                let units: Vec<u16> = raw
+                    .get(2..)
+                    .unwrap_or_default()
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            })
+            .collect();
+        Served {
+            device: get(device, 1, 0, 0),
+            configuration: get(device, 2, 0, 0),
+            hid: get(device, 0x21, 0, 0),
+            report: get(device, 0x22, 0, 0),
+            strings,
+        }
+    }
 }
 
 // =============================================================================
@@ -458,5 +605,25 @@ mod tests {
         let descriptor = string_descriptor(&"x".repeat(300));
         assert_eq!(descriptor.len(), 254);
         assert_eq!(descriptor[0], 254);
+    }
+
+    #[test]
+    fn a_report_descriptor_too_long_for_a_hid_descriptor_is_refused() {
+        let long = vec![0u8; 70_000];
+        let spec = HidDeviceSpec {
+            vendor_id: 1,
+            product_id: 2,
+            bcd_device: 3,
+            max_power_ma: 100,
+            in_endpoint: 1,
+            out_endpoint: 2,
+            interval_ms: 1,
+            strings: ["a".into(), "b".into(), "c".into()],
+            report_descriptor: &long,
+        };
+        assert_eq!(
+            hid_device(spec).unwrap_err(),
+            DescriptorError::ConfigurationTooLong(70_000)
+        );
     }
 }
