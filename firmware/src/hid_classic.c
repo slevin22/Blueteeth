@@ -16,6 +16,7 @@
 #include "bonds.h"
 #include "btstack.h"
 #include "classic_pending.h"
+#include "name_cut.h"
 #include "node_settings.h"
 #include "pairing.h"
 #include "report_log.h"
@@ -512,15 +513,8 @@ static bool hid_classic_hold(const bd_addr_t address, uint8_t what, uint32_t val
     if (asked) {
         return true; // still waiting; the latest request is the one answered
     }
-    // The name as far as it's known, cut to the tunnel's 64 bytes without
-    // splitting a UTF-8 character.
-    size_t length = strnlen(link->name, sizeof link->name);
-    if (length > TUNNEL_MAX_NAME) {
-        length = TUNNEL_MAX_NAME;
-        while (length > 0 && ((uint8_t)link->name[length] & 0xC0) == 0x80) {
-            length--;
-        }
-    }
+    // The name as far as it's known.
+    size_t length = name_cut(link->name, strnlen(link->name, sizeof link->name), TUNNEL_MAX_NAME);
     tunnel_unknown_device_t device = {
         .transport       = TUNNEL_TRANSPORT_CLASSIC,
         .class_of_device = link->class_of_device,

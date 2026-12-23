@@ -14,6 +14,7 @@
 
 #include "bonds.h"
 #include "btstack.h"
+#include "name_cut.h"
 #include "pairing.h"
 #include "tunnel_msg.h"
 
@@ -164,12 +165,7 @@ static bool discovery_set_name(discovery_device_t *device, const uint8_t *data, 
     while (length > 0 && data[length - 1] == '\0') {
         length--; // some devices pad with NULs
     }
-    if (length > DISCOVERY_MAX_NAME) {
-        length = DISCOVERY_MAX_NAME;
-        while (length > 0 && (data[length] & 0xC0) == 0x80) {
-            length--; // back to the start of the cut character
-        }
-    }
+    length = name_cut(data, length, DISCOVERY_MAX_NAME);
     if (length == 0 ||
         (length == device->name_length && memcmp(device->name, data, length) == 0)) {
         return false;

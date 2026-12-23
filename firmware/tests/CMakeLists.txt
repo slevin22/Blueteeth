@@ -41,6 +41,11 @@ target_include_directories(test_tx_power PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT
 target_compile_options(test_tx_power PRIVATE ${TEST_WARNINGS})
 add_test(NAME tx_power COMMAND test_tx_power)
 
+add_executable(test_name_cut test_name_cut.c)
+target_include_directories(test_name_cut PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_name_cut PRIVATE ${TEST_WARNINGS})
+add_test(NAME name_cut COMMAND test_name_cut)
+
 add_executable(test_report_stats test_report_stats.c ${FIRMWARE_SRC}/report_stats.c)
 target_include_directories(test_report_stats PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_report_stats PRIVATE ${TEST_WARNINGS})

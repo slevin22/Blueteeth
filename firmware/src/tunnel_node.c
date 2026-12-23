@@ -22,6 +22,7 @@
 #if BLUETEETH_LIGHT_HW
 #include "light.h"
 #endif
+#include "name_cut.h"
 #include "node_settings.h"
 #include "pairing.h"
 #include "pico/time.h"
@@ -220,16 +221,7 @@ static uint8_t tunnel_node_name_length(const char *name)
     if (name == NULL) {
         return 0;
     }
-    size_t length = strnlen(name, TUNNEL_MAX_NAME + 1);
-    if (length > TUNNEL_MAX_NAME) {
-        length = TUNNEL_MAX_NAME;
-        // Back up over continuation bytes (10xxxxxx) and the lead byte of
-        // the character they belong to.
-        while (length > 0 && ((uint8_t)name[length] & 0xC0) == 0x80) {
-            length--;
-        }
-    }
-    return (uint8_t)length;
+    return (uint8_t)name_cut(name, strnlen(name, TUNNEL_MAX_NAME + 1), TUNNEL_MAX_NAME);
 }
 
 static void tunnel_node_send_connected(uint8_t dev)
