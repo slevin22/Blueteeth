@@ -361,6 +361,8 @@ impl InputSocket {
     pub fn start(address: SocketAddr) -> io::Result<Self> {
         let socket = UdpSocket::bind(address)?;
         socket.set_read_timeout(Some(STOP_POLL))?;
+        // Confirmations: a late one only means a report is sent again.
+        super::net::mark_urgent(&socket);
         let port = socket.local_addr()?.port();
         let socket = Arc::new(socket);
         let sessions = Sessions::default();

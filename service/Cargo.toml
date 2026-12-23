@@ -99,6 +99,10 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 # over a COM port. No libudev, so nothing extra to install on Linux (ports
 # are opened by name). Approved by the owner 2026-12-16.
 serialport = { version = "4.10.1", default-features = false }
+# Marking the nodes' links as high priority (IP TOS, protocol/tunnel.md §22),
+# which the standard library can't. In the build already, through ureq's and
+# rumqttc's own dependencies.
+socket2 = "0.6.7"
 
 [profile.release]
 opt-level = 3

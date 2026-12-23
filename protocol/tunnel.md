@@ -1458,6 +1458,11 @@ to commands (0x21, and 0x06 on Switch 2) and anything from a Steam controller ar
 oldest goes only if nothing else can. On the link a batch waits while 16 segments or more are
 unacknowledged, rather than join the end of that queue.
 
+**Priority.** Both ends mark the link and the datagrams DSCP EF (IP TOS 0xB8), which Wi-Fi puts in its
+voice queue (RFC 8325). It helps where the mark is looked at: an access point sending to the node or
+the PC, and an ESP32 node. The CYW43439's driver sends everything at normal priority, and Windows
+leaves the mark off.
+
 **The antenna.** A Pico node scans for Bluetooth devices all the time, on the antenna it also has Wi-Fi
 on. While a device on it plays over Wi-Fi it scans 30 ms of every 100, as an ESP32 always does.
 

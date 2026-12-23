@@ -118,6 +118,10 @@ const LABEL_V2_SERVICE_TO_NODE: &[u8] = b"roamba v2 s2n";
 const LABEL_V3_NODE_TO_SERVICE: &[u8] = b"blueteeth v3 n2s";
 const LABEL_V3_SERVICE_TO_NODE: &[u8] = b"blueteeth v3 s2n";
 
+/// The IP type of service for the nodes' links: DSCP EF, which Wi-Fi puts in
+/// its voice queue (RFC 8325), ahead of downloads and video.
+const TOS_URGENT: u32 = 0xB8;
+
 /// Reads return at least this often, as on USB, so callers' deadlines are kept.
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
 /// A write that can't finish in this long fails: the node is gone.
@@ -300,6 +304,15 @@ fn session_key(key: &NodeKey, label: &[u8], parts: &[&[u8]]) -> [u8; KEY_LEN] {
 /// A key made from another by its label alone: HMAC-SHA256(key, label).
 pub(super) fn derive_key(key: &[u8; KEY_LEN], label: &[u8]) -> [u8; KEY_LEN] {
     session_key(&NodeKey(*key), label, &[])
+}
+
+/// Asks for `socket`'s packets to go ahead of others where the network has
+/// such a queue. Without it they only go as they always did (Windows leaves
+/// the mark off).
+pub(super) fn mark_urgent<'a>(socket: impl Into<socket2::SockRef<'a>>) {
+    if let Err(e) = socket.into().set_tos_v4(TOS_URGENT) {
+        debug!("can't mark a node's link as high priority: {e}");
+    }
 }
 
 fn record_nonce(counter: u64) -> Nonce {
@@ -856,6 +869,7 @@ pub fn connect_as_node(
     hello.extend_from_slice(&node_public);
     let mut stream = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT)?;
     stream.set_nodelay(true)?;
+    mark_urgent(&stream);
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     stream.write_all(&hello)?;
     let mut answer = [0; ANSWER_V2_LEN];
@@ -988,6 +1002,7 @@ impl Incoming {
         };
         let mut stream = self.stream;
         stream.set_nodelay(true)?;
+        mark_urgent(&stream);
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         stream.write_all(&answer)?;
         stream.set_read_timeout(Some(READ_TIMEOUT))?;

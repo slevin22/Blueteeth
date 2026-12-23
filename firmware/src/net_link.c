@@ -66,6 +66,10 @@ enum {
     // middle choose the weaker one.
     NET_LINK_VERSION  = 3,
 
+    // Marked as urgent (DSCP EF): Wi-Fi's voice queue, ahead of downloads
+    // and video, wherever the mark is looked at (§22).
+    NET_TOS_URGENT = 0xB8,
+
     // Input reports in datagrams (§22): the session's id, the datagram
     // count, then a sealed batch, or the number the service confirms.
     NET_INPUT_ID_SIZE     = 8,
@@ -889,6 +893,7 @@ static void net_connect(void)
         return;
     }
     tcp_nagle_disable(net_pcb); // frames are small and latency matters
+    net_pcb->tos = NET_TOS_URGENT;
     tcp_arg(net_pcb, NULL);
     tcp_recv(net_pcb, net_on_receive);
     tcp_err(net_pcb, net_on_error);
@@ -1249,6 +1254,7 @@ void net_link_offer_input(uint16_t port)
     if (port != 0) {
         net_input->pcb = udp_new_ip_type(IPADDR_TYPE_V4);
         if (net_input->pcb != NULL && udp_bind(net_input->pcb, IP4_ADDR_ANY, 0) == ERR_OK) {
+            net_input->pcb->tos = NET_TOS_URGENT;
             net_input->port     = port;
             udp_recv(net_input->pcb, net_input_on_answer, NULL);
         }
