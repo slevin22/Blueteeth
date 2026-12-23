@@ -94,7 +94,7 @@ use blueteeth::hid_report::InputMap;
 use blueteeth::latency::{ClockSync, LatencyStats, Summary};
 use blueteeth::linux_attach;
 use blueteeth::ota::{self, Updater};
-use blueteeth::players::AttachQueue;
+use blueteeth::plugging::Plugs;
 use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::tuning::Activity;
@@ -156,6 +156,10 @@ const GRACE_CHECK: Duration = Duration::from_millis(250);
 /// How often virtual devices waiting to be attached are checked.
 const ATTACH_CHECK: Duration = Duration::from_millis(50);
 
+/// How long the service waits, as it stops, for virtual devices already being
+/// removed.
+const UNPLUG_AT_END: Duration = Duration::from_secs(3);
+
 /// usbip-win2's USB/IP port unless told otherwise.
 const DEFAULT_USBIP_PORT: u16 = 3240;
 
@@ -186,34 +190,16 @@ struct Attach {
     helper: bool,
     /// usbip-win2's port for each attached bus ID, for detaching.
     ports: Arc<Mutex<HashMap<String, u8>>>,
-    /// Virtual devices waiting to be attached, in slot order
-    /// ([`run_attacher`]).
-    queue: Arc<Mutex<AttachQueue>>,
-    /// Bus IDs whose `usbip attach` is running, and whether a detach came
-    /// meanwhile (then it's detached as soon as the attach ends).
-    attaching: Arc<Mutex<Attaching>>,
+    /// Virtual devices waiting to be attached ([`run_attacher`]) or removed
+    /// ([`run_unplugger`]).
+    plugs: Arc<Plugs<Unplug>>,
 }
 
-/// Attaches in progress (see [`Attach::attaching`]).
-#[derive(Default)]
-struct Attaching(HashMap<String, bool>);
-
-impl Attaching {
-    /// `busid`'s attach starts.
-    fn begin(&mut self, busid: &str) {
-        self.0.insert(busid.to_owned(), false);
-    }
-
-    /// A detach of `busid`: noted if its attach is running. Returns
-    /// whether it was.
-    fn detach(&mut self, busid: &str) -> bool {
-        self.0.get_mut(busid).map(|asked| *asked = true).is_some()
-    }
-
-    /// `busid`'s attach ended. Returns whether it must be detached now.
-    fn end(&mut self, busid: &str) -> bool {
-        self.0.remove(busid).unwrap_or(false)
-    }
+/// A virtual device to remove, and whose it was.
+struct Unplug {
+    node: String,
+    dev: u8,
+    handle: DeviceHandle,
 }
 
 /// Command-line options.
@@ -349,17 +335,6 @@ fn warn_once(text: &str) {
     }
 }
 
-fn lock_queue(attach: &Attach) -> MutexGuard<'_, AttachQueue> {
-    attach.queue.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn lock_attaching(attach: &Attach) -> MutexGuard<'_, Attaching> {
-    attach
-        .attaching
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Attach {
     /// Attaches `busid` shortly, on [`run_attacher`]'s thread: usbip
     /// connects back to our server, so this must not run on a thread the
@@ -375,23 +350,21 @@ impl Attach {
             info!("{busid}: exported; attach with: usbip {tcp}attach -r 127.0.0.1 -b {busid}");
             return;
         }
-        lock_queue(self).push(busid, Instant::now());
+        self.plugs.plug(busid, Instant::now());
     }
 
-    /// Attaches `busid` to Windows now, waiting for usbip to finish.
+    /// Attaches `busid` to Windows now, waiting for usbip to finish. Only
+    /// then is its port known, so one removed meanwhile is detached here.
     fn attach_now(&self, busid: &str) {
         let Some(usbip) = &self.usbip else {
             return;
         };
-        // A detach while usbip runs can't find the port yet: it's noted,
-        // and done once the attach ends.
-        lock_attaching(self).begin(busid);
         if self.helper {
             match linux_attach::attach(USBIP_PORT.load(Ordering::Relaxed), busid) {
                 Ok(()) => info!("{busid}: attached"),
                 Err(e) => warn!("{busid}: attach failed: {e}"),
             }
-            if lock_attaching(self).end(busid) {
+            if self.plugs.attach_ended() {
                 info!("{busid}: removed while it was being attached; detaching it");
                 self.detach(busid);
             }
@@ -431,7 +404,7 @@ impl Attach {
             ),
             Err(e) => warn!("{busid}: can't run {}: {e}", usbip.display()),
         }
-        if lock_attaching(self).end(busid) {
+        if self.plugs.attach_ended() {
             info!("{busid}: removed while it was being attached; detaching it");
             self.detach(busid);
         }
@@ -441,19 +414,30 @@ impl Attach {
 /// Attaches exported virtual devices to Windows, one at a time: those
 /// exported around the same time (service start, a node coming up) wait a
 /// moment together and go in player slot order, so XInput, which numbers
-/// controllers as they arrive, usually agrees (`blueteeth::players`). Runs for
-/// the life of the service.
+/// controllers as they arrive, usually agrees (`blueteeth::players`). One
+/// removed is out of Windows before the next goes in (`blueteeth::plugging`).
+/// Runs for the life of the service.
 fn run_attacher(attach: &Attach, shared: &Shared) {
     loop {
         thread::sleep(ATTACH_CHECK);
-        let due =
-            lock_queue(attach).take_due(Instant::now(), |busid| shared.player_slot_of_busid(busid));
-        if due.len() > 1 {
-            debug!("attaching {} in slot order: {}", due.len(), due.join(", "));
-        }
-        for busid in due {
+        while let Some(busid) = attach
+            .plugs
+            .next_attach(Instant::now(), |busid| shared.player_slot_of_busid(busid))
+        {
             attach.attach_now(&busid);
         }
+    }
+}
+
+/// Removes virtual devices, one at a time: each is detached from Windows,
+/// then dropped by the server ([`Attach::detach`] says why in that order).
+/// Runs for the life of the service.
+fn run_unplugger(server: &Server, attach: &Attach) {
+    loop {
+        let gone = attach.plugs.next_unplug();
+        attach.detach(gone.handle.busid());
+        drop_device(server, &gone.node, gone.dev, &gone.handle);
+        attach.plugs.unplugged();
     }
 }
 
@@ -467,12 +451,6 @@ impl Attach {
         let Some(usbip) = &self.usbip else {
             return;
         };
-        if lock_queue(self).remove(busid) {
-            debug!("{busid}: removed before it was attached");
-        }
-        if lock_attaching(self).detach(busid) {
-            debug!("{busid}: removed while being attached; detached when that ends");
-        }
         if self.helper {
             if let Err(e) = linux_attach::detach(USBIP_PORT.load(Ordering::Relaxed), busid) {
                 warn!("{busid}: detach failed: {e}");
@@ -581,7 +559,7 @@ fn depart(
     asked: bool,
 ) {
     let grace = options.shared.grace_period();
-    let Some(held) = held.filter(|h| {
+    let kept = held.as_ref().is_some_and(|h| {
         // Announced through another node before this one noticed it left:
         // it's there already, so keeping this copy would make two.
         let elsewhere = options
@@ -602,16 +580,21 @@ fn depart(
                 asked || options.shared.handed_off_recently(&h.address),
                 reason,
             )
-    }) else {
-        release(
-            server,
-            &options.attach,
-            node,
-            dev,
-            &device,
-            &options.joycons,
-        );
-        return;
+    });
+    let held = match held {
+        Some(held) if kept => held,
+        held => {
+            release(
+                server,
+                &options.attach,
+                node,
+                dev,
+                &device,
+                held.as_ref(),
+                &options.joycons,
+            );
+            return;
+        }
     };
     let (handle, converter) = &device;
     converter.leave();
@@ -714,12 +697,16 @@ fn reap_grace(server: &Server, options: &Options) {
 
 /// A device has gone: removes its virtual device unless another device
 /// (the other Joy-Con of a pair, on this node or another) still uses it.
+/// `held` is dropped with it: what the computer still sends to the virtual
+/// device until it's out goes nowhere, as its number on the node may be
+/// another device's by then.
 fn release(
     server: &Server,
     attach: &Attach,
     node: &str,
     dev: u8,
     (handle, converter): &(DeviceHandle, Converter),
+    held: Option<&Held>,
     joycons: &Joycons,
 ) {
     let empty = {
@@ -728,6 +715,9 @@ fn release(
         converter.leave()
     };
     if empty {
+        if let Some(held) = held {
+            held.relay.pause();
+        }
         remove_device(server, attach, node, dev, handle);
     } else {
         info!(
@@ -819,9 +809,17 @@ impl Presenting {
     /// Takes a device out and releases its virtual device (unless the
     /// other Joy-Con of its pair keeps it).
     fn release(&mut self, server: &Server, options: &Options, node: &str, dev: u8) {
-        self.held.remove(&dev);
+        let held = self.held.remove(&dev);
         if let Some(old) = self.devices.remove(&dev) {
-            release(server, &options.attach, node, dev, &old, &options.joycons);
+            release(
+                server,
+                &options.attach,
+                node,
+                dev,
+                &old,
+                held.as_ref(),
+                &options.joycons,
+            );
         }
     }
 
@@ -1285,9 +1283,25 @@ impl Routing {
     }
 }
 
+/// Has a virtual device removed. That waits for another program, so it's done
+/// on [`run_unplugger`]'s thread, never this one: a node's thread carries the
+/// reports of its other devices.
 fn remove_device(server: &Server, attach: &Attach, node: &str, dev: u8, handle: &DeviceHandle) {
     info!("node {node} dev {dev}: removing {}", handle.busid());
-    attach.detach(handle.busid());
+    if attach.usbip.is_none() {
+        drop_device(server, node, dev, handle); // never attached from here
+        return;
+    }
+    let gone = Unplug {
+        node: node.to_owned(),
+        dev,
+        handle: handle.clone(),
+    };
+    attach.plugs.unplug(handle.busid(), gone);
+}
+
+/// The server stops exporting a device.
+fn drop_device(server: &Server, node: &str, dev: u8, handle: &DeviceHandle) {
     if let Err(e) = server.remove_device(handle) {
         error!("node {node} dev {dev}: remove failed: {e}");
     }
@@ -3051,8 +3065,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
             usbip,
             helper,
             ports: Arc::default(),
-            queue: Arc::default(),
-            attaching: Arc::default(),
+            plugs: Arc::default(),
         },
         stats,
         read_reports,
@@ -3345,6 +3358,8 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     thread::spawn(move || reap_grace(&reaping.0, &reaping.1));
     let attaching = (options.attach.clone(), shared.clone());
     thread::spawn(move || run_attacher(&attaching.0, &attaching.1));
+    let unplugging = (server.clone(), options.attach.clone());
+    thread::spawn(move || run_unplugger(&unplugging.0, &unplugging.1));
     Shared::start_rooms(&shared);
 
     options.attach.clear_leftovers();
@@ -3359,6 +3374,10 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
         thread::sleep(NODE_SCAN_INTERVAL);
     }
     info!("Blueteeth service stopping");
+    if !options.attach.plugs.wait_unplugged(UNPLUG_AT_END) {
+        // The next start clears what is left (`Attach::clear_leftovers`).
+        warn!("some virtual devices are still being unplugged");
+    }
     Ok(())
 }
 
@@ -3383,8 +3402,7 @@ mod tests {
                 usbip: None,
                 helper: false,
                 ports: Arc::default(),
-                queue: Arc::default(),
-                attaching: Arc::default(),
+                plugs: Arc::default(),
             },
             stats: false,
             read_reports: false,
@@ -4033,16 +4051,79 @@ mod tests {
         assert_eq!(device.node.as_deref(), Some("B"));
     }
 
+    /// An `Attach` whose `usbip` is a script that writes what it's asked to
+    /// `log` as it starts and ends, taking a while over each.
+    #[cfg(unix)]
+    fn slow_usbip(dir: &Path) -> (Attach, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (script, log) = (dir.join("usbip"), dir.join("log"));
+        let text = format!(
+            "#!/bin/sh\necho \"start $*\" >> {log}\nsleep 0.3\necho \"end $*\" >> {log}\n\
+             case \"$*\" in *--terse*) echo 7;; esac\n",
+            log = log.display()
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let attach = Attach {
+            usbip: Some(script),
+            ..options().attach
+        };
+        (attach, log)
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn a_detach_while_attaching_is_done_when_the_attach_ends() {
-        let mut attaching = Attaching::default();
-        assert!(!attaching.detach("1-1"), "not attaching");
-        attaching.begin("1-1");
-        assert!(!attaching.end("1-1"), "no detach came");
-        attaching.begin("1-2");
-        assert!(attaching.detach("1-2"));
-        assert!(attaching.end("1-2"), "detached once attached");
-        assert!(!attaching.end("1-2"));
+    fn unplugging_never_holds_up_a_node_and_ends_before_the_next_goes_in() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-unplug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (attach, log) = slow_usbip(&dir);
+        let mut options = options();
+        options.attach = attach.clone();
+        let server = Server::new();
+        let (outputs, sent) = mpsc::channel();
+        let mut presenting = Presenting::default();
+        let dev = ds4();
+        connect(&mut presenting, &server, &options, &dev, &outputs);
+        let old = presenting.devices[&dev.dev].0.clone();
+        let old_relay = presenting.held[&dev.dev].relay.sender();
+        let shared = options.shared.clone();
+        let attaching = attach.clone();
+        thread::spawn(move || run_attacher(&attaching, &shared));
+        let unplugging = (server.clone(), attach.clone());
+        thread::spawn(move || run_unplugger(&unplugging.0, &unplugging.1));
+        wait_until("the first is attached", || {
+            attach.ports.lock().unwrap().contains_key(old.busid())
+        });
+        let _ = take_quiet(&sent);
+
+        // Plugged in afresh, as a changed setting does on the node's thread.
+        let began = Instant::now();
+        presenting.rebuild(&server, &options, NODE, &[dev.dev], &outputs);
+        let took = began.elapsed();
+        assert!(took < Duration::from_millis(250), "usbip wasn't waited for");
+        let new = presenting.devices[&dev.dev].0.clone();
+        assert_ne!(new.busid(), old.busid());
+        // The old one takes nothing more to the controller.
+        let _ = take_quiet(&sent);
+        let _ = old_relay.send(Message::OutputReport {
+            dev: dev.dev,
+            report_type: 2,
+            report: vec![9],
+        });
+        assert!(take_quiet(&sent).is_empty());
+        wait_until("the new one is attached", || {
+            attach.ports.lock().unwrap().contains_key(new.busid())
+        });
+        assert!(attach.plugs.wait_unplugged(Duration::ZERO));
+
+        let log = std::fs::read_to_string(log).unwrap();
+        let at = |what: &str| log.find(what).unwrap_or_else(|| panic!("{what}: {log}"));
+        let attached = |busid: &str| format!("attach -r 127.0.0.1 -b {busid} --once");
+        assert!(at(&format!("end {}", attached(old.busid()))) < at("start detach -p 7"));
+        let stopped = format!("end attach -r 127.0.0.1 -b {} --stop", old.busid());
+        assert!(at(&stopped) < at(&format!("start {}", attached(new.busid()))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
