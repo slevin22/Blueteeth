@@ -678,9 +678,13 @@ static void tunnel_node_identity_read(tunnel_identity_t *identity)
     identity->bonds = tunnel_node_identity_bonds;
 }
 
+static void tunnel_node_on_identity_timer(btstack_timer_source_t *timer);
+
+// Sets the handler each time: a PC node gets here when its radio comes on, before any SYNC.
 static void tunnel_node_identity_arm(uint32_t ms)
 {
     btstack_run_loop_remove_timer(&tunnel_node_identity_timer);
+    btstack_run_loop_set_timer_handler(&tunnel_node_identity_timer, &tunnel_node_on_identity_timer);
     btstack_run_loop_set_timer(&tunnel_node_identity_timer, ms);
     btstack_run_loop_add_timer(&tunnel_node_identity_timer);
 }
@@ -855,7 +859,6 @@ static void tunnel_node_on_sync(void)
     tunnel_node_send_board();
     tunnel_node_send_radio();
     tunnel_node_send_settings();
-    btstack_run_loop_set_timer_handler(&tunnel_node_identity_timer, &tunnel_node_on_identity_timer);
     tunnel_node_identity_bonds_known = false; // may have changed while nobody listened
     tunnel_node_send_identity(true);
 #if BLUETEETH_WIFI
