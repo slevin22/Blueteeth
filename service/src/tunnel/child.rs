@@ -309,8 +309,8 @@ pub fn load(path: &Path) -> Result<Vec<Adapter>, ChildError> {
     Ok(file.adapter)
 }
 
-/// Writes `adapters` to `path` (the window's Bluetooth adapters page), by
-/// way of a file beside it, so the service never reads half a file.
+/// Writes `adapters` to `path` (the window's Bluetooth adapters page) as the
+/// service's other files are, so it never reads half a file.
 ///
 /// # Errors
 /// [`ChildError::Write`] if the file can't be written.
@@ -328,9 +328,7 @@ pub fn save(path: &Path, adapters: &[Adapter]) -> Result<(), ChildError> {
          # Written by the window's Bluetooth adapters page; the service\n\
          # notices changes within a few seconds.\n\n{body}"
     );
-    let temporary = path.with_extension("toml.new");
-    std::fs::write(&temporary, text).map_err(failed)?;
-    std::fs::rename(&temporary, path).map_err(failed)
+    crate::private_files::write_private(path, text.as_bytes()).map_err(failed)
 }
 
 impl Adapter {
