@@ -1,0 +1,629 @@
+/*
+ * Tests for the node's Bluetooth modules together (pairing, hid_le,
+ * hid_classic, room, bonds, discovery): pairing a device afresh, whatever it
+ * was to the node before, and links that go wrong. BTstack is a stand-in
+ * (fake_btstack.h); the test is the service, the radio and the devices.
+ */
+
+#include <stdint.h>
+#include <string.h>
+
+#include "bonds.h"
+#include "discovery.h"
+#include "fake_btstack.h"
+#include "hid_classic.h"
+#include "hid_le.h"
+#include "identity.h"
+#include "node_settings.h"
+#include "pairing.h"
+#include "radio.h"
+#include "report_log.h"
+#include "room.h"
+#include "test_harness.h"
+#include "tunnel_node.h"
+
+// =============================================================================
+// Stand-ins: the rest of the node
+// =============================================================================
+
+enum { SENT_MAX = 64 };
+
+typedef struct {
+    uint8_t type;
+    uint8_t payload[64];
+    size_t  length;
+} sent_t;
+
+static sent_t  test_sent[SENT_MAX]; // to the service, oldest first
+static int     test_sent_count;
+static int     test_devices_up;
+static uint8_t test_last_up[6];
+
+void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length)
+{
+    if (test_sent_count < SENT_MAX) {
+        sent_t *sent = &test_sent[test_sent_count++];
+        sent->type   = type;
+        sent->length = length < sizeof sent->payload ? length : sizeof sent->payload;
+        memcpy(sent->payload, payload, sent->length);
+    }
+}
+
+void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
+                           const uint8_t address[TUNNEL_ADDRESS_LEN], const tunnel_node_ids_t *ids,
+                           const char *name, const uint8_t *descriptor, uint16_t descriptor_length)
+{
+    (void)transport, (void)id, (void)address_type, (void)ids, (void)name, (void)descriptor;
+    (void)descriptor_length;
+    test_devices_up++;
+    memcpy(test_last_up, address, 6);
+    pairing_device_up(address);
+}
+
+// clang-format off
+void tunnel_node_device_down(uint8_t t, uint16_t i, uint8_t r) { (void)t, (void)i, (void)r; }
+void tunnel_node_device_report(uint8_t t, uint16_t i, const uint8_t *r, uint16_t n) { (void)t, (void)i, (void)r, (void)n; }
+void tunnel_node_device_got_report(uint8_t t, uint16_t i, uint8_t s, const uint8_t *r, uint16_t n) { (void)t, (void)i, (void)s, (void)r, (void)n; }
+bool tunnel_node_service_present(void) { return true; }
+void report_log_report(const char *t, uint16_t i, const uint8_t *r, uint16_t n) { (void)t, (void)i, (void)r, (void)n; }
+void report_log_forget(const char *t, uint16_t i) { (void)t, (void)i; }
+bool radio_enabled(void) { return true; }
+bool identity_import(const bond_identity_t *identity) { (void)identity; return true; }
+// clang-format on
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+// Core 5.3, Vol 3, Part H, D.7: this key made this private address.
+static const uint8_t IRK[16]    = {0xec, 0x02, 0x34, 0xa3, 0x57, 0xc8, 0xad, 0x05,
+                                   0x34, 0x10, 0x10, 0xa6, 0x0a, 0x39, 0x7d, 0x9b};
+static const uint8_t PRIVATE[6] = {0x70, 0x81, 0x94, 0x0d, 0xfb, 0xaa};
+
+static const uint8_t PAD[6]      = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0x10}; // LE, public
+static const uint8_t OTHER[6]    = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0x11};
+static const uint8_t KEYBOARD[6] = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0x20}; // Classic
+
+static bond_record_t le_bond(const uint8_t address[6], uint8_t fill)
+{
+    bond_record_t record;
+    memset(&record, 0, sizeof record);
+    record.kind           = BOND_RECORD_LE;
+    record.as.le.key_size = 16;
+    memcpy(record.as.le.address, address, 6);
+    memcpy(record.as.le.irk, IRK, sizeof IRK);
+    memset(record.as.le.ltk, fill, sizeof record.as.le.ltk);
+    if (memcmp(address, PAD, 6) != 0) {
+        record.as.le.irk[0] = address[5]; // another device's
+    }
+    return record;
+}
+
+static bond_record_t classic_bond(const uint8_t address[6], uint8_t fill)
+{
+    bond_record_t record;
+    memset(&record, 0, sizeof record);
+    record.kind                = BOND_RECORD_CLASSIC;
+    record.as.classic.key_type = 4;
+    memcpy(record.as.classic.address, address, 6);
+    memset(record.as.classic.link_key, fill, sizeof record.as.classic.link_key);
+    return record;
+}
+
+static uint8_t from_service(uint8_t type, const uint8_t *payload, size_t length)
+{
+    tunnel_frame_t frame = {.type = type, .length = (uint16_t)length, .payload = payload};
+    return type == TUNNEL_TYPE_ARBITRATION || type == TUNNEL_TYPE_CONNECT
+               ? room_on_frame(&frame)
+               : pairing_on_frame(&frame);
+}
+
+static void pair(uint8_t transport, uint8_t address_type, const uint8_t address[6])
+{
+    uint8_t payload[8] = {transport, address_type};
+    memcpy(&payload[2], address, 6);
+    CHECK(from_service(TUNNEL_TYPE_PAIR, payload, sizeof payload) == 0);
+}
+
+static void connect_device(const uint8_t address[6])
+{
+    uint8_t payload[7] = {0};
+    memcpy(&payload[1], address, 6);
+    CHECK(from_service(TUNNEL_TYPE_CONNECT, payload, sizeof payload) == 0);
+}
+
+static void service_decides(void)
+{
+    uint8_t mode = TUNNEL_ARBITRATION_SERVICE;
+    CHECK(from_service(TUNNEL_TYPE_ARBITRATION, &mode, 1) == 0);
+}
+
+static uint8_t last_status(uint8_t type)
+{
+    for (int i = test_sent_count - 1; i >= 0; i--) {
+        if (test_sent[i].type == type) {
+            return test_sent[i].payload[test_sent[i].length - 1];
+        }
+    }
+    return 0xFF;
+}
+
+static int sent_count(uint8_t type)
+{
+    int count = 0;
+    for (int i = 0; i < test_sent_count; i++) {
+        count += test_sent[i].type == type;
+    }
+    return count;
+}
+
+static uint8_t push(const bond_record_t *record)
+{
+    uint8_t payload[64];
+    size_t  length = tunnel_bond_record_encode(record, payload, sizeof payload);
+    CHECK(from_service(TUNNEL_TYPE_BOND_PUSH, payload, length) == 0);
+    return last_status(TUNNEL_TYPE_BOND_PUSHED);
+}
+
+// The Security Manager has stored a bond for the link.
+static void bond_link(hci_con_handle_t handle, const bond_record_t *record)
+{
+    CHECK(bonds_store(record) == BONDS_STORED);
+    fake_sm_set_index(handle, bonds_le_lookup(record->as.le.address_type, record->as.le.address));
+}
+
+static void setup(void)
+{
+    static bool started;
+    if (!started) {
+        started = true;
+        fake_reset();
+        hid_classic_init();
+        hid_le_init();
+        discovery_init();
+    }
+    room_on_sync();
+    fake_reset();
+    node_settings_set_max_devices(8);
+    node_settings_set_unknown_devices(TUNNEL_UNKNOWN_DEVICES_REFUSE);
+    node_settings_set_room(TUNNEL_SETTING_WEAK_BELOW, 0); // no signal check
+    test_sent_count = 0;
+    test_devices_up = 0;
+}
+
+static void teardown(void)
+{
+    CHECK(!fake_timer_added_twice());
+}
+
+// An LE device connected and announced here under `record`.
+static hci_con_handle_t le_device_in_use(const bond_record_t *record)
+{
+    CHECK(bonds_store(record) == BONDS_STORED);
+    fake_le_advertises(record->as.le.address_type, record->as.le.address);
+    hci_con_handle_t handle = fake_le_connects();
+    fake_sm_set_index(handle, bonds_le_lookup(record->as.le.address_type, record->as.le.address));
+    fake_sm_reencrypted(handle, ERROR_CODE_SUCCESS);
+    fake_hids_connected(handle, ERROR_CODE_SUCCESS);
+    return handle;
+}
+
+static bool connecting_to(const uint8_t address[6])
+{
+    bd_addr_t now;
+    return fake_le_connecting(now) && memcmp(now, address, 6) == 0;
+}
+
+static bool calling(const uint8_t address[6])
+{
+    bd_addr_t now;
+    return fake_classic_connecting(now) && memcmp(now, address, 6) == 0;
+}
+
+// =============================================================================
+// Tests: LE pairing
+// =============================================================================
+
+static void private_addresses_resolve_with_their_key_only(void)
+{
+    uint8_t other[16];
+    memcpy(other, IRK, sizeof other);
+    other[15] ^= 1;
+    CHECK(bonds_le_resolves(IRK, BD_ADDR_TYPE_LE_RANDOM, PRIVATE));
+    CHECK(!bonds_le_resolves(other, BD_ADDR_TYPE_LE_RANDOM, PRIVATE));
+    CHECK(!bonds_le_resolves(IRK, BD_ADDR_TYPE_LE_PUBLIC, PRIVATE));
+}
+
+static void le_pairing_forgets_the_old_bond_before_securing_the_link(void)
+{
+    setup();
+    bond_record_t old = le_bond(PAD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(bonds_has(&old)); // until the link is up
+    fake_le_connects();
+    CHECK(bonds_le_count() == 0);
+    CHECK(fake_sm_requests() == 1);
+    teardown();
+}
+
+static void le_pairing_by_a_private_address_forgets_the_old_bond_too(void)
+{
+    setup();
+    bond_record_t old = le_bond(PAD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_RANDOM, PRIVATE);
+    hci_con_handle_t handle = fake_le_connects();
+    CHECK(bonds_le_count() == 0);
+
+    // The new bond is under the identity, as is the record the service gets.
+    bond_record_t made = le_bond(PAD, 0x22);
+    bond_link(handle, &made);
+    fake_sm_paired(handle, ERROR_CODE_SUCCESS);
+    fake_hids_connected(handle, ERROR_CODE_SUCCESS);
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_OK);
+    const sent_t *last = &test_sent[test_sent_count - 1];
+    bond_record_t told;
+    CHECK(last->type == TUNNEL_TYPE_BOND_RECORD);
+    CHECK(tunnel_bond_record_decode(last->payload, last->length, &told) && bonds_has(&told));
+    CHECK(memcmp(told.as.le.address, PAD, 6) == 0 && told.as.le.ltk[0] == 0x22);
+    teardown();
+}
+
+static void le_pairing_takes_its_own_place_in_a_full_table(void)
+{
+    setup();
+    for (uint8_t i = 0; i < le_device_db_max_count(); i++) {
+        uint8_t address[6];
+        memcpy(address, PAD, 6);
+        address[5]           = (uint8_t)(PAD[5] + i);
+        bond_record_t record = le_bond(address, i);
+        CHECK(push(&record) == TUNNEL_BOND_PUSH_STORED);
+    }
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_RANDOM, PRIVATE);
+    CHECK(sent_count(TUNNEL_TYPE_PAIR_RESULT) == 0);
+    CHECK(connecting_to(PRIVATE));
+    fake_le_connects();
+    CHECK(bonds_le_count() == le_device_db_max_count() - 1);
+    teardown();
+}
+
+static void le_pairing_lets_go_of_a_connected_device_first(void)
+{
+    setup();
+    node_settings_set_max_devices(1); // its own link is the one there is room for
+    bond_record_t    old    = le_bond(PAD, 0x11);
+    hci_con_handle_t handle = le_device_in_use(&old);
+    CHECK(test_devices_up == 1);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_RANDOM, PRIVATE);
+    CHECK(sent_count(TUNNEL_TYPE_PAIR_RESULT) == 0);
+    CHECK(fake_is_dropping(handle));
+    fake_pass(200);
+    CHECK(!connecting_to(PRIVATE));
+    fake_disconnects(handle, ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD); // back for its old bond
+    CHECK(!connecting_to(PAD));
+    fake_pass(50);
+    CHECK(connecting_to(PRIVATE));
+    CHECK(bonds_has(&old));
+    fake_le_connects();
+    CHECK(bonds_le_count() == 0);
+    teardown();
+}
+
+static void pairing_ends_if_the_old_link_doesnt_go(void)
+{
+    setup();
+    bond_record_t old = le_bond(PAD, 0x11);
+    le_device_in_use(&old);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    fake_pass(3100);
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_BUSY);
+    CHECK(bonds_has(&old));
+    teardown();
+}
+
+static void an_old_bond_pushed_while_pairing_isnt_stored(void)
+{
+    setup();
+    bond_record_t old   = le_bond(PAD, 0x11);
+    bond_record_t other = le_bond(OTHER, 0x33);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_RANDOM, PRIVATE);
+    hci_con_handle_t handle = fake_le_connects();
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_PAIRING);
+    CHECK(push(&other) == TUNNEL_BOND_PUSH_STORED);
+    bond_record_t made = le_bond(PAD, 0x22);
+    bond_link(handle, &made);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_PAIRING);
+    fake_sm_paired(handle, ERROR_CODE_SUCCESS);
+    fake_hids_connected(handle, ERROR_CODE_SUCCESS);
+    // On its way before the service had the new one.
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_PAIRING);
+    CHECK(push(&made) == TUNNEL_BOND_PUSH_STORED);
+    CHECK(bonds_has(&made));
+    fake_pass(5000);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    teardown();
+}
+
+static void the_old_bond_is_stored_again_after_a_failed_pairing(void)
+{
+    setup();
+    bond_record_t old = le_bond(PAD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    hci_con_handle_t handle = fake_le_connects();
+    fake_sm_paired(handle, ERROR_CODE_AUTHENTICATION_FAILURE);
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_REFUSED);
+    CHECK(fake_is_dropping(handle));
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    CHECK(bonds_has(&old));
+    teardown();
+}
+
+// =============================================================================
+// Tests: LE links
+// =============================================================================
+
+static void the_next_connect_waits_for_a_cancelled_ones_end(void)
+{
+    setup();
+    bond_record_t pad   = le_bond(PAD, 0x11);
+    bond_record_t other = le_bond(OTHER, 0x22);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED && push(&other) == TUNNEL_BOND_PUSH_STORED);
+    service_decides();
+    connect_device(PAD);
+    CHECK(connecting_to(PAD));
+    fake_pass(3000);
+    connect_device(OTHER);
+    fake_pass(2300); // the first one's 5 s are over
+    CHECK(fake_le_was_cancelled());
+    CHECK(sent_count(TUNNEL_TYPE_CONNECT_FAILED) == 1);
+    CHECK(!connecting_to(OTHER));
+    fake_le_cancel_ends();
+    fake_pass(300);
+    CHECK(connecting_to(OTHER));
+    CHECK(sent_count(TUNNEL_TYPE_CONNECT_FAILED) == 1);
+    fake_le_connects();
+
+    connect_device(PAD); // BTstack takes it again
+    CHECK(connecting_to(PAD));
+    teardown();
+}
+
+static void a_cancel_without_an_end_doesnt_block_connecting(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_PUBLIC, OTHER);
+    fake_pass(10000);
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_NOT_FOUND);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(!connecting_to(PAD));
+    fake_pass(1000);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(connecting_to(PAD));
+    teardown();
+}
+
+static void a_device_that_refuses_its_keys_is_dropped_and_left_alone(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    hci_con_handle_t handle = fake_le_connects();
+    fake_sm_set_index(handle, bonds_le_lookup(0, PAD));
+    fake_sm_reencrypted(handle, ERROR_CODE_PIN_OR_KEY_MISSING);
+    fake_sm_paired(handle, ERROR_CODE_PIN_OR_KEY_MISSING); // BTstack says both
+    CHECK(fake_is_dropping(handle));
+    CHECK(sent_count(TUNNEL_TYPE_CONNECT_FAILED) == 0); // the service didn't choose
+    CHECK(bonds_has(&pad));
+    fake_disconnects(handle, ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(!connecting_to(PAD));
+    fake_pass(node_settings_room()->refuse_s * 1000u);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(connecting_to(PAD));
+    teardown();
+}
+
+static void the_service_hears_when_a_chosen_device_cant_be_used(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED);
+    service_decides();
+    connect_device(PAD);
+    hci_con_handle_t handle = fake_le_connects();
+    fake_sm_set_index(handle, bonds_le_lookup(0, PAD));
+    fake_sm_reencrypted(handle, ERROR_CODE_SUCCESS);
+    fake_hids_connected(handle, ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE);
+    CHECK(fake_is_dropping(handle));
+    CHECK(sent_count(TUNNEL_TYPE_CONNECT_FAILED) == 1);
+    CHECK(last_status(TUNNEL_TYPE_CONNECT_FAILED) == TUNNEL_CONNECT_TIMED_OUT);
+    CHECK(test_devices_up == 0);
+    teardown();
+}
+
+static void a_link_that_goes_by_itself_isnt_held_against_the_device(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    hci_con_handle_t handle                  = fake_le_connects();
+    hci_connection_for_handle(handle)->state = RECEIVED_DISCONNECTION_COMPLETE;
+    fake_sm_reencrypted(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(connecting_to(PAD));
+    teardown();
+}
+
+// =============================================================================
+// Tests: Classic
+// =============================================================================
+
+static void a_paired_address_that_pairs_anew_is_refused(void)
+{
+    setup();
+    bond_record_t real = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&real) == TUNNEL_BOND_PUSH_STORED);
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    CHECK(handle != HCI_CON_HANDLE_INVALID);
+    fake_classic_asks_to_pair(KEYBOARD);
+    CHECK(fake_classic_accepted() == 0 && fake_classic_refused() == 1);
+    CHECK(fake_is_dropping(handle));
+    CHECK(bonds_has(&real));
+    teardown();
+}
+
+static void a_paired_address_that_pairs_anew_is_asked_about(void)
+{
+    setup();
+    node_settings_set_unknown_devices(TUNNEL_UNKNOWN_DEVICES_ASK);
+    bond_record_t real = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&real) == TUNNEL_BOND_PUSH_STORED);
+    fake_classic_comes_in(KEYBOARD);
+    fake_classic_asks_to_pair(KEYBOARD);
+    CHECK(sent_count(TUNNEL_TYPE_UNKNOWN_DEVICE) == 1);
+    CHECK(fake_classic_accepted() == 0 && fake_classic_refused() == 0);
+    uint8_t answer[7];
+    memcpy(answer, KEYBOARD, 6);
+    answer[6] = TUNNEL_UNKNOWN_ALLOW;
+    CHECK(from_service(TUNNEL_TYPE_UNKNOWN_ANSWER, answer, sizeof answer) == 0);
+    CHECK(fake_classic_accepted() == 1);
+    teardown();
+}
+
+static void a_paired_device_that_lost_its_key_pairs_from_the_window(void)
+{
+    setup();
+    bond_record_t old = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_CLASSIC, 0, KEYBOARD);
+    CHECK(calling(KEYBOARD));
+    CHECK(bonds_has(&old));
+    hci_con_handle_t handle = fake_classic_connects();
+    CHECK(bonds_count() == 0); // so the radio has no key to offer
+    fake_classic_asks_to_pair(KEYBOARD);
+    CHECK(fake_classic_accepted() == 1);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_PAIRING);
+    bond_record_t made = classic_bond(KEYBOARD, 0x22);
+    CHECK(bonds_store(&made) == BONDS_STORED); // as BTstack does with the new key
+    fake_name_arrives(KEYBOARD, "Keyboard");
+    fake_hid_opens(handle, 7);
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_OK);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_PAIRING);
+    CHECK(bonds_has(&made));
+    teardown();
+}
+
+static void classic_pairing_lets_go_of_a_connected_device_first(void)
+{
+    setup();
+    bond_record_t old = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    pair(TUNNEL_TRANSPORT_CLASSIC, 0, KEYBOARD);
+    CHECK(fake_is_dropping(handle));
+    fake_disconnects(handle, ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+    CHECK(!fake_classic_requests(KEYBOARD)); // not back in on its old key
+    fake_pass(50);
+    CHECK(calling(KEYBOARD));
+    fake_classic_connects();
+    CHECK(bonds_count() == 0);
+    teardown();
+}
+
+static void cancelling_a_classic_pairing_keeps_the_old_bond(void)
+{
+    setup();
+    bond_record_t old = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    pair(TUNNEL_TRANSPORT_CLASSIC, 0, KEYBOARD);
+    uint8_t reject[11];
+    memset(reject, 0, sizeof reject);
+    memcpy(reject, KEYBOARD, 6);
+    reject[6] = TUNNEL_INPUT_REJECT;
+    CHECK(from_service(TUNNEL_TYPE_PAIR_INPUT, reject, sizeof reject) == 0);
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_CANCELLED);
+    CHECK(fake_classic_cancelled());
+    fake_classic_comes_in(KEYBOARD); // it connects after all, on its own
+    CHECK(bonds_has(&old));
+    teardown();
+}
+
+static void a_device_that_opens_hid_again_is_announced_again(void)
+{
+    setup();
+    bond_record_t bond = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&bond) == TUNNEL_BOND_PUSH_STORED);
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    fake_hid_opens(handle, 7); // no name yet: a timer waits for it
+    fake_hid_closes(7);
+    fake_hid_opens(handle, 8);
+    fake_name_arrives(KEYBOARD, "Keyboard");
+    CHECK(test_devices_up == 1);
+    fake_hid_closes(8);
+    fake_hid_opens(handle, 9);
+    CHECK(test_devices_up == 2);
+    teardown();
+}
+
+// =============================================================================
+// Tests: discovery
+// =============================================================================
+
+static void a_scan_started_again_looks_for_classic_devices_too(void)
+{
+    setup();
+    uint8_t seconds = 20;
+    CHECK(from_service(TUNNEL_TYPE_SCAN_START, &seconds, 1) == 0);
+    CHECK(fake_inquiring());
+    CHECK(from_service(TUNNEL_TYPE_SCAN_START, &seconds, 1) == 0);
+    CHECK(!fake_inquiring()); // the radio is still stopping the first
+    fake_pass(100);
+    fake_inquiry_ends();
+    fake_pass(50);
+    CHECK(fake_inquiring());
+    fake_pass(20000);
+    CHECK(!fake_inquiring() && !discovery_active());
+    CHECK(last_status(TUNNEL_TYPE_SCAN_DONE) == TUNNEL_SCAN_DONE_TIME_UP);
+    fake_inquiry_ends();
+    fake_pass(1000);
+    CHECK(!fake_inquiring()); // nothing is left to try
+    teardown();
+}
+
+// =============================================================================
+// Main
+// =============================================================================
+
+int main(void)
+{
+    RUN_TEST(private_addresses_resolve_with_their_key_only);
+    RUN_TEST(le_pairing_forgets_the_old_bond_before_securing_the_link);
+    RUN_TEST(le_pairing_by_a_private_address_forgets_the_old_bond_too);
+    RUN_TEST(le_pairing_takes_its_own_place_in_a_full_table);
+    RUN_TEST(le_pairing_lets_go_of_a_connected_device_first);
+    RUN_TEST(pairing_ends_if_the_old_link_doesnt_go);
+    RUN_TEST(an_old_bond_pushed_while_pairing_isnt_stored);
+    RUN_TEST(the_old_bond_is_stored_again_after_a_failed_pairing);
+    RUN_TEST(the_next_connect_waits_for_a_cancelled_ones_end);
+    RUN_TEST(a_cancel_without_an_end_doesnt_block_connecting);
+    RUN_TEST(a_device_that_refuses_its_keys_is_dropped_and_left_alone);
+    RUN_TEST(the_service_hears_when_a_chosen_device_cant_be_used);
+    RUN_TEST(a_link_that_goes_by_itself_isnt_held_against_the_device);
+    RUN_TEST(a_paired_address_that_pairs_anew_is_refused);
+    RUN_TEST(a_paired_address_that_pairs_anew_is_asked_about);
+    RUN_TEST(a_paired_device_that_lost_its_key_pairs_from_the_window);
+    RUN_TEST(classic_pairing_lets_go_of_a_connected_device_first);
+    RUN_TEST(cancelling_a_classic_pairing_keeps_the_old_bond);
+    RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
+    RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
+    return test_harness_summary();
+}

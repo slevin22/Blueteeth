@@ -394,6 +394,7 @@ static void hid_classic_descriptor_ready(hid_classic_link_t *link)
         link->ids_done = true;
     }
     if (!link->name_done) {
+        btstack_run_loop_remove_timer(&link->name_timer); // never in the list twice
         btstack_run_loop_set_timer_handler(&link->name_timer, &hid_classic_on_name_timeout);
         btstack_run_loop_set_timer_context(&link->name_timer, link);
         btstack_run_loop_set_timer(&link->name_timer, HID_CLASSIC_NAME_WAIT_MS);
@@ -486,6 +487,21 @@ static bool hid_classic_hold(const bd_addr_t address, uint8_t what, uint32_t val
         }
         return true;
     }
+    // A device paired here that wants new keys has lost its own, or is another
+    // one using its address, which would then replace the real one's key. So it
+    // is treated as an unknown device. Pairing it from the window is expected
+    // and doesn't come here; a device in use has no reason to pair again.
+    if (link != NULL && !link->unknown && !link->refused && !hid_classic_expects(address)) {
+        if (link->announced || !pairing_unknown_may_ask(address)) {
+            printf("[classic] %s is paired here but asks to pair anew; refused (pair it from the "
+                   "window if it lost its pairing)\n",
+                   bd_addr_to_str(address));
+            hid_classic_refuse(address, what);
+            gap_disconnect(link->handle);
+            return true;
+        }
+        link->unknown = true;
+    }
     if (link == NULL || !link->unknown || link->allowed) {
         return false;
     }
@@ -535,6 +551,10 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
     // Dropped for a weak link, or handed off, a moment ago: let it reach
     // another node (room.h). Only for a while: then it's accepted again.
     if (room_refusing(TUNNEL_TRANSPORT_CLASSIC, address)) {
+        return 0;
+    }
+    // Dropped to be paired afresh: the pairing connects to it.
+    if (pairing_letting_go(address)) {
         return 0;
     }
     // Not paired here (§17): refused, unless the owner is to be asked, in
@@ -636,9 +656,11 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
             gap_disconnect(handle);
             break;
         }
-        if (incoming && entry.unknown) {
-            link->unknown         = true;
+        if (incoming) {
             link->class_of_device = entry.class_of_device;
+        }
+        if (incoming && entry.unknown) {
+            link->unknown = true;
             printf("[classic] %s isn't paired here; the owner is asked if it pairs\n",
                    bd_addr_to_str(address));
             btstack_run_loop_set_timer_handler(&link->unknown_timer,
@@ -904,7 +926,12 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
         tunnel_node_device_down(TUNNEL_TRANSPORT_CLASSIC, cid, 0);
         link = hid_classic_link_by_cid(cid);
         if (link != NULL) {
-            link->hid_cid = 0;
+            // The device may open HID again on the same link: it's announced
+            // again then, once its descriptor is in.
+            link->hid_cid          = 0;
+            link->descriptor_ready = false;
+            link->announced        = false;
+            btstack_run_loop_remove_timer(&link->name_timer);
         }
         printf("[classic] id %u: HID disconnected\n", (unsigned)cid);
         break;
@@ -980,6 +1007,27 @@ uint8_t hid_classic_pair(const uint8_t address[6])
     hid_classic_fresh = true;
     printf("[classic] connecting to %s (id %u)...\n", bd_addr_to_str(target), (unsigned)cid);
     return ERROR_CODE_SUCCESS;
+}
+
+void hid_classic_cancel_pair(const uint8_t address[6])
+{
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+    if (hid_classic_fresh && memcmp(hid_classic_fresh_address, target, BD_ADDR_LEN) == 0) {
+        hid_classic_fresh = false; // if it still connects, its old key stays
+    }
+    if (hid_classic_fallback_pending &&
+        memcmp(hid_classic_fallback_address, target, BD_ADDR_LEN) == 0) {
+        btstack_run_loop_remove_timer(&hid_classic_fallback_timer);
+        hid_classic_fallback_pending = false;
+    }
+    // Still being called: BTstack has no call to stop that, but follows the
+    // command's end. If it can't be sent now, the attempt runs out by itself.
+    const hci_connection_t *link = hci_connection_for_bd_addr_and_type(target, BD_ADDR_TYPE_ACL);
+    if (link != NULL && link->state == SENT_CREATE_CONNECTION &&
+        hci_can_send_command_packet_now()) {
+        hci_send_cmd(&hci_create_connection_cancel, target);
+    }
 }
 
 void hid_classic_unknown_answer(const uint8_t address[6], bool allow)

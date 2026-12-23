@@ -29,6 +29,14 @@ enum {
     PAIRING_TIMEOUT_MS        = 30000,
     PAIRING_PROMPT_TIMEOUT_MS = 60000,
 
+    // A device connected here is let go first, then paired: how often its
+    // links are looked at, and how long that may take.
+    PAIRING_LET_GO_POLL_MS = 50,
+    PAIRING_LET_GO_MS      = 3000,
+    // A BOND_PUSH sent before the service saw a new BOND_RECORD still holds
+    // the old keys; this long after a pairing, one for that device is refused.
+    PAIRING_NEW_BOND_MS = 5000,
+
     // §17: how long the BOOTSEL button looks for a device, how long an
     // unknown device waits for the owner, and how long one refused (or not
     // answered) is refused without asking again.
@@ -54,11 +62,26 @@ typedef struct {
     uint8_t                transport;
     uint8_t                address_type;
     bd_addr_t              address;
+    // The identity address of the LE bond it had when the pairing began (the
+    // same as `address`, unless that is a private one or there was no bond).
+    bd_addr_t              identity;
     hci_con_handle_t       handle; // the link, once there is one
     uint8_t                prompt; // TUNNEL_PROMPT_* waiting for PAIR_INPUT, or 0
     uint8_t                origin; // PAIRING_FROM_*
     btstack_timer_source_t timer;
+    // Its old links are being dropped: it is connected to once they're gone.
+    bool                   letting_go;
+    btstack_timer_source_t let_go_timer;
+    uint32_t               let_go_until_ms;
 } pairing_session_t;
+
+// The bond the last pairing made.
+typedef struct {
+    bool      valid;
+    uint8_t   transport;
+    bd_addr_t address; // the identity address, for LE
+    uint32_t  until_ms;
+} pairing_new_bond_t;
 
 // The unknown device the owner is being asked about (one at a time), and the
 // last one refused.
@@ -75,6 +98,7 @@ typedef struct {
 
 static pairing_session_t                      pairing;
 static pairing_ask_t                          pairing_asked;
+static pairing_new_bond_t                     pairing_new_bond;
 static bool                                   pairing_button_looking;
 static uint8_t                                pairing_payload[TUNNEL_MAX_PAYLOAD];
 static bool                                   pairing_registered;
@@ -124,6 +148,8 @@ static void pairing_drop_link(void)
 {
     if (pairing.transport == TUNNEL_TRANSPORT_LE) {
         hid_le_cancel_connect(pairing.address);
+    } else {
+        hid_classic_cancel_pair(pairing.address);
     }
     if (pairing.handle != HCI_CON_HANDLE_INVALID) {
         gap_disconnect(pairing.handle);
@@ -147,6 +173,7 @@ static void pairing_finish(uint8_t status)
         return;
     }
     btstack_run_loop_remove_timer(&pairing.timer);
+    btstack_run_loop_remove_timer(&pairing.let_go_timer);
     if (status != TUNNEL_PAIR_OK) {
         pairing_drop_link();
     }
@@ -235,6 +262,19 @@ static void pairing_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t 
 // Helpers: frames from the service
 // =============================================================================
 
+// The address the device's bond is under: `address`, or for an LE device
+// using a private one its identity address.
+static void pairing_identity(bool is_le, uint8_t address_type, const uint8_t address[6],
+                             uint8_t identity[6])
+{
+    bond_record_t record;
+    memcpy(identity, address, BD_ADDR_LEN);
+    if (is_le && bonds_le_record(bonds_le_lookup(address_type, address), &record)) {
+        memcpy(identity, record.as.le.address, BD_ADDR_LEN);
+        memset(&record, 0, sizeof record);
+    }
+}
+
 // Sets up the session (no link yet, unless `handle` is one).
 static void pairing_session_start(uint8_t transport, uint8_t address_type,
                                   const uint8_t address[6], uint8_t origin, hci_con_handle_t handle)
@@ -245,14 +285,57 @@ static void pairing_session_start(uint8_t transport, uint8_t address_type,
         hci_add_event_handler(&pairing_hci_registration);
         btstack_run_loop_set_timer_handler(&pairing.timer, &pairing_on_timeout);
     }
-    pairing.active       = true;
-    pairing.transport    = transport;
+    pairing_new_bond.valid = false;
+    pairing.active         = true;
+    pairing.letting_go     = false;
+    pairing.transport      = transport;
     pairing.address_type = transport == TUNNEL_TRANSPORT_LE ? address_type : 0;
     memcpy(pairing.address, address, BD_ADDR_LEN);
+    pairing_identity(transport == TUNNEL_TRANSPORT_LE, address_type, address, pairing.identity);
     pairing.handle = handle;
     pairing.prompt = 0;
     pairing.origin = origin;
     pairing_set_timer(PAIRING_TIMEOUT_MS);
+}
+
+// The links to the device at `address`, dropped if `drop`; returns how many.
+static int pairing_links(const uint8_t address[6], bool drop)
+{
+    int found = 0;
+    // LE bonds are kept under the device's identity address; a link to it
+    // may use a private one, so links are matched by bond too.
+    btstack_linked_list_iterator_t iterator;
+    hci_connections_get_iterator(&iterator);
+    while (btstack_linked_list_iterator_has_next(&iterator)) {
+        hci_connection_t *link = (hci_connection_t *)btstack_linked_list_iterator_next(&iterator);
+        if (link->con_handle == HCI_CON_HANDLE_INVALID) {
+            continue;
+        }
+        bool same = memcmp(link->address, address, BD_ADDR_LEN) == 0;
+        if (!same && link->address_type != BD_ADDR_TYPE_ACL) {
+            bond_record_t record;
+            same = bonds_le_record(sm_le_device_index(link->con_handle), &record) &&
+                   memcmp(record.as.le.address, address, BD_ADDR_LEN) == 0;
+            memset(&record, 0, sizeof record);
+        }
+        if (same) {
+            if (drop) {
+                gap_disconnect(link->con_handle);
+            }
+            found++;
+        }
+    }
+    return found;
+}
+
+// Its links under either address.
+static int pairing_device_links(const uint8_t address[6], const uint8_t identity[6], bool drop)
+{
+    int found = pairing_links(address, drop);
+    if (memcmp(address, identity, BD_ADDR_LEN) != 0) {
+        found += pairing_links(identity, drop);
+    }
+    return found;
 }
 
 // Why the node can't pair `address` now (TUNNEL_PAIR_*), or TUNNEL_PAIR_OK.
@@ -264,7 +347,12 @@ static uint8_t pairing_refusal(bool is_le, uint8_t address_type, const uint8_t a
     if (hci_get_state() != HCI_STATE_WORKING) {
         return TUNNEL_PAIR_RADIO_OFF;
     }
-    if (!node_settings_device_allowed()) {
+    // One connected here already is let go first, which makes its room.
+    bd_addr_t identity;
+    pairing_identity(is_le, address_type, address, identity);
+    if (!node_settings_device_allowed() &&
+        !(is_le && (hid_le_has_link(address) || hid_le_has_link(identity))) &&
+        pairing_device_links(address, identity, false) == 0) {
         return TUNNEL_PAIR_TABLE_FULL; // the node holds its most devices
     }
     if (!bonds_room_for(is_le, address_type, address)) {
@@ -273,8 +361,34 @@ static uint8_t pairing_refusal(bool is_le, uint8_t address_type, const uint8_t a
     return TUNNEL_PAIR_OK;
 }
 
+// Connects to the session's device, to pair. Returns the Bluetooth status.
+static uint8_t pairing_connect(void)
+{
+    return pairing.transport == TUNNEL_TRANSPORT_LE
+               ? hid_le_pair(pairing.address_type, pairing.address)
+               : hid_classic_pair(pairing.address);
+}
+
+static void pairing_on_let_go(btstack_timer_source_t *timer)
+{
+    pairing.letting_go = false;
+    bool    over       = (int32_t)(btstack_run_loop_get_time_ms() - pairing.let_go_until_ms) >= 0;
+    uint8_t started    = ERROR_CODE_COMMAND_DISALLOWED; // still connected
+    if (pairing_device_links(pairing.address, pairing.identity, false) == 0) {
+        started = pairing_connect();
+    }
+    if (started == ERROR_CODE_COMMAND_DISALLOWED && !over) {
+        pairing.letting_go = true;
+        btstack_run_loop_set_timer(timer, PAIRING_LET_GO_POLL_MS);
+        btstack_run_loop_add_timer(timer);
+    } else if (started != ERROR_CODE_SUCCESS) {
+        pairing_finish(pairing_result_for(started));
+    }
+}
+
 // Pairs a device that is in pairing mode, as PAIR does: connects to it and
-// pairs. A refusal is answered with PAIR_RESULT. Returns whether it started.
+// pairs. One paired before gets new keys, and one connected here is let go
+// first. A refusal is answered with PAIR_RESULT. Returns whether it started.
 static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t address[6],
                           uint8_t origin)
 {
@@ -294,8 +408,22 @@ static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t
                                           : "the window");
     pairing_progress(TUNNEL_PAIR_STEP_CONNECTING);
 
-    uint8_t started = is_le ? hid_le_pair(pairing.address_type, pairing.address)
-                            : hid_classic_pair(pairing.address);
+    bool held = false;
+    if (is_le) {
+        held = hid_le_has_link(pairing.address) || hid_le_has_link(pairing.identity);
+        hid_le_cancel_connect(pairing.address); // reconnecting with its old bond
+        hid_le_cancel_connect(pairing.identity);
+    }
+    if (pairing_device_links(pairing.address, pairing.identity, true) > 0 || held) {
+        pairing.letting_go      = true;
+        pairing.let_go_until_ms = btstack_run_loop_get_time_ms() + PAIRING_LET_GO_MS;
+        btstack_run_loop_remove_timer(&pairing.let_go_timer);
+        btstack_run_loop_set_timer_handler(&pairing.let_go_timer, &pairing_on_let_go);
+        btstack_run_loop_set_timer(&pairing.let_go_timer, PAIRING_LET_GO_POLL_MS);
+        btstack_run_loop_add_timer(&pairing.let_go_timer);
+        return true;
+    }
+    uint8_t started = pairing_connect();
     if (started != ERROR_CODE_SUCCESS) {
         pairing_finish(pairing_result_for(started));
         return false;
@@ -348,40 +476,12 @@ static void pairing_on_input(const tunnel_pair_prompt_t *input)
     pairing_set_timer(PAIRING_TIMEOUT_MS);
 }
 
-// Drops every link to the device; returns how many there were.
-static int pairing_drop_links(const uint8_t address[6])
-{
-    int dropped = 0;
-    // LE bonds are kept under the device's identity address; a link to it
-    // may use a private one, so links are matched by bond too.
-    btstack_linked_list_iterator_t iterator;
-    hci_connections_get_iterator(&iterator);
-    while (btstack_linked_list_iterator_has_next(&iterator)) {
-        hci_connection_t *link = (hci_connection_t *)btstack_linked_list_iterator_next(&iterator);
-        if (link->con_handle == HCI_CON_HANDLE_INVALID) {
-            continue;
-        }
-        bool same = memcmp(link->address, address, BD_ADDR_LEN) == 0;
-        if (!same && link->address_type != BD_ADDR_TYPE_ACL) {
-            bond_record_t record;
-            same = bonds_le_record(sm_le_device_index(link->con_handle), &record) &&
-                   memcmp(record.as.le.address, address, BD_ADDR_LEN) == 0;
-            memset(&record, 0, sizeof record);
-        }
-        if (same) {
-            gap_disconnect(link->con_handle);
-            dropped++;
-        }
-    }
-    return dropped;
-}
-
 // DEV_DROP: "Reconnect Bluetooth" from the window. Drops the link and keeps
 // the pairing, with no cooldown, so the device can reconnect at once (to
 // this node or another). DEV_DISCONNECTED follows from the HID layer.
 static void pairing_on_dev_drop(const uint8_t address[6])
 {
-    int dropped = pairing_drop_links(address);
+    int dropped = pairing_links(address, true);
     printf("[pair] %s: %s\n", bd_addr_to_str(address),
            dropped > 0 ? "link dropped to reconnect (from the window)" : "not connected here");
     pairing_send_address_status(TUNNEL_TYPE_DEV_DROPPED, address,
@@ -394,12 +494,56 @@ static void pairing_on_bond_delete(const uint8_t address[6])
     if (pairing_is(address)) {
         pairing_finish(TUNNEL_PAIR_CANCELLED);
     }
-    (void)pairing_drop_links(address);
+    if (pairing_new_bond.valid && memcmp(pairing_new_bond.address, address, BD_ADDR_LEN) == 0) {
+        pairing_new_bond.valid = false; // deleted: a push after this is meant
+    }
+    (void)pairing_links(address, true);
     bool forgotten = bonds_forget(address);
     printf("[pair] %s: %s\n", bd_addr_to_str(address),
            forgotten ? "forgotten (from the window)" : "wasn't paired");
     pairing_send_address_status(TUNNEL_TYPE_BOND_DELETED, address,
                                 forgotten ? TUNNEL_BOND_DELETED_OK : TUNNEL_BOND_NOT_PAIRED);
+}
+
+// Whether a pushed bond is for the device being paired: the service sent it
+// before it knew, and it would take the place of the new keys. For LE the
+// record has the identity address, and the device may use a private one.
+static bool pairing_is_for_session(const bond_record_t *record)
+{
+    if (!pairing.active) {
+        return false;
+    }
+    if (record->kind == BOND_RECORD_CLASSIC) {
+        return pairing.transport == TUNNEL_TRANSPORT_CLASSIC &&
+               memcmp(record->as.classic.address, pairing.address, BD_ADDR_LEN) == 0;
+    }
+    if (pairing.transport != TUNNEL_TRANSPORT_LE) {
+        return false;
+    }
+    const bond_le_t *le = &record->as.le;
+    if (pairing_expects(le->address) ||
+        bonds_le_resolves(le->irk, pairing.address_type, pairing.address)) {
+        return true;
+    }
+    bond_record_t made; // the new one, once there is one
+    bool          same = pairing.handle != HCI_CON_HANDLE_INVALID &&
+                         bonds_le_record(sm_le_device_index(pairing.handle), &made) &&
+                         memcmp(made.as.le.address, le->address, BD_ADDR_LEN) == 0;
+    memset(&made, 0, sizeof made);
+    return same;
+}
+
+// Whether a pushed bond is for the device paired just now, with other keys.
+static bool pairing_is_out_of_date(const bond_record_t *record)
+{
+    bool le = record->kind == BOND_RECORD_LE;
+    if (!pairing_new_bond.valid ||
+        (int32_t)(btstack_run_loop_get_time_ms() - pairing_new_bond.until_ms) >= 0 ||
+        pairing_new_bond.transport != (le ? TUNNEL_TRANSPORT_LE : TUNNEL_TRANSPORT_CLASSIC)) {
+        return false;
+    }
+    const uint8_t *address = le ? record->as.le.address : record->as.classic.address;
+    return memcmp(address, pairing_new_bond.address, BD_ADDR_LEN) == 0 && !bonds_has(record);
 }
 
 static void pairing_on_bond_push(const tunnel_frame_t *frame)
@@ -412,6 +556,8 @@ static void pairing_on_bond_push(const tunnel_frame_t *frame)
     }
     if (!tunnel_bond_record_decode(frame->payload, frame->length, &record)) {
         status = TUNNEL_BOND_PUSH_MALFORMED;
+    } else if (pairing_is_for_session(&record) || pairing_is_out_of_date(&record)) {
+        status = TUNNEL_BOND_PUSH_PAIRING;
     } else {
         status = bonds_store(&record) == BONDS_STORED ? TUNNEL_BOND_PUSH_STORED
                                                        : TUNNEL_BOND_PUSH_FULL;
@@ -700,7 +846,13 @@ void pairing_button_ended(uint8_t status)
 
 bool pairing_expects(const uint8_t address[6])
 {
-    return pairing_is(address);
+    return pairing_is(address) ||
+           (pairing.active && memcmp(pairing.identity, address, BD_ADDR_LEN) == 0);
+}
+
+bool pairing_letting_go(const uint8_t address[6])
+{
+    return pairing_is(address) && pairing.letting_go;
 }
 
 bool pairing_unknown_may_ask(const uint8_t address[6])
@@ -854,6 +1006,11 @@ void pairing_device_up(const uint8_t address[6])
     bool          found = le ? bonds_le_record(sm_le_device_index(handle), &record)
                              : bonds_classic_record(address, &record);
     if (found) {
+        pairing_new_bond.valid     = true;
+        pairing_new_bond.transport = le ? TUNNEL_TRANSPORT_LE : TUNNEL_TRANSPORT_CLASSIC;
+        pairing_new_bond.until_ms  = btstack_run_loop_get_time_ms() + PAIRING_NEW_BOND_MS;
+        memcpy(pairing_new_bond.address, le ? record.as.le.address : record.as.classic.address,
+               BD_ADDR_LEN);
         pairing_send_bond(&record, NULL);
     }
     memset(&record, 0, sizeof record);

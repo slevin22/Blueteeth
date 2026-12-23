@@ -58,8 +58,13 @@ bool pairing_button_busy(void);
 // =============================================================================
 
 // Whether `address` is being paired (from the window, the button, or an
-// allowed unknown device): a link to it isn't an unknown device's.
+// allowed unknown device): a link to it isn't an unknown device's. For an LE
+// device paired by a private address, its old bond's address counts too.
 bool pairing_expects(const uint8_t address[6]);
+
+// Whether `address` is being paired and its links from before are still being
+// dropped: it isn't let back in until the pairing connects to it.
+bool pairing_letting_go(const uint8_t address[6]);
 
 // Whether an unknown device at `address` may be asked about: node setting
 // 0x0A says ask, the service is there, no pairing runs, nothing else is
@@ -129,6 +134,11 @@ static inline void pairing_button_ended(uint8_t status)
     (void)status;
 }
 static inline bool pairing_expects(const uint8_t address[6])
+{
+    (void)address;
+    return false;
+}
+static inline bool pairing_letting_go(const uint8_t address[6])
 {
     (void)address;
     return false;

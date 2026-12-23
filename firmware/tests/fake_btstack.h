@@ -1,0 +1,72 @@
+/*
+ * A stand-in for the parts of BTstack the node's Bluetooth modules call, for
+ * host tests: links, connection attempts, bonds and timers behave as in
+ * BTstack 501e6d2b (the version the Pico SDK 2.2.0 carries), and a test plays
+ * the radio and the devices. BTstack's own bond tables run on a store in memory.
+ */
+
+#ifndef FAKE_BTSTACK_H
+#define FAKE_BTSTACK_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "btstack.h"
+
+// =============================================================================
+// The test's side
+// =============================================================================
+
+// Bluetooth on, nothing connected, nothing stored, no timers.
+void fake_reset(void);
+
+// Lets time pass, running the timers that come due.
+void fake_pass(uint32_t ms);
+
+// Tells the modules the radio's state (HCI_STATE_*), as an event does.
+void fake_radio_state(uint8_t state);
+
+// Whether a timer was added while it was already in the list, which breaks
+// BTstack's.
+bool fake_timer_added_twice(void);
+
+// LE: what is being connected to (false: nothing), and the attempt's end. A
+// cancelled attempt ends with fake_le_cancel_ends().
+bool             fake_le_connecting(bd_addr_t address);
+hci_con_handle_t fake_le_connects(void);
+void             fake_le_cancel_ends(void);
+bool             fake_le_was_cancelled(void);
+void             fake_le_advertises(uint8_t address_type, const uint8_t address[6]);
+
+// The Security Manager: the bond slot of a link (-1 none), whether pairing or
+// encryption was asked for on it, and the slot the link's device had then.
+void fake_sm_set_index(hci_con_handle_t handle, int index);
+int  fake_sm_requests(void);
+void fake_sm_reencrypted(hci_con_handle_t handle, uint8_t status);
+void fake_sm_paired(hci_con_handle_t handle, uint8_t status);
+
+// The HID service of an LE link has been read (or not).
+void fake_hids_connected(hci_con_handle_t handle, uint8_t status);
+
+// Classic: the outgoing attempt, incoming connections, and pairing.
+bool             fake_classic_connecting(bd_addr_t address);
+bool             fake_classic_cancelled(void);
+hci_con_handle_t fake_classic_connects(void);
+bool             fake_classic_requests(const uint8_t address[6]); // whether it's let in
+hci_con_handle_t fake_classic_comes_in(const uint8_t address[6]);
+void             fake_classic_asks_to_pair(const uint8_t address[6]);
+int              fake_classic_accepted(void); // confirmations said yes to
+int              fake_classic_refused(void);  // ...and no
+void             fake_hid_opens(hci_con_handle_t handle, uint16_t cid);
+void             fake_hid_closes(uint16_t cid);
+void             fake_name_arrives(const uint8_t address[6], const char *name);
+
+// Whether the node has asked for the link to be dropped; and its end.
+bool fake_is_dropping(hci_con_handle_t handle);
+void fake_disconnects(hci_con_handle_t handle, uint8_t reason);
+
+// The Classic inquiry: running, and the end of one that was stopped.
+bool fake_inquiring(void);
+void fake_inquiry_ends(void);
+
+#endif

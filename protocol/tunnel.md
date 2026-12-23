@@ -578,7 +578,7 @@ says the node needs firmware 0.10.
 | `0x3C` | `BOND_RECORD` | node → service | one bond, binary: see "`BOND_RECORD` layout" below |
 | `0x3D` | `BONDS_END` | node → service | count u8 (records sent) |
 | `0x3E` | `BOND_PUSH` | service → node | one `BOND_RECORD` payload; the node stores it (replacing one for the same address) |
-| `0x3F` | `BOND_PUSHED` | node → service | addr[6], status u8: 0 stored, 1 table full, 2 malformed |
+| `0x3F` | `BOND_PUSHED` | node → service | addr[6], status u8: 0 stored, 1 table full, 2 malformed, 3 that device is being paired: not stored (firmware 0.13.3) |
 
 - **Scan results:** one per device when first heard, again when its name is learned, and
   then at most once a second while its rssi changes by 3 dB or more. Flags bit 0: already
@@ -588,6 +588,14 @@ says the node needs firmware 0.10.
   `PAIR_RESULT` always ends it (timeout 30 s, 60 s while a prompt waits). After 0 the
   device is connected and announced with `DEV_CONNECTED` as usual, and the node sends its
   new `BOND_RECORD` unasked.
+- **Pairing a device that is paired already** makes new keys, never the old ones, and takes the
+  old bond's place in a full table. The old bond goes when the device has connected, so a `PAIR`
+  that doesn't get that far leaves it as it was. For an LE device paired by a private address it is
+  found by its identity key (firmware 0.13.3), and the new `BOND_RECORD` has the identity address.
+  From firmware 0.13.3 a device connected through the node is let go first (`DEV_DISCONNECTED`,
+  within 3 s, or `PAIR_RESULT` 4) and then paired; before, it was answered 4. A `BOND_PUSH` for the
+  device while it is paired, or one with other keys in the 5 s after, holds the old keys: it isn't
+  stored, and answered `BOND_PUSHED` 3. After a `PAIR` that failed it is stored as usual.
 - **Bonds:** the node sends every bond after `BONDS_GET`, and a new one after each pairing.
   The service keeps the master copy (secrets folder, never in logs or the window) and
   pushes records a node lacks after each SYNC, so a device paired in one room works in all
@@ -721,7 +729,9 @@ range is skipped like an unknown key):
   this node connects), 2 at the device limit (§13 key 1) or with 4 `CONNECT`s already
   waiting. The node makes one LE connection at a time, so a `CONNECT` may wait behind
   another; if it isn't connected within 5 s of arriving, the attempt is cancelled and
-  `CONNECT_FAILED` 1 sent. An attempt that fails sooner is also answered 1. On success the
+  `CONNECT_FAILED` 1 sent. An attempt that fails sooner is also answered 1. So is, from firmware
+  0.13.3, a device that connected but can't be used (it refuses the stored keys, or its HID service
+  can't be read): the node drops it, and doesn't connect it by itself (in mode 0) for key `0x05`. On success the
   device is announced with `DEV_CONNECTED` as usual (after encryption and reading it). A
   connection that completes in the same instant as the 5 s cancel can still produce a
   `DEV_CONNECTED` after `CONNECT_FAILED`; the service takes the device as connected.
@@ -900,7 +910,10 @@ range is skipped like an unknown key):
   pair those from the window. It works without the service too: its bond reaches the service at
   the next `BONDS_GET`.
 - **Unknown devices.** A device is unknown on a node that has no bond for it (and isn't pairing
-  it). Classic: its connection request is refused (HCI reason 0x0E, rejected for security
+  it). From firmware 0.13.3 a Classic device the node does have a bond for counts as one if it asks
+  to pair anew: it lost its key, or is another device using that one's address. It is refused, or
+  asked about, by the same setting, and the old bond stays unless the owner allows it. A device that
+  lost its key can always be paired from the window (`PAIR`). Classic: its connection request is refused (HCI reason 0x0E, rejected for security
   reasons; firmware before 0.11.10 accepted it and paired it by Just Works). LE: the node never
   connects to it; only an advertisement directed at the node's address counts as trying, after
   resolving a private address against the node's bonds fails.

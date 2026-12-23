@@ -1,0 +1,843 @@
+/*
+ * The stand-in for BTstack. See fake_btstack.h.
+ */
+
+#include "fake_btstack.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "ble/le_device_db_tlv.h"
+#include "classic/btstack_link_key_db_tlv.h"
+#include "rijndael.h"
+
+// =============================================================================
+// Constants and state
+// =============================================================================
+
+enum {
+    FAKE_LINKS     = 24,
+    FAKE_TIMERS    = 32,
+    FAKE_TAGS      = 96,
+    FAKE_TAG_MAX   = 128,
+    FAKE_HANDLERS  = 12,
+    FAKE_EVENT_MAX = 64,
+    FAKE_HIDS_CID  = 0x100, // added to a link's handle
+};
+
+typedef struct {
+    bool     used;
+    uint32_t tag;
+    uint32_t size;
+    uint8_t  data[FAKE_TAG_MAX];
+} fake_tag_t;
+
+static uint32_t                                fake_now;
+static btstack_timer_source_t                 *fake_timers[FAKE_TIMERS];
+static bool                                    fake_twice;
+static fake_tag_t                              fake_tags[FAKE_TAGS];
+static hci_connection_t                        fake_pool[FAKE_LINKS];
+static bool                                    fake_pool_used[FAKE_LINKS];
+static int                                     fake_index[FAKE_LINKS];
+static btstack_linked_list_t                   fake_links;
+static hci_con_handle_t                        fake_next_handle;
+static btstack_packet_callback_registration_t *fake_hci[FAKE_HANDLERS];
+static btstack_packet_callback_registration_t *fake_sm[FAKE_HANDLERS];
+static bool                                    fake_le_request; // BTstack's le_connecting_request
+static bool                                    fake_le_cancelled;
+static int                                     fake_sm_count;
+static btstack_packet_handler_t                fake_hids_handler;
+static btstack_packet_handler_t                fake_hid_handler;
+static int (*fake_filter)(bd_addr_t address, hci_link_type_t type);
+static const btstack_link_key_db_t *fake_keys;
+static bool                         fake_page_cancelled;
+static int                          fake_yes, fake_no;
+static enum { FAKE_IDLE, FAKE_ACTIVE, FAKE_STOPPING } fake_inquiry;
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+static void fake_emit(btstack_packet_callback_registration_t **handlers, uint8_t *event)
+{
+    for (int i = 0; i < FAKE_HANDLERS && handlers[i] != NULL; i++) {
+        handlers[i]->callback(HCI_EVENT_PACKET, 0, event, FAKE_EVENT_MAX);
+    }
+}
+
+static hci_connection_t *fake_link_add(const uint8_t *address, bd_addr_type_t type)
+{
+    for (int i = 0; i < FAKE_LINKS; i++) {
+        if (!fake_pool_used[i]) {
+            fake_pool_used[i]      = true;
+            fake_index[i]          = -1;
+            hci_connection_t *link = &fake_pool[i];
+            memset(link, 0, sizeof *link);
+            memcpy(link->address, address, BD_ADDR_LEN);
+            link->address_type = type;
+            link->con_handle   = HCI_CON_HANDLE_INVALID;
+            btstack_linked_list_add(&fake_links, (btstack_linked_item_t *)link);
+            return link;
+        }
+    }
+    return NULL;
+}
+
+static void fake_link_free(hci_connection_t *link)
+{
+    btstack_linked_list_remove(&fake_links, (btstack_linked_item_t *)link);
+    fake_pool_used[link - fake_pool] = false;
+}
+
+// The first attempt under way, newest first, as BTstack looks for it.
+static hci_connection_t *fake_outgoing(bool classic)
+{
+    for (btstack_linked_item_t *it = fake_links; it != NULL; it = it->next) {
+        hci_connection_t *link = (hci_connection_t *)it;
+        if (link->state == SENT_CREATE_CONNECTION &&
+            (link->address_type == BD_ADDR_TYPE_ACL) == classic) {
+            return link;
+        }
+    }
+    return NULL;
+}
+
+static void fake_emit_le_complete(const hci_connection_t *link, uint8_t status)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_META_GAP, 34, GAP_SUBEVENT_LE_CONNECTION_COMPLETE};
+    event[3]                      = status;
+    if (status == ERROR_CODE_SUCCESS) {
+        little_endian_store_16(event, 4, link->con_handle);
+        event[6] = HCI_ROLE_MASTER;
+        event[7] = (uint8_t)link->address_type;
+        reverse_bd_addr(link->address, &event[8]);
+    }
+    fake_emit(fake_hci, event);
+}
+
+static void fake_emit_classic_complete(const hci_connection_t *link)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_CONNECTION_COMPLETE, 11, ERROR_CODE_SUCCESS};
+    little_endian_store_16(event, 3, link->con_handle);
+    reverse_bd_addr(link->address, &event[5]);
+    fake_emit(fake_hci, event);
+}
+
+// =============================================================================
+// The store
+// =============================================================================
+
+static fake_tag_t *fake_tag(uint32_t tag, bool add)
+{
+    fake_tag_t *empty = NULL;
+    for (int i = 0; i < FAKE_TAGS; i++) {
+        if (fake_tags[i].used && fake_tags[i].tag == tag) {
+            return &fake_tags[i];
+        }
+        if (!fake_tags[i].used && empty == NULL) {
+            empty = &fake_tags[i];
+        }
+    }
+    return add ? empty : NULL;
+}
+
+static int fake_get_tag(void *context, uint32_t tag, uint8_t *buffer, uint32_t size)
+{
+    (void)context;
+    const fake_tag_t *found = fake_tag(tag, false);
+    if (found == NULL) {
+        return 0;
+    }
+    uint32_t copied = found->size < size ? found->size : size;
+    memcpy(buffer, found->data, copied);
+    return (int)copied;
+}
+
+static int fake_store_tag(void *context, uint32_t tag, const uint8_t *data, uint32_t size)
+{
+    (void)context;
+    fake_tag_t *entry = fake_tag(tag, true);
+    if (entry == NULL || size > FAKE_TAG_MAX) {
+        return 1;
+    }
+    entry->used = true;
+    entry->tag  = tag;
+    entry->size = size;
+    memcpy(entry->data, data, size);
+    return 0;
+}
+
+static void fake_delete_tag(void *context, uint32_t tag)
+{
+    (void)context;
+    fake_tag_t *found = fake_tag(tag, false);
+    if (found != NULL) {
+        found->used = false;
+    }
+}
+
+static const btstack_tlv_t fake_tlv = {
+    .get_tag = &fake_get_tag, .store_tag = &fake_store_tag, .delete_tag = &fake_delete_tag};
+
+// =============================================================================
+// The test's side
+// =============================================================================
+
+void fake_reset(void)
+{
+    // A module's own state is cleared as the radio going off and on does it.
+    while (fake_links != NULL) {
+        hci_connection_t *link = (hci_connection_t *)fake_links;
+        if (link->con_handle != HCI_CON_HANDLE_INVALID) {
+            fake_disconnects(link->con_handle, ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+        } else {
+            fake_link_free(link);
+        }
+    }
+    fake_radio_state(HCI_STATE_OFF);
+    fake_pass(120000);
+    memset(fake_tags, 0, sizeof fake_tags);
+    btstack_tlv_set_instance(&fake_tlv, NULL);
+    le_device_db_tlv_configure(&fake_tlv, NULL);
+    fake_keys           = btstack_link_key_db_tlv_get_instance(&fake_tlv, NULL);
+    fake_next_handle    = 0x40;
+    fake_le_request     = false;
+    fake_le_cancelled   = false;
+    fake_page_cancelled = false;
+    fake_sm_count       = 0;
+    fake_yes            = 0;
+    fake_no             = 0;
+    fake_inquiry        = FAKE_IDLE;
+    fake_twice          = false;
+    fake_radio_state(HCI_STATE_WORKING);
+}
+
+void fake_pass(uint32_t ms)
+{
+    uint32_t until = fake_now + ms;
+    for (;;) {
+        int next = -1;
+        for (int i = 0; i < FAKE_TIMERS; i++) {
+            if (fake_timers[i] != NULL && (int32_t)(fake_timers[i]->timeout - until) <= 0 &&
+                (next < 0 || (int32_t)(fake_timers[i]->timeout - fake_timers[next]->timeout) < 0)) {
+                next = i;
+            }
+        }
+        if (next < 0) {
+            break;
+        }
+        btstack_timer_source_t *timer = fake_timers[next];
+        fake_timers[next]             = NULL;
+        fake_now                      = timer->timeout;
+        timer->process(timer);
+    }
+    fake_now = until;
+}
+
+void fake_radio_state(uint8_t state)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {BTSTACK_EVENT_STATE, 1, state};
+    fake_emit(fake_hci, event);
+}
+
+bool fake_timer_added_twice(void)
+{
+    return fake_twice;
+}
+
+bool fake_le_connecting(bd_addr_t address)
+{
+    const hci_connection_t *link = fake_outgoing(false);
+    if (link == NULL || !fake_le_request) {
+        return false;
+    }
+    memcpy(address, link->address, BD_ADDR_LEN);
+    return true;
+}
+
+hci_con_handle_t fake_le_connects(void)
+{
+    hci_connection_t *link = fake_outgoing(false);
+    fake_le_request        = false;
+    link->state            = OPEN;
+    link->con_handle       = fake_next_handle++;
+    fake_emit_le_complete(link, ERROR_CODE_SUCCESS);
+    return link->con_handle;
+}
+
+void fake_le_cancel_ends(void)
+{
+    fake_le_cancelled = false;
+    if (fake_le_request) {
+        return; // a new attempt is under way: BTstack keeps the old one's end, and its record
+    }
+    hci_connection_t *link = fake_outgoing(false);
+    if (link != NULL) {
+        fake_link_free(link);
+    }
+    fake_emit_le_complete(NULL, ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER);
+}
+
+bool fake_le_was_cancelled(void)
+{
+    return fake_le_cancelled;
+}
+
+void fake_le_advertises(uint8_t address_type, const uint8_t address[6])
+{
+    uint8_t event[FAKE_EVENT_MAX] = {GAP_EVENT_ADVERTISING_REPORT, 10, 0, address_type};
+    reverse_bd_addr(address, &event[4]);
+    event[10] = (uint8_t)-50;
+    fake_emit(fake_hci, event);
+}
+
+void fake_sm_set_index(hci_con_handle_t handle, int index)
+{
+    fake_index[hci_connection_for_handle(handle) - fake_pool] = index;
+}
+
+int fake_sm_requests(void)
+{
+    return fake_sm_count;
+}
+
+static void fake_sm_event(uint8_t type, hci_con_handle_t handle, uint8_t status)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {type, 11};
+    little_endian_store_16(event, 2, handle);
+    event[11] = status;
+    fake_emit(fake_sm, event);
+}
+
+void fake_sm_reencrypted(hci_con_handle_t handle, uint8_t status)
+{
+    fake_sm_event(SM_EVENT_REENCRYPTION_COMPLETE, handle, status);
+}
+
+void fake_sm_paired(hci_con_handle_t handle, uint8_t status)
+{
+    fake_sm_event(SM_EVENT_PAIRING_COMPLETE, handle, status);
+}
+
+void fake_hids_connected(hci_con_handle_t handle, uint8_t status)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_GATTSERVICE_META, 6,
+                                     GATTSERVICE_SUBEVENT_HID_SERVICE_CONNECTED};
+    little_endian_store_16(event, 3, (uint16_t)(FAKE_HIDS_CID + handle));
+    event[5] = status;
+    event[7] = 1;
+    fake_hids_handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+}
+
+bool fake_classic_connecting(bd_addr_t address)
+{
+    const hci_connection_t *link = fake_outgoing(true);
+    if (link == NULL) {
+        return false;
+    }
+    memcpy(address, link->address, BD_ADDR_LEN);
+    return true;
+}
+
+bool fake_classic_cancelled(void)
+{
+    return fake_page_cancelled;
+}
+
+hci_con_handle_t fake_classic_connects(void)
+{
+    hci_connection_t *link = fake_outgoing(true);
+    link->state            = OPEN;
+    link->con_handle       = fake_next_handle++;
+    fake_emit_classic_complete(link);
+    return link->con_handle;
+}
+
+bool fake_classic_requests(const uint8_t address[6])
+{
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+    return fake_filter(target, HCI_LINK_TYPE_ACL) != 0;
+}
+
+hci_con_handle_t fake_classic_comes_in(const uint8_t address[6])
+{
+    if (!fake_classic_requests(address)) {
+        return HCI_CON_HANDLE_INVALID;
+    }
+    hci_connection_t *link = fake_link_add(address, BD_ADDR_TYPE_ACL);
+    link->state            = OPEN;
+    link->con_handle       = fake_next_handle++;
+    fake_emit_classic_complete(link);
+    return link->con_handle;
+}
+
+void fake_classic_asks_to_pair(const uint8_t address[6])
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_USER_CONFIRMATION_REQUEST, 10};
+    reverse_bd_addr(address, &event[2]);
+    fake_emit(fake_hci, event);
+}
+
+int fake_classic_accepted(void)
+{
+    return fake_yes;
+}
+
+int fake_classic_refused(void)
+{
+    return fake_no;
+}
+
+static void fake_hid_event(uint8_t subevent, uint16_t cid, const hci_connection_t *link)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_HID_META, 13, subevent};
+    little_endian_store_16(event, 3, cid);
+    if (link != NULL) {
+        reverse_bd_addr(link->address, &event[6]);
+        little_endian_store_16(event, 12, link->con_handle);
+        event[14] = 1;
+    }
+    fake_hid_handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+}
+
+void fake_hid_opens(hci_con_handle_t handle, uint16_t cid)
+{
+    fake_hid_event(HID_SUBEVENT_CONNECTION_OPENED, cid, hci_connection_for_handle(handle));
+    fake_hid_event(HID_SUBEVENT_DESCRIPTOR_AVAILABLE, cid, NULL);
+}
+
+void fake_hid_closes(uint16_t cid)
+{
+    fake_hid_event(HID_SUBEVENT_CONNECTION_CLOSED, cid, NULL);
+}
+
+void fake_name_arrives(const uint8_t address[6], const char *name)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE, 255};
+    reverse_bd_addr(address, &event[3]);
+    snprintf((char *)&event[9], sizeof event - 9, "%s", name);
+    fake_emit(fake_hci, event);
+}
+
+bool fake_is_dropping(hci_con_handle_t handle)
+{
+    const hci_connection_t *link = hci_connection_for_handle(handle);
+    return link != NULL && link->state == SEND_DISCONNECT;
+}
+
+void fake_disconnects(hci_con_handle_t handle, uint8_t reason)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_DISCONNECTION_COMPLETE, 4};
+    little_endian_store_16(event, 3, handle);
+    event[5]               = reason;
+    hci_connection_t *link = hci_connection_for_handle(handle);
+    if (link != NULL) {
+        link->state = RECEIVED_DISCONNECTION_COMPLETE;
+    }
+    fake_emit(fake_hci, event);
+    if (link != NULL) {
+        fake_link_free(link);
+    }
+}
+
+bool fake_inquiring(void)
+{
+    return fake_inquiry == FAKE_ACTIVE;
+}
+
+void fake_inquiry_ends(void)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {GAP_EVENT_INQUIRY_COMPLETE, 1, 0};
+    fake_inquiry                  = FAKE_IDLE;
+    fake_emit(fake_hci, event);
+}
+
+// =============================================================================
+// BTstack: run loop
+// =============================================================================
+
+uint32_t btstack_run_loop_get_time_ms(void)
+{
+    return fake_now;
+}
+
+void btstack_run_loop_set_timer(btstack_timer_source_t *timer, uint32_t ms)
+{
+    timer->timeout = fake_now + ms;
+}
+
+void btstack_run_loop_set_timer_handler(btstack_timer_source_t *timer,
+                                        void (*process)(btstack_timer_source_t *))
+{
+    timer->process = process;
+}
+
+void btstack_run_loop_set_timer_context(btstack_timer_source_t *timer, void *context)
+{
+    timer->context = context;
+}
+
+void *btstack_run_loop_get_timer_context(btstack_timer_source_t *timer)
+{
+    return timer->context;
+}
+
+void btstack_run_loop_add_timer(btstack_timer_source_t *timer)
+{
+    int empty = -1;
+    for (int i = 0; i < FAKE_TIMERS; i++) {
+        if (fake_timers[i] == timer) {
+            fake_twice = true;
+            return;
+        }
+        if (fake_timers[i] == NULL) {
+            empty = i;
+        }
+    }
+    fake_timers[empty] = timer;
+}
+
+int btstack_run_loop_remove_timer(btstack_timer_source_t *timer)
+{
+    for (int i = 0; i < FAKE_TIMERS; i++) {
+        if (fake_timers[i] == timer) {
+            fake_timers[i] = NULL;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// =============================================================================
+// BTstack: HCI and GAP
+// =============================================================================
+
+const hci_cmd_t hci_create_connection_cancel = {0x0408, "B"};
+
+void hci_add_event_handler(btstack_packet_callback_registration_t *registration)
+{
+    int i = 0;
+    while (fake_hci[i] != NULL) {
+        i++;
+    }
+    fake_hci[i] = registration;
+}
+
+HCI_STATE hci_get_state(void)
+{
+    return HCI_STATE_WORKING;
+}
+
+bool hci_can_send_command_packet_now(void)
+{
+    return true;
+}
+
+uint8_t hci_send_cmd(const hci_cmd_t *command, ...)
+{
+    if (command == &hci_create_connection_cancel) {
+        fake_page_cancelled    = true;
+        hci_connection_t *link = fake_outgoing(true);
+        if (link != NULL) {
+            fake_link_free(link);
+        }
+    }
+    return 0;
+}
+
+hci_connection_t *hci_connection_for_handle(hci_con_handle_t handle)
+{
+    for (btstack_linked_item_t *it = fake_links; it != NULL; it = it->next) {
+        if (((hci_connection_t *)it)->con_handle == handle) {
+            return (hci_connection_t *)it;
+        }
+    }
+    return NULL;
+}
+
+hci_connection_t *hci_connection_for_bd_addr_and_type(const bd_addr_t address, bd_addr_type_t type)
+{
+    for (btstack_linked_item_t *it = fake_links; it != NULL; it = it->next) {
+        hci_connection_t *link = (hci_connection_t *)it;
+        if (link->address_type == type && memcmp(link->address, address, BD_ADDR_LEN) == 0) {
+            return link;
+        }
+    }
+    return NULL;
+}
+
+void hci_connections_get_iterator(btstack_linked_list_iterator_t *it)
+{
+    btstack_linked_list_iterator_init(it, &fake_links);
+}
+
+uint8_t gap_disconnect(hci_con_handle_t handle)
+{
+    hci_connection_t *link = hci_connection_for_handle(handle);
+    if (link == NULL) {
+        fake_disconnects(handle, 0);
+        return ERROR_CODE_SUCCESS;
+    }
+    if (link->state == SEND_DISCONNECT) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    if (link->state == OPEN) {
+        link->state = SEND_DISCONNECT;
+    }
+    return ERROR_CODE_SUCCESS;
+}
+
+uint8_t gap_connect(const bd_addr_t address, bd_addr_type_t type)
+{
+    if (fake_le_request || hci_connection_for_bd_addr_and_type(address, type) != NULL) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    fake_link_add(address, type)->state = SENT_CREATE_CONNECTION;
+    fake_le_request                     = true;
+    return ERROR_CODE_SUCCESS;
+}
+
+uint8_t gap_connect_cancel(void)
+{
+    fake_le_cancelled = fake_le_request;
+    fake_le_request   = false;
+    return ERROR_CODE_SUCCESS;
+}
+
+int gap_inquiry_start(uint8_t units)
+{
+    (void)units;
+    if (fake_inquiry != FAKE_IDLE) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    fake_inquiry = FAKE_ACTIVE;
+    return ERROR_CODE_SUCCESS;
+}
+
+int gap_inquiry_stop(void)
+{
+    if (fake_inquiry != FAKE_ACTIVE) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    fake_inquiry = FAKE_STOPPING;
+    return ERROR_CODE_SUCCESS;
+}
+
+void gap_register_classic_connection_filter(int (*filter)(bd_addr_t address, hci_link_type_t type))
+{
+    fake_filter = filter;
+}
+
+int gap_ssp_confirmation_response(const bd_addr_t address)
+{
+    (void)address;
+    fake_yes++;
+    return 0;
+}
+
+int gap_ssp_confirmation_negative(const bd_addr_t address)
+{
+    (void)address;
+    fake_no++;
+    return 0;
+}
+
+void gap_local_bd_addr(bd_addr_t address)
+{
+    static const bd_addr_t local = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1};
+    memcpy(address, local, BD_ADDR_LEN);
+}
+
+bool gap_get_link_key_for_bd_addr(bd_addr_t address, link_key_t key, link_key_type_t *type)
+{
+    return fake_keys->get_link_key(address, key, type) != 0;
+}
+
+void gap_store_link_key_for_bd_addr(bd_addr_t address, link_key_t key, link_key_type_t type)
+{
+    fake_keys->put_link_key(address, key, type);
+}
+
+void gap_drop_link_key_for_bd_addr(bd_addr_t address)
+{
+    fake_keys->delete_link_key(address);
+}
+
+int gap_link_key_iterator_init(btstack_link_key_iterator_t *it)
+{
+    return fake_keys->iterator_init(it);
+}
+
+int gap_link_key_iterator_get_next(btstack_link_key_iterator_t *it, bd_addr_t address,
+                                   link_key_t key, link_key_type_t *type)
+{
+    return fake_keys->iterator_get_next(it, address, key, type);
+}
+
+void gap_link_key_iterator_done(btstack_link_key_iterator_t *it)
+{
+    fake_keys->iterator_done(it);
+}
+
+// =============================================================================
+// BTstack: Security Manager and crypto
+// =============================================================================
+
+void sm_add_event_handler(btstack_packet_callback_registration_t *registration)
+{
+    int i = 0;
+    while (fake_sm[i] != NULL) {
+        i++;
+    }
+    fake_sm[i] = registration;
+}
+
+int sm_le_device_index(hci_con_handle_t handle)
+{
+    const hci_connection_t *link = hci_connection_for_handle(handle);
+    return link == NULL ? -1 : fake_index[link - fake_pool];
+}
+
+void sm_request_pairing(hci_con_handle_t handle)
+{
+    (void)handle;
+    fake_sm_count++;
+}
+
+void btstack_aes128_calc(const uint8_t *key, const uint8_t *in, uint8_t *out)
+{
+    uint32_t rk[RKLENGTH(128)];
+    rijndaelEncrypt(rk, rijndaelSetupEncrypt(rk, key, 128), in, out);
+}
+
+// =============================================================================
+// BTstack: HID, SDP and GATT
+// =============================================================================
+
+uint8_t hids_client_connect(hci_con_handle_t handle, btstack_packet_handler_t handler,
+                            hid_protocol_mode_t mode, uint16_t *cid)
+{
+    (void)mode;
+    fake_hids_handler = handler;
+    *cid              = (uint16_t)(FAKE_HIDS_CID + handle);
+    return ERROR_CODE_SUCCESS;
+}
+
+static const uint8_t fake_descriptor[] = {0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0};
+
+const uint8_t *hids_client_descriptor_storage_get_descriptor_data(uint16_t cid, uint8_t service)
+{
+    (void)cid, (void)service;
+    return fake_descriptor;
+}
+
+uint16_t hids_client_descriptor_storage_get_descriptor_len(uint16_t cid, uint8_t service)
+{
+    (void)cid, (void)service;
+    return sizeof fake_descriptor;
+}
+
+const uint8_t *hid_descriptor_storage_get_descriptor_data(uint16_t cid)
+{
+    (void)cid;
+    return fake_descriptor;
+}
+
+uint16_t hid_descriptor_storage_get_descriptor_len(uint16_t cid)
+{
+    (void)cid;
+    return sizeof fake_descriptor;
+}
+
+void hid_host_register_packet_handler(btstack_packet_handler_t handler)
+{
+    fake_hid_handler = handler;
+}
+
+uint8_t hid_host_connect(bd_addr_t address, hid_protocol_mode_t mode, uint16_t *cid)
+{
+    (void)mode;
+    if (hci_connection_for_bd_addr_and_type(address, BD_ADDR_TYPE_ACL) != NULL) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    fake_link_add(address, BD_ADDR_TYPE_ACL)->state = SENT_CREATE_CONNECTION;
+    *cid                                            = 1;
+    return ERROR_CODE_SUCCESS;
+}
+
+// No Device ID record, no Device Information Service and no name to read: the
+// modules go on without them.
+uint8_t sdp_client_register_query_callback(btstack_context_callback_registration_t *registration)
+{
+    (void)registration;
+    return ERROR_CODE_COMMAND_DISALLOWED;
+}
+
+uint8_t device_information_service_client_query(hci_con_handle_t         handle,
+                                                btstack_packet_handler_t handler)
+{
+    (void)handle, (void)handler;
+    return ERROR_CODE_COMMAND_DISALLOWED;
+}
+
+uint8_t gatt_client_read_value_of_characteristics_by_uuid16(btstack_packet_handler_t handler,
+                                                            hci_con_handle_t handle, uint16_t start,
+                                                            uint16_t end, uint16_t uuid16)
+{
+    (void)handler, (void)handle, (void)start, (void)end, (void)uuid16;
+    return ERROR_CODE_COMMAND_DISALLOWED;
+}
+
+// =============================================================================
+// Calls the tests don't look at
+// =============================================================================
+
+// clang-format off
+void    hci_dump_log(int level, const char *format, ...) { (void)level, (void)format; }
+void    hci_set_inquiry_mode(inquiry_mode_t mode) { (void)mode; }
+void    hci_set_master_slave_policy(uint8_t policy) { (void)policy; }
+void    gap_connectable_control(uint8_t on) { (void)on; }
+void    gap_delete_all_link_keys(void) {}
+int     gap_pin_code_negative(bd_addr_t a) { (void)a; return 0; }
+int     gap_pin_code_response(const bd_addr_t a, const char *pin) { (void)a, (void)pin; return 0; }
+int     gap_pin_code_response_binary(const bd_addr_t a, const uint8_t *pin, uint8_t n) { (void)a, (void)pin, (void)n; return 0; }
+int     gap_read_rssi(hci_con_handle_t handle) { (void)handle; return 1; }
+int     gap_remote_name_request(const bd_addr_t a, uint8_t mode, uint16_t offset) { (void)a, (void)mode, (void)offset; return 0; }
+void    gap_set_default_link_policy_settings(uint16_t settings) { (void)settings; }
+void    gap_set_scan_params(uint8_t t, uint16_t i, uint16_t w, uint8_t f) { (void)t, (void)i, (void)w, (void)f; }
+int     gap_ssp_passkey_negative(const bd_addr_t a) { (void)a; return 0; }
+int     gap_ssp_passkey_response(const bd_addr_t a, uint32_t p) { (void)a, (void)p; return 0; }
+void    gap_ssp_set_authentication_requirement(int r) { (void)r; }
+void    gap_ssp_set_auto_accept(int on) { (void)on; }
+void    gap_ssp_set_io_capability(int c) { (void)c; }
+void    gap_start_scan(void) {}
+void    gap_stop_scan(void) {}
+int     gap_update_connection_parameters(hci_con_handle_t h, uint16_t a, uint16_t b, uint16_t c, uint16_t d) { (void)h, (void)a, (void)b, (void)c, (void)d; return 0; }
+void    device_information_service_client_init(void) {}
+void    hids_client_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
+uint8_t hids_client_send_write_report(uint16_t c, uint8_t i, hid_report_type_t t, const uint8_t *r, uint8_t n) { (void)c, (void)i, (void)t, (void)r, (void)n; return 0; }
+void    hid_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
+uint8_t hid_host_accept_connection(uint16_t cid, hid_protocol_mode_t mode) { (void)cid, (void)mode; return 0; }
+uint8_t hid_host_send_get_report(uint16_t c, hid_report_type_t t, uint16_t i) { (void)c, (void)t, (void)i; return 0; }
+uint8_t hid_host_send_report(uint16_t c, uint16_t i, const uint8_t *r, uint8_t n) { (void)c, (void)i, (void)r, (void)n; return 0; }
+uint8_t hid_host_send_set_report(uint16_t c, hid_report_type_t t, uint16_t i, const uint8_t *r, uint8_t n) { (void)c, (void)t, (void)i, (void)r, (void)n; return 0; }
+uint8_t sdp_client_query_uuid16(btstack_packet_handler_t h, bd_addr_t a, uint16_t u) { (void)h, (void)a, (void)u; return 0; }
+bool    de_element_get_uint16(const uint8_t *e, uint16_t *v) { (void)e, (void)v; return 0; }
+void    sm_bonding_decline(hci_con_handle_t h) { (void)h; }
+void    sm_just_works_confirm(hci_con_handle_t h) { (void)h; }
+void    sm_numeric_comparison_confirm(hci_con_handle_t h) { (void)h; }
+void    sm_passkey_input(hci_con_handle_t h, uint32_t p) { (void)h, (void)p; }
+int     sm_address_resolution_lookup(uint8_t t, bd_addr_t a) { (void)t, (void)a; return 0; }
+uint8_t gatt_client_get_mtu(hci_con_handle_t h, uint16_t *mtu) { (void)h; *mtu = 23; return 0; }
+void    gatt_client_deserialize_characteristic(const uint8_t *p, int o, gatt_client_characteristic_t *c) { (void)p, (void)o, (void)c; }
+void    gatt_client_deserialize_service(const uint8_t *p, int o, gatt_client_service_t *s) { (void)p, (void)o, (void)s; }
+uint8_t gatt_client_discover_characteristics_for_handle_range_by_uuid16(btstack_packet_handler_t h, hci_con_handle_t c, uint16_t s, uint16_t e, uint16_t u) { (void)h, (void)c, (void)s, (void)e, (void)u; return 0; }
+uint8_t gatt_client_discover_characteristics_for_service(btstack_packet_handler_t h, hci_con_handle_t c, gatt_client_service_t *s) { (void)h, (void)c, (void)s; return 0; }
+uint8_t gatt_client_discover_primary_services_by_uuid128(btstack_packet_handler_t h, hci_con_handle_t c, const uint8_t *u) { (void)h, (void)c, (void)u; return 0; }
+void    gatt_client_listen_for_characteristic_value_updates(gatt_client_notification_t *n, btstack_packet_handler_t h, hci_con_handle_t c, gatt_client_characteristic_t *x) { (void)n, (void)h, (void)c, (void)x; }
+void    gatt_client_stop_listening_for_characteristic_value_updates(gatt_client_notification_t *n) { (void)n; }
+uint8_t gatt_client_read_long_value_of_characteristic_using_value_handle(btstack_packet_handler_t h, hci_con_handle_t c, uint16_t v) { (void)h, (void)c, (void)v; return 0; }
+uint8_t gatt_client_write_characteristic_descriptor_using_descriptor_handle(btstack_packet_handler_t h, hci_con_handle_t c, uint16_t d, uint16_t n, uint8_t *v) { (void)h, (void)c, (void)d, (void)n, (void)v; return 0; }
+uint8_t gatt_client_write_value_of_characteristic_without_response(hci_con_handle_t c, uint16_t v, uint16_t n, uint8_t *d) { (void)c, (void)v, (void)n, (void)d; return 0; }
+// clang-format on

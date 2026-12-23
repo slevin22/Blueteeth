@@ -23,6 +23,10 @@ void hid_classic_init(void);
 // the Bluetooth status of starting it (0: connecting).
 uint8_t hid_classic_pair(const uint8_t address[6]);
 
+// Stops what hid_classic_pair() started for `address`, if it hasn't connected
+// yet: its old bond then stays as it was.
+void hid_classic_cancel_pair(const uint8_t address[6]);
+
 // The owner's answer about an unknown device (§17) that asked to pair and
 // waits: allowed, its request is answered as for any device; refused, it's
 // turned down and disconnected. Nothing if `address` isn't one.

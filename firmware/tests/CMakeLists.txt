@@ -188,3 +188,62 @@ else()
     message(WARNING "No mbedtls found (set BLUETEETH_MBEDTLS_PATH, PICO_MBEDTLS_PATH or "
         "PICO_SDK_PATH): the fw_sign and net_kx tests are skipped")
 endif()
+
+# The Bluetooth modules together, on a stand-in for BTstack (fake_btstack.c)
+# with BTstack's own headers and bond tables: the Pico SDK's copy.
+if(NOT BLUETEETH_BTSTACK_PATH AND DEFINED ENV{PICO_SDK_PATH})
+    set(BLUETEETH_BTSTACK_PATH $ENV{PICO_SDK_PATH}/lib/btstack)
+endif()
+if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND NOT MSVC)
+    set(BTSTACK_PARTS # someone else's code: no warnings
+        ${BLUETEETH_BTSTACK_PATH}/src/ad_parser.c
+        ${BLUETEETH_BTSTACK_PATH}/src/btstack_linked_list.c
+        ${BLUETEETH_BTSTACK_PATH}/src/btstack_tlv.c
+        ${BLUETEETH_BTSTACK_PATH}/src/btstack_util.c
+        ${BLUETEETH_BTSTACK_PATH}/src/ble/le_device_db_tlv.c
+        ${BLUETEETH_BTSTACK_PATH}/src/classic/btstack_link_key_db_tlv.c
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/rijndael/rijndael.c)
+    set_source_files_properties(${BTSTACK_PARTS} PROPERTIES COMPILE_OPTIONS -w)
+    add_executable(test_bluetooth test_bluetooth.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/bonds.c
+        ${FIRMWARE_SRC}/classic_pending.c
+        ${FIRMWARE_SRC}/discovery.c
+        ${FIRMWARE_SRC}/hid_classic.c
+        ${FIRMWARE_SRC}/hid_kind.c
+        ${FIRMWARE_SRC}/hid_le.c
+        ${FIRMWARE_SRC}/node_settings.c
+        ${FIRMWARE_SRC}/pairing.c
+        ${FIRMWARE_SRC}/room.c
+        ${FIRMWARE_SRC}/switch2.c
+        ${FIRMWARE_SRC}/tunnel_msg.c)
+    target_include_directories(test_bluetooth PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    set(BTSTACK_TEST_INCLUDES
+        ${FIRMWARE_SRC}/../config
+        ${BLUETEETH_BTSTACK_PATH}/src
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/bluedroid/decoder/include
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/bluedroid/encoder/include
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/lc3-google/include
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/md5
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/micro-ecc
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/rijndael
+        ${BLUETEETH_BTSTACK_PATH}/3rd-party/yxml)
+    target_include_directories(test_bluetooth SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_bluetooth PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_bluetooth PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1)
+    add_test(NAME bluetooth COMMAND test_bluetooth)
+
+    # The PC node's change of the adapter's address, with the radio switched
+    # off in the middle of it.
+    add_executable(test_pc_address test_pc_address.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/../pc/pc_address.c)
+    target_include_directories(test_pc_address PRIVATE ${FIRMWARE_SRC} ${FIRMWARE_SRC}/../pc
+        ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_pc_address SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES}
+        ${BLUETEETH_BTSTACK_PATH}/chipset/realtek)
+    target_compile_options(test_pc_address PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC)
+    add_test(NAME pc_address COMMAND test_pc_address WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+else()
+    message(WARNING "No BTstack found (set BLUETEETH_BTSTACK_PATH or PICO_SDK_PATH), or MSVC: the "
+        "bluetooth and pc_address tests are skipped")
+endif()

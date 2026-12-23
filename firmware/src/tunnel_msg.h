@@ -196,6 +196,7 @@ enum {
     TUNNEL_BOND_PUSH_STORED    = 0,
     TUNNEL_BOND_PUSH_FULL      = 1,
     TUNNEL_BOND_PUSH_MALFORMED = 2,
+    TUNNEL_BOND_PUSH_PAIRING   = 3, // that device is being paired, or was just now: not stored
 
     // BOND_RECORD payload sizes (§12): the common 8-byte head, then the keys.
     TUNNEL_BOND_CLASSIC_LEN = 25,
