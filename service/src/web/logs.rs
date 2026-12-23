@@ -137,8 +137,8 @@ impl LogRing {
 
     /// Follows the settings: `detailed` keeps debug lines too (and raises
     /// the process's log level at once); `keep_days` of daily files in
-    /// `dir` (0 or no folder: none). Old files are deleted now and at each
-    /// new day.
+    /// `dir` (0 or no folder: none). Old files are deleted when either
+    /// changes and at each new day.
     pub fn configure(&self, detailed: bool, keep_days: u16, dir: Option<PathBuf>) {
         self.detailed.store(detailed, Ordering::Relaxed);
         if let Some(env) = ENV_MAX.get() {
@@ -151,9 +151,10 @@ impl LogRing {
         }
         let mut files = self.files();
         let dir = dir.filter(|_| keep_days > 0);
-        if files.dir != dir || files.keep_days != keep_days {
-            files.open = None;
+        if files.dir == dir && files.keep_days == keep_days {
+            return; // any settings change comes here: the folder isn't read
         }
+        files.open = None;
         files.dir = dir;
         files.keep_days = keep_days;
         if let Some(dir) = files.dir.clone() {
@@ -429,6 +430,27 @@ fn lines_after(ring: &Ring, seq: u64) -> Vec<LogLine> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_files_go_when_the_folder_or_the_days_change_and_at_a_new_day() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("blueteeth-2020-01-01.log");
+        let ring = LogRing::default();
+        let there_after = |keep_days: u16| {
+            fs::write(&old, b"").unwrap();
+            ring.configure(false, keep_days, Some(dir.clone()));
+            old.exists()
+        };
+        assert!(!there_after(7), "first set");
+        assert!(there_after(7), "the same: the folder isn't looked at");
+        assert!(!there_after(5), "other days");
+        fs::write(&old, b"").unwrap();
+        ring.write_file("info", "the day's first line");
+        assert!(!old.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn node_lines_name_their_node() {
