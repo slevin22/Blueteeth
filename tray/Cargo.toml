@@ -1,6 +1,6 @@
 [package]
 name = "blueteeth-tray"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Blueteeth tray icon: service status at a glance, and a shortcut to its web page"
