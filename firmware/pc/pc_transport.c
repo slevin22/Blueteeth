@@ -213,7 +213,7 @@ static bool pc_transport_is_answer(const uint8_t *piece, uint16_t length)
 static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
 {
     pc_transport_stats.reads++;
-    char     text[256] = "";
+    char     text[256] = ""; // filled only while the log is on: this runs for every event
     uint16_t at        = 0;
     uint32_t pieces    = 0;
     bool     cut       = false;
@@ -237,7 +237,7 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
         }
 #endif
         size_t used = strlen(text);
-        if (used + 40 < sizeof text) {
+        if (pc_transport_usb_log && used + 40 < sizeof text) {
             snprintf(text + used, sizeof text - used, "%s", pieces > 0 ? " + " : "");
             pc_transport_describe(piece, length, text + strlen(text), sizeof text - strlen(text));
         }
