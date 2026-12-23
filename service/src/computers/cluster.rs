@@ -69,6 +69,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::last_seen::{self, Last, Via};
+use super::pause::{self, Pauses};
 use super::shared_slot::{self, SharedSlot, SHARED_SLOT};
 use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
 use crate::hex::{decode as unhex, encode as hex};
@@ -344,6 +345,31 @@ fn fill_keys(
 // The hub's side
 // =============================================================================
 
+/// The servers a server is paused towards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PausedLinks {
+    /// It is paused itself.
+    all: bool,
+    pauses: Pauses,
+    /// Those with a version that doesn't fit.
+    unfit: BTreeSet<String>,
+}
+
+impl PausedLinks {
+    pub(super) fn has(&self, id: &str) -> bool {
+        self.all || self.pauses.on(id) || self.unfit.contains(id)
+    }
+}
+
+/// Whether the server that sent `status` fits this version.
+fn status_fits(status: &Value) -> bool {
+    pause::fits(
+        (pause::VERSION, pause::OLDEST),
+        status["version"].as_str(),
+        status["oldest"].as_str(),
+    )
+}
+
 /// Sends a message to a node this computer holds.
 pub type NodeOut = Arc<dyn Fn(&str, Message) + Send + Sync>;
 /// This server's nodes and devices for the others: `{"nodes": [...],
@@ -372,6 +398,9 @@ const PART: usize = 2048 - 2;
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 /// How long another server's status counts without a new one.
 const STATUS_FRESH: Duration = Duration::from_secs(6);
+/// How often the share digest is sent after a pause begins or ends, once a
+/// second: longer than a status takes to be heard.
+const GREETINGS: u8 = 6;
 /// How long a passed-on window request waits for its answer.
 const FORWARD_WAIT: Duration = Duration::from_secs(15);
 /// The most window requests from other servers run here at once.
@@ -429,6 +458,10 @@ pub(crate) struct State {
     room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came.
     pub(super) remote: HashMap<String, (Instant, Arc<Value>)>,
+    /// Whom this server was paused towards at the last look.
+    paused_links: Option<PausedLinks>,
+    /// Times the share digest is still to be sent after a pause changed.
+    greetings: u8,
     status_sent: Option<Instant>,
     /// Passed-on window requests waiting for their answer, by number.
     waiting: HashMap<u64, (String, AnswerTx)>,
@@ -540,7 +573,8 @@ impl Computers {
                 .collect();
             (inner.id.clone(), linked)
         };
-        linked.retain(|id| *id < own);
+        let paused = self.paused_links();
+        linked.retain(|id| *id < own && !paused.has(id));
         // In order of id: the first that may choose does.
         linked
             .into_iter()
@@ -706,6 +740,9 @@ impl Computers {
             return;
         }
         status["t"] = json!("status");
+        status["version"] = json!(pause::VERSION);
+        status["oldest"] = json!(pause::OLDEST);
+        status["paused"] = self.pauses().say();
         let parts = request(&status);
         for id in ids {
             self.send_to(&id, parts.clone());
@@ -800,6 +837,7 @@ impl Computers {
         let grace = self.grace();
         let all = self.members();
         let given = self.server_names();
+        let paused = self.paused_links();
         let inner = self.inner();
         let own_id = inner.id.clone();
         if all.get(&own_id).is_none_or(|m| m.removed) {
@@ -816,6 +854,13 @@ impl Computers {
                     .is_some_and(|p| p.state != LinkState::Refused && !p.away(now, grace))
             })
             .collect();
+        // A paused server leaves it to the others, and they to each other.
+        if paused.all {
+            let others = online.iter().filter(|m| !paused.pauses.on(&m.id));
+            let first = others.min_by_key(|m| (m.slot.unwrap_or(u8::MAX), m.id.clone()));
+            return first.map(|m| m.name.clone());
+        }
+        let online: Vec<&Member> = online.into_iter().filter(|m| !paused.has(&m.id)).collect();
         // Clients connect only while no server is online.
         let own_client = all.get(&own_id).is_some_and(|m| m.client);
         let servers_online = online.iter().any(|m| !m.client);
@@ -944,6 +989,7 @@ impl Computers {
             return;
         }
         self.send_status();
+        self.follow_pauses();
         if self.sharing.adopting() {
             let alone = {
                 let inner = self.inner();
@@ -1107,7 +1153,8 @@ impl Computers {
         let gone = all.keys().filter(|id| !members.contains(*id)).cloned();
         let gone: BTreeSet<String> = gone.collect();
         let own_id = self.own_id();
-        if !members.contains(&own_id) || crate::role::is_client() {
+        let paused = self.paused_links();
+        if !members.contains(&own_id) || crate::role::is_client() || paused.all {
             return;
         }
         let another_first = {
@@ -1115,6 +1162,7 @@ impl Computers {
             inner.joined.iter().any(|(id, peer)| {
                 *id < own_id
                     && peer.state == LinkState::Connected
+                    && !paused.has(id)
                     && all.get(id).is_some_and(|m| !m.removed && !m.client)
             })
         };
@@ -1149,6 +1197,124 @@ impl Computers {
             Ok(None) => {}
             Err(e) => warn!("cluster: can't make a shared key for the nodes: {e}"),
         }
+    }
+
+    fn pauses(&self) -> Pauses {
+        Pauses::of_items(&self.sharing.under(pause::PREFIX))
+    }
+
+    /// Which servers this one is paused towards now.
+    pub(super) fn paused_links(&self) -> PausedLinks {
+        let pauses = self.pauses();
+        let unfit = lock(&self.cluster)
+            .remote
+            .iter()
+            .filter(|(_, (_, status))| !status_fits(status))
+            .map(|(id, _)| id.clone())
+            .collect();
+        PausedLinks {
+            all: pauses.on(&self.own_id()),
+            pauses,
+            unfit,
+        }
+    }
+
+    /// Whether this server and `id` are paused towards each other: one of
+    /// them is paused, or their versions don't fit.
+    #[must_use]
+    pub fn link_paused(&self, id: &str) -> bool {
+        self.paused_links().has(id)
+    }
+
+    /// Whether this server is paused.
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.pauses().on(&self.own_id())
+    }
+
+    /// Pauses server `id` (this one, or another member), or resumes it, for
+    /// every server.
+    ///
+    /// # Errors
+    /// If it isn't in the cluster.
+    pub fn set_paused(&self, id: &str, on: bool) -> Result<(), String> {
+        let Some(member) = self.current_member(id) else {
+            return Err("That server isn't in the cluster".to_owned());
+        };
+        let pauses = self.pauses();
+        if pauses.on(id) != on {
+            let change = pauses.change(id, on, crate::share::now_ms());
+            let name = member.name;
+            info!("cluster: {name} {}", if on { "paused" } else { "resumed" });
+            // Told by the table to those not paused, and by the status, now,
+            // to all.
+            self.publish(&format!("{}{id}", pause::PREFIX), Some(change.to_value()));
+        }
+        lock(&self.cluster).status_sent = None;
+        self.send_status();
+        self.follow_pauses();
+        Ok(())
+    }
+
+    /// Takes in what the others' statuses say of pauses, and once something
+    /// changed, places devices again and shares what was missed.
+    fn follow_pauses(&self) {
+        let said: Vec<Value> = self
+            .fresh_status()
+            .into_iter()
+            .map(|(_, status)| status["paused"].clone())
+            .collect();
+        for said in said {
+            for (id, pause) in self.pauses().news(&said) {
+                self.publish(&format!("{}{id}", pause::PREFIX), Some(pause.to_value()));
+            }
+        }
+        let now = self.paused_links();
+        let (before, greet) = {
+            let mut cluster = lock(&self.cluster);
+            let before = cluster.paused_links.replace(now.clone());
+            let same = before.as_ref().unwrap_or(&PausedLinks::default()) == &now;
+            if !same {
+                cluster.greetings = GREETINGS;
+            }
+            let greet = cluster.greetings > 0;
+            cluster.greetings = cluster.greetings.saturating_sub(1);
+            (before, greet.then_some(same))
+        };
+        let Some(same) = greet else {
+            return;
+        };
+        // More than once: the other side may not have heard yet that the
+        // pause is over, and then takes nothing. Not to those still paused.
+        self.share_out(&self.sharing.greeting(), None);
+        if same {
+            return;
+        }
+        for id in &now.unfit {
+            if before.as_ref().is_none_or(|b| !b.unfit.contains(id)) {
+                let name = self.name_of(id).unwrap_or_else(|| id.clone());
+                warn!("cluster: {name} runs a version that doesn't fit this one ({}); paused until the older is updated", pause::VERSION);
+            }
+        }
+        self.bump();
+    }
+
+    /// Whether another server takes the nodes on Wi-Fi while this one is
+    /// paused: linked, not paused itself, with Wi-Fi nodes on.
+    fn another_takes_nodes(&self) -> bool {
+        let pauses = self.pauses();
+        let linked: Vec<String> = {
+            let inner = self.inner();
+            let up = inner.joined.iter();
+            up.filter(|(_, peer)| peer.state == LinkState::Connected)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        linked.iter().any(|id| {
+            !pauses.on(id)
+                && self.current_member(id).is_some()
+                && self.sharing.effective_for(id, "network/wifi_nodes") == Some(json!(true))
+        })
     }
 
     /// See [`Computers::forget_link`].
@@ -1406,6 +1572,12 @@ impl Computers {
         let given = self.server_names();
         let uses = self.slot_uses();
         let removed_here = all.get(&own_id).is_some_and(|m| m.removed);
+        let paused = self.paused_links();
+        let statuses = self.fresh_status();
+        let version_of = |id: &str| {
+            let status = statuses.iter().find(|(from, _)| from == id);
+            status.map_or(Value::Null, |(_, status)| status["version"].clone())
+        };
         let members: Vec<Value> = all
             .values()
             .filter(|m| !m.removed)
@@ -1437,6 +1609,9 @@ impl Computers {
                     "name": given.get(&m.id).cloned().unwrap_or_else(|| host.clone()),
                     "host_name": host,
                     "this": this,
+                    "paused": paused.pauses.on(&m.id),
+                    "unfit": paused.unfit.contains(&m.id),
+                    "version": if this { json!(pause::VERSION) } else { version_of(&m.id) },
                     "slot": m.slot,
                     "state": state,
                     "address": peer.map(|p| p.address.to_string()),
@@ -1484,6 +1659,10 @@ impl Computers {
     /// up at home within [`HOME_WAIT`], it's kept here for [`HOME_RETRY`].
     #[must_use]
     pub fn leaves_for_home(&self, serial: &str, home: Option<&str>) -> bool {
+        if self.paused() && self.another_takes_nodes() {
+            return true;
+        }
+        let home = home.filter(|h| !self.link_paused(h));
         // Asked for every Wi-Fi node several times a second: most have none.
         let home_up = home.filter(|h| {
             let linked = {
@@ -1862,6 +2041,10 @@ impl Computers {
                 return request(&json!({"t": "busy", "for": text("for")}));
             }
             log::debug!("cluster: {kind} from {from}, not a member; ignored");
+            return Vec::new();
+        }
+        // Management goes on; what makes the servers one is paused.
+        if matches!(kind, "check" | "fill" | "room" | "quick") && self.link_paused(from) {
             return Vec::new();
         }
         match kind {

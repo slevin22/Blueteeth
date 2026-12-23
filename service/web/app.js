@@ -1,6 +1,7 @@
 import { store, init, subscribe, LAN, signIn, signInAccount, retryNow, reopenFromTray, emit } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
+import { pausedStrip } from './paused.js';
 
 const NAV = [
   ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z'],
@@ -228,6 +229,9 @@ function build() {
     // An unknown device waiting for Allow or Refuse shows on every page.
     const ask = isClient() ? null : askBanner();
     if (ask) main.insertBefore(ask, main.firstChild);
+    // This PC paused: said on every page, since its changes stay here until it's resumed.
+    const paused = pausedStrip();
+    if (paused) main.insertBefore(paused, main.firstChild);
     if (isClient() && CLIENT_PAGES.includes(route.page) && !main.classList.contains('msgmain')) {
       // Joining and leaving stay (Network); everything else only shows.
       if (route.page !== 'network') holdEdits(main);

@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText } from '../wifi.js';
@@ -187,6 +187,22 @@ const STATE = {
   away: ['nodeoff', 'Offline: its devices follow “When a server is offline”'],
   refused: ['nodeoff', 'Refused: it no longer has this PC’s key'],
 };
+// Paused by somebody, or because its version doesn't fit this one's (it resumes by itself once updated).
+function serverState(x) {
+  const [m, text] = STATE[x.state] || STATE.connecting;
+  if (x.paused) return ['weak', 'Paused' + (x.this || x.state === 'connected' ? '' : ' · ' + text.split(':')[0].toLowerCase())];
+  if (x.unfit) return ['weak', 'Paused: its version doesn’t fit this PC’s. Update the older one'];
+  return [m, text];
+}
+// What a pause means, while there is one.
+function pausedNote(members, cl) {
+  // This PC's own pause is said by the strip on every page (paused.js).
+  const paused = members.filter((x) => x.paused);
+  if (!cl.in_cluster || !paused.length || paused.some((x) => x.this)) return null;
+  const who = paused.map((x) => x.name).join(', ') + (paused.length === 1 ? ' is' : ' are');
+  return notice(who + ' paused: no settings or pairings are shared, no devices go to or from ' + (paused.length === 1 ? 'it' : 'them') + ', and nodes on Wi-Fi use the other servers. You can still see it and manage its nodes here. Resume it in its ⋯ menu.', 'info');
+}
+
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
 function computers(st, set) {
@@ -253,6 +269,7 @@ function computers(st, set) {
     const item = (label, fn, opts = {}) => h('button', { type: 'button', role: 'menuitem', class: 'srvitem' + (opts.danger ? ' danger' : ''), disabled: off || opts.disabled, title: title || opts.title || null, onclick: pick(fn) }, label);
     const given = x.host_name && x.name !== x.host_name ? x.name : '';
     const items = [
+      cl.in_cluster ? item(x.paused ? 'Resume' : 'Pause', () => pauseServer(x.id, !x.paused), { title: x.paused ? 'Takes part again; what changed meanwhile is shared' : 'For an update: no shared settings, devices or nodes until you resume it' }) : null,
       client ? null : item('Rename…', () => { ui.editName = { id: x.id, text: given }; ui.editAddress = null; emit(); }),
       item('New keys', () => newKeys(x.id), { disabled: cantKeys, title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
       x.this
@@ -269,10 +286,10 @@ function computers(st, set) {
   const list = h('div', { class: 'tablewrap srvwrap' }, h('table', { class: 'tbl srvtbl' },
     h('thead', null, h('tr', null, ['Server', 'Address', 'State', 'Round trip', 'Key slot', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, members.map((x) => {
-      const [m, text] = STATE[x.state] || STATE.connecting;
-      const good = x.this || x.state === 'connected';
+      const [m, text] = serverState(x);
+      const good = (x.this || x.state === 'connected') && !x.paused && !x.unfit;
       return [h('tr', null,
-        h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name)),
+        h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name), x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
           x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null),
         h('td', { class: 'mono' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
         h('td', { class: good ? 'muted' : 'bad' }, text),
@@ -348,6 +365,7 @@ function computers(st, set) {
       h('h2', { id: 'pc-h', class: 'h2' }, 'Servers'),
       savedBadge(store, 'computers')),
     cl.removed ? notice('Another server removed this PC from the cluster. Leave the cluster to go on alone, then join again if you want it back.', 'warn') : null,
+    pausedNote(members, cl),
     cl.removed ? h('button', { type: 'button', class: 'act danger self', disabled: LAN, onclick: () => leaveCluster() }, 'Leave the cluster') : null,
     h('p', { class: 'sm' }, cl.in_cluster
       ? 'Every server in the cluster shares settings and pairings, and any of them can manage the nodes. Each has its own key slot on every node.'

@@ -261,6 +261,11 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .ncard.sel{background:var(--raised);box-shadow:inset 0 3px 0 var(--text)}
 .ncard.btoff>:not(:first-child){opacity:.55}
 .btbadge{margin-left:auto;height:22px;border:1.5px solid var(--failed);color:var(--failed);background:color-mix(in srgb,var(--failed) 14%,transparent);font-weight:700;white-space:nowrap}
+.pausedroom{box-shadow:inset 0 0 0 1.5px var(--failed)}
+.pausedroom .stack6>:not(.dashed){opacity:.55}
+/* Something switched off, counted at the top of Home. */
+.offfact{display:inline-flex;align-items:center;gap:6px;color:var(--failed);font-weight:700;text-decoration:none}
+.offfact:hover{text-decoration:underline}
 .dashedcard{border:2px dashed var(--edge);background:none;justify-content:center;gap:8px}
 /* Adapters on this PC (Nodes page): one block per adapter. */
 .adapter{display:flex;flex-direction:column;gap:2px;padding-top:8px;border-top:1px solid var(--edge)}

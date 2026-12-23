@@ -270,8 +270,10 @@ fn write(
             next_ping = now + PING_INTERVAL;
         }
         if next_digest.is_some_and(|at| now >= at) {
-            for part in hub.sharing().greeting() {
-                send(writer, &part)?;
+            if !hub.link_paused(id) {
+                for part in hub.sharing().greeting() {
+                    send(writer, &part)?;
+                }
             }
             next_digest = Some(now + DIGEST_INTERVAL);
         }

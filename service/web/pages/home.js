@@ -1,5 +1,6 @@
 import { store } from '../api.js';
 import { offlineText } from '../wifi.js';
+import { bluetoothInfo } from './nodes.js';
 import { h, s, checkIcon, triIcon, notice, updateNotice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName, realNodes } from '../dom.js';
 
 function disc(n, kind) {
@@ -48,7 +49,8 @@ function nodeColumn(st, n, devs, weakDbm) {
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,
           // Clusters: a node another server holds.
-          n.held_by ? ' · held by ' + n.held_by.name : null))),
+          n.held_by ? ' · held by ' + n.held_by.name : null)),
+      st.features?.node_bluetooth && bluetoothInfo(n).off ? h('span', { class: 'pill btbadge' }, 'Bluetooth off') : null),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),
       !n.plugged_in ? h('div', { class: 'dashed' }, offlineText(n) + '. Its devices connect in the other rooms.') : null,
@@ -65,24 +67,28 @@ function serverCards(st, devs, weakDbm) {
     : links.map((n) => ({ m: null, n }));
   if (!list.length) return null;
   const STATE = { connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
+  const badge = (m) => (m && (m.paused || m.unfit) ? h('span', { class: 'pill btbadge' }, 'Paused') : null);
   return list.map(({ m, n }) => {
     if (m?.this) {
-      return h('div', { class: 'room' },
-        h('div', { class: 'roomhead' }, mark('nodeok'),
-          h('div', { class: 'grow' }, h('div', { class: 'strong' }, m.name), h('div', { class: 'sm muted' }, 'This PC'))));
+      return h('div', { class: 'room' + (m.paused ? ' pausedroom' : '') },
+        h('div', { class: 'roomhead' }, mark(m.paused ? 'weak' : 'nodeok'),
+          h('div', { class: 'grow' }, h('div', { class: 'strong' }, m.name), h('div', { class: 'sm muted' }, 'This PC')), badge(m)),
+        m.paused ? h('div', { class: 'dashed' }, 'Shares nothing with the other servers until you resume it.') : null);
     }
     const id = m ? m.id : n.serial;
     const name = m ? m.name : (n.name || '…' + n.serial.slice(-4));
     const up = m ? m.state === 'connected' : n.plugged_in;
     const mine = devs.filter((d) => d.connected && d.node === id);
     const status = (m ? STATE[m.state] || 'Connecting' : up ? 'Connected' : 'Offline') + (up ? ' · ' + mine.length + ' playing here' : '');
-    return h('div', { class: 'room' },
-      h('div', { class: 'roomhead' }, mark(up ? 'nodeok' : 'nodeoff'),
-        h('div', { class: 'grow' }, h('div', { class: 'strong' }, name), h('div', { class: 'sm muted' }, status))),
+    const paused = !!m && (m.paused || m.unfit);
+    return h('div', { class: 'room' + (paused ? ' pausedroom' : '') },
+      h('div', { class: 'roomhead' }, mark(!up ? 'nodeoff' : paused ? 'weak' : 'nodeok'),
+        h('div', { class: 'grow' }, h('div', { class: 'strong' }, name), h('div', { class: 'sm muted' }, status)), badge(m)),
       h('div', { class: 'stack6' },
         mine.map((d) => deviceRow(st, d, weakDbm)),
+        up && paused ? h('div', { class: 'dashed' }, m.paused ? 'Paused: it plays and sends no devices until it is resumed.' : 'Paused: its version doesn’t fit this PC’s. Update the older one.') : null,
         !up ? h('div', { class: 'dashed' }, 'Offline. It sends the devices it plays here when it is back.') : null,
-        up && !mine.length ? h('div', { class: 'dashed' }, 'It sends no devices to this PC now.') : null));
+        up && !paused && !mine.length ? h('div', { class: 'dashed' }, 'It sends no devices to this PC now.') : null));
   });
 }
 
@@ -135,6 +141,9 @@ export default function home({ chip }) {
   const boards = realNodes(st); // without main computers' links
   const plugged = boards.filter((n) => n.plugged_in).length;
   const asleep = devs.filter((d) => !d.connected);
+  // Switched off by somebody and easily forgotten: counted at the top while there are any.
+  const btOff = st.features?.node_bluetooth ? boards.filter((n) => bluetoothInfo(n).off).length : 0;
+  const paused = (st.computers?.cluster?.members || []).filter((m) => m.paused || m.unfit).length;
   const known = new Set(st.nodes.map((n) => n.serial));
   const strays = connected.filter((d) => !d.node || !known.has(d.node));
   const slots = st.players?.slots || 4;
@@ -153,6 +162,8 @@ export default function home({ chip }) {
         ? h('li', { class: 'muted' }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 5, fill: 'var(--live)' })), 'Service running')
         : h('li', { class: 'warnt' }, triIcon(12), 'Not connected to the service'),
       h('li', { class: 'muted' }, plugged + ' of ' + boards.length + ' nodes'),
+      btOff ? h('li', null, h('a', { class: 'offfact', href: '#/nodes' }, triIcon(12), btOff + (btOff === 1 ? ' node has' : ' nodes have') + ' Bluetooth off')) : null,
+      paused ? h('li', null, h('a', { class: 'offfact', href: '#/network' }, triIcon(12), paused + (paused === 1 ? ' server is' : ' servers are') + ' paused')) : null,
       h('li', { class: 'muted' }, connected.length + ' device' + (connected.length === 1 ? '' : 's') + ' connected'),
       st.service.usbip
         ? h('li', { class: 'muted' }, checkIcon(), driverName(st))

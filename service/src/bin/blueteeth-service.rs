@@ -3032,6 +3032,11 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         );
         return;
     }
+    if !computer && options.shared.computers().paused() && options.shared.node_goes_home(&serial) {
+        // Until it hears another server's beacon, it calls the last address.
+        debug!("node {serial}: this server is paused; another takes it");
+        return;
+    }
     let link = if computer { Link::Computer } else { Link::Wifi };
     if is_active(active, &serial) {
         net::warn_refused(
@@ -4852,6 +4857,68 @@ mod tests {
         main.close();
         desk.close();
         lost.close();
+    }
+
+    #[test]
+    fn a_paused_server_shares_nothing_until_its_resumed_but_stays_managed() {
+        let main = Computer::new("psmain", true);
+        let desk = Computer::new("psdesk", true);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let (main_id, desk_id) = (hub(&main).this().0, hub(&desk).this().0);
+        let rumble = |c: &Computer| c.shared().config().settings.controllers.rumble;
+        let set = |c: &Computer, v: u8| c.settings(&json!({"controllers": {"rumble": v}}));
+        let slots = |c: &Computer| c.shared().config().settings.players.slots;
+        wait_until("the desk shares main's settings", || {
+            set(&main, 40);
+            rumble(&desk) == 40
+        });
+        let member = |on: &Computer, id: &str| {
+            let state = on.shared().state_now();
+            let members = state["computers"]["cluster"]["members"].as_array().unwrap();
+            members.iter().find(|m| m["id"] == id).cloned().unwrap()
+        };
+        let pad = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1];
+        let plays_at = |on: &Computer, id: &str| {
+            let mut config = on.shared().config().clone();
+            config.settings.computers.default = id.to_owned();
+            hub(on).target(&config, &pad, Instant::now())
+        };
+        assert_eq!(plays_at(&main, &desk_id), Target::On(desk_id.clone()));
+
+        // Paused from main: the desk hears of it, and so does its window.
+        assert!(hub(&main).set_paused("RC00000000000000", true).is_err());
+        hub(&main).set_paused(&desk_id, true).unwrap();
+        wait_until("the desk knows it's paused", || hub(&desk).paused());
+        assert_eq!(member(&desk, &desk_id)["paused"], true);
+        assert_eq!(member(&main, &desk_id)["paused"], true);
+        assert_eq!(member(&main, &main_id)["paused"], false);
+        set(&main, 50);
+        desk.settings(&json!({"players": {"slots": 6}}));
+        thread::sleep(Duration::from_secs(4));
+        assert_eq!((rumble(&main), rumble(&desk)), (50, 40), "not shared");
+        assert_ne!(slots(&main), 6, "nor the other way");
+        assert_eq!(plays_at(&main, &desk_id), Target::Here, "as if it were off");
+        assert_eq!(plays_at(&desk, &main_id), Target::Here);
+        // Main takes its nodes on Wi-Fi, and doesn't let go of its own.
+        assert!(hub(&desk).leaves_for_home(NODE_SERIAL, None));
+        assert!(!hub(&main).leaves_for_home(NODE_SERIAL, None));
+        // Its link is up, and it can still be seen and asked.
+        assert_eq!(member(&main, &desk_id)["state"], "connected");
+        assert_eq!(
+            member(&main, &desk_id)["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+
+        // Resumed, on the desk itself: both sides' changes are shared.
+        hub(&desk).set_paused(&desk_id, false).unwrap();
+        wait_until("shared again", || {
+            !hub(&main).link_paused(&desk_id) && rumble(&desk) == 50 && slots(&main) == 6
+        });
+        assert_eq!(plays_at(&main, &desk_id), Target::On(desk_id.clone()));
+        main.close();
+        desk.close();
     }
 
     #[test]

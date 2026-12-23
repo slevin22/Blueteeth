@@ -229,15 +229,15 @@ export function createBackend() {
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
-    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms })));
+    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: '0.5.0', paused: !!c.this.paused, unfit: false }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? '0.5.0' : null, paused: !!p.paused, unfit: false })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
-      const state = servers.length ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
+      const state = servers.length || (n === 7 && c.joined.length) ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
       return { slot: n, state, fingerprint: state === 'empty' ? null : print(n + 1), servers };
     });
     const in_cluster = c.joined.length > 0;
-    return { members, slots, removed: false, in_cluster, per_server: in_cluster ? perServerView() : null };
+    return { members, slots, shared_slot: in_cluster ? 7 : null, removed: false, in_cluster, per_server: in_cluster ? perServerView() : null };
   }
   // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
   const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates',
@@ -975,6 +975,14 @@ export function createBackend() {
         putAt(f, mine !== undefined ? mine : perServer.defaults[f]);
         state.computers.cluster = clusterView();
         return { set: true };
+      }
+      const pause = path.match(/^\/computers\/([^/]+)\/pause$/);
+      if (pause && method === 'POST') {
+        const c = state.computers, id = decodeURIComponent(pause[1]);
+        const who = id === c.this.id ? c.this : c.joined.find((p) => p.id === id);
+        if (!who) throw err(409, "That server isn't in the cluster");
+        who.paused = !!body.on;
+        return { paused: who.paused };
       }
       if (path === '/computers/leave' && method === 'POST') {
         const c = state.computers;

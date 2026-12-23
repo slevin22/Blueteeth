@@ -154,6 +154,34 @@ manage every slot.
 - **Rotating** any slot on demand (Network → Servers → a server → "New keys"), for routine
   key changes.
 
+## Pausing a server (owner, 2026-12-23)
+
+**Network → Servers → ⋯ → Pause** takes a server out of the cluster's work for a while, such as while
+the servers are updated one by one, so two versions never act on each other's data. From any server's
+window, for any server. It lasts over restarts and updates, until somebody presses **Resume**.
+
+| Paused | Goes on |
+|---|---|
+| Settings, pairings and every other shared item, both ways | The links between the servers, and each one's status in every window |
+| Devices playing across it: to the others it is as if it were off ("When a server is offline") | Actions on its nodes from other servers' windows |
+| Choosing rooms together, quick switches, filling its key slot on nodes the others hold | Pausing, resuming, removing and new keys |
+| Nodes on Wi-Fi: it leaves them to another server that takes Wi-Fi nodes (if there is none, it keeps them) | Nodes on USB, for the devices that play on it |
+| Connecting to Home Assistant, if another server can | |
+
+- Changes made meanwhile on either side are kept, and shared when it's resumed: for each item the
+  newest wins, as after any time apart.
+- **How it's told.** Who is paused is an item per server (`paused/<server id>`: on, and when), and goes
+  in every server's status every 2 s as well, as a paused server gets nothing by the table. The latest
+  change counts. A server that was off hears of it as it links.
+- A server from before this (0.5.0) doesn't know it is paused: the others send it nothing and take
+  nothing from it. It still holds the nodes it holds.
+- **By itself, for versions that don't fit.** Every status has the server's version and the oldest it
+  can work with (`service/src/computers/pause.rs`, `OLDEST`). Two servers of which one is too old for
+  the other are paused towards each other, and go on by themselves once it's updated. 0.5.0 fits every
+  version so far. `OLDEST` is raised with a change an older server would take wrongly or spoil.
+- It's shown wherever servers are: a red **Paused** on Home and Network, "1 server is paused" at the top
+  of Home, and on the paused PC itself a strip on every page.
+
 ## Links between servers
 
 - Every pair of servers keeps the existing server link (§19.2, link version 2,

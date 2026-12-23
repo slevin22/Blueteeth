@@ -1406,6 +1406,12 @@ impl Sharing {
         Ok(as_parts(&Share::Changes(changes)))
     }
 
+    /// The value of the per-server field `path` for server `id`: its own, else
+    /// the cluster default.
+    pub(super) fn effective_for(&self, id: &str, path: &str) -> Option<Value> {
+        effective(&lock(&self.state).as_ref()?.table, id, path).cloned()
+    }
+
     /// The per-server fields for the window: `{fields: [path, ...],
     /// defaults: {path: value}, servers: {id: {path: value}}}` (overrides
     /// only).

@@ -858,10 +858,10 @@ export async function removeComputer(id) {
 }
 
 // Cluster actions on a server (docs/clustering.md): lost or compromised, new keys, and leaving.
-async function serverAction(id, path) {
+async function serverAction(id, path, body) {
   setSaved('computer:' + id, { state: 'saving' });
   try {
-    await backend.send('POST', path);
+    await backend.send('POST', path, body);
     store.saved['computer:' + id] = undefined;
     await refreshState();
     await refreshSettings();
@@ -899,6 +899,7 @@ export async function setServerName(id, name) {
     return false;
   }
 }
+export const pauseServer = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/pause', { on });
 export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys');
 // Clusters: a setting that can differ per server: the cluster default (server 'default') or one server's own value
 // (value null: back to the default). The server applies it if it changes its own value.

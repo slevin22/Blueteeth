@@ -23,6 +23,9 @@
 //! - `POST /api/v1/computers/<id>/name` `{"name"}`: the name shown for that
 //!   server, this one or another, online or not (empty: its host name; see
 //!   `crate::computers::names`).
+//! - `POST /api/v1/computers/<id>/pause` `{"on": true}`: pauses that server
+//!   (or this one) for the cluster; `false` resumes it
+//!   ([`crate::computers::pause`]).
 //! - `POST /api/v1/computers/leave`: this server leaves the cluster.
 //! - `POST /api/v1/computers/settings`: `{server, path, value}` sets a
 //!   setting that can differ per server: `server` `"default"` for the
@@ -151,6 +154,20 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
                 .rotate(id)
                 .map(|()| json!({ "asked": id }))
                 .map_err(|why| refused(409, why))
+        }
+        ("POST", action) if action_on(action, "/pause").is_some() => {
+            let id = action_on(action, "/pause").unwrap_or_default();
+            serde_json::from_slice::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("on").and_then(Value::as_bool))
+                .ok_or_else(|| refused(400, "expected {\"on\": true}"))
+                .and_then(|on| {
+                    shared
+                        .computers()
+                        .set_paused(id, on)
+                        .map(|()| json!({ "paused": on }))
+                        .map_err(|why| refused(409, why))
+                })
         }
         ("POST", action) if action_on(action, "/address").is_some() => {
             let id = action_on(action, "/address").unwrap_or_default();

@@ -51,6 +51,7 @@ pub mod cluster;
 pub mod join;
 pub mod last_seen;
 pub mod names;
+pub mod pause;
 pub mod peer;
 pub mod removal;
 pub mod shared_slot;
@@ -713,9 +714,10 @@ impl Computers {
         if parts.is_empty() {
             return;
         }
+        let paused = self.paused_links();
         let inner = self.inner();
         for (id, peer) in &inner.joined {
-            if Some(id.as_str()) == except {
+            if Some(id.as_str()) == except || paused.has(id) {
                 continue;
             }
             for part in parts {
@@ -729,6 +731,9 @@ impl Computers {
     /// changed to the others, and returns what to send back on the same
     /// connection.
     pub fn share_in(&self, id: &str, dialled: bool, part: &Message) -> Vec<Message> {
+        if self.link_paused(id) {
+            return Vec::new(); // a server from before pausing may still send
+        }
         let received = self.sharing.receive(id, dialled, part);
         self.share_out(&received.pass_on, Some(id));
         received.replies
@@ -930,11 +935,12 @@ impl Computers {
         if wanted == THIS {
             return Target::Here;
         }
+        let paused = self.link_paused(&wanted);
         let inner = self.inner();
         let Some(peer) = inner.joined.get(&wanted) else {
             return Target::Here;
         };
-        if !peer.away(now, self.grace()) {
+        if !paused && !peer.away(now, self.grace()) {
             Target::On(wanted)
         } else if config.settings.computers.when_away == "wait" {
             Target::Waiting(wanted)
