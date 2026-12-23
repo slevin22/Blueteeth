@@ -600,12 +600,13 @@ says the node needs firmware 0.10.
   The service keeps the master copy (secrets folder, never in logs or the window) and
   pushes records a node lacks after each SYNC, so a device paired in one room works in all
   of them. A record carries link keys: neither side logs its payload.
-- **Pairing a paired device again:** the new record replaces the old one in the master copy and
-  on every node; a node that was away and still lists the old one is pushed the new. Nodes other
-  than the one that paired it get `DEV_DROP` (§16), so no link made with the old bond stays. A
-  node drops its own old bond as the device answers, so after a `PAIR_RESULT` other than 0 and 4
-  the service pushes it the master copy's again; while the pairing runs, it pushes that node
-  nothing for the device.
+- **The service's part when a paired device is paired again:** the new record replaces the old
+  one in the master copy and on every node; a node that was away and still lists the old one is
+  pushed the new. Nodes other than the one that paired it get `DEV_DROP` (§16), so no link made
+  with the old bond stays. While the pairing runs, the service pushes that node nothing for the
+  device; after a `PAIR_RESULT` other than 0 and 4 it pushes the master copy's record, as the
+  node's own may be gone. A push answered `BOND_PUSHED` 3 is sent again every few seconds until
+  the node has a record.
 - **Scan result fields:** `cod` is 3 bytes and `appearance` 2, both little-endian. `rssi` is
   127 when not known (a Classic inquiry result without one). Names are at most 64 bytes, cut
   at a UTF-8 character boundary; a Classic device whose inquiry response had no name is asked

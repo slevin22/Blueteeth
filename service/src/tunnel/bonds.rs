@@ -39,6 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -61,6 +62,13 @@ const MAX_NAME: usize = 64;
 pub const PUSHED_OK: u8 = 0;
 /// `BOND_PUSHED` status: the node's table is full.
 pub const PUSHED_FULL: u8 = 1;
+/// `BOND_PUSHED` status: the node is pairing the device, or has just done so,
+/// and keeps what it has (firmware 0.13.3).
+pub const PUSHED_PAIRING: u8 = 3;
+
+/// How long after [`PUSHED_PAIRING`] a bond the node still lacks is pushed
+/// again.
+const PUSH_AGAIN: Duration = Duration::from_secs(3);
 
 // =============================================================================
 // Types
@@ -115,6 +123,8 @@ pub struct BondBook {
     listing: BTreeMap<String, BTreeSet<Address>>,
     /// Pushes a node refused because its table is full, by node.
     full: BTreeMap<String, BTreeSet<Address>>,
+    /// Pushes a node put off while it pairs the device, and when to try again.
+    put_off: BTreeMap<(String, Address), Instant>,
 }
 
 /// Why the file couldn't be read or written.
@@ -330,6 +340,32 @@ impl BondBook {
     pub fn node_gone(&mut self, node: &str) {
         self.online.remove(node);
         self.listing.remove(node);
+        self.put_off.retain(|(n, _), _| n != node); // its next sync does it
+    }
+
+    /// A node answered `BOND_PUSH` with [`PUSHED_PAIRING`]: the bond is offered
+    /// again in a while ([`Self::push_put_off`]).
+    pub fn put_off(&mut self, node: &str, address: Address, now: Instant) {
+        self.put_off
+            .insert((node.to_owned(), address), now + PUSH_AGAIN);
+    }
+
+    /// The pushes nodes put off that are due again. A node whose pairing
+    /// worked has sent its new bond since and needs none.
+    pub fn push_put_off(&mut self, now: Instant) -> Outcome {
+        let mut outcome = Outcome::default();
+        let entries = &self.entries;
+        self.put_off.retain(|(node, address), at| {
+            if *at > now {
+                return true;
+            }
+            let lacking = entries.get(address).filter(|e| !e.on.contains(node));
+            if let Some(entry) = lacking {
+                outcome.sends.push(push(node, &entry.record));
+            }
+            false
+        });
+        outcome
     }
 
     /// A node sent a `BOND_RECORD`: one of its bonds while answering

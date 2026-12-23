@@ -37,7 +37,9 @@ use serde_json::{json, Value};
 use super::model::{address_text, Link};
 use super::settings::{Config, Pairing};
 use super::Shared;
-use crate::tunnel::bonds::{Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK};
+use crate::tunnel::bonds::{
+    Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
+};
 use crate::tunnel::message::{
     kind, light, setting, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
 };
@@ -1241,7 +1243,13 @@ impl Radio {
                 "nodes_total": book.nodes().len(),
             })
         });
-        json!({ "scan": scan, "pair": pair, "asks": self.asks_json(now) })
+        let mut asks = self.asks_json(now);
+        for ask in asks.as_array_mut().into_iter().flatten() {
+            // Paired, but asking to pair anew: it lost its side of the pairing.
+            let known = parse(ask["address"].as_str()).is_some_and(|a| book.entry(&a).is_some());
+            ask["known"] = json!(known);
+        }
+        json!({ "scan": scan, "pair": pair, "asks": asks })
     }
 }
 
@@ -1515,6 +1523,10 @@ impl Shared {
                         "node {serial}: stored the bond for {}",
                         address_text(&address)
                     ),
+                    PUSHED_PAIRING => debug!(
+                        "node {serial}: pairing {} itself; its bond is offered again if it still lacks one",
+                        address_text(&address)
+                    ),
                     PUSHED_FULL => warn!(
                         "node {serial}: no room for the bond for {}",
                         address_text(&address)
@@ -1525,6 +1537,9 @@ impl Shared {
                     ),
                 }
                 let mut book = self.bonds();
+                if status == PUSHED_PAIRING {
+                    book.put_off(serial, address, now);
+                }
                 if book.pushed(serial, address, status) {
                     let outcome = crate::tunnel::bonds::Outcome {
                         sends: Vec::new(),
@@ -1581,7 +1596,8 @@ impl Shared {
         self.apply_bonds(&book, outcome);
     }
 
-    /// A pairing whose node never said how it ended is given up on. The room
+    /// A pairing whose node never said how it ended is given up on, and bonds
+    /// nodes put off while pairing are offered again. The room
     /// chooser's thread calls this about once a second.
     pub fn pairing_tick(&self, now: Instant) {
         let expired = self.radio().expire_pair(now);
@@ -1592,6 +1608,9 @@ impl Shared {
             );
             self.give_bond_back(&node, address);
         }
+        let mut book = self.bonds();
+        let outcome = book.push_put_off(now);
+        self.apply_bonds(&book, outcome);
     }
 
     /// Connected nodes that pair, by serial.
@@ -1676,12 +1695,18 @@ impl Shared {
         } else {
             format!("{} ({text})", device.name)
         };
+        // A paired device that lost its side of the pairing asks this way too.
+        let wants = if self.bonds().entry(&device.address).is_some() {
+            "is paired and wants to pair anew"
+        } else {
+            "isn't paired and wants to connect"
+        };
         let ask = self.config().settings.pairing.unknown == "ask";
         if ask && self.radio().unknown_device(serial, device, now) {
-            info!("node {serial}: {who} isn't paired and wants to connect; asking the owner");
+            info!("node {serial}: {who} {wants}; asking the owner");
             return;
         }
-        info!("node {serial}: {who} isn't paired and wants to connect; refused");
+        info!("node {serial}: {who} {wants}; refused");
         self.send_to_node(
             serial,
             Message::UnknownAnswer {
@@ -3145,6 +3170,45 @@ mod tests {
     }
 
     #[test]
+    fn a_bond_a_node_puts_off_is_offered_until_it_has_one() {
+        for transport in BOTH {
+            let bench = Bench::paired(transport);
+            let put_off = Message::BondPushed {
+                address: PAD,
+                status: PUSHED_PAIRING,
+            };
+            let mut now = Instant::now();
+            let mut later = || {
+                now += Duration::from_secs(4);
+                bench.shared.pairing_tick(now);
+                bench.pushed("A")
+            };
+            bench.start("Pro Controller");
+            bench.result(2);
+            assert_eq!(bench.pushed("A").len(), 1);
+            for _ in 0..2 {
+                bench.says("A", put_off.clone());
+                assert!(!bench.shared.bonds().entry(&PAD).unwrap().on.contains("A"));
+                assert!(bench.pushed("A").is_empty(), "not at once");
+                assert_eq!(later(), vec![bond(transport, 1)]);
+            }
+            let stored = Message::BondPushed {
+                address: PAD,
+                status: PUSHED_OK,
+            };
+            bench.says("A", stored);
+            assert!(later().is_empty());
+
+            // A push that crossed a pairing that worked: the node's own counts.
+            bench.start("Pro Controller");
+            bench.finish(2);
+            bench.says("A", put_off);
+            assert!(later().is_empty());
+            assert_eq!(bench.master().0, bond(transport, 2));
+        }
+    }
+
+    #[test]
     fn a_node_that_goes_while_pairing_gets_the_old_bond_when_its_back() {
         for transport in BOTH {
             let mut bench = Bench::paired(transport);
@@ -3207,6 +3271,7 @@ mod tests {
         let mut bench = Bench::paired(Transport::Classic);
         bench.shared.config().settings.pairing.unknown = "ask".into();
         bench.says("A", Message::UnknownDevice(unknown("")));
+        assert_eq!(bench.state()["pairing"]["asks"][0]["known"], true);
         bench.shared.start_pair(PAD, None).unwrap();
         let (done, finished) = mpsc::channel();
         thread::spawn(move || {
