@@ -74,7 +74,8 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
   larger send queue (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), about 3% in a 13 s run.
 - **The link over USB is a serial port**, through the board's USB-serial chip: 115200 baud on
   the ATOM U, so about 11 KB/s. An Xbox controller in use (67 reports/s) takes about a third
-  of it, so two should fit; a controller sending 250 reports/s (a DualSense) would not. An
+  of it, so two should fit; a controller sending 250 reports/s (a DualSense) would not: what
+  the line can't carry is dropped, input reports once 2 KB (0.2 s) wait. An
   update takes about 2.5 minutes (about 1 over Wi-Fi). FTDI chips also hold small packets for up to 16 ms; the node pads each frame to
   a full USB packet so they go at once.
 - **The ATOM U's serial path** garbles anything faster than 115200, and even at 115200 about
