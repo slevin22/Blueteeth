@@ -225,8 +225,10 @@ static bool net_load(void)
         return false;
     }
     uint8_t data[KEY_SLOT_RECORD_SIZE];
+    bool    any_record = false;
     for (uint8_t i = 0; i < KEY_SLOTS; i++) {
         int length = tlv->get_tag(context, NET_SLOT_TAG(i), data, sizeof data);
+        any_record = any_record || length > 0;
         if (length > 0 && !key_slot_decode(data, (size_t)length, &net_slots.slot[i])) {
             printf("[net] slot %u: record doesn't parse; read as empty\n", i);
         }
@@ -234,7 +236,9 @@ static bool net_load(void)
     net_kx_wipe(data, sizeof data);
     bool have_address =
         tlv->get_tag(context, NET_TAG, net_setup, sizeof net_setup) == (int)sizeof net_setup;
-    if (have_address && !key_slots_any_in_use(&net_slots)) {
+    // Once only: with any slot's record there, even a disabled one's, the old
+    // key was moved before, and may have been replaced or disabled since.
+    if (have_address && !any_record && key_slots_never_used(&net_slots)) {
         uint8_t set[KEY_SLOT_SET_SIZE];
         set[0] = 0;
         memcpy(&set[1], net_setup, NET_KEY_SIZE);
@@ -746,10 +750,18 @@ static void net_store_move(void)
     const btstack_tlv_t *tlv     = NULL;
     void                *context = NULL;
     btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL || tlv->store_tag(context, NET_TAG, net_setup, sizeof net_setup) != 0 ||
+    // The record of a node set up before key slots also holds its old key:
+    // kept, so older firmware still finds it (§20).
+    uint8_t record[NET_SETUP_SIZE] = {0};
+    if (tlv != NULL) {
+        tlv->get_tag(context, NET_TAG, record, sizeof record);
+    }
+    memcpy(&record[NET_KEY_SIZE], &net_setup[NET_KEY_SIZE], NET_SETUP_SIZE - NET_KEY_SIZE);
+    if (tlv == NULL || tlv->store_tag(context, NET_TAG, record, sizeof record) != 0 ||
         tlv->store_tag(context, NET_REPLAY_TAG, replay, sizeof replay) != 0) {
         printf("[net] can't store the service's new address (used until restart)\n");
     }
+    net_kx_wipe(record, sizeof record);
 }
 
 // Checks a beacon's tag against our serial and the link key of the slot it

@@ -101,6 +101,16 @@ bool key_slots_any_in_use(const key_slots_t *slots)
     return key_slots_in_use(slots) > 0;
 }
 
+bool key_slots_never_used(const key_slots_t *slots)
+{
+    for (int i = 0; i < KEY_SLOTS; i++) {
+        if (slots->slot[i].state != KEY_SLOT_EMPTY || slots->slot[i].counter != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const uint8_t *key_slots_link_key(const key_slots_t *slots, uint8_t slot)
 {
     return slot < KEY_SLOTS && slots->slot[slot].state == KEY_SLOT_IN_USE

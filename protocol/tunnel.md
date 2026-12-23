@@ -505,7 +505,7 @@ A node on 0.11.13 or later checks it with the public key built into its firmware
 version older than it runs or has run (anti-rollback). After `UPDATE_END` it checks the
 signature again over the hash of what it wrote, and answers `UPDATE_DONE` status 5 if that
 fails. (An ESP32 node checks it only at the start, over the hash the request gives, and after
-`UPDATE_END` that what it wrote has that hash.) Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
+`UPDATE_END` that what it wrote has that hash and that the slot (§20.5) still has the same signing key.) Nodes before 0.11.13 answer a 103-byte request with status 4, so the service sends them
 the 39-byte form. Keys, the rule and the recovery path (BOOTSEL): `docs/ota.md` §9.
 
 From 0.11.25 a flags byte may follow the signature (104 bytes). Bit 0: the owner confirmed going
@@ -1173,8 +1173,9 @@ never be handed that node's key, §8), so a link key read out of one node opens 
 
 **Moving from one key (first start of 0.12.0).** A node set up by `NET_SETUP` before 0.12.0
 puts its key in slot 0, in use, with the signing public key built into the firmware; the old
-record stays where it was, unused, so going back to older firmware still works. A node with no
-key has every slot empty.
+record stays where it was, unused, so going back to older firmware still works. This happens
+once: a node with any slot's record, a disabled one's included, never takes the old key again. A
+node with no key has every slot empty.
 
 **Which signing keys count.** An update is checked against the signing public key of the slot
 its `UPDATE_BEGIN` names (below), which must be in use. While **no slot is in use** (a node

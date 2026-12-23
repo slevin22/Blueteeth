@@ -84,6 +84,9 @@ void key_slots_wipe(key_slots_t *slots);
 // Whether any slot is in use (with none, the built-in signing key counts).
 bool key_slots_any_in_use(const key_slots_t *slots);
 
+// Whether no slot was ever set: none in use, none disabled, none changed.
+bool key_slots_never_used(const key_slots_t *slots);
+
 // The link key / signing key of a slot in use, or NULL.
 const uint8_t *key_slots_link_key(const key_slots_t *slots, uint8_t slot);
 const uint8_t *key_slots_signing_key(const key_slots_t *slots, uint8_t slot);

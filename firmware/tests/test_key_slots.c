@@ -491,6 +491,19 @@ static void test_report(void)
     CHECK(e[1] == 0x0D && e[2] == 0x0C && e[3] == 0x0B && e[4] == 0x0A);
 }
 
+static void test_never_used_until_a_slot_is_set(void)
+{
+    key_slots_t slots;
+    key_slots_init(&slots);
+    CHECK(key_slots_never_used(&slots));
+    CHECK(set_slot(&slots, KEY_SLOT_BY_USB, 0, 0x11) == KEY_SLOT_DONE);
+    CHECK(!key_slots_never_used(&slots));
+    // Disabled: none in use, but a slot was used.
+    CHECK(disable_slot(&slots, KEY_SLOT_BY_USB, 0) == KEY_SLOT_DONE);
+    CHECK(!key_slots_any_in_use(&slots));
+    CHECK(!key_slots_never_used(&slots));
+}
+
 static void test_fingerprint(void)
 {
     uint8_t fp[KEY_SLOT_FP_SIZE];
@@ -517,6 +530,7 @@ int main(void)
     RUN_TEST(test_plan_disable_malformed);
     RUN_TEST(test_plan_disable_rules);
     RUN_TEST(test_report);
+    RUN_TEST(test_never_used_until_a_slot_is_set);
     RUN_TEST(test_fingerprint);
     return test_harness_summary();
 }
