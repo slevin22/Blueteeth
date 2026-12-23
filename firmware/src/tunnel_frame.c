@@ -52,11 +52,13 @@ static uint32_t get_u32(const uint8_t *in)
     return (uint32_t)get_u16(in) | ((uint32_t)get_u16(in + 2) << 16);
 }
 
-// Removes the first `count` bytes of the buffer.
+// Removes the first `count` bytes of the buffer. What they leave behind is
+// wiped: a frame may hold a key or a password (standards §1.2).
 static void reader_drop(tunnel_reader_t *reader, size_t count)
 {
     memmove(reader->buffer, reader->buffer + count, reader->used - count);
     reader->used -= count;
+    memset(reader->buffer + reader->used, 0, count);
 }
 
 // Drops everything before the first possible magic. A last byte equal to the
@@ -166,5 +168,22 @@ bool tunnel_reader_next(tunnel_reader_t *reader, tunnel_frame_t *frame)
         frame->payload   = reader->buffer + TUNNEL_HEADER_LEN;
         reader->returned = crc_at + TUNNEL_CRC_LEN;
         return true;
+    }
+}
+
+size_t tunnel_reader_waiting(const tunnel_reader_t *reader)
+{
+    return reader->used - reader->returned;
+}
+
+void tunnel_reader_give_up(tunnel_reader_t *reader)
+{
+    if (reader->returned > 0) {
+        reader_drop(reader, reader->returned);
+        reader->returned = 0;
+    }
+    if (reader->used > 0) {
+        reader->discarded++;
+        reader_drop(reader, 1);
     }
 }

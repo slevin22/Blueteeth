@@ -56,6 +56,13 @@ enum {
     LINK_PRESENT_MS = 3000,   // the service sent a frame this recently
     LINK_STALL_US   = 200000, // a part-frame stalled this long is dropped
     LINK_FTDI_BLOCK = 62,     // an FTDI chip's packet payload
+    // Bytes that may wait to be sent before a frame is dropped. The driver's
+    // ring holds more, but it also keeps headers with each write, and a write
+    // that doesn't fit holds the run loop until it does. Input reports go
+    // sooner: at 115200 baud this much is 0.18 s, and old input is of no use.
+    LINK_WAIT_MAX    = 10240,
+    LINK_WAIT_INPUT  = 2048,
+    LINK_JOIN_MAX    = 4 * LINK_FTDI_BLOCK, // frames up to this size go with their padding in one write
     LINK_LINE_QUEUE      = 1536,   // printouts waiting for the run loop
     LINK_LINE_MAX        = 200,    // a LOG frame's text (tunnel_msg.h)
 };
@@ -76,10 +83,9 @@ static StreamBufferHandle_t                    link_rx_stream;
 static btstack_context_callback_registration_t link_rx_callback;
 static volatile bool                           link_rx_pending;
 
-// A possible frame being collected (bytes starting with 'R').
-static uint8_t  link_candidate[TUNNEL_MAX_FRAME];
-static size_t   link_candidate_length;
-static uint32_t link_candidate_last_us;
+// Frames being collected (from a byte that is the magic's first).
+static tunnel_reader_t link_reader;
+static uint32_t        link_byte_us; // when the last byte came
 
 static void (*link_console)(char c);
 
@@ -98,49 +104,35 @@ static size_t                                  line_partial_length;
 // Frames in
 // =============================================================================
 
-// A whole frame, its CRC checked (protocol/tunnel.md §2).
-static void link_take_frame(const uint8_t *bytes, size_t length)
+// Hands the frames that are complete to tunnel_node. The reader wipes each
+// one as it lets go of it.
+static void link_take_frames(void)
 {
-    if (link_ignored) {
-        return;
+    tunnel_frame_t frame;
+    while (tunnel_reader_next(&link_reader, &frame)) {
+        if (link_ignored) {
+            continue;
+        }
+        link_active        = true;
+        link_last_frame_ms = to_ms_since_boot(get_absolute_time());
+        tunnel_node_on_frame(&frame);
     }
-    tunnel_frame_t frame = {
-        .type      = bytes[2],
-        .flags     = bytes[3],
-        .seq       = (uint16_t)(bytes[4] | bytes[5] << 8),
-        .length    = (uint16_t)(bytes[6] | bytes[7] << 8),
-        .timestamp = (uint32_t)bytes[8] | (uint32_t)bytes[9] << 8 | (uint32_t)bytes[10] << 16 |
-                     (uint32_t)bytes[11] << 24,
-        .payload   = length > TUNNEL_OVERHEAD ? &bytes[TUNNEL_HEADER_LEN] : NULL,
-    };
-    link_active        = true;
-    link_last_frame_ms = to_ms_since_boot(get_absolute_time());
-    tunnel_node_on_frame(&frame);
-}
-
-// Drops the first byte and anything up to the next possible magic.
-static void link_resync(void)
-{
-    size_t start = 1;
-    while (start < link_candidate_length && link_candidate[start] != TUNNEL_MAGIC_0) {
-        start++;
-    }
-    link_junk += (uint32_t)start;
-    memmove(link_candidate, link_candidate + start, link_candidate_length - start);
-    link_candidate_length -= start;
 }
 
 // One byte from the PC: part of a frame, or console input.
 static void link_on_byte(uint8_t byte)
 {
     uint32_t now = time_us_32();
-    if (link_candidate_length > 0 && now - link_candidate_last_us > LINK_STALL_US) {
-        link_junk += (uint32_t)link_candidate_length; // the sender stopped mid-frame
-        memset(link_candidate, 0, link_candidate_length);
-        link_candidate_length = 0;
+    if (tunnel_reader_waiting(&link_reader) > 0 && now - link_byte_us > LINK_STALL_US) {
+        // The sender stopped mid-frame, or a damaged length made a frame look
+        // longer than it is: whole frames may be behind it.
+        while (tunnel_reader_waiting(&link_reader) > 0) {
+            tunnel_reader_give_up(&link_reader);
+            link_take_frames();
+        }
     }
-    link_candidate_last_us = now;
-    if (link_candidate_length == 0 && byte != TUNNEL_MAGIC_0) {
+    link_byte_us = now;
+    if (tunnel_reader_waiting(&link_reader) == 0 && byte != TUNNEL_MAGIC_0) {
         if (link_console != NULL && !link_active) {
             link_console((char)byte); // typing: never while the service talks
         } else {
@@ -148,34 +140,8 @@ static void link_on_byte(uint8_t byte)
         }
         return;
     }
-    link_candidate[link_candidate_length++] = byte;
-    while (link_candidate_length > 0) {
-        if (link_candidate_length >= 2 && link_candidate[1] != TUNNEL_MAGIC_1) {
-            link_resync();
-            continue;
-        }
-        if (link_candidate_length < TUNNEL_HEADER_LEN) {
-            return;
-        }
-        size_t length = (size_t)link_candidate[6] | ((size_t)link_candidate[7] << 8);
-        if (length > TUNNEL_MAX_PAYLOAD) {
-            link_resync();
-            continue;
-        }
-        size_t whole = TUNNEL_OVERHEAD + length;
-        if (link_candidate_length < whole) {
-            return;
-        }
-        uint16_t crc = (uint16_t)(link_candidate[whole - 2] | (link_candidate[whole - 1] << 8));
-        if (crc != tunnel_crc16(link_candidate, whole - TUNNEL_CRC_LEN)) {
-            link_resync();
-            continue;
-        }
-        link_take_frame(link_candidate, whole);
-        // It may have held a Wi-Fi password or a key.
-        memset(link_candidate, 0, whole);
-        link_candidate_length = 0;
-    }
+    tunnel_reader_add(&link_reader, &byte, 1); // it always has room: frames are taken as they complete
+    link_take_frames();
 }
 
 // On the run loop: everything the reader task has collected.
@@ -382,6 +348,7 @@ void usb_link_init(void)
     uart_driver_install(LINK_UART, LINK_RX_BUFFER, LINK_TX_BUFFER, 0, NULL, 0);
     uart_param_config(LINK_UART, &config);
     link_rx_stream = xStreamBufferCreate(LINK_RX_BUFFER, 1);
+    tunnel_reader_init(&link_reader);
     line_lock      = xSemaphoreCreateMutex();
 
     // stdout (and ESP-IDF's logs) through the line queue, for every task
@@ -439,10 +406,30 @@ bool usb_link_send(const uint8_t *frame, size_t length)
     if (BOARD_LINK_FTDI) {
         total = (length + LINK_FTDI_BLOCK - 1) / LINK_FTDI_BLOCK * LINK_FTDI_BLOCK;
     }
-    // Padding after the frame: the PC's reader skips it.
-    int written = uart_write_bytes(LINK_UART, frame, length);
-    if (written == (int)length && total > length) {
-        written += uart_write_bytes(LINK_UART, link_padding, total - length);
+    // Dropped when too much waits already, as on the Pico: the line is slower
+    // than some controllers, and the service sees the gap in the numbers.
+    size_t room = 0;
+    if (uart_get_tx_buffer_free_size(LINK_UART, &room) != ESP_OK) {
+        return false;
+    }
+    size_t waiting = room < LINK_TX_BUFFER ? LINK_TX_BUFFER - room : 0;
+    size_t most    = frame[2] == TUNNEL_TYPE_INPUT_REPORT ? LINK_WAIT_INPUT : LINK_WAIT_MAX;
+    if (waiting + total > most) {
+        return false;
+    }
+    // Padding after the frame: the PC's reader skips it. Small frames go in
+    // one write with it, so the driver's headers don't fill its ring.
+    int written;
+    if (total <= LINK_JOIN_MAX) {
+        uint8_t joined[LINK_JOIN_MAX] = {0};
+        memcpy(joined, frame, length);
+        written = uart_write_bytes(LINK_UART, joined, total);
+        memset(joined, 0, sizeof joined); // it may have held a key
+    } else {
+        written = uart_write_bytes(LINK_UART, frame, length);
+        if (written == (int)length && total > length) {
+            written += uart_write_bytes(LINK_UART, link_padding, total - length);
+        }
     }
     if (written > 0) {
         link_bytes_out += (uint32_t)written;
@@ -456,7 +443,7 @@ void usb_link_print_status(void)
            (unsigned)BOARD_LINK_BAUD, BOARD_LINK_FTDI ? " (FTDI: frames padded)" : "",
            link_active ? "service talking" : "waiting for the service",
            (unsigned long)link_bytes_in, (unsigned long)link_bytes_out,
-           (unsigned long)link_junk);
+           (unsigned long)(link_junk + link_reader.discarded));
     printf("[mem] %lu bytes free, %lu at the lowest, largest block %lu\n",
            (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
            (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

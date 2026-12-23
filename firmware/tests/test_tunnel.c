@@ -818,6 +818,81 @@ static void node_board_encodes_features_and_name(void)
     CHECK(n == 2 + 12 + 1 + 16 && out[14] == 16 && memcmp(out + 15, "E53264B708000190", 16) == 0);
 }
 
+// Offers `length` bytes one at a time, as from a serial line; returns the frames found.
+static int frames_from_bytes(tunnel_reader_t *reader, const uint8_t *data, size_t length)
+{
+    int            found = 0;
+    tunnel_frame_t frame;
+    for (size_t i = 0; i < length; i++) {
+        CHECK(tunnel_reader_add(reader, &data[i], 1) == 1);
+        while (tunnel_reader_next(reader, &frame)) {
+            found++;
+        }
+    }
+    return found;
+}
+
+static size_t ping_stream(uint8_t *out, size_t size, int count)
+{
+    static const uint8_t cookie[4] = {1, 2, 3, 4};
+    size_t               used      = 0;
+    for (int i = 0; i < count; i++) {
+        tunnel_frame_t ping = {
+            .type = TUNNEL_TYPE_PING, .seq = (uint16_t)i, .length = 4, .payload = cookie};
+        used += tunnel_frame_encode(&ping, out + used, size - used);
+    }
+    return used;
+}
+
+static void every_frame_behind_a_damaged_length_is_found(void)
+{
+    static tunnel_reader_t reader;
+    uint8_t                stream[12 * (TUNNEL_OVERHEAD + 4)];
+    size_t                 length = ping_stream(stream, sizeof stream, 12);
+    stream[6]                     = 100; // the first frame claims to reach into the seventh
+    tunnel_reader_init(&reader);
+    CHECK(frames_from_bytes(&reader, stream, length) == 11);
+    CHECK(tunnel_reader_waiting(&reader) == 0);
+}
+
+static void giving_up_finds_the_frames_behind(void)
+{
+    static tunnel_reader_t reader;
+    uint8_t                stream[3 * (TUNNEL_OVERHEAD + 4)];
+    size_t                 length = ping_stream(stream, sizeof stream, 3);
+    stream[7]                     = 4; // over 1000 bytes: they never come
+    tunnel_reader_init(&reader);
+    CHECK(frames_from_bytes(&reader, stream, length) == 0);
+    CHECK(tunnel_reader_waiting(&reader) == length);
+    int            found = 0;
+    tunnel_frame_t frame;
+    while (tunnel_reader_waiting(&reader) > 0) {
+        tunnel_reader_give_up(&reader);
+        while (tunnel_reader_next(&reader, &frame)) {
+            CHECK(frame.seq == found + 1);
+            found++;
+        }
+    }
+    CHECK(found == 2);
+    CHECK(reader.discarded == TUNNEL_OVERHEAD + 4);
+    tunnel_reader_give_up(&reader); // nothing held: nothing happens
+    CHECK(reader.used == 0 && reader.discarded == TUNNEL_OVERHEAD + 4);
+}
+
+static void taken_frames_are_wiped(void)
+{
+    static tunnel_reader_t reader;
+    static const uint8_t   zeros[TUNNEL_MAX_FRAME];
+    uint8_t                stream[2 * (TUNNEL_OVERHEAD + 4)];
+    size_t                 length = ping_stream(stream, sizeof stream, 2);
+    memset(&reader, 0, sizeof reader);
+    CHECK(tunnel_reader_add(&reader, stream, length) == length);
+    tunnel_frame_t frame;
+    while (tunnel_reader_next(&reader, &frame)) {
+    }
+    CHECK(memcmp(reader.buffer, zeros, sizeof zeros) == 0);
+}
+
 int main(void)
 {
     load_vectors();
@@ -831,6 +906,9 @@ int main(void)
     RUN_TEST(encode_refuses_what_breaks_the_limits);
     RUN_TEST(node_board_encodes_features_and_name);
     RUN_TEST(junk_is_counted);
+    RUN_TEST(every_frame_behind_a_damaged_length_is_found);
+    RUN_TEST(giving_up_finds_the_frames_behind);
+    RUN_TEST(taken_frames_are_wiped);
     RUN_TEST(node_messages_encode_to_the_vectors);
     RUN_TEST(received_messages_decode_from_the_vectors);
     RUN_TEST(short_payloads_are_refused);
