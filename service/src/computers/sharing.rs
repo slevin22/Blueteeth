@@ -1295,6 +1295,28 @@ impl Sharing {
         })
     }
 
+    /// The items under `prefix` that were deleted, by what follows it, with
+    /// when (Unix ms) the deleting stamp was made.
+    #[must_use]
+    pub fn deleted_under(&self, prefix: &str) -> Vec<(String, u64)> {
+        lock(&self.state).as_ref().map_or_else(Vec::new, |state| {
+            state
+                .table
+                .deleted_under(prefix)
+                .map(|(k, ms)| (k.to_owned(), ms))
+                .collect()
+        })
+    }
+
+    /// Whether the item `key` is a deleted marker (there was a value once).
+    #[must_use]
+    pub fn is_deleted(&self, key: &str) -> bool {
+        lock(&self.state)
+            .as_ref()
+            .and_then(|state| state.table.item(key))
+            .is_some_and(|item| item.value.is_none())
+    }
+
     /// Sets (or with `None` deletes) one item here; returns the change as
     /// messages for every link (empty if nothing changed or not started).
     pub fn set(&self, key: &str, value: Option<Value>) -> Vec<Message> {

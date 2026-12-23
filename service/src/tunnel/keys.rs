@@ -10,7 +10,10 @@
 //! (no downgrade). A new key for the node removes the mark. While the node
 //! may not have a new key yet, `node-<serial>.old` keeps the ones before it,
 //! each with its key slot ([`KeyStore::keep_old_keys`]): the node is let in
-//! with any of them until it is known to have the new one.
+//! with any of them until it is known to have the new one. And
+//! `node-<serial>.usb` holds when (Unix ms) the node was last connected to this
+//! PC by USB, so a removal elsewhere that is older than that never takes a
+//! key made since ([`KeyStore::usb_contact_ms`]).
 //!
 //! Where: `%ProgramData%\Blueteeth\secrets\` on Windows. Elsewhere
 //! `/etc/blueteeth/secrets/` if this process can write there (running as
@@ -72,6 +75,8 @@ pub enum KeyError {
 /// Most earlier keys kept for one node: new keys made that many times over
 /// while it was away.
 const MAX_OLD_KEYS: usize = 4;
+/// The files kept for a node, by extension (`node-<serial>.<extension>`).
+const NODE_FILES: [&str; 5] = ["key", "old", "setup", "v2", "usb"];
 /// One of them in the file: its key slot, then the key.
 const OLD_KEY_LEN: usize = 1 + KEY_LEN;
 
@@ -503,16 +508,56 @@ impl KeyStore {
         serials
     }
 
-    /// Deletes the node's keys, its setup note and its version 2 mark, if it
-    /// has them.
+    /// Deletes the node's keys (current, earlier ones and the version 2
+    /// mark), its setup note and its USB note, if it has them.
     ///
     /// # Errors
     /// [`KeyError::BadSerial`] or an I/O error.
     pub fn forget(&self, serial: &str) -> Result<(), KeyError> {
-        for extension in ["key", "old", "setup", "v2"] {
+        for extension in NODE_FILES {
             remove_if_there(&self.path(serial, extension)?)?;
         }
         Ok(())
+    }
+
+    /// Whether any file of the node's is kept here (see [`KeyStore::forget`]).
+    #[must_use]
+    pub fn has_node_files(&self, serial: &str) -> bool {
+        NODE_FILES
+            .iter()
+            .any(|ext| self.path(serial, ext).is_ok_and(|path| path.exists()))
+    }
+
+    /// Notes that the node is connected to this PC by USB at `at_ms` (Unix
+    /// ms), as it is when it connects and when it stops.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn note_usb_contact(&self, serial: &str, at_ms: u64) -> Result<(), KeyError> {
+        let path = self.path(serial, "usb")?;
+        create_dir(&self.dir)?;
+        write_private(&path, format!("{at_ms}\n").as_bytes())?;
+        Ok(())
+    }
+
+    /// When the node was last connected to this PC by USB or set up by it
+    /// (Unix ms): the time noted by [`KeyStore::note_usb_contact`], or for a
+    /// key from before that the time of its setup note; 0 if neither.
+    #[must_use]
+    pub fn usb_contact_ms(&self, serial: &str) -> u64 {
+        let noted = self
+            .path(serial, "usb")
+            .ok()
+            .and_then(|path| private_files::read_to_string(&path).ok())
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let set_up = self
+            .path(serial, "setup")
+            .ok()
+            .and_then(|path| fs::metadata(path).ok()?.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+        noted.max(set_up)
     }
 
     fn computer_path(&self, id: &str) -> Result<PathBuf, KeyError> {
@@ -667,6 +712,43 @@ mod tests {
         assert!(!store.speaks_v2("AB12"), "forgotten with the key");
         assert!(!store.speaks_v2("../x"));
         let _ = fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn forgetting_a_node_deletes_every_file_it_has() {
+        let store = temporary_store("forget-all");
+        let serial = "2307530000006681";
+        store.key_or_new(serial).unwrap();
+        // Earlier keys, from a move to another slot, and the new one.
+        store.keep_old_keys(0, true).unwrap();
+        store
+            .set_slot_key(serial, &NodeKey::from_bytes([2; 32]))
+            .unwrap();
+        store.note_usb_contact(serial, 42).unwrap();
+        assert_eq!(store.usb_contact_ms(serial), 42);
+        store
+            .remember_set_up(serial, "192.168.1.20:47130".parse().unwrap())
+            .unwrap();
+        assert!(
+            store.usb_contact_ms(serial) > 42,
+            "a key from before the note has its setup's time"
+        );
+        for extension in ["key", "old", "setup", "v2", "usb"] {
+            let path = store.path(serial, extension).unwrap();
+            assert!(path.exists(), "{extension}");
+        }
+        assert!(store.has_node_files(serial));
+        store.forget(serial).unwrap();
+        for extension in ["key", "old", "setup", "v2", "usb"] {
+            let path = store.path(serial, extension).unwrap();
+            assert!(!path.exists(), "{extension}");
+        }
+        assert!(!store.has_node_files(serial));
+        assert_eq!(store.usb_contact_ms(serial), 0);
+        assert!(store.node_serials().is_empty());
+        // Nothing there: nothing to do, and no harm.
+        store.forget(serial).unwrap();
+        assert!(store.forget("../etc").is_err());
     }
 
     #[test]

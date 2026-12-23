@@ -58,6 +58,11 @@ browser's warning. A code lasts 2 minutes; the browser then stays signed in for 
 | `phone-access on\|off` | Opens this server's window to your network, or closes it; other servers keep their own setting |
 | `sign-in-code` | Shows a code to sign in from a browser |
 
+Servers and nodes can be changed afterwards from any server's window, also on a PC that has none of
+its own: Network → Servers → ⋯ has Rename… and Change address…, and a node's page has Remove node…
+(`POST /api/v1/computers/<id>/name` and `POST /api/v1/nodes/<serial>/forget`, with the window token
+or a signed-in session). A headless server's name is its host name until someone renames it.
+
 Joining takes the cluster's settings and Bluetooth address in place of the server's own, so devices
 paired with it may need pairing again. If it has any, `join` stops and asks for `--replace`.
 

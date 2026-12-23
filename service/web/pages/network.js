@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, leaveCluster, lostServer, newKeys, setServerAddress, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText } from '../wifi.js';
@@ -213,14 +213,27 @@ function computers(st, set) {
     const save = async (text) => { if (await setServerAddress(x.id, text)) { ui.editAddress = null; emit(); } };
     return h('tr', null, h('td', { colspan: 6 }, h('form', { class: 'confirm addrform', 'aria-label': 'Address of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editAddress.text); } },
       h('label', { class: 'grow' }, h('b', null, 'How this PC reaches ' + x.name + ' '),
-        h('span', { class: 'sm muted' }, 'An IP address or host name, with :port or not. Leave it empty for automatic: where it was last reached, then its name by DNS, then ' + x.name + '.local.'),
+        h('span', { class: 'sm muted' }, 'An IP address or host name, with :port or not. Leave it empty for automatic: where it was last reached, then its name by DNS, then ' + (x.host_name || x.name) + '.local.'),
         h('input', { type: 'text', class: 'mono', value: ui.editAddress.text, placeholder: 'Automatic', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Address', oninput: (e) => { ui.editAddress.text = e.target.value; } })),
       h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
       h('button', { type: 'button', class: 'act', onclick: () => { ui.editAddress = null; emit(); } }, 'Cancel'))));
   };
+  // "Rename…": the name shown for a server, here and on every server. Its host name stays what the other servers find
+  // it by. Empty goes back to the host name.
+  const nameRow = (x) => {
+    if (ui.editName?.id !== x.id) return null;
+    const host = x.host_name || x.name;
+    const save = async (text) => { if (await setServerName(x.id, text)) { ui.editName = null; emit(); } };
+    return h('tr', null, h('td', { colspan: 6 }, h('form', { class: 'confirm addrform', 'aria-label': 'Name of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editName.text); } },
+      h('label', { class: 'grow' }, h('b', null, 'Name for ' + (x.this ? 'this PC' : host) + ' '),
+        h('span', { class: 'sm muted' }, 'Shown on every server, up to 64 characters. The other servers still find it by its host name, ' + host + '. Leave it empty to show the host name.'),
+        h('input', { type: 'text', class: 'fld', value: ui.editName.text, placeholder: host, maxlength: 64, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name', oninput: (e) => { ui.editName.text = e.target.value; } })),
+      h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.editName = null; emit(); } }, 'Cancel'))));
+  };
   const confirmRow = (x) => {
     const kind = asking(x);
-    if (!kind) return addressRow(x);
+    if (!kind) return addressRow(x) || nameRow(x);
     const [title, text, yes, go] = CONFIRM[kind](x);
     return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },
       h('span', null, h('b', null, title + ' '), text),
@@ -236,12 +249,15 @@ function computers(st, set) {
     const open = ui.serverMenu === x.id;
     const pick = (fn) => () => { ui.serverMenu = null; fn(); };
     const cantKeys = !x.this && x.state !== 'connected';
+    const client = st.service?.role === 'client';
     const item = (label, fn, opts = {}) => h('button', { type: 'button', role: 'menuitem', class: 'srvitem' + (opts.danger ? ' danger' : ''), disabled: off || opts.disabled, title: title || opts.title || null, onclick: pick(fn) }, label);
+    const given = x.host_name && x.name !== x.host_name ? x.name : '';
     const items = [
+      client ? null : item('Rename…', () => { ui.editName = { id: x.id, text: given }; ui.editAddress = null; emit(); }),
       item('New keys', () => newKeys(x.id), { disabled: cantKeys, title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
       x.this
         ? (cl.in_cluster ? item('Leave the cluster…', () => ask(x, 'leave'), { danger: true }) : null)
-        : [item('Change address…', () => { ui.editAddress = { id: x.id, text: x.host || '' }; emit(); }),
+        : [item('Change address…', () => { ui.editAddress = { id: x.id, text: x.host || '' }; ui.editName = null; emit(); }),
           item('Remove…', () => ask(x, 'remove'), { danger: true }), item('Lost or compromised…', () => ask(x, 'lost'), { danger: true })],
     ];
     return h('span', { class: 'srvacts' }, err(x),
@@ -256,7 +272,8 @@ function computers(st, set) {
       const [m, text] = STATE[x.state] || STATE.connecting;
       const good = x.this || x.state === 'connected';
       return [h('tr', null,
-        h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name))),
+        h('td', null, h('span', { class: 'inl' }, mark(m), h('span', { class: 'strong' }, x.name)),
+          x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null),
         h('td', { class: 'mono' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
         h('td', { class: good ? 'muted' : 'bad' }, text),
         h('td', { class: 'mono' }, !x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
@@ -283,13 +300,13 @@ function computers(st, set) {
         h('li', null, 'On the new PC: install Blueteeth, open it, go to Network → Join a cluster, and type:',
           h('div', { class: 'wrap gap12 endalign' },
             h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode big' }, code.code)),
-            h('div', null, h('span', { class: 'lbl block' }, 'This PC'), h('span', { class: 'mono strong' }, c.this.name + port),
+            h('div', null, h('span', { class: 'lbl block' }, 'This PC'), h('span', { class: 'mono strong' }, (c.this.host_name || c.this.name) + port),
               code.address || join.address ? h('span', { class: 'sm muted block' }, 'or its address ' + (code.address || join.address) + port) : null)),
           h('p', { class: 'sm muted', role: 'timer' }, 'Expires in ' + mmss(join.open_s) + '.'),
           h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code')))
         : h('ol', { class: 'joinsteps' },
           h('li', null, 'Here: show a code.', h('button', { type: 'button', class: 'pri self topgap', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a code')),
-          h('li', { class: 'muted' }, 'On the new PC: Network → Join a cluster, and type the code and this PC’s name (' + c.this.name + ').')),
+          h('li', { class: 'muted' }, 'On the new PC: Network → Join a cluster, and type the code and this PC’s name (' + (c.this.host_name || c.this.name) + ').')),
     ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null);
 
   const added = ui.computer;

@@ -18,6 +18,11 @@
 //!   compromised; then every server makes new keys.
 //! - `POST /api/v1/computers/<id>/new-keys`: that server (or this one)
 //!   makes new keys.
+//! - `POST /api/v1/computers/<id>/address` `{"address"}`: how this server
+//!   reaches that one (empty: automatic).
+//! - `POST /api/v1/computers/<id>/name` `{"name"}`: the name shown for that
+//!   server, this one or another, online or not (empty: its host name; see
+//!   `crate::computers::names`).
 //! - `POST /api/v1/computers/leave`: this server leaves the cluster.
 //! - `POST /api/v1/computers/settings`: `{server, path, value}` sets a
 //!   setting that can differ per server: `server` `"default"` for the
@@ -103,6 +108,22 @@ fn per_server_setting(shared: &Shared, body: &[u8]) -> Result<Value, Refused> {
     Ok(json!({ "set": true }))
 }
 
+/// `POST /api/v1/computers/<id>/name` `{"name": "..."}`: the name the owner
+/// gives that server (empty: back to its host name).
+fn server_name(shared: &Shared, id: &str, body: &[u8]) -> Result<Value, Refused> {
+    let text = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_owned))
+        .ok_or_else(|| refused(400, "expected {\"name\": \"...\"}"))?;
+    computers::names::check_name(&text).map_err(|why| refused(400, why))?;
+    let shown = shared
+        .computers()
+        .set_server_name(id, &text)
+        .map_err(|why| refused(if why == "No such server" { 404 } else { 409 }, why))?;
+    shared.presentation_changed();
+    Ok(json!({ "id": id, "name": shown }))
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -144,6 +165,10 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
                         .map(|()| json!({ "address": text.trim() }))
                         .map_err(|why| refused(400, why))
                 })
+        }
+        ("POST", action) if action_on(action, "/name").is_some() => {
+            let id = action_on(action, "/name").unwrap_or_default();
+            server_name(shared, id, body)
         }
         ("POST", "/settings") => per_server_setting(shared, body),
         ("POST", "/join-code") => shared.open_join_code(),
@@ -222,6 +247,10 @@ impl Shared {
                     .map_or_else(|| json!({}), |shared| shared.local_status())
             }),
         );
+        self.computers
+            .set_node_follow(Arc::new(super::node_removal::Follower(Arc::downgrade(
+                self,
+            ))));
         self.computers.start_sharing(files, Box::new(io));
     }
 
@@ -502,7 +531,7 @@ impl Shared {
         let Some(nodes) = state["nodes"].as_array_mut() else {
             return;
         };
-        let this_name = self.computers.this().1;
+        let this_name = self.computers.this_shown();
         for node in nodes {
             let serial = node["serial"].as_str().unwrap_or_default().to_owned();
             if node["plugged_in"] == true || computers::is_computer_id(&serial) {

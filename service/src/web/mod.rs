@@ -25,6 +25,7 @@
 //!   diagnostics file) and [`reset`] (settings back to defaults).
 //! - [`computers`]: several Blueteeth computers: joining, removing, and the
 //!   `computers` state (`crate::computers`).
+//! - [`node_removal`]: removing a node from the whole cluster.
 //! - [`time`]: RFC 3339 times.
 
 // =============================================================================
@@ -70,6 +71,7 @@ pub mod ldap;
 pub mod live;
 pub mod logs;
 pub mod model;
+pub mod node_removal;
 pub mod oidc;
 pub mod pairing;
 pub mod pbkdf2;
@@ -247,6 +249,8 @@ pub struct Shared {
     pub started: SystemTime,
     /// Several Blueteeth computers: this one's joins and routed devices.
     computers: Arc<crate::computers::Computers>,
+    /// Ends a node's session (set by the service, which runs them).
+    node_stopper: Mutex<Option<node_removal::NodeStopper>>,
 }
 
 // =============================================================================
@@ -293,6 +297,7 @@ impl Shared {
             logs,
             started: SystemTime::now(),
             computers: Arc::default(),
+            node_stopper: Mutex::new(None),
         };
         shared.apply_log_settings(&shared.config());
         shared
@@ -373,11 +378,13 @@ impl Shared {
     }
 
     /// Removes a node that is gone for good (a software node whose adapter
-    /// went back to Windows): off the Nodes page here, and out of the
-    /// cluster's list of nodes, so no server lists it offline.
+    /// went back to Windows, or one the owner removed, its session ended):
+    /// off the Nodes page and out of the settings here, its link keys
+    /// deleted, and out of the cluster's list of nodes with a marker every
+    /// other server follows (docs/clustering.md, "Removing a node").
     pub fn forget_node(&self, serial: &str) {
-        self.model().nodes.retain(|n| n.serial != serial);
-        self.computers.forget_known_node(serial);
+        self.drop_node_here(serial);
+        self.computers.forget_node(serial);
         log::info!("node {serial}: removed");
     }
 

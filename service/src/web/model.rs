@@ -405,6 +405,23 @@ impl Model {
             .then(|| (crate::share::now_ms(), Via::new(link_text(link), usb)));
     }
 
+    /// A node's session is running (said with its regular traffic, about
+    /// five times a second): a node whose entry is missing, as when it was
+    /// removed while its session ran, or shows it offline, is put right with
+    /// the link the session has. Cheap when nothing is wrong. Whether it had
+    /// to be put right.
+    pub fn node_alive(&mut self, serial: &str, link: Link) -> bool {
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.serial == serial && n.plugged_in)
+        {
+            return false;
+        }
+        self.node_found(serial, link);
+        true
+    }
+
     /// Where the node just found is connected: `link` (`usb`, `wifi` or
     /// `adapter`, this PC's own adapter) at `place` (a Wi-Fi node's peer
     /// address and port, a serial node's port).
@@ -1201,6 +1218,8 @@ impl Model {
                 "node_bluetooth": true,
                 "identity": true,
                 "reconnect": true,
+                "node_forget": true,
+                "server_names": true,
             },
             "nodes": nodes,
             "devices": devices,
@@ -1703,6 +1722,39 @@ mod tests {
         assert_eq!(node["name"], "Den");
         assert_eq!(node["plugged_in"], false);
         assert_eq!(node["firmware"], Value::Null);
+    }
+
+    #[test]
+    fn a_node_whose_session_runs_never_shows_offline() {
+        let (mut model, config) = (Model::default(), Config::default());
+        let now = Instant::now();
+        let shown = |model: &Model| node_json(&model.nodes[0], &config, now);
+        model.node_found("N1", Link::Wifi);
+        assert!(!model.node_alive("N1", Link::Wifi), "nothing to put right");
+
+        // Removed while its session runs; the next thing the session says
+        // makes an offline entry, which was the bug.
+        model.nodes.clear();
+        model.node_round_trip("N1", 4000);
+        assert_eq!(shown(&model)["plugged_in"], false);
+        assert!(model.node_alive("N1", Link::Wifi), "put right");
+        let node = shown(&model);
+        assert_eq!(node["plugged_in"], true);
+        assert_eq!(node["link"], "wifi");
+        assert_eq!(node["last_seen"], Value::Null);
+        assert!(node["round_trip_ms"].is_number(), "what it knew stays");
+
+        // The entry gone altogether, and a node on USB.
+        model.nodes.clear();
+        assert!(model.node_alive("N1", Link::Usb));
+        assert_eq!(model.nodes.len(), 1);
+        assert_eq!(shown(&model)["link"], "usb");
+        assert_eq!(shown(&model)["via"], json!({"link": "usb", "where": "USB"}));
+        assert!(!model.node_alive("N1", Link::Usb), "once is enough");
+
+        // A session that ended is offline, as before.
+        model.node_stopped("N1");
+        assert_eq!(shown(&model)["plugged_in"], false);
     }
 
     #[test]

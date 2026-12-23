@@ -23,11 +23,11 @@ export function createBackend() {
   const state = {
     // ?demo&client shows a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
-    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true },
+    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
-      this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', role: 'main', slot: 0 },
-      joined: [{ id: DESK, name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0, slot: 1 }],
+      this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', host_name: 'GAMING-PC', role: 'main', slot: 0 },
+      joined: [{ id: DESK, name: 'DESK-PC', host_name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0, slot: 1 }],
       disabled: [5],
       cluster: null,
       used_by: [],
@@ -229,8 +229,8 @@ export function createBackend() {
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
-    const members = [{ id: c.this.id, name: c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms })));
+    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
       const state = servers.length ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
@@ -867,6 +867,17 @@ export function createBackend() {
         recompute();
         return { forgotten: true, nodes_now: now, nodes_later: syncing().length - now };
       }
+      // Removing a node (service: node_removal.rs): refused on USB, otherwise its session ends and it leaves the lists.
+      const rm = path.match(/^\/nodes\/([^/]+)\/forget$/);
+      if (rm && method === 'POST') {
+        const nd = nodeOf(decodeURIComponent(rm[1]));
+        if (!nd) throw err(404, 'No such node');
+        if (nd.plugged_in && nd.link === 'usb') throw err(409, 'Unplug the node from its PC first: while it\u2019s plugged in by USB it stays connected, and would just show up again. Then remove it here.');
+        for (const d of state.devices) if (d.node === nd.serial) Object.assign(d, { connected: false, node: null, busid: null, reports_per_s: 0, latency_ms: null });
+        state.nodes = state.nodes.filter((x) => x !== nd);
+        recompute();
+        return { removed: nd.serial };
+      }
       const kept = path.match(/^\/forgotten\/([^/]+)$/);
       if (kept && method === 'DELETE') {
         const addr = decodeURIComponent(kept[1]).toUpperCase();
@@ -946,7 +957,7 @@ export function createBackend() {
         const id = 'RC' + Array.from({ length: 14 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('');
         const address = isIp ? typed : '192.168.1.' + (20 + Math.floor(Math.random() * 200));
         const name = isIp ? 'LAPTOP-' + id.slice(-3) : typed.split(':')[0].split('.')[0].toUpperCase();
-        state.computers.joined.push({ id, name, address: address.includes(':') ? address : address + ':' + settings.network.port, state: 'connecting', since_s: 0, round_trip_ms: null, devices: 0, slot: 0 });
+        state.computers.joined.push({ id, name, host_name: name, address: address.includes(':') ? address : address + ':' + settings.network.port, state: 'connecting', since_s: 0, round_trip_ms: null, devices: 0, slot: 0 });
         state.computers.this.slot = 1;
         state.computers.cluster = clusterView();
         recompute();
@@ -985,6 +996,27 @@ export function createBackend() {
         p.host = text || null;
         state.computers.cluster = clusterView();
         return { address: text };
+      }
+      // A server's name (service: computers/names.rs): shown everywhere; its host name stays what others find it by.
+      const nm = path.match(/^\/computers\/(RC[0-9A-F]{14})\/name$/);
+      if (nm && method === 'POST') {
+        const c = state.computers;
+        const p = nm[1] === c.this.id ? c.this : c.joined.find((x) => x.id === nm[1]);
+        if (!p) throw err(404, 'No such server');
+        const text = String(body?.name ?? '').trim();
+        if ([...text].length > 64) throw err(400, 'A server\u2019s name is at most 64 characters');
+        if (/[\p{Cc}\p{Cf}\u2028\u2029\u00A0\u2000-\u200A\u3000]/u.test(text)) throw err(400, 'A server\u2019s name can\u2019t have control or invisible characters');
+        const host = p.host_name || p.name;
+        const shown = text || host;
+        if ([c.this, ...c.joined].some((o) => o !== p && o.name.toLowerCase() === shown.toLowerCase())) throw err(409, 'Another server is called ' + shown + ' already');
+        const old = p.name;
+        p.host_name = host;
+        p.name = shown;
+        for (const x of [...state.nodes, ...state.devices]) if (x.held_by?.id === p.id) x.held_by.name = shown;
+        for (const n of state.nodes) if (n.last_seen?.server === old) n.last_seen.server = shown;
+        c.cluster = clusterView();
+        recompute();
+        return { id: p.id, name: shown };
       }
       const act = path.match(/^\/computers\/(RC[0-9A-F]{14})\/(lost|new-keys)$/);
       if (act && method === 'POST') {

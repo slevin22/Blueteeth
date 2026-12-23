@@ -1175,6 +1175,20 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Drops everything kept for node `serial` (a removed node): its
+    /// settings entry, and the Pair page's choice of it. Whether anything
+    /// was kept.
+    pub fn forget_node(&mut self, serial: &str) -> bool {
+        let mut changed = self.nodes.remove(serial).is_some();
+        if self.settings.pairing.search_node == serial {
+            self.settings.pairing.search_node.clear();
+            changed = true;
+        }
+        changed
+    }
+}
+
 fn merge(target: &mut Value, patch: &Value) {
     match (target, patch) {
         (Value::Object(target), Value::Object(patch)) => {

@@ -787,6 +787,25 @@ export async function nodeAction(serial, action) {
   }
 }
 
+// Removes a node from every server's list and settings (docs/clustering.md, "Removing a node"). The service ends its
+// Wi-Fi session first; a node on USB is refused until it's unplugged.
+export async function removeNode(serial) {
+  const key = 'node-remove:' + serial;
+  store.ui.removeNodeAsk = null;
+  setSaved(key, { state: 'saving' });
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/forget', {});
+    store.saved[key] = undefined;
+    if (store.ui.node === serial) store.ui.node = null;
+    location.hash = '#/nodes';
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+
 // ---------- the shared identity (service: tunnel §15) ----------
 // Gives a node with pairings of its own the shared Bluetooth identity; the node restarts its Bluetooth, and its
 // `identity` in the state follows.
@@ -858,6 +877,20 @@ export async function setServerAddress(id, address) {
   setSaved('computer:' + id, { state: 'saving' });
   try {
     await backend.send('POST', '/computers/' + encodeURIComponent(id) + '/address', { address });
+    store.saved['computer:' + id] = undefined;
+    await refreshState();
+    return true;
+  } catch (e) {
+    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
+    return false;
+  }
+}
+// The name shown for a server, this one or another, online or not: the owner's, 1 to 64 characters; '' goes back to
+// its host name, which the other servers still find it by.
+export async function setServerName(id, name) {
+  setSaved('computer:' + id, { state: 'saving' });
+  try {
+    await backend.send('POST', '/computers/' + encodeURIComponent(id) + '/name', { name });
     store.saved['computer:' + id] = undefined;
     await refreshState();
     return true;

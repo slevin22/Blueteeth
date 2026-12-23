@@ -428,7 +428,7 @@ pub(crate) struct State {
     quick: Option<QuickAsked>,
     room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came.
-    remote: HashMap<String, (Instant, Arc<Value>)>,
+    pub(super) remote: HashMap<String, (Instant, Arc<Value>)>,
     status_sent: Option<Instant>,
     /// Passed-on window requests waiting for their answer, by number.
     waiting: HashMap<u64, (String, AnswerTx)>,
@@ -441,6 +441,14 @@ pub(crate) struct State {
     homing: HashMap<String, Homing>,
     /// What this server last wrote as each node's `last`.
     seen: last_seen::Recorder,
+    /// How the window layer follows a node's removal ([`super::removal`]).
+    pub(super) follow: Option<Arc<dyn super::removal::NodeFollow>>,
+    /// Nodes whose removal this server has followed, by serial, with the
+    /// time of the deleting stamp.
+    pub(super) followed: HashMap<String, u64>,
+    /// Nodes this server just removed, so a status made a moment earlier
+    /// doesn't put them back.
+    pub(super) just_removed: HashMap<String, Instant>,
 }
 
 /// Of this server (`own_id`, `own_slot`) and the others not offline
@@ -461,7 +469,7 @@ fn mqtt_pick(
 }
 
 /// A node serial fit to list: what the window accepts, never a server.
-fn known_serial(serial: &str) -> bool {
+pub(super) fn known_serial(serial: &str) -> bool {
     (1..=32).contains(&serial.len())
         && serial.bytes().all(|b| b.is_ascii_alphanumeric())
         && !is_computer_id(serial)
@@ -588,10 +596,12 @@ impl Computers {
     /// server name, `{"nodes", "devices"}`).
     #[must_use]
     pub fn remote_status(&self) -> Vec<(String, String, Arc<Value>)> {
+        let given = self.server_names();
         self.fresh_status()
             .into_iter()
             .filter_map(|(id, status)| {
-                let name = self.current_member(&id)?.name;
+                let member = self.current_member(&id)?;
+                let name = given.get(&id).cloned().unwrap_or(member.name);
                 Some((id, name, status))
             })
             .collect()
@@ -708,17 +718,18 @@ impl Computers {
     ///
     /// Called with no lock held: the recorder's turn is taken and given
     /// back before the shared table is touched.
-    fn remember_nodes(&self, status: &Value) {
+    pub(super) fn remember_nodes(&self, status: &Value) {
         if self.sharing.adopting() {
             return;
         }
+        let removed = self.recently_removed();
         let here: BTreeMap<String, Via> = status["nodes"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|n| n["plugged_in"] != false)
             .filter_map(|n| Some((n["serial"].as_str()?, n)))
-            .filter(|(serial, _)| known_serial(serial))
+            .filter(|(serial, _)| known_serial(serial) && !removed.contains(*serial))
             .map(|(serial, n)| (serial.to_owned(), Via::of_node(n)))
             .collect();
         let writes = lock(&self.cluster).seen.tick(Instant::now(), &here);
@@ -764,7 +775,9 @@ impl Computers {
     pub fn last_seen(&self, serial: &str) -> Option<(Last, Option<String>, bool)> {
         let last = Last::of_item(&self.sharing.get(&format!("{KNOWN_NODES}{serial}"))?)?;
         let this = last.server == self.own_id();
-        let name = self.current_member(&last.server).map(|m| m.name);
+        let name = self
+            .current_member(&last.server)
+            .map(|m| self.given_name(&m.id).unwrap_or(m.name));
         Some((last, name, this))
     }
 
@@ -781,11 +794,13 @@ impl Computers {
         let now = Instant::now();
         let grace = self.grace();
         let all = self.members();
+        let given = self.server_names();
         let inner = self.inner();
         let own_id = inner.id.clone();
         if all.get(&own_id).is_none_or(|m| m.removed) {
             return None;
         }
+        let shown = |m: &Member| given.get(&m.id).cloned().unwrap_or_else(|| m.name.clone());
         let online: Vec<&Member> = all
             .values()
             .filter(|m| !m.removed && m.id != own_id)
@@ -804,12 +819,16 @@ impl Computers {
                 .iter()
                 .filter(|m| !m.client)
                 .min_by_key(|m| (m.slot.unwrap_or(u8::MAX), m.id.clone()))?;
-            return Some(first.name.clone());
+            return Some(shown(first));
         }
-        let others: Vec<(&str, Option<u8>, &str)> = online
+        let named: Vec<(&Member, String)> = online
             .iter()
             .filter(|m| own_client || !m.client)
-            .map(|m| (m.id.as_str(), m.slot, m.name.as_str()))
+            .map(|m| (*m, shown(m)))
+            .collect();
+        let others: Vec<(&str, Option<u8>, &str)> = named
+            .iter()
+            .map(|(m, name)| (m.id.as_str(), m.slot, name.as_str()))
             .collect();
         mqtt_pick(&own_id, all.get(&own_id).and_then(|m| m.slot), &others)
     }
@@ -864,7 +883,7 @@ impl Computers {
 
     /// Member `id`, as the shared table says, unless it isn't one or was
     /// removed.
-    fn current_member(&self, id: &str) -> Option<Member> {
+    pub(super) fn current_member(&self, id: &str) -> Option<Member> {
         if !is_computer_id(id) {
             return None;
         }
@@ -878,7 +897,7 @@ impl Computers {
         slot_uses(&self.sharing.under(SLOTS))
     }
 
-    fn publish(&self, key: &str, value: Option<Value>) {
+    pub(super) fn publish(&self, key: &str, value: Option<Value>) {
         let parts = self.sharing.set(key, value);
         self.share_out(&parts, None);
     }
@@ -937,6 +956,8 @@ impl Computers {
         let Some(keys) = keys else { return };
         let all = self.members();
         self.keep_shared_slot(&keys, &all);
+        self.keep_own_name();
+        self.follow_node_removals(&keys);
         // Removals made elsewhere.
         for member in all.values().filter(|m| m.removed && m.id != own_id) {
             let known = {
@@ -1377,6 +1398,7 @@ impl Computers {
     pub fn cluster_json(&self, now: Instant) -> Value {
         let own_id = self.inner().id.clone();
         let all = self.members();
+        let given = self.server_names();
         let uses = self.slot_uses();
         let removed_here = all.get(&own_id).is_some_and(|m| m.removed);
         let members: Vec<Value> = all
@@ -1399,9 +1421,16 @@ impl Computers {
                         None => "not_linked",
                     }
                 };
+                // The host name is what the other servers find it by.
+                let host = if this {
+                    inner.name.clone()
+                } else {
+                    m.name.clone()
+                };
                 json!({
                     "id": m.id,
-                    "name": if this { inner.name.clone() } else { m.name.clone() },
+                    "name": given.get(&m.id).cloned().unwrap_or_else(|| host.clone()),
+                    "host_name": host,
                     "this": this,
                     "slot": m.slot,
                     "state": state,
@@ -1421,7 +1450,7 @@ impl Computers {
                 let servers: Vec<&str> = all
                     .values()
                     .filter(|m| !m.removed && m.slot == Some(n as u8))
-                    .map(|m| m.name.as_str())
+                    .map(|m| given.get(&m.id).unwrap_or(&m.name).as_str())
                     .collect();
                 let (state, print) = match slot {
                     SlotUse::Empty => ("empty", None),

@@ -281,6 +281,16 @@ impl Table {
             .filter_map(move |(k, item)| Some((&k[prefix.len()..], item.value.as_ref()?)))
     }
 
+    /// Every deleted marker whose key starts with `prefix`, the prefix taken
+    /// off, with the time (Unix ms) of the stamp that deleted it.
+    pub fn deleted_under<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, u64)> {
+        self.items
+            .range(prefix.to_owned()..)
+            .take_while(move |(k, _)| k.starts_with(prefix))
+            .filter(|(_, item)| item.value.is_none())
+            .map(move |(k, item)| (&k[prefix.len()..], item.stamp.ms))
+    }
+
     /// Sets `key` to `value` here, stamped now: the change to send on.
     /// Setting a value that's already there makes no change (`None`). Null
     /// deletes: it travels as the deleted marker, so it can't be a value.

@@ -320,6 +320,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .srvitem{text-align:left;padding:8px 12px;border-radius:6px;background:none;border:0;color:var(--text);font:inherit;cursor:pointer}
 .srvitem:hover:not(:disabled){background:var(--raised)}
 .srvitem.danger{color:var(--failed)}
+/* On a phone the servers' cells wrap, so the table never widens the page. */
+@media (max-width:640px){.srvtbl th,.srvtbl td{white-space:normal;padding-left:4px;padding-right:4px}.srvtbl td:nth-child(2){overflow-wrap:anywhere}.srvtbl td:last-child{width:auto}.srvtbl .srvacts{justify-content:flex-start}}
 .srvitem:disabled{opacity:.5;cursor:default}
 .raisedbox{margin-top:22px;padding:18px 20px;border-radius:12px;background:var(--raised)}
 .raisedbox p{margin:4px 0 14px}

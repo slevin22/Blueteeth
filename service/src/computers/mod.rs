@@ -50,7 +50,9 @@ use crate::web::settings::Config;
 pub mod cluster;
 pub mod join;
 pub mod last_seen;
+pub mod names;
 pub mod peer;
+pub mod removal;
 pub mod shared_slot;
 pub mod sharing;
 
@@ -181,6 +183,10 @@ struct Saved {
     id: String,
     joined: Vec<SavedJoined>,
     used_by: Vec<SavedMain>,
+    /// The name the owner gave this computer ([`names`]), kept so one given
+    /// before it joined a cluster isn't lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    given_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -202,7 +208,10 @@ struct SavedMain {
 struct Inner {
     keys: Option<Arc<KeyStore>>,
     id: String,
+    /// This computer's host name, which the other servers find it by.
     name: String,
+    /// The name the owner gave it, shown instead of `name` ([`names`]).
+    given: Option<String>,
     joined: BTreeMap<String, Peer>,
     used_by: BTreeMap<String, String>,
     /// Right Joy-Cons connected now, with when (a left half follows one).
@@ -481,6 +490,7 @@ impl Inner {
         let file = self.keys.as_ref()?.dir().join(COMPUTERS_FILE);
         let saved = Saved {
             id: self.id.clone(),
+            given_name: self.given.clone(),
             joined: self
                 .joined
                 .iter()
@@ -566,6 +576,10 @@ impl Computers {
             if is_computer_id(&saved.id) {
                 inner.id = saved.id;
             }
+            inner.given = saved
+                .given_name
+                .and_then(|name| names::check_name(&name).ok())
+                .filter(|name| !name.is_empty());
             for main in saved.used_by {
                 if is_computer_id(&main.id) {
                     inner.used_by.insert(main.id, join::clean_name(&main.name));
@@ -855,16 +869,28 @@ impl Computers {
         self.epoch.load(Ordering::Relaxed)
     }
 
-    /// This computer's id and name.
+    /// This computer's id and host name (what the others find it by).
     #[must_use]
     pub fn this(&self) -> (String, String) {
         let inner = self.inner();
         (inner.id.clone(), inner.name.clone())
     }
 
-    /// A joined computer's name.
+    /// This computer's name as it is shown: the one the owner gave it, else
+    /// its host name.
+    #[must_use]
+    pub fn this_shown(&self) -> String {
+        let (id, host) = self.this();
+        self.given_name(&id).unwrap_or(host)
+    }
+
+    /// A joined computer's name as it is shown: the one the owner gave it,
+    /// else its host name.
     #[must_use]
     pub fn name_of(&self, id: &str) -> Option<String> {
+        if let Some(given) = self.given_name(id) {
+            return Some(given);
+        }
         let inner = self.inner();
         inner
             .joined
@@ -1312,6 +1338,10 @@ impl Computers {
     /// mains using this computer are connected now.
     #[must_use]
     pub fn json(&self, mains_connected: &dyn Fn(&str) -> bool, port: u16, now: Instant) -> Value {
+        // Before the hub is locked: the shared table has its own lock.
+        let given = self.server_names();
+        let shown =
+            |id: &str, host: &str| given.get(id).cloned().unwrap_or_else(|| host.to_owned());
         let inner = self.inner();
         let grace = self.grace();
         let joined: Vec<Value> = inner
@@ -1326,7 +1356,8 @@ impl Computers {
                 };
                 json!({
                     "id": id,
-                    "name": p.name,
+                    "name": shown(id, &p.name),
+                    "host_name": p.name,
                     "address": p.address.to_string(),
                     "host": p.host,
                     "state": state,
@@ -1339,7 +1370,9 @@ impl Computers {
         let used_by: Vec<Value> = inner
             .used_by
             .iter()
-            .map(|(id, name)| json!({"id": id, "name": name, "connected": mains_connected(id)}))
+            .map(|(id, name)| {
+                json!({"id": id, "name": shown(id, name), "connected": mains_connected(id)})
+            })
             .collect();
         let role = match (inner.joined.is_empty(), inner.used_by.is_empty()) {
             (true, true) => "alone",
@@ -1347,11 +1380,12 @@ impl Computers {
             (true, false) => "joined",
             (false, false) => "both",
         };
-        let (id, name) = (inner.id.clone(), inner.name.clone());
+        let (id, host) = (inner.id.clone(), inner.name.clone());
         drop(inner);
+        let name = shown(&id, &host);
         let desk = lock(&self.desk);
         json!({
-            "this": {"id": id, "name": name, "role": role},
+            "this": {"id": id, "name": name, "host_name": host, "role": role},
             "joined": joined,
             "used_by": used_by,
             "join": {

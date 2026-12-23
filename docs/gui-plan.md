@@ -719,6 +719,13 @@ The Network page and node "Connection" setting above are its UI.
   into yet. To find out first: which removal (a node on its page, a PC’s own adapter given back, or a
   server and its nodes), what was connected or paired at the time, and what the window showed that was
   confusing.
+  *What was done (2026-12-23):* a node's page now has **Remove node…** for online and offline nodes,
+  from any server's window; the confirmation names the devices that disconnect, says their pairings
+  are kept and that the node has to be plugged in by USB once to be used again; a node on USB is
+  refused until unplugged; a PC's own adapter keeps Stop using / Give back. The node is then gone
+  from every server (docs/clustering.md, "Removing a node"). Also fixed: a node removed while its
+  session ran came back as an offline entry while its input still arrived; its next PONG now puts
+  its entry right.
 
 - **Per-node "disable" toggle (2026-12-16, done).** Turns off Bluetooth connections through a
   node (node firmware 0.9.2+, `protocol/tunnel.md` §10). How it works:

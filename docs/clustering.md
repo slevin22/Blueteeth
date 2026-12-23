@@ -452,10 +452,10 @@ refuses to set one while the node is on USB.
   online state follows its link (fixes the "shows offline while playing" bug: today the state
   comes from the wrong side of the link).
 - Nodes: every node, with "Held by <server>", and a warning on any node whose slots are out of
-  date.
+  date; "Remove node…" on a node's page (see "Changing servers and nodes after set-up").
 - Network → Servers: every member, online or offline, with its address, link quality and
-  slot; "Add a server" (shows the code), "Leave the cluster", "Remove", "New keys", "Lost or
-  compromised". A slot overview shows the 8 slots and which servers share each.
+  slot; "Add a server" (shows the code), "Rename", "Change address", "Leave the cluster",
+  "Remove", "New keys", "Lost or compromised". A slot overview shows the 8 slots and which servers share each.
 - Settings that can differ per server follow **Change settings for** at the top of the page:
   the whole cluster or one server ("This PC" first). Each such row is marked "Per server" and
   says whose value it shows; "Use the cluster default" clears a server's own.
@@ -569,6 +569,97 @@ Known and kept:
   automatic. It's this server's own, not shared: each server may reach another differently. The
   same menu holds New keys, Remove… and Lost or compromised… (Leave the cluster… on this PC's
   row).
+
+## Changing servers and nodes after set-up (owner, 2026-12-23)
+
+The owner's words: "make sure that it's possible to remove and edit servers and nodes and all
+their parameters (hostname/ip, name, etc) even after setting them up", and "removing a node while
+paired causes some confusion".
+
+### Server names (built 2026-12-23)
+
+- **Rename…** is in each server's "⋯" menu on the Network page, for this PC and the others (not on
+  a client; disabled with "Only on this PC" from a phone, like the other entries). It is also
+  `POST /api/v1/computers/<id>/name` `{"name"}`. 1 to 64 characters after trimming, no control or
+  invisible ones (zero width, direction and joining marks, no-break and other white space but a
+  plain space), and not another server's name, shown or host (case aside). An empty name goes back
+  to the host name.
+- It is the shared item `server_names/<id>` (a JSON string), **not** a field of the member item
+  and not a per-server setting: the member item is only ever written by its own server, so a
+  server that is off couldn't be renamed from another's window, and a per-server field would
+  have a cluster default that makes no sense for a name. Any server can write any member's item;
+  an offline server takes it up when its link is back, like every shared item. A client may not
+  write it (`client_may_write` lets clients write only their own member item, slots, nodes and
+  pairings). Servers before this one keep the item and pass it on unused.
+- **The network name stays apart.** The host name is what the others find a server by: a link
+  tries where it last got through, then the name by DNS, then `<name>.local` (see "Addresses that
+  change" above). So `Inner::name`, `Peer::name` (what `dial_order` gets), the member item's
+  `name` and the join exchange's name are always the host name, and a given name is only added at
+  the places a person reads it: `name_of`, `display_name`, `cluster_json`, `json` (`name`, with
+  `host_name` beside it, which the window uses for the join card's "type this PC's name" and the
+  `.local` text), `remote_status`'s names (Held by…), `last_seen`'s server, the slots' server
+  lists and the server Home Assistant is connected through. Certificates and
+  the join code card use the host name (`host_name()`).
+- A server keeps its own given name in `computers.json` as well. A server that joins a cluster
+  drops its own items, so a name given before is given again to the cluster by
+  `Computers::keep_own_name` once it has caught up; a name the table has (set from anywhere, or
+  reset by a deleted item) wins over the local copy.
+
+### Removing a node (built 2026-12-23)
+
+- **Remove node…** is at the foot of a node's settings on the Nodes page, for online and offline
+  nodes, with a confirmation in place that says: devices connected through it disconnect now (by
+  name), their pairings are kept and they work through the other nodes, it leaves every server's
+  list and settings, and to use it again it has to be plugged into a PC by USB once. A PC's own
+  adapter (software node) isn't offered this: the page points to Stop using / Give back under
+  Adapters. `POST /api/v1/nodes/<serial>/forget` (administrators only from phones, like every node
+  change; not from a client's window).
+- **From any server's window.** It is passed on to the server holding the node, like the other node
+  actions (`passed_on_about`); a node nobody holds is removed from the server asked. After the
+  holder answers, the server asked does its own part too, so it doesn't wait for the marker.
+- **A node on Wi-Fi** has its session ended first the normal way: the stop flag of its entry in
+  the service's active nodes (`wire_node_stopper`), so its devices are released or handed over
+  exactly as when a node goes off; the removal waits (5 s) for the session to end.
+- **A node on USB is refused**: "Unplug the node from its PC first". While it is plugged in it
+  stays connected and would appear again at once (a removal that doesn't hold is worse than one
+  that says why not), and refusing leaves nothing to undo. The window's button is disabled with
+  the same words.
+- **What it does**, on the server that holds it (or the one asked): the node's session ends; its
+  entry in the window and its settings entry `[nodes.<serial>]` (and the Pair page's choice of it)
+  go; its key files go (`KeyStore::forget`: `.key`, `.old`, `.v2`, `.setup`, and the `.usb` note
+  below); its item `nodes/<serial>` is deleted, which takes its `last` with it, and it is taken
+  out of the other servers' last statuses so no window shows it for the seconds before their next
+  one. The settings entry goes everywhere by the settings sharing itself. Nodes this server
+  removed are kept out of the list for 10 s, so a status made a moment earlier doesn't put the
+  node back.
+- **Every other server does its own part** when it sees the deleted marker for `nodes/<serial>`
+  (every second, also one that was off at the time and sees it when its link is back): it ends a
+  Wi-Fi session of the node if it has one, takes the node off its window and settings, and
+  deletes its own key files. The shared key slot stops covering the node by itself (it follows the
+  known nodes).
+- **The rule for a marker** (`computers::removal`): a server follows a marker only if the node isn't
+  connected to it by USB (or its own adapter) now, and the marker is newer than the last time that
+  server had the node on USB. That time is the `node-<serial>.usb` note (Unix ms), written when a
+  node connects by USB and when it stops, and for a key from before the note the time of its
+  setup note. So a node removed, then plugged in again by USB and set up afresh, never loses its
+  new key to the old marker, even on a server that hadn't seen the marker yet; and a node that is
+  plugged in anywhere puts itself back in the cluster's list (`remember_nodes` writes the item
+  again at once, newer than the marker), which is also why the removal of a node that is on USB
+  elsewhere is refused. A live item newer than the marker means nobody deletes anything. Each
+  marker is followed once. Clocks of the servers are taken as roughly right (a few seconds):
+  that is how the stamps and the note are compared.
+- **Known limit:** a server that was off through both the removal and the node's setting up again
+  never sees the marker, and keeps the key it had; the node's next link with it uses the keys the
+  cluster fills (slots) as usual, and that old key is replaced when the node is next set up there.
+
+### Window: the other parameters
+
+Servers: name (Rename…), address (Change address…), key slot (New keys), per-server settings (the
+Settings pages' **Change settings for**), membership (Remove…, Lost or compromised…, Leave the
+cluster…). A server's host name and id are the computer's own. Nodes: name, signal correction,
+home server, maximum devices, status light, light type, transmit power, status page, Bluetooth,
+Wi-Fi network, firmware, shared identity, and now removal. A node's serial, board and its USB
+vendor and product ids are its hardware's, not settings.
 
 ## Build order
 

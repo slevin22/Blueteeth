@@ -2310,8 +2310,21 @@ fn run_session(
             Ok(Message::Pong { cookie, .. }) => {
                 let mut sync = lock_sync(&sync);
                 sync.pong_received(cookie, frame.timestamp, received);
+                // The session runs: a node whose entry was removed meanwhile
+                // (or shows offline) is shown online again, with its link.
+                let link = if computer {
+                    Link::Computer
+                } else if wifi {
+                    Link::Wifi
+                } else {
+                    Link::Usb
+                };
+                let mut model = options.shared.model();
+                if model.node_alive(node, link) {
+                    warn!("node {node}: its entry was missing or offline while its session runs; put right");
+                }
                 if let Some(rtt) = sync.best_round_trip() {
-                    options.shared.model().node_round_trip(node, rtt);
+                    model.node_round_trip(node, rtt);
                 }
             }
             Ok(Message::Log { level, text }) => match level {
@@ -2491,11 +2504,13 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         .and_then(|stats| {
             info!("node {serial}: found on {port}");
             options.shared.model().node_found(&serial, Link::Usb);
+            usb_contact(options, &serial);
             options.shared.model().node_via(&serial, "usb", Some(port));
             options.shared.serial_node_on(port, Some(&serial));
             let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
             options.shared.serial_node_on(port, None);
             options.shared.model().node_stopped(&serial);
+            usb_contact(options, &serial);
             result
         });
     match result {
@@ -2865,11 +2880,13 @@ fn run_adapter_once(
             info!("node {serial}: found ({name})");
             note_status(&adapter.device, "running");
             options.shared.model().node_found(&serial, Link::Usb);
+            usb_contact(options, &serial);
             options.shared.model().node_via(&serial, "adapter", None);
             // Takes the reader and the writer: the program's input closes
             // when the session ends, which is how it is told to stop.
             let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
             options.shared.model().node_stopped(&serial);
+            usb_contact(options, &serial);
             result
         });
     match result {
@@ -2914,6 +2931,7 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
         thread::spawn(move || {
             info!("node {serial}: found");
             options.shared.model().node_found(&serial, Link::Usb);
+            usb_contact(&options, &serial);
             let result = link::open(&info)
                 .map_err(Box::<dyn Error>::from)
                 .and_then(|tunnel| run_node(&serial, tunnel, &server, &options, &stop));
@@ -2922,6 +2940,7 @@ fn start_new_nodes(server: &Server, options: &Options, active: &ActiveNodes) {
                 Err(e) => warn!("node {serial}: stopped: {e}"),
             }
             options.shared.model().node_stopped(&serial);
+            usb_contact(&options, &serial);
             release_node(&active, &serial, &stop);
         });
     }
@@ -2962,6 +2981,30 @@ fn release_node(active: &ActiveNodes, serial: &str, stop: &Arc<AtomicBool>) {
             running.remove(serial);
         }
     }
+}
+
+/// Notes that node `serial` is connected by USB (or stopped being) now, so
+/// that a removal made on another server, older than this, never takes the
+/// keys it was set up with (`computers::removal`).
+fn usb_contact(options: &Options, serial: &str) {
+    if let Some(keys) = &options.keys {
+        if let Err(e) = keys.note_usb_contact(serial, blueteeth::share::now_ms()) {
+            debug!("node {serial}: can't note its USB contact: {e}");
+        }
+    }
+}
+
+/// Lets the window end a node's session, as a node that goes off does: its
+/// stop flag is set, and its thread ends the session. Whether it had one.
+fn wire_node_stopper(shared: &Shared, active: &ActiveNodes) {
+    let active = active.clone();
+    shared.set_node_stopper(Arc::new(move |serial| {
+        let running = active.lock().unwrap_or_else(PoisonError::into_inner);
+        running.get(serial).is_some_and(|node| {
+            node.stop.store(true, Ordering::Relaxed);
+            true
+        })
+    }));
 }
 
 /// A node connecting over Wi-Fi, its hello read and key found: let it in
@@ -3485,6 +3528,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     options.attach.clear_leftovers();
     info!("Blueteeth service running; waiting for nodes");
     let active = ActiveNodes::default();
+    wire_node_stopper(&shared, &active);
     let mut listening = WifiListening::default();
     start_adapter_nodes(&server, &options, &active);
     while !blueteeth::winservice::stopping() {
@@ -4303,6 +4347,7 @@ mod tests {
             blueteeth::signing::create(&signing_dir).unwrap();
             options.shared.start_sharing(None, Some(signing_dir));
             let (server, active) = (Server::new(), ActiveNodes::default());
+            wire_node_stopper(&options.shared, &active);
             let handler = {
                 let options = options.clone();
                 Arc::new(move |incoming: Incoming| {
@@ -4850,6 +4895,142 @@ mod tests {
             node.linked_to(den.listener.local_addr()) && node.has(&den)
         });
         den.close();
+        main.close();
+        desk.close();
+    }
+
+    #[test]
+    fn a_node_removed_on_one_server_is_gone_from_every_server_and_set_up_again_by_usb() {
+        use blueteeth::web::model::Link as ModelLink;
+        let main = Computer::new("rmmain", true);
+        let desk = Computer::new("rmdesk", true);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let (main_id, _) = hub(&main).this();
+        let window =
+            |c: &Computer| http::Window::new(c.options.shared.clone(), "t".repeat(32), 47_800);
+        let ask = |w: &http::Window, method: &str, url: &str| {
+            let request = http::Incoming {
+                method: method.into(),
+                url: url.into(),
+                headers: vec![
+                    ("Host".into(), "127.0.0.1:47800".into()),
+                    (http::TOKEN_HEADER.into(), "t".repeat(32)),
+                ],
+                body: Vec::new(),
+                body_too_large: false,
+            };
+            match w.handle(&request) {
+                http::Reply::Answer(a) => (a.status, String::from_utf8_lossy(&a.body).into_owned()),
+                http::Reply::Events => (0, String::new()),
+            }
+        };
+        let (main_window, desk_window) = (window(&main), window(&desk));
+        let listed = |w: &http::Window| {
+            let state = w.state_json();
+            state["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["serial"] == NODE_SERIAL)
+        };
+        let forget = format!("/api/v1/nodes/{NODE_SERIAL}/forget");
+
+        // Main holds the node over Wi-Fi; the desk has an old key for it, and
+        // the owner named it (a setting every server has).
+        let node_key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        desk.keys.key_or_new(NODE_SERIAL).unwrap();
+        main.shared()
+            .edit_settings_anyway(|c| c.set_node_name(NODE_SERIAL, Some("Den")));
+        let node = FakeNode::connect(main.listener.local_addr(), &node_key);
+        wait_until("main holds it, and the desk lists it and its name", || {
+            main.shared()
+                .model()
+                .nodes
+                .iter()
+                .any(|n| n.serial == NODE_SERIAL && n.plugged_in)
+                && hub(&desk).known_nodes() == [NODE_SERIAL]
+                && desk.shared().config().nodes.contains_key(NODE_SERIAL)
+                && desk_window.state_json()["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| {
+                        n["serial"] == NODE_SERIAL
+                            && n["held_by"]["id"] == main_id
+                            && n["plugged_in"] == true
+                    })
+        });
+
+        // Its entry removed while the session runs: its next PONG puts it right.
+        main.shared()
+            .model()
+            .nodes
+            .retain(|n| n.serial != NODE_SERIAL);
+        wait_until("it shows online again", || {
+            main.shared()
+                .model()
+                .nodes
+                .iter()
+                .any(|n| n.serial == NODE_SERIAL && n.plugged_in && n.link == ModelLink::Wifi)
+        });
+
+        // Asked of the desk's window: passed on to main, which ends the
+        // session first.
+        let (status, text) = ask(&desk_window, "POST", &forget);
+        assert_eq!(status, 200, "{text}");
+        wait_until("its session ended", || {
+            node.stopped.lock().unwrap().is_some()
+        });
+        for c in [&main, &desk] {
+            wait_until(
+                "gone from the settings, the keys and the cluster's list",
+                || {
+                    !c.keys.has_node_files(NODE_SERIAL)
+                        && hub(c).known_nodes().is_empty()
+                        && !c.shared().config().nodes.contains_key(NODE_SERIAL)
+                        && c.shared()
+                            .model()
+                            .nodes
+                            .iter()
+                            .all(|n| n.serial != NODE_SERIAL)
+                },
+            );
+        }
+        // And it stays gone from both windows (no offline entry, no status
+        // from before it), also after the servers have talked again.
+        thread::sleep(Duration::from_secs(5));
+        assert!(!listed(&main_window) && !listed(&desk_window));
+        assert!(hub(&main).known_nodes().is_empty() && hub(&desk).known_nodes().is_empty());
+        assert_eq!(
+            ask(&main_window, "POST", &forget).0,
+            404,
+            "nothing to remove now"
+        );
+
+        // Plugged into the desk by USB and set up afresh: it is listed again
+        // with the new key, which the removal of before never takes.
+        let fresh = NodeKey::generate().unwrap();
+        desk.shared()
+            .model()
+            .node_found(NODE_SERIAL, ModelLink::Usb);
+        usb_contact(&desk.options, NODE_SERIAL);
+        desk.keys.set_key(NODE_SERIAL, &fresh).unwrap();
+        wait_until("listed on both servers again", || {
+            hub(&main).known_nodes() == [NODE_SERIAL] && hub(&desk).known_nodes() == [NODE_SERIAL]
+        });
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(
+            desk.keys.key(NODE_SERIAL).unwrap(),
+            Some(fresh),
+            "the new key stays"
+        );
+        assert!(listed(&desk_window) && listed(&main_window));
+        // On USB it can't be removed from any window until it's unplugged.
+        let (status, text) = ask(&main_window, "POST", &forget);
+        assert_eq!(status, 409, "{text}");
+        assert!(text.contains("Unplug the node"), "{text}");
         main.close();
         desk.close();
     }

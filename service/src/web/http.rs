@@ -253,6 +253,9 @@ pub enum Route {
     RestartNode(String),
     /// `POST /api/v1/nodes/<serial>/identity`: give it the shared identity.
     NodeIdentity(String),
+    /// `POST /api/v1/nodes/<serial>/forget`: remove the node from the whole
+    /// cluster ([`super::node_removal`]).
+    ForgetNode(String),
     /// A known path with the wrong method.
     WrongMethod,
     /// Nothing here.
@@ -279,7 +282,8 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::NodeSettings(s)
         | Route::IdentifyNode(s)
         | Route::RestartNode(s)
-        | Route::NodeIdentity(s) => Some(About::Node(s)),
+        | Route::NodeIdentity(s)
+        | Route::ForgetNode(s) => Some(About::Node(s)),
         Route::ReconnectBluetooth(a)
         | Route::DisconnectBluetooth(a)
         | Route::IdentifyDevice(a)
@@ -1110,12 +1114,20 @@ impl Window {
                     &request.body,
                 );
                 return Reply::Answer(match answer {
-                    Ok((status, body)) => Answer {
-                        status,
-                        content_type: Some("application/json"),
-                        headers: Vec::new(),
-                        body,
-                    },
+                    Ok((status, body)) => {
+                        // A removal is also done here, so this server's own
+                        // part doesn't wait for the marker to come back (and
+                        // a holder that can't write it, a client, is covered).
+                        if let (Route::ForgetNode(serial), 200) = (&route, status) {
+                            self.shared.forget_node(serial);
+                        }
+                        Answer {
+                            status,
+                            content_type: Some("application/json"),
+                            headers: Vec::new(),
+                            body,
+                        }
+                    }
                     Err(why) => error(502, &why),
                 });
             }
@@ -1280,6 +1292,7 @@ impl Window {
                 202,
             ),
             Route::NodeIdentity(serial) => refusable(self.shared.use_shared_identity(&serial), 202),
+            Route::ForgetNode(serial) => refusable(self.shared.remove_node(&serial), 200),
             Route::WrongMethod => error(405, "method not allowed"),
             Route::NotFound => error(404, "not found"),
         })
@@ -1884,6 +1897,9 @@ pub fn route(method: &str, url: &str) -> Route {
             ["nodes", serial, "identity"] if valid_serial(serial) => {
                 only("POST", Route::NodeIdentity((*serial).to_owned()))
             }
+            ["nodes", serial, "forget"] if valid_serial(serial) => {
+                only("POST", Route::ForgetNode((*serial).to_owned()))
+            }
             ["serial", "flash"] => only("POST", Route::FlashSerial),
             ["adapters"] => only("GET", Route::Adapters),
             ["adapters", key, "use"] if valid_adapter_key(key) => {
@@ -2225,6 +2241,8 @@ mod tests {
             ("POST", "/api/v1/pair/start"),
             ("DELETE", "/api/v1/computers/RC0000000000000B"),
             ("POST", "/api/v1/computers/RC0000000000000B/lost"),
+            ("POST", "/api/v1/computers/RC0000000000000B/name"),
+            ("POST", "/api/v1/nodes/2307530000006681/forget"),
             ("POST", "/api/v1/lan/code"),
             ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/forget"),
             ("POST", "/api/v1/devices/nope/identify"),
@@ -2413,6 +2431,66 @@ mod tests {
             "",
         ))));
         assert!(state["computers"]["join"]["open_s"].is_null());
+    }
+
+    #[test]
+    fn removing_a_node_and_naming_a_server_are_refused_where_they_should_be() {
+        use crate::web::lan::{lan_allowed, local_only, role_allows, Role};
+        use crate::web::model::Link;
+        let w = window();
+        let call = |method: &str, path: &str, body: &str| {
+            answer(w.handle(&request(method, path, &[AUTH], body)))
+        };
+        let text = |a: &Answer| String::from_utf8_lossy(&a.body).into_owned();
+        let forget = "/api/v1/nodes/2307530000006681/forget";
+
+        // Only with the window's token, only by POST, never a stranger's name.
+        assert_eq!(
+            answer(w.handle(&request("POST", forget, &[], ""))).status,
+            401
+        );
+        assert_eq!(call("GET", forget, "").status, 405);
+        assert_eq!(call("POST", "/api/v1/nodes/AB12/forget", "").status, 404);
+        assert_eq!(
+            call("POST", "/api/v1/nodes/RC00112233445566/forget", "").status,
+            400
+        );
+        assert_eq!(call("POST", "/api/v1/nodes/../forget", "").status, 404);
+
+        // On USB: told to unplug it, and nothing is touched.
+        w.shared().model().node_found("2307530000006681", Link::Usb);
+        let usb = call("POST", forget, "");
+        assert_eq!(usb.status, 409);
+        assert!(text(&usb).contains("Unplug the node"), "{}", text(&usb));
+        assert_eq!(w.shared().model().nodes.len(), 1);
+        // Offline: removed, and gone from the state.
+        w.shared().model().node_stopped("2307530000006681");
+        assert_eq!(call("POST", forget, "").status, 200);
+        assert!(body(&call("GET", "/api/v1/state", ""))["nodes"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        // Server names.
+        let name = "/api/v1/computers/RC00112233445566/name";
+        assert_eq!(
+            call("POST", name, r#"{"name":"Den"}"#).status,
+            404,
+            "no such server"
+        );
+        assert_eq!(call("POST", name, "").status, 400);
+        assert_eq!(call("POST", name, r#"{"name":"Desk\u0007"}"#).status, 400);
+        assert_eq!(
+            call("POST", name, &format!(r#"{{"name":"{}"}}"#, "x".repeat(65))).status,
+            400
+        );
+
+        // From a phone: only an admin, and not the server's name at all.
+        let node = "/api/v1/nodes/2307530000006681/forget";
+        assert!(lan_allowed("POST", node) && role_allows(Role::Admin, "POST", node));
+        assert!(!role_allows(Role::Operator, "POST", node));
+        assert!(!role_allows(Role::ReadOnly, "POST", node));
+        assert!(local_only(name));
     }
 
     #[test]

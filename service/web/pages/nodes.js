@@ -1,4 +1,5 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
+import { removeNode } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort } from '../wifi.js';
 
@@ -642,6 +643,41 @@ function adaptersCard() {
     store.ui.adapterError ? h('p', { class: 'sm bad', role: 'alert' }, store.ui.adapterError) : null);
 }
 
+// "Remove node…": takes the node out of every server's list and settings (docs/clustering.md, "Removing a node").
+// Not for a PC's own adapter (it has Stop using and Give back above) and not while it's plugged in by USB (it would
+// simply show up again): the service refuses those too.
+function removeSection(st, n) {
+  if (st.service?.role === 'client') return null; // changes are made from a server
+  const ui = store.ui;
+  const saved = store.saved['node-remove:' + n.serial];
+  const name = n.name || '…' + n.serial.slice(-4);
+  const head = h('h3', { class: 'h3' }, 'Remove this node');
+  if (isSoftware(n)) {
+    return h('div', { class: 'wifibox removebox', 'data-key': 'remove-' + n.serial },
+      head, h('p', { class: 'sm muted' }, 'This is a Bluetooth adapter run as a software node. To remove it, use Stop using or Give back under Adapters on the Nodes page' + (n.held_by ? ' of ' + n.held_by.name : '') + '.'));
+  }
+  const usb = n.plugged_in && n.link === 'usb';
+  const asking = ui.removeNodeAsk === n.serial;
+  const devices = (st.devices || []).filter((d) => d.connected && d.node === n.serial).map((d) => d.label || d.name || d.address);
+  const busy = saved?.state === 'saving';
+  const drops = devices.length
+    ? 'Devices connected through it disconnect now: ' + devices.join(', ') + '. Their pairings are kept, and they work through your other nodes.'
+    : 'No device is connected through it, and pairings are kept either way.';
+  return h('div', { class: 'wifibox removebox', 'data-key': 'remove-' + n.serial },
+    head,
+    asking
+      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + name + '?' },
+        h('span', null, h('b', null, 'Remove ' + name + '? '),
+          drops + ' The node leaves the list and the settings of every server in the cluster. To use it again, plug it into a PC by USB once.'),
+        h('button', { type: 'button', class: 'act danger', onclick: () => removeNode(n.serial) }, 'Remove node'),
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.removeNodeAsk = null; emit(); } }, 'Keep'))
+      : h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'act danger', disabled: busy || usb, title: usb ? 'Unplug it from its PC first' : null, onclick: () => { ui.removeNodeAsk = n.serial; emit(); } }, 'Remove node…'),
+        usb ? h('span', { class: 'sm muted' }, 'Unplug it from its PC first: while it’s plugged in by USB it stays connected, and would just show up again.')
+          : h('span', { class: 'sm muted' }, n.plugged_in ? 'Its connection ends, and it leaves every server’s list.' : 'It leaves every server’s list.')),
+    saved?.state === 'error' ? h('p', { class: 'sm bad', role: 'alert' }, saved.msg) : null);
+}
+
 export default function nodes({ route, chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
@@ -668,7 +704,8 @@ export default function nodes({ route, chip }) {
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.identity ? identitySection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
-    f.wifi_setup && !isSoftware(sel) ? wifiSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
+    f.wifi_setup && !isSoftware(sel) ? wifiSection(st, sel) : null,
+    f.node_forget ? removeSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
   // On a phone the cards and one node's settings take turns (app.css .split).
   return h('main', { class: 'main split' + (picked ? ' picked' : '') }, head, cards, settings);
