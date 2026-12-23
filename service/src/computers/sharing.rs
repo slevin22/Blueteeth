@@ -528,6 +528,13 @@ fn keep_aside(file: &Path) {
 }
 
 impl State {
+    /// The exchange on computer `id`'s connection (`dialled`, or taken).
+    fn session(&mut self, id: &str, dialled: bool) -> &mut Session {
+        self.sessions
+            .entry((id.to_owned(), dialled))
+            .or_insert_with(|| Session::new(false))
+    }
+
     /// Writes the table to its files; tried again at the next tick if it
     /// can't be.
     fn save(&mut self) {
@@ -738,12 +745,25 @@ impl Sharing {
             return Received::default();
         };
         let _turn = lock(&self.turn);
+        // Reading what's here is for a whole message, not each of its parts.
+        let message = match lock(&self.state).as_mut() {
+            Some(state) => state.session(id, dialled).join(part),
+            None => return Received::default(),
+        };
+        let message = match message {
+            Ok(Some(message)) => message,
+            Ok(None) => return Received::default(),
+            Err(e) => {
+                warn!("sharing: from {id}: {e}");
+                return Received::default();
+            }
+        };
         let here = Local::read(&*io);
         let unread = io.unread();
         let mut effects = Effects::default();
         let received = match lock(&self.state).as_mut() {
             Some(state) => {
-                Self::receive_in(state, (&here, unread), &mut effects, id, dialled, part)
+                Self::receive_in(state, (&here, unread), &mut effects, id, dialled, message)
             }
             None => Received::default(),
         };
@@ -806,7 +826,7 @@ impl Sharing {
         effects: &mut Effects,
         id: &str,
         dialled: bool,
-        part: &Message,
+        message: Share,
     ) -> Received {
         // Edits made here since the last tick are stamped first, or
         // settings written from the table below would undo them.
@@ -817,52 +837,29 @@ impl Sharing {
             state.dirty = true;
             as_parts(&Share::Changes(local))
         };
-        let State {
-            table,
-            clock,
-            sessions,
-            ..
-        } = state;
-        let session = sessions
-            .entry((id.to_owned(), dialled))
-            .or_insert_with(|| Session::new(false));
         // A client (its member item says so) writes only what running its
         // nodes needs (`crate::share::client_may_write`).
-        let is_client = table
+        let is_client = state
+            .table
             .get(&format!("{}{id}", crate::share::MEMBER_PREFIX))
             .and_then(|m| m.get("role"))
             .and_then(Value::as_str)
             == Some("client");
+        let got_changes = matches!(message, Share::Changes(_));
+        let digest = matches!(message, Share::Digest(_));
+        let mut session = std::mem::take(state.session(id, dialled));
         session.set_client(is_client.then(|| id.to_owned()));
-        let same_table = matches!(part, Message::Share { kind, more: false, body, .. }
-                if *kind == crate::tunnel::message::kind::SHARE_DIGEST && body.0 == table.digest());
-        if same_table {
+        let mut reply = session.answer(message, &mut state.table, &mut state.clock);
+        *state.session(id, dialled) = session;
+        if reply.same_table {
             state.in_step.insert(id.to_owned(), share::now_ms());
         }
-        let mut reply = match session.receive(part, table, clock) {
-            Ok(Some(reply)) => reply,
-            Ok(None) => {
-                return Received {
-                    replies: local.clone(),
-                    pass_on: local,
-                }
-            }
-            Err(e) => {
-                warn!("sharing: from {id}: {e}");
-                return Received {
-                    replies: local.clone(),
-                    pass_on: local,
-                };
-            }
-        };
         if reply.refused > 0 {
             info!(
                 "sharing: {} change(s) from {id} refused (a disabled slot or a removed computer)",
                 reply.refused
             );
         }
-        let got_changes = matches!(part, Message::Share { kind, .. }
-            if *kind == crate::tunnel::message::kind::SHARE_CHANGES);
         let own_prefix = per_server_key(&state.own_id, "");
         let default_prefix = per_server_key(DEFAULT_ID, "");
         let settings_changed = reply.taken.iter().any(|c| {
@@ -880,9 +877,9 @@ impl Sharing {
         // same, the one with the lower id starts the settings again.
         let has_settings = state.table.live_under(SETTINGS).next().is_some();
         let caught_up = if has_settings {
-            same_table || reply.caught_up
+            reply.same_table || reply.caught_up
         } else {
-            same_table && state.own_id.as_str() < id
+            reply.same_table && state.own_id.as_str() < id
         };
         if state.adopting.is_some() && has_settings && !caught_up {
             // Only part of the cluster's: not to be taken for the whole.
@@ -926,8 +923,6 @@ impl Sharing {
             }
         }
         // A seed race is settled in the first exchange with another server.
-        let digest = matches!(part, Message::Share { kind, .. }
-            if *kind == crate::tunnel::message::kind::SHARE_DIGEST);
         if got_changes || digest {
             state.seeded.clear();
         }
@@ -2014,11 +2009,15 @@ mod tests {
         mqtt: MqttSecrets,
         unread: Unread,
         full_disk: bool,
+        /// How often everything here was read.
+        reads: usize,
     }
 
     impl SettingsIo for Kept {
         fn read(&self) -> Config {
-            lock(&self.0).config.clone()
+            let mut kept = lock(&self.0);
+            kept.reads += 1;
+            kept.config.clone()
         }
         fn write(&self, base: &Config, next: Config) -> bool {
             let mut kept = lock(&self.0);
@@ -2497,6 +2496,29 @@ mod tests {
         a_kept.edit(|k| k.config.devices.get_mut(PAD).unwrap().name = None);
         settle((A, &a), (B, &b));
         assert_eq!(b_kept.read().devices[PAD].name, None);
+    }
+
+    #[test]
+    fn a_message_in_many_parts_reads_whats_here_once() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        a_kept.edit(|k| {
+            for n in 0..40u8 {
+                let address = format!("28:CD:C1:00:00:{n:02X}");
+                k.config.devices.insert(address, device("pad", "this"));
+            }
+        });
+        let a = server(A, &a_kept, None, None);
+        a.tick(1_000);
+        let b = server(B, &b_kept, None, Some(Adopting::Join));
+        let ask = a.receive(B, true, &b.greeting()[0]).replies;
+        assert!(ask.len() > 5, "{} parts", ask.len());
+        let before = lock(&b_kept.0).reads;
+        let fetch: Vec<Message> = ask
+            .iter()
+            .flat_map(|part| b.receive(A, true, part).replies)
+            .collect();
+        assert!(!fetch.is_empty(), "answered once whole");
+        assert_eq!(lock(&b_kept.0).reads, before + 1);
     }
 
     #[test]

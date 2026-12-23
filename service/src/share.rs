@@ -669,6 +669,8 @@ pub struct Reply {
     /// This message brought everything asked for with the last
     /// `SHARE_FETCH`: the table has caught up with the sender's.
     pub caught_up: bool,
+    /// It was the digest of a table equal to this one.
+    pub same_table: bool,
 }
 
 /// One link's side of the sharing: joins parts and answers messages.
@@ -776,16 +778,11 @@ impl Session {
     }
 
     /// Takes one received part. `Ok(None)` while parts are still coming;
-    /// then the whole message, answered against `table`.
+    /// then the whole message, to be answered ([`Session::answer`]).
     ///
     /// # Errors
     /// See [`ShareError`]; the part (and any joined so far) is dropped.
-    pub fn receive(
-        &mut self,
-        part: &Message,
-        table: &mut Table,
-        clock: &mut Clock,
-    ) -> Result<Option<Reply>, ShareError> {
+    pub fn join(&mut self, part: &Message) -> Result<Option<Share>, ShareError> {
         let Message::Share {
             kind, more, body, ..
         } = part
@@ -808,22 +805,16 @@ impl Session {
         }
         let message = Share::from_body(*kind, &joined);
         joined.zeroize_now();
-        self.answer(message?, table, clock).map(Some)
+        message.map(Some)
     }
 
     /// Answers a whole message against `table`.
-    ///
-    /// # Errors
-    pub fn answer(
-        &mut self,
-        message: Share,
-        table: &mut Table,
-        clock: &mut Clock,
-    ) -> Result<Reply, ShareError> {
+    pub fn answer(&mut self, message: Share, table: &mut Table, clock: &mut Clock) -> Reply {
         let mut reply = Reply::default();
         match message {
             Share::Digest(theirs) => {
-                if theirs != table.digest() {
+                reply.same_table = theirs == table.digest();
+                if !reply.same_table {
                     reply.send.push(Share::Index(table.index()));
                 }
             }
@@ -867,7 +858,7 @@ impl Session {
                 }
             }
         }
-        Ok(reply)
+        reply
     }
 }
 
@@ -939,6 +930,19 @@ impl ZeroizeNow for Vec<u8> {
 #[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    impl Session {
+        /// A part joined, and the message answered once it's whole.
+        pub(crate) fn receive(
+            &mut self,
+            part: &Message,
+            table: &mut Table,
+            clock: &mut Clock,
+        ) -> Result<Option<Reply>, ShareError> {
+            let message = self.join(part)?;
+            Ok(message.map(|message| self.answer(message, table, clock)))
+        }
+    }
     use serde_json::json;
 
     fn stamp(ms: u64, counter: u32, server: &str) -> Stamp {
@@ -1320,7 +1324,7 @@ mod tests {
         a.0.set("k1", json!(1), &mut a.1, 10);
         a.0.set("k2", json!(2), &mut a.1, 10);
         let mut b = (Table::new(), Clock::new("B"), Session::new(false));
-        let mut answer = |message| b.2.answer(message, &mut b.0, &mut b.1).unwrap();
+        let mut answer = |message| b.2.answer(message, &mut b.0, &mut b.1);
         let live = a.0.set("k3", json!(3), &mut a.1, 11).unwrap();
         assert!(
             !answer(Share::Changes(vec![live])).caught_up,
@@ -1447,16 +1451,13 @@ mod tests {
             a.0.set("settings/general/theme", json!("dark"), &mut a.1, 5)
                 .unwrap();
         let reply =
-            b.2.answer(Share::Changes(vec![change.clone()]), &mut b.0, &mut b.1)
-                .unwrap();
+            b.2.answer(Share::Changes(vec![change.clone()]), &mut b.0, &mut b.1);
         assert_eq!(
             reply.taken,
             std::slice::from_ref(&change),
             "taken: pass it on"
         );
-        let again =
-            b.2.answer(Share::Changes(vec![change]), &mut b.0, &mut b.1)
-                .unwrap();
+        let again = b.2.answer(Share::Changes(vec![change]), &mut b.0, &mut b.1);
         assert!(again.taken.is_empty(), "a duplicate isn't passed on again");
         sync(&mut b, &mut c);
         assert_eq!(c.0.get("settings/general/theme"), Some(&json!("dark")));
@@ -1498,8 +1499,7 @@ mod tests {
         );
         let reply = server
             .2
-            .answer(Share::Changes(vec![change]), &mut server.0, &mut server.1)
-            .unwrap();
+            .answer(Share::Changes(vec![change]), &mut server.0, &mut server.1);
         assert_eq!(reply.refused, 1);
         assert!(server.0.is_empty());
     }
