@@ -75,8 +75,8 @@ static struct tcp_pcb   *page_listener;
 static page_connection_t page_connections[PAGE_CONNECTIONS];
 static char              page_out[PAGE_OUT_MAX];
 static page_connection_t *page_out_owner; // whose answer page_out holds until acknowledged
-static uint32_t          page_served;   // pages answered since start
-static uint32_t          page_accepted; // connections taken since start
+static uint32_t           page_served;    // pages answered since start
+static uint32_t           page_accepted;  // connections taken since start
 
 static setup_state_t          setup_state;
 static uint32_t               setup_until_ms;

@@ -30,33 +30,86 @@
 static uint32_t test_now_ms;
 static void (*test_while_reading_wifi)(void); // what lwIP hands over during the read
 
-uint32_t btstack_run_loop_get_time_ms(void) { return test_now_ms; }
-void     btstack_run_loop_set_timer(btstack_timer_source_t *timer, uint32_t ms) { (void)timer, (void)ms; }
-void     btstack_run_loop_set_timer_handler(btstack_timer_source_t *timer,
-                                            void (*process)(btstack_timer_source_t *timer))
+uint32_t btstack_run_loop_get_time_ms(void)
+{
+    return test_now_ms;
+}
+void btstack_run_loop_set_timer(btstack_timer_source_t *timer, uint32_t ms)
+{
+    (void)timer, (void)ms;
+}
+void btstack_run_loop_set_timer_handler(btstack_timer_source_t *timer,
+                                        void (*process)(btstack_timer_source_t *timer))
 {
     timer->process = process;
 }
-void            btstack_run_loop_add_timer(btstack_timer_source_t *timer) { (void)timer; }
-int             btstack_run_loop_remove_timer(btstack_timer_source_t *timer) { (void)timer; return 0; }
-absolute_time_t get_absolute_time(void) { return test_now_ms; }
-uint32_t        to_ms_since_boot(absolute_time_t time) { return (uint32_t)time; }
-void            get_rand_128(rng_128_t *out) { memset(out, 0x5A, sizeof *out); }
-void            pico_get_unique_board_id_string(char *out, unsigned length)
+void btstack_run_loop_add_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+}
+int btstack_run_loop_remove_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    return 0;
+}
+absolute_time_t get_absolute_time(void)
+{
+    return test_now_ms;
+}
+uint32_t to_ms_since_boot(absolute_time_t time)
+{
+    return (uint32_t)time;
+}
+void get_rand_128(rng_128_t *out)
+{
+    memset(out, 0x5A, sizeof *out);
+}
+void pico_get_unique_board_id_string(char *out, unsigned length)
 {
     snprintf(out, length, "2307530000006681");
 }
 
-bool        node_settings_status_page(void) { return true; }
-const char *node_settings_room_name(void) { return "Study"; }
-bool        usb_link_service_present(void) { return false; }
-bool        net_link_ready(void) { return true; }
-bool        net_link_configured(void) { return true; }
-bool        radio_enabled(void) { return true; }
-int         tunnel_node_device_list(tunnel_node_device_info_t *out, int max) { (void)out, (void)max; return 0; }
-bool        setup_net_start(struct netif *ap) { (void)ap; return true; }
-void        setup_net_stop(void) {}
-bool        setup_net_leased(void) { return false; }
+bool node_settings_status_page(void)
+{
+    return true;
+}
+const char *node_settings_room_name(void)
+{
+    return "Study";
+}
+bool usb_link_service_present(void)
+{
+    return false;
+}
+bool net_link_ready(void)
+{
+    return true;
+}
+bool net_link_configured(void)
+{
+    return true;
+}
+bool radio_enabled(void)
+{
+    return true;
+}
+int tunnel_node_device_list(tunnel_node_device_info_t *out, int max)
+{
+    (void)out, (void)max;
+    return 0;
+}
+bool setup_net_start(struct netif *ap)
+{
+    (void)ap;
+    return true;
+}
+void setup_net_stop(void)
+{
+}
+bool setup_net_leased(void)
+{
+    return false;
+}
 
 void wifi_get_state(wifi_state_t *state)
 {
@@ -68,14 +121,40 @@ void wifi_get_state(wifi_state_t *state)
     }
 }
 static struct netif test_ap;
-struct netif       *wifi_ap_netif(void) { return &test_ap; }
-int                 wifi_scan_results(const wifi_network_seen_t **networks) { *networks = NULL; return 0; }
-bool                wifi_scan_start(void) { return false; }
-void                wifi_pause(bool paused) { (void)paused; }
-bool                wifi_set(const char *ssid, const char *password) { (void)ssid, (void)password; return true; }
-bool                wifi_ap_start(const char *ssid) { (void)ssid; return true; }
-void                wifi_ap_stop(void) {}
-const char         *wifi_setup_refused(void) { return NULL; }
+struct netif       *wifi_ap_netif(void)
+{
+    return &test_ap;
+}
+int wifi_scan_results(const wifi_network_seen_t **networks)
+{
+    *networks = NULL;
+    return 0;
+}
+bool wifi_scan_start(void)
+{
+    return false;
+}
+void wifi_pause(bool paused)
+{
+    (void)paused;
+}
+bool wifi_set(const char *ssid, const char *password)
+{
+    (void)ssid, (void)password;
+    return true;
+}
+bool wifi_ap_start(const char *ssid)
+{
+    (void)ssid;
+    return true;
+}
+void wifi_ap_stop(void)
+{
+}
+const char *wifi_setup_refused(void)
+{
+    return NULL;
+}
 
 // =============================================================================
 // Stand-ins: lwIP
@@ -89,18 +168,60 @@ u16_t pbuf_copy_partial(const struct pbuf *p, void *out, u16_t length, u16_t off
     memcpy(out, p->payload + offset, length);
     return length;
 }
-u8_t            pbuf_free(struct pbuf *p) { (void)p; return 1; }
-struct tcp_pcb *tcp_new_ip_type(u8_t type) { (void)type; return &test_listener; }
-err_t           tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *a, u16_t port) { (void)pcb, (void)a, (void)port; return ERR_OK; }
-struct tcp_pcb *tcp_listen_with_backlog(struct tcp_pcb *pcb, u8_t backlog) { (void)backlog; return pcb; }
-void            tcp_accept(struct tcp_pcb *pcb, tcp_accept_fn accept) { pcb->accept = accept; }
-void            tcp_arg(struct tcp_pcb *pcb, void *arg) { pcb->arg = arg; }
-void            tcp_recv(struct tcp_pcb *pcb, tcp_recv_fn recv) { pcb->recv = recv; }
-void            tcp_sent(struct tcp_pcb *pcb, tcp_sent_fn sent) { pcb->sent = sent; }
-void            tcp_err(struct tcp_pcb *pcb, tcp_err_fn error) { pcb->error = error; }
-void            tcp_poll(struct tcp_pcb *pcb, tcp_poll_fn poll, u8_t interval) { (void)interval; pcb->poll = poll; }
-err_t           tcp_output(struct tcp_pcb *pcb) { (void)pcb; return ERR_OK; }
-void            tcp_recved(struct tcp_pcb *pcb, u16_t length) { (void)pcb, (void)length; }
+u8_t pbuf_free(struct pbuf *p)
+{
+    (void)p;
+    return 1;
+}
+struct tcp_pcb *tcp_new_ip_type(u8_t type)
+{
+    (void)type;
+    return &test_listener;
+}
+err_t tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *a, u16_t port)
+{
+    (void)pcb, (void)a, (void)port;
+    return ERR_OK;
+}
+struct tcp_pcb *tcp_listen_with_backlog(struct tcp_pcb *pcb, u8_t backlog)
+{
+    (void)backlog;
+    return pcb;
+}
+void tcp_accept(struct tcp_pcb *pcb, tcp_accept_fn accept)
+{
+    pcb->accept = accept;
+}
+void tcp_arg(struct tcp_pcb *pcb, void *arg)
+{
+    pcb->arg = arg;
+}
+void tcp_recv(struct tcp_pcb *pcb, tcp_recv_fn recv)
+{
+    pcb->recv = recv;
+}
+void tcp_sent(struct tcp_pcb *pcb, tcp_sent_fn sent)
+{
+    pcb->sent = sent;
+}
+void tcp_err(struct tcp_pcb *pcb, tcp_err_fn error)
+{
+    pcb->error = error;
+}
+void tcp_poll(struct tcp_pcb *pcb, tcp_poll_fn poll, u8_t interval)
+{
+    (void)interval;
+    pcb->poll = poll;
+}
+err_t tcp_output(struct tcp_pcb *pcb)
+{
+    (void)pcb;
+    return ERR_OK;
+}
+void tcp_recved(struct tcp_pcb *pcb, u16_t length)
+{
+    (void)pcb, (void)length;
+}
 
 err_t tcp_write(struct tcp_pcb *pcb, const void *data, u16_t length, u8_t flags)
 {
@@ -187,8 +308,8 @@ static void second_browser_asks(void)
 static void a_second_browser_waits_for_the_first_answer(void)
 {
     setup();
-    struct tcp_pcb *first  = connect_browser(0);
-    struct tcp_pcb *second = connect_browser(1);
+    struct tcp_pcb *first   = connect_browser(0);
+    struct tcp_pcb *second  = connect_browser(1);
     test_while_reading_wifi = second_browser_asks;
     CHECK(ask(first) == ERR_OK);
     CHECK(second->data == NULL); // page_out is the first one's

@@ -54,16 +54,16 @@ struct tcp_pcb {
     bool          aborted;
 };
 
-#define IP_ANY_TYPE                     ((const ip_addr_t *)0)
-#define ip_addr_get_ip4_u32(ip)         ((ip)->addr)
-#define ip4_addr_get_u32(ip)            ((ip)->addr)
-#define ip4_addr_set_u32(ip, value)     ((ip)->addr = (value))
-#define ip4_addr_netcmp(a, b, mask)     (((a)->addr & (mask)->addr) == ((b)->addr & (mask)->addr))
-#define netif_is_up(netif)              ((netif)->up)
-#define netif_ip4_addr(netif)           (&(netif)->address)
-#define netif_ip4_netmask(netif)        (&(netif)->netmask)
-#define tcp_sndqueuelen(pcb)            ((pcb)->data != 0 ? 1 : 0)
-#define tcp_nagle_disable(pcb)          ((void)(pcb))
+#define IP_ANY_TYPE                 ((const ip_addr_t *)0)
+#define ip_addr_get_ip4_u32(ip)     ((ip)->addr)
+#define ip4_addr_get_u32(ip)        ((ip)->addr)
+#define ip4_addr_set_u32(ip, value) ((ip)->addr = (value))
+#define ip4_addr_netcmp(a, b, mask) (((a)->addr & (mask)->addr) == ((b)->addr & (mask)->addr))
+#define netif_is_up(netif)          ((netif)->up)
+#define netif_ip4_addr(netif)       (&(netif)->address)
+#define netif_ip4_netmask(netif)    (&(netif)->netmask)
+#define tcp_sndqueuelen(pcb)        ((pcb)->data != 0 ? 1 : 0)
+#define tcp_nagle_disable(pcb)      ((void)(pcb))
 
 u16_t           pbuf_copy_partial(const struct pbuf *p, void *out, u16_t length, u16_t offset);
 u8_t            pbuf_free(struct pbuf *p);
