@@ -60,17 +60,7 @@ length, stall count, worst hold-up and cause.
 
 ## 4. What to do about a scan stutter
 
-A wired PC does not scan, so a network cable between the PC and the router avoids it. Otherwise, stop
-what scans in the background (a Wi-Fi manager, a tray applet or a script asking for the network list).
+A PC on a network cable isn't held up by scans. Otherwise turn on Network → "Hold off Wi-Fi scans while
+playing" (docs/wifi-quiet.md, also what Moonlight does), and keep the desktop's list of networks closed
+while playing: opening it scans.
 Blueteeth does not smooth or predict input: the held inputs are delivered as they arrive.
-
-## 5. What Moonlight does
-
-For comparison (from Moonlight's sources):
-
-- **Windows:** `enterLowLatencyMode()` asks the Wi-Fi driver for media streaming mode
-  (`WlanSetInterface` with `wlan_intf_opcode_media_streaming_mode`).
-- **Linux:** `enterLowLatencyMode()` does nothing.
-- **Android:** it takes a low-latency Wi-Fi lock.
-- It does no input smoothing; it only groups mouse, pen and scroll events that come within about
-  1 ms of each other.

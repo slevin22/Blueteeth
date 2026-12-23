@@ -15,6 +15,8 @@ On Linux, NetworkManager asks wpa_supplicant for this (`bgscan`). If it has seen
 than one access point it is `simple:30:-65:300`: every 5 minutes on a good signal, every 30 s on a
 weak one. A PC on a network cable doesn't have the problem.
 
+Stutters and their cause are shown in the window (docs/wifi-latency.md).
+
 ## What Moonlight does
 
 Read in its source, 2026-12-23:

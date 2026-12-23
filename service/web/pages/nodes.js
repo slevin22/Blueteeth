@@ -683,13 +683,16 @@ function removeSection(st, n) {
 }
 
 // A Wi-Fi node's last stutter, said in full, with its cause only when it is known (state `stutter`; nothing without one).
-function stutterSection(n) {
+function stutterSection(st, n) {
   const text = stutterParagraphs(n);
   if (!text) return null;
   return h('div', { class: 'wifibox', 'data-key': 'stutter-' + n.serial, 'aria-labelledby': 'stutter-h' },
     h('h3', { id: 'stutter-h', class: 'h3' }, 'Input delay'),
     notice(text[0], recentStutter(n, 600) ? 'warn' : 'info'),
-    h('p', { class: 'sm nomar' }, text[1]));
+    h('p', { class: 'sm nomar' }, text[1],
+      // This PC's own scans can be held off (wifi_quiet.rs); another server's are its own window's to say.
+      n.stutter.cause === 'wifi_scan' && !n.held_by && st.features?.quiet_wifi && st.wifi_quiet?.state === 'off'
+        ? [' Or turn on ', h('a', { class: 'link', href: '#/network' }, 'Network → “Hold off Wi-Fi scans while playing”'), '.'] : null));
 }
 
 export default function nodes({ route, chip }) {
@@ -714,7 +717,7 @@ export default function nodes({ route, chip }) {
       h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
     seenLine(sel) ? h('p', { class: 'sm muted nomar wrapany' }, offlineText(sel) + '. ', seenLine(sel), '.') : null,
-    stutterSection(sel),
+    stutterSection(st, sel),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.identity ? identitySection(st, sel) : null,
