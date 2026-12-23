@@ -110,6 +110,7 @@ set(M1_SOURCES
     src/radio.c
     src/report_log.c
     src/report_stats.c
+    src/storage.c
     src/switch2.c
 )
 
@@ -160,6 +161,7 @@ set(M4_SOURCES
     src/usb_descriptors.c
     src/usb_link.c
     src/wifi.c
+    src/wifi_store.c
     src/net_link.c
     src/net_kx.c
     src/key_slots.c
@@ -167,7 +169,6 @@ set(M4_SOURCES
     src/beacon.c
     src/ota.c
     src/ota_rules.c
-    src/storage.c
     src/fw_sign.c
     src/fw_image.c
     src/flash_bank.c

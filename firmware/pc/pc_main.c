@@ -40,6 +40,7 @@
 #include "pico/unique_id.h"
 #include "radio.h"
 #include "report_log.h"
+#include "storage.h"
 #if BLUETEETH_USB_LINK
 #include "pc_link.h"
 #endif
@@ -344,17 +345,14 @@ static void pc_print_stats(void)
 // "none", or an address like AA:BB:CC:DD:EE:FF.
 static void pc_set_shared_address(const char *text)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
     bd_addr_t address;
-    if (tlv == NULL) {
+    if (!storage_ready()) {
         return;
     }
     if (strcmp(text, "none") == 0) {
-        tlv->delete_tag(context, PC_SHARED_ADDRESS_TAG);
+        storage_delete(PC_SHARED_ADDRESS_TAG);
     } else if (sscanf_bd_addr(text, address)) {
-        tlv->store_tag(context, PC_SHARED_ADDRESS_TAG, address, BD_ADDR_LEN);
+        storage_set(PC_SHARED_ADDRESS_TAG, address, BD_ADDR_LEN);
     } else {
         printf("[pc] pc shared <AA:BB:CC:DD:EE:FF | none>\n");
         return;

@@ -13,10 +13,10 @@
 #include <string.h>
 
 #include "btstack.h"
-#include "btstack_tlv.h"
 #include "hid_classic.h"
 #include "hid_kind.h"
 #include "hid_le.h"
+#include "storage.h"
 #include "tunnel_msg.h"
 
 // =============================================================================
@@ -91,13 +91,6 @@ static node_settings_room_t node_settings_room_limits = {
 // Helpers
 // =============================================================================
 
-static const btstack_tlv_t *node_settings_tlv(void **context)
-{
-    const btstack_tlv_t *tlv = NULL;
-    btstack_tlv_get_instance(&tlv, context);
-    return tlv;
-}
-
 // Applies one value; false if out of range. Doesn't store.
 static bool node_settings_apply_room(uint8_t key, uint8_t value)
 {
@@ -141,62 +134,58 @@ static void node_settings_load(void)
     if (node_settings_loaded) {
         return;
     }
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = node_settings_tlv(&context);
-    if (tlv == NULL) {
+    if (!storage_ready()) {
         return;
     }
     node_settings_loaded = true;
     uint8_t value        = 0;
-    if (tlv->get_tag(context, NODE_SETTINGS_DEVICES_TAG, &value, 1) == 1 && value >= 1 &&
+    if (storage_get(NODE_SETTINGS_DEVICES_TAG, &value, 1) == 1 && value >= 1 &&
         value <= NODE_SETTINGS_MAX_DEVICES) {
         node_settings_devices = value;
     }
     // Firmware before 0.11.18 reads a stored Quiet (2) as out of range and
     // keeps its default, On.
-    if (tlv->get_tag(context, NODE_SETTINGS_LIGHT_TAG, &value, 1) == 1 &&
-        value <= TUNNEL_LIGHT_QUIET) {
+    if (storage_get(NODE_SETTINGS_LIGHT_TAG, &value, 1) == 1 && value <= TUNNEL_LIGHT_QUIET) {
         node_settings_light_mode = value;
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_KINDS_TAG, &value, 1) == 1 && value <= HID_KIND_ALL) {
+    if (storage_get(NODE_SETTINGS_KINDS_TAG, &value, 1) == 1 && value <= HID_KIND_ALL) {
         node_settings_kinds = value;
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_BOOTSEL_TAG, &value, 1) == 1 && value <= 1) {
+    if (storage_get(NODE_SETTINGS_BOOTSEL_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_bootsel_on = value == 1;
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_FIND_TAG, &value, 1) == 1 && value <= 1) {
+    if (storage_get(NODE_SETTINGS_FIND_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_find_on = value == 1;
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_PAGE_TAG, &value, 1) == 1 && value <= 1) {
+    if (storage_get(NODE_SETTINGS_PAGE_TAG, &value, 1) == 1 && value <= 1) {
         node_settings_page_on = value == 1;
     }
 #if BLUETEETH_LIGHT_HW
     uint8_t fitted[LIGHT_FITTED_LEN];
-    int     fitted_length = tlv->get_tag(context, NODE_SETTINGS_FITTED_TAG, fitted, sizeof fitted);
+    int     fitted_length = storage_get(NODE_SETTINGS_FITTED_TAG, fitted, sizeof fitted);
     if (fitted_length == LIGHT_FITTED_LEN) {
         light_fitted_from_bytes(fitted, LIGHT_FITTED_LEN, &node_settings_fitted);
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_LEVEL_TAG, &value, 1) == 1 && light_level_valid(value)) {
+    if (storage_get(NODE_SETTINGS_LEVEL_TAG, &value, 1) == 1 && light_level_valid(value)) {
         node_settings_level = value;
     }
 #endif
-    if (tlv->get_tag(context, NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
+    if (storage_get(NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
         node_settings_tx_dbm = tx_power_step((int8_t)value);
     }
     char room_name[TUNNEL_MAX_ROOM_NAME];
-    int  room_length = tlv->get_tag(context, NODE_SETTINGS_ROOM_NAME_TAG, (uint8_t *)room_name,
-                                    sizeof room_name);
+    int  room_length = storage_get(NODE_SETTINGS_ROOM_NAME_TAG, room_name, sizeof room_name);
     if (room_length > 0 && room_length <= TUNNEL_MAX_ROOM_NAME &&
         memchr(room_name, '\0', (size_t)room_length) == NULL) {
         memcpy(node_settings_room_text, room_name, (size_t)room_length);
         node_settings_room_text[room_length] = '\0';
     }
-    if (tlv->get_tag(context, NODE_SETTINGS_UNKNOWN_TAG, &value, 1) == 1 &&
+    if (storage_get(NODE_SETTINGS_UNKNOWN_TAG, &value, 1) == 1 &&
         value <= TUNNEL_UNKNOWN_DEVICES_ASK) {
         node_settings_unknown_mode = value;
     }
     uint8_t room[NODE_SETTINGS_ROOM_LEN];
-    if (tlv->get_tag(context, NODE_SETTINGS_ROOM_TAG, room, sizeof room) == (int)sizeof room) {
+    if (storage_get(NODE_SETTINGS_ROOM_TAG, room, sizeof room) == (int)sizeof room) {
         // Each checked as if it came from the service; a bad one keeps its default.
         for (uint8_t i = 0; i < NODE_SETTINGS_ROOM_LEN; i++) {
             node_settings_apply_room((uint8_t)(TUNNEL_SETTING_WEAK_BELOW + i), room[i]);
@@ -206,11 +195,7 @@ static void node_settings_load(void)
 
 static void node_settings_store(uint32_t tag, uint8_t value)
 {
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = node_settings_tlv(&context);
-    if (tlv != NULL) {
-        tlv->store_tag(context, tag, &value, 1);
-    }
+    storage_set(tag, &value, 1);
 }
 
 // =============================================================================
@@ -261,11 +246,7 @@ void node_settings_set_light_fitted(const light_fitted_t *fitted)
         return;
     }
     node_settings_fitted = *fitted;
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = node_settings_tlv(&context);
-    if (tlv != NULL) {
-        tlv->store_tag(context, NODE_SETTINGS_FITTED_TAG, wanted, sizeof wanted);
-    }
+    storage_set(NODE_SETTINGS_FITTED_TAG, wanted, sizeof wanted);
     printf("[settings] light fitted: kind %u\n", fitted->kind);
 }
 
@@ -414,14 +395,10 @@ bool node_settings_set_room_name(const char *name, uint8_t length)
     }
     memcpy(node_settings_room_text, name, length);
     node_settings_room_text[length] = '\0';
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = node_settings_tlv(&context);
-    if (tlv != NULL) {
-        if (length == 0) {
-            tlv->delete_tag(context, NODE_SETTINGS_ROOM_NAME_TAG);
-        } else {
-            tlv->store_tag(context, NODE_SETTINGS_ROOM_NAME_TAG, (const uint8_t *)name, length);
-        }
+    if (length == 0) {
+        storage_delete(NODE_SETTINGS_ROOM_NAME_TAG);
+    } else {
+        storage_set(NODE_SETTINGS_ROOM_NAME_TAG, name, length);
     }
     return true;
 }
@@ -493,11 +470,7 @@ bool node_settings_set_room(uint8_t key, uint8_t value)
             (uint8_t)node_settings_room_limits.handoff_below, node_settings_room_limits.handoff_s,
             node_settings_room_limits.cooldown_s,
         };
-        void                *context = NULL;
-        const btstack_tlv_t *tlv     = node_settings_tlv(&context);
-        if (tlv != NULL) {
-            tlv->store_tag(context, NODE_SETTINGS_ROOM_TAG, room, sizeof room);
-        }
+        storage_set(NODE_SETTINGS_ROOM_TAG, room, sizeof room);
         printf("[settings] room choosing: weak link below %d dBm (refuse %u s), handoff below %d "
                "dBm for %u s (cooldown %u s)\n",
                node_settings_room_limits.weak_below, (unsigned)node_settings_room_limits.refuse_s,

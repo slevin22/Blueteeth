@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "btstack_tlv.h"
+#include "storage.h"
 #include "tunnel_node.h"
 
 // =============================================================================
@@ -126,11 +126,15 @@ static switch2_seen_t switch2_seen[SWITCH2_MAX_SEEN];
 static bd_addr_t switch2_known[SWITCH2_MAX_SEEN];
 static int       switch2_known_count = -1; // -1: not loaded yet
 
-static const btstack_tlv_t *switch2_tlv(void **context)
+// Stores the list as it is now; an empty one isn't kept.
+static void switch2_known_store(void)
 {
-    const btstack_tlv_t *tlv = NULL;
-    btstack_tlv_get_instance(&tlv, context);
-    return tlv;
+    if (switch2_known_count > 0) {
+        storage_set(SWITCH2_KNOWN_TAG, switch2_known,
+                    (uint32_t)(switch2_known_count * BD_ADDR_LEN));
+    } else {
+        storage_delete(SWITCH2_KNOWN_TAG);
+    }
 }
 
 static void switch2_known_load(void)
@@ -138,10 +142,7 @@ static void switch2_known_load(void)
     if (switch2_known_count >= 0) {
         return;
     }
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = switch2_tlv(&context);
-    int size = tlv == NULL ? 0 : tlv->get_tag(context, SWITCH2_KNOWN_TAG, (uint8_t *)switch2_known,
-                                              sizeof switch2_known);
+    int size            = storage_get(SWITCH2_KNOWN_TAG, switch2_known, sizeof switch2_known);
     switch2_known_count = size > 0 ? size / BD_ADDR_LEN : 0;
 }
 
@@ -167,12 +168,7 @@ static void switch2_remember(const bd_addr_t address)
         switch2_known_count--;
     }
     memcpy(switch2_known[switch2_known_count++], address, BD_ADDR_LEN);
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = switch2_tlv(&context);
-    if (tlv != NULL) {
-        tlv->store_tag(context, SWITCH2_KNOWN_TAG, (const uint8_t *)switch2_known,
-                       (uint32_t)(switch2_known_count * BD_ADDR_LEN));
-    }
+    switch2_known_store();
 }
 static int            switch2_seen_next; // oldest entry, replaced when full
 static switch2_link_t switch2_links[SWITCH2_MAX_LINKS];
@@ -520,12 +516,8 @@ void switch2_disconnected(hci_con_handle_t handle, uint8_t reason)
 
 void switch2_forget_all(void)
 {
-    void                *context = NULL;
-    const btstack_tlv_t *tlv     = switch2_tlv(&context);
-    if (tlv != NULL) {
-        tlv->delete_tag(context, SWITCH2_KNOWN_TAG);
-    }
     switch2_known_count = 0;
+    switch2_known_store();
 }
 
 bool switch2_forget(const bd_addr_t address)
@@ -544,16 +536,7 @@ bool switch2_forget(const bd_addr_t address)
         memmove(switch2_known[i], switch2_known[i + 1],
                 (size_t)(switch2_known_count - i - 1) * BD_ADDR_LEN);
         switch2_known_count--;
-        void                *context = NULL;
-        const btstack_tlv_t *tlv     = switch2_tlv(&context);
-        if (tlv != NULL) {
-            if (switch2_known_count == 0) {
-                tlv->delete_tag(context, SWITCH2_KNOWN_TAG);
-            } else {
-                tlv->store_tag(context, SWITCH2_KNOWN_TAG, (const uint8_t *)switch2_known,
-                               (uint32_t)(switch2_known_count * BD_ADDR_LEN));
-            }
-        }
+        switch2_known_store();
         found = true;
         break;
     }

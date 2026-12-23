@@ -100,6 +100,7 @@ set(SHARED_SOURCES
     ${SHARED}/radio.c
     ${SHARED}/report_log.c
     ${SHARED}/report_stats.c
+    ${SHARED}/storage.c
     ${SHARED}/switch2.c)
 
 set(PC_SOURCES

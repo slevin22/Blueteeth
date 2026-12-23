@@ -17,7 +17,6 @@
 #include <string.h>
 
 #include "btstack.h"
-#include "btstack_tlv.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
@@ -27,30 +26,19 @@
 #include "node_page.h"
 #include "pico/cyw43_arch.h"
 #include "tunnel_node.h"
+#include "wifi_store.h"
 
 // =============================================================================
 // Constants
 // =============================================================================
 
 enum {
-    WIFI_MAX_SSID        = 32,
-    WIFI_MAX_PASSWORD    = 63,
     WIFI_CHECK_MS        = 1000,
     WIFI_RETRY_MS        = 3000,  // after a failure (the Pico waits 10 s; joins are quicker here)
     WIFI_JOIN_TIMEOUT_MS = 30000,
     WIFI_SETUP_AFTER_MS  = 3 * 60 * 1000,
     WIFI_RECORDS         = 40,
 };
-
-// The Pico's tag ("Roam WiFi"), so the stored layout is the same.
-#define WIFI_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'I' << 8) | 'F')
-
-typedef struct {
-    uint8_t ssid_length;
-    uint8_t password_length;
-    char    ssid[WIFI_MAX_SSID];
-    char    password[WIFI_MAX_PASSWORD];
-} wifi_network_t;
 
 // =============================================================================
 // State
@@ -82,19 +70,6 @@ static int                    wifi_seen_count;
 // =============================================================================
 // Helpers
 // =============================================================================
-
-static bool wifi_load(wifi_network_t *network)
-{
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL) {
-        return false;
-    }
-    int size = tlv->get_tag(context, WIFI_TAG, (uint8_t *)network, sizeof *network);
-    return size == (int)sizeof *network && network->ssid_length > 0 &&
-           network->ssid_length <= WIFI_MAX_SSID && network->password_length <= WIFI_MAX_PASSWORD;
-}
 
 static const char *wifi_status_text(int status)
 {
@@ -151,7 +126,7 @@ static void wifi_leave(void)
 static void wifi_join(void)
 {
     wifi_network_t network;
-    if (!wifi_load(&network)) {
+    if (!wifi_store_load(&network)) {
         wifi_configured = false;
         return;
     }
@@ -370,25 +345,7 @@ void wifi_init(void)
 
 bool wifi_set(const char *ssid, const char *password)
 {
-    size_t ssid_length     = strlen(ssid);
-    size_t password_length = strlen(password);
-    if (ssid_length == 0 || ssid_length > WIFI_MAX_SSID || password_length > WIFI_MAX_PASSWORD ||
-        (password_length > 0 && password_length < 8)) {
-        return false;
-    }
-    wifi_network_t network;
-    memset(&network, 0, sizeof network);
-    network.ssid_length     = (uint8_t)ssid_length;
-    network.password_length = (uint8_t)password_length;
-    memcpy(network.ssid, ssid, ssid_length);
-    memcpy(network.password, password, password_length);
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    bool stored = tlv != NULL &&
-                  tlv->store_tag(context, WIFI_TAG, (const uint8_t *)&network, sizeof network) == 0;
-    memset(&network, 0, sizeof network);
-    if (!stored) {
+    if (!wifi_store_save(ssid, password)) {
         return false;
     }
     wifi_leave();
@@ -414,12 +371,7 @@ void wifi_debug_rejoin(void)
 
 void wifi_forget(void)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL) {
-        tlv->delete_tag(context, WIFI_TAG);
-    }
+    wifi_store_forget();
     wifi_leave();
     wifi_configured  = false;
     wifi_last_status = CYW43_LINK_DOWN;

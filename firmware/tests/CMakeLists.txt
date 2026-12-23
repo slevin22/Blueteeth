@@ -214,6 +214,7 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
         ${FIRMWARE_SRC}/node_settings.c
         ${FIRMWARE_SRC}/pairing.c
         ${FIRMWARE_SRC}/room.c
+        ${FIRMWARE_SRC}/storage.c
         ${FIRMWARE_SRC}/switch2.c
         ${FIRMWARE_SRC}/tunnel_msg.c)
     target_include_directories(test_bluetooth PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
@@ -235,7 +236,7 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
     # The PC node's change of the adapter's address, with the radio switched
     # off in the middle of it.
     add_executable(test_pc_address test_pc_address.c fake_btstack.c ${BTSTACK_PARTS}
-        ${FIRMWARE_SRC}/../pc/pc_address.c)
+        ${FIRMWARE_SRC}/../pc/pc_address.c ${FIRMWARE_SRC}/storage.c)
     target_include_directories(test_pc_address PRIVATE ${FIRMWARE_SRC} ${FIRMWARE_SRC}/../pc
         ${CMAKE_CURRENT_LIST_DIR})
     target_include_directories(test_pc_address SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES}
@@ -243,6 +244,15 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
     target_compile_options(test_pc_address PRIVATE ${TEST_WARNINGS})
     target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC)
     add_test(NAME pc_address COMMAND test_pc_address WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # The tags in BTstack's store, and the Wi-Fi network in one of them.
+    add_executable(test_storage test_storage.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/storage.c ${FIRMWARE_SRC}/wifi_store.c)
+    target_include_directories(test_storage PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_storage SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_storage PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_storage PRIVATE ENABLE_BLE ENABLE_CLASSIC)
+    add_test(NAME storage COMMAND test_storage)
 
     # The update rules on both platforms' code (stubs/ota: the Pico SDK's and
     # ESP-IDF's calls), with signatures made by the test.

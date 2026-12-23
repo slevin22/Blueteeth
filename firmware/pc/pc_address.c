@@ -13,11 +13,11 @@
 
 #include "btstack.h"
 #include "btstack_chipset_realtek.h"
-#include "btstack_tlv.h"
 #include "identity.h"
 #include "pc_os.h"
 #include "pc_storage.h"
 #include "radio.h"
+#include "storage.h"
 #if defined(BLUETEETH_USB_LINK) && BLUETEETH_USB_LINK
 #include "tunnel_node.h"
 #endif
@@ -75,20 +75,12 @@ static btstack_packet_callback_registration_t pc_address_events;
 
 static bool pc_address_tag_get(uint8_t address[BD_ADDR_LEN])
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    return tlv != NULL && tlv->get_tag(context, PC_ADDRESS_OWN_TAG, address, BD_ADDR_LEN) == BD_ADDR_LEN;
+    return storage_get(PC_ADDRESS_OWN_TAG, address, BD_ADDR_LEN) == BD_ADDR_LEN;
 }
 
 static void pc_address_tag_put(const uint8_t address[BD_ADDR_LEN])
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL) {
-        tlv->store_tag(context, PC_ADDRESS_OWN_TAG, address, BD_ADDR_LEN);
-    }
+    storage_set(PC_ADDRESS_OWN_TAG, address, BD_ADDR_LEN);
 }
 
 // Reads the stock settings, sets (or adds) the address entry, and writes the copy. The address is stored the way

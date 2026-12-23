@@ -13,22 +13,21 @@
 #include <string.h>
 
 #include "btstack.h"
-#include "btstack_tlv.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
 #include "node_page.h"
 #include "pico/cyw43_arch.h"
+#include "storage.h"
 #include "tunnel_node.h"
+#include "wifi_store.h"
 
 // =============================================================================
 // Constants
 // =============================================================================
 
 enum {
-    WIFI_MAX_SSID     = 32,
-    WIFI_MAX_PASSWORD = 63,
-    WIFI_CHECK_MS     = 1000,  // how often the link state is looked at
-    WIFI_RETRY_MS     = 10000, // wait after a failed join before trying again
+    WIFI_CHECK_MS = 1000,  // how often the link state is looked at
+    WIFI_RETRY_MS = 10000, // wait after a failed join before trying again
     // A join that hasn't finished (joined and got an address) by then is
     // given up and started again: the driver can sit in "joining" for ever,
     // seen after an update restart (0.11.1), and only failures were retried.
@@ -38,24 +37,10 @@ enum {
     WIFI_SETUP_AFTER_MS = 3 * 60 * 1000,
 };
 
-// Our TLV tag for the stored network ("Roam WiFi").
-#define WIFI_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'I' << 8) | 'F')
 // The security mode that last joined the stored network ("Roam WiFi Auth
 // Mode"), one byte: tried first, so a restart doesn't spend 10 s or more on
 // each wrong mode (an update on trial must reach the service in time).
 #define WIFI_MODE_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'A' << 8) | 'M')
-
-// =============================================================================
-// Types
-// =============================================================================
-
-// As stored in flash: lengths first, then text without terminators.
-typedef struct {
-    uint8_t ssid_length;
-    uint8_t password_length;
-    char    ssid[WIFI_MAX_SSID];
-    char    password[WIFI_MAX_PASSWORD];
-} wifi_network_t;
 
 // =============================================================================
 // State
@@ -100,12 +85,9 @@ static void wifi_mode_load(void)
     if (wifi_auth_loaded) {
         return;
     }
-    wifi_auth_loaded         = true;
-    const btstack_tlv_t *tlv = NULL;
-    void *context            = NULL;
-    uint8_t mode             = 0;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL && tlv->get_tag(context, WIFI_MODE_TAG, &mode, 1) == 1 && mode < WIFI_AUTH_COUNT) {
+    wifi_auth_loaded = true;
+    uint8_t mode     = 0;
+    if (storage_get(WIFI_MODE_TAG, &mode, 1) == 1 && mode < WIFI_AUTH_COUNT) {
         wifi_auth_first = mode;
     }
 }
@@ -116,39 +98,16 @@ static void wifi_mode_store(int index)
     if (index == wifi_auth_first) {
         return;
     }
-    wifi_auth_first          = index;
-    const btstack_tlv_t *tlv = NULL;
-    void *context            = NULL;
-    uint8_t mode             = (uint8_t)index;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL) {
-        tlv->store_tag(context, WIFI_MODE_TAG, &mode, 1);
-    }
+    wifi_auth_first = index;
+    uint8_t mode    = (uint8_t)index;
+    storage_set(WIFI_MODE_TAG, &mode, 1);
 }
 
 static void wifi_mode_forget(void)
 {
-    wifi_auth_first          = 0;
-    wifi_auth_loaded         = true;
-    const btstack_tlv_t *tlv = NULL;
-    void *context            = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL) {
-        tlv->delete_tag(context, WIFI_MODE_TAG);
-    }
-}
-
-static bool wifi_load(wifi_network_t *network)
-{
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL) {
-        return false;
-    }
-    int size = tlv->get_tag(context, WIFI_TAG, (uint8_t *)network, sizeof *network);
-    return size == (int)sizeof *network && network->ssid_length > 0 &&
-           network->ssid_length <= WIFI_MAX_SSID && network->password_length <= WIFI_MAX_PASSWORD;
+    wifi_auth_first  = 0;
+    wifi_auth_loaded = true;
+    storage_delete(WIFI_MODE_TAG);
 }
 
 static const char *wifi_status_text(int status)
@@ -177,7 +136,7 @@ static const char *wifi_status_text(int status)
 static void wifi_join(void)
 {
     wifi_network_t network;
-    if (!wifi_load(&network)) {
+    if (!wifi_store_load(&network)) {
         wifi_configured = false;
         return;
     }
@@ -346,26 +305,7 @@ void wifi_init(void)
 
 bool wifi_set(const char *ssid, const char *password)
 {
-    size_t ssid_length     = strlen(ssid);
-    size_t password_length = strlen(password);
-    if (ssid_length == 0 || ssid_length > WIFI_MAX_SSID || password_length > WIFI_MAX_PASSWORD ||
-        (password_length > 0 && password_length < 8)) {
-        return false;
-    }
-    wifi_network_t network;
-    memset(&network, 0, sizeof network);
-    network.ssid_length     = (uint8_t)ssid_length;
-    network.password_length = (uint8_t)password_length;
-    memcpy(network.ssid, ssid, ssid_length);
-    memcpy(network.password, password, password_length);
-
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    bool stored = tlv != NULL &&
-                  tlv->store_tag(context, WIFI_TAG, (const uint8_t *)&network, sizeof network) == 0;
-    memset(&network, 0, sizeof network);
-    if (!stored) {
+    if (!wifi_store_save(ssid, password)) {
         return false;
     }
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
@@ -384,14 +324,9 @@ bool wifi_debug_set_mode(int index)
         return false;
     }
     wifi_mode_load();
-    wifi_auth_first          = -1; // so the store below always writes
-    const btstack_tlv_t *tlv = NULL;
-    void *context            = NULL;
-    uint8_t mode             = (uint8_t)index;
-    btstack_tlv_get_instance(&tlv, &context);
-    bool ok         = tlv != NULL && tlv->store_tag(context, WIFI_MODE_TAG, &mode, 1) == 0;
     wifi_auth_first = index;
-    return ok;
+    uint8_t mode    = (uint8_t)index;
+    return storage_set(WIFI_MODE_TAG, &mode, 1);
 }
 
 void wifi_debug_rejoin(void)
@@ -404,12 +339,7 @@ void wifi_debug_rejoin(void)
 
 void wifi_forget(void)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL) {
-        tlv->delete_tag(context, WIFI_TAG);
-    }
+    wifi_store_forget();
     wifi_mode_forget();
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_configured  = false;

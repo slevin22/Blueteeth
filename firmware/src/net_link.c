@@ -15,7 +15,6 @@
 #include "btstack.h"
 #include "fw_signing_key.h"
 #include "key_slots.h"
-#include "btstack_tlv.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
@@ -28,6 +27,7 @@
 #include "pico/unique_id.h"
 #include "node_settings.h"
 #include "rx_buffer.h"
+#include "storage.h"
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 #include "tunnel_node.h"
@@ -203,12 +203,9 @@ static void net_set_state(net_state_t state)
 // Stores one slot's record. False if flash refused it.
 static bool net_store_slot(uint8_t slot, const key_slot_t *record)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
     uint8_t data[KEY_SLOT_RECORD_SIZE];
     key_slot_encode(record, data);
-    bool ok = tlv != NULL && tlv->store_tag(context, NET_SLOT_TAG(slot), data, sizeof data) == 0;
+    bool ok = storage_set(NET_SLOT_TAG(slot), data, sizeof data);
     net_kx_wipe(data, sizeof data);
     return ok;
 }
@@ -217,25 +214,21 @@ static bool net_store_slot(uint8_t slot, const key_slot_t *record)
 // in NET_TAG only: it becomes slot 0, with the built-in signing key (§20).
 static bool net_load(void)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
     key_slots_init(&net_slots);
-    if (tlv == NULL) {
+    if (!storage_ready()) {
         return false;
     }
     uint8_t data[KEY_SLOT_RECORD_SIZE];
     bool    any_record = false;
     for (uint8_t i = 0; i < KEY_SLOTS; i++) {
-        int length = tlv->get_tag(context, NET_SLOT_TAG(i), data, sizeof data);
+        int length = storage_get(NET_SLOT_TAG(i), data, sizeof data);
         any_record = any_record || length > 0;
         if (length > 0 && !key_slot_decode(data, (size_t)length, &net_slots.slot[i])) {
             printf("[net] slot %u: record doesn't parse; read as empty\n", i);
         }
     }
     net_kx_wipe(data, sizeof data);
-    bool have_address =
-        tlv->get_tag(context, NET_TAG, net_setup, sizeof net_setup) == (int)sizeof net_setup;
+    bool have_address = storage_get(NET_TAG, net_setup, sizeof net_setup) == (int)sizeof net_setup;
     // Once only: with any slot's record there, even a disabled one's, the old
     // key was moved before, and may have been replaced or disabled since.
     if (have_address && !any_record && key_slots_never_used(&net_slots)) {
@@ -717,13 +710,9 @@ static bool net_looking(void)
 
 static void net_load_replay(void)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    uint8_t              stored[NET_REPLAY_SIZE];
+    uint8_t stored[NET_REPLAY_SIZE];
     memset(&net_replay, 0, sizeof net_replay);
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv != NULL && tlv->get_tag(context, NET_REPLAY_TAG, stored, sizeof stored) ==
-                           (int)sizeof stored) {
+    if (storage_get(NET_REPLAY_TAG, stored, sizeof stored) == (int)sizeof stored) {
         net_replay.any       = true;
         net_replay.timestamp = (uint32_t)stored[0] | ((uint32_t)stored[1] << 8) |
                                ((uint32_t)stored[2] << 16) | ((uint32_t)stored[3] << 24);
@@ -747,18 +736,13 @@ static void net_store_move(void)
         replay[i] = (uint8_t)(net_replay.timestamp >> (8 * i));
     }
     memcpy(&replay[4], net_replay.nonce, BEACON_NONCE_SIZE);
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
     // The record of a node set up before key slots also holds its old key:
     // kept, so older firmware still finds it (§20).
     uint8_t record[NET_SETUP_SIZE] = {0};
-    if (tlv != NULL) {
-        tlv->get_tag(context, NET_TAG, record, sizeof record);
-    }
+    storage_get(NET_TAG, record, sizeof record);
     memcpy(&record[NET_KEY_SIZE], &net_setup[NET_KEY_SIZE], NET_SETUP_SIZE - NET_KEY_SIZE);
-    if (tlv == NULL || tlv->store_tag(context, NET_TAG, record, sizeof record) != 0 ||
-        tlv->store_tag(context, NET_REPLAY_TAG, replay, sizeof replay) != 0) {
+    if (!storage_set(NET_TAG, record, sizeof record) ||
+        !storage_set(NET_REPLAY_TAG, replay, sizeof replay)) {
         printf("[net] can't store the service's new address (used until restart)\n");
     }
     net_kx_wipe(record, sizeof record);
@@ -962,14 +946,10 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     bool       ok    = key_slots_plan_set(&net_slots, KEY_SLOT_BY_USB, set, sizeof set, &planned,
                                           &which) == KEY_SLOT_DONE;
     net_kx_wipe(set, sizeof set);
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
     // The address record keeps no key (zeros where the old key was).
     uint8_t address[NET_SETUP_SIZE] = {0};
     memcpy(&address[NET_KEY_SIZE], &payload[NET_KEY_SIZE], NET_SETUP_SIZE - NET_KEY_SIZE);
-    if (!ok || tlv == NULL || !net_store_slot(which, &planned) ||
-        tlv->store_tag(context, NET_TAG, address, sizeof address) != 0) {
+    if (!ok || !net_store_slot(which, &planned) || !storage_set(NET_TAG, address, sizeof address)) {
         net_kx_wipe(&planned, sizeof planned);
         return false;
     }
@@ -979,7 +959,7 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     printf("[net] set up over USB: key slot %u, service %u.%u.%u.%u\n", which, address[NET_KEY_SIZE],
            address[NET_KEY_SIZE + 1], address[NET_KEY_SIZE + 2], address[NET_KEY_SIZE + 3]);
     // A new setup forgets beacons: the next service's clock may be behind.
-    tlv->delete_tag(context, NET_REPLAY_TAG);
+    storage_delete(NET_REPLAY_TAG);
     memset(&net_replay, 0, sizeof net_replay);
     net_store_due = false;
     net_close(NULL); // a new key: any old connection is stale

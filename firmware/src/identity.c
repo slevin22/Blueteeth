@@ -13,8 +13,8 @@
 #include <string.h>
 
 #include "btstack.h"
-#include "btstack_tlv.h"
 #include "pico/cyw43_arch.h"
+#include "storage.h"
 
 // =============================================================================
 // Constants
@@ -39,24 +39,7 @@
 
 static bool identity_get_tag(uint32_t tag, uint8_t *buffer, uint32_t size)
 {
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL) {
-        return false;
-    }
-    return tlv->get_tag(context, tag, buffer, size) == (int)size;
-}
-
-static bool identity_store_tag(uint32_t tag, const uint8_t *data, uint32_t size)
-{
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL) {
-        return false;
-    }
-    return tlv->store_tag(context, tag, data, size) == 0;
+    return storage_get(tag, buffer, size) == (int)size;
 }
 
 static bool identity_stored_address(bd_addr_t out)
@@ -142,9 +125,9 @@ bool identity_export(bond_identity_t *out)
 
 bool identity_import(const bond_identity_t *identity)
 {
-    return identity_store_tag(IDENTITY_TAG_SM_IR, identity->ir, BOND_TEXT_KEY_LEN) &&
-           identity_store_tag(IDENTITY_TAG_SM_ER, identity->er, BOND_TEXT_KEY_LEN) &&
-           identity_store_tag(IDENTITY_TAG_ADDRESS, identity->address, BD_ADDR_LEN);
+    return storage_set(IDENTITY_TAG_SM_IR, identity->ir, BOND_TEXT_KEY_LEN) &&
+           storage_set(IDENTITY_TAG_SM_ER, identity->er, BOND_TEXT_KEY_LEN) &&
+           storage_set(IDENTITY_TAG_ADDRESS, identity->address, BD_ADDR_LEN);
 }
 
 void identity_print_status(void)
