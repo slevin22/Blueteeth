@@ -1,7 +1,7 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode } from '../api.js';
-import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
-import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort } from '../wifi.js';
+import { h, mark, notice, num, triIcon, group, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
+import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, delayText, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -79,7 +79,10 @@ function card(st, n, sel) {
   const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' device slots in use' : offlineText(n);
   const kv = [
     ['Firmware', n.firmware ? (old ? n.firmware + ' ▲ older' : n.firmware) : '—', old ? 'changed' : ''],
-    [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
+    // The delay of the last minute; a node an older server holds has no such figures, and shows its round trip as before.
+    n.delay !== undefined
+      ? ['Delay', n.plugged_in ? delayText(n) : '—', 'wrapany', delayTitle(n)]
+      : [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
   ];
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push([id.shared === false ? 'Own address' : 'Bluetooth', id.address, id.shared === false ? 'changed' : '']);
@@ -96,7 +99,8 @@ function card(st, n, sel) {
     h('span', { class: 'sm muted' }, text),
     seenShort(n) ? h('span', { class: 'sm muted wrapany' }, seenShort(n)) : null,
     st.features?.wifi_setup && !isSoftware(n) ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
-    h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])),
+    h('span', { class: 'kvs' }, kv.map(([k, v, c, t]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + (c || ''), title: t || null }, v)])),
+    recentStutter(n, 600) ? h('span', { class: 'sm warnv inl' }, triIcon(12), stutterShort(n.stutter)) : null,
     st.features?.ota ? cardUpdate(st, n) : null,
     id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own address: not the shared Bluetooth address') : null);
 }
@@ -678,6 +682,16 @@ function removeSection(st, n) {
     saved?.state === 'error' ? h('p', { class: 'sm bad', role: 'alert' }, saved.msg) : null);
 }
 
+// A Wi-Fi node's last stutter, said in full, with its cause only when it is known (state `stutter`; nothing without one).
+function stutterSection(n) {
+  const text = stutterParagraphs(n);
+  if (!text) return null;
+  return h('div', { class: 'wifibox', 'data-key': 'stutter-' + n.serial, 'aria-labelledby': 'stutter-h' },
+    h('h3', { id: 'stutter-h', class: 'h3' }, 'Input delay'),
+    notice(text[0], recentStutter(n, 600) ? 'warn' : 'info'),
+    h('p', { class: 'sm nomar' }, text[1]));
+}
+
 export default function nodes({ route, chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
@@ -700,6 +714,7 @@ export default function nodes({ route, chip }) {
       h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
     seenLine(sel) ? h('p', { class: 'sm muted nomar wrapany' }, offlineText(sel) + '. ', seenLine(sel), '.') : null,
+    stutterSection(sel),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.identity ? identitySection(st, sel) : null,

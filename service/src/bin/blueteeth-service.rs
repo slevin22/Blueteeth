@@ -103,6 +103,7 @@ use blueteeth::quick_switch::{pad_held, release_reports, Held as HeldButtons, Wa
 use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing::{self, SLOTS_FIRMWARE};
+use blueteeth::stall::{self, Cause};
 use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::child;
 use blueteeth::tunnel::identity::IDENTITY_FILE;
@@ -120,6 +121,7 @@ use blueteeth::web::reconnect::can_drop;
 use blueteeth::web::serial_flash::Probe;
 use blueteeth::web::settings::{self, Config};
 use blueteeth::web::{http, token, Shared};
+use blueteeth::wifi_scan::{ScanSource, SystemScans};
 use log::{debug, error, info, trace, warn};
 
 // =============================================================================
@@ -154,6 +156,10 @@ const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
 
 /// How often devices in their grace period are checked for running out.
 const GRACE_CHECK: Duration = Duration::from_millis(250);
+
+/// How often the nodes' stutters are checked for ending or needing a look
+/// into their cause.
+const STALL_CHECK: Duration = Duration::from_secs(1);
 
 /// How often virtual devices waiting to be attached are checked.
 const ATTACH_CHECK: Duration = Duration::from_millis(50);
@@ -669,6 +675,35 @@ fn resume(
         parked.dev
     );
     Ok(((handle.clone(), converter), held))
+}
+
+/// Finds out, once per stutter of a Wi-Fi node's input, whether this PC's
+/// own Wi-Fi was scanning, and logs one line per stutter. Runs for the life
+/// of the service, off every node's thread: asking can take a few seconds.
+fn watch_stutters(shared: &Shared, source: &dyn ScanSource) {
+    loop {
+        thread::sleep(STALL_CHECK);
+        let due = shared.model().stall_poll(Instant::now());
+        for (node, poll) in due {
+            let mut report = poll.report;
+            if let Some(request) = poll.lookup {
+                let result = stall::resolve(source, &request, request.made.elapsed());
+                report = shared.model().stall_answer(&node, &request, result);
+            }
+            if let Some(report) = report {
+                info!(
+                    "node {node}: input stuttered for {:.1} s ({} stalls, worst hold-up {} ms); cause: {}",
+                    report.length.as_secs_f64(),
+                    report.stalls,
+                    report.worst_us / 1000,
+                    match report.cause {
+                        Cause::WifiScan => "this PC's Wi-Fi was scanning",
+                        Cause::Unknown => "not known",
+                    }
+                );
+            }
+        }
+    }
 }
 
 /// Releases the devices whose grace period is over. Runs for the life of
@@ -2220,10 +2255,14 @@ fn run_session(
             }
             Ok(Message::InputReport { dev, report }) if routing.devices.contains_key(&dev) => {
                 routing.forward(options, dev, Message::InputReport { dev, report });
+                // Its delay from the node to here, though it plays elsewhere.
+                let tunnel = lock_sync(&sync)
+                    .to_host(frame.timestamp)
+                    .map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
                 options
                     .shared
                     .model()
-                    .input_report(node, dev, Instant::now(), None, None);
+                    .input_report(node, dev, Instant::now(), tunnel, None);
             }
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
@@ -2325,6 +2364,9 @@ fn run_session(
                 }
                 if let Some(rtt) = sync.best_round_trip() {
                     model.node_round_trip(node, rtt);
+                }
+                if let Some(rtt) = sync.last_round_trip() {
+                    model.node_check(node, Instant::now(), rtt);
                 }
             }
             Ok(Message::Log { level, text }) => match level {
@@ -3526,6 +3568,8 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
 
     let reaping = (server.clone(), options.clone());
     thread::spawn(move || reap_grace(&reaping.0, &reaping.1));
+    let watching = shared.clone();
+    thread::spawn(move || watch_stutters(&watching, &SystemScans));
     let attaching = (options.attach.clone(), shared.clone());
     thread::spawn(move || run_attacher(&attaching.0, &attaching.1));
     let unplugging = (server.clone(), options.attach.clone());

@@ -1,5 +1,5 @@
 import { store } from '../api.js';
-import { offlineText } from '../wifi.js';
+import { offlineText, recentStutter, stutterShort } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
 import { h, s, checkIcon, triIcon, notice, updateNotice, mark, hhmm, dbm, devLabel, visibleDevices, slotOf, liveSlots, weakPct, nodeName, realNodes } from '../dom.js';
 
@@ -49,7 +49,9 @@ function nodeColumn(st, n, devs, weakDbm) {
           // Over Settings' latency warning (network.latency_warn_ms).
           n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,
           // Clusters: a node another server holds.
-          n.held_by ? ' · held by ' + n.held_by.name : null)),
+          n.held_by ? ' · held by ' + n.held_by.name : null),
+        // A stutter in the last 10 minutes (state `stutter`); the Nodes page has the whole account.
+        recentStutter(n, 600) ? h('div', { class: 'sm warnv inl' }, triIcon(12), stutterShort(n.stutter)) : null),
       st.features?.node_bluetooth && bluetoothInfo(n).off ? h('span', { class: 'pill btbadge' }, 'Bluetooth off') : null),
     h('div', { class: 'stack6' },
       mine.map((d) => deviceRow(st, d, weakDbm)),

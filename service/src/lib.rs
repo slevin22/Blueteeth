@@ -9,6 +9,9 @@
 //! - [`demo_devices`]: the M2 spike's circle mouse and Xbox 360 pad.
 //! - [`tunnel`]: the protocol between the service and the nodes.
 //! - [`latency`]: report latency from Bluetooth to the host (M3b).
+//! - [`stall`]: the delay of a node's inputs over the last minute, and
+//!   stutters of a Wi-Fi node.
+//! - [`wifi_scan`]: when this PC's own Wi-Fi last scanned (a cause of stutter).
 //! - [`mqtt`]: MQTT control with Home Assistant discovery.
 //! - [`passthrough`]: a Bluetooth HID device presented as a USB HID device.
 //! - [`hex`]: bytes and Bluetooth addresses as text.
@@ -74,11 +77,13 @@ pub mod server;
 pub mod setup;
 pub mod share;
 pub mod signing;
+pub mod stall;
 pub mod tls_client;
 pub mod tunnel;
 pub mod updates;
 pub mod usbip;
 pub mod web;
 pub mod wifi_quiet;
+pub mod wifi_scan;
 pub mod winservice;
 pub mod xbox360;

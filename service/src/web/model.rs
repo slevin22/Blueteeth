@@ -26,6 +26,9 @@ pub use crate::hex::address_text;
 use crate::players::{PinnedAway, Rules, SlotTable};
 use crate::profile::switch::gen2;
 use crate::profile::xbox360_option;
+use crate::stall::{
+    Cause, DelayWindow, LookupRequest, LookupResult, Poll, SpellReport, StallTracker,
+};
 use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
 use crate::xbox360::{self, button};
 
@@ -201,6 +204,13 @@ pub struct NodeState {
     pub dropped: u64,
     /// Best recent round trip, µs.
     pub round_trip_us: Option<u64>,
+    /// The delay of each input from this node to this PC, last minute.
+    pub delay: DelayWindow,
+    /// The round trips of its periodic `PING`s, last minute: what the delay
+    /// shows while no input comes.
+    pub checks: DelayWindow,
+    /// Stalls and stutters of its inputs (Wi-Fi nodes only).
+    pub stalls: StallTracker,
     /// Its device indexes and their addresses.
     pub devs: BTreeMap<u8, String>,
     /// Whether its Bluetooth is on, from its last `BLUETOOTH_STATE`.
@@ -364,6 +374,9 @@ impl NodeState {
             frames: Rate::default(),
             dropped: 0,
             round_trip_us: None,
+            delay: DelayWindow::default(),
+            checks: DelayWindow::default(),
+            stalls: StallTracker::default(),
             devs: BTreeMap::new(),
             bluetooth: None,
             bluetooth_refused: false,
@@ -690,6 +703,53 @@ impl Model {
         self.node_mut(serial).round_trip_us = Some(micros);
     }
 
+    /// A node's periodic `PING` was answered after `micros` (µs, at
+    /// `now`); kept for the delay shown while no input comes.
+    pub fn node_check(&mut self, serial: &str, now: Instant, micros: u64) {
+        let micros = i64::try_from(micros).unwrap_or(i64::MAX);
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) {
+            node.checks.add(now, micros);
+        }
+    }
+
+    /// An input of a node reached this PC `micros` after the node had it.
+    /// Kept for the node's delay figures; a Wi-Fi node's is also judged for
+    /// stalls (USB nodes and links between servers aren't).
+    pub fn node_input_delay(&mut self, serial: &str, now: Instant, micros: i64) {
+        let micros = micros.max(0);
+        let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) else {
+            return;
+        };
+        node.delay.add(now, micros);
+        if node.link == Link::Wifi {
+            node.stalls.input(now, micros);
+        }
+    }
+
+    /// Time has passed: the stutters to look into and to log. Called about
+    /// once a second by the thread that asks.
+    pub fn stall_poll(&mut self, now: Instant) -> Vec<(String, Poll)> {
+        self.nodes
+            .iter_mut()
+            .filter_map(|n| {
+                let poll = n.stalls.poll(now);
+                (poll != Poll::default()).then(|| (n.serial.clone(), poll))
+            })
+            .collect()
+    }
+
+    /// The look into a node's stutter found `result`; the report to log if
+    /// that settles it.
+    pub fn stall_answer(
+        &mut self,
+        serial: &str,
+        request: &LookupRequest,
+        result: LookupResult,
+    ) -> Option<SpellReport> {
+        let node = self.nodes.iter_mut().find(|n| n.serial == serial)?;
+        node.stalls.answered(request.id, result)
+    }
+
     /// A node's thread stopped (unplugged or failed): its devices are gone.
     pub fn node_stopped(&mut self, serial: &str) {
         let now = Instant::now();
@@ -721,6 +781,9 @@ impl Model {
         node.bluetooth_sent = None;
         node.frames = Rate::default();
         node.round_trip_us = None;
+        node.delay.clear();
+        node.checks.clear();
+        node.stalls.reset();
         let devs: Vec<u8> = node.devs.keys().copied().collect();
         for dev in devs {
             self.mark_disconnected(serial, dev);
@@ -884,6 +947,9 @@ impl Model {
             .any(|n| n.serial == serial && n.link != Link::Usb)
         {
             self.last_network_input = Some(now);
+        }
+        if let Some(micros) = latency_us {
+            self.node_input_delay(serial, now, micros);
         }
         if let Some(device) = self.device_at(serial, dev) {
             device.reports.add(now);
@@ -1677,6 +1743,8 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "frames_per_s": n.frames.per_s(now),
         "dropped": n.dropped,
         "round_trip_ms": n.round_trip_us.map(micros_to_ms),
+        "delay": delay_json(n, now),
+        "stutter": n.stalls.view(now).map(|v| stutter_json(&v)),
         "latency_warning": super::devtools::latency_warning(
             n.round_trip_us,
             config.settings.network.latency_warn_ms,
@@ -1689,6 +1757,41 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
         "via": n.seen.as_ref().filter(|_| n.plugged_in).map(|(_, via)| via_json(via)),
         "last_seen": n.seen.as_ref().filter(|_| !n.plugged_in).map(|(at, via)| last_seen_json(*at, via)),
+    })
+}
+
+/// A node's delay figures: what its inputs took from the node to this PC
+/// over the last minute (`from` is `input`), or, with no input, what its
+/// periodic checks took (`checks`); null with neither. Unlike
+/// `round_trip_ms` (the shortest recent check, for the clock estimate and
+/// the slow warning) these are what a person feels.
+fn delay_json(n: &NodeState, now: Instant) -> Value {
+    let (delay, from) = match (n.delay.summary(now), n.checks.summary(now)) {
+        (Some(d), _) => (d, "input"),
+        (None, Some(d)) => (d, "checks"),
+        (None, None) => return Value::Null,
+    };
+    json!({
+        "typical_ms": micros_to_ms(u64::try_from(delay.typical_us).unwrap_or(0)),
+        "worst_ms": micros_to_ms(u64::try_from(delay.worst_us).unwrap_or(0)),
+        "from": from,
+    })
+}
+
+/// A node's last stutter: how long ago it ended (0 while it goes on), how
+/// long it lasted, its stalls, the longest hold-up and its cause
+/// (`wifi_scan` or `unknown`; unknown is not a guess).
+fn stutter_json(v: &crate::stall::SpellView) -> Value {
+    json!({
+        "ago_s": v.ago_s,
+        "length_s": v.length_s,
+        "stalls": v.stalls,
+        "worst_ms": micros_to_ms(u64::try_from(v.worst_us).unwrap_or(0)),
+        "cause": match v.cause {
+            Cause::WifiScan => "wifi_scan",
+            Cause::Unknown => "unknown",
+        },
+        "ongoing": v.ongoing,
     })
 }
 
@@ -1740,6 +1843,126 @@ mod tests {
         assert_eq!(node["name"], "Den");
         assert_eq!(node["plugged_in"], false);
         assert_eq!(node["firmware"], Value::Null);
+    }
+
+    /// A made-up Wi-Fi node with one controller, and a model holding it.
+    fn wifi_model() -> Model {
+        let mut model = Model::default();
+        model.node_found("2307530000006681", Link::Wifi);
+        model
+    }
+
+    #[test]
+    fn delay_is_what_inputs_took_and_falls_back_to_the_checks() {
+        let mut model = wifi_model();
+        let config = Config::default();
+        let t0 = Instant::now();
+        let shown = |model: &Model, at: Instant| node_json(&model.nodes[0], &config, at);
+        assert_eq!(shown(&model, t0)["delay"], Value::Null, "nothing yet");
+
+        model.node_round_trip("2307530000006681", 2_000);
+        for (i, us) in [3000_u64, 9000, 5000].into_iter().enumerate() {
+            model.node_check("2307530000006681", t0 + Duration::from_secs(i as u64), us);
+        }
+        let delay = &shown(&model, t0 + Duration::from_secs(3))["delay"];
+        assert_eq!(delay["from"], "checks");
+        assert_eq!(delay["typical_ms"], 5.0);
+        assert_eq!(delay["worst_ms"], 9.0);
+
+        // An input in the last minute: the delay is the inputs'.
+        let now = t0 + Duration::from_secs(10);
+        for us in [7000, 8000, 41_000] {
+            model.node_input_delay("2307530000006681", now, us);
+        }
+        let json = shown(&model, now);
+        assert_eq!(json["delay"]["from"], "input");
+        assert_eq!(json["delay"]["typical_ms"], 8.0);
+        assert_eq!(json["delay"]["worst_ms"], 41.0);
+        // The shortest check is what it was, for the clock and the warning.
+        assert_eq!(json["round_trip_ms"], 2.0);
+
+        // A minute without input: back to the checks.
+        model.node_check("2307530000006681", t0 + Duration::from_secs(80), 4000);
+        let json = shown(&model, t0 + Duration::from_secs(81));
+        assert_eq!(json["delay"]["from"], "checks");
+        assert_eq!(json["delay"]["typical_ms"], 4.0);
+    }
+
+    #[test]
+    fn a_node_with_a_spell_shows_it_and_one_without_shows_null() {
+        let mut model = wifi_model();
+        let config = Config::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            node_json(&model.nodes[0], &config, t0)["stutter"],
+            Value::Null
+        );
+        for i in 0..6_u64 {
+            model.node_input_delay(
+                "2307530000006681",
+                t0 + Duration::from_millis(250 * i),
+                120_000,
+            );
+        }
+        let json = node_json(&model.nodes[0], &config, t0 + Duration::from_secs(2));
+        assert_eq!(json["stutter"]["stalls"], 6);
+        assert_eq!(json["stutter"]["worst_ms"], 120.0);
+        assert_eq!(json["stutter"]["cause"], "unknown");
+        assert_eq!(json["stutter"]["ongoing"], true);
+        assert_eq!(json["stutter"]["ago_s"], 0.0);
+        let later = node_json(&model.nodes[0], &config, t0 + Duration::from_secs(190));
+        assert_eq!(later["stutter"]["ongoing"], false);
+        assert_eq!(later["stutter"]["ago_s"], 188.8);
+    }
+
+    #[test]
+    fn usb_nodes_and_computers_are_never_judged() {
+        for link in [Link::Usb, Link::Computer] {
+            let mut model = Model::default();
+            model.node_found("2307530000006682", link);
+            let t0 = Instant::now();
+            for i in 0..20_u64 {
+                model.node_input_delay(
+                    "2307530000006682",
+                    t0 + Duration::from_millis(250 * i),
+                    120_000,
+                );
+            }
+            let json = node_json(
+                &model.nodes[0],
+                &Config::default(),
+                t0 + Duration::from_secs(6),
+            );
+            assert_eq!(json["stutter"], Value::Null);
+            assert_eq!(json["delay"]["worst_ms"], 120.0, "the figures still show");
+        }
+    }
+
+    #[test]
+    fn input_reports_feed_the_delay_but_unsynced_ones_do_not() {
+        let mut model = wifi_model();
+        connect(
+            &mut model,
+            "2307530000006681",
+            &announced(0, 1, "Pad", 0),
+            "1-1",
+        );
+        let t0 = Instant::now();
+        model.input_report("2307530000006681", 0, t0, None, None);
+        assert_eq!(
+            node_json(&model.nodes[0], &Config::default(), t0)["delay"],
+            Value::Null
+        );
+        model.input_report("2307530000006681", 0, t0, Some(6000), None);
+        assert_eq!(
+            node_json(&model.nodes[0], &Config::default(), t0)["delay"]["typical_ms"],
+            6.0
+        );
+        model.node_stopped("2307530000006681");
+        assert_eq!(
+            node_json(&model.nodes[0], &Config::default(), t0)["delay"],
+            Value::Null
+        );
     }
 
     #[test]

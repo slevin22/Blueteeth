@@ -117,6 +117,13 @@ impl ClockSync {
         i64::try_from(midpoint).ok().map(|m| m + delta)
     }
 
+    /// The latest round trip, in µs: what the last `PING` took, for the
+    /// delay shown to a person (not the shortest, which is right for the
+    /// clock estimate and hides stalls).
+    pub fn last_round_trip(&self) -> Option<u64> {
+        self.samples.back().map(|s| s.received - s.sent)
+    }
+
     /// The shortest recent round trip, in µs: the estimate's uncertainty is
     /// at most half of it.
     pub fn best_round_trip(&self) -> Option<u64> {
@@ -179,6 +186,18 @@ mod tests {
         // Estimated from the fast one: node 5_000_100 ↔ host 6_000_100.
         assert_eq!(sync.to_host(5_000_100), Some(6_000_100));
         assert_eq!(sync.to_host(5_000_000), Some(6_000_000));
+    }
+
+    #[test]
+    fn the_last_round_trip_is_not_the_best() {
+        let mut sync = ClockSync::default();
+        assert_eq!(sync.last_round_trip(), None);
+        sync.ping_sent(1, 1000);
+        sync.pong_received(1, 0, 1200);
+        sync.ping_sent(2, 2000);
+        sync.pong_received(2, 0, 2900);
+        assert_eq!(sync.last_round_trip(), Some(900));
+        assert_eq!(sync.best_round_trip(), Some(200));
     }
 
     #[test]

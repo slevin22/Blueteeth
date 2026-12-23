@@ -498,7 +498,7 @@ quality, temperature if available.
 | Node security | G | pre-shared key per node (made at setup) · TLS (later) | pre-shared key |
 | Wi-Fi power saving on nodes | N | off · on | off (latency) |
 | Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
-| Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home) |
+| Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home; what inputs really take, and stutters, are in docs/wifi-latency.md) |
 | On network loss | G | keep devices for N seconds · drop at once | keep 5 s (the Network page points to Choosing a room's grace setting, which does this) |
 | Open this window from phones and tablets (Network → Phone access) | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; "Signed-in phones and tablets" listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
 

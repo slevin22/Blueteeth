@@ -1,7 +1,7 @@
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
-import { wifiInfo, linkName, offlineText } from '../wifi.js';
+import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
 
 export default function network({ chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // main computers' links are in Computers below
@@ -19,16 +19,16 @@ export default function network({ chip }) {
   const wifiOn = (nd) => nd.link === 'wifi';
   // Over the latency warning (network.latency_warn_ms): the service says so for each node.
   const rt = (nd) => h('span', { class: nd.latency_warning ? 'warnv' : null, title: nd.latency_warning ? 'Over the latency warning (' + (n?.latency_warn_ms ?? '—') + ' ms)' : null },
-    num(nd.round_trip_ms, 'ms'), nd.latency_warning ? ', slow' : '');
+    num(typicalMs(nd), 'ms'), nd.latency_warning ? ', slow' : '');
   const links = h('div', { class: 'links' }, st.nodes.map((nd) => [
     h('span', { class: 'pcbox' }, nd.held_by ? nd.held_by.name : 'This PC'),
     h('span', { class: 'wirecell' }, h('span', { class: 'wire ' + (!nd.plugged_in ? 'off' : wifiOn(nd) ? 'wifi' : 'usb'), 'aria-hidden': 'true' }),
       h('span', { class: 'wirelbl' }, !nd.plugged_in ? offlineText(nd) : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
-    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), ' round trip'] : 'offline'))),
+    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), nd.delay ? ' typical delay' : ' round trip'] : 'offline'))),
   ]));
 
   const table = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, ['Node', 'By', 'Wi-Fi network', 'Wi-Fi state', 'Wi-Fi signal', 'Round trip'].map((t) => h('th', { scope: 'col' }, t)))),
+    h('thead', null, h('tr', null, ['Node', 'By', 'Wi-Fi network', 'Wi-Fi state', 'Wi-Fi signal', 'Typical delay'].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, st.nodes.map((nd) => {
       const info = wifiInfo(nd);
       return h('tr', null, h('td', null, nd.name || '…' + nd.serial.slice(-4)), h('td', null, linkName(nd)),

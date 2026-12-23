@@ -1,5 +1,5 @@
 // Shared wording for a node's Wi-Fi state (used by the Nodes and Network pages).
-import { h, dbm } from './dom.js';
+import { h, dbm, num } from './dom.js';
 
 const TUNNEL = { idle: 'tunnel idle', connecting: 'tunnel connecting…', handshake: 'tunnel handshaking…', connected: 'tunnel connected' };
 
@@ -85,4 +85,56 @@ export function wifiInfo(n) {
     case 'down': return { kind: 'bad', text: 'Wi-Fi is down' + (w.ssid ? ' (' + w.ssid + ')' : ''), short: 'down' };
     default: return { kind: 'none', text: 'Wi-Fi: ' + String(w.state), short: String(w.state) };
   }
+}
+
+// ---------- what a person feels: input delay and stutters (state `delay`, `stutter`; docs/wifi-latency.md) ----------
+// A node held by an older server has neither field: the round trip is shown as before.
+
+// The delay a node's inputs usually take, ms: the median of the last minute, else the round trip of older data.
+export function typicalMs(n) { return n.delay ? n.delay.typical_ms : n.round_trip_ms; }
+
+// "8 ms typical, 41 ms worst"; without the new fields, the round trip as before.
+export function delayText(n) {
+  if (n.delay) return num(n.delay.typical_ms, 'ms') + ' typical, ' + num(n.delay.worst_ms, 'ms') + ' worst';
+  return num(n.round_trip_ms, 'ms');
+}
+
+// Where the figures come from, for a title: nothing came in lately, so pings were timed instead.
+export function delayTitle(n) {
+  if (!n.delay) return 'Round trip of the quickest recent check';
+  return n.delay.from === 'checks' ? 'Last minute, from the checks the service sends (no input came in)' : 'Last minute, from every input that reached this PC';
+}
+
+// "just now", "40 s ago", "3 min ago", "2 h ago", "3 days ago".
+export function agoText(sec) {
+  if (sec < 10) return 'just now';
+  if (sec < 60) return Math.round(sec) + ' s ago';
+  const m = Math.round(sec / 60);
+  if (m < 60) return m + ' min ago';
+  if (m < 48 * 60) return Math.round(m / 60) + ' h ago';
+  return Math.round(m / 1440) + ' days ago';
+}
+
+// The stutter of a node, only if it is going on or ended within `maxS` seconds.
+export function recentStutter(n, maxS) {
+  const t = n.stutter;
+  return t && (t.ongoing || t.ago_s <= maxS) ? t : null;
+}
+
+// "Input stuttered 3 min ago", or "Input is stuttering".
+export function stutterShort(t) { return t.ongoing ? 'Input is stuttering' : 'Input stuttered ' + agoText(t.ago_s); }
+
+// The whole account for the Nodes page: when, how long, worst hold-up, and the cause only if known.
+// `pc` names the PC that receives the node's input: this PC, or the server that holds the node.
+export function stutterParagraphs(n) {
+  const t = n.stutter;
+  if (!t) return null;
+  const pc = n.held_by ? n.held_by.name : 'This PC';
+  const len = num(t.length_s, 's');
+  const when = t.ongoing ? 'Input is stuttering now, for ' + len + ' so far.' : 'Input stuttered ' + agoText(t.ago_s) + ', for ' + len + '.';
+  const what = ' Inputs were held up and then arrived all at once ' + t.stalls + (t.stalls === 1 ? ' time' : ' times') + '. The longest hold-up was ' + num(t.worst_ms, 'ms') + '.';
+  const why = t.cause === 'wifi_scan'
+    ? pc + ' was looking for other Wi-Fi networks, which holds up everything it receives. A network cable avoids it.'
+    : 'Cause not known.';
+  return [when + what, why];
 }
