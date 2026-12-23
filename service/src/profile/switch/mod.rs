@@ -504,6 +504,29 @@ impl Backend {
 }
 
 // =============================================================================
+// Helpers: stick values
+// =============================================================================
+
+/// Packs two 12-bit stick values into 3 bytes, as Switch controllers do
+/// (x in the low 12 bits, y in the high 12). Bits above the 12th are dropped.
+fn pack(v: [u16; 2]) -> [u8; 3] {
+    [
+        (v[0] & 0xFF) as u8,
+        (((v[0] >> 8) & 0x0F) | ((v[1] & 0x0F) << 4)) as u8,
+        (v[1] >> 4) as u8,
+    ]
+}
+
+/// Two 12-bit values from 3 packed bytes ([`pack`]'s inverse). `b` must hold
+/// at least 3 bytes.
+fn unpack(b: &[u8]) -> [u16; 2] {
+    [
+        u16::from(b[0]) | (u16::from(b[1] & 0x0F) << 8),
+        (u16::from(b[1]) >> 4) | (u16::from(b[2]) << 4),
+    ]
+}
+
+// =============================================================================
 // Tests
 // =============================================================================
 
@@ -705,5 +728,25 @@ mod tests {
         assert!(pair.is_xbox360());
         assert_eq!(joined.family(), "Xbox 360 controller, from Joy-Con");
         assert_eq!(pro::IN_ENDPOINT, crate::xbox360::IN_ENDPOINT);
+    }
+
+    #[test]
+    fn stick_pairs_pack_into_three_bytes() {
+        assert_eq!(pack([0x7F0, 0x810]), [0xF0, 0x07, 0x81]);
+        assert_eq!(pack([0xABC, 0x123]), [0xBC, 0x3A, 0x12]);
+        assert_eq!(pack([0, 0]), [0, 0, 0]);
+        assert_eq!(pack([0xFFF, 0xFFF]), [0xFF, 0xFF, 0xFF]);
+        // Bits above the 12th are dropped.
+        assert_eq!(pack([0xF123, 0xE456]), [0x23, 0x61, 0x45]);
+        assert_eq!(unpack(&[0xBC, 0x3A, 0x12]), [0xABC, 0x123]);
+    }
+
+    #[test]
+    fn stick_pairs_round_trip() {
+        for x in (0..4096u16).step_by(13).chain([4095]) {
+            for y in (0..4096u16).step_by(17).chain([4095]) {
+                assert_eq!(unpack(&pack([x, y])), [x, y]);
+            }
+        }
     }
 }

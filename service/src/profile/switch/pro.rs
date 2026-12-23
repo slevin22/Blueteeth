@@ -37,7 +37,7 @@ use std::time::Instant;
 use log::debug;
 
 use super::link::{spi_args, Event, Purpose, FULL_LEN, SPI_MAX};
-use super::{ack, report, sub, Backend, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
+use super::{ack, pack, report, sub, unpack, Backend, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
@@ -734,22 +734,6 @@ fn deadzone(packed: &mut [u8], cal: StickCal, percent: u8) {
     let raw = unpack(packed);
     let (x, y) = tuning::radial(cal.normalise(0, raw[0]), cal.normalise(1, raw[1]), percent);
     packed.copy_from_slice(&pack([cal.raw(0, x), cal.raw(1, y)]));
-}
-
-/// Two packed 12-bit values.
-fn unpack(b: &[u8]) -> [u16; 2] {
-    [
-        u16::from(b[0]) | (u16::from(b[1] & 0x0F) << 8),
-        (u16::from(b[1]) >> 4) | (u16::from(b[2]) << 4),
-    ]
-}
-
-fn pack(v: [u16; 2]) -> [u8; 3] {
-    [
-        (v[0] & 0xFF) as u8,
-        (((v[0] >> 8) & 0x0F) | ((v[1] & 0x0F) << 4)) as u8,
-        (v[1] >> 4) as u8,
-    ]
 }
 
 /// Writes a single Joy-Con's report `f`, turned sideways, into the presented

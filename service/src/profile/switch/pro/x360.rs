@@ -25,8 +25,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::super::{rumble, sub, Role};
-use super::{sideways, unpack, Half, Pad, StickCal, LEFT_SHARED, RIGHT_SHARED, SIDE_BUTTONS};
+use super::super::{rumble, sub, unpack, Role};
+use super::{sideways, Half, Pad, StickCal, LEFT_SHARED, RIGHT_SHARED, SIDE_BUTTONS};
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
@@ -248,8 +248,8 @@ mod tests {
     use std::sync::mpsc;
 
     use super::super::super::link::{answer, Link};
+    use super::super::super::pack;
     use super::super::super::Backend;
-    use super::super::pack;
     use super::*;
     use crate::tunnel::message::Message;
 

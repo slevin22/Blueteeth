@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use log::warn;
 
 use super::link::{Event, FULL_LEN};
-use super::{ack, report, sub};
+use super::{ack, pack, report, sub, unpack};
 use crate::tunnel::message::{DevConnected, Message, Transport};
 
 // =============================================================================
@@ -584,22 +584,6 @@ impl Link {
 // Helpers: flash
 // =============================================================================
 
-/// Packs two 12-bit values as Switch controllers do.
-fn pack(x: u16, y: u16) -> [u8; 3] {
-    [
-        x as u8,
-        ((x >> 8) & 0x0F) as u8 | ((y & 0x0F) << 4) as u8,
-        (y >> 4) as u8,
-    ]
-}
-
-fn unpack(bytes: &[u8]) -> (u16, u16) {
-    (
-        u16::from(bytes[0]) | (u16::from(bytes[1] & 0x0F) << 8),
-        u16::from(bytes[1] >> 4) | (u16::from(bytes[2]) << 4),
-    )
-}
-
 impl Link {
     /// A stick's calibration: centre, range above, range below, each an
     /// (x, y) pair. Switch 2 stores centre, max and min as packed pairs,
@@ -617,11 +601,11 @@ impl Link {
         else {
             return fallback;
         };
-        let read = [
-            unpack(&bytes[0..3]),
-            unpack(&bytes[3..6]),
-            unpack(&bytes[6..9]),
-        ];
+        let pair = |at: usize| {
+            let [x, y] = unpack(&bytes[at..at + 3]);
+            (x, y)
+        };
+        let read = [pair(0), pair(3), pair(6)];
         let plausible = |v: u16| (0x100..0xF00).contains(&v);
         let ok = read.iter().all(|(x, y)| plausible(*x) && plausible(*y))
             && read[1..].iter().all(|(x, y)| *x < 0xA00 && *y < 0xA00);
@@ -672,7 +656,7 @@ impl Link {
 }
 
 fn stick_bytes(pairs: [(u16, u16); 3], offset: u32) -> u8 {
-    let packed: Vec<u8> = pairs.iter().flat_map(|(x, y)| pack(*x, *y)).collect();
+    let packed: Vec<u8> = pairs.iter().flat_map(|(x, y)| pack([*x, *y])).collect();
     packed[offset as usize]
 }
 
@@ -882,21 +866,25 @@ mod tests {
         let mut link = Link::new(1, Model::Pro, tx);
         // Left: centre (0x7F0, 0x810), max (0x500, 0x520), min (0x480, 0x4A0).
         let mut cal = HashMap::new();
-        for (i, b) in [pack(0x7F0, 0x810), pack(0x500, 0x520), pack(0x480, 0x4A0)]
-            .concat()
-            .into_iter()
-            .enumerate()
+        for (i, b) in [
+            pack([0x7F0, 0x810]),
+            pack([0x500, 0x520]),
+            pack([0x480, 0x4A0]),
+        ]
+        .concat()
+        .into_iter()
+        .enumerate()
         {
             cal.insert(STICK_1 + i as u32, b);
         }
         run(&mut link, &rx, |a| cal.get(&a).copied().unwrap_or(0xFF));
         let left = link.spi(0x603D, 9).unwrap();
-        assert_eq!(unpack(&left[0..3]), (0x500, 0x520)); // above
-        assert_eq!(unpack(&left[3..6]), (0x7F0, 0x810)); // centre
-        assert_eq!(unpack(&left[6..9]), (0x480, 0x4A0)); // below
+        assert_eq!(unpack(&left[0..3]), [0x500, 0x520]); // above
+        assert_eq!(unpack(&left[3..6]), [0x7F0, 0x810]); // centre
+        assert_eq!(unpack(&left[6..9]), [0x480, 0x4A0]); // below
                                                          // Right block is all 0xFF: the default.
         let right = link.spi(0x6046, 9).unwrap();
-        assert_eq!(unpack(&right[0..3]), (STICK_CENTRE, STICK_CENTRE));
+        assert_eq!(unpack(&right[0..3]), [STICK_CENTRE, STICK_CENTRE]);
     }
 
     #[test]
