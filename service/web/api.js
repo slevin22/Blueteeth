@@ -90,18 +90,24 @@ function dispatch(frame, handlers) {
 
 class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' + status); this.status = status; } }
 
+// Signing in works without the live connection: it ended with the session.
+const SIGN_INS = ['/lan/sign-in', '/lan/password/sign-in'];
+
+// On the network, a 401 lists the account sign-ins offered (docs/sign-in.md).
+async function noteAccounts(r) {
+  try { const j = await r.json(); if (Array.isArray(j?.accounts)) store.accounts = j.accounts; } catch (x) { /* not JSON */ }
+}
+
 const real = {
   async request(method, path, body) {
     // While the live connection is down, changes wait: the page can't show whether they took.
-    if (method !== 'GET' && store.offlineSince && !store.live) throw new HttpError(503, 'Not connected to the Blueteeth service. Try again when it’s back');
+    if (method !== 'GET' && store.offlineSince && !store.live && !SIGN_INS.includes(path)) throw new HttpError(503, 'Not connected to the Blueteeth service. Try again when it’s back');
     const opt = { method, credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch('/api/v1' + path, opt);
     if (r.status === 401) {
-      // On the network, the account sign-ins offered (docs/sign-in.md).
-      const e = new HttpError(401, 'Unauthorized');
-      try { const j = await r.json(); if (Array.isArray(j?.accounts)) store.accounts = j.accounts; } catch (x) { /* not JSON */ }
-      throw e;
+      await noteAccounts(r);
+      throw new HttpError(401, 'Unauthorized');
     }
     if (!r.ok) {
       let msg = 'HTTP ' + r.status;
@@ -141,7 +147,7 @@ const real = {
       watch(mine); // covers the wait for the response headers too
       try {
         const r = await fetch('/api/v1/events', { credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'text/event-stream' }), signal: ctrl.signal });
-        if (r.status === 401) { stopped = true; store.unauthorized = true; onStatus(false); return; }
+        if (r.status === 401) { stopped = true; clearTimeout(dog); await noteAccounts(r); store.unauthorized = true; onStatus(false); return; }
         if (!r.ok || !r.body) throw new HttpError(r.status);
         onStatus(true);
         delay = 1000;
@@ -203,10 +209,27 @@ function applyState(st) {
   emit();
 }
 
+let held = null; // log lines that come while the log is read again
+
 function addLog(line) {
+  if (held) { held.push(line); return; }
   if (!line || store.log.some((l) => l.seq === line.seq)) return;
   store.log.push(line);
   if (store.log.length > 500) store.log.splice(0, store.log.length - 500);
+  emit();
+}
+
+// The live stream sends only new lines, and a restarted service numbers them from 1 again: after a lost connection
+// the log is read afresh, so none are missing and none are taken for ones already here.
+async function reloadLog() {
+  if (held) return;
+  held = [];
+  let lines = null;
+  try { lines = (await backend.get('/log?after=0')).lines; } catch (e) { /* the lines here stay */ }
+  const since = held;
+  held = null;
+  if (Array.isArray(lines)) store.log = lines;
+  since.forEach(addLog);
   emit();
 }
 
@@ -225,6 +248,7 @@ let retryTimer = null;
 let retries = 0;
 
 function setOffline(up) {
+  if (up && store.offlineSince) reloadLog();
   store.live = up;
   if (up) store.offlineSince = null;
   else if (!store.offlineSince) store.offlineSince = Date.now();
