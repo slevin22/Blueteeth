@@ -220,8 +220,9 @@ counter, then server id, so every server picks the same winner).
 
 **Deletions.** A deleted item (an unpaired device, a removed server) stays as a **deleted
 marker** with its stamp, so a server that was off doesn't bring it back. Markers are dropped
-after 90 days. A server that rejoins after more than 90 days away takes the cluster's table for
-every item it holds that the others don't, instead of reviving them; the window says it did.
+after 90 days, once every other server in the cluster has held the same table since: one that is
+away longer still finds the marker when it's back, and doesn't revive the item. (Servers up to
+0.5.0 drop them after 90 days whatever the others have.)
 
 **Exceptions to "newest wins".**
 
@@ -231,8 +232,8 @@ every item it holds that the others don't, instead of reviving them; the window 
 
 **Storage, on every server and client.**
 
-- In memory: the table. On disk: `shared.json` in the data folder (`C:\ProgramData\Blueteeth`,
-  or the Linux equivalent), written by writing a temporary file and renaming it over the old
+- In memory: the table. On disk: `shared.json` beside the settings file (`C:\ProgramData\Blueteeth`;
+  `/var/lib/blueteeth/.config/blueteeth` on Linux), written by writing a temporary file and renaming it over the old
   one (as the secrets files are written today), so a crash or power cut never leaves half a
   file. Saved within 1 s of a change (changes in that second are saved together).
 - Shared secrets (pairings, the shared Bluetooth address and its keys) are items whose values
@@ -252,7 +253,23 @@ every item it holds that the others don't, instead of reviving them; the window 
   both connections of a pair; a digest is sent when a link syncs and every 60 s.
 - **Adopting:** a server that joins a cluster takes the cluster's settings: it drops its own
   items and publishes nothing of its own until it has caught up once from a server already in
-  it. In a pair joined before clusters, the joined computer is the one that adopts.
+  it: it has the whole answer to its `SHARE_FETCH`, or the same table. A live change that comes
+  first doesn't count. That it is adopting is saved in `shared.json`, so a restart meanwhile
+  changes nothing. In a pair joined before clusters, the joined computer is the one that adopts.
+- **A server of a cluster with no table** (its files are gone or can't be read, or it was last
+  run by a version up to 0.5.0 on Linux, which didn't save it) adopts too, and takes everything:
+  its own per-server values as the cluster has them, and pairings the cluster forgot are
+  forgotten. Until it reaches another server it runs on its own files and shares nothing; edits
+  made on it meanwhile give way to the cluster's. If two servers that both lost theirs link, the
+  one with the lower id starts the table again. A server left with no other goes on with its own.
+- **What is an edit:** a field that differs from when this server last looked at it, never one that
+  merely differs from the table. So a change that can't be saved or used here isn't undone
+  elsewhere, and a field a server doesn't know is left as it is. Applying another version's
+  settings leaves out the fields this version can't read.
+- **Files that can't be read:** a `config.toml` that isn't valid is moved to `config.toml.bad`
+  (`.bad-2` and so on) and a damaged `bonds.bin` to `bonds.bin.bad`. They, and ones that are
+  missing, are filled again from the table; the defaults standing in for them are never shared.
+  (To go back to the default settings, use Reset, not deleting the file.)
 - **Per-server settings (built 2026-12-17):** all of General, and Network's Wi-Fi
   nodes, discovery, port and phone access, and Advanced's USB/IP and window ports, log detail,
   log days and update address. Each field has a cluster default (`per_server/default/<field>`)
@@ -289,12 +306,16 @@ every item it holds that the others don't, instead of reviving them; the window 
 - **"This PC"** (`this` in the default computer and a device's computer) is shared as the
   server's id and read back as `this` on that server.
 - **Pairings** are shared as secret items `secret/bonds/<address>/record` (hex) and `.../name`;
-  the shared Bluetooth identity as `secret/identity`. Taken from another server, a pairing goes
+  the shared Bluetooth identity as `secret/shared_identity`. Taken from another server, a pairing goes
   into that server's master copy and on to its nodes as a backup import would; a forget is a
   deleted marker, and the server forgets it on its nodes too. A joining server keeps its own
   pairings (they merge) but takes the cluster's identity in place of any it has, and gives it
   to its nodes that used the old one, pairings or not. A device paired under the old address
-  needs pairing again. No server replaces the cluster's identity with its own.
+  needs pairing again. No server replaces the cluster's identity with its own. Versions up to
+  0.5.0 have it as `secret/identity` and do write their own over it, so that item is only read by
+  a server joining a cluster of such servers, and only written while there is none. The first
+  server to be updated gives the cluster its identity; the others take it when they're updated.
+  Two clusters' servers linked together settle on the later one.
 - **Members and slots (step 5, `service/src/computers/cluster.rs`, `protocol/tunnel.md`
   §21.5):** each server claims a slot with its own firmware signing key (`slots/<n>`) and keeps
   its member item (`members/<id>`). When two claim one slot (two PCs that both default to slot

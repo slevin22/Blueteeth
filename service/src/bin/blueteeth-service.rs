@@ -3082,21 +3082,39 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     })
 }
 
-/// The settings file, or the defaults if it's missing or bad. A bad file is
-/// left as it is until the owner changes a setting.
-fn load_settings() -> Config {
-    let Some(path) = settings::default_path() else {
+/// The settings, or the defaults if the file is missing or bad, and where
+/// they are saved. A bad file is kept beside its place (`config.toml.bad`) for
+/// the owner to mend, as the next save would replace it; if it can't be moved,
+/// nothing is saved. The sharing then fills the defaults in from its table
+/// (`blueteeth::computers::sharing`).
+fn load_settings(path: Option<PathBuf>) -> (Config, Option<PathBuf>) {
+    let Some(path) = path else {
         warn!("no place for the settings file; settings last until the service stops");
-        return Config::default();
+        return (Config::default(), None);
     };
-    match Config::load(&path) {
+    let e = match Config::load(&path) {
         Ok(config) => {
             info!("settings from {}", path.display());
-            config
+            return (config, Some(path));
         }
-        Err(e) => {
-            warn!("{}: {e}; using the defaults", path.display());
-            Config::default()
+        Err(e) => e,
+    };
+    match blueteeth::private_files::keep_aside(&path) {
+        Ok(aside) => {
+            warn!(
+                "{}: {e}; kept as {}, and not used",
+                path.display(),
+                aside.unwrap_or_default().display()
+            );
+            (Config::default(), Some(path))
+        }
+        Err(why) => {
+            warn!(
+                "{}: {e}, and it can't be moved aside ({why}); settings last until the service \
+                 stops",
+                path.display()
+            );
+            (Config::default(), None)
         }
     }
 }
@@ -3308,7 +3326,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     // Before anything in the data folder is read or written.
     blueteeth::private_files::protect_data_folder();
-    let shared = Arc::new(Shared::new(load_settings(), settings::default_path(), logs));
+    let (config, config_path) = load_settings(settings::default_path());
+    let shared = Arc::new(Shared::new(config, config_path, logs));
     let options = parse_options(shared.clone())?;
     shared.load_bonds(options.keys.as_ref().map(|k| k.dir().join(BOND_FILE)));
     shared.load_identity(options.keys.as_ref().map(|k| k.dir().join(IDENTITY_FILE)));
@@ -4278,6 +4297,27 @@ mod tests {
                 .try_iter()
                 .any(|m| matches!(m, Message::OutputReport { dev: d, .. } if d == dev))
         }
+    }
+
+    #[test]
+    fn a_settings_file_that_cant_be_read_is_kept_beside_the_next() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-badtoml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        for n in ["config.toml.bad", "config.toml.bad-2"] {
+            std::fs::write(&path, format!("[players\nslots = 8 # {n}")).unwrap();
+            let (config, saved_to) = load_settings(Some(path.clone()));
+            assert_eq!(config, Config::default());
+            assert_eq!(saved_to, Some(path.clone()));
+            assert!(!path.exists());
+            assert!(std::fs::read_to_string(dir.join(n)).unwrap().contains(n));
+        }
+        // None there at all: nothing to keep.
+        let (_, saved_to) = load_settings(Some(path.clone()));
+        assert_eq!(saved_to, Some(path));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

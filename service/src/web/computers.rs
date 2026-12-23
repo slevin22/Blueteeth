@@ -198,10 +198,23 @@ impl Shared {
         secrets: Option<std::path::PathBuf>,
         signing_dir: Option<std::path::PathBuf>,
     ) {
-        let files = crate::private_files::data_folder().zip(secrets.clone());
+        // Beside the settings file, on every system.
+        let data = super::settings::default_path().and_then(|p| Some(p.parent()?.to_path_buf()));
+        self.start_sharing_in(data.zip(secrets.clone()), secrets, signing_dir);
+    }
+
+    /// [`Self::start_sharing`] with the table in `files` (data folder,
+    /// secrets folder; `None`: in memory only).
+    pub fn start_sharing_in(
+        self: &Arc<Self>,
+        files: Option<(std::path::PathBuf, std::path::PathBuf)>,
+        secrets: Option<std::path::PathBuf>,
+        signing_dir: Option<std::path::PathBuf>,
+    ) {
         let io = SharedSettings(
             Arc::downgrade(self),
             crate::mqtt::secrets::Secrets::new(secrets.clone()),
+            self.unread(secrets.as_deref()),
         );
         let weak = Arc::downgrade(self);
         let weak_status = Arc::downgrade(self);
@@ -221,15 +234,34 @@ impl Shared {
         self.computers.start_sharing(files, Box::new(io));
     }
 
+    /// Which of the stores the sharing reads weren't there, or couldn't be
+    /// read, when the service started (what can't be read is moved aside, or
+    /// has no file here at all).
+    fn unread(&self, secrets: Option<&std::path::Path>) -> computers::sharing::Unread {
+        let missing = |path: Option<&std::path::PathBuf>| path.is_none_or(|p| !p.exists());
+        let bond_file = self
+            .bond_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let password = secrets.map(|dir| dir.join(crate::mqtt::secrets::PASSWORD_FILE));
+        let record = crate::mqtt::secrets::Secrets::new(secrets.map(Into::into)).password_record();
+        computers::sharing::Unread {
+            settings: missing(self.config_path.as_ref()),
+            bonds: missing(bond_file.as_ref()),
+            mqtt_password: !missing(password.as_ref()) && record.is_none(),
+        }
+    }
+
     /// Replaces the settings with `next` from another computer: saved, and
     /// applied as a change from the window would be. Edits made here since
     /// `base` was read stay (`sharing::keep_edits_since`); the next tick
-    /// shares them.
-    fn settings_from_cluster(&self, base: &Config, next: Config) {
+    /// shares them. Whether they could be saved; nothing changes if not.
+    fn settings_from_cluster(&self, base: &Config, next: Config) -> bool {
         let mut config = self.config();
         let next = crate::computers::sharing::keep_edits_since(base, &config, next);
         if *config == next {
-            return;
+            return true;
         }
         if *base != *config {
             info!("sharing: kept the edits made here meanwhile");
@@ -237,7 +269,7 @@ impl Shared {
         if let Some(path) = &self.config_path {
             if let Err(e) = next.save(path) {
                 warn!("sharing: can't save {}: {e}", path.display());
-                return;
+                return false;
             }
         }
         let before = std::mem::replace(&mut *config, next).settings.roaming;
@@ -249,6 +281,7 @@ impl Shared {
         if before != self.config().settings.roaming {
             self.roaming_changed(&before);
         }
+        true
     }
 
     /// Whether `serial` is a main computer connected as a node, rather
@@ -540,10 +573,14 @@ impl Shared {
     }
 }
 
-/// The window's settings, as the sharing reads and writes them.
 /// The window's settings, and the MQTT secrets in the same secrets folder
-/// as the shared table's.
-struct SharedSettings(std::sync::Weak<Shared>, crate::mqtt::secrets::Secrets);
+/// as the shared table's, as the sharing reads and writes them; and what
+/// couldn't be read at the start.
+struct SharedSettings(
+    std::sync::Weak<Shared>,
+    crate::mqtt::secrets::Secrets,
+    computers::sharing::Unread,
+);
 
 impl computers::sharing::SettingsIo for SharedSettings {
     fn read(&self) -> Config {
@@ -553,10 +590,14 @@ impl computers::sharing::SettingsIo for SharedSettings {
             .unwrap_or_default()
     }
 
-    fn write(&self, base: &Config, next: Config) {
-        if let Some(shared) = self.0.upgrade() {
-            shared.settings_from_cluster(base, next);
-        }
+    fn write(&self, base: &Config, next: Config) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|shared| shared.settings_from_cluster(base, next))
+    }
+
+    fn unread(&self) -> computers::sharing::Unread {
+        self.2
     }
 
     fn read_bonds(&self) -> Value {
@@ -576,20 +617,20 @@ impl computers::sharing::SettingsIo for SharedSettings {
         Value::Object(bonds)
     }
 
-    fn bond(&self, address: &str, bond: Option<&Value>) {
+    fn bond(&self, address: &str, bond: Option<&Value>) -> bool {
         let Some(shared) = self.0.upgrade() else {
-            return;
+            return false;
         };
         let Some(bytes) = address_bytes(address) else {
             warn!("sharing: a pairing for {address:?}, not an address; ignored");
-            return;
+            return false;
         };
         let mut book = shared.bonds();
         let replaced;
         let outcome = match bond {
             None => {
                 if book.entry(&bytes).is_none() {
-                    return;
+                    return true;
                 }
                 info!("sharing: {address} forgotten on another computer");
                 let outcome = book.forget(bytes).0;
@@ -597,7 +638,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
                 drop(book);
                 // Connected through one of this server's nodes: drop it.
                 shared.drop_forgotten(&bytes);
-                return;
+                return true;
             }
             Some(bond) => {
                 let record = bond
@@ -608,12 +649,11 @@ impl computers::sharing::SettingsIo for SharedSettings {
                     .filter(|record| record.address() == bytes);
                 let Some(record) = record else {
                     warn!("sharing: the pairing for {address} can't be read; ignored");
-                    return;
+                    return false;
                 };
                 let name = bond.get("name").and_then(Value::as_str).unwrap_or("");
                 let (mut outcome, what) = book.import(record, name);
-                // The cluster's name, even for a bond held already: kept, this
-                // server's would go back into the shared table each second.
+                // The latest name heard, on any server.
                 outcome.changed |= book.set_name(bytes, name);
                 replaced = what == Imported::Replaced;
                 if what != Imported::Same {
@@ -628,6 +668,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
             // Links made with its old pairing end; it's connected elsewhere.
             shared.drop_old_links(&bytes, None);
         }
+        true
     }
 
     fn read_identity(&self) -> Option<String> {
@@ -659,24 +700,31 @@ impl computers::sharing::SettingsIo for SharedSettings {
         }
     }
 
-    fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) {
-        let mut changed = false;
+    fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) -> bool {
+        let (mut changed, mut stored) = (false, true);
         if let Some(record) = password {
             match self.1.set_password_record(record) {
                 Ok(c) => changed |= c,
-                Err(e) => warn!("sharing: can't keep the cluster's MQTT password: {e}"),
+                Err(e) => {
+                    warn!("sharing: can't keep the cluster's MQTT password: {e}");
+                    stored = false;
+                }
             }
         }
         if let Some(key) = id_key {
             match self.1.set_id_key_hex(key) {
                 Ok(c) => changed |= c,
-                Err(e) => warn!("sharing: can't keep the cluster's MQTT device-id key: {e}"),
+                Err(e) => {
+                    warn!("sharing: can't keep the cluster's MQTT device-id key: {e}");
+                    stored = false;
+                }
             }
         }
         if changed {
             info!("sharing: the Home Assistant (MQTT) secrets are the cluster's now");
             crate::mqtt::client::password_changed();
         }
+        stored
     }
 }
 
@@ -927,9 +975,116 @@ mod shared_identity_tests {
         let io = SharedSettings(
             Arc::downgrade(&shared),
             crate::mqtt::secrets::Secrets::new(None),
+            computers::sharing::Unread::default(),
         );
         io.identity(&hex(clusters.as_bytes()));
         assert_eq!(shared.identity().shared(), Some(&clusters));
         assert_eq!(io.read_identity(), Some(hex(clusters.as_bytes())));
+    }
+
+    /// A made-up pairing for `address`, as the table has it.
+    fn pairing(address: [u8; 6], name: &str) -> Value {
+        let mut record = vec![1, 0];
+        record.extend_from_slice(&address);
+        record.push(4);
+        record.extend_from_slice(&[7; 16]);
+        json!({ "record": hex(&record), "name": name })
+    }
+
+    #[test]
+    fn a_pairings_name_follows_the_one_heard_last_on_any_server() {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let io = SharedSettings(
+            Arc::downgrade(&shared),
+            crate::mqtt::secrets::Secrets::new(None),
+            computers::sharing::Unread::default(),
+        );
+        let address = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xD3];
+        let text = "28:CD:C1:00:00:D3";
+        for name in ["Pad", "Wireless Pad"] {
+            assert!(io.bond(text, Some(&pairing(address, name))));
+            assert_eq!(io.read_bonds()[text], pairing(address, name));
+        }
+        // No name: the one it had stays. A record that isn't one: not used.
+        assert!(io.bond(text, Some(&pairing(address, ""))));
+        assert_eq!(io.read_bonds()[text]["name"], "Wireless Pad");
+        assert!(!io.bond(text, Some(&json!({ "record": "00" }))));
+    }
+
+    #[test]
+    fn files_that_cant_be_read_are_filled_again_from_the_shared_table() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secrets = dir.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        let (config_path, bonds) = (dir.join("config.toml"), secrets.join("bonds.bin"));
+        let address = "28:CD:C1:00:00:D3";
+        let start = |config: Config| {
+            let shared = Arc::new(Shared::new(
+                config,
+                Some(config_path.clone()),
+                Arc::new(LogRing::default()),
+            ));
+            shared.load_bonds(Some(bonds.clone()));
+            let keys = Arc::new(KeyStore::new(secrets.clone()));
+            shared.start_computers(Some(keys));
+            let files = Some((dir.clone(), secrets.clone()));
+            shared.start_sharing_in(files, Some(secrets.clone()), None);
+            shared
+        };
+        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let mut config = Config::default();
+        config.settings.controllers.rumble = 30;
+        config.save(&config_path).unwrap();
+        let shared = start(config);
+        let record = pairing([0x28, 0xCD, 0xC1, 0x00, 0x00, 0xD3], "Pad");
+        let io = SharedSettings(
+            Arc::downgrade(&shared),
+            crate::mqtt::secrets::Secrets::new(None),
+            computers::sharing::Unread::default(),
+        );
+        assert!(io.bond(address, Some(&record)));
+        wait_until("the table saved with both", &|| {
+            let text = |file| std::fs::read_to_string(file).unwrap_or_default();
+            text(dir.join(crate::share::SHARED_FILE)).contains("controllers/rumble")
+                && text(secrets.join(crate::share::SECRETS_FILE)).contains(address)
+        });
+
+        // The settings went (as a bad file is moved aside at the start) and
+        // the pairings are damaged.
+        std::fs::remove_file(&config_path).unwrap();
+        std::fs::write(&bonds, b"damaged").unwrap();
+        let again = start(Config::default());
+        wait_until("both back", &|| {
+            again.config().settings.controllers.rumble == 30 && again.bonds().entries().count() == 1
+        });
+        assert_eq!(
+            Config::load(&config_path)
+                .unwrap()
+                .settings
+                .controllers
+                .rumble,
+            30
+        );
+        assert_eq!(
+            std::fs::read(secrets.join("bonds.bin.bad")).unwrap(),
+            b"damaged"
+        );
+        let shared_bond = again
+            .computers
+            .sharing()
+            .get(&format!("secret/bonds/{address}/record"));
+        assert_eq!(shared_bond, Some(record["record"].clone()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

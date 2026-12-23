@@ -16,18 +16,26 @@
 //! a device's `computer`) is shared as the computer's id and read back as
 //! `this` on that computer.
 //!
-//! **Adopting:** a computer that joins a cluster takes the cluster's
-//! settings: it publishes none of its own until it has caught up once from
-//! a computer already in it (a `SHARE_CHANGES`, or an equal digest).
+//! **Adopting:** a computer that joins a cluster, or that is in one and lost
+//! its table, takes the cluster's settings: it publishes none of its own until
+//! it has caught up once from a computer already in it (the whole answer to
+//! its `SHARE_FETCH`, or an equal digest). A live change that comes first
+//! doesn't count: the rest of the table is still missing. Whether it is
+//! adopting is saved with the table.
+//!
+//! **What counts as an edit here** is a field that differs from when it was
+//! last looked at, never one that differs from the table: that may be a value
+//! this computer couldn't apply or a file it couldn't read.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use log::{debug, info, warn};
 use serde_json::Value;
 
-use crate::share::{self, Change, Clock, Session, Share, Table};
+use crate::private_files;
+use crate::share::{self, Adopting, Change, Clock, Fields, Loaded, Session, Share, Table};
 use crate::tunnel::message::Message;
 use crate::web::settings::Config;
 
@@ -41,8 +49,13 @@ pub const SETTINGS: &str = "settings/";
 /// keys and all, as hex) and `.../name` (secret items: stored apart, never
 /// logged).
 pub const BONDS: &str = "secret/bonds/";
-/// The shared Bluetooth identity (hex), a secret item.
-pub const IDENTITY: &str = "secret/identity";
+/// The shared Bluetooth identity (hex), a secret item. Written once, by the
+/// first server to have one, and never replaced by a server's own.
+pub const IDENTITY: &str = "secret/shared_identity";
+/// Where versions up to 0.5.0 have the identity. They write their own over it,
+/// so it is only read by a server joining a cluster that has no [`IDENTITY`]
+/// yet, and only written while it isn't there, for them to take.
+pub const OLD_IDENTITY: &str = "secret/identity";
 /// The Home Assistant (MQTT) broker password with the broker it's for, as
 /// the secrets folder keeps it: one setup for the cluster (secret item).
 pub const MQTT_PASSWORD: &str = "secret/mqtt/password";
@@ -86,6 +99,10 @@ pub const LOCAL: &[&str] = &[
     "advanced/update_url",
     "advanced/tray_only",
 ];
+/// Sections of the settings with one entry per device or node: an entry or a
+/// field the table lacks was removed. Any other field is always there, so one
+/// the table lacks is a server's that doesn't know it, and stays as it is.
+const ENTRIES: &[&str] = &["devices", "nodes", "forgotten"];
 /// Deleted markers are pruned this often.
 const PRUNE_EVERY_MS: u64 = 60 * 60 * 1000;
 
@@ -104,15 +121,23 @@ pub trait SettingsIo: Send + Sync {
     /// the file and applies them as a change from the window would. `next`
     /// was made from `base`, the settings as read before; a field edited
     /// here since (the window doesn't wait for the sharing) must be kept:
-    /// [`keep_edits_since`].
-    fn write(&self, base: &Config, next: Config);
+    /// [`keep_edits_since`]. Whether it could be saved.
+    fn write(&self, base: &Config, next: Config) -> bool;
+    /// What couldn't be read when the service started. It is taken from the
+    /// table, and what stands in for it is never shared.
+    fn unread(&self) -> Unread {
+        Unread::default()
+    }
     /// The pairings now: `{address: {"record": hex, "name": text}}`.
     fn read_bonds(&self) -> Value {
         Value::Object(serde_json::Map::new())
     }
     /// Another computer's pairing for `address`: `{"record", "name"}` to
-    /// keep (and copy to this computer's nodes), `None` to forget.
-    fn bond(&self, _address: &str, _bond: Option<&Value>) {}
+    /// keep (and copy to this computer's nodes), `None` to forget. Whether it
+    /// could be used.
+    fn bond(&self, _address: &str, _bond: Option<&Value>) -> bool {
+        true
+    }
     /// The shared Bluetooth identity now (hex), if there is one.
     fn read_identity(&self) -> Option<String> {
         None
@@ -125,8 +150,21 @@ pub trait SettingsIo: Send + Sync {
         MqttSecrets::default()
     }
     /// Another computer's MQTT secrets: the password record (`Some(None)`:
-    /// removed) and the id key, each if it changed.
-    fn mqtt(&self, _password: Option<Option<&str>>, _id_key: Option<&str>) {}
+    /// removed) and the id key, each if it changed. Whether they were stored.
+    fn mqtt(&self, _password: Option<Option<&str>>, _id_key: Option<&str>) -> bool {
+        true
+    }
+}
+
+/// This computer's stores that weren't there or couldn't be read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Unread {
+    /// The settings file.
+    pub settings: bool,
+    /// The pairings.
+    pub bonds: bool,
+    /// The MQTT password record.
+    pub mqtt_password: bool,
 }
 
 /// The MQTT secrets as kept (`crate::mqtt::secrets`).
@@ -185,24 +223,26 @@ struct Effects {
     mqtt_id_key: Option<zeroize::Zeroizing<String>>,
 }
 
-impl Effects {
-    fn apply(self, io: &dyn SettingsIo) {
-        if let Some((base, next)) = self.settings {
-            io.write(&base, next);
-        }
-        for (address, bond) in self.bonds {
-            io.bond(&address, bond.as_ref());
-        }
-        if let Some(identity) = self.identity {
-            io.identity(&identity);
-        }
-        if self.mqtt_password.is_some() || self.mqtt_id_key.is_some() {
-            io.mqtt(
-                self.mqtt_password
-                    .as_ref()
-                    .map(|p| p.as_deref().map(String::as_str)),
-                self.mqtt_id_key.as_deref().map(String::as_str),
-            );
+/// This computer's shared data as last looked at, and as the table's changes
+/// left it since: what differs from it is an edit made here.
+#[derive(Default)]
+struct Seen {
+    /// The settings, by table key.
+    settings: Fields,
+    /// The per-server fields, by path.
+    per_server: Fields,
+    /// The pairings, by table key.
+    bonds: Fields,
+    mqtt: MqttSecrets,
+}
+
+impl Seen {
+    fn of(here: &Local, own_id: &str) -> Self {
+        Self {
+            settings: share::flatten(SETTINGS, &to_shared(&here.config, own_id)),
+            per_server: per_server_fields(&here.config).into_iter().collect(),
+            bonds: share::flatten(BONDS, &here.bonds),
+            mqtt: here.mqtt.clone(),
         }
     }
 }
@@ -216,7 +256,11 @@ struct State {
     sessions: HashMap<(String, bool), Session>,
     files: Option<(PathBuf, PathBuf)>,
     /// Not yet caught up from the cluster: publish nothing of its own.
-    adopting: bool,
+    adopting: Option<Adopting>,
+    /// `None` until this computer's data was first looked at.
+    seen: Option<Seen>,
+    /// When each other computer last had the same table as this one (ms).
+    in_step: HashMap<String, u64>,
     dirty: bool,
     pruned_ms: u64,
     /// Cluster defaults this server seeded (no default yet) and hasn't
@@ -377,6 +421,14 @@ fn per_server_key(server: &str, path: &str) -> String {
     format!("{PER_SERVER}{server}/{path}")
 }
 
+/// The value of the per-server field `path` for server `own_id`: its
+/// override, else the cluster default.
+fn effective<'a>(table: &'a Table, own_id: &str, path: &str) -> Option<&'a Value> {
+    table
+        .get(&per_server_key(own_id, path))
+        .or_else(|| table.get(&per_server_key(DEFAULT_ID, path)))
+}
+
 /// `config` with its per-server fields set from `table`: this server's
 /// override, else the cluster default, else as it was.
 ///
@@ -386,10 +438,7 @@ fn with_per_server(config: Config, table: &Table, own_id: &str) -> Result<Config
     let mut doc = serde_json::to_value(&config).map_err(|e| e.to_string())?;
     let mut changed = false;
     for (path, value) in per_server_fields(&config) {
-        let effective = table
-            .get(&per_server_key(own_id, &path))
-            .or_else(|| table.get(&per_server_key(DEFAULT_ID, &path)));
-        if let Some(effective) = effective.filter(|e| **e != value) {
+        if let Some(effective) = effective(table, own_id, &path).filter(|e| **e != value) {
             put(&mut doc, &path, effective.clone());
             changed = true;
         }
@@ -416,25 +465,50 @@ pub fn to_shared(config: &Config, own_id: &str) -> Value {
 }
 
 /// The settings from the shared `doc`, with this computer's [`LOCAL`]
-/// fields from `current` and its own id as `this`.
+/// fields from `current` and its own id as `this`. A field `doc` lacks or that
+/// this version can't read is as in `current` (but see [`ENTRIES`]).
 ///
 /// # Errors
-/// If the result isn't a valid settings file (another version's fields).
+/// If the result isn't a valid settings file.
 pub fn from_shared(doc: &Value, current: &Config, own_id: &str) -> Result<Config, String> {
-    let mut doc = doc.clone();
-    let mut local = serde_json::to_value(current).map_err(|e| e.to_string())?;
-    for path in LOCAL {
-        take(&mut doc, path);
-        if let Some(value) = take(&mut local, path) {
-            put(&mut doc, path, value);
+    let parse = |fields: &Fields| -> Result<Config, String> {
+        let mut doc = share::unflatten(fields.iter().map(|(k, v)| (k.as_str(), v)));
+        let mut local = serde_json::to_value(current).map_err(|e| e.to_string())?;
+        for path in LOCAL {
+            take(&mut doc, path);
+            if let Some(value) = take(&mut local, path) {
+                put(&mut doc, path, value);
+            }
         }
-    }
-    each_computer_field(&mut doc, |value| {
-        if value.as_str() == Some(own_id) {
-            *value = Value::String("this".into());
-        }
-    });
-    serde_json::from_value(doc).map_err(|e| e.to_string())
+        each_computer_field(&mut doc, |value| {
+            if value.as_str() == Some(own_id) {
+                *value = Value::String("this".into());
+            }
+        });
+        serde_json::from_value(doc).map_err(|e| e.to_string())
+    };
+    let own = share::flatten("", &to_shared(current, own_id));
+    let mut fields: Fields = own
+        .iter()
+        .filter(|(key, _)| !ENTRIES.contains(&key.split('/').next().unwrap_or_default()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    fields.extend(share::flatten("", doc));
+    parse(&fields).or_else(|_| {
+        // Another version's: each field that can't be read alone is left out.
+        fields.retain(|key, value| {
+            let alone = Fields::from([(key.clone(), value.clone())]);
+            if parse(&alone).is_ok() {
+                return true;
+            }
+            debug!("sharing: this version can't use {SETTINGS}{key}");
+            own.get(key).is_some_and(|mine| {
+                value.clone_from(mine);
+                true
+            })
+        });
+        parse(&fields)
+    })
 }
 
 fn as_parts(share: &Share) -> Vec<Message> {
@@ -444,42 +518,98 @@ fn as_parts(share: &Share) -> Vec<Message> {
     })
 }
 
+/// Moves a file that can't be read out of the way of the next one saved.
+fn keep_aside(file: &Path) {
+    match private_files::keep_aside(file) {
+        Ok(Some(aside)) => warn!("sharing: {} kept as {}", file.display(), aside.display()),
+        Ok(None) => {}
+        Err(e) => warn!("sharing: can't keep {} aside: {e}", file.display()),
+    }
+}
+
+impl State {
+    /// Writes the table to its files; tried again at the next tick if it
+    /// can't be.
+    fn save(&mut self) {
+        self.dirty = false;
+        if let Some((data, secrets)) = &self.files {
+            if let Err(e) = self.table.save(data, secrets, self.adopting) {
+                warn!("sharing: can't save the shared table: {e}");
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Every pairing and MQTT secret in the table, deleted ones too.
+    fn secrets(&self) -> Vec<Change> {
+        let keys: Vec<String> = self
+            .table
+            .index()
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| key.starts_with(share::SECRET_PREFIX))
+            .collect();
+        self.table.changes_for(&keys)
+    }
+
+    /// When every other computer in the cluster last had this table: 0 while
+    /// one hasn't yet, no limit when there is no other.
+    fn all_in_step(&self) -> u64 {
+        self.table
+            .live_under(share::MEMBER_PREFIX)
+            .filter(|(id, member)| {
+                *id != self.own_id && member.get("removed").and_then(Value::as_bool) != Some(true)
+            })
+            .map(|(id, _)| self.in_step.get(id).copied().unwrap_or(0))
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
 
 impl Sharing {
     /// Starts sharing as computer `own_id`: reads the table from `files`
-    /// (data folder, secrets folder; `None` keeps it in memory), and
-    /// `adopting` when this computer is to take the cluster's settings
-    /// (see the module notes; only if the table is new).
+    /// (data folder, secrets folder; `None` keeps it in memory). `if_lost`
+    /// says to take the cluster's data, and why, if there's no whole table
+    /// there (see the module notes).
     pub fn start(
         &self,
         own_id: &str,
         files: Option<(PathBuf, PathBuf)>,
         io: Box<dyn SettingsIo>,
-        adopting: bool,
+        if_lost: Option<Adopting>,
     ) {
-        let table = match &files {
+        let loaded = match &files {
             Some((data, secrets)) => Table::load(data, secrets).unwrap_or_else(|e| {
                 warn!("sharing: can't read the shared table ({e}); starting afresh");
-                Table::new()
+                for file in [
+                    data.join(share::SHARED_FILE),
+                    secrets.join(share::SECRETS_FILE),
+                ] {
+                    keep_aside(&file);
+                }
+                Loaded::default()
             }),
-            None => Table::new(),
+            None => Loaded::default(),
         };
-        let adopting = adopting && table.is_empty();
-        if adopting {
+        let adopting = loaded.adopting.or(if_lost.filter(|_| !loaded.complete));
+        if adopting.is_some() {
             info!("sharing: taking the cluster's settings once linked");
         }
         *lock(&self.io) = Some(Arc::from(io));
         *lock(&self.state) = Some(State {
             own_id: own_id.to_owned(),
-            table,
+            table: loaded.table,
             clock: Clock::new(own_id),
             sessions: HashMap::new(),
             files,
             adopting,
-            dirty: false,
+            seen: None,
+            in_step: HashMap::new(),
+            dirty: true,
             pruned_ms: 0,
             seeded: std::collections::HashSet::new(),
         });
@@ -503,13 +633,28 @@ impl Sharing {
     }
 
     /// Takes everything from the cluster afresh (this computer just joined
-    /// one): the settings items go, and it adopts.
+    /// one): the settings items go, and it adopts. Saved at once, so a restart
+    /// before it has caught up doesn't share this computer's own.
     pub fn join_cluster(&self) {
         if let Some(state) = lock(&self.state).as_mut() {
             state.table = Table::new();
-            state.adopting = true;
-            state.dirty = true;
+            state.adopting = Some(Adopting::Join);
+            state.seen = None;
+            state.in_step.clear();
+            state.save();
             info!("sharing: joined; taking the cluster's settings once linked");
+        }
+    }
+
+    /// There is no cluster to take anything from any more: goes on with what
+    /// is here.
+    pub fn stop_adopting(&self) {
+        if let Some(state) = lock(&self.state).as_mut() {
+            if state.adopting.take().is_some() {
+                state.seen = None;
+                state.dirty = true;
+                info!("sharing: no other server left; this one's own settings stay");
+            }
         }
     }
 
@@ -535,29 +680,21 @@ impl Sharing {
         let Some(state) = guard.as_mut() else {
             return Vec::new();
         };
-        let mut changes = Self::stamp_local(state, &local, now_ms);
-        let effects = Effects {
-            identity: Self::identity_to_take(state, &local),
-            ..Effects::default()
-        };
+        let mut effects = Effects::default();
+        let mut changes = Self::stamp_local(state, &local, io.unread(), &mut effects, now_ms);
+        effects.identity = Self::identity_to_take(state, &local);
         if now_ms.saturating_sub(state.pruned_ms) >= PRUNE_EVERY_MS {
             state.pruned_ms = now_ms;
             changes.extend(Self::drop_old_per_server(state, &local.config, now_ms));
-            if state.table.prune(now_ms) > 0 {
+            if state.table.prune(now_ms, state.all_in_step()) > 0 {
                 state.dirty = true;
             }
         }
         if !changes.is_empty() || state.dirty {
-            state.dirty = false;
-            if let Some((data, secrets)) = &state.files {
-                if let Err(e) = state.table.save(data, secrets) {
-                    warn!("sharing: can't save the shared table: {e}");
-                    state.dirty = true;
-                }
-            }
+            state.save();
         }
         drop(guard);
-        effects.apply(&*io);
+        self.apply(&*io, effects);
         if changes.is_empty() {
             Vec::new()
         } else {
@@ -602,19 +739,70 @@ impl Sharing {
         };
         let _turn = lock(&self.turn);
         let here = Local::read(&*io);
+        let unread = io.unread();
         let mut effects = Effects::default();
         let received = match lock(&self.state).as_mut() {
-            Some(state) => Self::receive_in(state, &here, &mut effects, id, dialled, part),
+            Some(state) => {
+                Self::receive_in(state, (&here, unread), &mut effects, id, dialled, part)
+            }
             None => Received::default(),
         };
-        effects.apply(&*io);
+        self.apply(&*io, effects);
         received
+    }
+
+    /// Does what the table's changes call for, and notes what now stands here
+    /// as seen: it's the table's, not an edit. What couldn't be applied isn't
+    /// noted, so it isn't mistaken for one either.
+    fn apply(&self, io: &dyn SettingsIo, effects: Effects) {
+        let settings = effects.settings.and_then(|(base, next)| {
+            let applied = next.clone();
+            io.write(&base, next).then_some(applied)
+        });
+        let bonds: Vec<(String, Option<Value>)> = effects
+            .bonds
+            .into_iter()
+            .filter(|(address, bond)| io.bond(address, bond.as_ref()))
+            .collect();
+        if let Some(identity) = effects.identity {
+            io.identity(&identity);
+        }
+        let (password, id_key) = (effects.mqtt_password, effects.mqtt_id_key);
+        let mqtt = (password.is_some() || id_key.is_some())
+            && io.mqtt(
+                password.as_ref().map(|p| p.as_deref().map(String::as_str)),
+                id_key.as_deref().map(String::as_str),
+            );
+        let mut guard = lock(&self.state);
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        let Some(seen) = state.seen.as_mut() else {
+            return;
+        };
+        if let Some(config) = settings {
+            seen.settings = share::flatten(SETTINGS, &to_shared(&config, &state.own_id));
+            seen.per_server = per_server_fields(&config).into_iter().collect();
+        }
+        for (address, bond) in bonds {
+            let prefix = format!("{BONDS}{address}/");
+            seen.bonds.retain(|key, _| !key.starts_with(&prefix));
+            if let Some(bond) = bond {
+                seen.bonds.extend(share::flatten(&prefix, &bond));
+            }
+        }
+        if mqtt {
+            if let Some(password) = password {
+                seen.mqtt.password = password;
+            }
+            seen.mqtt.id_key = id_key.or(seen.mqtt.id_key.take());
+        }
     }
 
     /// [`receive`](Self::receive) with the table locked.
     fn receive_in(
         state: &mut State,
-        here: &Local,
+        (here, unread): (&Local, Unread),
         effects: &mut Effects,
         id: &str,
         dialled: bool,
@@ -622,7 +810,7 @@ impl Sharing {
     ) -> Received {
         // Edits made here since the last tick are stamped first, or
         // settings written from the table below would undo them.
-        let local = Self::stamp_local(state, here, share::now_ms());
+        let local = Self::stamp_local(state, here, unread, effects, share::now_ms());
         let local = if local.is_empty() {
             Vec::new()
         } else {
@@ -646,9 +834,12 @@ impl Sharing {
             .and_then(Value::as_str)
             == Some("client");
         session.set_client(is_client.then(|| id.to_owned()));
-        let caught_up_by_digest = matches!(part, Message::Share { kind, more: false, body, .. }
+        let same_table = matches!(part, Message::Share { kind, more: false, body, .. }
                 if *kind == crate::tunnel::message::kind::SHARE_DIGEST && body.0 == table.digest());
-        let reply = match session.receive(part, table, clock) {
+        if same_table {
+            state.in_step.insert(id.to_owned(), share::now_ms());
+        }
+        let mut reply = match session.receive(part, table, clock) {
             Ok(Some(reply)) => reply,
             Ok(None) => {
                 return Received {
@@ -683,6 +874,20 @@ impl Sharing {
             replies: local.clone(),
             pass_on: local,
         };
+        // The settings in the table say the cluster's are there, not only
+        // items another server that is adopting has. Two that both lost their
+        // tables have nothing to take from each other: once they hold the
+        // same, the one with the lower id starts the settings again.
+        let has_settings = state.table.live_under(SETTINGS).next().is_some();
+        let caught_up = if has_settings {
+            same_table || reply.caught_up
+        } else {
+            same_table && state.own_id.as_str() < id
+        };
+        if state.adopting.is_some() && has_settings && !caught_up {
+            // Only part of the cluster's: not to be taken for the whole.
+            reply.send.retain(|m| !matches!(m, Share::Index(_)));
+        }
         received
             .replies
             .extend(reply.send.iter().flat_map(as_parts));
@@ -731,22 +936,20 @@ impl Sharing {
             received.replies.extend(parts.iter().cloned());
             received.pass_on.extend(parts);
         }
-        let mut just_joined = false;
-        if state.adopting && (got_changes || caught_up_by_digest) {
-            state.adopting = false;
-            just_joined = true;
-            info!("sharing: caught up from {id}; settings shared from now on");
-            // This server's own values stay: those that differ from the
-            // cluster's defaults become its overrides.
-            let kept = Self::stamp_per_server(state, &here.config, share::now_ms(), true);
-            if !kept.is_empty() {
-                let parts = as_parts(&Share::Changes(kept));
-                received.replies.extend(parts.iter().cloned());
-                received.pass_on.extend(parts);
+        if caught_up {
+            if let Some(why) = state.adopting.take() {
+                info!("sharing: caught up from {id}; settings shared from now on");
+                let changes = Self::adopt(state, here, why, effects);
+                if !changes.is_empty() {
+                    let parts = as_parts(&Share::Changes(changes));
+                    received.replies.extend(parts.iter().cloned());
+                    received.pass_on.extend(parts);
+                }
+                return received;
             }
         }
-        if !state.adopting {
-            if settings_changed || just_joined {
+        if state.adopting.is_none() {
+            if settings_changed {
                 Self::write_settings(state, &here.config, effects);
             }
             Self::apply_secrets(state, &reply.taken, effects);
@@ -755,53 +958,165 @@ impl Sharing {
         received
     }
 
-    /// Stamps what changed here (settings, pairings, identity) since last
-    /// looked; nothing while adopting.
-    fn stamp_local(state: &mut State, here: &Local, now_ms: u64) -> Vec<Change> {
-        if state.adopting {
-            return Vec::new();
+    /// Caught up: this computer's data becomes the cluster's. Its own
+    /// pairings the cluster knows nothing of are left to be shared, and when
+    /// it joined (`why`), its own per-server values: those that differ from
+    /// the cluster's defaults become its overrides.
+    fn adopt(state: &mut State, here: &Local, why: Adopting, effects: &mut Effects) -> Vec<Change> {
+        let now_ms = share::now_ms();
+        state.dirty = true;
+        state.seen = None;
+        let mut changes = Vec::new();
+        // A cluster from before [`IDENTITY`] has only the old one. A server
+        // that joins takes it; one that was in the cluster has the cluster's
+        // already, and that one may since be another's own.
+        let own = here
+            .identity
+            .clone()
+            .filter(|_| why == Adopting::Recover || state.table.get(OLD_IDENTITY).is_none());
+        changes.extend(Self::settle_identity(state, own, now_ms));
+        effects.identity = Self::identity_to_take(state, here);
+        if state.table.live_under(SETTINGS).next().is_none() {
+            return changes; // nobody has shared any yet: the next tick does
         }
-        let doc = to_shared(&here.config, &state.own_id);
-        let mut changes = state
-            .table
-            .set_document(SETTINGS, &doc, &mut state.clock, now_ms);
-        changes.extend(
+        if why == Adopting::Join {
+            changes.extend(Self::stamp_per_server(state, &here.config, now_ms, true));
+        }
+        let known = |state: &State, address: &str| {
+            let prefix = format!("{BONDS}{address}/");
             state
                 .table
-                .set_document(BONDS, &here.bonds, &mut state.clock, now_ms),
-        );
-        // Only the cluster's first: one that differs is taken from the table
-        // (`identity_to_take`), never replaced by this computer's.
-        let first = here
-            .identity
-            .as_ref()
-            .filter(|_| state.table.get(IDENTITY).is_none());
-        if let Some(identity) = first {
-            changes.extend(state.table.set(
-                IDENTITY,
-                Value::String(identity.clone()),
-                &mut state.clock,
-                now_ms,
-            ));
+                .index()
+                .iter()
+                .any(|(k, _)| k.starts_with(&prefix))
+        };
+        let mut seen = Seen::of(here, &state.own_id);
+        seen.bonds.retain(|key, _| {
+            let address = key.strip_prefix(BONDS).and_then(|k| k.split('/').next());
+            address.is_some_and(|address| known(state, address))
+        });
+        if state.table.item(MQTT_PASSWORD).is_none() {
+            seen.mqtt.password = None;
         }
+        if state.table.item(MQTT_ID_KEY).is_none() {
+            seen.mqtt.id_key = None;
+        }
+        state.seen = Some(seen);
+        Self::write_settings(state, &here.config, effects);
+        Self::apply_secrets(state, &state.secrets(), effects);
+        changes
+    }
+
+    /// The first look at this computer's data since the service started: the
+    /// table as it was left is what was last seen, so an edit made meanwhile
+    /// (in the settings file) counts. What couldn't be read is taken from the
+    /// table instead, if the table has it.
+    fn first_look(state: &mut State, here: &Local, unread: Unread, effects: &mut Effects) {
+        let mut seen = Seen::of(here, &state.own_id);
+        let table = &state.table;
+        let has = |prefix: &str| table.live_under(prefix).next().is_some();
+        if unread.settings && has(SETTINGS) {
+            info!("sharing: no settings file that can be read; restored from the shared table");
+            Self::write_settings(state, &here.config, effects);
+        } else if let Ok(config) =
+            from_shared(&table.document(SETTINGS), &here.config, &state.own_id)
+        {
+            // Only what the table has: a field it lacks is shared now.
+            seen.settings = share::flatten(SETTINGS, &to_shared(&config, &state.own_id));
+            seen.settings.retain(|key, _| table.get(key).is_some());
+            seen.per_server = per_server_fields(&here.config)
+                .into_iter()
+                .filter_map(|(path, _)| {
+                    let value = effective(table, &state.own_id, &path)?.clone();
+                    Some((path, value))
+                })
+                .collect();
+        }
+        if unread.bonds && has(BONDS) {
+            info!("sharing: no pairings file that can be read; restored from the shared table");
+            Self::apply_secrets(state, &state.secrets(), effects);
+        } else {
+            seen.bonds = table
+                .live_under(BONDS)
+                .map(|(rest, value)| (format!("{BONDS}{rest}"), value.clone()))
+                .collect();
+        }
+        let secret = |key: &str| {
+            Some(zeroize::Zeroizing::new(
+                table.get(key)?.as_str()?.to_owned(),
+            ))
+        };
+        // Neither that couldn't be read is missing because it was removed.
+        effects.mqtt_password = None;
+        effects.mqtt_id_key = None;
+        let (password, id_key) = (secret(MQTT_PASSWORD), secret(MQTT_ID_KEY));
+        if unread.mqtt_password {
+            effects.mqtt_password = password.map(Some);
+        } else {
+            seen.mqtt.password = password;
+        }
+        if here.mqtt.id_key.is_none() {
+            effects.mqtt_id_key = id_key;
+        } else {
+            seen.mqtt.id_key = id_key;
+        }
+        state.seen = Some(seen);
+    }
+
+    /// Stamps what changed here (settings, pairings, MQTT secrets) since last
+    /// looked, and the identity while the cluster has none; nothing while
+    /// adopting.
+    fn stamp_local(
+        state: &mut State,
+        here: &Local,
+        unread: Unread,
+        effects: &mut Effects,
+        now_ms: u64,
+    ) -> Vec<Change> {
+        if state.adopting.is_some() {
+            return Vec::new();
+        }
+        if state.seen.is_none() {
+            Self::first_look(state, here, unread, effects);
+        }
+        let seen = state.seen.take().unwrap_or_default();
+        let now = Seen::of(here, &state.own_id);
+        let State { table, clock, .. } = state;
+        let mut changes = table.set_fields(&seen.settings, &now.settings, clock, now_ms);
+        changes.extend(table.set_fields(&seen.bonds, &now.bonds, clock, now_ms));
         let mqtt = [
-            (MQTT_PASSWORD, &here.mqtt.password),
-            (MQTT_ID_KEY, &here.mqtt.id_key),
+            (MQTT_PASSWORD, &seen.mqtt.password, &now.mqtt.password),
+            (MQTT_ID_KEY, &seen.mqtt.id_key, &now.mqtt.id_key),
         ];
-        for (key, value) in mqtt {
-            changes.extend(match value {
-                Some(value) => state.table.set(
-                    key,
-                    Value::String(value.to_string()),
-                    &mut state.clock,
-                    now_ms,
-                ),
+        for (key, seen, now) in mqtt {
+            changes.extend(match now {
+                _ if seen == now => None,
+                Some(value) => table.set(key, Value::String(value.to_string()), clock, now_ms),
                 // Removed here. An id key is never removed, only replaced.
-                None if key == MQTT_PASSWORD => state.table.delete(key, &mut state.clock, now_ms),
+                None if key == MQTT_PASSWORD => table.delete(key, clock, now_ms),
                 None => None,
             });
         }
+        changes.extend(Self::settle_identity(state, here.identity.clone(), now_ms));
+        state.seen = Some(seen);
         changes.extend(Self::stamp_per_server(state, &here.config, now_ms, false));
+        state.seen = Some(now);
+        changes
+    }
+
+    /// Gives a cluster with no [`IDENTITY`] this server's `own`, or the one
+    /// older servers left, and those the cluster's if they have none.
+    fn settle_identity(state: &mut State, own: Option<String>, now_ms: u64) -> Vec<Change> {
+        let State { table, clock, .. } = state;
+        let mut changes = Vec::new();
+        if table.get(IDENTITY).is_none() {
+            let first = own.map(Value::String).or(table.get(OLD_IDENTITY).cloned());
+            changes.extend(first.and_then(|v| table.set(IDENTITY, v, clock, now_ms)));
+        }
+        if table.get(OLD_IDENTITY).is_none() {
+            let shared = table.get(IDENTITY).cloned();
+            changes.extend(shared.and_then(|v| table.set(OLD_IDENTITY, v, clock, now_ms)));
+        }
         changes
     }
 
@@ -819,6 +1134,10 @@ impl Sharing {
     ) -> Vec<Change> {
         let mut changes = Vec::new();
         for (path, value) in per_server_fields(config) {
+            let seen = state.seen.as_ref().and_then(|s| s.per_server.get(&path));
+            if !joining && seen == Some(&value) {
+                continue;
+            }
             let own = per_server_key(&state.own_id, &path);
             let default = per_server_key(DEFAULT_ID, &path);
             let key = match (state.table.get(&own), state.table.get(&default)) {
@@ -843,7 +1162,7 @@ impl Sharing {
     /// the table rather than of the changes just taken, so a computer whose
     /// own differs for any reason comes back to the cluster's.
     fn identity_to_take(state: &State, here: &Local) -> Option<String> {
-        if state.adopting {
+        if state.adopting.is_some() {
             return None;
         }
         let theirs = state.table.get(IDENTITY)?.as_str()?;
@@ -948,16 +1267,17 @@ impl Sharing {
         let result = {
             let mut guard = lock(&self.state);
             let state = guard.as_mut().ok_or("Sharing hasn't started")?;
-            Self::set_per_server_in(state, &here, &mut effects, server, path, value)
+            let here = (&here, io.unread());
+            Self::set_per_server_in(state, here, &mut effects, server, path, value)
         };
-        effects.apply(&*io);
+        self.apply(&*io, effects);
         result
     }
 
     /// [`set_per_server`](Self::set_per_server) with the table locked.
     fn set_per_server_in(
         state: &mut State,
-        here: &Local,
+        (here, unread): (&Local, Unread),
         effects: &mut Effects,
         server: Option<&str>,
         path: &str,
@@ -978,7 +1298,7 @@ impl Sharing {
         }
         let now = share::now_ms();
         // Edits here not yet stamped go first, or writing below undoes them.
-        let mut changes = Self::stamp_local(state, here, now);
+        let mut changes = Self::stamp_local(state, here, unread, effects, now);
         let key = per_server_key(server.unwrap_or(DEFAULT_ID), path);
         changes.extend(match value {
             Some(value) => state.table.set(&key, value, &mut state.clock, now),
@@ -988,7 +1308,7 @@ impl Sharing {
             return Ok(Vec::new());
         }
         state.dirty = true;
-        if !state.adopting {
+        if state.adopting.is_none() {
             Self::write_settings(state, current, effects);
         }
         Ok(as_parts(&Share::Changes(changes)))
@@ -1035,7 +1355,7 @@ impl Sharing {
     pub fn adopting(&self) -> bool {
         lock(&self.state)
             .as_ref()
-            .is_some_and(|state| state.adopting)
+            .is_some_and(|state| state.adopting.is_some())
     }
 
     /// The table's items (for tests and the window).
@@ -1076,9 +1396,10 @@ mod tests {
         fn read(&self) -> Config {
             lock(&self.0).clone()
         }
-        fn write(&self, base: &Config, next: Config) {
+        fn write(&self, base: &Config, next: Config) -> bool {
             let mut config = lock(&self.0);
             *config = keep_edits_since(base, &config, next);
+            true
         }
     }
 
@@ -1091,10 +1412,14 @@ mod tests {
         }
     }
 
+    fn joining(adopting: bool) -> Option<Adopting> {
+        adopting.then_some(Adopting::Join)
+    }
+
     fn computer(id: &str, adopting: bool) -> (Sharing, Store) {
         let store = Store::default();
         let sharing = Sharing::default();
-        sharing.start(id, None, Box::new(store.clone()), adopting);
+        sharing.start(id, None, Box::new(store.clone()), joining(adopting));
         (sharing, store)
     }
 
@@ -1299,18 +1624,19 @@ mod tests {
         fn read(&self) -> Config {
             self.0.read()
         }
-        fn write(&self, base: &Config, next: Config) {
-            self.0.write(base, next);
+        fn write(&self, base: &Config, next: Config) -> bool {
+            self.0.write(base, next)
         }
         fn read_bonds(&self) -> Value {
             Value::Object(lock(&self.1 .0).0.clone())
         }
-        fn bond(&self, address: &str, bond: Option<&Value>) {
+        fn bond(&self, address: &str, bond: Option<&Value>) -> bool {
             let mut books = lock(&self.1 .0);
             match bond {
                 Some(bond) => books.0.insert(address.into(), bond.clone()),
                 None => books.0.remove(address),
             };
+            true
         }
         fn read_identity(&self) -> Option<String> {
             lock(&self.1 .0).1.clone()
@@ -1327,7 +1653,7 @@ mod tests {
             id,
             None,
             Box::new(WithBooks(Store::default(), books.clone())),
-            adopting,
+            joining(adopting),
         );
         (sharing, books)
     }
@@ -1413,8 +1739,8 @@ mod tests {
         fn read(&self) -> Config {
             self.0.read()
         }
-        fn write(&self, base: &Config, next: Config) {
-            self.0.write(base, next);
+        fn write(&self, base: &Config, next: Config) -> bool {
+            self.0.write(base, next)
         }
         fn read_mqtt(&self) -> MqttSecrets {
             let books = lock(&self.1 .0);
@@ -1423,7 +1749,7 @@ mod tests {
                 id_key: books.1.clone().map(zeroize::Zeroizing::new),
             }
         }
-        fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) {
+        fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) -> bool {
             let mut books = lock(&self.1 .0);
             if let Some(password) = password {
                 books.0 = password.map(str::to_owned);
@@ -1431,6 +1757,7 @@ mod tests {
             if let Some(key) = id_key {
                 books.1 = Some(key.to_owned());
             }
+            true
         }
     }
 
@@ -1483,13 +1810,13 @@ mod tests {
             A,
             None,
             Box::new(WithMqtt(a_store.clone(), a_books.clone())),
-            false,
+            None,
         );
         b.start(
             B,
             None,
             Box::new(WithMqtt(b_store.clone(), b_books.clone())),
-            true,
+            Some(Adopting::Join),
         );
         a_store.edit(|c| c.settings.mqtt.host = "broker.lan".into());
         a_store.edit(|c| c.settings.mqtt.ca_file = "C:\\a.pem".into());
@@ -1663,5 +1990,525 @@ mod tests {
         a.join_cluster();
         assert!(a.changes().is_empty());
         assert!(a.tick(2_000).is_empty(), "adopting");
+    }
+
+    // =========================================================================
+    // Joining, restarting and older servers together
+    // =========================================================================
+
+    const A: &str = "RC0000000000000A";
+    const B: &str = "RC0000000000000B";
+    const PAD: &str = "AA:AA:AA:AA:AA:AA";
+    const KEYS: &str = "BB:BB:BB:BB:BB:BB";
+
+    /// Everything a server keeps, as its stores hold it, and whether they
+    /// could be read and written.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<KeptState>>);
+
+    #[derive(Default)]
+    struct KeptState {
+        config: Config,
+        bonds: serde_json::Map<String, Value>,
+        identity: Option<String>,
+        mqtt: MqttSecrets,
+        unread: Unread,
+        full_disk: bool,
+    }
+
+    impl SettingsIo for Kept {
+        fn read(&self) -> Config {
+            lock(&self.0).config.clone()
+        }
+        fn write(&self, base: &Config, next: Config) -> bool {
+            let mut kept = lock(&self.0);
+            if !kept.full_disk {
+                kept.config = keep_edits_since(base, &kept.config, next);
+            }
+            !kept.full_disk
+        }
+        fn unread(&self) -> Unread {
+            lock(&self.0).unread
+        }
+        fn read_bonds(&self) -> Value {
+            Value::Object(lock(&self.0).bonds.clone())
+        }
+        fn bond(&self, address: &str, bond: Option<&Value>) -> bool {
+            let bonds = &mut lock(&self.0).bonds;
+            match bond {
+                Some(bond) => bonds.insert(address.into(), bond.clone()),
+                None => bonds.remove(address),
+            };
+            true
+        }
+        fn read_identity(&self) -> Option<String> {
+            lock(&self.0).identity.clone()
+        }
+        fn identity(&self, identity: &str) {
+            lock(&self.0).identity = Some(identity.into());
+        }
+        fn read_mqtt(&self) -> MqttSecrets {
+            lock(&self.0).mqtt.clone()
+        }
+        fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) -> bool {
+            let mqtt = &mut lock(&self.0).mqtt;
+            if let Some(password) = password {
+                mqtt.password = password.map(|p| p.to_owned().into());
+            }
+            if let Some(key) = id_key {
+                mqtt.id_key = Some(key.to_owned().into());
+            }
+            true
+        }
+    }
+
+    impl Kept {
+        fn edit(&self, f: impl FnOnce(&mut KeptState)) {
+            f(&mut lock(&self.0));
+        }
+        fn rumble(&self) -> u8 {
+            lock(&self.0).config.settings.controllers.rumble
+        }
+        fn has_bond(&self, address: &str) -> bool {
+            lock(&self.0).bonds.contains_key(address)
+        }
+        fn id(&self) -> Option<String> {
+            lock(&self.0).identity.clone()
+        }
+    }
+
+    fn server(id: &str, kept: &Kept, files: Option<&Path>, if_lost: Option<Adopting>) -> Sharing {
+        let sharing = Sharing::default();
+        let files = files.map(|dir| (dir.join("data"), dir.join("secrets")));
+        sharing.start(id, files, Box::new(kept.clone()), if_lost);
+        sharing
+    }
+
+    fn temporary_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("blueteeth-sharing-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Ticks both and links them until neither has more to say.
+    fn settle(a: (&str, &Sharing), b: (&str, &Sharing)) {
+        for _ in 0..3 {
+            let parts = a.1.tick(share::now_ms());
+            deliver(a, b, parts);
+            let parts = b.1.tick(share::now_ms());
+            deliver(b, a, parts);
+            link(a, b);
+        }
+        assert!(a.1.tick(share::now_ms()).is_empty(), "{} is quiet", a.0);
+        assert!(b.1.tick(share::now_ms()).is_empty(), "{} is quiet", b.0);
+    }
+
+    fn bond(record: &str) -> Value {
+        json!({"record": record, "name": "pad"})
+    }
+
+    #[test]
+    fn a_change_that_comes_before_the_rest_of_the_table_doesnt_end_joining() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        a_kept.edit(|k| {
+            k.config.settings.controllers.rumble = 30;
+            k.identity = Some("1d".into());
+        });
+        b_kept.edit(|k| {
+            k.config.settings.controllers.rumble = 80;
+            k.identity = Some("2e".into());
+            k.mqtt.id_key = Some("bb".to_owned().into());
+        });
+        let a = server(A, &a_kept, None, None);
+        let b = server(B, &b_kept, None, None);
+        a.tick(1_000);
+        b.tick(1_000);
+        b.join_cluster();
+        // A node seen for the first time and a setting changed, sent before B
+        // has asked for anything.
+        let mut live = a.set("nodes/2307530000006681", Some(json!({"since": 1})));
+        a_kept.edit(|k| k.config.settings.controllers.deadzone = 5);
+        live.extend(a.tick(share::now_ms()));
+        deliver((A, &a), (B, &b), live);
+        assert!(b.adopting());
+        assert!(b.tick(share::now_ms()).is_empty());
+        assert_eq!(b_kept.rumble(), 80, "nothing applied from part of a table");
+        settle((A, &a), (B, &b));
+        assert!(!b.adopting());
+        assert_eq!((a_kept.rumble(), b_kept.rumble()), (30, 30));
+        assert_eq!(a_kept.id().as_deref(), Some("1d"));
+        assert_eq!(b_kept.id().as_deref(), Some("1d"));
+        assert_eq!(a.changes(), b.changes());
+    }
+
+    #[test]
+    fn a_restart_before_catching_up_still_joins() {
+        let dir = temporary_dir("join");
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        a_kept.edit(|k| k.config.settings.controllers.rumble = 30);
+        b_kept.edit(|k| k.config.settings.controllers.rumble = 80);
+        let a = server(A, &a_kept, None, None);
+        a.tick(1_000);
+        let b = server(B, &b_kept, Some(&dir), None);
+        b.tick(1_000);
+        b.join_cluster();
+        let b = server(B, &b_kept, Some(&dir), Some(Adopting::Recover));
+        assert!(b.tick(share::now_ms()).is_empty());
+        settle((A, &a), (B, &b));
+        assert_eq!((a_kept.rumble(), b_kept.rumble()), (30, 30));
+        // Caught up: the next start goes on from the saved table.
+        let b = server(B, &b_kept, Some(&dir), Some(Adopting::Recover));
+        assert!(!b.adopting());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_of_a_cluster_without_its_table_takes_the_clusters() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        a_kept.edit(|k| {
+            k.bonds.insert(PAD.into(), bond("a1"));
+            k.bonds.insert(KEYS.into(), bond("b1"));
+            k.identity = Some("1d".into());
+            k.mqtt.password = Some("record".to_owned().into());
+        });
+        let a = server(A, &a_kept, None, None);
+        a.tick(1_000);
+        let b = server(B, &b_kept, None, Some(Adopting::Join));
+        settle((A, &a), (B, &b));
+        assert!(b_kept.has_bond(PAD) && b_kept.has_bond(KEYS));
+        // B is off. On A a setting changes, a pairing and the password go, and
+        // B's own window port is set.
+        a_kept.edit(|k| {
+            k.config.settings.controllers.rumble = 40;
+            k.bonds.remove(PAD);
+            k.mqtt.password = None;
+        });
+        a.tick(share::now_ms());
+        a.set_per_server(Some(B), "network/port", Some(json!(50_001)))
+            .unwrap();
+        // B is back with nothing but its own files, as last left.
+        let b = server(B, &b_kept, None, Some(Adopting::Recover));
+        assert!(b.tick(share::now_ms()).is_empty(), "nothing of its own yet");
+        settle((A, &a), (B, &b));
+        for kept in [&a_kept, &b_kept] {
+            assert_eq!(kept.rumble(), 40);
+            assert!(!kept.has_bond(PAD), "a forgotten pairing stays forgotten");
+            assert!(kept.has_bond(KEYS));
+            assert!(kept.read_mqtt().password.is_none());
+        }
+        assert_eq!(b_kept.read().settings.network.port, 50_001);
+        assert_eq!(a.changes(), b.changes());
+    }
+
+    #[test]
+    fn two_servers_that_both_lost_their_tables_start_again_from_one() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        a_kept.edit(|k| k.config.settings.controllers.rumble = 30);
+        b_kept.edit(|k| k.config.settings.controllers.rumble = 80);
+        let a = server(A, &a_kept, None, Some(Adopting::Recover));
+        let b = server(B, &b_kept, None, Some(Adopting::Recover));
+        settle((A, &a), (B, &b));
+        assert!(!a.adopting() && !b.adopting());
+        assert_eq!((a_kept.rumble(), b_kept.rumble()), (30, 30));
+        assert_eq!(a.changes(), b.changes());
+    }
+
+    #[test]
+    fn a_server_left_alone_goes_on_with_its_own() {
+        let kept = Kept::default();
+        kept.edit(|k| k.config.settings.controllers.rumble = 80);
+        let a = server(A, &kept, None, Some(Adopting::Recover));
+        assert!(a.tick(1_000).is_empty());
+        a.stop_adopting();
+        assert!(!a.tick(2_000).is_empty());
+        assert_eq!(kept.rumble(), 80);
+    }
+
+    #[test]
+    fn what_cant_be_read_at_the_start_is_restored_and_never_shared() {
+        let dir = temporary_dir("unread");
+        let kept = Kept::default();
+        kept.edit(|k| {
+            k.config.settings.controllers.rumble = 30;
+            k.config.settings.network.port = 50_001;
+            k.config.devices.insert(PAD.into(), device("pad", "this"));
+            k.bonds.insert(PAD.into(), bond("a1"));
+            k.mqtt.password = Some("record".to_owned().into());
+        });
+        let before = kept.read();
+        let a = server(A, &kept, Some(&dir), None);
+        a.tick(share::now_ms());
+        let shared = a.changes();
+        // Started again with defaults in place of every file.
+        let lost = Kept::default();
+        lost.edit(|k| {
+            k.unread = Unread {
+                settings: true,
+                bonds: true,
+                mqtt_password: true,
+            }
+        });
+        let a = server(A, &lost, Some(&dir), None);
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(lost.read(), before);
+        assert!(lost.has_bond(PAD));
+        assert!(lost.read_mqtt() == kept.read_mqtt());
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(a.changes(), shared);
+        // Edits made from now on are shared as ever.
+        lost.edit(|k| {
+            k.bonds.remove(PAD);
+        });
+        assert!(!a.tick(share::now_ms()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_to_the_settings_file_while_the_service_was_off_is_shared() {
+        let dir = temporary_dir("edited");
+        let kept = Kept::default();
+        kept.edit(|k| {
+            k.config.devices.insert(PAD.into(), device("pad", "this"));
+        });
+        server(A, &kept, Some(&dir), None).tick(share::now_ms());
+        kept.edit(|k| {
+            k.config.settings.controllers.rumble = 30;
+            k.config.devices.clear();
+        });
+        let a = server(A, &kept, Some(&dir), None);
+        a.tick(share::now_ms());
+        assert_eq!(a.get("settings/controllers/rumble"), Some(json!(30)));
+        assert!(a.under("settings/devices/").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_that_cant_be_saved_here_isnt_undone_elsewhere() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        let a = server(A, &a_kept, None, None);
+        a.tick(1_000);
+        let b = server(B, &b_kept, None, Some(Adopting::Join));
+        settle((A, &a), (B, &b));
+        b_kept.edit(|k| k.full_disk = true);
+        a_kept.edit(|k| k.config.settings.controllers.rumble = 30);
+        settle((A, &a), (B, &b));
+        assert_eq!((a_kept.rumble(), b_kept.rumble()), (30, 100));
+        assert_eq!(b.get("settings/controllers/rumble"), Some(json!(30)));
+        // Room again: applied with the next change.
+        b_kept.edit(|k| k.full_disk = false);
+        a_kept.edit(|k| k.config.settings.controllers.deadzone = 5);
+        settle((A, &a), (B, &b));
+        assert_eq!(b_kept.rumble(), 30);
+    }
+
+    /// A server on a released version: it stamps its own identity over
+    /// whatever is there, deletes settings it doesn't know, gives null for a
+    /// name that isn't set, and can't apply settings with a field it doesn't
+    /// know.
+    struct Older {
+        table: Table,
+        clock: Clock,
+        session: Session,
+        settings: Fields,
+        identity: String,
+    }
+
+    impl Older {
+        fn stamp(&mut self, key: &str, value: Option<Value>) -> Change {
+            let change = Change {
+                key: key.into(),
+                item: share::Item {
+                    value,
+                    stamp: self.clock.stamp(share::now_ms()),
+                },
+            };
+            self.table.apply(&change, &mut self.clock);
+            change
+        }
+
+        fn tick(&mut self) -> Vec<Message> {
+            let mut wanted = self.settings.clone();
+            wanted.insert(OLD_IDENTITY.into(), json!(self.identity));
+            let mut changes = Vec::new();
+            for (key, value) in &wanted {
+                if self.table.get(key) != Some(value) {
+                    changes.push(self.stamp(key, Some(value.clone())));
+                }
+            }
+            let unknown: Vec<String> = self
+                .table
+                .live_under(SETTINGS)
+                .map(|(key, _)| format!("{SETTINGS}{key}"))
+                .filter(|key| !wanted.contains_key(key))
+                .collect();
+            for key in unknown {
+                changes.push(self.stamp(&key, None));
+            }
+            if changes.is_empty() {
+                return Vec::new();
+            }
+            as_parts(&Share::Changes(changes))
+        }
+
+        fn receive(&mut self, parts: &[Message]) -> Vec<Message> {
+            let mut out = Vec::new();
+            for part in parts {
+                let reply = self
+                    .session
+                    .receive(part, &mut self.table, &mut self.clock)
+                    .unwrap();
+                out.extend(
+                    reply
+                        .into_iter()
+                        .flat_map(|r| r.send)
+                        .flat_map(|m| as_parts(&m)),
+                );
+            }
+            out
+        }
+
+        /// Exchanges `parts` with `new`, and the answers, until quiet.
+        fn exchange(&mut self, new: &Sharing, parts: Vec<Message>) {
+            let mut to_new = parts;
+            for _ in 0..8 {
+                let mut back = Vec::new();
+                for part in &to_new {
+                    back.extend(new.receive(B, false, part).replies);
+                }
+                to_new = self.receive(&back);
+            }
+        }
+
+        fn link(&mut self, new: &Sharing) {
+            let greeting = as_parts(&Session::greeting(&self.table));
+            self.exchange(new, greeting);
+            let answers = self.receive(&new.greeting());
+            self.exchange(new, answers);
+        }
+    }
+
+    fn older(identity: &str) -> Older {
+        let mut settings = share::flatten(SETTINGS, &to_shared(&Config::default(), B));
+        settings.remove("settings/roaming/wired_mice");
+        Older {
+            table: Table::new(),
+            clock: Clock::new(B),
+            session: Session::new(false),
+            settings,
+            identity: identity.into(),
+        }
+    }
+
+    #[test]
+    fn an_older_server_never_replaces_the_identity_or_undoes_what_it_doesnt_know() {
+        let kept = Kept::default();
+        kept.edit(|k| {
+            k.identity = Some("1d".into());
+            k.config.settings.roaming.wired_mice = true;
+            k.config
+                .devices
+                .insert(PAD.into(), DeviceSettings::default());
+        });
+        let a = server(A, &kept, None, None);
+        a.tick(share::now_ms());
+        let mut b = older("2e");
+        b.link(&a);
+        let mut quiet = 0;
+        for _ in 0..6 {
+            let parts = b.tick();
+            b.exchange(&a, parts);
+            let parts = a.tick(share::now_ms());
+            quiet = if parts.is_empty() { quiet + 1 } else { 0 };
+            let answers = b.receive(&parts);
+            b.exchange(&a, answers);
+            b.link(&a);
+        }
+        assert!(quiet >= 3, "the two don't answer each other for ever");
+        assert_eq!(a.get(OLD_IDENTITY), Some(json!("2e")), "the older one's");
+        assert_eq!(a.get(IDENTITY), Some(json!("1d")));
+        assert_eq!(b.table.get(IDENTITY), Some(&json!("1d")), "kept for later");
+        assert_eq!(kept.id().as_deref(), Some("1d"));
+        assert!(kept.read().settings.roaming.wired_mice);
+        // Updated, it goes on from its table and takes the cluster's.
+        let b_kept = Kept::default();
+        b_kept.edit(|k| k.identity = Some("2e".into()));
+        let dir = temporary_dir("updated");
+        b.table
+            .save(&dir.join("data"), &dir.join("secrets"), None)
+            .unwrap();
+        let b = server(B, &b_kept, Some(&dir), Some(Adopting::Recover));
+        settle((A, &a), (B, &b));
+        assert_eq!(b_kept.id().as_deref(), Some("1d"));
+        assert_eq!(kept.id().as_deref(), Some("1d"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_joining_older_ones_takes_their_identity() {
+        let kept = Kept::default();
+        kept.edit(|k| k.identity = Some("1d".into()));
+        let a = server(A, &kept, None, None);
+        a.tick(share::now_ms());
+        a.join_cluster();
+        let mut b = older("2e");
+        b.tick();
+        b.link(&a);
+        assert!(!a.adopting());
+        a.tick(share::now_ms());
+        assert_eq!(kept.id().as_deref(), Some("2e"));
+        assert_eq!(a.get(IDENTITY), Some(json!("2e")));
+    }
+
+    #[test]
+    fn two_servers_with_an_identity_each_settle_on_one() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        a_kept.edit(|k| k.identity = Some("1d".into()));
+        b_kept.edit(|k| k.identity = Some("2e".into()));
+        let a = server(A, &a_kept, None, None);
+        let b = server(B, &b_kept, None, None);
+        a.tick(1_000);
+        b.tick(2_000);
+        settle((A, &a), (B, &b));
+        assert!(a_kept.id().is_some());
+        assert_eq!(a_kept.id(), b_kept.id());
+    }
+
+    #[test]
+    fn a_device_without_a_name_is_shared_once() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        let a = server(A, &a_kept, None, None);
+        a.tick(1_000);
+        let b = server(B, &b_kept, None, Some(Adopting::Join));
+        settle((A, &a), (B, &b));
+        a_kept.edit(|k| {
+            let unnamed = DeviceSettings {
+                computer: B.into(),
+                ..DeviceSettings::default()
+            };
+            k.config.devices.insert(PAD.into(), unnamed);
+        });
+        settle((A, &a), (B, &b));
+        assert_eq!(b_kept.read().devices[PAD].computer, "this");
+        // A name given and taken away again reaches the other.
+        a_kept.edit(|k| k.config.devices.get_mut(PAD).unwrap().name = Some("pad".into()));
+        settle((A, &a), (B, &b));
+        assert_eq!(b_kept.read().devices[PAD].name.as_deref(), Some("pad"));
+        a_kept.edit(|k| k.config.devices.get_mut(PAD).unwrap().name = None);
+        settle((A, &a), (B, &b));
+        assert_eq!(b_kept.read().devices[PAD].name, None);
+    }
+
+    #[test]
+    fn settings_from_a_newer_version_are_applied_but_for_what_isnt_known() {
+        let mut doc = to_shared(&Config::default(), A);
+        put(&mut doc, "controllers/rumble", json!(30));
+        put(&mut doc, "controllers/from_a_newer_version", json!(true));
+        put(&mut doc, "players/slots", json!("many"));
+        let mut current = Config::default();
+        current.settings.players.slots = 8;
+        let next = from_shared(&doc, &current, B).unwrap();
+        assert_eq!(next.settings.controllers.rumble, 30);
+        assert_eq!(next.settings.players.slots, 8, "as it was here");
     }
 }

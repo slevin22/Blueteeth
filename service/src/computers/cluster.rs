@@ -659,7 +659,7 @@ impl Computers {
             .into_iter()
             .flatten()
             .filter_map(|n| n["serial"].as_str())
-            .filter(|s| known_serial(s));
+            .filter(|s| known_serial(s) && !self.sharing.adopting());
         for serial in serials {
             let key = format!("{KNOWN_NODES}{serial}");
             if self.sharing.get(&key).is_none() {
@@ -811,7 +811,14 @@ impl Computers {
         }
         self.send_status();
         if self.sharing.adopting() {
-            return;
+            let alone = {
+                let inner = self.inner();
+                inner.joined.is_empty() && inner.used_by.is_empty()
+            };
+            if !alone {
+                return;
+            }
+            self.sharing.stop_adopting();
         }
         let (own_id, own_name, keys) = {
             let inner = self.inner();

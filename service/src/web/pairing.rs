@@ -1287,8 +1287,9 @@ impl Shared {
 
     /// Reads the master copy of the bonds from `path` and keeps it there. A
     /// file that can't be read is set aside (`bonds.bin.bad`) and the copy
-    /// starts empty: the nodes still hold their bonds and give them back at
-    /// their next sync. `None` keeps the bonds in memory only.
+    /// starts empty: it is filled again from the shared table
+    /// (`crate::computers::sharing`) and by the nodes at their next sync.
+    /// `None` keeps the bonds in memory only.
     pub fn load_bonds(&self, path: Option<PathBuf>) {
         let Some(path) = path else {
             warn!("bonds: no secrets folder; the master copy lasts until the service stops");
@@ -1297,12 +1298,16 @@ impl Shared {
         let book = match BondBook::load(&path) {
             Ok(book) => book,
             Err(e @ BondFileError::Corrupt(_)) => {
-                let aside = path.with_extension("bin.bad");
-                warn!(
-                    "bonds: {e}; moved to {} and starting empty",
-                    aside.display()
-                );
-                let _ = std::fs::rename(&path, aside);
+                match crate::private_files::keep_aside(&path) {
+                    Ok(aside) => warn!(
+                        "bonds: {e}; moved to {} and starting empty",
+                        aside.unwrap_or_default().display()
+                    ),
+                    Err(why) => {
+                        warn!("bonds: {e}, and can't be moved aside ({why}); in memory only");
+                        return;
+                    }
+                }
                 BondBook::default()
             }
             Err(e) => {

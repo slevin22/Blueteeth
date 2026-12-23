@@ -9,6 +9,7 @@
 //!   changes, [`Table::apply`] takes one from another server, and
 //!   [`Table::digest`], [`Table::index`] and [`Table::wanted`] are the
 //!   catch-up comparison (`SHARE_DIGEST`, `SHARE_INDEX`, `SHARE_FETCH`).
+//! - [`Table::set_fields`]: stamps what changed in a document edited here.
 //! - [`flatten`] and [`unflatten`]: a JSON document (the settings file) as
 //!   one item per field, and back.
 //! - [`Table::load`] and [`Table::save`]: `shared.json` in the data folder,
@@ -21,7 +22,7 @@
 //! slot stays disabled until refilled with a new key, and a removed member
 //! stays removed until it joins again (a new join id).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
@@ -125,11 +126,40 @@ pub struct Table {
     items: BTreeMap<String, Item>,
 }
 
-/// What the files hold: the sharing version, and the items.
+/// The fields of a document by key, as [`flatten`] gives them.
+pub type Fields = BTreeMap<String, Value>;
+
+/// Why a server holds back its own data and takes the cluster's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Adopting {
+    /// It joined a cluster: its own per-server values and pairings stay.
+    Join,
+    /// It is in the cluster already but lost its table: everything there is
+    /// newer than what it has.
+    Recover,
+}
+
+/// What the files hold: the sharing version, the items, and whether the
+/// cluster's data is still to be taken (`shared.json` only; left out by, and
+/// unknown to, versions before it).
 #[derive(Debug, Serialize, Deserialize)]
 struct File {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adopting: Option<Adopting>,
     items: BTreeMap<String, Item>,
+}
+
+/// What [`Table::load`] found.
+#[derive(Debug, Default, PartialEq)]
+pub struct Loaded {
+    /// The items.
+    pub table: Table,
+    /// The cluster's data was still to be taken when it was saved.
+    pub adopting: Option<Adopting>,
+    /// Both files were there: the table is whole.
+    pub complete: bool,
 }
 
 // =============================================================================
@@ -238,8 +268,12 @@ impl Table {
     }
 
     /// Sets `key` to `value` here, stamped now: the change to send on.
-    /// Setting a value that's already there makes no change (`None`).
+    /// Setting a value that's already there makes no change (`None`). Null
+    /// deletes: it travels as the deleted marker, so it can't be a value.
     pub fn set(&mut self, key: &str, value: Value, clock: &mut Clock, now: u64) -> Option<Change> {
+        if value.is_null() {
+            return self.delete(key, clock, now);
+        }
         if self.get(key) == Some(&value) {
             return None;
         }
@@ -279,6 +313,11 @@ impl Table {
         clock.observe(&change.item.stamp);
         let held = self.items.get(&change.key);
         if held.is_some_and(|held| held.stamp >= change.item.stamp) {
+            return Applied::Stale;
+        }
+        // Nothing here to delete, and a marker this old was dropped here:
+        // taking it back from a server that still has it would keep it for good.
+        if held.is_none() && change.item.expired(now_ms()) {
             return Applied::Stale;
         }
         if let Some(held) = held.and_then(|h| h.value.as_ref()) {
@@ -340,36 +379,35 @@ impl Table {
             .collect()
     }
 
-    /// Drops deleted markers older than [`MARKER_LIFETIME_MS`] at `now`.
-    /// Returns how many went.
-    pub fn prune(&mut self, now: u64) -> usize {
+    /// Drops deleted markers older than [`MARKER_LIFETIME_MS`] at `now` that
+    /// every other server has had: `in_step` is the last time all of them held
+    /// the same table as this one. One that has been away longer may still have
+    /// the item, and would bring it back. Returns how many went.
+    pub fn prune(&mut self, now: u64, in_step: u64) -> usize {
         let before = self.items.len();
-        self.items.retain(|_, item| {
-            item.value.is_some() || now.saturating_sub(item.stamp.ms) < MARKER_LIFETIME_MS
-        });
+        self.items
+            .retain(|_, item| !item.expired(now) || item.stamp.ms >= in_step);
         before - self.items.len()
     }
 
-    /// Sets every leaf of `document` under `prefix` (see [`flatten`]) and
-    /// deletes the items under `prefix` it no longer has: the changes made.
-    pub fn set_document(
+    /// Stamps what changed in a document since it was last looked at: `seen`
+    /// are its fields then, `fields` now. A field not touched since is left to
+    /// the table, whatever it holds: a value this server couldn't apply, or a
+    /// field it doesn't know, is not an edit made here.
+    pub fn set_fields(
         &mut self,
-        prefix: &str,
-        document: &Value,
+        seen: &Fields,
+        fields: &Fields,
         clock: &mut Clock,
         now: u64,
     ) -> Vec<Change> {
-        let leaves = flatten(prefix, document);
-        let gone: Vec<String> = self
-            .live_under(prefix)
-            .map(|(rest, _)| format!("{prefix}{rest}"))
-            .filter(|key| !leaves.contains_key(key))
+        let mut changes: Vec<Change> = fields
+            .iter()
+            .filter(|(key, value)| seen.get(*key) != Some(value))
+            .filter_map(|(key, value)| self.set(key, value.clone(), clock, now))
             .collect();
-        let mut changes: Vec<Change> = leaves
-            .into_iter()
-            .filter_map(|(key, value)| self.set(&key, value, clock, now))
-            .collect();
-        changes.extend(gone.iter().filter_map(|key| self.delete(key, clock, now)));
+        let gone = seen.keys().filter(|key| !fields.contains_key(*key));
+        changes.extend(gone.filter_map(|key| self.delete(key, clock, now)));
         changes
     }
 
@@ -386,12 +424,18 @@ impl Table {
     ///
     /// # Errors
     /// An I/O error other than not found, or a file that isn't valid.
-    pub fn load(data_dir: &Path, secrets_dir: &Path) -> io::Result<Self> {
-        let mut table = Self::new();
+    pub fn load(data_dir: &Path, secrets_dir: &Path) -> io::Result<Loaded> {
+        let mut loaded = Loaded {
+            complete: true,
+            ..Loaded::default()
+        };
         for (dir, name) in [(data_dir, SHARED_FILE), (secrets_dir, SECRETS_FILE)] {
             let bytes = match private_files::read(&dir.join(name)) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    loaded.complete = false;
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
             let file: File = serde_json::from_slice(&bytes).map_err(|e| {
@@ -401,29 +445,37 @@ impl Table {
                     format!("{name}: {}", e.classify_name()),
                 )
             })?;
-            table.items.extend(file.items);
+            loaded.adopting = loaded.adopting.or(file.adopting);
+            loaded.table.items.extend(file.items);
         }
-        Ok(table)
+        Ok(loaded)
     }
 
     /// Writes the table: secret items ([`SECRET_PREFIX`]) to
-    /// `shared-secrets.json` in `secrets_dir`, the rest to `shared.json` in
-    /// `data_dir`, each through a temporary file renamed over the old one.
+    /// `shared-secrets.json` in `secrets_dir`, the rest and `adopting` to
+    /// `shared.json` in `data_dir`, each through a temporary file renamed over
+    /// the old one.
     ///
     /// # Errors
     /// Any I/O error.
-    pub fn save(&self, data_dir: &Path, secrets_dir: &Path) -> io::Result<()> {
+    pub fn save(
+        &self,
+        data_dir: &Path,
+        secrets_dir: &Path,
+        adopting: Option<Adopting>,
+    ) -> io::Result<()> {
         let (secret, shared): (BTreeMap<_, _>, BTreeMap<_, _>) = self
             .items
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .partition(|(k, _)| k.starts_with(SECRET_PREFIX));
-        for (dir, name, items) in [
-            (data_dir, SHARED_FILE, shared),
-            (secrets_dir, SECRETS_FILE, secret),
+        for (dir, name, items, adopting) in [
+            (data_dir, SHARED_FILE, shared, adopting),
+            (secrets_dir, SECRETS_FILE, secret, None),
         ] {
             let file = File {
                 version: SHARE_VERSION,
+                adopting,
                 items,
             };
             let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
@@ -431,6 +483,13 @@ impl Table {
             private_files::write_private(&dir.join(name), &bytes)?;
         }
         Ok(())
+    }
+}
+
+impl Item {
+    /// Whether this is a deleted marker past its lifetime at `now`.
+    fn expired(&self, now: u64) -> bool {
+        self.value.is_none() && now.saturating_sub(self.stamp.ms) >= MARKER_LIFETIME_MS
     }
 }
 
@@ -496,11 +555,12 @@ fn refused(key: &str, held: &Value, incoming: Option<&Value>) -> bool {
 
 /// Every leaf of `document` as an item: objects are walked, each field's
 /// key appended to `prefix` with `/` between levels; anything else (a
-/// string, number, bool, null or a list) is one item. Keys with `/` in
+/// string, number, bool or a list) is one item. Keys with `/` in
 /// them are escaped (`~1`, and `~` as `~0`, as JSON Pointer does). An empty
-/// object is one item, so it isn't lost.
+/// object is one item, so it isn't lost. A null field has no item, as if it
+/// weren't there ([`Table::set`]).
 #[must_use]
-pub fn flatten(prefix: &str, document: &Value) -> BTreeMap<String, Value> {
+pub fn flatten(prefix: &str, document: &Value) -> Fields {
     let mut out = BTreeMap::new();
     walk(prefix, document, &mut out);
     out
@@ -519,6 +579,7 @@ fn walk(path: &str, value: &Value, out: &mut BTreeMap<String, Value>) {
                 walk(&joined, inner, out);
             }
         }
+        Value::Null => {}
         other => {
             out.insert(path.to_owned(), other.clone());
         }
@@ -605,6 +666,9 @@ pub struct Reply {
     pub taken: Vec<Change>,
     /// Changes refused by a rule (a disabled slot, a removed member).
     pub refused: usize,
+    /// This message brought everything asked for with the last
+    /// `SHARE_FETCH`: the table has caught up with the sender's.
+    pub caught_up: bool,
 }
 
 /// One link's side of the sharing: joins parts and answers messages.
@@ -614,6 +678,8 @@ pub struct Session {
     /// where [`client_may_write`] allows (`docs/clustering.md`, Clients).
     client: Option<String>,
     joining: Option<(u8, Vec<u8>)>,
+    /// The keys last asked for with `SHARE_FETCH` and not yet answered.
+    asked: Option<BTreeSet<String>>,
 }
 
 impl Share {
@@ -694,6 +760,7 @@ impl Session {
         Self {
             client: peer_is_client.then(String::new),
             joining: None,
+            asked: None,
         }
     }
 
@@ -762,16 +829,29 @@ impl Session {
             }
             Share::Index(theirs) => {
                 let mut wanted = table.wanted(&theirs);
+                reply.caught_up = wanted.is_empty() && !theirs.is_empty();
                 if let Some(client) = &self.client {
                     // Only what a client may write is asked of one.
                     wanted.retain(|key| client_may_write_key(client, key));
                 }
                 if !wanted.is_empty() {
+                    self.asked = Some(wanted.iter().cloned().collect());
                     reply.send.push(Share::Fetch(wanted));
                 }
             }
             Share::Fetch(keys) => reply.send.push(Share::Changes(table.changes_for(&keys))),
             Share::Changes(changes) => {
+                // Told apart from a live change by what it holds: every key
+                // asked for that isn't here already.
+                if let Some(asked) = &self.asked {
+                    let sent: BTreeSet<&str> = changes.iter().map(|c| c.key.as_str()).collect();
+                    reply.caught_up = asked
+                        .iter()
+                        .all(|key| sent.contains(key.as_str()) || table.item(key).is_some());
+                    if reply.caught_up {
+                        self.asked = None;
+                    }
+                }
                 for change in changes {
                     if let Some(client) = &self.client {
                         if !client_may_write(client, &change, table) {
@@ -953,8 +1033,8 @@ mod tests {
         b.apply(&gone, &mut b_clock);
         assert_eq!(b.get("devices/X/name"), None);
         assert_eq!(b.apply(&set, &mut b_clock), Applied::Stale);
-        assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS - 1), 0);
-        assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS), 1);
+        assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS - 1, u64::MAX), 0);
+        assert_eq!(a.prune(2_000 + MARKER_LIFETIME_MS, u64::MAX), 1);
         assert!(a.is_empty());
     }
 
@@ -1143,7 +1223,7 @@ mod tests {
         assert_eq!(items.get("settings/empty"), Some(&json!({})));
         let mut table = Table::new();
         let mut clock = Clock::new("A");
-        table.set_document("settings/", &doc, &mut clock, 5);
+        table.set_fields(&Fields::new(), &items, &mut clock, 5);
         assert_eq!(table.document("settings/"), doc);
     }
 
@@ -1158,34 +1238,104 @@ mod tests {
                 ..DeviceSettings::default()
             },
         );
-        config.nodes.insert("<serial>".into(), Default::default());
+        config.set_node_name("2307530000006681", Some("Den"));
         let doc = serde_json::to_value(&config).unwrap();
         let mut table = Table::new();
         let mut clock = Clock::new("A");
-        let changes = table.set_document("settings/", &doc, &mut clock, 5);
+        let fields = flatten("settings/", &doc);
+        let changes = table.set_fields(&Fields::new(), &fields, &mut clock, 5);
         assert!(changes.len() > 20, "one item per field: {}", changes.len());
         let back: Config = serde_json::from_value(table.document("settings/")).unwrap();
         assert_eq!(back, config);
     }
 
     #[test]
-    fn set_document_changes_only_what_changed_and_deletes_what_went() {
+    fn only_fields_edited_since_the_last_look_are_stamped() {
         let mut table = Table::new();
         let mut clock = Clock::new("A");
-        let doc = json!({"a": 1, "b": {"c": 2, "d": 3}});
-        assert_eq!(table.set_document("s/", &doc, &mut clock, 5).len(), 3);
-        let next = json!({"a": 1, "b": {"c": 9}});
-        let changes = table.set_document("s/", &next, &mut clock, 6);
+        let fields = |doc: Value| flatten("s/", &doc);
+        let first = fields(json!({"a": 1, "b": {"c": 2, "d": 3}}));
+        let none = Fields::new();
+        assert_eq!(table.set_fields(&none, &first, &mut clock, 5).len(), 3);
+        let next = fields(json!({"a": 1, "b": {"c": 9}}));
+        let changes = table.set_fields(&first, &next, &mut clock, 6);
         let keys: Vec<_> = changes
             .iter()
             .map(|c| (c.key.as_str(), c.item.value.is_some()))
             .collect();
         assert_eq!(keys, [("s/b/c", true), ("s/b/d", false)]);
-        assert_eq!(table.document("s/"), next);
-        // Other prefixes are left alone.
-        table.set("t/x", json!(1), &mut clock, 7);
-        table.set_document("s/", &json!({}), &mut clock, 8);
-        assert_eq!(table.get("t/x"), Some(&json!(1)));
+        // A newer server's field, and a value not applied here: left alone.
+        table.set("s/from_a_newer_version", json!(1), &mut clock, 7);
+        table.set("s/a", json!(5), &mut clock, 7);
+        assert!(table.set_fields(&next, &next, &mut clock, 8).is_empty());
+        assert_eq!(table.get("s/a"), Some(&json!(5)));
+        assert_eq!(table.get("s/from_a_newer_version"), Some(&json!(1)));
+    }
+
+    #[test]
+    fn a_field_with_no_value_is_the_same_as_no_field_on_both_ends() {
+        let doc = json!({"pad": {"name": null, "player": "2"}});
+        let fields = flatten("devices/", &doc);
+        assert_eq!(fields.len(), 1, "{fields:?}");
+        let (mut a, mut a_clock) = (Table::new(), Clock::new("A"));
+        let sent = a.set_fields(&Fields::new(), &fields, &mut a_clock, 5);
+        let wire = Share::Changes(sent).to_parts().unwrap();
+        let mut b = (Table::new(), Clock::new("B"), Session::new(false));
+        for part in &wire {
+            b.2.receive(part, &mut b.0, &mut b.1).unwrap();
+        }
+        assert_eq!(a.digest(), b.0.digest());
+        assert!(b
+            .0
+            .set_fields(&Fields::new(), &fields, &mut b.1, 6)
+            .is_empty());
+        assert!(a
+            .set("devices/pad/name", Value::Null, &mut a_clock, 7)
+            .is_none());
+    }
+
+    #[test]
+    fn a_marker_stays_until_every_server_has_had_it_and_then_stays_gone() {
+        let old = 1_000;
+        let mut a = (Table::new(), Clock::new("A"));
+        let set = a.0.set("x", json!(1), &mut a.1, old).unwrap();
+        let gone = a.0.delete("x", &mut a.1, old + 1).unwrap();
+        let later = old + 2 * MARKER_LIFETIME_MS;
+        assert_eq!(a.0.prune(later, old), 0, "one was last in step before it");
+        // That one, back with the item, takes the marker however old it is.
+        let mut away = (Table::new(), Clock::new("C"));
+        away.0.apply(&set, &mut away.1);
+        assert_eq!(away.0.apply(&gone, &mut away.1), Applied::Taken);
+        assert_eq!(away.0.get("x"), None);
+        // Dropped once all have it, and not taken back from one that hasn't
+        // dropped it yet.
+        assert_eq!(a.0.prune(later, later), 1);
+        assert_eq!(a.0.apply(&gone, &mut a.1), Applied::Stale);
+        assert!(a.0.is_empty());
+    }
+
+    #[test]
+    fn a_live_change_is_not_taken_for_the_answer_to_a_fetch() {
+        let mut a = (Table::new(), Clock::new("A"));
+        a.0.set("k1", json!(1), &mut a.1, 10);
+        a.0.set("k2", json!(2), &mut a.1, 10);
+        let mut b = (Table::new(), Clock::new("B"), Session::new(false));
+        let mut answer = |message| b.2.answer(message, &mut b.0, &mut b.1).unwrap();
+        let live = a.0.set("k3", json!(3), &mut a.1, 11).unwrap();
+        assert!(
+            !answer(Share::Changes(vec![live])).caught_up,
+            "before asking"
+        );
+        let asked = answer(Share::Index(a.0.index()));
+        let live = a.0.set("k4", json!(4), &mut a.1, 12).unwrap();
+        assert!(
+            !answer(Share::Changes(vec![live])).caught_up,
+            "while waiting"
+        );
+        let [Share::Fetch(keys)] = asked.send.as_slice() else {
+            panic!("{asked:?}")
+        };
+        assert!(answer(Share::Changes(a.0.changes_for(keys))).caught_up);
     }
 
     #[test]
@@ -1205,7 +1355,7 @@ mod tests {
         table.set("from_a_newer_version/x", json!({"y": 1}), &mut clock, 3);
         table.set("gone", json!(1), &mut clock, 4);
         table.delete("gone", &mut clock, 5);
-        table.save(&data, &secrets).unwrap();
+        table.save(&data, &secrets, Some(Adopting::Join)).unwrap();
         let shared = std::fs::read_to_string(data.join(SHARED_FILE)).unwrap();
         let secret = std::fs::read_to_string(secrets.join(SECRETS_FILE)).unwrap();
         assert!(
@@ -1213,10 +1363,14 @@ mod tests {
             "secrets stay out of shared.json"
         );
         assert!(secret.contains("c2VjcmV0") && !secret.contains("theme"));
-        assert_eq!(Table::load(&data, &secrets).unwrap(), table);
+        let loaded = Table::load(&data, &secrets).unwrap();
+        assert_eq!(loaded.table, table);
+        assert_eq!(loaded.adopting, Some(Adopting::Join));
+        assert!(loaded.complete);
+        assert!(!Table::load(&data, &dir.join("none")).unwrap().complete);
         assert_eq!(
             Table::load(&dir.join("none"), &dir.join("none")).unwrap(),
-            Table::new()
+            Loaded::default()
         );
         std::fs::write(
             secrets.join(SECRETS_FILE),

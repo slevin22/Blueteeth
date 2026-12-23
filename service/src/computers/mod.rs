@@ -40,6 +40,7 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::share::Adopting;
 use crate::tunnel::keys::{self, KeyStore};
 use crate::tunnel::message::{DevConnected, Message};
 use crate::tunnel::net::{self, NodeKey};
@@ -205,10 +206,11 @@ struct Inner {
     rights: Vec<([u8; 6], Instant)>,
     /// Whether peer threads may start (not in tests that don't want them).
     running: bool,
-    /// At start, before linking both ways: only computers using this one
-    /// (it was joined to a main). Such a computer adopts the cluster's
-    /// settings when sharing starts.
-    joined_only: bool,
+    /// At start: whose settings count if this computer has no shared table.
+    /// The cluster's when it is in one, or only computers use this one (it
+    /// was joined to a main before clusters, and still is to be linked both
+    /// ways); its own when it is alone, or that main.
+    if_table_lost: Option<Adopting>,
     /// The port this computer's node listener is on: where a computer that
     /// joined this one is dialled back (`network.port`, the same default
     /// on every computer).
@@ -523,7 +525,11 @@ impl Computers {
             }
         }
         inner.keys = keys;
-        inner.joined_only = !inner.used_by.is_empty() && inner.joined.is_empty();
+        inner.if_table_lost = match (inner.used_by.is_empty(), inner.joined.is_empty()) {
+            (false, true) => Some(Adopting::Join),
+            (false, false) => Some(Adopting::Recover),
+            (true, _) => None,
+        };
         Self::both_ways(&mut inner);
         if inner.id.is_empty() {
             match join::new_computer_id() {
@@ -595,14 +601,14 @@ impl Computers {
         files: Option<(std::path::PathBuf, std::path::PathBuf)>,
         io: Box<dyn sharing::SettingsIo>,
     ) {
-        let (id, adopting) = {
+        let (id, if_lost) = {
             let inner = self.inner();
-            (inner.id.clone(), inner.joined_only)
+            (inner.id.clone(), inner.if_table_lost)
         };
         if !is_computer_id(&id) || self.sharing.started() {
             return;
         }
-        self.sharing.start(&id, files, io, adopting);
+        self.sharing.start(&id, files, io, if_lost);
         let hub = self.clone();
         let spawned = thread::Builder::new()
             .name("sharing".into())

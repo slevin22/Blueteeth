@@ -216,6 +216,34 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
     fs::read_to_string(path)
 }
 
+/// Moves a file that can't be used beside itself, as `<name>.bad` (`.bad-2`
+/// and so on while those are taken), so what is written in its place next
+/// doesn't replace it. Returns where it is now; `None` if there was none.
+///
+/// # Errors
+/// Any I/O error; the file is then still in its place.
+pub fn keep_aside(path: &Path) -> io::Result<Option<PathBuf>> {
+    let aside = (1u32..)
+        .map(|n| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(if n == 1 {
+                ".bad".to_owned()
+            } else {
+                format!(".bad-{n}")
+            });
+            PathBuf::from(name)
+        })
+        .find(|aside| fs::symlink_metadata(aside).is_err());
+    let Some(aside) = aside else {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    };
+    match fs::rename(path, &aside) {
+        Ok(()) => Ok(Some(aside)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The `icacls` arguments that reset `root` and everything in it to
 /// inherited permissions only (dropping any added to single files).
 #[must_use]

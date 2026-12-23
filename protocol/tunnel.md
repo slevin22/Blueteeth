@@ -1314,7 +1314,8 @@ both are dropped). A body over 4 MiB joined is refused.
 | `0xA3` | `SHARE_CHANGES` | JSON: `[{"key", "value", "stamp"}, ...]`; `value` null for a deleted marker |
 
 A stamp is `{"ms": u64, "counter": u32, "server": id}`; stamps compare by `ms`, then `counter`,
-then `server` (bytewise). The digest hashes, per item in key order: the key's length (u64 LE)
+then `server` (bytewise). A null field of a settings document is no item at all: it would read as
+deleted. The digest hashes, per item in key order: the key's length (u64 LE)
 and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter` (u32 LE).
 
 - **On linking up**, and every 60 s, each side sends `SHARE_DIGEST`. A side whose digest differs
@@ -1334,7 +1335,9 @@ and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter
   server under `per_server/default/<field>` (the cluster default) and `per_server/<server id>/<field>`
   (that server's own value), `slots/<n>`, `members/<id>`,
   and secret items (pairings, the shared Bluetooth address and its keys) under `secret/`, which
-  are stored apart and never logged. Items a server doesn't understand are kept and passed on
+  are stored apart and never logged. The identity is `secret/shared_identity`, set by the first
+  server that has one and never replaced by a server's own; `secret/identity` is where versions up
+  to 0.5.0 have it, each writing its own (docs/clustering.md). Items a server doesn't understand are kept and passed on
   as they are.
 
 ### 21.5 Cluster requests: `CLUSTER`
