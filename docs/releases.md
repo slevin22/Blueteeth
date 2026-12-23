@@ -61,12 +61,15 @@ service_sha256=<service_sha256>
 firmware_version=<firmware_version>
 ```
 
-The tag keeps a release signature from ever passing as a firmware-image signature, although both
-use the same key.
+The tag keeps a release signature from ever passing as a firmware-image signature, although the
+same key may sign both.
 
 ## Release keys
 
-The same key pair as node firmware updates (`docs/ota.md`):
+The release key pair (`firmware-signing.key`, `docs/ota.md` §9), apart from the slot key nodes'
+updates are signed with, so a server's "New keys", "Leave the cluster" or "Lost or compromised"
+never touches it. Up to version 0.5.0 they did: on the PC that signs releases, don't use those
+before it is updated, and keep a copy of the key file. Only its public key counts, as:
 
 - the public key the build embeds, `firmware/signing/firmware-signing.pub`, and
 - this PC's own, `%ProgramData%\Blueteeth\signing\firmware-signing.pub`, if there is one (a

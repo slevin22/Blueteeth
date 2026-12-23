@@ -42,7 +42,7 @@ use log::{info, warn};
 use crate::firmware::{self, FirmwareImage};
 use crate::ota::{UpdateRequest, GO_BACK_FIRMWARE, GO_BACK_FLOOR, OTA_FIRMWARE};
 use crate::profile::Choices;
-use crate::signing::{self, SigningError, SIGNED_FIRMWARE};
+use crate::signing::{self, SigningError, SIGNED_FIRMWARE, SLOTS_FIRMWARE};
 use crate::tunnel::bonds::BondBook;
 use crate::tunnel::identity::IdentityBook;
 use crate::tunnel::message::{DevConnected, Message};
@@ -508,7 +508,14 @@ impl Shared {
             let key = self
                 .signing_dir()
                 .ok_or(SigningError::NoFolder)
-                .and_then(|dir| signing::load(&dir))
+                .and_then(|dir| {
+                    // Without key slots a node checks the key built into it.
+                    if firmware >= SLOTS_FIRMWARE {
+                        signing::load(&dir)
+                    } else {
+                        signing::load_release(&dir)
+                    }
+                })
                 .map_err(|e| NodeUpdateError::NoSigningKey(e.to_string()))?;
             Some(key.sign(image.version, image.size(), &image.sha256))
         } else {

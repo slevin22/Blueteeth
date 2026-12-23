@@ -10,9 +10,9 @@
 //!
 //! It counts only if `signature` is ECDSA P-256 (r‖s, hex) by the release
 //! key over [`canonical`] of the other fields, the same key type and key as
-//! firmware updates ([`crate::signing`]): the public key the build embeds
+//! firmware ([`crate::signing`]): the public key the build embeds
 //! (`firmware/signing/firmware-signing.pub`), or this PC's own
-//! (`%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.pub`). A newer version
+//! (`firmware-signing.key` in its signing folder), if it has one. A newer version
 //! is then shown in the window and in the state (`update`), where the tray
 //! notices it. Nothing is ever downloaded or run.
 //!
@@ -239,12 +239,12 @@ pub fn address(setting: &str) -> &str {
     }
 }
 
-/// The release keys: the one the build embeds and this PC's own, those
+/// The release keys: the one the build embeds and this PC's own release key, those
 /// that parse.
 #[must_use]
 pub fn release_keys() -> Vec<[u8; 65]> {
     let mut keys: Vec<[u8; 65]> = signing::parse_public(EMBEDDED_KEY).into_iter().collect();
-    if let Some(own) = signing::default_dir().and_then(|dir| signing::public_key(&dir)) {
+    if let Some(own) = signing::default_dir().and_then(|dir| signing::release_public_key(&dir)) {
         if !keys.contains(&own) {
             keys.push(own);
         }

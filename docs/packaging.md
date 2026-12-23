@@ -64,7 +64,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   permissions reset) so no one else keeps rights to it. Any signed-in user may open the window
   (owner decision). Run as a program, the token is still in `%LOCALAPPDATA%\Blueteeth`; the tray
   reads whichever file was written last.
-- **The signing key** is in `%ProgramData%\Blueteeth\signing`, inside the private data folder. It
+- **The signing keys** are in `%ProgramData%\Blueteeth\signing`, inside the private data folder. They
   moved there from `%LOCALAPPDATA%\Blueteeth\signing` on 2026-12-17. The installer moves it, and the
   service also moves it at start: as a program, from the user's own folder; as the service, from
   the one user folder under `C:\Users` that has a key (none if more than one, with a warning).

@@ -50,7 +50,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -928,8 +928,7 @@ impl Computers {
         let old_public = signing::public_key(&dir);
         let uses = self.slot_uses();
         let slot = free_slot(&uses, Some(old)).unwrap_or(old);
-        replace_signing_key(&dir)?;
-        let public = signing::public_key(&dir).ok_or("the new signing key can't be read")?;
+        let public = signing::replace(&dir).map_err(|e| e.to_string())?;
         for serial in keys.node_serials() {
             if let Err(e) = keys.forget_node_key(&serial) {
                 warn!("cluster: can't delete an old link key: {e}");
@@ -1788,19 +1787,6 @@ fn new_join_id() -> String {
         |_| format!("{:x}", crate::share::now_ms()),
         |key| hex(&key.as_bytes()[..8]),
     )
-}
-
-/// Replaces the signing key in `dir` with a new one (rotation: the old one
-/// is deleted, not kept).
-fn replace_signing_key(dir: &Path) -> Result<(), String> {
-    for file in [signing::KEY_FILE, signing::PUBLIC_FILE] {
-        match std::fs::remove_file(dir.join(file)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("can't delete the old signing key: {e}")),
-        }
-    }
-    signing::create(dir).map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

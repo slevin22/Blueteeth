@@ -314,6 +314,12 @@ any image, older ones included. From 0.11.13 the node also checks a signature an
 
 **Keys.** One ECDSA P-256 key pair per PC that builds and sends firmware:
 
+- Since key slots (firmware 0.12.0) there are two pairs. **The slot key**,
+  `slot-signing.key` in the same folder, is what the service signs updates with and what its key
+  slot on every node holds; "New keys" replaces it. **The release key**, below, is the one built
+  into firmware, which nodes before 0.12.0 check and which signs release manifests
+  (`docs/releases.md`); nothing in the service replaces or deletes it. Up to version 0.5.0 one
+  key was both: the first start after it copies that key to `slot-signing.key`.
 - private: `%ProgramData%\Blueteeth\signing\firmware-signing.key` (the 32-byte scalar; moved
   there from `%LOCALAPPDATA%\Blueteeth\signing` on 2026-12-17; the folder is inside the private
   data folder, usable by SYSTEM and Administrators only, `icacls` by SID; on
@@ -325,8 +331,8 @@ any image, older ones included. From 0.11.13 the node also checks a signature an
 - `blueteeth-service --make-signing-key [PUBLIC_KEY_COPY]` makes the key if missing and copies
   the public key into the checkout's `firmware/signing/` (found from the current folder, or
   the path given). It never replaces a different public key there: delete that file first if
-  this PC's key is to take over. The service also makes the key at start-up if it's missing
-  (and logs that the public key still has to be copied with the command).
+  this PC's key is to take over. On a PC with only a slot key it starts as a copy of that. The
+  service makes only the slot key at start-up.
 - The firmware build (`firmware/CMakeLists.txt`) reads the `.pub` into
   `generated/fw_signing_key.h`; configuring fails with instructions if it's missing or
   malformed. `-DBLUETEETH_SIGNING_PUBLIC_KEY=<file>` uses another file.
@@ -338,8 +344,8 @@ signed image can't be passed off as a new one. Vectors: `fwsig` lines in
 `protocol/vectors.txt` (made by an independent script), checked by the service's
 `tests/tunnel_vectors.rs` and the firmware's `tests/test_fw_sign.c`.
 
-**Signing.** The service signs when it starts an update (`Shared::start_update`), with the key
-in the signing folder, for nodes on 0.11.13 or later. Nodes before 0.11.13 take only the
+**Signing.** The service signs when it starts an update (`Shared::start_update`), with the slot
+key for nodes on 0.12.0 or later and the release key for ones on 0.11.13 or later. Nodes before 0.11.13 take only the
 39-byte unsigned `UPDATE_BEGIN`, so they get that. A node on 0.11.13+ with no key on this PC:
 the update is refused up front ("Make a signing key first: run `blueteeth-service
 --make-signing-key` on this PC"), and the Firmware page and the node's Firmware box say so.
@@ -386,8 +392,7 @@ firmware built on this PC.
 **Transition (once).** Nodes on 0.11.12 and earlier accept unsigned images, so the first signed
 firmware is installed the old way:
 
-1. Run `cargo run --release --bin blueteeth-service -- --make-signing-key` from `service/` (or
-   start the service once, then run the command to copy the public key). Commit
+1. Run `cargo run --release --bin blueteeth-service -- --make-signing-key` from `service/`. Commit
    `firmware/signing/firmware-signing.pub`.
 2. Build the firmware (0.11.13): it embeds that key.
 3. Update each node from the window as before: a 0.11.12 node gets the unsigned form and takes

@@ -1,14 +1,23 @@
 //! Signed firmware updates (docs/ota.md §9, protocol/tunnel.md §9).
 //!
-//! This PC has one firmware signing key pair (ECDSA P-256), made once:
+//! This PC has up to two signing key pairs (ECDSA P-256), each a private key
+//! (the 32-byte scalar) in the signing folder ([`default_dir`]), which only
+//! this user can use; never logged:
 //!
-//! - the private key in `%LOCALAPPDATA%\Blueteeth\signing\firmware-signing.key`
-//!   (`~/.local/share/blueteeth/signing/` elsewhere): the 32-byte scalar, in a
-//!   folder only this user can use. Never replaced once made, never logged.
-//! - the public key beside it, `firmware-signing.pub`, as text: the SEC1
-//!   uncompressed point (65 bytes, `04‖X‖Y`) in hex. A copy goes into
-//!   `firmware/signing/firmware-signing.pub`, which the firmware build
-//!   embeds.
+//! - **The slot key**, `slot-signing.key`: what this server signs updates with,
+//!   in its key slot on every node (protocol/tunnel.md §20). Replaced by "New
+//!   keys" ([`replace`]).
+//! - **The release key**, `firmware-signing.key`: signs release manifests
+//!   (docs/releases.md), and its public key is the one built into firmware.
+//!   Made only when asked for ([`create_release`]) and never replaced or
+//!   deleted, as nothing made with another is trusted in its place. The public
+//!   key is beside it as text, `firmware-signing.pub`: the SEC1 uncompressed
+//!   point (65 bytes, `04‖X‖Y`) in hex. A copy goes into
+//!   `firmware/signing/firmware-signing.pub`, which the firmware build embeds.
+//!
+//! Up to version 0.5.0 one key was both, in the release key's file. A role
+//! with no file of its own uses the other's key, and starts as a copy of it, so
+//! slots already filled and firmware already built stay good.
 //!
 //! The service signs each image as it sends it ([`SigningKey::sign`]). What
 //! is signed binds the image to its version, so an old signed image can't
@@ -45,6 +54,10 @@ use crate::private_files;
 /// updates): older nodes get the unsigned `UPDATE_BEGIN`.
 pub const SIGNED_FIRMWARE: [u8; 3] = [0, 11, 13];
 
+/// The first node firmware with key slots (protocol/tunnel.md §20): it checks
+/// an update with the slot key, older ones with the key built into them.
+pub const SLOTS_FIRMWARE: [u8; 3] = [0, 12, 0];
+
 /// What starts every signed message, kept byte-for-byte from the project's old name (docs/rename.md): it is
 /// protocol, not branding: nodes in the field check
 /// signatures over it.
@@ -53,10 +66,13 @@ pub const MESSAGE_TAG: &[u8; 16] = b"roamba-fw-sig-v1";
 /// The signed message's length.
 pub const MESSAGE_LEN: usize = 16 + 3 + 4 + 32;
 
-/// The private key's file name.
+/// The slot key's file name.
+pub const SLOT_KEY_FILE: &str = "slot-signing.key";
+
+/// The release key's file name.
 pub const KEY_FILE: &str = "firmware-signing.key";
 
-/// The public key's file name (beside the private key, and in the
+/// The release key's public key's file name (beside it, and in the
 /// firmware's `signing` folder).
 pub const PUBLIC_FILE: &str = "firmware-signing.pub";
 
@@ -67,7 +83,7 @@ pub const MAKE_COMMAND: &str = "blueteeth-service --make-signing-key";
 // Types
 // =============================================================================
 
-/// This PC's firmware signing key.
+/// One of this PC's signing keys.
 pub struct SigningKey(p256::ecdsa::SigningKey);
 
 /// Why the signing key couldn't be made or read.
@@ -92,15 +108,14 @@ pub enum SigningError {
     },
 }
 
-/// What [`create`] found or made.
+/// What [`create`] or [`create_release`] found or made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Created {
-    /// Whether the key was made now (false: it was there already).
+    /// Whether the key was made now (false: it was there already, or is the
+    /// other role's).
     pub made: bool,
     /// The public key, SEC1 uncompressed.
     pub public: [u8; 65],
-    /// The public key file beside the private key.
-    pub public_file: PathBuf,
 }
 
 impl std::fmt::Debug for SigningKey {
@@ -205,7 +220,7 @@ pub fn verify(
         .is_ok()
 }
 
-/// The key's folder: `%ProgramData%\Blueteeth\signing` on Windows (in the
+/// The keys' folder: `%ProgramData%\Blueteeth\signing` on Windows (in the
 /// private data folder, so the service finds it whichever account it runs
 /// as; it was `%LOCALAPPDATA%\Blueteeth\signing` until 2026-12-17, and
 /// [`crate::migrate`] moves it), `~/.local/share/blueteeth/signing`
@@ -220,13 +235,7 @@ pub fn default_dir() -> Option<PathBuf> {
     }
 }
 
-/// Reads the key in `dir`.
-///
-/// # Errors
-/// [`SigningError::Missing`] if there's none; otherwise why it can't be
-/// read.
-pub fn load(dir: &Path) -> Result<SigningKey, SigningError> {
-    let path = dir.join(KEY_FILE);
+fn read_key(path: PathBuf) -> Result<SigningKey, SigningError> {
     let mut bytes = match private_files::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(SigningError::Missing),
@@ -239,57 +248,105 @@ pub fn load(dir: &Path) -> Result<SigningKey, SigningError> {
     key.ok_or(SigningError::Invalid(path))
 }
 
-/// The public key in `dir`, from the `.pub` beside the private key, or
-/// from the private key if that's missing. `None` if there's no key.
-#[must_use]
-pub fn public_key(dir: &Path) -> Option<[u8; 65]> {
-    if dir.join(KEY_FILE).exists() {
-        fs::read_to_string(dir.join(PUBLIC_FILE))
-            .ok()
-            .and_then(|t| parse_public(&t))
-            .or_else(|| load(dir).ok().map(|k| k.public()))
-    } else {
-        None
+/// The key in the first of `files` that is in `dir`.
+fn load_first(dir: &Path, files: [&str; 2]) -> Result<SigningKey, SigningError> {
+    match read_key(dir.join(files[0])) {
+        Err(SigningError::Missing) => read_key(dir.join(files[1])),
+        other => other,
     }
 }
 
-/// Makes the key in `dir` if there's none (never replacing one), and
-/// writes its public key beside it if that's missing. The folder is made
-/// usable by this user only.
+/// Reads the slot key in `dir`.
 ///
 /// # Errors
-/// Why the key couldn't be made or read.
-pub fn create(dir: &Path) -> Result<Created, SigningError> {
-    let io_error = |path: &Path| {
-        let path = path.to_owned();
-        move |source| SigningError::Io { path, source }
-    };
+/// [`SigningError::Missing`] if there's none; otherwise why it can't be
+/// read.
+pub fn load(dir: &Path) -> Result<SigningKey, SigningError> {
+    load_first(dir, [SLOT_KEY_FILE, KEY_FILE])
+}
+
+/// Reads the release key in `dir`.
+///
+/// # Errors
+/// As [`load`].
+pub fn load_release(dir: &Path) -> Result<SigningKey, SigningError> {
+    load_first(dir, [KEY_FILE, SLOT_KEY_FILE])
+}
+
+/// The slot key's public key. `None` if there's no key.
+#[must_use]
+pub fn public_key(dir: &Path) -> Option<[u8; 65]> {
+    load(dir).ok().map(|key| key.public())
+}
+
+/// The release key's public key, if this PC has a release key.
+#[must_use]
+pub fn release_public_key(dir: &Path) -> Option<[u8; 65]> {
+    read_key(dir.join(KEY_FILE)).ok().map(|key| key.public())
+}
+
+fn io_error(path: &Path) -> impl Fn(io::Error) -> SigningError {
+    let path = path.to_owned();
+    move |source| SigningError::Io {
+        path: path.clone(),
+        source,
+    }
+}
+
+/// Makes `dir`, usable by this user only.
+fn private_folder(dir: &Path) -> Result<(), SigningError> {
     private_files::create_dir(dir).map_err(io_error(dir))?;
     if let Err(e) = private_files::restrict_folder(dir) {
         log::warn!("can't make {} usable by this user only: {e}", dir.display());
     }
-    let key_path = dir.join(KEY_FILE);
-    let (key, made) = match load(dir) {
+    Ok(())
+}
+
+/// Makes the first of `files` in `dir` if it's missing, never replacing one:
+/// a copy of the second, or a new key if that's missing too.
+fn create_first(dir: &Path, files: [&str; 2]) -> Result<(SigningKey, bool), SigningError> {
+    private_folder(dir)?;
+    let path = dir.join(files[0]);
+    match read_key(path.clone()) {
+        Err(SigningError::Missing) => {}
+        found => return found.map(|key| (key, false)),
+    }
+    let (key, made) = match read_key(dir.join(files[1])) {
         Ok(key) => (key, false),
-        Err(SigningError::Missing) => {
-            let key = SigningKey::random().map_err(io_error(&key_path))?;
-            let mut bytes = key.to_bytes();
-            let written = private_files::create_private(&key_path, &bytes);
-            bytes.fill(0);
-            match written {
-                Ok(()) => (key, true),
-                // Made by someone else meanwhile: use that one.
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (load(dir)?, false),
-                Err(source) => {
-                    return Err(SigningError::Io {
-                        path: key_path,
-                        source,
-                    })
-                }
-            }
-        }
+        Err(SigningError::Missing) => (SigningKey::random().map_err(io_error(&path))?, true),
         Err(e) => return Err(e),
     };
+    let mut bytes = key.to_bytes();
+    let written = private_files::create_private(&path, &bytes);
+    bytes.fill(0);
+    match written {
+        Ok(()) => Ok((key, made)),
+        // Made by someone else meanwhile: use that one.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok((read_key(path)?, false)),
+        Err(source) => Err(SigningError::Io { path, source }),
+    }
+}
+
+/// Makes the slot key in `dir` if there's none (never replacing one). The
+/// folder is made usable by this user only.
+///
+/// # Errors
+/// Why the key couldn't be made or read.
+pub fn create(dir: &Path) -> Result<Created, SigningError> {
+    let (key, made) = create_first(dir, [SLOT_KEY_FILE, KEY_FILE])?;
+    Ok(Created {
+        made,
+        public: key.public(),
+    })
+}
+
+/// Makes the release key in `dir` if there's none (never replacing one), and
+/// writes its public key beside it if that's missing.
+///
+/// # Errors
+/// Why the key couldn't be made or read.
+pub fn create_release(dir: &Path) -> Result<Created, SigningError> {
+    let (key, made) = create_first(dir, [KEY_FILE, SLOT_KEY_FILE])?;
     let public = key.public();
     let public_file = dir.join(PUBLIC_FILE);
     let current = fs::read_to_string(&public_file)
@@ -298,11 +355,24 @@ pub fn create(dir: &Path) -> Result<Created, SigningError> {
     if current != Some(public) {
         fs::write(&public_file, public_text(&public)).map_err(io_error(&public_file))?;
     }
-    Ok(Created {
-        made,
-        public,
-        public_file,
-    })
+    Ok(Created { made, public })
+}
+
+/// Replaces the slot key in `dir` with a new one (the old one is gone) and
+/// returns its public key. The release key isn't touched: one that was both
+/// until now stays as the release key.
+///
+/// # Errors
+/// Why not; the key is then the one before.
+pub fn replace(dir: &Path) -> Result<[u8; 65], SigningError> {
+    private_folder(dir)?;
+    let path = dir.join(SLOT_KEY_FILE);
+    let key = SigningKey::random().map_err(io_error(&path))?;
+    let mut bytes = key.to_bytes();
+    let written = private_files::write_private(&path, &bytes);
+    bytes.fill(0);
+    written.map_err(io_error(&path))?;
+    Ok(key.public())
 }
 
 /// The public key file's text: a comment, then the key in hex.
@@ -446,29 +516,27 @@ mod tests {
     }
 
     #[test]
-    fn the_key_is_made_once_and_never_replaced() {
+    fn the_release_key_is_made_once_and_never_replaced() {
         let dir = temporary_dir("create");
-        assert!(matches!(load(&dir), Err(SigningError::Missing)));
-        assert_eq!(public_key(&dir), None);
-        let first = create(&dir).unwrap();
+        assert!(matches!(load_release(&dir), Err(SigningError::Missing)));
+        assert_eq!(release_public_key(&dir), None);
+        let first = create_release(&dir).unwrap();
         assert!(first.made);
         let key_bytes = fs::read(dir.join(KEY_FILE)).unwrap();
         assert_eq!(key_bytes.len(), 32);
-        assert_eq!(
-            parse_public(&fs::read_to_string(&first.public_file).unwrap()),
-            Some(first.public)
-        );
-        assert_eq!(public_key(&dir), Some(first.public));
+        let public_file = dir.join(PUBLIC_FILE);
+        let beside = || parse_public(&fs::read_to_string(&public_file).unwrap());
+        assert_eq!(beside(), Some(first.public));
+        assert_eq!(release_public_key(&dir), Some(first.public));
         // Again: the same key, the file untouched.
-        let second = create(&dir).unwrap();
+        let second = create_release(&dir).unwrap();
         assert!(!second.made);
         assert_eq!(second.public, first.public);
         assert_eq!(fs::read(dir.join(KEY_FILE)).unwrap(), key_bytes);
         // A lost .pub is written again from the key.
-        fs::remove_file(&first.public_file).unwrap();
-        assert_eq!(public_key(&dir), Some(first.public));
-        assert_eq!(create(&dir).unwrap().public, first.public);
-        assert!(first.public_file.exists());
+        fs::remove_file(&public_file).unwrap();
+        assert_eq!(create_release(&dir).unwrap().public, first.public);
+        assert_eq!(beside(), Some(first.public));
         // The low-level write refuses to replace it too.
         let e = private_files::create_private(&dir.join(KEY_FILE), &[0x33; 32]).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
@@ -479,21 +547,54 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 2, "no temporary files left: {names:?}");
         // What it signs, its public key verifies.
-        let key = load(&dir).unwrap();
+        let key = load_release(&dir).unwrap();
         let signature = key.sign([1, 2, 3], 4, &[5; 32]);
         assert!(verify(&first.public, [1, 2, 3], 4, &[5; 32], &signature));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_damaged_key_file_is_refused_not_replaced() {
-        let dir = temporary_dir("damaged");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(KEY_FILE), b"short").unwrap();
-        assert!(matches!(load(&dir), Err(SigningError::Invalid(_))));
-        assert!(create(&dir).is_err());
-        assert_eq!(fs::read(dir.join(KEY_FILE)).unwrap(), b"short");
+    fn new_slot_keys_leave_the_release_key_alone() {
+        let dir = temporary_dir("roles");
+        // One key for both, as up to 0.5.0: both roles use it.
+        private_files::create_dir(&dir).unwrap();
+        fs::write(dir.join(KEY_FILE), [0x11; 32]).unwrap();
+        let both = test_key().public();
+        assert_eq!(public_key(&dir), Some(both), "slots already filled with it");
+        let created = create(&dir).unwrap();
+        assert_eq!((created.made, created.public), (false, both));
+        // New keys, twice: only the slot key changes.
+        let first = replace(&dir).unwrap();
+        let second = replace(&dir).unwrap();
+        assert!(first != both && second != first);
+        assert_eq!(public_key(&dir), Some(second));
+        assert_eq!(create(&dir).unwrap().public, second);
+        assert_eq!(release_public_key(&dir), Some(both));
+        assert_eq!(load_release(&dir).unwrap().public(), both);
         let _ = fs::remove_dir_all(&dir);
+        // A PC that never signs releases has no release key until it's asked
+        // for; then it's the key its nodes know.
+        let slot = create(&dir).unwrap();
+        assert!(slot.made);
+        assert_eq!(release_public_key(&dir), None);
+        assert_eq!(create_release(&dir).unwrap().public, slot.public);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_key_file_is_refused_not_replaced() {
+        for (file, make) in [
+            (KEY_FILE, create_release as fn(&Path) -> _),
+            (SLOT_KEY_FILE, create as fn(&Path) -> _),
+        ] {
+            let dir = temporary_dir("damaged");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(file), b"short").unwrap();
+            let made: Result<Created, SigningError> = make(&dir);
+            assert!(matches!(made, Err(SigningError::Invalid(_))));
+            assert_eq!(fs::read(dir.join(file)).unwrap(), b"short");
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

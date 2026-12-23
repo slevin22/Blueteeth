@@ -11,7 +11,8 @@
 //! firmware signing key if there's none (never replacing one), and copies
 //! its public key to `PUBLIC_KEY_COPY`, by default the
 //! `firmware/signing/firmware-signing.pub` of the checkout it's run in
-//! (docs/ota.md §9). The service also makes the key at start-up if missing.
+//! (docs/ota.md §9). The service makes its own key for its nodes' key slots at
+//! start-up; this one also signs releases.
 //!
 //! Usage: `blueteeth-service [--no-attach] [--stats]`. `--no-attach` exports
 //! devices without attaching them, for attaching by hand or from another
@@ -99,7 +100,7 @@ use blueteeth::profile::tuning::Activity;
 use blueteeth::profile::{self, Choices, Converter};
 use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
-use blueteeth::signing;
+use blueteeth::signing::{self, SLOTS_FIRMWARE};
 use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::child;
 use blueteeth::tunnel::identity::IDENTITY_FILE;
@@ -144,9 +145,6 @@ const STATS_INTERVAL: Duration = Duration::from_secs(10);
 /// 200 ms PINGs, so this is many missed answers). USB notices unplugging
 /// itself; TCP may not notice a node that lost power for minutes.
 const WIFI_SILENCE: Duration = Duration::from_secs(5);
-
-/// The first firmware with key slots (protocol §20).
-const SLOTS_FIRMWARE: [u8; 3] = [0, 12, 0];
 
 /// The first firmware that takes `NET_SETUP`.
 const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
@@ -3147,7 +3145,7 @@ fn start_window(shared: &Arc<Shared>) {
 /// copies its public key where the firmware build reads it.
 fn make_signing_key(copy: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let dir = signing::default_dir().ok_or("no folder for the firmware signing key")?;
-    let created = signing::create(&dir)?;
+    let created = signing::create_release(&dir)?;
     println!(
         "{} firmware signing key: {} (fingerprint {})",
         if created.made {
@@ -3158,7 +3156,7 @@ fn make_signing_key(copy: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
         dir.join(signing::KEY_FILE).display(),
         signing::fingerprint(&created.public)
     );
-    println!("Public key: {}", created.public_file.display());
+    println!("Public key: {}", dir.join(signing::PUBLIC_FILE).display());
     let target = copy.or_else(|| {
         let cwd = std::env::current_dir().ok()?;
         cwd.ancestors()
@@ -3200,11 +3198,9 @@ fn ensure_signing_key(shared: &Shared) {
     };
     match signing::create(&dir) {
         Ok(created) if created.made => info!(
-            "made this PC's firmware signing key in {} (fingerprint {}); run `{}` in the Blueteeth \
-             checkout to put its public key where the firmware build reads it",
+            "made this PC's firmware signing key in {} (fingerprint {})",
             dir.display(),
-            signing::fingerprint(&created.public),
-            signing::MAKE_COMMAND
+            signing::fingerprint(&created.public)
         ),
         Ok(created) => info!(
             "firmware updates are signed with this PC's key (fingerprint {})",
@@ -3215,10 +3211,10 @@ fn ensure_signing_key(shared: &Shared) {
 }
 
 /// `--sign-release-manifest FILE`: signs a release manifest with this PC's
-/// signing key, writing the signature into the file (docs/releases.md).
+/// release signing key, writing the signature into the file (docs/releases.md).
 fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let dir = signing::default_dir().ok_or("no folder for the signing key")?;
-    let key = signing::load(&dir)?;
+    let key = signing::load_release(&dir)?;
     let text = std::fs::read_to_string(file)?;
     let manifest = blueteeth::updates::sign_manifest(&text, &key)?;
     let mut out = serde_json::to_string_pretty(&manifest)?;
