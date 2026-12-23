@@ -232,10 +232,16 @@ pub fn members(items: &[(String, Value)]) -> BTreeMap<String, Member> {
         .collect()
 }
 
-/// The first empty slot, other than `except`.
+/// A slot no server uses, other than `except`: the first empty one, else the
+/// first disabled one (it is filled with new keys, which nodes and the shared
+/// table take).
 #[must_use]
 pub fn free_slot(uses: &[SlotUse; SLOT_COUNT], except: Option<u8>) -> Option<u8> {
-    (0..SLOT_COUNT as u8).find(|n| Some(*n) != except && uses[usize::from(*n)] == SlotUse::Empty)
+    let first = |wanted: fn(&SlotUse) -> bool| {
+        (0..SLOT_COUNT as u8).find(|n| Some(*n) != except && wanted(&uses[usize::from(*n)]))
+    };
+    first(|slot| *slot == SlotUse::Empty)
+        .or_else(|| first(|slot| matches!(slot, SlotUse::Disabled { .. })))
 }
 
 /// The first 8 bytes of SHA-256 of `bytes` (§20.4's fingerprints).
@@ -1874,6 +1880,18 @@ mod tests {
         assert_eq!(uses[1], SlotUse::InUse { signing: key(1) });
         assert_eq!(free_slot(&uses, None), Some(0));
         assert_eq!(free_slot(&uses, Some(0)), Some(2));
+        // None empty: a disabled one is filled again, one in use never.
+        let mut full: [SlotUse; SLOT_COUNT] = std::array::from_fn(|n| SlotUse::InUse {
+            signing: key(n as u8),
+        });
+        assert_eq!(free_slot(&full, None), None);
+        for n in [3, 5] {
+            full[n] = SlotUse::Disabled {
+                signing_fingerprint: [0; 8],
+            };
+        }
+        assert_eq!(free_slot(&full, None), Some(3));
+        assert_eq!(free_slot(&full, Some(3)), Some(5));
     }
 
     #[test]
