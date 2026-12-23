@@ -584,7 +584,11 @@ impl Session {
     fn poll(&mut self, deadline: Instant) -> Polled {
         let mut messages = Vec::new();
         loop {
-            self.outbox.drain(&self.client);
+            // Only once connected: `rumqttc` reads its channel after that, and
+            // messages waiting in it would leave no room to subscribe.
+            if self.connected {
+                self.outbox.drain(&self.client);
+            }
             let now = Instant::now();
             let wait = if self.connected {
                 deadline
@@ -649,6 +653,8 @@ impl Session {
 
     fn lost(&mut self, why: String) -> Polled {
         self.connected = false;
+        // Everything is published again once connected.
+        self.outbox = Outbox::default();
         self.retry_at = Some(Instant::now() + self.backoff);
         self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
         Polled::Lost(why)
@@ -1173,6 +1179,46 @@ mod tests {
             second.retained("blueteeth/status").as_deref() == Some(&b"offline"[..])
         });
         wait_for("off", || status.lock().unwrap().state == "off");
+        stop.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_still_come_after_a_connection_lost_while_publishing() {
+        let broker = Broker::start();
+        // Enough nodes that the first round is far more than `CHANNEL` holds.
+        let mut state = state();
+        let node = state["nodes"][0].clone();
+        for n in 0..20 {
+            let mut more = node.clone();
+            more["serial"] = json!(format!("MORE{n}"));
+            state["nodes"].as_array_mut().unwrap().push(more);
+        }
+        broker.hang_up_after(3);
+        let dir = temp_dir("lost-publishing");
+        let service = Arc::new(FakeService {
+            settings: Mutex::new(MqttSettings {
+                enabled: true,
+                host: "127.0.0.1".into(),
+                port: broker.port(),
+                ..MqttSettings::default()
+            }),
+            state: Mutex::new(state),
+            actions: Fake::default(),
+        });
+        let status: &'static Mutex<Status> = Box::leak(Box::new(Mutex::new(Status::OFF)));
+        let stop = Stop::default();
+        let secrets = Secrets::new(Some(dir.clone()));
+        let thread = spawn(service.clone(), secrets, status, stop.clone()).unwrap();
+        wait_for("connected again", || {
+            broker.connects() == 2 && status.lock().unwrap().state == "connected"
+        });
+        wait_for("everything published", || {
+            broker.retained("blueteeth/node/MORE19/state").is_some()
+        });
+        broker.send("blueteeth/node/N1/command", b"identify", false);
+        wait_for("the command", || !service.actions.calls().is_empty());
         stop.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

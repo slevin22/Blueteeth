@@ -31,6 +31,8 @@ struct Inner {
     published: Vec<(String, Vec<u8>)>,
     connects: Vec<Connect>,
     clients: Vec<Client>,
+    /// Hang up on whoever sends this many more messages, once.
+    hang_up_after: Option<usize>,
 }
 
 /// The broker; it runs until the test ends.
@@ -52,6 +54,16 @@ impl Broker {
             }
         });
         Self { port, inner }
+    }
+
+    /// Hangs up, once, when `messages` more have been published.
+    pub fn hang_up_after(&self, messages: usize) {
+        self.inner.lock().unwrap().hang_up_after = Some(messages);
+    }
+
+    /// How many CONNECTs came.
+    pub fn connects(&self) -> usize {
+        self.inner.lock().unwrap().connects.len()
     }
 
     pub fn port(&self) -> u16 {
@@ -160,6 +172,14 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
                         }
                     }
                     inner.published.push((topic.clone(), payload.clone()));
+                    if let Some(left) = &mut inner.hang_up_after {
+                        *left = left.saturating_sub(1);
+                        if *left == 0 {
+                            inner.hang_up_after = None;
+                            let _ = reader.shutdown(std::net::Shutdown::Both);
+                            break;
+                        }
+                    }
                 }
                 deliver(inner, &topic, &payload, false);
                 if let Some([a, b]) = pkid {
