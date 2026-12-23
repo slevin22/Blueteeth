@@ -161,9 +161,25 @@ if [[ -d $state/.config/blueteeth/secrets ]]; then
     done
 fi
 check "someone signed in can't read the service's settings" bash -c "! runuser -u $user -- cat $state/.config/blueteeth/config.toml"
+check "attach helper accepts the service's own server" \
+    bash -c '! /usr/libexec/blueteeth/blueteeth-usbip attach "3240-1-999999" 2>&1 | grep -q "isn.t the Blueteeth service"'
 check "service still running" kill -0 "$(cat /tmp/service.pid)"
 kill "$(cat /tmp/service.pid)" 2>/dev/null
 sleep 1
+runuser -u "$user" -- bash -c 'cd; nohup blueteeth-service --no-attach >/dev/null 2>&1 & echo $! >/tmp/own.pid'
+for _ in $(seq 60); do
+    grep -q " 0100007F:0CA8 [0-9A-F:]* 0A " /proc/net/tcp && break
+    sleep 0.5
+done
+refused() {
+    local said
+    said=$(/usr/libexec/blueteeth/blueteeth-usbip attach 3240-1-1 2>&1)
+    [[ $said == *"isn't the Blueteeth service"* ]]
+}
+check "attach helper refuses a user's own run of the service" refused
+allowed() { ! BLUETEETH_USBIP_USERS="nobody $user" refused; }
+check "attach helper accepts it once the administrator names the user" allowed
+kill "$(cat /tmp/own.pid)" 2>/dev/null
 if ((fails)); then
     echo "---- service log (last 30 lines)"
     tail -n 30 /tmp/service.log | sed 's/^/      /'

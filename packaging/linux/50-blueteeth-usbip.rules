@@ -1,8 +1,11 @@
 // Blueteeth (docs/packaging.md): the Blueteeth service (the `blueteeth` system
 // user, or a signed-in user's own run of it) may start and stop
-// blueteeth-usbip@<port>-<busid>.service, and nothing else, without a password. That unit only ever attaches a device from a USB/IP server on
-// this computer (127.0.0.1, the Blueteeth service's own) to vhci-hcd. Only for a local, active session
-// (the person at the computer), never over SSH, unless it is the service's own user.
+// blueteeth-usbip@<port>-<busid>.service, and nothing else, without a
+// password. That unit only ever attaches a device from the Blueteeth
+// service's own USB/IP server on this computer (127.0.0.1) to vhci-hcd, and
+// for a user's own run only once the administrator has allowed that user
+// (blueteeth-usbip checks). Only for a local, active session (the person at
+// the computer), never over SSH, unless it is the service's own user.
 polkit.addRule(function (action, subject) {
     if (action.id !== "org.freedesktop.systemd1.manage-units") {
         return polkit.Result.NOT_HANDLED;

@@ -4,6 +4,10 @@
 # 127.0.0.1 (the Blueteeth service's own, on its advanced.usbip_port). Not
 # setuid; nothing but systemd runs it.
 #
+# The server has to be the packaged program, run by the service's own user
+# (blueteeth) or by a user the administrator names, separated by spaces, in
+# BLUETEETH_USBIP_USERS (a drop-in for the unit; docs/packaging.md).
+#
 #   blueteeth-usbip attach <port>-<busid>
 #   blueteeth-usbip detach <port>-<busid>
 set -euo pipefail
@@ -22,20 +26,32 @@ busid=${BASH_REMATCH[2]}
 usbip=$(command -v usbip || true)
 [[ -n $usbip ]] || { echo "blueteeth-usbip: usbip isn't installed (Debian: usbip; Ubuntu: linux-tools-generic; Fedora: usbip)" >&2; exit 1; }
 
+# Whether the user with this number may run the server.
+allowed_user() {
+    local name
+    for name in blueteeth ${BLUETEETH_USBIP_USERS:-}; do
+        [[ $(id -u -- "$name" 2>/dev/null || true) == "$1" ]] && return 0
+    done
+    return 1
+}
+
 # Whether the server on 127.0.0.1:$port is the installed Blueteeth service: any
 # program can listen on a free port, and must not get a USB device of its own
-# making attached by root. The listening socket's inode (/proc/net/tcp) has to
-# be open in a process running the packaged program.
+# making attached by root. The listening socket (/proc/net/tcp) has to be an
+# allowed user's, as anyone can load code of their own into a program they
+# start, and open in a process running the packaged program.
 from_the_service() {
-    local want inode="" fields exe fd
+    local want inode="" uid="" fields exe fd
     want=$(printf '0100007F:%04X' "$port")
-    while read -ra fields; do # address, remote, state (0A: listening) ... inode
+    while read -ra fields; do # address, remote, state (0A: listening) ... uid, timeout, inode
         if [[ ${fields[1]} == "$want" && ${fields[3]} == 0A ]]; then
+            uid=${fields[7]}
             inode=${fields[9]}
             break
         fi
     done < /proc/net/tcp
     [[ -n $inode && $inode != 0 ]] || return 1
+    allowed_user "$uid" || return 1
     for exe in /proc/[0-9]*/exe; do
         case $(readlink "$exe" 2>/dev/null || true) in
         /usr/bin/blueteeth-service | "/usr/bin/blueteeth-service (deleted)") ;; # replaced by an upgrade
@@ -50,7 +66,7 @@ from_the_service() {
 
 case $action in
 attach)
-    from_the_service || { echo "blueteeth-usbip: 127.0.0.1:$port isn't the Blueteeth service" >&2; exit 1; }
+    from_the_service || { echo "blueteeth-usbip: 127.0.0.1:$port isn't the Blueteeth service (run by blueteeth, or a user in BLUETEETH_USBIP_USERS)" >&2; exit 1; }
     modprobe vhci-hcd 2>/dev/null || true
     exec "$usbip" --tcp-port "$port" attach -r 127.0.0.1 -b "$busid"
     ;;

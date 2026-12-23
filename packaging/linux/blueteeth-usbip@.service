@@ -1,8 +1,10 @@
 # Attaches one Blueteeth virtual device to this computer (vhci-hcd), as root.
 # The instance is <port>-<busid>, the device on the service's own USB/IP
 # server; the address is fixed to 127.0.0.1 (in blueteeth-usbip), so this unit
-# can attach nothing from another computer. The signed-in user's Blueteeth service starts and stops instances
-# through the polkit rule 50-blueteeth-usbip.rules (docs/packaging.md).
+# can attach nothing from another computer. The Blueteeth service starts and
+# stops instances through the polkit rule 50-blueteeth-usbip.rules. To allow a
+# run of the service as another user, name them in a drop-in:
+# Environment=BLUETEETH_USBIP_USERS=<user> (docs/packaging.md).
 [Unit]
 Description=Blueteeth: attach virtual device %i from this computer's own USB/IP server
 Documentation=file:///usr/share/doc/blueteeth/packaging.md

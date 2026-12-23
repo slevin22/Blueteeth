@@ -115,12 +115,14 @@ build_package() {
 }
 
 # smoke NAME TEST_IMAGE_ARGS... -- PACKAGE: builds the clean image and runs the smoke test in it.
+# SYS_PTRACE, which root has outside containers: the attach helper looks at
+# the service's process.
 smoke() {
     local name=$1 containerfile=$2 base=$3 package=$4
     local build_args=()
     [[ -n $base ]] && build_args=(--build-arg BASE="$base")
     $engine build -t "blueteeth-test-$name" -f "$containers/$containerfile" "${build_args[@]}" "$containers" &&
-        $engine run --rm "${run_opts[@]}" \
+        $engine run --rm "${run_opts[@]}" --cap-add SYS_PTRACE \
             -v "$(dirname "$package"):/pkg:ro" \
             -v "$src/packaging/containers/smoke-test.sh:/smoke-test.sh:ro" \
             "blueteeth-test-$name" bash /smoke-test.sh "/pkg/$(basename "$package")"

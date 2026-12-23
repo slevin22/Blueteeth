@@ -245,9 +245,9 @@ template unit plus a polkit rule** (no setuid helper, no sudoers):
   `usbip --tcp-port <port> attach -r 127.0.0.1 -b <busid>`, and on stop detaches that device. The
   address is fixed: it can only attach from a USB/IP server on this computer (the service's own,
   on `advanced.usbip_port`). The helper script checks the instance's format again, and
-  that the server listening on that port is the installed `/usr/bin/blueteeth-service`: otherwise any
-  program of the user's could listen on a port and have root attach a made-up USB device. (It
-  doesn't stop a program that can already take over the user's own service process.)
+  that the server listening on that port is the installed `/usr/bin/blueteeth-service` **run by the
+  `blueteeth` user**: otherwise any program could listen on a port, or load itself into a
+  `blueteeth-service` it starts, and have root attach a made-up USB device.
 - The polkit rule allows `start`/`stop` of units matching exactly that name pattern, without a
   password, for the `blueteeth` user (the system service), or a **local, active** session.
 - The service (`blueteeth::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
@@ -257,6 +257,22 @@ To check on real hardware (not possible in containers): that polkit treats the u
 the active session's (polkit falls back to the user's graphical session for processes outside a
 session); otherwise add the user's service to the session or widen the rule to the user's own
 units.
+- **Running the service as yourself** (development, or instead of the system service): everything
+  works except attaching, which the helper refuses ("isn't the Blueteeth service", in
+  `journalctl -u 'blueteeth-usbip@*'`), until an administrator allows your user. Run
+  `sudo systemctl edit blueteeth-usbip@.service` and add (more users: separated by spaces, the
+  whole value in double quotes):
+
+  ```ini
+  [Service]
+  Environment=BLUETEETH_USBIP_USERS=you
+  ```
+
+  Any program that user runs can then have root attach any USB device, a keyboard included, so
+  only allow a user you would trust with that. `sudo systemctl revert blueteeth-usbip@.service`
+  takes it back. It has to be the installed `/usr/bin/blueteeth-service`, as ever. Without the
+  drop-in, `usbip` can still be run by hand as root (the service logs the command with
+  `--no-attach`).
 
 Other Linux behaviour: the window opens in a Chromium-family browser's `--app` window when one is
 installed (else `xdg-open`), notifications use `notify-send`, start at sign-in is XDG autostart.
