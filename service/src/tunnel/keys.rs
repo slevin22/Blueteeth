@@ -7,7 +7,10 @@
 //! it isn't set up again on every plug-in. And `node-<serial>.v2` marks a
 //! node that has spoken link version 2 (forward secrecy, protocol/tunnel.md
 //! §8) with its current key: version 1 is refused from it from then on
-//! (no downgrade). A new key for the node removes the mark.
+//! (no downgrade). A new key for the node removes the mark. While the node
+//! may not have a new key yet, `node-<serial>.old` keeps the ones before it,
+//! each with its key slot ([`KeyStore::keep_old_keys`]): the node is let in
+//! with any of them until it is known to have the new one.
 //!
 //! Where: `%ProgramData%\Blueteeth\secrets\` on Windows. Elsewhere
 //! `/etc/blueteeth/secrets/` if this process can write there (running as
@@ -60,6 +63,23 @@ pub enum KeyError {
     /// No random numbers for a new key.
     #[error(transparent)]
     Random(#[from] NetError),
+}
+
+/// Most earlier keys kept for one node: new keys made that many times over
+/// while it was away.
+const MAX_OLD_KEYS: usize = 4;
+/// One of them in the file: its key slot, then the key.
+const OLD_KEY_LEN: usize = 1 + KEY_LEN;
+
+/// A key a node may be linked with, and the slot it is for (§20).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkKey {
+    /// The key.
+    pub key: NodeKey,
+    /// The key slot it is in on the node.
+    pub slot: u8,
+    /// It is the one in use here now, not one from before it.
+    pub current: bool,
 }
 
 /// The folder of node keys.
@@ -201,6 +221,107 @@ impl KeyStore {
         Ok(())
     }
 
+    /// Stores `key` for this server's slot on a node with key slots, replacing
+    /// any it had. Only firmware that speaks link version 3 has them, so lower
+    /// versions stay refused.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn set_slot_key(&self, serial: &str, key: &NodeKey) -> Result<(), KeyError> {
+        let path = self.path(serial, "key")?;
+        create_dir(&self.dir)?;
+        write_private(&path, key.as_bytes())?;
+        self.mark_speaks_v3(serial)
+    }
+
+    /// Before this server's slot changes from `slot`: every node's key is kept
+    /// as an earlier one until the node has its key for the new slot
+    /// ([`KeyStore::settle`]). With `renew` it is no longer the current one,
+    /// so a new one is made.
+    ///
+    /// # Errors
+    /// An I/O error; no key is lost.
+    pub fn keep_old_keys(&self, slot: u8, renew: bool) -> Result<(), KeyError> {
+        for serial in self.node_serials() {
+            let Some(key) = self.key(&serial)? else {
+                continue; // its earlier ones are kept already
+            };
+            let mut old = self.old_keys(&serial);
+            old.retain(|(s, k)| (*s, k) != (slot, &key));
+            old.insert(0, (slot, key));
+            old.truncate(MAX_OLD_KEYS);
+            let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(old.len() * OLD_KEY_LEN));
+            for (slot, key) in &old {
+                bytes.push(*slot);
+                bytes.extend_from_slice(key.as_bytes());
+            }
+            write_private(&self.path(&serial, "old")?, &bytes)?;
+            if renew {
+                remove_if_there(&self.path(&serial, "key")?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The node's earlier keys and their slots, the last one first.
+    #[must_use]
+    pub fn old_keys(&self, serial: &str) -> Vec<(u8, NodeKey)> {
+        let Ok(path) = self.path(serial, "old") else {
+            return Vec::new();
+        };
+        let bytes = match private_files::read(&path) {
+            Ok(bytes) => zeroize::Zeroizing::new(bytes),
+            Err(e) => {
+                if e.kind() != ErrorKind::NotFound {
+                    log::warn!("node {serial}: its earlier keys can't be read: {e}");
+                }
+                return Vec::new();
+            }
+        };
+        bytes
+            .chunks_exact(OLD_KEY_LEN)
+            .filter_map(|entry| {
+                let (slot, key) = entry.split_first()?;
+                Some((*slot, NodeKey::from_bytes(key.try_into().ok()?)))
+            })
+            .filter(|(slot, _)| *slot < 8)
+            .collect()
+    }
+
+    /// Every key the node may be linked with: the current one, then those from
+    /// before it that it may still have.
+    ///
+    /// # Errors
+    /// As [`KeyStore::key`].
+    pub fn link_keys(&self, serial: &str) -> Result<Vec<LinkKey>, KeyError> {
+        let current = self.key(serial)?.map(|key| LinkKey {
+            key,
+            slot: self.own_slot(),
+            current: true,
+        });
+        let old = self
+            .old_keys(serial)
+            .into_iter()
+            .map(|(slot, key)| LinkKey {
+                key,
+                slot,
+                current: false,
+            });
+        Ok(current.into_iter().chain(old).collect())
+    }
+
+    /// The node has its current key: those from before it go. Returns whether
+    /// there were any.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn settle(&self, serial: &str) -> Result<bool, KeyError> {
+        let path = self.path(serial, "old")?;
+        let any = path.exists();
+        remove_if_there(&path)?;
+        Ok(any)
+    }
+
     /// Whether the node has spoken link version 2 with its current key
     /// ([`mark_speaks_v2`](Self::mark_speaks_v2)): then a version 1 hello
     /// from it is refused. A mark that can't be read (another user's file,
@@ -285,8 +406,8 @@ impl KeyStore {
         private_files::write_private(&self.dir.join("slot"), format!("{slot}\n").as_bytes())
     }
 
-    /// The serials with a node key here (this server's slot's link keys),
-    /// computers' keys left out.
+    /// The serials with a node key here (this server's slot's link keys, or
+    /// ones from before it), computers' keys left out.
     #[must_use]
     pub fn node_serials(&self) -> Vec<String> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
@@ -295,31 +416,27 @@ impl KeyStore {
         let mut serials: Vec<String> = entries
             .filter_map(|e| {
                 let name = e.ok()?.file_name().into_string().ok()?;
-                let serial = name.strip_prefix("node-")?.strip_suffix(".key")?.to_owned();
+                let name = name.strip_prefix("node-")?;
+                let serial = name
+                    .strip_suffix(".key")
+                    .or_else(|| name.strip_suffix(".old"))?
+                    .to_owned();
                 (check_serial(&serial).is_ok() && !crate::computers::is_computer_id(&serial))
                     .then_some(serial)
             })
             .collect();
         serials.sort();
+        serials.dedup();
         serials
     }
 
-    /// Deletes the node's link key only (new keys for this server's slot).
-    ///
-    /// # Errors
-    /// [`KeyError::BadSerial`] or an I/O error.
-    pub fn forget_node_key(&self, serial: &str) -> Result<(), KeyError> {
-        remove_if_there(&self.path(serial, "key")?)?;
-        Ok(())
-    }
-
-    /// Deletes the node's key, its setup note and its version 2 mark, if it
+    /// Deletes the node's keys, its setup note and its version 2 mark, if it
     /// has them.
     ///
     /// # Errors
     /// [`KeyError::BadSerial`] or an I/O error.
     pub fn forget(&self, serial: &str) -> Result<(), KeyError> {
-        for extension in ["key", "setup", "v2"] {
+        for extension in ["key", "old", "setup", "v2"] {
             remove_if_there(&self.path(serial, extension)?)?;
         }
         Ok(())
@@ -476,6 +593,53 @@ mod tests {
         store.forget("AB12").unwrap();
         assert!(!store.speaks_v2("AB12"), "forgotten with the key");
         assert!(!store.speaks_v2("../x"));
+        let _ = fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn earlier_keys_are_kept_until_the_node_has_the_current_one() {
+        let store = temporary_store("old");
+        let first = store.key_or_new("AB12").unwrap();
+        store.mark_speaks_v3("AB12").unwrap();
+        let key = |key: &NodeKey, slot, current| LinkKey {
+            key: key.clone(),
+            slot,
+            current,
+        };
+        // New keys in slot 2: the one in slot 0 still lets the node in.
+        store.keep_old_keys(0, true).unwrap();
+        store.set_own_slot(2).unwrap();
+        assert_eq!(store.key("AB12").unwrap(), None, "a new one is made");
+        assert_eq!(store.link_keys("AB12").unwrap(), [key(&first, 0, false)]);
+        assert_eq!(store.node_serials(), ["AB12"]);
+        let second = NodeKey::from_bytes([2; 32]);
+        store.set_slot_key("AB12", &second).unwrap();
+        assert_eq!(store.link_version_seen("AB12"), 3);
+        // And again before the node was heard of: any of them.
+        store.keep_old_keys(2, true).unwrap();
+        store.set_own_slot(3).unwrap();
+        let third = NodeKey::from_bytes([3; 32]);
+        store.set_slot_key("AB12", &third).unwrap();
+        assert_eq!(
+            store.link_keys("AB12").unwrap(),
+            [
+                key(&third, 3, true),
+                key(&second, 2, false),
+                key(&first, 0, false)
+            ]
+        );
+        assert!(store.settle("AB12").unwrap());
+        assert!(!store.settle("AB12").unwrap());
+        assert_eq!(store.link_keys("AB12").unwrap(), [key(&third, 3, true)]);
+        // Moving to another slot with the same key.
+        store.keep_old_keys(3, false).unwrap();
+        store.set_own_slot(4).unwrap();
+        assert_eq!(
+            store.link_keys("AB12").unwrap(),
+            [key(&third, 4, true), key(&third, 3, false)]
+        );
+        store.forget("AB12").unwrap();
+        assert!(store.link_keys("AB12").unwrap().is_empty());
         let _ = fs::remove_dir_all(store.dir());
     }
 

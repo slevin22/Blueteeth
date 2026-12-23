@@ -4188,9 +4188,9 @@ mod tests {
         }
     }
 
-    /// Waits up to 10 s for `done`.
+    /// Waits up to 30 s for `done`.
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting: {what}");
             thread::sleep(Duration::from_millis(20));
@@ -4297,6 +4297,332 @@ mod tests {
                 .try_iter()
                 .any(|m| matches!(m, Message::OutputReport { dev: d, .. } if d == dev))
         }
+    }
+
+    /// What a node with key slots keeps of one: its keys, or the fingerprint
+    /// of the link key it was disabled with.
+    #[derive(Clone)]
+    enum Slot {
+        Empty,
+        InUse([u8; 32], [u8; 65]),
+        Disabled([u8; 8]),
+    }
+
+    /// A Wi-Fi node with key slots (protocol/tunnel.md §20), as the firmware
+    /// behaves: it says its slots after `SYNC`, when asked and after a change,
+    /// and closes the link when its own slot changed. It dials `addresses` in
+    /// turn until `stop`.
+    struct SlotNode {
+        slots: Arc<Mutex<Vec<Slot>>>,
+        /// The slot of the link it has now, and the address.
+        linked: Arc<Mutex<Option<(u8, SocketAddr)>>>,
+        /// Closes the link, once.
+        drop_link: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl SlotNode {
+        fn start(addresses: Vec<SocketAddr>, first: (u8, [u8; 32], [u8; 65])) -> Self {
+            let mut slots = vec![Slot::Empty; 8];
+            slots[usize::from(first.0)] = Slot::InUse(first.1, first.2);
+            let node = Self {
+                slots: Arc::new(Mutex::new(slots)),
+                linked: Arc::default(),
+                drop_link: Arc::default(),
+                stop: Arc::default(),
+            };
+            let (slots, linked) = (node.slots.clone(), node.linked.clone());
+            let (drop_link, stop) = (node.drop_link.clone(), node.stop.clone());
+            thread::spawn(move || {
+                for address in addresses.iter().cycle() {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some((slot, mut reader, mut writer)) = Self::dial(*address, &slots) {
+                        *linked.lock().unwrap() = Some((slot, *address));
+                        let closed = || {
+                            stop.load(Ordering::Relaxed) || drop_link.swap(false, Ordering::Relaxed)
+                        };
+                        Self::session(slot, &mut reader, &mut writer, &slots, &closed);
+                        *linked.lock().unwrap() = None;
+                    }
+                    thread::sleep(Duration::from_millis(60));
+                }
+            });
+            node
+        }
+
+        /// Connects with link version 3: the service names the slot.
+        fn dial(
+            address: SocketAddr,
+            slots: &Mutex<Vec<Slot>>,
+        ) -> Option<(u8, LinkReader, LinkWriter)> {
+            use std::io::{Read, Write};
+            let mut nonce = [0; net::NONCE_LEN];
+            getrandom::fill(&mut nonce).unwrap();
+            let ephemeral = net::Ephemeral::generate().unwrap();
+            let public = *ephemeral.public();
+            let mut stream = std::net::TcpStream::connect(address).ok()?;
+            let hello = net::encode_hello(net::LINK_VERSION_3, NODE_SERIAL, &nonce).unwrap();
+            stream.write_all(&[&hello[..], &public[..]].concat()).ok()?;
+            let mut answer = [0; net::ANSWER_V3_LEN];
+            stream.read_exact(&mut answer).ok()?;
+            let theirs: [u8; 16] = answer[..16].try_into().unwrap();
+            let their_public: [u8; 32] = answer[16..48].try_into().unwrap();
+            let slot = answer[48];
+            let Slot::InUse(key, _) = slots.lock().unwrap()[usize::from(slot)].clone() else {
+                return None;
+            };
+            let shared = ephemeral.agree(&their_public).unwrap();
+            let keys = net::SessionKeys::derive_v3(
+                &NodeKey::from_bytes(key),
+                &nonce,
+                &theirs,
+                &shared,
+                &public,
+                &their_public,
+                slot,
+            );
+            stream
+                .set_read_timeout(Some(Duration::from_millis(10)))
+                .unwrap();
+            let reader = net::RecordRead::new(stream.try_clone().ok()?, keys.service_to_node());
+            let writer = net::RecordWrite::new(stream, keys.node_to_service());
+            let (reader, writer) = link::from_streams(reader, writer);
+            Some((slot, reader, writer))
+        }
+
+        fn report(own: u8, slots: &[Slot]) -> Message {
+            use blueteeth::computers::cluster::fingerprint;
+            use blueteeth::tunnel::message::SLOT_COUNT;
+            let mut all = [SlotInfo::EMPTY; SLOT_COUNT];
+            for (info, slot) in all.iter_mut().zip(slots) {
+                match slot {
+                    Slot::Empty => {}
+                    Slot::InUse(key, signing) => {
+                        info.state = 1;
+                        info.link_fingerprint = fingerprint(key);
+                        info.signing_fingerprint = fingerprint(signing);
+                    }
+                    Slot::Disabled(link) => {
+                        info.state = 2;
+                        info.link_fingerprint = *link;
+                    }
+                }
+            }
+            Message::Slots {
+                link_slot: own,
+                slots: Box::new(all),
+            }
+        }
+
+        fn session(
+            own: u8,
+            reader: &mut LinkReader,
+            writer: &mut LinkWriter,
+            slots: &Mutex<Vec<Slot>>,
+            closed: &dyn Fn() -> bool,
+        ) {
+            use blueteeth::computers::cluster::fingerprint;
+            while !closed() {
+                let frame = match reader.next(Instant::now() + Duration::from_millis(10)) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => continue,
+                    Err(_) => return,
+                };
+                let mut slots = slots.lock().unwrap();
+                let mut changed = None;
+                let mut answers = Vec::new();
+                match Message::decode(frame.kind, &frame.payload) {
+                    Ok(Message::Ping { cookie }) => answers.push(Message::Pong {
+                        cookie,
+                        ping_time: frame.timestamp,
+                    }),
+                    Ok(Message::Sync) => {
+                        answers.push(Message::Hello(Hello {
+                            protocol_version: 1,
+                            firmware: [0, 13, 2],
+                            max_devices: 4,
+                            max_payload: 2048,
+                        }));
+                        answers.push(Self::report(own, &slots));
+                    }
+                    Ok(Message::SlotsGet) => answers.push(Self::report(own, &slots)),
+                    Ok(Message::SlotSet { slot, keys }) => {
+                        let bytes = keys.as_bytes();
+                        let link: [u8; 32] = bytes[..32].try_into().unwrap();
+                        let signing = bytes[32..].try_into().unwrap();
+                        let at = &mut slots[usize::from(slot)];
+                        let refused =
+                            matches!(at, Slot::Disabled(print) if *print == fingerprint(&link));
+                        if !refused {
+                            *at = Slot::InUse(link, signing);
+                        }
+                        changed = Some((slot, if refused { 2 } else { 0 }));
+                    }
+                    Ok(Message::SlotDisable { slot }) => {
+                        let used = slots
+                            .iter()
+                            .filter(|s| matches!(s, Slot::InUse(..)))
+                            .count();
+                        let at = &mut slots[usize::from(slot)];
+                        let status = match at {
+                            Slot::InUse(key, _) if used > 1 => {
+                                *at = Slot::Disabled(fingerprint(key));
+                                0
+                            }
+                            Slot::InUse(..) => 3,
+                            _ => 5,
+                        };
+                        changed = Some((slot, status));
+                    }
+                    _ => {}
+                }
+                if let Some((slot, status)) = changed {
+                    answers.push(Message::SlotResult {
+                        slot,
+                        status,
+                        counter: 1,
+                    });
+                    answers.push(Self::report(own, &slots));
+                }
+                drop(slots);
+                for answer in answers {
+                    if writer.send(&answer).is_err() {
+                        return;
+                    }
+                }
+                if changed == Some((own, 0)) {
+                    return;
+                }
+            }
+        }
+
+        /// Whether the node has `computer`'s keys in its slot, in use.
+        fn has(&self, computer: &Computer) -> bool {
+            let public = blueteeth::signing::public_key(&computer.keys.dir().join("signing"));
+            let key = computer.keys.key(NODE_SERIAL).ok().flatten();
+            matches!(
+                &self.slots.lock().unwrap()[usize::from(computer.keys.own_slot())],
+                Slot::InUse(link, signing)
+                    if Some(*signing) == public && key.is_some_and(|k| k.as_bytes() == link)
+            )
+        }
+
+        fn in_use(&self) -> usize {
+            let slots = self.slots.lock().unwrap();
+            slots
+                .iter()
+                .filter(|s| matches!(s, Slot::InUse(..)))
+                .count()
+        }
+
+        /// Whether it's linked to the server listening on `address`.
+        fn linked_to(&self, address: SocketAddr) -> bool {
+            self.linked
+                .lock()
+                .unwrap()
+                .is_some_and(|(_, at)| at == address)
+        }
+
+        fn drop_link(&self) {
+            self.drop_link.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for SlotNode {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_linked_node_follows_new_keys_and_is_never_cut_off() {
+        let main = Computer::new("rkmain", true);
+        let desk = Computer::new("rkdesk", true);
+        let lost = Computer::new("rklost", true);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let public =
+            |c: &Computer| blueteeth::signing::public_key(&c.keys.dir().join("signing")).unwrap();
+        let node_key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        for other in [&desk, &lost] {
+            let (code, _) = hub(&main).open_code().unwrap();
+            hub(other).join(main.listener.local_addr(), &code).unwrap();
+        }
+        wait_until("three slots, the same everywhere", || {
+            let slots =
+                |c: &Computer| -> Vec<_> { hub(c).members().values().map(|m| m.slot).collect() };
+            let mine = slots(&main);
+            mine.len() == 3
+                && mine.iter().all(Option::is_some)
+                && slots(&desk) == mine
+                && slots(&lost) == mine
+        });
+        let node = SlotNode::start(
+            vec![main.listener.local_addr()],
+            (0, *node_key.as_bytes(), public(&main)),
+        );
+        wait_until("every server's keys on the node", || {
+            node.has(&main) && node.has(&desk) && node.has(&lost)
+        });
+
+        // One server is lost while main holds the node: all make new keys, and
+        // the node has them at once, and nothing of the lost one's.
+        let lost_id = hub(&lost).this().0;
+        let lost_slot = usize::from(lost.keys.own_slot());
+        assert!(hub(&main).remove_member(&lost_id, true).is_some());
+        wait_until("the new keys of the two that stay, and only those", || {
+            node.has(&main) && node.has(&desk) && node.in_use() == 2
+        });
+        assert!(matches!(
+            node.slots.lock().unwrap()[lost_slot],
+            Slot::Disabled(_)
+        ));
+        wait_until("linked with the new keys", || {
+            node.linked_to(main.listener.local_addr())
+        });
+        assert!(main.keys.old_keys(NODE_SERIAL).is_empty());
+
+        // New keys while it isn't linked: it comes back with the ones it has.
+        node.stop.store(true, Ordering::Relaxed);
+        wait_until("main lost the node", || {
+            main.shared()
+                .model()
+                .node_link(NODE_SERIAL)
+                .is_none_or(|(_, f)| f.is_none())
+        });
+        hub(&main).rotate_own().unwrap();
+        hub(&main).rotate_own().unwrap();
+        let (slot, key, signing) = node
+            .slots
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .find_map(|(n, s)| match s {
+                Slot::InUse(key, signing) if *signing != public(&desk) => {
+                    Some((u8::try_from(n).unwrap(), *key, *signing))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let back = SlotNode::start(vec![main.listener.local_addr()], (slot, key, signing));
+        wait_until("the node back, with main's new keys", || {
+            back.has(&main) && back.linked_to(main.listener.local_addr())
+        });
+        back.drop_link();
+        wait_until("and linked with them", || {
+            main.keys.old_keys(NODE_SERIAL).is_empty()
+                && back
+                    .linked
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|(slot, _)| slot == main.keys.own_slot())
+        });
+        drop(back);
+        main.close();
+        desk.close();
+        lost.close();
     }
 
     #[test]
@@ -4541,7 +4867,10 @@ mod tests {
         });
         desk.settings(&json!({"network": {"wifi_nodes": true}}));
         let desk_key = desk.keys.key(NODE_SERIAL).unwrap().unwrap();
-        let node = FakeNode::connect(desk.listener.local_addr(), &desk_key);
+        let node = SlotNode::start(
+            vec![desk.listener.local_addr()],
+            (new_slot, *desk_key.as_bytes(), public(&desk)),
+        );
         wait_until("the node held by the desk", || {
             desk.shared()
                 .model()

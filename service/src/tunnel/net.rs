@@ -53,7 +53,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::frame::{MAX_PAYLOAD, OVERHEAD};
-use super::keys::KeyStore;
+use super::keys::{KeyStore, LinkKey};
 use super::link::{self, LinkReader, LinkWriter};
 
 // =============================================================================
@@ -1077,6 +1077,23 @@ pub fn warn_refused(from: IpAddr, text: &str) {
     }
 }
 
+/// The key to answer a hello with. A node doesn't say which it has, so with
+/// more than one its nonce, new for each connection, decides: it gets to the
+/// right one in a few tries, whatever hellos anyone else sends with its serial.
+fn pick_key(mut all: Vec<LinkKey>, nonce: &[u8; NONCE_LEN]) -> Option<LinkKey> {
+    let at = usize::from(nonce[0]) % all.len().max(1);
+    (at < all.len()).then(|| all.swap_remove(at))
+}
+
+/// The node linked with its current key, so it needs none from before it.
+fn settle(keys: &KeyStore, serial: &str) {
+    match keys.settle(serial) {
+        Ok(true) => log::info!("node {serial}: has its new link key; the earlier one is deleted"),
+        Ok(false) => {}
+        Err(e) => warn!("node {serial}: can't delete its earlier link key: {e}"),
+    }
+}
+
 /// One connection: reads the hello (and, for link version 2, the node's
 /// public key) and finds the key, applies the downgrade rule, then hands it
 /// on; or, if it starts with [`JOIN_MAGIC`] and there's a join handler,
@@ -1138,8 +1155,11 @@ fn greet(
             return;
         }
     };
-    let key = match keys.key(&hello.serial) {
-        Ok(Some(key)) => key,
+    let link_key = match keys
+        .link_keys(&hello.serial)
+        .map(|all| pick_key(all, &hello.nonce))
+    {
+        Ok(Some(link_key)) => link_key,
         Ok(None) => {
             warn_refused(
                 peer.ip(),
@@ -1202,24 +1222,41 @@ fn greet(
         hello.serial, hello.version
     );
     let (serial, version) = (hello.serial.clone(), hello.version);
-    let mut incoming = Incoming::new(stream, hello, key, peer).with_slot(keys.own_slot());
+    let LinkKey { key, slot, current } = link_key;
+    let mut incoming = Incoming::new(stream, hello, key, peer).with_slot(slot);
+    if !current {
+        // The marks below are about the current key.
+        handler(incoming);
+        return;
+    }
+    let has_old = !computer && !keys.old_keys(&serial).is_empty();
     if version == LINK_VERSION_3 && !computer && seen < LINK_VERSION_3 {
         let keys = keys.clone();
-        incoming = incoming.when_proven(Box::new(move || match keys.mark_speaks_v3(&serial) {
-            Ok(()) => log::info!(
-                "node {serial}: speaks link version 3 (key slots); lower versions are refused \
-                 from it from now on"
-            ),
-            Err(e) => warn!("node {serial}: can't note that it speaks link version 3: {e}"),
+        incoming = incoming.when_proven(Box::new(move || {
+            match keys.mark_speaks_v3(&serial) {
+                Ok(()) => log::info!(
+                    "node {serial}: speaks link version 3 (key slots); lower versions are \
+                     refused from it from now on"
+                ),
+                Err(e) => warn!("node {serial}: can't note that it speaks link version 3: {e}"),
+            }
+            settle(&keys, &serial);
         }));
     } else if version == LINK_VERSION_2 && !computer && !speaks_v2 {
         let keys = keys.clone();
-        incoming = incoming.when_proven(Box::new(move || match keys.mark_speaks_v2(&serial) {
-            Ok(()) => log::info!(
-                "node {serial}: speaks link version 2; version 1 is refused from it from now on"
-            ),
-            Err(e) => warn!("node {serial}: can't note that it speaks link version 2: {e}"),
+        incoming = incoming.when_proven(Box::new(move || {
+            match keys.mark_speaks_v2(&serial) {
+                Ok(()) => log::info!(
+                    "node {serial}: speaks link version 2; version 1 is refused from it from \
+                     now on"
+                ),
+                Err(e) => warn!("node {serial}: can't note that it speaks link version 2: {e}"),
+            }
+            settle(&keys, &serial);
         }));
+    } else if has_old {
+        let keys = keys.clone();
+        incoming = incoming.when_proven(Box::new(move || settle(&keys, &serial)));
     }
     handler(incoming);
 }
@@ -1713,6 +1750,22 @@ mod tests {
         assert_eq!(format!("{key:?}"), "NodeKey(..)");
         let keys = SessionKeys::derive(&key, &[0; 16], &[0; 16]);
         assert_eq!(format!("{keys:?}"), "SessionKeys(..)");
+    }
+
+    #[test]
+    fn a_node_reaches_each_key_it_may_have_within_a_few_tries() {
+        let key = |n: u8| LinkKey {
+            key: NodeKey::from_bytes([n; 32]),
+            slot: n,
+            current: n == 0,
+        };
+        assert_eq!(pick_key(Vec::new(), &[7; NONCE_LEN]), None);
+        assert_eq!(pick_key(vec![key(0)], &[7; NONCE_LEN]), Some(key(0)));
+        let picked: Vec<u8> = (0..3u8)
+            .filter_map(|n| pick_key(vec![key(0), key(1), key(2)], &[n; NONCE_LEN]))
+            .map(|k| k.slot)
+            .collect();
+        assert_eq!(picked, [0, 1, 2]);
     }
 
     #[test]

@@ -40,13 +40,21 @@
 //! shares its slot, the slot is disabled (nodes follow as above). Every
 //! member drops its links and keys for a removed member when it sees it.
 //!
-//! **New keys.** A server rotates by making a new signing key, dropping its
-//! node link keys and moving to a free slot (or refilling its own); the old
-//! slot is disabled. A server whose slot another disabled rotates itself.
+//! **New keys.** A server rotates by making a new signing key and moving to a
+//! free slot (or refilling its own); the old slot is disabled. A server whose
+//! slot another disabled rotates itself. A node's link key from before stays
+//! good for this server until the node says it has the new one
+//! ([`crate::tunnel::keys`]), and only then does this server disable the old
+//! slot on it: a node that is away, or misses a change, is never cut off.
 //!
 //! **Lost or compromised.** As removing, and then every remaining member
 //! makes new keys: a holder sees other slots' link keys in passing, so a
 //! compromised member may have kept some.
+//!
+//! **Telling nodes.** A node reports its slots only when a session starts, so
+//! when the slot table or this server's keys change, every node held here is
+//! asked for them (`SLOTS_GET`), and again every [`ASK_AGAIN`] while it lacks
+//! something.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -62,6 +70,7 @@ use sha2::{Digest, Sha256};
 
 use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
 use crate::signing;
+use crate::tunnel::keys::KeyStore;
 use crate::tunnel::message::{Message, ShareBody, SlotInfo, SlotKeys, SLOT_COUNT};
 use crate::tunnel::net::NodeKey;
 
@@ -76,8 +85,9 @@ pub const KNOWN_NODES: &str = "nodes/";
 pub const VERSION: u8 = 1;
 /// How long an introduction waits for the new server's join code.
 const CODE_WAIT: Duration = Duration::from_secs(10);
-/// How long a holder waits before asking again about the same slot.
-const ASK_AGAIN: Duration = Duration::from_secs(60);
+/// How long a holder waits before asking again about the same slot, and a
+/// node that lacks one for its slots.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// Slot states in `SLOTS` (§20.4).
 const NODE_IN_USE: u8 = 1;
 
@@ -389,6 +399,15 @@ enum Homing {
     Held(Instant),
 }
 
+/// What a node's slots depend on: the slot table, which member is in which
+/// slot, and this server's own.
+#[derive(Debug, PartialEq, Eq)]
+struct SlotsFor {
+    uses: [SlotUse; SLOT_COUNT],
+    members: Vec<(String, Option<u8>)>,
+    own_slot: u8,
+}
+
 /// What the hub keeps for the cluster.
 #[derive(Default)]
 pub(crate) struct State {
@@ -400,6 +419,12 @@ pub(crate) struct State {
     codes: HashMap<String, (String, mpsc::Sender<(String, u16)>)>,
     /// Fills asked for: (node, slot, what it reported) and when.
     asked: HashMap<(String, u8, [u8; 8], [u8; 8]), Instant>,
+    /// The nodes that reported their slots since the service started, and
+    /// whether each still lacks something the cluster has.
+    slot_nodes: BTreeMap<String, bool>,
+    /// What those nodes' slots depend on when they were last asked for them,
+    /// and when.
+    slots_asked: Option<(SlotsFor, Instant)>,
     /// Said once: no signing key, removed from the cluster.
     warned_no_key: bool,
     warned_removed: bool,
@@ -898,7 +923,12 @@ impl Computers {
                     info!(
                         "cluster: key slot {slot} is another server's; this PC takes slot {free}"
                     );
-                    if let Err(e) = keys.set_own_slot(free) {
+                    // The nodes have this PC's key in the slot it leaves.
+                    let moved = keys
+                        .keep_old_keys(slot, false)
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| keys.set_own_slot(free).map_err(|e| e.to_string()));
+                    if let Err(e) = moved {
                         warn!("cluster: can't keep this PC's slot: {e}");
                         return;
                     }
@@ -924,9 +954,55 @@ impl Computers {
         self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
     }
 
+    /// Asks the nodes held here for their slots when the slot table or this
+    /// server's slot changed since they last reported them, or now and then
+    /// while one lacks something ([`Computers::node_slots`] does the rest).
+    pub(crate) fn ask_nodes_for_slots(&self) {
+        let own_id = self.own_id();
+        let all = self.members();
+        if self.sharing.adopting() || all.get(&own_id).is_none_or(|m| m.removed) {
+            return;
+        }
+        let Some(keys) = self.inner().keys.clone() else {
+            return;
+        };
+        let wanted = SlotsFor {
+            uses: self.slot_uses(),
+            members: all
+                .into_values()
+                .filter(|m| !m.removed)
+                .map(|m| (m.id, m.slot))
+                .collect(),
+            own_slot: keys.own_slot(),
+        };
+        let now = Instant::now();
+        let (nodes, node_out) = {
+            let mut cluster = lock(&self.cluster);
+            let last = cluster.slots_asked.as_ref();
+            let changed = last.is_none_or(|(before, _)| *before != wanted);
+            if !changed && last.is_some_and(|(_, at)| now.duration_since(*at) < ASK_AGAIN) {
+                return;
+            }
+            cluster.slots_asked = Some((wanted, now));
+            let nodes: Vec<String> = cluster
+                .slot_nodes
+                .iter()
+                .filter(|(_, lacks)| changed || **lacks)
+                .map(|(node, _)| node.clone())
+                .collect();
+            (nodes, cluster.node_out.clone())
+        };
+        let Some(node_out) = node_out else { return };
+        for node in nodes {
+            // Nothing is sent to one that isn't held here now.
+            node_out(&node, Message::SlotsGet);
+        }
+    }
+
     /// Makes new keys for this computer: a new signing key, new link keys
-    /// for its nodes (as the nodes are filled), and a free slot if there is
-    /// one (else its own, refilled). The old slot is disabled.
+    /// for its nodes (as the nodes are filled; the ones from before are kept
+    /// until then), and a free slot if there is one (else its own, refilled).
+    /// The old slot is disabled.
     ///
     /// # Errors
     /// Why not (no key folder, no slot, a file error).
@@ -941,12 +1017,8 @@ impl Computers {
         let old_public = signing::public_key(&dir);
         let uses = self.slot_uses();
         let slot = free_slot(&uses, Some(old)).unwrap_or(old);
+        keys.keep_old_keys(old, true).map_err(|e| e.to_string())?;
         let public = signing::replace(&dir).map_err(|e| e.to_string())?;
-        for serial in keys.node_serials() {
-            if let Err(e) = keys.forget_node_key(&serial) {
-                warn!("cluster: can't delete an old link key: {e}");
-            }
-        }
         keys.set_own_slot(slot).map_err(|e| e.to_string())?;
         if slot != old {
             if let Some(old_public) = old_public {
@@ -1362,7 +1434,24 @@ impl Computers {
         let all = self.members();
         let mut out = Vec::new();
         let mut status_sent = false;
-        for action in reconcile(slots, &uses) {
+        self.settle_node(node, &slots[usize::from(own_slot)], &keys, public.as_ref());
+        // A slot this server's earlier key for the node is in: left as it is
+        // until the node has the new one (it reports again after each change).
+        let kept: Vec<u8> = keys
+            .old_keys(node)
+            .into_iter()
+            .map(|(slot, _)| slot)
+            .filter(|slot| *slot != own_slot)
+            .collect();
+        let actions = reconcile(slots, &uses);
+        lock(&self.cluster)
+            .slot_nodes
+            .insert(node.to_owned(), !actions.is_empty());
+        for action in actions {
+            let (NodeAction::Fill { slot, .. } | NodeAction::Disable(slot)) = &action;
+            if kept.contains(slot) {
+                continue;
+            }
             match action {
                 NodeAction::Disable(slot) => {
                     info!("node {node}: disabling key slot {slot}, as the cluster has it");
@@ -1384,16 +1473,16 @@ impl Computers {
                         info.link_fingerprint,
                         info.signing_fingerprint,
                     );
-                    {
+                    let now = Instant::now();
+                    let asked = {
                         let mut cluster = lock(&self.cluster);
-                        let now = Instant::now();
                         cluster
                             .asked
                             .retain(|_, at| now.duration_since(*at) < ASK_AGAIN);
-                        if cluster.asked.contains_key(&key) {
-                            continue;
-                        }
-                        cluster.asked.insert(key, now);
+                        cluster.asked.contains_key(&key)
+                    };
+                    if asked {
+                        continue;
                     }
                     let server = all
                         .values()
@@ -1416,6 +1505,7 @@ impl Computers {
                             })),
                         );
                         if asked {
+                            lock(&self.cluster).asked.insert(key, now);
                             info!("node {node}: asking {} for key slot {slot}", server.name);
                         }
                     }
@@ -1423,6 +1513,25 @@ impl Computers {
             }
         }
         out
+    }
+
+    /// Deletes this server's earlier keys for `node` once the node reports
+    /// (`info`) the current one in this server's slot.
+    fn settle_node(&self, node: &str, info: &SlotInfo, keys: &KeyStore, public: Option<&[u8; 65]>) {
+        let has_signing = public.is_some_and(|p| info.signing_fingerprint == fingerprint(p));
+        let has_link = keys
+            .key(node)
+            .ok()
+            .flatten()
+            .is_some_and(|key| info.link_fingerprint == fingerprint(key.as_bytes()));
+        if info.state != NODE_IN_USE || !has_signing || !has_link {
+            return;
+        }
+        match keys.settle(node) {
+            Ok(true) => info!("node {node}: has this PC's new keys; the earlier ones are deleted"),
+            Ok(false) => {}
+            Err(e) => warn!("node {node}: can't delete its earlier link key: {e}"),
+        }
     }
 
     /// The `SLOT_SET` for this computer's own slot on `node`, if it needs one.
@@ -1440,7 +1549,7 @@ impl Computers {
             Ok(None) => None,
             Ok(Some((key, new))) => {
                 if new {
-                    if let Err(e) = keys.set_key(node, &key) {
+                    if let Err(e) = keys.set_slot_key(node, &key) {
                         warn!("node {node}: can't keep a new link key: {e}");
                         return None;
                     }
@@ -1657,7 +1766,7 @@ impl Computers {
         }
         let stored = keys.key(node).ok()?;
         let (key, new) = fill_keys(stored, info, &public).ok()??;
-        if new && keys.set_key(node, &key).is_err() {
+        if new && keys.set_slot_key(node, &key).is_err() {
             return None;
         }
         info!("node {node}: sending key slot {slot} to its holder");
@@ -1965,5 +2074,59 @@ mod tests {
         let round = Member::from_value(&a.id, &a.to_value());
         assert_eq!(round, a);
         assert_eq!(a.slot, Some(0));
+    }
+
+    struct NoStore;
+
+    impl super::super::sharing::SettingsIo for NoStore {
+        fn read(&self) -> crate::web::settings::Config {
+            crate::web::settings::Config::default()
+        }
+        fn write(&self, _: &crate::web::settings::Config, _: crate::web::settings::Config) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn the_old_slot_stays_on_a_node_until_it_reports_the_new_keys() {
+        const NODE: &str = "2307530000006681";
+        let dir = std::env::temp_dir().join(format!("blueteeth-oldslot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keys = Arc::new(KeyStore::new(dir.clone()));
+        let signing_dir = dir.join("signing");
+        let old_public = signing::create(&signing_dir).unwrap().public;
+        let old_key = keys.key_or_new(NODE).unwrap();
+        let hub = Arc::new(Computers::default());
+        hub.start(Some(keys.clone()));
+        hub.set_cluster_io(
+            Some(signing_dir),
+            Arc::new(|_, _| {}),
+            Arc::new(|| json!({})),
+        );
+        let own_id = hub.own_id();
+        hub.sharing.start(&own_id, None, Box::new(NoStore), None);
+        hub.cluster_tick();
+        let mut report = [SlotInfo::EMPTY; SLOT_COUNT];
+        report[0] = info(1, fingerprint(old_key.as_bytes()), fingerprint(&old_public));
+        assert!(hub.node_slots(NODE, &report).is_empty(), "has it all");
+
+        let slot = hub.rotate_own().unwrap();
+        // However often the node says it hasn't the new keys, as after
+        // refusing them, it gets those and keeps the old ones.
+        for _ in 0..2 {
+            let sent = hub.node_slots(NODE, &report);
+            assert!(
+                matches!(sent.as_slice(), [Message::SlotSet { slot: s, .. }] if *s == slot),
+                "{sent:?}"
+            );
+            assert_eq!(keys.old_keys(NODE), [(0, old_key.clone())]);
+        }
+        let new_key = keys.key(NODE).unwrap().unwrap();
+        let public = hub.signing_public().unwrap();
+        report[usize::from(slot)] = info(1, fingerprint(new_key.as_bytes()), fingerprint(&public));
+        let sent = hub.node_slots(NODE, &report);
+        assert_eq!(sent, [Message::SlotDisable { slot: 0 }]);
+        assert!(keys.old_keys(NODE).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -60,7 +60,6 @@
 // =============================================================================
 
 use std::fmt;
-use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,7 +71,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use log::{debug, warn};
 use sha2::Sha256;
 
-use crate::tunnel::keys::KeyStore;
+use crate::tunnel::keys::{KeyStore, LinkKey};
 use crate::tunnel::net::{self, NodeKey, KEY_LEN, SERIAL_LEN};
 
 // =============================================================================
@@ -447,54 +446,34 @@ pub fn targets() -> Vec<Target> {
         .collect()
 }
 
-/// Every node key in `store`: `(serial, key)` for each `node-<serial>.key`.
-/// A file that can't be read is skipped (logged without its contents).
+/// The keys of every node in `store`, by serial: its current one, and those
+/// from before it that it may still have. A file that can't be read is skipped
+/// (logged without its contents); so are the keys of computers, which don't
+/// listen for beacons.
 #[must_use]
-pub fn store_keys(store: &KeyStore) -> Vec<(String, NodeKey)> {
-    let entries = match fs::read_dir(store.dir()) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            warn!("discovery: can't list the node keys: {e}");
-            return Vec::new();
-        }
-    };
-    let mut keys = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(serial) = name
-            .to_str()
-            .and_then(|n| n.strip_prefix("node-"))
-            .and_then(|n| n.strip_suffix(".key"))
-        else {
-            continue;
-        };
-        if crate::computers::is_computer_id(serial) {
-            continue; // a main computer's key: it doesn't listen for beacons
-        }
-        match store.key(serial) {
-            Ok(Some(key)) => keys.push((serial.to_owned(), key)),
-            Ok(None) => {}
+pub fn store_keys(store: &KeyStore) -> Vec<(String, LinkKey)> {
+    let mut all = Vec::new();
+    for serial in store.node_serials() {
+        match store.link_keys(&serial) {
+            Ok(keys) => all.extend(keys.into_iter().map(|key| (serial.clone(), key))),
             Err(e) => warn!("discovery: node {serial}'s key: {e}"),
         }
     }
-    keys.sort_by(|a, b| a.0.cmp(&b.0));
-    keys
+    all
 }
 
 /// The beacon keys for every node in `store` ([`store_keys`]): version 2
-/// with this server's slot for a node that has spoken link version 3 (key
-/// slots, §20), version 1 for the others.
+/// with the key's slot for a node that has spoken link version 3 (key slots,
+/// §20), version 1 for the others.
 #[must_use]
 pub fn store_beacon_keys(store: &KeyStore) -> Vec<BeaconKey> {
-    let slot = store.own_slot();
     store_keys(store)
         .iter()
-        .filter_map(|(serial, key)| {
+        .filter_map(|(serial, link)| {
             if store.link_version_seen(serial) >= 3 {
-                BeaconKey::new_v2(serial, key, slot)
+                BeaconKey::new_v2(serial, &link.key, link.slot)
             } else {
-                BeaconKey::new(serial, key)
+                BeaconKey::new(serial, &link.key)
             }
         })
         .collect()
@@ -616,6 +595,7 @@ impl Beaconer {
 #[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use std::fs;
 
     const VECTORS: &str = include_str!("../../protocol/discovery-vectors.txt");
 
@@ -809,14 +789,35 @@ mod tests {
         let two = store.key_or_new("0000000000000001").unwrap();
         fs::write(dir.join("node-0000000000000001.setup"), "1.2.3.4:5\n").unwrap();
         fs::write(dir.join("bonds.bin"), b"x").unwrap();
-        let listed = store_keys(&store);
+        let link = |key: &NodeKey, slot, current| LinkKey {
+            key: key.clone(),
+            slot,
+            current,
+        };
         assert_eq!(
-            listed,
-            vec![
-                ("0000000000000001".to_owned(), two),
-                ("E6614C311B7A8B2C".to_owned(), one)
+            store_keys(&store),
+            [
+                ("0000000000000001".to_owned(), link(&two, 0, true)),
+                ("E6614C311B7A8B2C".to_owned(), link(&one, 0, true))
             ]
         );
+        // New keys: a node that may not have its new one yet still hears
+        // beacons made with the earlier one, in its slot.
+        store.mark_speaks_v3("0000000000000001").unwrap();
+        store.keep_old_keys(0, true).unwrap();
+        store.set_own_slot(3).unwrap();
+        let new = NodeKey::from_bytes([5; 32]);
+        store.set_slot_key("0000000000000001", &new).unwrap();
+        assert_eq!(
+            store_keys(&store)[..2],
+            [
+                ("0000000000000001".to_owned(), link(&new, 3, true)),
+                ("0000000000000001".to_owned(), link(&two, 0, false))
+            ]
+        );
+        let beacons = store_beacon_keys(&store);
+        let slots: Vec<_> = beacons.iter().map(|b| b.slot).collect();
+        assert_eq!(slots, [Some(3), Some(0), None]);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -317,21 +317,24 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   server to be updated gives the cluster its identity; the others take it when they're updated.
   Two clusters' servers linked together settle on the later one.
 - **Members and slots (step 5, `service/src/computers/cluster.rs`, `protocol/tunnel.md`
-  §21.5):** each server claims a slot with its own firmware signing key (`slots/<n>`) and keeps
+  §21.5):** each server claims a slot with its own slot signing key (`slots/<n>`) and keeps
   its member item (`members/<id>`). When two claim one slot (two PCs that both default to slot
   0), the one that held nodes before clusters keeps it, else the earlier claim; the other moves
   to a free slot. A node's holder fills the cluster's slots the node lacks after every `SYNC`
   (its own slot itself; another server's slot by asking that server, which sends the keys
-  through the holder) and disables the cluster's disabled slots.
+  through the holder) and disables the cluster's disabled slots. When the slots change, a holder
+  asks its nodes for theirs at once (`SLOTS_GET`), and every 10 s while one lacks something.
 - **Joining:** "Add a server" works from any member; the member that added it introduces it to
   every other member (asks the new server for a join code per member and hands it over), so
   every pair links with its own key. A server introduced this way keeps its settings (it
   already has the cluster's).
 - **Removing** marks the member removed and disables its slot; every member drops its links and
-  keys when it sees that. **New keys** (from any member's window): the server makes a new
-  signing key, drops its node link keys and moves to a free slot (or refills its own); the old
-  slot is disabled and the nodes are refilled as they report. A server that finds its own slot
-  disabled by another makes new keys by itself.
+  keys when it sees that. **New keys** (from any member's window): the server makes a new slot
+  signing key and moves to a free slot (an empty one, else a disabled one; or refills its own);
+  the old slot is disabled. A node's link key from before is kept (`node-<serial>.old`) and still
+  lets the node in until it has the new one, and this server disables the old slot on it only
+  then, so a node that is off, or misses a change, is never cut off from Wi-Fi. A server that
+  finds its own slot disabled by another makes new keys by itself.
 - **Lost or compromised** removes the server and then has **every** remaining server make new
   keys: a node's holder sees other slots' link keys in passing, so a compromised server may have
   kept some. (For the security review: a member can ask any slot's server for a node's keys;

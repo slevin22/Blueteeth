@@ -1367,4 +1367,11 @@ removed}`, and `slots/<n>` = `{state: "in_use", signing, signing_fingerprint}` o
 key; when two claim one slot, the member with the lower `since` (then id) keeps it and the other
 moves to a free slot. After each `SLOTS` from a node, its holder fills the slots in use in the
 cluster that the node lacks (its own slot itself, others by `check`) and disables on the node
-the slots disabled in the cluster.
+the slots disabled in the cluster. It sends `SLOTS_GET` to the nodes it holds when the slot table
+changes, and every 10 s while one lacks something.
+
+**New keys and the node's way back.** A server that makes new keys can't know whether a node has
+them until the node says so in `SLOTS`, or links with them. Until then it keeps the link keys from
+before with their slots: it doesn't disable or refill those slots on the node, sends beacons
+(§20.3) for each, and answers a hello with one of the keys, chosen by the first byte of the node's
+nonce. A node that isn't in the slot named closes the connection and tries again with a new nonce.

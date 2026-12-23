@@ -616,6 +616,7 @@ impl Computers {
                 let parts = hub.sharing.tick(sharing::now_ms());
                 hub.share_out(&parts, None);
                 hub.cluster_tick();
+                hub.ask_nodes_for_slots();
                 thread::sleep(Duration::from_secs(1));
             });
         if let Err(e) = spawned {
