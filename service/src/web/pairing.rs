@@ -2035,13 +2035,6 @@ impl Shared {
         if let Some(v) = change.light_level {
             send.push(NodeSetting::byte(setting::LIGHT_LEVEL, v));
         }
-        let restart = change.tx_power_dbm.is_some();
-        if !send.is_empty() {
-            self.node_can_take(serial, &send)?;
-            if !self.send_to_node(serial, Message::NodeSettings(send)) {
-                return Err(refused(409, "The node has just gone"));
-            }
-        }
         if let Some(Some(home)) = &change.home {
             // A node on USB always stays with the PC it's plugged into
             // (owner, 2026-12-17): no home server for it.
@@ -2063,6 +2056,13 @@ impl Shared {
                 .is_some_and(|m| !m.removed);
             if !known {
                 return Err(refused(409, "That server isn't in the cluster"));
+            }
+        }
+        let restart = change.tx_power_dbm.is_some();
+        if !send.is_empty() {
+            self.node_can_take(serial, &send)?;
+            if !self.send_to_node(serial, Message::NodeSettings(send)) {
+                return Err(refused(409, "The node has just gone"));
             }
         }
         if change.name.is_some() || change.signal_offset_db.is_some() || change.home.is_some() {
@@ -3113,6 +3113,23 @@ mod tests {
         assert_eq!(known(), [true, true]);
         bench.shared.forget_device(PAD, false);
         assert_eq!(known(), [true, false]);
+    }
+
+    #[test]
+    fn a_change_with_a_part_that_cant_be_done_does_none_of_it() {
+        let bench = Bench::paired(Transport::Classic);
+        let settings = vec![NodeSetting::byte(setting::MAX_DEVICES, 8)];
+        bench.says("A", Message::NodeSettings(settings));
+        bench.take("A");
+        // A node on USB has no home server.
+        let change = NodeChange {
+            max_devices: Some(3),
+            home: Some(Some("RC000000000000AA".into())),
+            ..NodeChange::default()
+        };
+        let refused = bench.shared.change_node("A", &change).unwrap_err();
+        assert_eq!(refused.status, 409);
+        assert!(bench.take("A").is_empty());
     }
 
     #[test]
