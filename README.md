@@ -71,7 +71,7 @@ installer brings it.
 | Raspberry Pi Pico 2 W | Builds; not yet tested on hardware | From the window |
 | Raspberry Pi Pico W | Builds; not yet tested on hardware | USB drive (BOOTSEL) only |
 | M5Stack ATOM U (ESP32) | Parked for now; personal, non-commercial use only | Over USB |
-| A PC's spare Realtek RTL8761BU USB adapter (`2C0A:8761`, or `14B0:047A`, not yet tested with a controller) | Works on Windows; set up by hand | With Blueteeth |
+| A PC's spare USB Bluetooth adapter with a Realtek RTL8761B chip ([which ones](docs/software-node.md)) | Works on Windows; new on Linux, not yet tried with a real adapter | With Blueteeth |
 
 Each node needs a USB cable to a PC (an extender reaches other rooms), or power and your 2.4 GHz
 Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),
@@ -93,7 +93,7 @@ You should see it on the **Devices** page as connected, and games see a wired co
 room, flash another board and plug it in there, or give it your Wi-Fi on its **Nodes** page.
 
 **Fedora, Debian and Ubuntu:** install the `.rpm` or `.deb` from the same release. The service
-runs as a systemd user service.
+runs as a systemd system service, started at boot.
 
 **Phones and tablets** open the window over HTTPS on port 47801. Turn it on under **Network →
 Phone access**. On Windows, allow the port on private networks:
@@ -115,7 +115,8 @@ themselves: see [docs/rename.md](docs/rename.md).
 - **Pico 2 W and Pico W** build but haven't been tested on hardware yet.
 - **The ESP32 node and the PC-adapter node** are for personal, non-commercial use only (their
   Bluetooth library's licence).
-- **The PC-adapter node** is set up by hand, one adapter per PC, on Windows only.
+- **The PC-adapter node** works only with Realtek RTL8761B adapters. On Linux it has only been
+  tested with an emulated adapter.
 - **It doesn't pass devices on to other Bluetooth receivers**, such as Joy-Cons to a Switch. That
   is being researched: [docs/bt-passthrough.md](docs/bt-passthrough.md).
 - **Security trade-offs:** phone access opens an HTTPS port on your network, and nodes on Wi-Fi

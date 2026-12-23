@@ -1,5 +1,6 @@
 /*
- * BTstack's WinUSB transport, unmodified, with three calls wrapped. See pc_transport.h.
+ * BTstack's USB transport for this system (WinUSB; Linux: libusb), unmodified, with some calls wrapped. See
+ * pc_transport.h.
  *
  * Derived from tools/adapter-test/transport.c (its fixes are the same); the original tries to open every USB device
  * on the PC, this one can only ever open the adapter named at start-up.
@@ -9,33 +10,44 @@
 // Includes
 // =============================================================================
 
+#ifdef _WIN32
 #include <Windows.h>
 #include <SetupAPI.h>
 #include <Winusb.h>
+#endif
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "pc_adapter.h"
+#include "pc_os.h"
 #include "pc_transport.h"
 
 // =============================================================================
 // Wrapped calls
 // =============================================================================
 
-// The time of day, to the millisecond, so a line can be set against a button press or the trace.
-static void pc_transport_stamp(char *text, size_t size)
-{
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    snprintf(text, size, "%02u:%02u:%02u.%03u", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
-}
-
 // Counters and switches for the lost-event check (pc_transport.h).
 static bool     pc_transport_usb_log;       // lines for commands, answers and joined reads (pc usblog on)
 static uint32_t pc_transport_commands_sent;
-static USHORT   pc_transport_event_packet_size; // the interrupt pipe's maximum packet size
+static uint16_t pc_transport_event_packet_size; // the interrupt pipe's maximum packet size
 
+// An HCI command on its way out: opcode (2), parameter length, parameters (never logged).
+static void pc_transport_note_command(const uint8_t *command, uint32_t length)
+{
+    if (length < 3) {
+        return;
+    }
+    pc_transport_commands_sent++;
+    if (pc_transport_usb_log) {
+        char stamp[16];
+        pc_os_time_of_day(stamp, sizeof stamp);
+        printf("[usb %s] command 0x%04X, %lu bytes\n", stamp, (unsigned)(command[0] | (command[1] << 8)),
+               (unsigned long)length);
+    }
+}
+
+#ifdef _WIN32
 static HANDLE pc_transport_open_allowed(const char *path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
                                         DWORD creation, DWORD flags, HANDLE template_file)
 {
@@ -62,14 +74,8 @@ static BOOL pc_transport_control_transfer(WINUSB_INTERFACE_HANDLE handle, WINUSB
                                           ULONG length, PULONG transferred, LPOVERLAPPED overlapped)
 {
     setup.Length = (USHORT)length;
-    if (length >= 3 && buffer != NULL) { // an HCI command: opcode (2), parameter length, parameters (never logged)
-        pc_transport_commands_sent++;
-        if (pc_transport_usb_log) {
-            char stamp[16];
-            pc_transport_stamp(stamp, sizeof stamp);
-            printf("[usb %s] command 0x%04X, %lu bytes\n", stamp, (unsigned)(buffer[0] | (buffer[1] << 8)),
-                   (unsigned long)length);
-        }
+    if (buffer != NULL) {
+        pc_transport_note_command(buffer, length);
     }
     return WinUsb_ControlTransfer(handle, setup, buffer, length, transferred, overlapped);
 }
@@ -97,6 +103,14 @@ static BOOL pc_transport_query_pipe(WINUSB_INTERFACE_HANDLE handle, UCHAR altern
 #include "hci_transport_h2_winusb.c"
 #pragma warning(pop)
 
+static const hci_transport_t *pc_usb_original(void)
+{
+    return &hci_transport_usb;
+}
+#else
+#include "linux/pc_transport_libusb.inc"
+#endif
+
 // =============================================================================
 // Event log
 // =============================================================================
@@ -118,7 +132,7 @@ enum {
 };
 
 typedef struct {
-    DWORD    when;
+    uint32_t when;
     uint8_t  code;
     uint8_t  sub;    // LE meta subevent, else 0
     uint8_t  status; // where the event has one
@@ -133,7 +147,7 @@ static void (*pc_transport_upper_handler)(uint8_t packet_type, uint8_t *packet, 
 static void pc_transport_note(const uint8_t *packet, uint16_t size)
 {
     uint8_t              code  = packet[0];
-    pc_transport_event_t entry = {.when = GetTickCount(), .code = code};
+    pc_transport_event_t entry = {.when = pc_os_ticks_ms(), .code = code};
     bool                 keep  = code != PC_EVENT_COMPLETED_PACKETS;
     if (code == PC_EVENT_LE_META) {
         entry.sub = packet[2];
@@ -214,12 +228,14 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
         if (answer) {
             pc_transport_stats.answers_seen++;
         }
+#ifdef _WIN32 // on Linux they are all handed on (pc_transport_logging_handler)
         if (pieces > 0) {
             pc_transport_stats.lost_events++;
             if (answer) {
                 pc_transport_stats.lost_answers++;
             }
         }
+#endif
         size_t used = strlen(text);
         if (used + 40 < sizeof text) {
             snprintf(text + used, sizeof text - used, "%s", pieces > 0 ? " + " : "");
@@ -242,7 +258,7 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
                       (packet[2] == PC_LE_ADVERTISING_REPORT || packet[2] == PC_LE_EXTENDED_ADVERTISING));
         if (joined || cut || !noisy) {
             char stamp[16];
-            pc_transport_stamp(stamp, sizeof stamp);
+            pc_os_time_of_day(stamp, sizeof stamp);
             printf("[usb %s] %s%s\n", stamp, joined || cut ? (cut ? "CUT read: " : "JOINED read: ") : "event ", text);
         }
     }
@@ -274,9 +290,26 @@ static void pc_transport_logging_handler(uint8_t packet_type, uint8_t *packet, u
     if (packet_type == HCI_EVENT_PACKET && size >= 3) {
         pc_transport_note(packet, size);
     }
-    if (pc_transport_upper_handler) {
-        pc_transport_upper_handler(packet_type, packet, size);
+    if (!pc_transport_upper_handler) {
+        return;
     }
+#ifndef _WIN32
+    // A read can hold more than one event (pc_transport_check_read); BTstack takes only the first, so on Linux it
+    // gets them one by one, from a copy: handling one can close the transport, which frees the original.
+    // TODO: the same on Windows, once it has been tried there.
+    if (packet_type == HCI_EVENT_PACKET && size >= 2 && 2 + packet[1] < size) {
+        static uint8_t copy[HCI_ACL_BUFFER_SIZE];
+        uint16_t       length = size < sizeof copy ? size : (uint16_t)sizeof copy;
+        memcpy(copy, packet, length);
+        for (uint16_t at = 0; length - at >= 2 && at + 2 + copy[at + 1] <= length && usb_transport_open;) {
+            uint16_t event = (uint16_t)(2 + copy[at + 1]);
+            pc_transport_upper_handler(packet_type, &copy[at], event);
+            at = (uint16_t)(at + event);
+        }
+        return;
+    }
+#endif
+    pc_transport_upper_handler(packet_type, packet, size);
 }
 
 static void pc_transport_register_handler(void (*handler)(uint8_t packet_type, uint8_t *packet, uint16_t size))
@@ -293,7 +326,7 @@ static hci_transport_t pc_transport_logged;
 
 const hci_transport_t *pc_transport_instance(void)
 {
-    pc_transport_logged                         = hci_transport_usb;
+    pc_transport_logged                         = *pc_usb_original();
     pc_transport_logged.register_packet_handler = &pc_transport_register_handler;
     return &pc_transport_logged;
 }

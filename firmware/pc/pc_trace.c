@@ -6,8 +6,7 @@
 // Includes
 // =============================================================================
 
-#include <windows.h> // first: btstack.h defines ARRAYSIZE too
-
+#include "pc_os.h"
 #include "pc_trace.h"
 
 #include <stdio.h>
@@ -84,9 +83,9 @@ static int                                    pc_trace_quiet_cycles; // after th
 
 static void pc_trace_say(const char *what)
 {
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    printf("[trace %02u:%02u:%02u.%03u] %s\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, what);
+    char now[16];
+    pc_os_time_of_day(now, sizeof now);
+    printf("[trace %s] %s\n", now, what);
 }
 
 static void pc_trace_start_counting(void)

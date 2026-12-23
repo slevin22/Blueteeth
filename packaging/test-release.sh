@@ -77,6 +77,7 @@ step "copying the source ($repo)"
 src="$work/src"
 mkdir -p "$src"
 parts=(service tray packaging protocol docs/brand docs/packaging.md firmware/signing
+    firmware/pc firmware/src firmware/CMakeLists.txt
     LICENSE LICENSE-EXCEPTION.txt)
 if command -v git >/dev/null && git -C "$repo" -c safe.directory='*' rev-parse >/dev/null 2>&1; then
     # Tracked and new files, as git sees them (nothing ignored).
@@ -88,7 +89,7 @@ else
     (cd "$repo" && tar --exclude=target --exclude='.git' -cf - "${parts[@]}") | tar -C "$src" -xf -
 fi
 # A Windows checkout may have CRLF; the scripts that run here need LF.
-find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.py' \) \
+find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.py' -o -name '*.lock' \) \
     -exec sed -i 's/\r$//' {} +
 fw_mount=()
 fw_arg=()
@@ -107,6 +108,7 @@ build_package() {
             -v "$src:/src:ro" \
             -v blueteeth-cargo-registry:/usr/local/cargo/registry \
             -v blueteeth-cargo-git:/usr/local/cargo/git \
+            -v blueteeth-sources:/sources -e BLUETEETH_SOURCES=/sources \
             -v "blueteeth-target-$format:/target" -e CARGO_TARGET_DIR=/target \
             -v "$out/$format:/out" "${fw_mount[@]}" \
             "blueteeth-build-$format" /src/packaging/linux/build-packages.sh "$format" /out "${fw_arg[@]}"

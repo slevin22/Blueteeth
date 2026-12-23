@@ -54,6 +54,8 @@ fi
 
 # --- Files ----------------------------------------------------------------------
 for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blueteeth/blueteeth-usbip \
+    /usr/libexec/blueteeth/software-node/blueteeth-pc /usr/libexec/blueteeth/software-node/rtl8761bu_fw \
+    /usr/libexec/blueteeth/software-node/rtl8761bu_config /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES-software-node.txt \
     /usr/lib/systemd/system/blueteeth.service /usr/lib/sysusers.d/blueteeth.conf /usr/lib/systemd/system/blueteeth-usbip@.service \
     /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules /usr/lib/modules-load.d/blueteeth.conf \
     /usr/lib/udev/rules.d/70-blueteeth.rules /usr/share/applications/blueteeth.desktop \
@@ -72,7 +74,7 @@ no_setuid() {
     done <<<"$files"
 }
 check "no setuid or setgid files" no_setuid
-check "every library the programs need is there" bash -c '! ldd /usr/bin/blueteeth-service /usr/bin/blueteeth-tray | grep "not found"'
+check "every library the programs need is there" bash -c '! ldd /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blueteeth/software-node/blueteeth-pc | grep "not found"'
 check "usbip is installed (dependency)" bash -c 'command -v usbip'
 check "vhci-hcd is loaded at boot" grep -qx vhci-hcd /usr/lib/modules-load.d/blueteeth.conf
 if [[ -d /usr/share/blueteeth/firmware ]]; then
@@ -114,6 +116,11 @@ check "polkit rule only names the attach unit" \
     grep -q '\^blueteeth-usbip@\[0-9\]' /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules
 check "tray runs (prints its usage)" bash -c '/usr/bin/blueteeth-tray --no-such-option 2>&1 | grep -q "usage: blueteeth-tray"'
 
+check "software node lists adapters (as JSON)" \
+    bash -c '/usr/libexec/blueteeth/software-node/blueteeth-pc --list-json | tail -n 1 | grep -qx "{\"ok\":true}"'
+check "software node refuses an adapter that isn't there (exit 3)" \
+    bash -c '/usr/libexec/blueteeth/software-node/blueteeth-pc --adapter usb-none --data /tmp/none; [ $? -eq 3 ] && [ ! -e /tmp/none ]'
+
 # --- The service, as the system unit runs it --------------------------------------------
 # No systemd in these containers: run it as the unit does (User=, Environment=,
 # StateDirectory=, RuntimeDirectory=).
@@ -140,6 +147,8 @@ check "API refuses without the token (401)" \
     bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/api/v1/state)\" = 401 ]"
 check "API refuses another site, token or not (403)" \
     bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Blueteeth-Token: $token' -H 'Sec-Fetch-Site: cross-site' http://127.0.0.1:$port/api/v1/state)\" = 403 ]"
+check "the window offers this computer's adapters as nodes" \
+    bash -c "curl -fsS -H 'X-Blueteeth-Token: $token' http://127.0.0.1:$port/api/v1/adapters | jq -e '.supported and .system == \"Linux\"'"
 check "a setting saves" api -X PATCH -H 'Content-Type: application/json' \
     -d '{"network": {"discovery": "manual"}}' "http://127.0.0.1:$port/api/v1/settings"
 check "settings file is 0600, the blueteeth user's" bash -c "[ \"\$(stat -c '%a %U' $state/.config/blueteeth/config.toml)\" = '600 blueteeth' ]"

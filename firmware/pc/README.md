@@ -1,7 +1,7 @@
 # PC node (`firmware/pc`)
 
-The node firmware's shared Bluetooth code (`firmware/src`) on Windows, on one named Realtek USB adapter
-(2C0A:8761 or 14B0:047A, WinUSB). Plan: `docs/pc-adapter-plan.md`.
+The node firmware's shared Bluetooth code (`firmware/src`) on Windows or Linux, on one named Realtek USB
+adapter (RTL8761B; the USB IDs are in `pc_adapter.h` and `docs/software-node.md`). Plan: `docs/pc-adapter-plan.md`.
 
 ## Build
 
@@ -12,9 +12,16 @@ cmake -S firmware/pc -B <build folder> -G "Visual Studio 17 2022" -A x64 -DBTSTA
 cmake --build <build folder> --config Release
 ```
 
+Linux needs a C compiler, CMake, pkg-config and libusb-1.0's development files:
+
+```
+cmake -S firmware/pc -B <build folder> -DCMAKE_BUILD_TYPE=Release -DBTSTACK_ROOT=<BTstack folder> [-DBLUETEETH_PC_TUNNEL=ON]
+cmake --build <build folder>
+```
+
 - Default: the stage 1 node, with a console on the keyboard.
 - `-DBLUETEETH_PC_TUNNEL=ON` (the tunnel variant): also the node's tunnel code (tunnel_node, pairing, room
-  choosing), with `pc_link.c` carrying it on standard input and output. Start with `--tunnel` (below).
+  choosing), with `pc_link_windows.c` or `linux/pc_link_linux.c` carrying it on standard input and output. Start with `--tunnel` (below).
 - The test harness is a target of the same build folder, built only when asked for (see Test harness).
 
 ## Run
@@ -27,6 +34,14 @@ blueteeth-pc --adapter <device path> --data <folder> [--firmware <folder>] [--lo
              [--method direct|list|retry] [--connect-window half|full] [--run-seconds N] [--input-file <file>]
 blueteeth-pc --tunnel --adapter <device path> --data <folder> [--firmware <folder>] [--log <file>]
 ```
+
+On Linux also:
+
+- `blueteeth-pc --list-json`: the supported adapters, one JSON line each, then `{"ok":true}` (for the service).
+- `blueteeth-pc --give-back <device path>`: gives the adapter back to Linux's own Bluetooth driver.
+- A device path is made up from the USB ID, the USB controller and the ports, as `usb-2c0a:8761-0000:00:14.0-2`.
+- SIGTERM, SIGINT and SIGHUP stop the node cleanly (exit 0). The adapter stays off Linux's driver until it is given
+  back or plugged in again.
 
 - The data folder holds pairing keys: made owner-only, never synced. An existing folder is used only if it is
   empty or this program made it.
@@ -49,6 +64,7 @@ blueteeth-pc --tunnel --adapter <device path> --data <folder> [--firmware <folde
 | 6 | the adapter was unplugged | start it again when the adapter is back |
 | 7 | the service closed the pipe (also: standard output can't be written) | nothing: the service went away |
 | 8 | the service asked for a restart (`NODE_SETTINGS` action `0x81`, the window's Restart) | start it again at once |
+| 9 | the adapter has another chip (RTL8761A or RTL8761C) than its USB ID stands for; no firmware was loaded | tell the owner; starting again won't help |
 
 ## With the service (`--tunnel`)
 
@@ -79,7 +95,7 @@ The tunnel variant only. The service starts one copy per adapter and talks to it
 
 ## Test harness
 
-`test/pc_harness.c`, a program of its own in C (no BTstack, none of the node's code). It starts the node as the
+`test/pc_harness.c`, a program of its own in C, for Windows (no BTstack, none of the node's code). It starts the node as the
 service will, with pipes, sends it the frames in `protocol/vectors.txt` and prints one `PASS` or `FAIL` line per
 check. It ends with 0 when all passed.
 
@@ -111,12 +127,15 @@ It can also be built alone: `cmake -S firmware/pc/test -B <build folder> -G "Vis
 | File | Part |
 |---|---|
 | `pc_main.c` | arguments, start-up and stop, the Pico SDK calls the shared code expects, the node serial |
-| `pc_adapter.c` | listing and checking adapters |
-| `pc_transport.c` | WinUSB transport limited to the named adapter, with a short event log |
+| `pc_adapter.h` | the supported adapters |
+| `pc_adapter_windows.c`, `linux/pc_adapter_linux.c` | listing and checking adapters |
+| `pc_os.h`, `pc_os_windows.c`, `linux/pc_os_linux.c` | the few other calls to the operating system |
+| `pc_transport.c` | BTstack's USB transport limited to the named adapter, with a short event log |
+| `linux/pc_transport_libusb.inc` | its libusb side: taking the adapter from Linux's driver, and giving it back |
 | `pc_connect.c` | the three reconnect methods (hooked into `hid_le.c` under `BLUETEETH_PC`) |
 | `pc_address.c` | gives the adapter the shared address (changed settings and a firmware drop), or its own |
-| `pc_link.c` | the tunnel on standard input and output (tunnel variant only) |
-| `pc_stdin.c` | console input (not used with `--tunnel`) |
-| `pc_storage.c` | the private data folder, the log file and the per-adapter and per-folder locks |
+| `pc_link_windows.c`, `linux/pc_link_linux.c` | the tunnel on standard input and output (tunnel variant only) |
+| `pc_stdin.c`, `pc_stdin_windows.inc`, `linux/pc_stdin_linux.inc` | console input (not used with `--tunnel`) |
+| `pc_storage_windows.c`, `linux/pc_storage_linux.c` | the private data folder, the log file and the per-adapter and per-folder locks |
 | `pc_trace.c` | tracing a connect, for the reconnect tests |
 | `test/pc_harness.c` | the test harness; `test/harness.cmake` is its target, `test/CMakeLists.txt` builds it alone |

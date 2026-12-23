@@ -7,6 +7,10 @@
 //! to the adapters file, which the service watches. Stopping: the adapter
 //! leaves the file, and, if asked, gets Windows' own driver back.
 //!
+//! On Linux nothing is installed: the node program takes the adapter from
+//! Linux's own Bluetooth driver while it runs, and gives it back when it is
+//! no longer used (`blueteeth-pc --give-back`).
+//!
 //! Only on this PC (lan::local_only): it installs a driver.
 
 use std::collections::HashMap;
@@ -28,10 +32,28 @@ use crate::tunnel::child::{self, Adapter};
 /// The software node's folder in the installed program's folder: the node
 /// program, the driver helper and the adapter's firmware files.
 pub const SOFTWARE_NODE_DIR: &str = "software-node";
+/// Where the Linux package has that folder.
+const LINUX_SOFTWARE_NODE_DIR: &str = "/usr/libexec/blueteeth/software-node";
 /// The node program.
-pub const NODE_PROGRAM: &str = "blueteeth-pc.exe";
-/// The driver helper.
-pub const DRIVER_HELPER: &str = "blueteeth-winusb.exe";
+pub const NODE_PROGRAM: &str = if cfg!(windows) {
+    "blueteeth-pc.exe"
+} else {
+    "blueteeth-pc"
+};
+/// The program that lists adapters and changes their driver. On Linux the
+/// node program does both.
+pub const DRIVER_HELPER: &str = if cfg!(windows) {
+    "blueteeth-winusb.exe"
+} else {
+    NODE_PROGRAM
+};
+/// Its commands: list the adapters, and give one its own driver back.
+const HELPER_LIST: &str = if cfg!(windows) { "list" } else { "--list-json" };
+const HELPER_GIVE_BACK: &str = if cfg!(windows) {
+    "uninstall"
+} else {
+    "--give-back"
+};
 /// The driver the node needs.
 const WINUSB: &str = "WinUSB";
 /// How long the service takes to end an adapter's program once it has left
@@ -40,7 +62,7 @@ const PROGRAM_END_WAIT: Duration = Duration::from_secs(15);
 /// How often the service reads the adapters file.
 pub const WATCH_EVERY: Duration = Duration::from_secs(2);
 
-/// One adapter `blueteeth-winusb list` found.
+/// One adapter the helper found.
 #[derive(Debug, Clone, Deserialize)]
 struct Found {
     device_id: String,
@@ -118,10 +140,28 @@ pub fn take_restarts() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The software node's folder, beside the running service.
+impl Found {
+    /// Whether using it takes nothing from this computer's own Bluetooth:
+    /// on Windows it has the WinUSB driver, on Linux none (or `usbfs`: a
+    /// program has it, its own node).
+    fn is_ready(&self) -> bool {
+        if cfg!(windows) {
+            self.driver.eq_ignore_ascii_case(WINUSB)
+        } else {
+            self.driver.is_empty() || self.driver == "usbfs"
+        }
+    }
+}
+
+/// The software node's folder: beside the running service, or on Linux where
+/// the package puts it.
 fn software_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join(SOFTWARE_NODE_DIR))
+    let beside = exe.parent()?.join(SOFTWARE_NODE_DIR);
+    if cfg!(windows) || beside.is_dir() {
+        return Some(beside);
+    }
+    Some(PathBuf::from(LINUX_SOFTWARE_NODE_DIR))
 }
 
 /// The service's own folder (`%ProgramData%\Blueteeth`), private to it.
@@ -182,7 +222,7 @@ fn run_helper(arguments: &[&OsStr]) -> Result<Vec<Value>, String> {
 }
 
 fn found_adapters() -> Result<Vec<Found>, String> {
-    Ok(run_helper(&[OsStr::new("list")])?
+    Ok(run_helper(&[OsStr::new(HELPER_LIST)])?
         .into_iter()
         .filter_map(|v| serde_json::from_value(v).ok())
         .collect())
@@ -202,9 +242,6 @@ fn configured() -> Vec<Adapter> {
 /// adapters file, and the job under way or last finished.
 #[must_use]
 pub fn page_json() -> Value {
-    if !cfg!(windows) {
-        return json!({ "supported": false, "why": "Only on Windows for now." });
-    }
     let found = match found_adapters() {
         Ok(found) => found,
         Err(e) => return json!({ "supported": false, "why": e }),
@@ -221,7 +258,7 @@ pub fn page_json() -> Value {
             json!({
                 "key": key(if f.path.is_empty() { &f.device_id } else { &f.path }),
                 "description": f.description,
-                "winusb": f.driver.eq_ignore_ascii_case(WINUSB),
+                "ready": f.is_ready(),
                 "driver": f.driver,
                 "used": entry(&f.path).is_some(),
                 "stopped": entry(&f.path).is_some_and(|a| a.stopped),
@@ -239,7 +276,7 @@ pub fn page_json() -> Value {
             adapters.push(json!({
                 "key": key(&adapter.device),
                 "description": "",
-                "winusb": true,
+                "ready": true,
                 "driver": "",
                 "used": true,
                 "stopped": adapter.stopped,
@@ -258,7 +295,12 @@ pub fn page_json() -> Value {
             "message": j.result.map(|r| r.1).unwrap_or_default(),
         })
     });
-    json!({ "supported": true, "adapters": adapters, "job": job })
+    json!({
+        "supported": true,
+        "system": if cfg!(windows) { "Windows" } else { "Linux" },
+        "adapters": adapters,
+        "job": job,
+    })
 }
 
 /// Starts a job unless one is running.
@@ -392,7 +434,7 @@ fn use_adapter(key_wanted: &str) -> Result<String, String> {
     };
     let mut adapter = find(key_wanted)?;
     let mut installed = false;
-    if !adapter.driver.eq_ignore_ascii_case(WINUSB) {
+    if cfg!(windows) && !adapter.is_ready() {
         let work = service.join("winusb-driver").join(key_wanted);
         std::fs::create_dir_all(&work)
             .map_err(|e| format!("can't make {}: {e}", work.display()))?;
@@ -411,7 +453,7 @@ fn use_adapter(key_wanted: &str) -> Result<String, String> {
                 .into_iter()
                 .find(|f| f.device_id.eq_ignore_ascii_case(&device_id));
             match again {
-                Some(f) if f.driver.eq_ignore_ascii_case(WINUSB) && !f.path.is_empty() => {
+                Some(f) if f.is_ready() && !f.path.is_empty() => {
                     adapter = f;
                     break;
                 }
@@ -467,23 +509,33 @@ fn remove_adapter(shared: &Shared, key_wanted: &str, give_back: bool) -> Result<
     if stopped {
         child::save(&file, &adapters).map_err(|e| e.to_string())?;
     }
-    if !give_back {
+    // Linux's driver gets it back either way: there is no driver to remove,
+    // and without this it would stay idle until it is plugged in again.
+    if !give_back && cfg!(windows) {
         return Ok(format!("adapter {key_wanted} is no longer used"));
     }
     if stopped {
         // Let the service end its program first.
         thread::sleep(PROGRAM_END_WAIT);
     }
-    let adapter = find(key_wanted)?;
-    let answer = run_helper(&[OsStr::new("uninstall"), OsStr::new(&adapter.device_id)]);
+    let answer = find(key_wanted)
+        .and_then(|a| run_helper(&[OsStr::new(HELPER_GIVE_BACK), OsStr::new(&a.device_id)]));
+    if !give_back {
+        // Only "stop using it": unplugged or not, that is done.
+        if let Err(e) = answer {
+            info!("adapters: adapter {key_wanted} wasn't given back to Linux: {e}");
+        }
+        return Ok(format!("adapter {key_wanted} is no longer used"));
+    }
     // Its node is gone for good: off the Nodes page here and in the cluster.
     if let Some(serial) = &node {
         shared.forget_node(serial);
     }
     match answer {
-        Ok(_) => Ok(format!(
+        Ok(_) if cfg!(windows) => Ok(format!(
             "adapter {key_wanted} has Windows' own driver again"
         )),
+        Ok(_) => Ok(format!("adapter {key_wanted} is Linux's again")),
         Err(e) => Err(format!(
             "the adapter is no longer used, but its driver wasn't changed: {e}"
         )),

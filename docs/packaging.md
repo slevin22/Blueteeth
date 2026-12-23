@@ -179,6 +179,13 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
   Windows' own `winusb.inf`; nothing else is installed. libwdi's licence is in
   `THIRD-PARTY-LICENSES.txt` and on the licence page. How it's used: `docs/pc-adapter-plan.md` §13.
 
+- **On Linux** `packaging/linux/software-node.sh` builds it inside the package's build container and
+  puts it, with the same two Realtek files, in `/usr/libexec/blueteeth/software-node/`. BTstack is
+  fetched by commit (the Pico SDK 2.2.0's) and Realtek's files by the same lock file. It links to
+  the distribution's libusb-1.0. The script stops if the adapters in `firmware/pc/pc_adapter.h` and
+  in `70-blueteeth.rules` differ. No driver is installed: the program detaches `btusb` through
+  usbfs, which needs only the right to open the device.
+
 ## Linux: one .deb, one .rpm
 
 Built by `packaging/linux/build-packages.sh` inside containers: the `.deb` on Ubuntu 24.04 LTS
@@ -196,7 +203,8 @@ and the distribution's own tools compute the library dependencies.
 | `blueteeth-usbip@.service`, `blueteeth-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/blueteeth/` | attaching as root (below) |
 | `50-blueteeth-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the `blueteeth` user (and the active local user, for a run of the service as themselves) start/stop that unit only |
 | `modules-load.conf` | `/usr/lib/modules-load.d/blueteeth.conf` | loads `vhci-hcd` at boot |
-| `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | the nodes (1209:0002) to the `blueteeth` group, plus `uaccess` on them and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), for a run of the service as the person at the computer |
+| `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | the nodes (1209:0002) to the `blueteeth` group, plus `uaccess` on them and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), for a run of the service as the person at the computer; and the supported Bluetooth adapters to the `blueteeth` group |
+| `software-node/` | `/usr/libexec/blueteeth/` | a PC's own adapter as a node (above) |
 | `blueteeth.desktop` | `/usr/share/applications/` | app menu "Blueteeth": `blueteeth-tray --open` |
 | `blueteeth-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
 | brand mark | `/usr/share/icons/hicolor/scalable/apps/blueteeth.svg` | |

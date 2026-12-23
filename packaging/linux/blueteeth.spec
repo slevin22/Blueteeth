@@ -20,6 +20,7 @@ Requires:       systemd
 Requires:       polkit
 Requires:       usbip
 Requires:       kmod
+# libusb, for the software node, is found by rpmbuild.
 Recommends:     libnotify
 Recommends:     xdg-utils
 
@@ -40,7 +41,9 @@ systemctl --global disable blueteeth.service >/dev/null 2>&1 || :
 rm -f /etc/systemd/user/default.target.wants/blueteeth.service
 systemd-sysusers blueteeth.conf >/dev/null 2>&1 || :
 udevadm control --reload-rules >/dev/null 2>&1 || :
-udevadm trigger --subsystem-match=usb --attr-match=idVendor=1209 >/dev/null 2>&1 || :
+for vendor in 1209 2c0a 14b0 0bda 2357 0b05 7392 2b89 2550 6655; do # as in the udev rules
+    udevadm trigger --subsystem-match=usb --attr-match=idVendor=$vendor >/dev/null 2>&1 || :
+done
 modprobe vhci-hcd >/dev/null 2>&1 || :
 systemctl enable blueteeth.service >/dev/null 2>&1 || :
 if [ -d /run/systemd/system ]; then

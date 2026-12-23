@@ -2598,11 +2598,18 @@ fn adapter_exit_text(code: Option<i32>) -> String {
         Some(0) => "it stopped".into(),
         Some(1) => "it failed".into(),
         Some(2) => "it refused its settings".into(),
-        Some(3) => "it couldn't use the adapter (not plugged in, or not on WinUSB)".into(),
+        Some(3) => if cfg!(windows) {
+            "it couldn't use the adapter (not plugged in, or not on WinUSB)".into()
+        } else {
+            "it couldn't use the adapter (not plugged in, or no permission to open it)".into()
+        },
         Some(4) => "another copy already uses the adapter".into(),
         Some(5) => "its data folder, firmware files or log couldn't be used".into(),
         Some(6) => "the adapter was unplugged".into(),
         Some(7) => "its link to the service closed".into(),
+        Some(child::EXIT_CHIP) => {
+            "this adapter has another Bluetooth chip than its USB ID stands for (such as a newer version of the same product), and it isn't supported".into()
+        }
         Some(code) => format!("exit code {code}"),
     }
 }

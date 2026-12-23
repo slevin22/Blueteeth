@@ -4,7 +4,8 @@
 #
 #   stage.sh DESTDIR BIN_DIR REPO [FIRMWARE_DIR]
 #
-# BIN_DIR holds the release blueteeth-service and blueteeth-tray; REPO is the
+# BIN_DIR holds the release blueteeth-service and blueteeth-tray, and
+# software-node/ (software-node.sh); REPO is the
 # source tree; FIRMWARE_DIR (optional) holds <board>/blueteeth_m4.uf2 and
 # blueteeth_pt.uf2 for each Pico board built, and for each ESP32 board
 # esp32_<board>/ with flasher_args.json and the files it names
@@ -20,6 +21,9 @@ here="$repo/packaging/linux"
 install -Dm0755 "$bin/blueteeth-service" "$dest/usr/bin/blueteeth-service"
 install -Dm0755 "$bin/blueteeth-tray" "$dest/usr/bin/blueteeth-tray"
 install -Dm0755 "$here/blueteeth-usbip" "$dest/usr/libexec/blueteeth/blueteeth-usbip"
+install -Dm0755 "$bin/software-node/blueteeth-pc" "$dest/usr/libexec/blueteeth/software-node/blueteeth-pc"
+install -m0644 "$bin/software-node/rtl8761bu_fw" "$bin/software-node/rtl8761bu_config" "$dest/usr/libexec/blueteeth/software-node/"
+install -Dm0644 "$bin/software-node/THIRD-PARTY-LICENSES.txt" "$dest/usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES-software-node.txt"
 install -Dm0644 "$here/blueteeth.service" "$dest/usr/lib/systemd/system/blueteeth.service"
 install -Dm0644 "$here/blueteeth.sysusers" "$dest/usr/lib/sysusers.d/blueteeth.conf"
 install -Dm0644 "$here/blueteeth-usbip@.service" "$dest/usr/lib/systemd/system/blueteeth-usbip@.service"

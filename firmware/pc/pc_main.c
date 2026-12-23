@@ -1,6 +1,6 @@
 /*
- * Blueteeth PC node: the node firmware's shared Bluetooth code (firmware/src) running on Windows on one named
- * Realtek USB adapter (docs/pc-adapter-plan.md §5). Stage 1 is the M1 set with a console; the tunnel variant
+ * Blueteeth PC node: the node firmware's shared Bluetooth code (firmware/src) running on Windows or Linux on one
+ * named Realtek USB adapter (docs/pc-adapter-plan.md §5). Stage 1 is the M1 set with a console; the tunnel variant
  * (BLUETEETH_PC_TUNNEL, started with --tunnel) adds the tunnel to the service on standard input and output.
  *
  * The program opens only the adapter it is told to, keeps its pairing in its own data folder, and refuses to start
@@ -11,21 +11,16 @@
 // Includes
 // =============================================================================
 
-#include <Windows.h>
-#include <io.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <timeapi.h>
 
 #include "ble/le_device_db_tlv.h"
 #include "btstack.h"
 #include "btstack_chipset_realtek.h"
 #include "btstack_memory.h"
-#include "btstack_run_loop_windows.h"
-#include "btstack_tlv_windows.h"
 #include "classic/btstack_link_key_db_tlv.h"
 #include "console.h"
 #include "discovery.h"
@@ -36,6 +31,7 @@
 #include "pc_adapter.h"
 #include "pc_address.h"
 #include "pc_connect.h"
+#include "pc_os.h"
 #include "pc_storage.h"
 #include "pc_stdin.h"
 #include "pc_trace.h"
@@ -45,6 +41,9 @@
 #include "radio.h"
 #if BLUETEETH_USB_LINK
 #include "pc_link.h"
+#endif
+#ifndef _WIN32
+#include "linux/pc_usb_libusb.h"
 #endif
 
 // =============================================================================
@@ -61,6 +60,7 @@ enum {
     PC_EXIT_GONE      = 6, // the adapter was unplugged (the service starts the program again when it is back)
     PC_EXIT_SERVICE   = 7, // the service closed the pipe
     PC_EXIT_RESTART   = 8, // the service asked for a restart (NODE_SETTINGS action 0x81): it starts the program again
+    PC_EXIT_CHIP      = 9, // the adapter has another chip than its USB ID stands for
 
     PC_PRESENT_EVERY_MS = 2000, // how often the adapter is checked to still be there
     PC_LINK_WAIT_MS     = 5000, // the service link starts when the radio is up, or after this long without it
@@ -71,6 +71,13 @@ enum {
 
     // The Realtek RTL8761BU's row in BTstack's chipset table, and the files it loads.
     PC_REALTEK_PRODUCT_ID = 0x8771,
+
+    // What this chip family reports while it runs from its ROM. The RTL8761B's HCI revision is 0x000B (Linux's
+    // btrtl.c); these two have the same LMP subversion and need other firmware. Newer versions of an adapter can
+    // have another chip under the same USB ID.
+    PC_REALTEK_ROM_SUBVERSION = 0x8761,
+    PC_REALTEK_8761A_REVISION = 0x000A,
+    PC_REALTEK_8761C_REVISION = 0x000E,
 
     // 2 s link supervision timeout (plan §4): BTstack's defaults for the rest. Units: scan 0.625 ms, interval
     // 1.25 ms, timeout 10 ms (Core 5.3, Vol 4, Part E, 7.8.12).
@@ -83,9 +90,9 @@ enum {
     // code, length, commands allowed, opcode (2), then status, HCI version, HCI revision (2), LMP version,
     // manufacturer (2), LMP subversion (2).
     PC_OPCODE_READ_VERSION         = 0x1001,
-    PC_READ_VERSION_REVISION_AT    = 8,
-    PC_READ_VERSION_SUBVERSION_AT  = 13,
-    PC_READ_VERSION_SIZE           = 15,
+    PC_READ_VERSION_REVISION_AT    = 7,
+    PC_READ_VERSION_SUBVERSION_AT  = 12,
+    PC_READ_VERSION_SIZE           = 14,
     PC_FIRMWARE_VERSION_AT         = 8, // in the Realtek firmware file: the version, low byte first
     PC_FIRMWARE_HEADER_SIZE        = 12,
     PC_CONNECTION_MIN       = 0x0008,
@@ -111,13 +118,11 @@ enum {
 // State
 // =============================================================================
 
-static btstack_tlv_windows_t                  pc_tlv_context;
 static btstack_packet_callback_registration_t pc_hci_registration;
 static btstack_timer_source_t                 pc_watch_timer; // the start or stop is overdue, or --run-seconds is up
 static bool                                   pc_stopping;
 static uint16_t                               pc_connect_window = PC_SCAN_WINDOW; // while a connection is being made
-static volatile LONG                          pc_stop_requested; // Ctrl-C, from Windows' thread
-static btstack_timer_source_t                 pc_poll_timer;     // looks for it
+static btstack_timer_source_t                 pc_poll_timer; // looks for a request to stop
 static uint32_t                               pc_poll_count;
 static const char                            *pc_adapter_path;
 static bool                                   pc_tunnel;       // the tunnel to the service runs on standard input and output
@@ -193,12 +198,11 @@ void pico_get_unique_board_id_string(char *out, unsigned length)
 // Helpers
 // =============================================================================
 
-static bool pc_file_exists(const char *folder, const char *name)
+// The full path of `name` in `folder`; false when it doesn't fit.
+static bool pc_path_in(const char *folder, const char *name, char *path, size_t path_size)
 {
-    char path[PC_STORAGE_PATH_MAX];
-    snprintf(path, sizeof path, "%s\\%s", folder, name);
-    DWORD attributes = GetFileAttributesA(path);
-    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    int length = snprintf(path, path_size, "%s" PC_OS_SEPARATOR "%s", folder, name);
+    return length > 0 && (size_t)length < path_size;
 }
 
 // Finds Realtek's two files in the folder and keeps their full paths.
@@ -207,12 +211,9 @@ static char pc_config_path[PC_STORAGE_PATH_MAX];
 
 static bool pc_pick_files(const char *folder)
 {
-    if (!pc_file_exists(folder, PC_FIRMWARE_FILE) || !pc_file_exists(folder, PC_CONFIG_FILE)) {
-        return false;
-    }
-    snprintf(pc_firmware_path, sizeof pc_firmware_path, "%s\\%s", folder, PC_FIRMWARE_FILE);
-    snprintf(pc_config_path, sizeof pc_config_path, "%s\\%s", folder, PC_CONFIG_FILE);
-    return true;
+    return pc_path_in(folder, PC_FIRMWARE_FILE, pc_firmware_path, sizeof pc_firmware_path) &&
+           pc_path_in(folder, PC_CONFIG_FILE, pc_config_path, sizeof pc_config_path) &&
+           pc_os_file_exists(pc_firmware_path) && pc_os_file_exists(pc_config_path);
 }
 
 static void pc_arm_watch(uint32_t ms, void (*handler)(btstack_timer_source_t *))
@@ -226,7 +227,7 @@ static void pc_arm_watch(uint32_t ms, void (*handler)(btstack_timer_source_t *))
 static void pc_leave_run_loop(void)
 {
     btstack_run_loop_trigger_exit();
-    // The Windows run loop looks at its exit flag only at the top of its loop; with no other timer it would wait
+    // The run loop looks at its exit flag only at the top of its loop; with no other timer it would wait
     // forever. Wake it (also safe from another thread).
     btstack_run_loop_poll_data_sources_from_irq();
 }
@@ -273,16 +274,6 @@ static void pc_stop(int exit_code)
     hci_power_control(HCI_POWER_OFF);
 }
 
-// Run by Windows on its own thread: the run loop is not safe to touch from here, so only leave a note for it.
-static BOOL WINAPI pc_on_control_event(DWORD event)
-{
-    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT && event != CTRL_CLOSE_EVENT) {
-        return FALSE;
-    }
-    InterlockedExchange(&pc_stop_requested, 1);
-    return TRUE;
-}
-
 #if BLUETEETH_USB_LINK
 static void pc_start_link(void)
 {
@@ -302,15 +293,19 @@ static void pc_on_link_closed(void)
 
 static void pc_on_poll(btstack_timer_source_t *timer)
 {
-    if (pc_stop_requested) {
+    if (pc_os_stop_asked()) {
         pc_stop(PC_EXIT_OK);
         return;
     }
     pc_poll_count++;
     if (pc_poll_count * PC_POLL_MS % PC_PRESENT_EVERY_MS == 0 && !pc_stopping &&
         !pc_adapter_present(pc_adapter_path)) {
+        // There is no radio left to switch off, and closing the transport can wait for ever for a command that a
+        // missing adapter never finishes (seen on Windows): just end.
         printf("[pc] the adapter is gone (unplugged?); stopping\n");
-        pc_stop(PC_EXIT_GONE);
+        pc_stopping  = true;
+        pc_exit_code = PC_EXIT_GONE;
+        pc_leave_run_loop();
         return;
     }
 #if BLUETEETH_USB_LINK
@@ -470,9 +465,17 @@ static void pc_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
     if (packet_type == HCI_EVENT_PACKET && hci_event_packet_get_type(packet) == HCI_EVENT_COMMAND_COMPLETE &&
         size >= PC_READ_VERSION_SIZE && hci_event_command_complete_get_command_opcode(packet) == PC_OPCODE_READ_VERSION) {
         // What the adapter itself reports, before and after the firmware is loaded.
-        printf("[pc] adapter reports: HCI revision 0x%04x, LMP subversion 0x%04x\n",
-               (unsigned)little_endian_read_16(packet, PC_READ_VERSION_REVISION_AT),
-               (unsigned)little_endian_read_16(packet, PC_READ_VERSION_SUBVERSION_AT));
+        uint16_t revision   = little_endian_read_16(packet, PC_READ_VERSION_REVISION_AT);
+        uint16_t subversion = little_endian_read_16(packet, PC_READ_VERSION_SUBVERSION_AT);
+        printf("[pc] adapter reports: HCI revision 0x%04x, LMP subversion 0x%04x\n", (unsigned)revision,
+               (unsigned)subversion);
+        if (subversion == PC_REALTEK_ROM_SUBVERSION &&
+            (revision == PC_REALTEK_8761A_REVISION || revision == PC_REALTEK_8761C_REVISION)) {
+            printf("[pc] FAILED: this adapter has another chip than the RTL8761B its USB ID stands for; its firmware "
+                   "is not loaded\n");
+            pc_exit_code = PC_EXIT_CHIP;
+            pc_leave_run_loop();
+        }
         return;
     }
     if (packet_type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != BTSTACK_EVENT_STATE) {
@@ -552,6 +555,10 @@ static void pc_print_usage(void)
            "  --connect-window half|full  how long the radio listens while connecting (default half) (tests)\n"
            "  --run-seconds  stop by itself after that long (tests)\n"
            "  --input-file   lines added to this file are taken as typed commands (tests)\n"
+#ifndef _WIN32
+           "or: blueteeth-pc --list-json                  the supported adapters, as JSON\n"
+           "    blueteeth-pc --give-back <device path>    gives the adapter back to Linux's own Bluetooth\n"
+#endif
 #if BLUETEETH_USB_LINK
            "  --tunnel   the service talks to this node in frames on standard input and output; text goes to "
            "standard error (or --log) and there is no console. The options marked (tests) are refused\n"
@@ -634,30 +641,26 @@ static bool pc_text_to_log(const char *path)
     if (descriptor < 0) {
         return false;
     }
-    fflush(stdout);
-    fflush(stderr);
-    bool ok = _dup2(descriptor, _fileno(stdout)) == 0 && _dup2(descriptor, _fileno(stderr)) == 0;
-    _close(descriptor);
-    if (!ok) {
+    if (!pc_os_send_text_to(descriptor)) {
         return false;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    printf("[pc] log opened %04u-%02u-%02u %02u:%02u:%02u\n", (unsigned)now.wYear, (unsigned)now.wMonth,
-           (unsigned)now.wDay, (unsigned)now.wHour, (unsigned)now.wMinute, (unsigned)now.wSecond);
+    char now[32];
+    pc_os_date_time(now, sizeof now);
+    printf("[pc] log opened %s\n", now);
     return true;
 }
 
 static void pc_stack_init(const char *firmware, const char *tlv_path, const char *data_folder)
 {
     btstack_memory_init();
-    btstack_run_loop_init(btstack_run_loop_windows_get_instance());
+    btstack_run_loop_init(pc_os_run_loop());
 
-    const btstack_tlv_t *tlv = btstack_tlv_windows_init_instance(&pc_tlv_context, tlv_path);
-    btstack_tlv_set_instance(tlv, &pc_tlv_context);
-    le_device_db_tlv_configure(tlv, &pc_tlv_context);
+    void                *tlv_context = NULL;
+    const btstack_tlv_t *tlv         = pc_os_open_tlv(tlv_path, &tlv_context);
+    btstack_tlv_set_instance(tlv, tlv_context);
+    le_device_db_tlv_configure(tlv, tlv_context);
 
     hci_init(pc_transport_instance(), NULL);
     btstack_chipset_realtek_set_product_id(PC_REALTEK_PRODUCT_ID);
@@ -668,7 +671,7 @@ static void pc_stack_init(const char *firmware, const char *tlv_path, const char
     const char *stock_config = pc_config_path;
     hci_set_chipset(btstack_chipset_realtek_instance());
     hci_enable_custom_pre_init(); // without this the Realtek loader ends before sending the firmware
-    hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv, &pc_tlv_context));
+    hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv, tlv_context));
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
     hci_set_master_slave_policy(HCI_ROLE_MASTER);
     gap_set_default_link_policy_settings(LM_LINK_POLICY_ENABLE_SNIFF_MODE | LM_LINK_POLICY_ENABLE_ROLE_SWITCH);
@@ -697,6 +700,7 @@ static void pc_stack_init(const char *firmware, const char *tlv_path, const char
 
 int main(int argc, char **argv)
 {
+    pc_os_init();
     setvbuf(stdout, NULL, _IONBF, 0);
     pc_options_t options = {0};
 #if BLUETEETH_USB_LINK
@@ -708,6 +712,16 @@ int main(int argc, char **argv)
     if (pc_asked_for_tunnel(argc, argv)) {
         fprintf(stderr, "this build has no tunnel (built without BLUETEETH_PC_TUNNEL)\n");
         return PC_EXIT_USAGE;
+    }
+#endif
+#ifndef _WIN32
+    // What blueteeth-winusb does for the service on Windows (service/src/web/adapters.rs).
+    if (argc == 2 && strcmp(argv[1], "--list-json") == 0) {
+        pc_adapter_list_json();
+        return PC_EXIT_OK;
+    }
+    if (argc == 3 && strcmp(argv[1], "--give-back") == 0) {
+        return pc_usb_give_back(argv[2]) ? PC_EXIT_OK : PC_EXIT_ADAPTER;
     }
 #endif
     if (!pc_parse(argc, argv, &options)) {
@@ -759,16 +773,13 @@ int main(int argc, char **argv)
 
     char data[PC_STORAGE_PATH_MAX];
     char firmware[PC_STORAGE_PATH_MAX];
+    bool found_folder;
     if (options.firmware != NULL) {
-        GetFullPathNameA(options.firmware, sizeof firmware, firmware, NULL);
+        found_folder = pc_os_full_path(options.firmware, firmware, sizeof firmware);
     } else {
-        DWORD length = GetModuleFileNameA(NULL, firmware, sizeof firmware);
-        char *slash  = length < sizeof firmware ? strrchr(firmware, '\\') : NULL;
-        if (slash != NULL) {
-            *slash = '\0';
-        }
+        found_folder = pc_os_program_folder(firmware, sizeof firmware);
     }
-    if (!pc_pick_files(firmware)) {
+    if (!found_folder || !pc_pick_files(firmware)) {
         fprintf(stderr, "%s and %s must be in the firmware folder (--firmware, or beside this program)\n",
                 PC_FIRMWARE_FILE, PC_CONFIG_FILE);
         return PC_EXIT_FILES;
@@ -795,9 +806,12 @@ int main(int argc, char **argv)
 
     pc_adapter_allow_only(options.adapter);
     pc_adapter_path = options.adapter;
-    timeBeginPeriod(1); // waits end within about 1 ms instead of 15
+    pc_os_exact_waits();
     char tlv_path[PC_STORAGE_PATH_MAX];
-    snprintf(tlv_path, sizeof tlv_path, "%s\\%s", data, PC_TLV_FILE);
+    if (!pc_path_in(data, PC_TLV_FILE, tlv_path, sizeof tlv_path)) {
+        printf("the data folder's name is too long\n");
+        return PC_EXIT_FILES;
+    }
 
     printf("[pc] Blueteeth PC node%s\n", pc_tunnel ? ", tunnel to the service" : "");
     printf("[pc] connect window: %s (scan interval 0x%04x, window 0x%04x)\n",
@@ -806,7 +820,7 @@ int main(int argc, char **argv)
     pc_print_firmware_file_version(firmware);
     pc_stack_init(firmware, tlv_path, data);
     pc_connect_set_method(method);
-    SetConsoleCtrlHandler(&pc_on_control_event, TRUE);
+    pc_os_watch_for_stop();
 #if BLUETEETH_USB_LINK
     if (pc_tunnel) {
         pc_link_set_on_closed(&pc_on_link_closed);

@@ -1,5 +1,5 @@
 /*
- * BTstack's WinUSB transport, limited to the one adapter named at start-up
+ * BTstack's USB transport, limited to the one adapter named at start-up
  * (pc_adapter_allow_only), with a short log of the events that came in.
  */
 
@@ -20,7 +20,7 @@ const hci_transport_t *pc_transport_instance(void);
 // their status. It shows whether an event reached us over USB at all.
 uint32_t pc_transport_event_count(void);
 
-// The n-th oldest event as text, its time relative to `base` (a GetTickCount value); false when there is none.
+// The n-th oldest event as text, its time relative to `base` (a pc_os_ticks_ms value); false when there is none.
 bool pc_transport_event_text(uint32_t n, uint32_t base, char *text, size_t text_size);
 
 void pc_transport_event_clear(void);

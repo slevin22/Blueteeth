@@ -6,9 +6,8 @@
 // Includes
 // =============================================================================
 
-#include <windows.h> // first: btstack.h defines ARRAYSIZE too
-
 #include "pc_connect.h"
+#include "pc_os.h"
 #include "pc_trace.h"
 
 #include <stdio.h>
@@ -103,9 +102,9 @@ static uint32_t pc_connect_elapsed_ms(void)
 // was pressed. Only times, types and counts are logged, never an address.
 static void pc_connect_timing(const char *what)
 {
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    printf("[timing %02u:%02u:%02u.%03u] %s", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, what);
+    char now[16];
+    pc_os_time_of_day(now, sizeof now);
+    printf("[timing %s] %s", now, what);
 }
 
 static void pc_connect_on_advert(const uint8_t *packet)

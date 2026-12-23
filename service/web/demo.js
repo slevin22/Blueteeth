@@ -69,7 +69,7 @@ export function createBackend() {
   };
   const accounts = [{ user: 'ana', created: 1797000000 }];
   // The software node's adapters page (GET /adapters): one adapter Windows still uses.
-  const adapters = { supported: true, adapters: [{ key: '0a1b2c3d4e5f', description: 'Bluetooth Radio', winusb: false, driver: 'BTHUSB', used: false, plugged_in: true }], job: null };
+  const adapters = { supported: true, system: 'Windows', adapters: [{ key: '0a1b2c3d4e5f', description: 'Bluetooth Radio', ready: false, driver: 'BTHUSB', used: false, plugged_in: true }], job: null };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
@@ -568,8 +568,8 @@ export function createBackend() {
         if (ad[2] === 'restart') { a.status = 'starting'; setTimeout(() => { a.status = 'running'; }, 2500); return { working: true }; }
         adapters.job = { key: a.key, doing: ad[2], done: false, ok: false, message: '' };
         setTimeout(() => {
-          if (ad[2] === 'use') { a.winusb = true; a.driver = 'WinUSB'; a.used = true; a.stopped = false; a.status = 'running'; }
-          else { a.used = false; if (body && body.give_back) { a.winusb = false; a.driver = 'BTHUSB'; } }
+          if (ad[2] === 'use') { a.ready = true; a.driver = 'WinUSB'; a.used = true; a.stopped = false; a.status = 'running'; }
+          else { a.used = false; if (body && body.give_back) { a.ready = false; a.driver = 'BTHUSB'; } }
           adapters.job = { ...adapters.job, done: true, ok: true, message: 'done' };
         }, 2500);
         return { working: true };

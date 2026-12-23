@@ -1,5 +1,5 @@
 /*
- * BTstack configuration for the Blueteeth PC node (Windows, a USB adapter).
+ * BTstack configuration for the Blueteeth PC node (Windows or Linux, a USB adapter).
  *
  * Features match the Pico build (../config/btstack_config.h); only what a PC
  * needs differs: heap records, files, a USB transport.
@@ -41,7 +41,7 @@
 #define MAX_NR_LE_DEVICE_DB_ENTRIES 16
 
 #define HCI_ACL_PAYLOAD_SIZE         (1691 + 4)
-#define HCI_INCOMING_PRE_BUFFER_SIZE 14 // the WinUSB transport's
+#define HCI_INCOMING_PRE_BUFFER_SIZE 14 // the USB transports'
 
 // Bonds: link keys and the LE device database, in the TLV file.
 #define NVM_NUM_DEVICE_DB_ENTRIES 16

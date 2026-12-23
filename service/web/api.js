@@ -497,7 +497,7 @@ export async function setNodeBluetooth(serial, enabled) {
 // Asks the service to install Blueteeth on a board in boot mode, as `board` (an SDK name from its `boards`; null:
 // the default for its chip); progress arrives in `boot_boards` in the state.
 // ---------- this PC's own Bluetooth adapters (the software node; only on this PC) ----------
-// store.ui.adapters is GET /adapters: { supported, why?, adapters: [{ key, description, winusb, driver, used,
+// store.ui.adapters is GET /adapters: { supported, why?, system, adapters: [{ key, description, ready, driver, used,
 // stopped, node, status, plugged_in }], job: { key, doing, done, ok, message } | null }.
 let adaptersLoading = false;
 export async function loadAdapters() {

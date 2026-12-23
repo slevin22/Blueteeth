@@ -2,7 +2,7 @@
 # current Fedora.
 FROM registry.fedoraproject.org/fedora:latest
 ARG RUST_VERSION
-RUN dnf -y install --setopt=install_weak_deps=False gcc rpm-build python3 findutils curl \
+RUN dnf -y install --setopt=install_weak_deps=False cmake gcc git libusb1-devel make pkgconf-pkg-config rpm-build python3 findutils curl \
     && dnf clean all
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \

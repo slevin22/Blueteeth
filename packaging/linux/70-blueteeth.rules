@@ -4,6 +4,19 @@
 # firmware updates.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="0002", TAG+="uaccess", GROUP="blueteeth", MODE="0660"
 
+# USB Bluetooth adapters this computer can run as nodes (docs/software-node.md):
+# the service may open them. Linux keeps using them until one is chosen in the
+# window. The same list as firmware/pc/pc_adapter.h (build-packages.sh checks).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2c0a", ATTR{idProduct}=="8761", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="14b0", ATTR{idProduct}=="047a", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8771", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2357", ATTR{idProduct}=="0604", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0b05", ATTR{idProduct}=="190e", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="7392", ATTR{idProduct}=="c611", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2b89", ATTR{idProduct}=="8761", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2550", ATTR{idProduct}=="8761", GROUP="blueteeth", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="6655", ATTR{idProduct}=="8771", GROUP="blueteeth", MODE="0660"
+
 # ESP32 nodes (docs/esp32.md) talk through the board's USB-serial chip, whose
 # port is otherwise the `dialout` group's: FTDI, Silicon Labs CP210x, WCH
 # CH34x/CH9102 and Espressif's own, the chips the service looks for

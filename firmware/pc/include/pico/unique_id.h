@@ -1,4 +1,4 @@
-// Windows stand-in for the Pico SDK's pico/unique_id.h. The PC node's serial is "5043" ("PC" in hex) then its
+// The PC node's stand-in for the Pico SDK's pico/unique_id.h. The PC node's serial is "5043" ("PC" in hex) then its
 // adapter's own address (16 hex digits, like a Pico's): made once and stored (pc_main.c), so it stays the same after
 // the shared address is applied, and never starts with "RC" (computers use that).
 #ifndef BLUETEETH_PC_PICO_UNIQUE_ID_H

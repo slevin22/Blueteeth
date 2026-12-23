@@ -1,9 +1,12 @@
-# Blueteeth PC node, stage 1 (docs/pc-adapter-plan.md §5): the node firmware's shared Bluetooth code on Windows,
-# on one named Realtek USB adapter, with a small Windows platform layer.
+# Blueteeth PC node, stage 1 (docs/pc-adapter-plan.md §5): the node firmware's shared Bluetooth code on Windows
+# or Linux, on one named Realtek USB adapter, with a small platform layer for each.
 #
 # Build outside the synced folder:
 #   cmake -S firmware/pc -B <build folder> -G "Visual Studio 17 2022" -A x64 -DBTSTACK_ROOT=<BTstack folder>
 #   cmake --build <build folder> --config Release
+# Linux (needs libusb-1.0's development files and pkg-config):
+#   cmake -S firmware/pc -B <build folder> -DCMAKE_BUILD_TYPE=Release -DBTSTACK_ROOT=<BTstack folder>
+#   cmake --build <build folder>
 #
 # BTstack: the version the Pico SDK 2.2.0 carries (commit 501e6d2b), unmodified. It is not in the repository.
 cmake_minimum_required(VERSION 3.20)
@@ -17,6 +20,30 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
 set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../src)
+
+if(WIN32)
+    set(BTSTACK_PLATFORM_SOURCES
+        ${BTSTACK_ROOT}/platform/windows/btstack_run_loop_windows.c
+        ${BTSTACK_ROOT}/platform/windows/btstack_tlv_windows.c)
+    set(BTSTACK_PLATFORM_INCLUDES ${BTSTACK_ROOT}/platform/windows)
+    set(PLATFORM_SOURCES pc_adapter_windows.c pc_os_windows.c pc_storage_windows.c)
+    set(PLATFORM_LINK_SOURCE pc_link_windows.c)
+    set(OTHERS_WARNINGS /w)
+    set(SHARED_WARNINGS "/W3")
+    set(PC_WARNINGS "/W4;/WX")
+else()
+    set(BTSTACK_PLATFORM_SOURCES
+        ${BTSTACK_ROOT}/platform/posix/btstack_run_loop_posix.c
+        ${BTSTACK_ROOT}/platform/posix/btstack_tlv_posix.c)
+    set(BTSTACK_PLATFORM_INCLUDES ${BTSTACK_ROOT}/platform/posix ${BTSTACK_ROOT}/platform/libusb)
+    set(PLATFORM_SOURCES linux/pc_adapter_linux.c linux/pc_os_linux.c linux/pc_storage_linux.c)
+    set(PLATFORM_LINK_SOURCE linux/pc_link_linux.c)
+    set(OTHERS_WARNINGS -w)
+    set(SHARED_WARNINGS "-Wall;-Wextra")
+    set(PC_WARNINGS "-Wall;-Wextra;-Werror")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
+endif()
 
 # =============================================================================
 # BTstack, as the tests under tools/adapter-test build it, plus the pieces that keep bonds in the TLV file
@@ -36,13 +63,12 @@ add_library(btstack STATIC
     ${BTSTACK_ROOT}/3rd-party/rijndael/rijndael.c
     ${BTSTACK_ROOT}/3rd-party/md5/md5.c
     ${BTSTACK_ROOT}/chipset/realtek/btstack_chipset_realtek.c
-    ${BTSTACK_ROOT}/platform/windows/btstack_run_loop_windows.c
-    ${BTSTACK_ROOT}/platform/windows/btstack_tlv_windows.c)
+    ${BTSTACK_PLATFORM_SOURCES})
 set(BTSTACK_INCLUDES
     ${CMAKE_CURRENT_LIST_DIR}
     ${BTSTACK_ROOT}/src
     ${BTSTACK_ROOT}/chipset/realtek
-    ${BTSTACK_ROOT}/platform/windows
+    ${BTSTACK_PLATFORM_INCLUDES}
     ${BTSTACK_ROOT}/platform/embedded
     ${BTSTACK_ROOT}/3rd-party/micro-ecc
     ${BTSTACK_ROOT}/3rd-party/rijndael
@@ -53,7 +79,7 @@ set(BTSTACK_INCLUDES
     ${BTSTACK_ROOT}/3rd-party/yxml)
 target_include_directories(btstack PUBLIC ${BTSTACK_INCLUDES})
 target_compile_definitions(btstack PUBLIC _CRT_SECURE_NO_WARNINGS)
-target_compile_options(btstack PRIVATE /w) # someone else's code
+target_compile_options(btstack PRIVATE ${OTHERS_WARNINGS}) # someone else's code
 
 # =============================================================================
 # The node: the shared sources of the Pico M1 image (firmware/CMakeLists.txt, M1_SOURCES) without its main,
@@ -83,10 +109,10 @@ set(PC_SOURCES
     pc_main.c
     pc_stdin.c
     pc_trace.c
-    pc_storage.c
-    pc_transport.c)
+    pc_transport.c
+    ${PLATFORM_SOURCES})
 
-# The tunnel to the service (stage 2): the node's own tunnel code, with this folder's pc_link.c (standard input and
+# The tunnel to the service (stage 2): the node's own tunnel code, with the platform's pc_link (standard input and
 # output) where the Pico has its USB link. Without it the program is the stage 1 node with a console.
 option(BLUETEETH_PC_TUNNEL "Build with the tunnel to the service" OFF)
 if(BLUETEETH_PC_TUNNEL)
@@ -97,7 +123,7 @@ if(BLUETEETH_PC_TUNNEL)
         ${SHARED}/pairing.c
         ${SHARED}/room.c
         ${SHARED}/hid_kind.c)
-    list(APPEND PC_SOURCES pc_link.c)
+    list(APPEND PC_SOURCES ${PLATFORM_LINK_SOURCE})
     # The firmware's version, reported to the service: one number, kept in ../CMakeLists.txt.
     file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt VERSION_LINES REGEX "^set\\(BLUETEETH_VERSION_")
     foreach(line IN LISTS VERSION_LINES)
@@ -112,8 +138,8 @@ add_executable(blueteeth-pc ${SHARED_SOURCES} ${PC_SOURCES})
 # Warnings are errors on this folder's own sources, never on BTstack (standards §2.1; /W4 is the MSVC counterpart
 # of -Wall -Wextra). The shared sources are held to the compilers they are written for (GCC, -Wall -Wextra
 # -Werror, in the Pico and ESP32 builds); MSVC /W4 flags other things there, so they get /W3 and no /WX.
-set_source_files_properties(${PC_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/WX")
-set_source_files_properties(${SHARED_SOURCES} PROPERTIES COMPILE_OPTIONS "/W3")
+set_source_files_properties(${PC_SOURCES} PROPERTIES COMPILE_OPTIONS "${PC_WARNINGS}")
+set_source_files_properties(${SHARED_SOURCES} PROPERTIES COMPILE_OPTIONS "${SHARED_WARNINGS}")
 target_include_directories(blueteeth-pc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include ${SHARED})
 target_compile_definitions(blueteeth-pc PRIVATE
     BLUETEETH_PC=1
@@ -121,16 +147,22 @@ target_compile_definitions(blueteeth-pc PRIVATE
     BLUETEETH_BOARD_NAME="pc")
 if(BLUETEETH_PC_TUNNEL)
     target_compile_definitions(blueteeth-pc PRIVATE
-        BLUETEETH_USB_LINK=1 # the tunnel code is compiled in; the link under it is pc_link.c
+        BLUETEETH_USB_LINK=1 # the tunnel code is compiled in; the link under it is pc_link_windows.c or linux/pc_link_linux.c
         BLUETEETH_VERSION_MAJOR=${BLUETEETH_VERSION_MAJOR}
         BLUETEETH_VERSION_MINOR=${BLUETEETH_VERSION_MINOR}
         BLUETEETH_VERSION_PATCH=${BLUETEETH_VERSION_PATCH})
 endif()
-target_link_libraries(blueteeth-pc PRIVATE btstack setupapi winusb winmm advapi32)
+if(WIN32)
+    target_link_libraries(blueteeth-pc PRIVATE btstack setupapi winusb winmm advapi32)
+else()
+    target_link_libraries(blueteeth-pc PRIVATE btstack PkgConfig::LIBUSB m)
+endif()
 
 # =============================================================================
 # The test harness (test/pc_harness.c), built only when asked for: --target blueteeth-pc-harness
 # =============================================================================
 
-include(${CMAKE_CURRENT_LIST_DIR}/test/harness.cmake)
-set_target_properties(blueteeth-pc-harness PROPERTIES EXCLUDE_FROM_ALL TRUE)
+if(WIN32)
+    include(${CMAKE_CURRENT_LIST_DIR}/test/harness.cmake)
+    set_target_properties(blueteeth-pc-harness PROPERTIES EXCLUDE_FROM_ALL TRUE)
+endif()

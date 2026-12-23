@@ -1,6 +1,6 @@
 /*
  * The one USB Bluetooth adapter this program may open (plan §3.1): found, listed and checked by its
- * Windows device path, never "the first match".
+ * device path, never "the first match".
  */
 
 #ifndef BLUETEETH_PC_ADAPTER_H
@@ -14,8 +14,10 @@
 // Constants
 // =============================================================================
 
-// The supported adapters: Realtek RTL8761B-family dongles, by USB ID. Each was
-// started and scanned with Realtek's firmware by tools/adapter-test first.
+// The supported adapters: Realtek RTL8761B dongles, by USB ID. The first two were tried with Blueteeth; the rest are
+// the ones Linux's own driver lists for this chip (drivers/bluetooth/btusb.c). The program also checks the chip
+// itself before it loads any firmware (pc_main.c). packaging/linux/70-blueteeth.rules has the same list
+// (packaging/linux/build-packages.sh checks).
 typedef struct {
     uint16_t vendor_id;
     uint16_t product_id;
@@ -23,12 +25,19 @@ typedef struct {
 
 static const pc_adapter_model_t PC_ADAPTER_MODELS[] = {
     {0x2C0A, 0x8761}, // RTL8761BU; tested with controllers
-    {0x14B0, 0x047A}, // "Generic Bluetooth Adapter", RTL8761B inside; started and scanned
+    {0x14B0, 0x047A}, // "Generic Bluetooth Adapter", RTL8761B inside; runs as a node
+    {0x0BDA, 0x8771}, // Realtek's own ID, on many unbranded adapters
+    {0x2357, 0x0604}, // TP-Link UB500
+    {0x0B05, 0x190E}, // ASUS USB-BT500
+    {0x7392, 0xC611}, // Edimax BT-8500
+    {0x2B89, 0x8761}, // UGREEN
+    {0x2550, 0x8761},
+    {0x6655, 0x8771},
 };
 #define PC_ADAPTER_MODEL_COUNT (sizeof PC_ADAPTER_MODELS / sizeof PC_ADAPTER_MODELS[0])
 
-// For messages: the supported USB IDs.
-#define PC_ADAPTER_MODELS_TEXT "Realtek RTL8761B: 2C0A:8761 or 14B0:047A"
+// For messages: the supported adapters.
+#define PC_ADAPTER_MODELS_TEXT "Realtek RTL8761B; the USB IDs are in docs/software-node.md"
 
 // Whether a USB vendor and product ID is a supported adapter.
 static inline bool pc_adapter_model_is_supported(uint16_t vendor_id, uint16_t product_id)
@@ -52,7 +61,8 @@ typedef enum {
     PC_ADAPTER_OK,
     PC_ADAPTER_NOT_FOUND,   // no USB device has that path
     PC_ADAPTER_WRONG_MODEL, // a USB device, but not the supported adapter
-    PC_ADAPTER_NOT_WINUSB,  // the right adapter, still on another driver
+    PC_ADAPTER_NOT_WINUSB,  // the right adapter, still on another driver (Windows)
+    PC_ADAPTER_NO_ACCESS,   // the right adapter, but this account may not open it (Linux)
 } pc_adapter_status_t;
 
 // =============================================================================

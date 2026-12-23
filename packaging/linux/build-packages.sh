@@ -41,6 +41,8 @@ cp "$release/blueteeth-fake-node" "$out/test-tools/"
 python3 "$repo/packaging/third-party-licenses.py" --target "$target" \
     --out "$bin/THIRD-PARTY-LICENSES.txt" "$repo/service/Cargo.toml" "$repo/tray/Cargo.toml"
 
+"$here/software-node.sh" "$repo" "$bin/software-node"
+
 stage="$work/stage"
 "$here/stage.sh" "$stage" "$bin" "$repo" "$firmware"
 if [[ -z $firmware || ! -d $firmware ]]; then
@@ -60,7 +62,8 @@ deb)
     cp -a "$stage" "$pkg"
     mkdir -p "$pkg/DEBIAN"
     shlibs=$(cd "$work" && mkdir -p debian && : > debian/control &&
-        dpkg-shlibdeps -O -e"$pkg/usr/bin/blueteeth-service" -e"$pkg/usr/bin/blueteeth-tray" 2>/dev/null |
+        dpkg-shlibdeps -O -e"$pkg/usr/bin/blueteeth-service" -e"$pkg/usr/bin/blueteeth-tray" \
+            -e"$pkg/usr/libexec/blueteeth/software-node/blueteeth-pc" 2>/dev/null |
         sed -n 's/^shlibs:Depends=//p')
     {
         echo "Package: blueteeth"

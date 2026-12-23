@@ -1,4 +1,4 @@
-// Windows stand-in for the Pico SDK's pico/cyw43_arch.h: the one call the
+// The PC node's stand-in for the Pico SDK's pico/cyw43_arch.h: the one call the
 // shared identity code makes. The PC node's "factory" address is its USB
 // adapter's own (identity.c adds 1 to what this returns, as it does for the
 // Pico's Wi-Fi address).

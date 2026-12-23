@@ -59,6 +59,9 @@ const END_WAIT: Duration = Duration::from_secs(10);
 const EXIT_USAGE: i32 = 2;
 /// See [`EXIT_USAGE`]: the service asked for a restart.
 pub const EXIT_RESTART: i32 = 8;
+/// See [`EXIT_USAGE`]: the adapter has another chip than its USB ID stands
+/// for.
+pub const EXIT_CHIP: i32 = 9;
 
 // =============================================================================
 // Types
@@ -68,7 +71,7 @@ pub const EXIT_RESTART: i32 = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adapter {
-    /// The node program (`blueteeth-pc.exe`, the tunnel variant).
+    /// The node program (`blueteeth-pc`, the tunnel variant).
     pub program: PathBuf,
     /// The adapter's device path. Always named: two adapters of one model
     /// share a USB ID, and the program never picks one itself.
@@ -413,6 +416,7 @@ pub fn after_exit(code: Option<i32>) -> Next {
     match code {
         Some(EXIT_RESTART) => Next::Now,
         Some(EXIT_USAGE) => Next::Never("it refused its arguments"),
+        Some(EXIT_CHIP) => Next::Never("the adapter has a chip it doesn't support"),
         // The adapter missing or unplugged, a second copy still ending, a
         // folder that can't be used yet, a radio that failed: all may pass.
         _ => Next::Later,
@@ -546,6 +550,7 @@ mod tests {
     fn what_follows_each_exit_code() {
         assert_eq!(after_exit(Some(8)), Next::Now, "the service's own restart");
         assert!(matches!(after_exit(Some(2)), Next::Never(_)));
+        assert!(matches!(after_exit(Some(9)), Next::Never(_)));
         for code in [
             Some(0),
             Some(1),

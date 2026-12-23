@@ -260,7 +260,7 @@ the exit codes and the test harness (`firmware/pc/test`).
 the pipe reader (unit tests); the node's usage cases (harness, `--no-radio`).
 
 **Open:** the service treats the node as a USB node and may offer it Wi-Fi setup, which it
-answers with an error; a setup page in the window; the lock names in `pc_storage.c` if the
+answers with an error; a setup page in the window; the lock names in `pc_storage_windows.c` if the
 service runs in another Windows session.
 
 ## 12. Next, once the service test passes: setup without hand-made files (owner, 2026-12-17)
@@ -307,9 +307,27 @@ Items 1 to 4 of §12 are built; the owner chose a self-signed driver (as Zadig m
   the package, only if its provider is "Blueteeth" (never Zadig's or anyone else's), which
   reinstalls the best driver left, and removes the certificate from both stores. It affects every
   adapter of that model using the package.
-- Only the supported models (2C0A:8761 and 14B0:047A) are ever touched, by USB ID, so the PC's built-in
+- Only the supported models (`firmware/pc/pc_adapter.h`) are ever touched, by USB ID, so the PC's built-in
   Bluetooth isn't.
 - Tested on the desktop with the helper alone (2026-12-17): install over Zadig's package, then
   uninstall back to it, then install again; certificates present without a private key, then
   removed; the node ran after each. Not yet tested: the page and the watcher with an installer
   build.
+
+## 14. Linux (2026-12-23)
+
+The same program with a second platform layer, `firmware/pc/linux/`. What differs from Windows:
+
+- **The USB side** is BTstack's libusb transport, with calls wrapped (`pc_transport_libusb.inc`). The
+  original finds the adapter by its ports only, on any bus, so every open is checked against the one
+  adapter named. It never gave the kernel's driver back; `--give-back` does.
+- **Firmware Linux loaded.** `btusb` has usually loaded linux-firmware's version first. When the node
+  takes the adapter from it, it sends Realtek's drop command (`0xFC66`), so BTstack loads ours.
+- **Several events in one read** are handed to BTstack one by one. On Windows only the first is
+  (the lost-event counters of `pc usb` count the rest): still to do there.
+- **The locks** are names in Linux's abstract socket space: free the moment the program ends.
+- **The chip check** (both systems): the first version answer must not be an RTL8761A or RTL8761C.
+  Until this date the answer was read at the wrong offsets and never seen.
+
+**Tested** in WSL 2 with an emulated RTL8761B on `vhci-hcd`, with the kernel's own `btusb` and `btrtl`
+bound to it first. **Not tested:** a real adapter, and any controller.

@@ -564,12 +564,14 @@ function settingsSection(st, n, f) {
 }
 
 // This PC's own Bluetooth adapters, which can run as software nodes (docs/pc-adapter-plan.md §12). Only on this PC:
-// using one may install a driver.
+// using one may install a driver (Windows; on Linux its own driver lets go of it while it's used).
 function adaptersCard() {
   if (LAN) return null;
   if (!store.ui.adaptersAt || Date.now() - store.ui.adaptersAt > 10000) setTimeout(loadAdapters, 0);
   const page = store.ui.adapters;
   if (!page || !page.supported) return null;
+  const system = page.system || 'Windows';
+  const windows = system === 'Windows';
   const list = page.adapters || [];
   const job = page.job;
   const busy = !!(job && !job.done);
@@ -580,8 +582,8 @@ function adaptersCard() {
     let state;
     if (a.used && a.stopped) state = 'Its software node is stopped.';
     else if (a.used) state = a.plugged_in ? 'Runs as a software node.' : 'Runs as a software node when it’s plugged in.';
-    else if (a.winusb) state = 'Ready to use.';
-    else state = 'Windows uses it for its own Bluetooth now.';
+    else if (a.ready) state = 'Ready to use.';
+    else state = system + ' uses it for its own Bluetooth now.';
     // What the service says about its program, unless it's simply running or stopped as asked.
     const runner = a.used && a.status && a.status !== 'running' && a.status !== 'stopped'
       ? h('span', { class: 'block sm ' + (/^(not started|can’t|can't|ended|its node)/.test(a.status) ? 'bad' : 'muted') }, 'The program: ' + a.status + '.') : null;
@@ -591,18 +593,19 @@ function adaptersCard() {
           : h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => adapterRun(a.key, 'stop') }, 'Stop'),
         a.stopped ? null : h('button', { type: 'button', class: 'act', disabled: busy, title: 'Ends the software node’s program and starts it again, also when it’s stuck', onclick: () => adapterRun(a.key, 'restart') }, 'Restart'),
         h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => removeAdapter(a.key, false) }, 'Stop using'),
-        a.plugged_in ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => { store.ui.adapterBackAsk = a.key; emit(); } }, 'Give back to Windows') : null]
+        a.plugged_in ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => { store.ui.adapterBackAsk = a.key; emit(); } }, 'Give back to ' + system) : null]
       : [h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => {
-        if (a.winusb) useAdapter(a.key); else { store.ui.adapterAsk = a.key; emit(); }
+        if (a.ready) useAdapter(a.key); else { store.ui.adapterAsk = a.key; emit(); }
       } }, 'Use as a node')];
     const confirmUse = askUse === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use this adapter as a node?', 'aria-describedby': 'ad-why-' + a.key },
       h('span', { id: 'ad-why-' + a.key }, h('b', null, 'Use this adapter as a node? '),
-        'Windows stops using it for its own Bluetooth. Blueteeth gives it Windows’ WinUSB driver, signed with a certificate made for this PC only, whose private key is deleted straight away. You can give it back to Windows later.'),
+        windows ? 'Windows stops using it for its own Bluetooth. Blueteeth gives it Windows’ WinUSB driver, signed with a certificate made for this PC only, whose private key is deleted straight away. You can give it back to Windows later.'
+          : 'Linux stops using it for its own Bluetooth, and devices connected through it now disconnect. Nothing is installed, and you can give it back to Linux later.'),
       h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterAsk = null; useAdapter(a.key); } }, 'Use it'),
       h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterAsk = null; emit(); } }, 'Cancel')) : null;
-    const confirmBack = askBack === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Give this adapter back to Windows?', 'aria-describedby': 'ad-back-' + a.key },
-      h('span', { id: 'ad-back-' + a.key }, h('b', null, 'Give it back to Windows? '),
-        'Its software node stops and leaves the Nodes page, and devices connected through it disconnect. Blueteeth removes its driver and certificate, and Windows uses the adapter for its own Bluetooth again.'),
+    const confirmBack = askBack === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Give this adapter back to ' + system + '?', 'aria-describedby': 'ad-back-' + a.key },
+      h('span', { id: 'ad-back-' + a.key }, h('b', null, 'Give it back to ' + system + '? '),
+        'Its software node stops and leaves the Nodes page, and devices connected through it disconnect. ' + (windows ? 'Blueteeth removes its driver and certificate, and Windows' : 'Linux') + ' uses the adapter for its own Bluetooth again.'),
       h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterBackAsk = null; removeAdapter(a.key, true); } }, 'Give back'),
       h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterBackAsk = null; emit(); } }, 'Cancel')) : null;
     let result = null;

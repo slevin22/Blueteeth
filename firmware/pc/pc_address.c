@@ -8,7 +8,6 @@
 
 #include "pc_address.h"
 
-#include <Windows.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +15,8 @@
 #include "btstack_chipset_realtek.h"
 #include "btstack_tlv.h"
 #include "identity.h"
+#include "pc_os.h"
+#include "pc_storage.h"
 #if defined(BLUETEETH_USB_LINK) && BLUETEETH_USB_LINK
 #include "tunnel_node.h"
 #endif
@@ -56,8 +57,8 @@ typedef enum {
 // State
 // =============================================================================
 
-static char                                   pc_address_stock[MAX_PATH];
-static char                                   pc_address_changed[MAX_PATH];
+static char                                   pc_address_stock[PC_STORAGE_PATH_MAX];
+static char                                   pc_address_changed[PC_STORAGE_PATH_MAX];
 static pc_address_phase_t                     pc_address_phase;
 static int                                    pc_address_send_tries;
 static bd_addr_t                              pc_address_active;       // what the radio had at its last start
@@ -94,19 +95,18 @@ static void pc_address_tag_put(const uint8_t address[BD_ADDR_LEN])
 static bool pc_address_write_changed(const bd_addr_t wanted)
 {
     uint8_t config[PC_ADDRESS_CONFIG_MAX];
-    DWORD   size = 0;
-    HANDLE  file = CreateFileA(pc_address_stock, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) {
+    FILE   *file = fopen(pc_address_stock, "rb");
+    if (file == NULL) {
         return false;
     }
-    bool read = ReadFile(file, config, sizeof config - (PC_ADDRESS_ENTRY_HEAD + BD_ADDR_LEN), &size, NULL) != 0;
-    CloseHandle(file);
+    size_t size = fread(config, 1, sizeof config - (PC_ADDRESS_ENTRY_HEAD + BD_ADDR_LEN), file);
+    bool   read = ferror(file) == 0;
+    fclose(file);
     if (!read || size < PC_ADDRESS_HEADER_SIZE || memcmp(config, PC_ADDRESS_SIGNATURE, sizeof PC_ADDRESS_SIGNATURE) != 0) {
         return false;
     }
     uint16_t body = (uint16_t)(config[4] | (config[5] << 8));
-    if ((DWORD)body + PC_ADDRESS_HEADER_SIZE != size) {
+    if ((size_t)body + PC_ADDRESS_HEADER_SIZE != size) {
         return false; // not the layout this expects: change nothing
     }
 
@@ -115,7 +115,7 @@ static bool pc_address_write_changed(const bd_addr_t wanted)
         reversed[i] = wanted[BD_ADDR_LEN - 1 - i];
     }
     bool replaced = false;
-    for (DWORD at = PC_ADDRESS_HEADER_SIZE; at + PC_ADDRESS_ENTRY_HEAD <= size;) {
+    for (size_t at = PC_ADDRESS_HEADER_SIZE; at + PC_ADDRESS_ENTRY_HEAD <= size;) {
         uint16_t offset = (uint16_t)(config[at] | (config[at + 1] << 8));
         uint8_t  length = config[at + 2];
         if (at + PC_ADDRESS_ENTRY_HEAD + length > size) {
@@ -138,14 +138,12 @@ static bool pc_address_write_changed(const bd_addr_t wanted)
         config[5]         = (uint8_t)(new_body >> 8);
     }
 
-    HANDLE out = CreateFileA(pc_address_changed, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (out == INVALID_HANDLE_VALUE) {
+    FILE *out = fopen(pc_address_changed, "wb");
+    if (out == NULL) {
         return false;
     }
-    DWORD written = 0;
-    bool  ok      = WriteFile(out, config, size, &written, NULL) && written == size;
-    CloseHandle(out);
-    return ok;
+    bool ok = fwrite(config, 1, size, out) == size;
+    return fclose(out) == 0 && ok;
 }
 
 // =============================================================================
@@ -274,7 +272,7 @@ static void pc_address_on_event(uint8_t packet_type, uint16_t channel, uint8_t *
 void pc_address_set_paths(const char *stock_config_path, const char *data_folder)
 {
     snprintf(pc_address_stock, sizeof pc_address_stock, "%s", stock_config_path);
-    snprintf(pc_address_changed, sizeof pc_address_changed, "%s\\address_config", data_folder);
+    snprintf(pc_address_changed, sizeof pc_address_changed, "%s" PC_OS_SEPARATOR "address_config", data_folder);
 }
 
 void pc_address_init(void)
