@@ -56,7 +56,7 @@
 //! asked for them (`SLOTS_GET`), and again every [`ASK_AGAIN`] while it lacks
 //! something.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -69,6 +69,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::last_seen::{self, Last, Via};
+use super::shared_slot::{self, SharedSlot, SHARED_SLOT};
 use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
 use crate::hex::{decode as unhex, encode as hex};
 use crate::signing;
@@ -246,11 +247,11 @@ pub fn members(items: &[(String, Value)]) -> BTreeMap<String, Member> {
 
 /// A slot no server uses, other than `except`: the first empty one, else the
 /// first disabled one (it is filled with new keys, which nodes and the shared
-/// table take).
+/// table take). Never the one every server shares ([`SHARED_SLOT`]).
 #[must_use]
 pub fn free_slot(uses: &[SlotUse; SLOT_COUNT], except: Option<u8>) -> Option<u8> {
     let first = |wanted: fn(&SlotUse) -> bool| {
-        (0..SLOT_COUNT as u8).find(|n| Some(*n) != except && wanted(&uses[usize::from(*n)]))
+        (0..SHARED_SLOT).find(|n| Some(*n) != except && wanted(&uses[usize::from(*n)]))
     };
     first(|slot| *slot == SlotUse::Empty)
         .or_else(|| first(|slot| matches!(slot, SlotUse::Disabled { .. })))
@@ -935,6 +936,7 @@ impl Computers {
         };
         let Some(keys) = keys else { return };
         let all = self.members();
+        self.keep_shared_slot(&keys, &all);
         // Removals made elsewhere.
         for member in all.values().filter(|m| m.removed && m.id != own_id) {
             let known = {
@@ -1001,7 +1003,7 @@ impl Computers {
                     .find(|m| m.id != own_id && !m.removed && m.slot == Some(slot));
                 if holder.is_some_and(|h| h.earlier_than(&me)) {
                     let Some(free) = free_slot(&uses, Some(slot)) else {
-                        warn!("cluster: all 8 key slots are in use; this PC has none (sharing slots comes later)");
+                        warn!("cluster: all 7 key slots for servers are in use; this PC has none of its own");
                         return;
                     };
                     info!(
@@ -1036,6 +1038,91 @@ impl Computers {
         }
         me.slot = Some(slot);
         self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
+    }
+
+    /// The shared slot, as the table has it.
+    fn shared_slot(&self) -> Option<SharedSlot> {
+        SharedSlot::from_value(&self.sharing.get(shared_slot::ITEM)?)
+    }
+
+    fn publish_shared_slot(&self, slot: &SharedSlot) {
+        self.publish(shared_slot::ITEM, Some(slot.to_value()));
+        self.publish(
+            &format!("{SLOTS}{SHARED_SLOT}"),
+            SlotUse::InUse {
+                signing: slot.signing,
+            }
+            .to_value(),
+        );
+    }
+
+    /// Hands the shared slot's keys to `keys`, for links and beacons, and
+    /// keeps the slot right for `all` the members. One server does the
+    /// latter: of this one and those linked to it, the one with the lowest
+    /// id. Should two do it at once, the later change wins everywhere.
+    fn keep_shared_slot(&self, keys: &KeyStore, all: &BTreeMap<String, Member>) {
+        let slot = self.shared_slot();
+        // Not those on a PC's own adapter: they have no Wi-Fi.
+        let nodes = self.sharing.under(KNOWN_NODES).into_iter();
+        let nodes = nodes
+            .filter(|(serial, item)| {
+                known_serial(serial) && Last::of_item(item).is_none_or(|l| l.via.link != "adapter")
+            })
+            .map(|(serial, _)| serial)
+            .collect();
+        let secrets = slot.as_ref().map(|s| s.secrets.clone());
+        keys.set_shared(secrets.unwrap_or_default(), nodes);
+
+        let members: BTreeSet<String> = all
+            .values()
+            .filter(|m| !m.removed)
+            .map(|m| m.id.clone())
+            .collect();
+        let gone = all.keys().filter(|id| !members.contains(*id)).cloned();
+        let gone: BTreeSet<String> = gone.collect();
+        let own_id = self.own_id();
+        if !members.contains(&own_id) || crate::role::is_client() {
+            return;
+        }
+        let another_first = {
+            let inner = self.inner();
+            inner.joined.iter().any(|(id, peer)| {
+                *id < own_id
+                    && peer.state == LinkState::Connected
+                    && all.get(id).is_some_and(|m| !m.removed && !m.client)
+            })
+        };
+        if another_first {
+            return;
+        }
+        let use_now = &self.slot_uses()[usize::from(SHARED_SLOT)];
+        let made = match &slot {
+            None => {
+                // A cluster from before this can have a server in it.
+                if all
+                    .values()
+                    .any(|m| !m.removed && m.slot == Some(SHARED_SLOT))
+                {
+                    return;
+                }
+                info!("cluster: making the key every server shares for the nodes");
+                SharedSlot::new(None, members).map(Some)
+            }
+            Some(slot) => slot.follow(&members, &gone).map(|next| {
+                let signing = slot.signing;
+                next.or_else(|| (*use_now != SlotUse::InUse { signing }).then(|| slot.clone()))
+            }),
+        };
+        match made {
+            Ok(Some(next)) => {
+                if slot.is_some_and(|s| s.signing != next.signing) {
+                    info!("cluster: a server has gone; new shared key for the nodes");
+                }
+                self.publish_shared_slot(&next);
+            }
+            Ok(None) => {}
+            Err(e) => warn!("cluster: can't make a shared key for the nodes: {e}"),
+        }
     }
 
     /// See [`Computers::forget_link`].
@@ -1199,6 +1286,14 @@ impl Computers {
             if let Err(e) = self.rotate_own() {
                 warn!("cluster: can't make new keys: {e}");
             }
+            // The shared one too, now, and without the one from before: it
+            // knows that. (After a plain removal the next tick does it.)
+            let left = self.members().into_values().filter(|m| !m.removed);
+            match SharedSlot::new(None, left.map(|m| m.id).collect()) {
+                Ok(slot) if self.shared_slot().is_some() => self.publish_shared_slot(&slot),
+                Ok(_) => {}
+                Err(e) => warn!("cluster: can't make a new shared key: {e}"),
+            }
         }
         removed
     }
@@ -1268,6 +1363,7 @@ impl Computers {
         for (n, _) in self.sharing.under(SLOTS) {
             let _ = self.sharing.set(&format!("{SLOTS}{n}"), None);
         }
+        let _ = self.sharing.set(shared_slot::ITEM, None);
         lock(&self.cluster).warned_removed = false;
         if let Err(e) = self.rotate_own() {
             warn!("cluster: can't make new keys after leaving: {e}");
@@ -1341,6 +1437,7 @@ impl Computers {
         json!({
             "members": members,
             "slots": slots,
+            "shared_slot": self.shared_slot().is_some().then_some(SHARED_SLOT),
             "removed": removed_here,
             "in_cluster": in_cluster,
             "per_server": if in_cluster { self.sharing.per_server_json() } else { Value::Null },
@@ -1536,6 +1633,7 @@ impl Computers {
             .map(|(slot, _)| slot)
             .filter(|slot| *slot != own_slot)
             .collect();
+        let shared = self.shared_slot();
         let actions = reconcile(slots, &uses);
         lock(&self.cluster)
             .slot_nodes
@@ -1549,6 +1647,22 @@ impl Computers {
                 NodeAction::Disable(slot) => {
                     info!("node {node}: disabling key slot {slot}, as the cluster has it");
                     out.push(Message::SlotDisable { slot });
+                }
+                // Every server has this one's keys: no other need be asked.
+                NodeAction::Fill {
+                    slot: SHARED_SLOT, ..
+                } if shared.as_ref().is_some_and(|s| {
+                    uses[usize::from(SHARED_SLOT)] == SlotUse::InUse { signing: s.signing }
+                }) =>
+                {
+                    if let Some(shared) = &shared {
+                        info!("node {node}: filling key slot {SHARED_SLOT} (every server's)");
+                        let key = shared_slot::node_key(&shared.secrets[0], node);
+                        out.push(Message::SlotSet {
+                            slot: SHARED_SLOT,
+                            keys: Box::new(SlotKeys::new(*key.as_bytes(), shared.signing)),
+                        });
+                    }
                 }
                 NodeAction::Fill { slot, node: info } => {
                     let ours = matches!(&uses[usize::from(slot)],
@@ -1612,14 +1726,16 @@ impl Computers {
     /// (`info`) the current one in this server's slot.
     fn settle_node(&self, node: &str, info: &SlotInfo, keys: &KeyStore, public: Option<&[u8; 65]>) {
         let has_signing = public.is_some_and(|p| info.signing_fingerprint == fingerprint(p));
-        let has_link = keys
+        let current = keys
             .key(node)
             .ok()
             .flatten()
-            .is_some_and(|key| info.link_fingerprint == fingerprint(key.as_bytes()));
-        if info.state != NODE_IN_USE || !has_signing || !has_link {
+            .filter(|key| info.link_fingerprint == fingerprint(key.as_bytes()));
+        let Some(current) = current.filter(|_| info.state == NODE_IN_USE && has_signing) else {
             return;
-        }
+        };
+        // Its next link is with this one, whichever this one is with.
+        keys.note_proven(node, &current);
         match keys.settle(node) {
             Ok(true) => info!("node {node}: has this PC's new keys; the earlier ones are deleted"),
             Ok(false) => {}
@@ -2200,6 +2316,102 @@ mod tests {
             hub.admit(id, id);
         }
         hub
+    }
+
+    /// One server of the hub's cluster: it alone keeps the shared slot, as
+    /// none is linked.
+    fn hub_with_keys(name: &str) -> (Arc<Computers>, KeyStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("blueteeth-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hub = member_hub();
+        hub.inner().id = "RC000000000000AA".into();
+        hub.admit("RC000000000000AA", "ME");
+        (hub, KeyStore::new(dir.clone()), dir)
+    }
+
+    #[test]
+    fn a_server_reaches_a_node_it_never_held() {
+        const NODE: &str = "2307530000006681";
+        let (hub, keys, dir) = hub_with_keys("shared-slot");
+        hub.keep_shared_slot(&keys, &hub.members());
+        let slot = hub.shared_slot().unwrap();
+        assert_eq!(
+            slot.known_to,
+            hub.members().into_keys().collect(),
+            "every member has it"
+        );
+        let uses = hub.slot_uses();
+        assert!(
+            uses[7]
+                == SlotUse::InUse {
+                    signing: slot.signing
+                }
+        );
+        // Linked to another server once: known, and with no key file here.
+        assert!(
+            keys.link_keys(NODE).unwrap().is_empty(),
+            "nor for strangers"
+        );
+        hub.publish(&format!("{KNOWN_NODES}{NODE}"), Some(json!({"since": 1})));
+        hub.keep_shared_slot(&keys, &hub.members());
+        let found = keys.link_keys(NODE).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].slot, found[0].current), (7, false));
+        assert!(found[0].key == shared_slot::node_key(&slot.secrets[0], NODE));
+        // It hears this server's beacons.
+        assert_eq!(crate::discovery::store_beacon_keys(&keys).len(), 1);
+
+        // Nothing to do again, until a member goes.
+        hub.keep_shared_slot(&keys, &hub.members());
+        assert!(hub.shared_slot().unwrap() == slot);
+        hub.remove_member(OTHER, false);
+        hub.keep_shared_slot(&keys, &hub.members());
+        let after = hub.shared_slot().unwrap();
+        assert!(after.secrets[0] != slot.secrets[0] && after.secrets[1] == slot.secrets[0]);
+        assert!(!after.known_to.contains(OTHER));
+        assert!(
+            hub.slot_uses()[7]
+                == SlotUse::InUse {
+                    signing: after.signing
+                }
+        );
+        hub.keep_shared_slot(&keys, &hub.members());
+        assert_eq!(keys.link_keys(NODE).unwrap().len(), 2, "new, and before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_node_held_here_gets_the_shared_key_at_once() {
+        const NODE: &str = "2307530000006681";
+        let (hub, keys, dir) = hub_with_keys("shared-fill");
+        hub.inner().keys = Some(Arc::new(keys.clone()));
+        hub.keep_shared_slot(&keys, &hub.members());
+        let slot = hub.shared_slot().unwrap();
+        let filled = |slots: &[SlotInfo; SLOT_COUNT]| -> Vec<SlotKeys> {
+            let sent = hub.node_slots(NODE, slots).into_iter();
+            sent.filter_map(|m| match m {
+                Message::SlotSet { slot: 7, keys } => Some(*keys),
+                _ => None,
+            })
+            .collect()
+        };
+        let mut slots = [info(0, [0; 8], [0; 8]); SLOT_COUNT];
+        let key = shared_slot::node_key(&slot.secrets[0], NODE);
+        assert!(filled(&slots) == [SlotKeys::new(*key.as_bytes(), slot.signing)]);
+        slots[7] = info(1, fingerprint(key.as_bytes()), fingerprint(&slot.signing));
+        assert!(filled(&slots).is_empty(), "it has it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_in_the_last_slot_keeps_it() {
+        let (hub, keys, dir) = hub_with_keys("shared-taken");
+        let mut other = hub.members().remove(OTHER).unwrap();
+        other.slot = Some(7);
+        hub.publish(&format!("{MEMBERS}{OTHER}"), Some(other.to_value()));
+        hub.keep_shared_slot(&keys, &hub.members());
+        assert!(hub.shared_slot().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

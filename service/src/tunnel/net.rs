@@ -56,6 +56,7 @@ use super::frame::{MAX_PAYLOAD, OVERHEAD};
 use super::input::{InputKeys, InputSocket, Merged};
 use super::keys::{KeyStore, LinkKey};
 use super::link::{self, LinkReader, LinkWriter};
+use crate::computers::shared_slot::SHARED_SLOT;
 
 // =============================================================================
 // Constants
@@ -302,7 +303,7 @@ fn session_key(key: &NodeKey, label: &[u8], parts: &[&[u8]]) -> [u8; KEY_LEN] {
 
 /// The 96-bit nonce: the record count (u64 LE), then four zero bytes.
 /// A key made from another by its label alone: HMAC-SHA256(key, label).
-pub(super) fn derive_key(key: &[u8; KEY_LEN], label: &[u8]) -> [u8; KEY_LEN] {
+pub(crate) fn derive_key(key: &[u8; KEY_LEN], label: &[u8]) -> [u8; KEY_LEN] {
     session_key(&NodeKey(*key), label, &[])
 }
 
@@ -933,6 +934,17 @@ impl Incoming {
         self
     }
 
+    /// [`when_proven`](Self::when_proven), after what runs then already.
+    fn when_proven_too(mut self, also: OnProven) -> Self {
+        let before = self.proven.take();
+        self.when_proven(Box::new(move || {
+            if let Some(before) = before {
+                before();
+            }
+            also();
+        }))
+    }
+
     /// The node's serial, from its hello.
     #[must_use]
     pub fn serial(&self) -> &str {
@@ -1129,7 +1141,16 @@ pub fn warn_refused(from: IpAddr, text: &str) {
 /// The key to answer a hello with. A node doesn't say which it has, so with
 /// more than one its nonce, new for each connection, decides: it gets to the
 /// right one in a few tries, whatever hellos anyone else sends with its serial.
-fn pick_key(mut all: Vec<LinkKey>, nonce: &[u8; NONCE_LEN]) -> Option<LinkKey> {
+///
+/// The one it is known to have goes first (`proven`).
+fn pick_key(
+    mut all: Vec<LinkKey>,
+    nonce: &[u8; NONCE_LEN],
+    proven: impl Fn(&LinkKey) -> bool,
+) -> Option<LinkKey> {
+    if let Some(at) = all.iter().position(proven) {
+        return Some(all.swap_remove(at));
+    }
     let at = usize::from(nonce[0]) % all.len().max(1);
     (at < all.len()).then(|| all.swap_remove(at))
 }
@@ -1204,10 +1225,18 @@ fn greet(
             return;
         }
     };
-    let link_key = match keys
-        .link_keys(&hello.serial)
-        .map(|all| pick_key(all, &hello.nonce))
-    {
+    let link_key = match keys.link_keys(&hello.serial).map(|mut all| {
+        // Only link version 3 says which slot a key is in, and a node
+        // with a key in the shared one speaks it.
+        all.retain(|key| key.slot != SHARED_SLOT || hello.version == LINK_VERSION_3);
+        let picked = pick_key(all, &hello.nonce, |key| {
+            keys.is_proven(&hello.serial, &key.key)
+        });
+        // Known again once the link opens. If it doesn't, the node has lost
+        // that key, and the next time any may be tried.
+        keys.doubt(&hello.serial);
+        picked
+    }) {
         Ok(Some(link_key)) => link_key,
         Ok(None) => {
             warn_refused(
@@ -1272,7 +1301,12 @@ fn greet(
     );
     let (serial, version) = (hello.serial.clone(), hello.version);
     let LinkKey { key, slot, current } = link_key;
-    let mut incoming = Incoming::new(stream, hello, key, peer).with_slot(slot);
+    let (known, linked, used) = (keys.clone(), serial.clone(), key.clone());
+    let handler = move |incoming: Incoming| {
+        let note = Box::new(move || known.note_proven(&linked, &used));
+        handler(incoming.when_proven_too(note));
+    };
+    let mut incoming = Incoming::new(stream, hello, key.clone(), peer).with_slot(slot);
     if !current {
         // The marks below are about the current key.
         handler(incoming);
@@ -1817,13 +1851,19 @@ mod tests {
             slot: n,
             current: n == 0,
         };
-        assert_eq!(pick_key(Vec::new(), &[7; NONCE_LEN]), None);
-        assert_eq!(pick_key(vec![key(0)], &[7; NONCE_LEN]), Some(key(0)));
+        assert_eq!(pick_key(Vec::new(), &[7; NONCE_LEN], |_| false), None);
+        assert_eq!(
+            pick_key(vec![key(0)], &[7; NONCE_LEN], |_| false),
+            Some(key(0))
+        );
         let picked: Vec<u8> = (0..3u8)
-            .filter_map(|n| pick_key(vec![key(0), key(1), key(2)], &[n; NONCE_LEN]))
+            .filter_map(|n| pick_key(vec![key(0), key(1), key(2)], &[n; NONCE_LEN], |_| false))
             .map(|k| k.slot)
             .collect();
         assert_eq!(picked, [0, 1, 2]);
+        // The one it's known to have, whatever the nonce.
+        let known = |n: u8| pick_key(vec![key(0), key(1)], &[n; NONCE_LEN], |k| k.slot == 1);
+        assert!((0..=255).all(|n| known(n) == Some(key(1))));
     }
 
     #[test]

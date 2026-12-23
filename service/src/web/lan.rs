@@ -171,6 +171,11 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
         Role::ReadOnly => false,
         Role::Operator => {
             let lower = path.to_ascii_lowercase();
+            // Listening for a quick switch's buttons, over and over, could
+            // tell what is typed on a keyboard: for an admin.
+            if lower.starts_with("/api/v1/devices/") && lower.ends_with("/buttons") {
+                return false;
+            }
             [
                 "/api/v1/devices/",
                 "/api/v1/forgotten/",

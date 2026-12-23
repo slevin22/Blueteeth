@@ -56,6 +56,31 @@ slots. Each slot is either **empty**, **in use** or **disabled**.
   current signing key become slot 0 when it updates to the slot firmware, so nothing is set up
   again.
 
+### The shared slot (owner, 2026-12-23)
+
+**Every server has a key for every node at all times.** A server's own key gets onto a node only while
+some server holds the node and the key's server is online too, so a node that was off when a server
+joined, or two systems on one PC that never run together, left servers without a key for good.
+
+- **Slot 7 is every server's.** Servers claim slots 0 to 6; a server already in slot 7 keeps it, and
+  that cluster has no shared slot until it moves.
+- **One secret for the cluster**, the secret item `secret/shared_slot` of the shared table, so a server
+  has it from the moment it has joined. A node's link key for the slot is HMAC-SHA256(secret,
+  `blueteeth shared slot ` ‖ serial): every server can make it for every node, and a key read out of one
+  node opens no other.
+- A server that holds a node fills the slot itself; no other has to be online. **A node needs to be
+  linked once**, to any server, and is reached by all of them from then on, those that join later too.
+  The server that then links to it gives it its own key as well, and uses that from there on.
+- **When a server leaves or is removed**, one of the others (linked, lowest id) makes a new secret, and
+  each node gets its new key when it is next linked. The two secrets from before are kept, so a node
+  that was off meanwhile is still reached. Until it has the new key, the removed server could reach it
+  too, as with its own disabled slot. For a server **lost or compromised** the old secret isn't kept:
+  a node that was off is reached by the other servers' own keys, or set up again over USB.
+- The slot signs no firmware: its signing key's private half is thrown away when it's made.
+- Servers up to 0.5.0 leave the slot alone; it is filled when a newer one holds the node.
+- What it costs: any one server's files now open a link to every node, not only by its own slot. A
+  server could already set any slot of a node it holds, so a member was trusted with the nodes before.
+
 ## Changing a node's slots: any server in use (decided)
 
 The owner chose (2026-12-17) that **any server on a slot in use can add, replace or disable a

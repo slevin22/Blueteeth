@@ -59,6 +59,7 @@
 // Imports
 // =============================================================================
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -453,7 +454,12 @@ pub fn targets() -> Vec<Target> {
 #[must_use]
 pub fn store_keys(store: &KeyStore) -> Vec<(String, LinkKey)> {
     let mut all = Vec::new();
-    for serial in store.node_serials() {
+    let serials: BTreeSet<String> = store
+        .node_serials()
+        .into_iter()
+        .chain(store.shared_serials())
+        .collect();
+    for serial in serials {
         match store.link_keys(&serial) {
             Ok(keys) => all.extend(keys.into_iter().map(|key| (serial.clone(), key))),
             Err(e) => warn!("discovery: node {serial}'s key: {e}"),
@@ -467,8 +473,15 @@ pub fn store_keys(store: &KeyStore) -> Vec<(String, LinkKey)> {
 /// version 3, or the key is for a later slot), version 1 for the others.
 #[must_use]
 pub fn store_beacon_keys(store: &KeyStore) -> Vec<BeaconKey> {
-    store_keys(store)
+    let all = store_keys(store);
+    // One that has this server's own key hears that. Others may have any.
+    let has_own: BTreeSet<&str> = all
         .iter()
+        .filter(|(serial, link)| link.current && store.is_proven(serial, &link.key))
+        .map(|(serial, _)| serial.as_str())
+        .collect();
+    all.iter()
+        .filter(|(serial, link)| link.current || !has_own.contains(serial.as_str()))
         .filter_map(|(serial, link)| {
             // Only a node with key slots can have a key for a slot other than
             // the first, and it checks a version 1 beacon against that one.

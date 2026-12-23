@@ -4755,7 +4755,8 @@ mod tests {
         let lost_slot = usize::from(lost.keys.own_slot());
         assert!(hub(&main).remove_member(&lost_id, true).is_some());
         wait_until("the new keys of the two that stay, and only those", || {
-            node.has(&main) && node.has(&desk) && node.in_use() == 2
+            // ...and the one every server shares.
+            node.has(&main) && node.has(&desk) && node.in_use() == 3
         });
         assert!(matches!(
             node.slots.lock().unwrap()[lost_slot],
@@ -4806,6 +4807,51 @@ mod tests {
         main.close();
         desk.close();
         lost.close();
+    }
+
+    #[test]
+    fn a_node_that_was_off_when_a_server_joined_links_to_it() {
+        let main = Computer::new("shmain", true);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let public =
+            |c: &Computer| blueteeth::signing::public_key(&c.keys.dir().join("signing")).unwrap();
+        let join = |other: &Computer| {
+            let (code, _) = hub(&main).open_code().unwrap();
+            hub(other).join(main.listener.local_addr(), &code).unwrap();
+        };
+        let desk = Computer::new("shdesk", true);
+        join(&desk);
+        let node_key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let address = main.listener.local_addr();
+        let node = SlotNode::start(vec![address], (0, *node_key.as_bytes(), public(&main)));
+        let shared = |node: &SlotNode| match &node.slots.lock().unwrap()[7] {
+            Slot::InUse(key, signing) => Some((7, *key, *signing)),
+            _ => None,
+        };
+        wait_until("the shared key on the node", || {
+            shared(&node).is_some() && node.has(&desk)
+        });
+        let kept = shared(&node).unwrap();
+        // Off; then another server joins, which it has never been linked to.
+        node.stop.store(true, Ordering::Relaxed);
+        drop(node);
+        let den = Computer::new("shden", true);
+        join(&den);
+        wait_until("the den knows the node", || {
+            !den.keys.shared_serials().is_empty()
+        });
+        assert!(
+            den.keys.key(NODE_SERIAL).unwrap().is_none(),
+            "never held it"
+        );
+
+        let node = SlotNode::start(vec![den.listener.local_addr()], kept);
+        wait_until("linked to the den, with keys of its own", || {
+            node.linked_to(den.listener.local_addr()) && node.has(&den)
+        });
+        den.close();
+        main.close();
+        desk.close();
     }
 
     #[test]
@@ -4929,7 +4975,11 @@ mod tests {
         let mut filled = std::collections::BTreeMap::new();
         while filled.len() < 2 {
             if let Message::SlotSet { slot, keys } =
-                wait_for("the fills", &|m| matches!(m, Message::SlotSet { .. }))
+                // The one every server shares comes too, from main itself.
+                wait_for(
+                    "the fills",
+                    &|m| matches!(m, Message::SlotSet { slot, .. } if *slot != 7),
+                )
             {
                 filled.insert(slot, keys.as_bytes().to_vec());
             }

@@ -715,6 +715,11 @@ The Network page and node "Connection" setting above are its UI.
 
 ## 9. To-do (owner requests, not started)
 
+- **Removing a node while it is paired causes some confusion (owner, 2026-12-23).** Noted, not looked
+  into yet. To find out first: which removal (a node on its page, a PC’s own adapter given back, or a
+  server and its nodes), what was connected or paired at the time, and what the window showed that was
+  confusing.
+
 - **Per-node "disable" toggle (2026-12-16, done).** Turns off Bluetooth connections through a
   node (node firmware 0.9.2+, `protocol/tunnel.md` §10). How it works:
   - The wish is kept per node serial in the settings (`[nodes.<serial>] bluetooth = false`,

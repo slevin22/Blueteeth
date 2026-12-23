@@ -269,7 +269,7 @@ function computers(st, set) {
     class: 'slotcell ' + s.state, role: 'listitem',
     title: s.fingerprint ? 'Signing key ' + s.fingerprint : null,
   }, h('span', { class: 'mono strong' }, String(s.slot)),
-    h('span', { class: 'sm' }, s.state === 'in_use' ? (s.servers.join(', ') || 'In use') : s.state === 'disabled' ? 'Disabled' : 'Empty'))));
+    h('span', { class: 'sm' }, s.slot === cl.shared_slot ? 'Every server' : s.state === 'in_use' ? (s.servers.join(', ') || 'In use') : s.state === 'disabled' ? 'Disabled' : 'Empty'))));
 
   // "Add a server": a code shown here, typed on the new PC. Shown once and held only in this page's memory.
   const code = ui.joinCode && join.open_s ? ui.joinCode : null;
@@ -337,7 +337,7 @@ function computers(st, set) {
       : 'Only this PC. To share the nodes with another PC: on the PC that already has your nodes and pairings, Add a server; on the other, Join a cluster. The PC that joins takes the cluster’s settings and pairings.'),
     list,
     h('h3', { class: 'h3 topgap12' }, 'Key slots'),
-    h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots, one per server. A disabled slot is refused by every node until it gets new keys.'),
+    h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots: one for each server, and one every server shares, so a node that has been online once can reach any of them. A disabled slot is refused by every node until it gets new keys.'),
     slots,
     others.length ? pick : null,
     LAN ? h('p', { class: 'note' }, ONLY_HERE + ': adding, joining, removing and new keys.') : null,

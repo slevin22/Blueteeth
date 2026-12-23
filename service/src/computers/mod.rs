@@ -51,6 +51,7 @@ pub mod cluster;
 pub mod join;
 pub mod last_seen;
 pub mod peer;
+pub mod shared_slot;
 pub mod sharing;
 
 pub use join::{is_computer_id, JoinCode, JoinDesk, JoinError};

@@ -23,7 +23,8 @@ code**. On the new server, with that PC's name or address:
 blueteeth-setup join KQ7M-2XPA-9RTV-HC4D-W8NB DESK-PC
 ```
 
-From then on, manage the server from the window of any server in the cluster. Four settings to look
+A node on Wi-Fi reaches the new server by itself once it has been linked to any updated server of the
+cluster. From then on, manage the server from the window of any server in the cluster. Four settings to look
 at there:
 
 - **Network → Allow nodes over Wi-Fi**: the new server has it as the cluster does. If it's off for

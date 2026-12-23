@@ -34,14 +34,18 @@
 // Imports
 // =============================================================================
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use thiserror::Error;
 
 use super::net::{NetError, NodeKey, KEY_LEN};
+use crate::computers::cluster::fingerprint;
+use crate::computers::shared_slot::{node_key, Secret, SHARED_SLOT};
 use crate::private_files;
 
 // =============================================================================
@@ -82,10 +86,27 @@ pub struct LinkKey {
     pub current: bool,
 }
 
-/// The folder of node keys.
+/// The folder of node keys, with what is known of them only while the
+/// service runs (the same for every clone).
 #[derive(Debug, Clone)]
 pub struct KeyStore {
     dir: PathBuf,
+    live: Arc<Mutex<Live>>,
+}
+
+#[derive(Default)]
+struct Live {
+    /// The cluster's shared slot (`computers::shared_slot`): its secrets, and
+    /// the nodes that may have a key made from them.
+    shared: (Vec<Secret>, BTreeSet<String>),
+    /// The key each node was last known to have, by fingerprint.
+    proven: HashMap<String, [u8; 8]>,
+}
+
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live").finish_non_exhaustive()
+    }
 }
 
 // =============================================================================
@@ -134,7 +155,46 @@ impl KeyStore {
     /// Keys in `dir` (made when the first key is).
     #[must_use]
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            live: Arc::default(),
+        }
+    }
+
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The shared slot's secrets, the one in use first, and the nodes the
+    /// cluster knows: each may have a key made from any of them.
+    pub fn set_shared(&self, secrets: Vec<Secret>, nodes: BTreeSet<String>) {
+        self.live().shared = (secrets, nodes);
+    }
+
+    /// The nodes the cluster knows that there is a shared key for.
+    #[must_use]
+    pub fn shared_serials(&self) -> Vec<String> {
+        let live = self.live();
+        let any = !live.shared.0.is_empty();
+        live.shared.1.iter().filter(|_| any).cloned().collect()
+    }
+
+    /// Node `serial` has `key`: it opened a link with it, or said so on one.
+    pub fn note_proven(&self, serial: &str, key: &NodeKey) {
+        self.live()
+            .proven
+            .insert(serial.to_owned(), fingerprint(key.as_bytes()));
+    }
+
+    /// Node `serial` may not have the key it was known to have.
+    pub fn doubt(&self, serial: &str) {
+        self.live().proven.remove(serial);
+    }
+
+    /// Whether `key` is the one node `serial` is known to have.
+    #[must_use]
+    pub fn is_proven(&self, serial: &str, key: &NodeKey) -> bool {
+        self.live().proven.get(serial) == Some(&fingerprint(key.as_bytes()))
     }
 
     /// The usual folder (see the module notes), or `None` if there's no
@@ -289,7 +349,7 @@ impl KeyStore {
     }
 
     /// Every key the node may be linked with: the current one, then those from
-    /// before it that it may still have.
+    /// before it that it may still have, then the cluster's shared ones.
     ///
     /// # Errors
     /// As [`KeyStore::key`].
@@ -307,7 +367,20 @@ impl KeyStore {
                 slot,
                 current: false,
             });
-        Ok(current.into_iter().chain(old).collect())
+        let shared: Vec<LinkKey> = {
+            let live = self.live();
+            let (secrets, nodes) = &live.shared;
+            secrets
+                .iter()
+                .filter(|_| nodes.contains(serial))
+                .map(|secret| LinkKey {
+                    key: node_key(secret, serial),
+                    slot: SHARED_SLOT,
+                    current: false,
+                })
+                .collect()
+        };
+        Ok(current.into_iter().chain(old).chain(shared).collect())
     }
 
     /// The node has its current key: those from before it go. Returns whether
