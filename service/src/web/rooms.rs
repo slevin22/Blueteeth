@@ -1483,8 +1483,11 @@ impl Shared {
         // One lock at a time.
         let pairing = self.radio().pairing_or_paired(address);
         let named = self.model().remembered.contains_key(&text);
-        let kept = self.config().devices.contains_key(&text);
-        pairing || named || kept
+        let config = self.config();
+        let kept = config.devices.contains_key(&text);
+        // It has no bond to delete: forgetting it is what keeps it out.
+        let forgotten = config.forgotten.contains_key(&text);
+        pairing || (!forgotten && (named || kept))
     }
 
     /// Says once for each address (up to a few) that it was refused.

@@ -4093,6 +4093,12 @@ mod tests {
         assert!(shared.switch2_known(&PAD));
         shared.radio_message("A", seen(2));
         assert!(heard());
+        // Forgotten: kept out, though its settings are kept, until it's paired.
+        shared.forget_device(PAD, false);
+        assert!(shared.config().forgotten.contains_key(text));
+        assert!(!shared.switch2_known(&PAD), "forgotten");
+        shared.config().restore_device(text);
+        assert!(shared.switch2_known(&PAD), "paired again");
         drop(rx);
         // With no other node, it can't move anywhere.
         let mut state = json!({"devices": [{"address": text, "node": "A"}]});

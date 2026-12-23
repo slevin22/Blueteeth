@@ -838,8 +838,16 @@ impl Radio {
         Some(job.name.clone()).filter(|n| *n != address_text(&job.address))
     }
 
-    /// A device was forgotten: what the scan heard of its pairing is over.
+    /// A device was forgotten: what the scan heard of its pairing is over, and
+    /// so is a pairing of it that worked.
     pub fn forgotten(&mut self, address: &Address) {
+        if self
+            .pair
+            .as_ref()
+            .is_some_and(|j| j.address == *address && j.result.is_some())
+        {
+            self.pair = None;
+        }
         let found = self.scan.as_mut().and_then(|s| s.found.get_mut(address));
         for heard in found.into_iter().flat_map(|f| f.heard.values_mut()) {
             heard.paired_here = false;
@@ -1451,6 +1459,10 @@ impl Shared {
                 if let Some(name) = name {
                     self.bond_name(address, &name);
                 }
+                if status == PAIRED {
+                    // Now, not with its bond: a Switch 2 controller makes none.
+                    self.restore_after_pairing(&address);
+                }
                 if !matches!(status, PAIRED | PAIR_BUSY) {
                     self.give_bond_back(serial, address);
                 }
@@ -1906,13 +1918,14 @@ impl Shared {
             (now, later)
         };
         {
-            let own_name = self
-                .model()
-                .devices
-                .iter()
-                .find(|d| d.address == text)
-                .map(|d| d.name.clone())
-                .filter(|n| !n.is_empty() && *n != text);
+            let own_name = {
+                let model = self.model();
+                let device = model.devices.iter().find(|d| d.address == text);
+                device
+                    .map(|d| d.name.clone())
+                    .filter(|n| !n.is_empty() && *n != text)
+                    .or_else(|| model.remembered.get(&text).cloned())
+            };
             let mut config = self.config();
             let mut next = config.clone();
             if next.forget_device(&text, completely, own_name.as_deref()) {
