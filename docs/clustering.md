@@ -247,7 +247,8 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
 
 **As built (2026-12-17, `service/src/computers/sharing.rs`).**
 
-- Every second each server compares its settings file with the table and stamps what changed
+- Every second each server looks for changes to its settings, pairings and secrets, and in any
+  case every minute compares them all with what it last saw, and stamps what changed
   (also just before taking changes from another server, so an edit not yet stamped is never
   undone by one); the changes go to every linked server at once. Share messages travel on
   both connections of a pair; a digest is sent when a link syncs and every 60 s.

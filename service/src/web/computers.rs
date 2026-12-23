@@ -204,6 +204,7 @@ impl Shared {
             Arc::downgrade(self),
             crate::mqtt::secrets::Secrets::new(secrets.clone()),
             self.unread(secrets.as_deref()),
+            secrets.clone(),
         );
         let weak = Arc::downgrade(self);
         let weak_status = Arc::downgrade(self);
@@ -550,12 +551,13 @@ impl Shared {
 }
 
 /// The window's settings, and the MQTT secrets in the same secrets folder
-/// as the shared table's, as the sharing reads and writes them; and what
-/// couldn't be read at the start.
+/// as the shared table's, as the sharing reads and writes them; what
+/// couldn't be read at the start; and that folder.
 struct SharedSettings(
     std::sync::Weak<Shared>,
     crate::mqtt::secrets::Secrets,
     computers::sharing::Unread,
+    Option<std::path::PathBuf>,
 );
 
 impl computers::sharing::SettingsIo for SharedSettings {
@@ -574,6 +576,24 @@ impl computers::sharing::SettingsIo for SharedSettings {
 
     fn unread(&self) -> computers::sharing::Unread {
         self.2
+    }
+
+    fn marks(&self) -> Option<computers::sharing::Marks> {
+        use crate::mqtt::secrets::{ID_KEY_FILE, PASSWORD_FILE};
+        let shared = self.0.upgrade()?;
+        let written = |name: &str| {
+            let file = std::fs::metadata(self.3.as_ref()?.join(name)).ok()?;
+            Some((file.modified().ok()?, file.len()))
+        };
+        let config = shared.config().clone();
+        let bonds = shared.bonds().revision();
+        let identity = shared.identity().shared().cloned();
+        Some(computers::sharing::Marks {
+            config,
+            bonds,
+            identity,
+            files: vec![written(PASSWORD_FILE), written(ID_KEY_FILE)],
+        })
     }
 
     fn read_bonds(&self) -> Value {
@@ -932,6 +952,7 @@ mod shared_identity_tests {
             Arc::downgrade(&shared),
             crate::mqtt::secrets::Secrets::new(None),
             computers::sharing::Unread::default(),
+            None,
         );
         io.identity(&hex::encode(clusters.as_bytes()));
         assert_eq!(shared.identity().shared(), Some(&clusters));
@@ -958,6 +979,7 @@ mod shared_identity_tests {
             Arc::downgrade(&shared),
             crate::mqtt::secrets::Secrets::new(None),
             computers::sharing::Unread::default(),
+            None,
         );
         let address = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xD3];
         let text = "28:CD:C1:00:00:D3";
@@ -1008,6 +1030,7 @@ mod shared_identity_tests {
             Arc::downgrade(&shared),
             crate::mqtt::secrets::Secrets::new(None),
             computers::sharing::Unread::default(),
+            None,
         );
         assert!(io.bond(address, Some(&record)));
         wait_until("the table saved with both", &|| {
@@ -1041,6 +1064,61 @@ mod shared_identity_tests {
             .sharing()
             .get(&format!("secret/bonds/{address}/record"));
         assert_eq!(shared_bond, Some(record["record"].clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_to_any_store_shows_in_its_marks() {
+        use crate::computers::sharing::Marks;
+        let dir = std::env::temp_dir().join(format!("blueteeth-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let secrets = crate::mqtt::secrets::Secrets::new(Some(dir.clone()));
+        let io = SharedSettings(
+            Arc::downgrade(&shared),
+            secrets.clone(),
+            computers::sharing::Unread::default(),
+            Some(dir.clone()),
+        );
+        let marks = || -> Marks { io.marks().unwrap() };
+        let changes = |what: &str, change: &dyn Fn()| {
+            let before = marks();
+            assert!(before == marks(), "{what}: still until it's made");
+            change();
+            assert!(before != marks(), "{what}");
+        };
+        changes("a setting", &|| {
+            shared.config().settings.controllers.rumble = 30;
+        });
+        let address = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xD3];
+        changes("a pairing", &|| {
+            assert!(io.bond("28:CD:C1:00:00:D3", Some(&pairing(address, "Pad"))));
+        });
+        changes("its name", &|| shared.bond_name(address, "Wireless Pad"));
+        changes("the identity", &|| {
+            io.identity(&hex::encode(identity(0xA1).as_bytes()))
+        });
+        let mut broker = crate::mqtt::MqttSettings {
+            host: "broker.example".into(),
+            ..crate::mqtt::MqttSettings::default()
+        };
+        changes("the password", &|| {
+            secrets.set_password(&broker, "one").unwrap();
+        });
+        broker.port = 8883;
+        changes("the password's broker", &|| {
+            secrets.set_password(&broker, "one").unwrap();
+        });
+        changes("no password", &|| {
+            secrets.set_password(&broker, "").unwrap();
+        });
+        changes("the id key", &|| {
+            secrets.set_id_key_hex(&"ab".repeat(32)).unwrap();
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

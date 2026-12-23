@@ -113,6 +113,9 @@ pub enum Imported {
 #[derive(Debug, Default)]
 pub struct BondBook {
     entries: BTreeMap<Address, BondEntry>,
+    /// Counts the changes to a record or name in `entries`
+    /// ([`BondBook::revision`]).
+    revision: u64,
     /// Forgotten addresses, and the nodes still to tell.
     deleting: BTreeMap<Address, BTreeSet<String>>,
     /// Every node that has taken part in bond sync.
@@ -406,6 +409,7 @@ impl BondBook {
             // The node had the master copy's version and now has another:
             // the device was paired again there. Or it's a new pairing.
             Some(entry) if !listing || entry.on.contains(node) => {
+                self.revision += 1;
                 entry.record = record;
                 entry.on = BTreeSet::from([node.to_owned()]);
                 outcome.changed = true;
@@ -424,6 +428,7 @@ impl BondBook {
                 for other in others(self) {
                     outcome.sends.push(push(&other, &record));
                 }
+                self.revision += 1;
                 self.entries.insert(
                     address,
                     BondEntry {
@@ -529,6 +534,7 @@ impl BondBook {
     pub fn forget(&mut self, address: Address) -> (Outcome, usize) {
         let mut remaining: BTreeSet<String> = self.nodes.clone();
         if let Some(entry) = self.entries.remove(&address) {
+            self.revision += 1;
             remaining.extend(entry.on.iter().cloned());
         }
         remaining.extend(self.online.iter().cloned());
@@ -565,12 +571,14 @@ impl BondBook {
         let what = match self.entries.get_mut(&address) {
             Some(entry) if entry.record == record => {
                 if entry.name.is_empty() && !name.is_empty() {
+                    self.revision += 1;
                     entry.name = name;
                     outcome.changed = true;
                 }
                 return (outcome, Imported::Same);
             }
             Some(entry) => {
+                self.revision += 1;
                 entry.record = record;
                 entry.on.clear();
                 if !name.is_empty() {
@@ -579,6 +587,7 @@ impl BondBook {
                 Imported::Replaced
             }
             None => {
+                self.revision += 1;
                 self.entries.insert(
                     address,
                     BondEntry {
@@ -606,6 +615,7 @@ impl BondBook {
         let name = cut(real_name(name), MAX_NAME);
         match self.entries.get_mut(&address) {
             Some(entry) if !name.is_empty() && entry.name != name => {
+                self.revision += 1;
                 entry.name = name.to_owned();
                 true
             }
@@ -617,6 +627,13 @@ impl BondBook {
     #[must_use]
     pub fn entry(&self, address: &Address) -> Option<&BondEntry> {
         self.entries.get(address)
+    }
+
+    /// A number that changes whenever a bond is added, removed, or gets
+    /// another record or name.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Every bond, by address.
@@ -885,6 +902,59 @@ mod tests {
         assert!(!book.forgetting(&PAD));
         assert_eq!(book.entry(&PAD).unwrap().record, record(PAD, 2));
         assert!(pushes(&book.end("A")).is_empty(), "A has it");
+    }
+
+    #[test]
+    fn the_revision_moves_when_a_record_or_name_does_and_only_then() {
+        let mut book = BondBook::default();
+        let look = |book: &BondBook| -> Vec<(BondRecord, String)> {
+            let all = book.entries();
+            all.map(|(_, e)| (e.record.clone(), e.name.clone()))
+                .collect()
+        };
+        let mut before = (look(&book), book.revision());
+        let mut step = |what: &str, change: &mut dyn FnMut(&mut BondBook)| {
+            change(&mut book);
+            let after = (look(&book), book.revision());
+            assert_eq!(before.0 != after.0, before.1 != after.1, "{what}");
+            before = after;
+        };
+        step("connects", &mut |b| drop(b.node_connected("A")));
+        step("listed", &mut |b| drop(b.record("A", record(PAD, 1))));
+        step("listed again", &mut |b| {
+            drop(b.record("A", record(PAD, 1)));
+        });
+        step("listing ends", &mut |b| drop(b.end("A")));
+        step("paired again", &mut |b| {
+            drop(b.record("A", record(PAD, 2)));
+        });
+        step("copied", &mut |b| {
+            b.pushed("B", PAD, PUSHED_OK);
+        });
+        step("named", &mut |b| {
+            b.set_name(PAD, "Pad");
+        });
+        step("named the same", &mut |b| {
+            b.set_name(PAD, "Pad");
+        });
+        step("imported the same", &mut |b| {
+            drop(b.import(record(PAD, 2), "Other"));
+        });
+        step("imported another", &mut |b| {
+            drop(b.import(record(PAD, 3), ""));
+        });
+        step("imported a new one", &mut |b| {
+            drop(b.import(record(KEYBOARD, 1), ""));
+        });
+        step("its name filled in", &mut |b| {
+            drop(b.import(record(KEYBOARD, 1), "Keys"));
+        });
+        step("forgotten", &mut |b| drop(b.forget(PAD)));
+        step("forgotten again", &mut |b| drop(b.forget(PAD)));
+        step("told", &mut |b| {
+            b.deleted("A", PAD);
+        });
+        assert!(before.1 >= 6);
     }
 
     #[test]

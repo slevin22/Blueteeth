@@ -151,6 +151,20 @@ struct File {
     items: BTreeMap<String, Item>,
 }
 
+/// [`File`] as it's written, borrowing the items.
+#[derive(Serialize)]
+struct FileOut<'a> {
+    version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adopting: Option<Adopting>,
+    items: BTreeMap<&'a str, &'a Item>,
+}
+
+/// What [`Table::save`] last wrote, so a file that would be the same isn't
+/// written again: the SHA-256 of `shared.json` and of `shared-secrets.json`.
+#[derive(Debug, Default)]
+pub struct Written([Option<[u8; 32]>; 2]);
+
 /// What [`Table::load`] found.
 #[derive(Debug, Default, PartialEq)]
 pub struct Loaded {
@@ -454,7 +468,7 @@ impl Table {
     /// Writes the table: secret items ([`SECRET_PREFIX`]) to
     /// `shared-secrets.json` in `secrets_dir`, the rest and `adopting` to
     /// `shared.json` in `data_dir`, each through a temporary file renamed over
-    /// the old one.
+    /// the old one, and only if it is another than `written` says or is gone.
     ///
     /// # Errors
     /// Any I/O error.
@@ -463,24 +477,32 @@ impl Table {
         data_dir: &Path,
         secrets_dir: &Path,
         adopting: Option<Adopting>,
+        written: &mut Written,
     ) -> io::Result<()> {
         let (secret, shared): (BTreeMap<_, _>, BTreeMap<_, _>) = self
             .items
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.as_str(), v))
             .partition(|(k, _)| k.starts_with(SECRET_PREFIX));
-        for (dir, name, items, adopting) in [
+        let files = [
             (data_dir, SHARED_FILE, shared, adopting),
             (secrets_dir, SECRETS_FILE, secret, None),
-        ] {
-            let file = File {
+        ];
+        for ((dir, name, items, adopting), written) in files.into_iter().zip(&mut written.0) {
+            let file = FileOut {
                 version: SHARE_VERSION,
                 adopting,
                 items,
             };
-            let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
-            private_files::create_dir(dir)?;
-            private_files::write_private(&dir.join(name), &bytes)?;
+            let mut bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+            let print: [u8; 32] = Sha256::digest(&bytes).into();
+            let path = dir.join(name);
+            if *written != Some(print) || !path.exists() {
+                private_files::create_dir(dir)?;
+                private_files::write_private(&path, &bytes)?;
+                *written = Some(print);
+            }
+            bytes.zeroize_now(); // it may hold keys
         }
         Ok(())
     }
@@ -1359,7 +1381,10 @@ mod tests {
         table.set("from_a_newer_version/x", json!({"y": 1}), &mut clock, 3);
         table.set("gone", json!(1), &mut clock, 4);
         table.delete("gone", &mut clock, 5);
-        table.save(&data, &secrets, Some(Adopting::Join)).unwrap();
+        let mut written = Written::default();
+        table
+            .save(&data, &secrets, Some(Adopting::Join), &mut written)
+            .unwrap();
         let shared = std::fs::read_to_string(data.join(SHARED_FILE)).unwrap();
         let secret = std::fs::read_to_string(secrets.join(SECRETS_FILE)).unwrap();
         assert!(
@@ -1384,6 +1409,42 @@ mod tests {
         let error = Table::load(&data, &secrets).unwrap_err().to_string();
         assert!(!error.contains("c2VjcmV0"), "{error}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_file_that_changed_is_written() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-written-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (data, secrets) = (dir.join("data"), dir.join("secrets"));
+        let files = [data.join(SHARED_FILE), secrets.join(SECRETS_FILE)];
+        let (mut table, mut clock) = (Table::new(), Clock::new("A"));
+        let mut written = Written::default();
+        table.set("x", json!(1), &mut clock, 1);
+        table.set("secret/x", json!(1), &mut clock, 1);
+        // Which files a save writes: a mark put in each is gone from those.
+        let mut wrote = |table: &Table, adopting| {
+            for file in &files {
+                if file.exists() {
+                    std::fs::write(file, "mark").unwrap();
+                }
+            }
+            table.save(&data, &secrets, adopting, &mut written).unwrap();
+            [0, 1].map(|n| std::fs::read(&files[n]).unwrap() != b"mark")
+        };
+        assert_eq!(wrote(&table, None), [true, true]);
+        assert_eq!(wrote(&table, None), [false, false]);
+        table.set("x", json!(2), &mut clock, 2);
+        assert_eq!(wrote(&table, None), [true, false]);
+        table.set("secret/x", json!(2), &mut clock, 3);
+        assert_eq!(wrote(&table, None), [false, true]);
+        assert_eq!(wrote(&table, Some(Adopting::Recover)), [true, false]);
+        std::fs::remove_file(&files[1]).unwrap();
+        assert_eq!(
+            wrote(&table, Some(Adopting::Recover)),
+            [false, true],
+            "gone"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Runs the exchange between two tables until neither has more to say,

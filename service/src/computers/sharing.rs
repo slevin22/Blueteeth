@@ -3,7 +3,7 @@
 //! `crate::share`).
 //!
 //! [`Sharing`] holds this computer's table. Every second [`Sharing::tick`]
-//! compares the settings file with the table and stamps what changed here
+//! looks whether anything changed here ([`Marks`]) and stamps what did
 //! (the changes go to every linked computer); [`Sharing::receive`] takes
 //! another computer's share messages and, when they change settings,
 //! writes the settings file from the table.
@@ -36,7 +36,7 @@ use serde_json::Value;
 
 use crate::private_files;
 use crate::share::{self, Adopting, Change, Clock, Fields, Loaded, Session, Share, Table};
-use crate::tunnel::message::Message;
+use crate::tunnel::message::{Message, SharedIdentity};
 use crate::web::settings::Config;
 
 // =============================================================================
@@ -103,6 +103,9 @@ pub const LOCAL: &[&str] = &[
 /// field the table lacks was removed. Any other field is always there, so one
 /// the table lacks is a server's that doesn't know it, and stays as it is.
 const ENTRIES: &[&str] = &["devices", "nodes", "forgotten"];
+/// This computer's data is looked at this often even when [`Marks`] say
+/// nothing changed, in case they missed something.
+const LOOK_EVERY_MS: u64 = 60 * 1000;
 /// Deleted markers are pruned this often.
 const PRUNE_EVERY_MS: u64 = 60 * 60 * 1000;
 
@@ -123,6 +126,12 @@ pub trait SettingsIo: Send + Sync {
     /// here since (the window doesn't wait for the sharing) must be kept:
     /// [`keep_edits_since`]. Whether it could be saved.
     fn write(&self, base: &Config, next: Config) -> bool;
+    /// What tells whether anything here changed, without reading it all;
+    /// `None` if that can't be told. A change must always change it: what only
+    /// might is caught by the next look ([`LOOK_EVERY_MS`]).
+    fn marks(&self) -> Option<Marks> {
+        None
+    }
     /// What couldn't be read when the service started. It is taken from the
     /// table, and what stands in for it is never shared.
     fn unread(&self) -> Unread {
@@ -154,6 +163,20 @@ pub trait SettingsIo: Send + Sync {
     fn mqtt(&self, _password: Option<Option<&str>>, _id_key: Option<&str>) -> bool {
         true
     }
+}
+
+/// What [`SettingsIo::marks`] compares: equal marks, nothing changed here.
+#[derive(Clone, PartialEq)]
+pub struct Marks {
+    /// The settings.
+    pub config: Config,
+    /// `BondBook::revision` of the pairings.
+    pub bonds: u64,
+    /// The shared Bluetooth identity.
+    pub identity: Option<SharedIdentity>,
+    /// Each file with an MQTT secret: when it was written and its length, or
+    /// `None` if it isn't there.
+    pub files: Vec<Option<(std::time::SystemTime, u64)>>,
 }
 
 /// This computer's stores that weren't there or couldn't be read.
@@ -259,6 +282,11 @@ struct State {
     adopting: Option<Adopting>,
     /// `None` until this computer's data was first looked at.
     seen: Option<Seen>,
+    /// Taken just before this computer's data was last looked at by a tick,
+    /// and when that was (ms). `None`: the next tick looks.
+    looked: Option<(Marks, u64)>,
+    /// What the table's files hold.
+    written: share::Written,
     /// When each other computer last had the same table as this one (ms).
     in_step: HashMap<String, u64>,
     dirty: bool,
@@ -540,11 +568,27 @@ impl State {
     fn save(&mut self) {
         self.dirty = false;
         if let Some((data, secrets)) = &self.files {
-            if let Err(e) = self.table.save(data, secrets, self.adopting) {
+            if let Err(e) = self
+                .table
+                .save(data, secrets, self.adopting, &mut self.written)
+            {
                 warn!("sharing: can't save the shared table: {e}");
                 self.dirty = true;
             }
         }
+    }
+
+    /// Whether a tick at `now_ms` must look at this computer's data, which
+    /// has `marks` now.
+    fn must_look(&self, marks: Option<&Marks>, now_ms: u64) -> bool {
+        let same = self.looked.as_ref().is_some_and(|(before, at)| {
+            marks == Some(before) && now_ms.abs_diff(*at) < LOOK_EVERY_MS
+        });
+        !same || self.seen.is_none() || self.prune_due(now_ms)
+    }
+
+    fn prune_due(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.pruned_ms) >= PRUNE_EVERY_MS
     }
 
     /// Every pairing and MQTT secret in the table, deleted ones too.
@@ -615,6 +659,8 @@ impl Sharing {
             files,
             adopting,
             seen: None,
+            looked: None,
+            written: share::Written::default(),
             in_step: HashMap::new(),
             dirty: true,
             pruned_ms: 0,
@@ -647,6 +693,7 @@ impl Sharing {
             state.table = Table::new();
             state.adopting = Some(Adopting::Join);
             state.seen = None;
+            state.looked = None;
             state.in_step.clear();
             state.save();
             info!("sharing: joined; taking the cluster's settings once linked");
@@ -659,6 +706,7 @@ impl Sharing {
         if let Some(state) = lock(&self.state).as_mut() {
             if state.adopting.take().is_some() {
                 state.seen = None;
+                state.looked = None;
                 state.dirty = true;
                 info!("sharing: no other server left; this one's own settings stay");
             }
@@ -675,22 +723,33 @@ impl Sharing {
     }
 
     /// Stamps what changed in the settings here since the last tick, saves
-    /// the table if it changed, and prunes old markers now and then.
+    /// the table if it changed, and prunes old markers now and then. Reads
+    /// what's here only if [`SettingsIo::marks`] say something changed, and
+    /// every [`LOOK_EVERY_MS`].
     /// Returns the changes as messages for every link.
     pub fn tick(&self, now_ms: u64) -> Vec<Message> {
         let Some(io) = self.io() else {
             return Vec::new();
         };
         let _turn = lock(&self.turn);
-        let local = Local::read(&*io);
+        // Before reading: a change made meanwhile is looked at again.
+        let marks = io.marks();
+        let look = lock(&self.state)
+            .as_ref()
+            .is_some_and(|state| state.must_look(marks.as_ref(), now_ms));
+        let local = look.then(|| Local::read(&*io));
         let mut guard = lock(&self.state);
         let Some(state) = guard.as_mut() else {
             return Vec::new();
         };
         let mut effects = Effects::default();
-        let mut changes = Self::stamp_local(state, &local, io.unread(), &mut effects, now_ms);
-        effects.identity = Self::identity_to_take(state, &local);
-        if now_ms.saturating_sub(state.pruned_ms) >= PRUNE_EVERY_MS {
+        let mut changes = Vec::new();
+        if let Some(local) = &local {
+            changes = Self::stamp_local(state, local, io.unread(), &mut effects, now_ms);
+            effects.identity = Self::identity_to_take(state, local);
+            state.looked = marks.map(|marks| (marks, now_ms));
+        }
+        if let Some(local) = local.filter(|_| state.prune_due(now_ms)) {
             state.pruned_ms = now_ms;
             changes.extend(Self::drop_old_per_server(state, &local.config, now_ms));
             if state.table.prune(now_ms, state.all_in_step()) > 0 {
@@ -961,6 +1020,7 @@ impl Sharing {
         let now_ms = share::now_ms();
         state.dirty = true;
         state.seen = None;
+        state.looked = None;
         let mut changes = Vec::new();
         // A cluster from before [`IDENTITY`] has only the old one. A server
         // that joins takes it; one that was in the cluster has the cluster's
@@ -2011,6 +2071,8 @@ mod tests {
         full_disk: bool,
         /// How often everything here was read.
         reads: usize,
+        /// Whether it can tell that nothing changed, by the settings only.
+        marks: bool,
     }
 
     impl SettingsIo for Kept {
@@ -2028,6 +2090,15 @@ mod tests {
         }
         fn unread(&self) -> Unread {
             lock(&self.0).unread
+        }
+        fn marks(&self) -> Option<Marks> {
+            let kept = lock(&self.0);
+            kept.marks.then(|| Marks {
+                config: kept.config.clone(),
+                bonds: 0,
+                identity: None,
+                files: Vec::new(),
+            })
         }
         fn read_bonds(&self) -> Value {
             Value::Object(lock(&self.0).bonds.clone())
@@ -2434,7 +2505,12 @@ mod tests {
         b_kept.edit(|k| k.identity = Some("2e".into()));
         let dir = temporary_dir("updated");
         b.table
-            .save(&dir.join("data"), &dir.join("secrets"), None)
+            .save(
+                &dir.join("data"),
+                &dir.join("secrets"),
+                None,
+                &mut share::Written::default(),
+            )
             .unwrap();
         let b = server(B, &b_kept, Some(&dir), Some(Adopting::Recover));
         settle((A, &a), (B, &b));
@@ -2519,6 +2595,51 @@ mod tests {
             .collect();
         assert!(!fetch.is_empty(), "answered once whole");
         assert_eq!(lock(&b_kept.0).reads, before + 1);
+    }
+
+    #[test]
+    fn a_tick_reads_whats_here_only_when_it_changed_or_now_and_then() {
+        let kept = Kept::default();
+        kept.edit(|k| k.marks = true);
+        let a = server(A, &kept, None, None);
+        let now = share::now_ms();
+        let reads = || lock(&kept.0).reads;
+        a.tick(now);
+        let first = reads();
+        for n in 1..10 {
+            assert!(a.tick(now + n * 1_000).is_empty());
+        }
+        assert_eq!(reads(), first, "nothing changed");
+        kept.edit(|k| k.config.settings.controllers.rumble = 30);
+        assert!(!a.tick(now + 10_000).is_empty(), "an edit is seen at once");
+        assert_eq!(reads(), first + 1);
+        // One the marks don't show is seen with the next look.
+        kept.edit(|k| {
+            k.bonds.insert(PAD.into(), bond("a1"));
+        });
+        assert!(a.tick(now + 11_000).is_empty());
+        assert!(!a.tick(now + 10_000 + LOOK_EVERY_MS).is_empty());
+        assert!(a.get(&format!("{BONDS}{PAD}/record")).is_some());
+        // The clock put back a day doesn't stop the looks.
+        let before = reads();
+        a.tick(now - 24 * 60 * 60 * 1000);
+        assert_eq!(reads(), before + 1);
+    }
+
+    #[test]
+    fn what_joining_leaves_to_share_is_shared_though_nothing_changed_here() {
+        let (a_kept, b_kept) = (Kept::default(), Kept::default());
+        b_kept.edit(|k| {
+            k.marks = true;
+            k.bonds.insert(PAD.into(), bond("b1"));
+        });
+        let a = server(A, &a_kept, None, None);
+        a.tick(1_000);
+        let b = server(B, &b_kept, None, None);
+        b.tick(share::now_ms());
+        b.join_cluster();
+        settle((A, &a), (B, &b));
+        assert!(a_kept.has_bond(PAD), "its own pairing");
     }
 
     #[test]
