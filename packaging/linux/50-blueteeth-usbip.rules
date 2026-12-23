@@ -10,7 +10,7 @@ polkit.addRule(function (action, subject) {
     var unit = action.lookup("unit");
     var verb = action.lookup("verb");
     if (unit &&
-        /^blueteeth-usbip@[0-9]{1,5}-[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6}\.service$/.test(unit) &&
+        /^blueteeth-usbip@[0-9]{1,5}-[0-9]{1,3}-[0-9]{1,10}(\.[0-9]{1,3}){0,6}\.service$/.test(unit) &&
         (verb === "start" || verb === "stop") &&
         (subject.user === "blueteeth" || (subject.local && subject.active))) {
         return polkit.Result.YES;

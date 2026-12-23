@@ -32,6 +32,12 @@ pub const UNIT_PREFIX: &str = "blueteeth-usbip@";
 /// Every instance, for stopping attaches left by an earlier run.
 pub const ALL_UNITS: &str = "blueteeth-usbip@*.service";
 
+/// The most digits in a bus ID's first port: the server's device number, a
+/// `u32`.
+const DEVICE_DIGITS: usize = 10;
+/// The most digits in its bus number and any further ports.
+const PART_DIGITS: usize = 3;
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -39,13 +45,21 @@ pub const ALL_UNITS: &str = "blueteeth-usbip@*.service";
 /// The unit for `busid` on the USB/IP server at `127.0.0.1:port`, or
 /// `None` if `busid` isn't a bus ID the server gives (`<bus>-<port>`, ports
 /// dotted, digits only) or `port` is 0, so nothing else can reach
-/// systemd's command line.
+/// systemd's command line. The first port is the server's device number,
+/// which only ever goes up while it runs ([`crate::server`]), so it can be
+/// any `u32`. The helper script and the polkit rule take the same form.
 #[must_use]
 pub fn unit_for(port: u16, busid: &str) -> Option<String> {
     let (bus, ports) = busid.split_once('-')?;
-    let digits = |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
-    let ok =
-        port != 0 && digits(bus) && ports.split('.').count() <= 7 && ports.split('.').all(digits);
+    let digits = |s: &str, max: usize| {
+        !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    let mut ports = ports.split('.');
+    let ok = port != 0
+        && digits(bus, PART_DIGITS)
+        && ports.next().is_some_and(|p| digits(p, DEVICE_DIGITS))
+        && ports.clone().count() <= 6
+        && ports.all(|p| digits(p, PART_DIGITS));
     ok.then(|| format!("{UNIT_PREFIX}{port}-{busid}.service"))
 }
 
@@ -123,6 +137,10 @@ mod tests {
             unit_for(13240, "1-12.3").as_deref(),
             Some("blueteeth-usbip@13240-1-12.3.service")
         );
+        assert_eq!(
+            unit_for(3240, "1-4294967295").as_deref(),
+            Some("blueteeth-usbip@3240-1-4294967295.service")
+        );
         assert_eq!(unit_for(0, "1-1"), None);
         for bad in [
             "",
@@ -135,10 +153,25 @@ mod tests {
             "1-1/../x",
             "1-1.",
             "1234-1",
+            "1-12345678901",
+            "1-1.1234",
             "1-1.2.3.4.5.6.7.8",
             "1-*",
         ] {
             assert_eq!(unit_for(3240, bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_helper_and_the_polkit_rule_take_the_same_bus_ids() {
+        let busid = format!(
+            "[0-9]{{1,{PART_DIGITS}}}-[0-9]{{1,{DEVICE_DIGITS}}}(\\.[0-9]{{1,{PART_DIGITS}}}){{0,6}}"
+        );
+        for file in [
+            include_str!("../../packaging/linux/blueteeth-usbip"),
+            include_str!("../../packaging/linux/50-blueteeth-usbip.rules"),
+        ] {
+            assert!(file.contains(&busid), "{busid} isn't in {file}");
         }
     }
 
