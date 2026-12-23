@@ -103,7 +103,7 @@ pub fn systemctl_args<'a>(verb: &'a str, unit: &'a str) -> [&'a str; 3] {
 // Helpers
 // =============================================================================
 
-fn systemctl(verb: &str, unit: &str) -> Result<(), String> {
+pub(crate) fn systemctl(verb: &str, unit: &str) -> Result<(), String> {
     let output = Command::new("systemctl")
         .args(systemctl_args(verb, unit))
         .output()

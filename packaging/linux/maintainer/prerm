@@ -6,7 +6,7 @@ if [ "$1" = "remove" ]; then
     systemctl disable blueteeth.service >/dev/null 2>&1 || true
     if [ -d /run/systemd/system ]; then
         systemctl stop blueteeth.service >/dev/null 2>&1 || true
-        systemctl stop 'blueteeth-usbip@*.service' >/dev/null 2>&1 || true
+        systemctl stop 'blueteeth-usbip@*.service' 'blueteeth-wifi-quiet@*.service' >/dev/null 2>&1 || true
     fi
 fi
 exit 0

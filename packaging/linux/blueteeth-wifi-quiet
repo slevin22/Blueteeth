@@ -1,0 +1,84 @@
+#!/bin/bash
+# Run by blueteeth-wifi-quiet@<interface>.service (as root): while it runs, this
+# computer's Wi-Fi doesn't look for a better access point by itself, which would
+# hold up everything it receives for about ten seconds every few minutes
+# (docs/wifi-quiet.md). Not setuid; nothing but systemd runs it.
+#
+# The one thing it changes is `bgscan` of the network the interface is connected
+# to, in wpa_supplicant's memory (never in a file): emptied now, and again if the
+# computer reconnects; put back when it ends. The connection stays up.
+#
+#   blueteeth-wifi-quiet <interface>
+set -uo pipefail
+
+WPA=fi.w1.wpa_supplicant1
+CHECK_S=10
+
+say() { echo "blueteeth-wifi-quiet: $*" >&2; }
+
+if [[ $# -ne 1 || ! $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$ ]]; then
+    say "usage: blueteeth-wifi-quiet <interface>"
+    exit 2
+fi
+iface=$1
+[[ -e /sys/class/net/$iface/phy80211 ]] || { say "$iface isn't a Wi-Fi interface"; exit 2; }
+
+bus() { busctl --system --timeout=5 "$@"; }
+
+# The path of the network $iface is on; empty if none.
+network_now() {
+    local reply link
+    reply=$(bus call "$WPA" /fi/w1/wpa_supplicant1 "$WPA" GetInterface s "$iface" 2>/dev/null) || return 1
+    [[ $reply =~ ^o\ \"(/fi/w1/wpa_supplicant1/Interfaces/[0-9]+)\"$ ]] || return 1
+    link=${BASH_REMATCH[1]}
+    reply=$(bus get-property "$WPA" "$link" "$WPA.Interface" CurrentNetwork 2>/dev/null) || return 1
+    [[ $reply =~ ^o\ \"(/fi/w1/wpa_supplicant1/Interfaces/[0-9]+/Networks/[0-9]+)\"$ ]] && echo "${BASH_REMATCH[1]}"
+    return 0
+}
+
+# The network's bgscan, without quotes; empty if it has none. Only the forms
+# wpa_supplicant has (simple, learn) are taken: they go back as they came.
+bgscan_of() {
+    local reply
+    # The reply also holds the network's other properties: never printed.
+    reply=$(bus get-property "$WPA" "$1" "$WPA.Network" Properties 2>/dev/null) || return 1
+    [[ $reply =~ \"bgscan\"\ s\ \"(\\\")?((simple|learn):[0-9:-]+)(\\\")?\" ]] && echo "${BASH_REMATCH[2]}"
+    return 0
+}
+
+set_bgscan() { bus set-property "$WPA" "$1" "$WPA.Network" Properties 'a{sv}' 1 bgscan s "$2" 2>/dev/null; }
+
+held="" # the network whose scans are held off
+was=""  # what its bgscan was
+
+put_back() {
+    [[ -n $held && -n $was ]] || return 0
+    # Only if it's still that network and still as this left it.
+    if [[ $(network_now) == "$held" && -z $(bgscan_of "$held") ]]; then
+        set_bgscan "$held" "$was" && say "$iface: scans by itself again"
+    fi
+    held=""
+}
+trap 'put_back; exit 0' TERM INT
+
+# Says at once if it can't work here (iwd instead of wpa_supplicant, say).
+network_now >/dev/null || { say "wpa_supplicant doesn't answer for $iface"; exit 1; }
+
+while :; do
+    network=$(network_now) || network=""
+    if [[ -n $network ]]; then
+        scan=$(bgscan_of "$network") || scan=""
+        if [[ -n $scan ]]; then
+            if set_bgscan "$network" "" && [[ -z $(bgscan_of "$network") ]]; then
+                held=$network
+                was=$scan
+                say "$iface: no scans by itself while someone plays"
+            else
+                say "$iface: wpa_supplicant didn't take the change"
+                exit 1
+            fi
+        fi
+    fi
+    sleep "$CHECK_S" &
+    wait $! # a signal ends the wait at once
+done

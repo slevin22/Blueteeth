@@ -249,6 +249,8 @@ pub struct Shared {
     pub started: SystemTime,
     /// Several Blueteeth computers: this one's joins and routed devices.
     computers: Arc<crate::computers::Computers>,
+    /// Whether this PC's Wi-Fi scans are held off ([`crate::wifi_quiet`]).
+    wifi_quiet: Mutex<crate::wifi_quiet::Status>,
     /// Ends a node's session (set by the service, which runs them).
     node_stopper: Mutex<Option<node_removal::NodeStopper>>,
 }
@@ -258,6 +260,24 @@ pub struct Shared {
 // =============================================================================
 
 impl Shared {
+    /// Whether this PC's Wi-Fi scans are held off, for the window.
+    #[must_use]
+    pub fn wifi_quiet(&self) -> crate::wifi_quiet::Status {
+        self.wifi_quiet
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Sets it ([`crate::wifi_quiet::supervise`]).
+    pub fn set_wifi_quiet(&self, status: crate::wifi_quiet::Status) {
+        *self
+            .wifi_quiet
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+        self.state_changed();
+    }
+
     /// Shared state with these settings, saved to `config_path`.
     #[must_use]
     pub fn new(config: Config, config_path: Option<PathBuf>, logs: Arc<LogRing>) -> Self {
@@ -285,6 +305,7 @@ impl Shared {
             rooms: Mutex::new(rooms::Rooms::default()),
             room_sending: Mutex::new(()),
             room_wake: Mutex::new(None),
+            wifi_quiet: Mutex::default(),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             quick: quick::QuickTools::default(),

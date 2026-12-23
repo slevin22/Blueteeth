@@ -91,6 +91,7 @@ pub const LOCAL: &[&str] = &[
     "network/discovery",
     "network/port",
     "network/lan_window",
+    "network/quiet_wifi",
     "advanced/usbip_port",
     "advanced/window_port",
     "advanced/log_detail",

@@ -79,5 +79,6 @@ pub mod tunnel;
 pub mod updates;
 pub mod usbip;
 pub mod web;
+pub mod wifi_quiet;
 pub mod winservice;
 pub mod xbox360;

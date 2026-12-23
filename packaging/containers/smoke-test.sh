@@ -59,7 +59,8 @@ for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-setup /usr/bin/bluetee
     /usr/lib/systemd/system/blueteeth.service /usr/lib/sysusers.d/blueteeth.conf /usr/lib/systemd/system/blueteeth-usbip@.service \
     /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules /usr/lib/modules-load.d/blueteeth.conf \
     /usr/lib/udev/rules.d/70-blueteeth.rules /usr/share/applications/blueteeth.desktop \
-    /etc/xdg/autostart/blueteeth-tray.desktop /usr/share/icons/hicolor/scalable/apps/blueteeth.svg \
+    /usr/libexec/blueteeth/blueteeth-wifi-quiet /usr/lib/systemd/system/blueteeth-wifi-quiet@.service \
+    /usr/share/polkit-1/rules.d/50-blueteeth-wifi-quiet.rules /etc/xdg/autostart/blueteeth-tray.desktop /usr/share/icons/hicolor/scalable/apps/blueteeth.svg \
     /usr/share/licenses/blueteeth/LICENSE.txt /usr/share/licenses/blueteeth/LICENSE-EXCEPTION.txt /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES.txt; do
     check "installed: $path" test -s "$path"
 done
@@ -97,6 +98,13 @@ mkdir -p /tmp/units
 cp /usr/lib/systemd/system/blueteeth-usbip@.service '/tmp/units/blueteeth-usbip@3240-1-1.service'
 check "attach unit parses (systemd-analyze verify, instance 3240-1-1)" \
     systemd-analyze verify --man=no '/tmp/units/blueteeth-usbip@3240-1-1.service'
+cp /usr/lib/systemd/system/blueteeth-wifi-quiet@.service '/tmp/units/blueteeth-wifi-quiet@wlan0.service'
+check "Wi-Fi quiet unit parses (systemd-analyze verify, instance wlan0)" \
+    systemd-analyze verify --man=no '/tmp/units/blueteeth-wifi-quiet@wlan0.service'
+check "Wi-Fi quiet helper refuses a bad interface name" bash -c '/usr/libexec/blueteeth/blueteeth-wifi-quiet "wlan0;id"; [ $? -eq 2 ]'
+check "Wi-Fi quiet helper refuses one that isn't Wi-Fi" bash -c '/usr/libexec/blueteeth/blueteeth-wifi-quiet lo; [ $? -eq 2 ]'
+check "Wi-Fi quiet polkit rule only names its unit" \
+    grep -q '\^blueteeth-wifi-quiet@\[A-Za-z0-9\]' /usr/share/polkit-1/rules.d/50-blueteeth-wifi-quiet.rules
 check "system service enabled (starts at boot)" \
     test -L /etc/systemd/system/multi-user.target.wants/blueteeth.service
 check "no user service left enabled" test ! -e /etc/systemd/user/default.target.wants/blueteeth.service

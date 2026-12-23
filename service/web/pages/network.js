@@ -11,7 +11,7 @@ export default function network({ chip }) {
   const P = (o) => patchSettings({ network: o }, 'network');
   // Per-server settings follow "Change settings for" (scope.js): { value, onPick, tag }.
   const S = (key) => scoped('network/' + key, n?.[key], (v) => P({ [key]: v }));
-  const wifiNodes = S('wifi_nodes'), discovery = S('discovery'), port = S('port'), lanWindow = S('lan_window');
+  const wifiNodes = S('wifi_nodes'), discovery = S('discovery'), port = S('port'), lanWindow = S('lan_window'), quietWifi = S('quiet_wifi');
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Network'), chip(),
     h('span', { class: 'muted' }, 'Nodes can join Wi-Fi instead of a USB cable to this PC. They still need power from any USB charger.'));
@@ -60,11 +60,21 @@ export default function network({ chip }) {
     h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
       h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'))),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
+    st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: !set, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
+      h('p', { class: 'note' }, 'For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
+      quietNote(st.wifi_quiet)) : null,
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
       h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
 
   const comp = st.features?.computers && st.computers ? computers(st, set) : null;
   return h('main', { class: 'main' }, head, comp, h('div', { class: 'row grow' }, left, right), lanPanel(st));
+}
+
+// What holding off this PC's Wi-Fi scans is doing now (service: wifi_quiet.rs); nothing while it's off.
+function quietNote(q) {
+  const text = { waiting: 'This PC: ready. Nobody is playing over the network now.', holding: 'This PC: scans are held off now.', no_wifi: 'This PC isn’t on Wi-Fi, so there’s nothing to hold off.' }[q?.state];
+  if (q?.state === 'failed') return notice('This PC couldn’t hold off its Wi-Fi scans: ' + (q.error || 'no reason given') + '.', 'warn');
+  return text ? h('p', { class: 'note', role: 'status' }, text) : null;
 }
 
 // ---------- other devices on the network (docs/lan-window.md) ----------

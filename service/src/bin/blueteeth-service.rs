@@ -3502,6 +3502,9 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     host_us(); // starts the clock
     start_window(&shared);
     blueteeth::mqtt::start(shared.clone());
+    if let Err(e) = blueteeth::wifi_quiet::supervise(shared.clone()) {
+        warn!("can't follow who plays, for the Wi-Fi option: {e}");
+    }
 
     let server = Server::new();
     // Loopback only: USB/IP has no authentication.

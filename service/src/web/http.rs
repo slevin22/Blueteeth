@@ -1335,6 +1335,7 @@ impl Window {
             (settings.general.check_updates, settings.network.lan_window)
         };
         state["update"] = self.updates.json(looking);
+        state["wifi_quiet"] = self.shared.wifi_quiet().json();
         let session = match asker {
             Asker::Pc => None,
             Asker::Lan(id) => Some(id.as_str()),

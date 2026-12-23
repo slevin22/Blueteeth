@@ -69,7 +69,7 @@ if [ $1 -eq 0 ]; then
     systemctl disable blueteeth.service >/dev/null 2>&1 || :
     if [ -d /run/systemd/system ]; then
         systemctl stop blueteeth.service >/dev/null 2>&1 || :
-        systemctl stop 'blueteeth-usbip@*.service' >/dev/null 2>&1 || :
+        systemctl stop 'blueteeth-usbip@*.service' 'blueteeth-wifi-quiet@*.service' >/dev/null 2>&1 || :
     fi
 fi
 

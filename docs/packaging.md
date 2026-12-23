@@ -206,6 +206,7 @@ and the distribution's own tools compute the library dependencies.
 | `blueteeth.sysusers` | `/usr/lib/sysusers.d/blueteeth.conf` | that user (no sign-in, home `/var/lib/blueteeth`), in `dialout` for the ESP32 nodes' serial ports |
 | `blueteeth-usbip@.service`, `blueteeth-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/blueteeth/` | attaching as root (below) |
 | `50-blueteeth-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the `blueteeth` user (and the active local user, for a run of the service as themselves) start/stop that unit only |
+| `blueteeth-wifi-quiet@.service`, `blueteeth-wifi-quiet`, `50-blueteeth-wifi-quiet.rules` | as the attach helper's | holding off Wi-Fi scans while playing (docs/wifi-quiet.md) |
 | `modules-load.conf` | `/usr/lib/modules-load.d/blueteeth.conf` | loads `vhci-hcd` at boot |
 | `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | the nodes (1209:0002) to the `blueteeth` group, plus `uaccess` on them and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), for a run of the service as the person at the computer; and the supported Bluetooth adapters to the `blueteeth` group |
 | `software-node/` | `/usr/libexec/blueteeth/` | a PC's own adapter as a node (above) |

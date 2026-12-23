@@ -23,7 +23,8 @@ export function createBackend() {
   const state = {
     // ?demo&client shows a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
-    features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
+    wifi_quiet: { state: 'off', error: null },
+    features: { quiet_wifi: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
       this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', host_name: 'GAMING-PC', role: 'main', slot: 0 },
@@ -82,7 +83,7 @@ export function createBackend() {
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
     computers: { default: 'this', when_away: 'fallback' },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true },
     mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'blueteeth', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
     access: { local: { on: false }, oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] }, roles: { admins: [], operators: [] } },
@@ -241,7 +242,7 @@ export function createBackend() {
   }
   // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
   const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates',
-    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'advanced/usbip_port', 'advanced/window_port',
+    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'network/quiet_wifi', 'advanced/usbip_port', 'advanced/window_port',
     'advanced/log_detail', 'advanced/keep_logs_days', 'advanced/update_url', 'advanced/tray_only'];
   const perServer = { defaults: {}, servers: { [DESK]: { 'general/theme': 'light', 'advanced/keep_logs_days': 30 } } };
   const at = (path) => path.split('/').reduce((o, k) => o?.[k], settings);
@@ -254,6 +255,7 @@ export function createBackend() {
 
   function recompute() {
     // Over Settings' latency warning (devtools.rs latency_warning).
+    state.wifi_quiet = { state: settings.network.quiet_wifi ? 'holding' : 'off', error: null };
     for (const n of state.nodes) n.latency_warning = n.round_trip_ms != null && n.round_trip_ms > settings.network.latency_warn_ms;
     pairJoycons();
     routeDevices();
@@ -501,7 +503,7 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true },
     mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
   });

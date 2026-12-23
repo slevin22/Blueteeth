@@ -109,4 +109,7 @@ opt-level = 3
 lto = true
 
 [target."cfg(windows)".dependencies]
+# Windows' media streaming mode for Wi-Fi (docs/wifi-quiet.md): this project's
+# own crate for the calls that need unsafe code (standards §2.3).
+blueteeth-platform = { path = "platform" }
 windows-service = "0.8"

@@ -287,6 +287,8 @@ pub struct Presented<'a> {
 /// Everything live.
 #[derive(Debug, Clone, Default)]
 pub struct Model {
+    /// When a device last sent input over a network link (not USB).
+    pub last_network_input: Option<Instant>,
     /// Nodes, in the order they were found.
     pub nodes: Vec<NodeState>,
     /// Devices, in the order they first connected.
@@ -876,6 +878,13 @@ impl Model {
         latency_us: Option<i64>,
         battery: Option<u8>,
     ) {
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.serial == serial && n.link != Link::Usb)
+        {
+            self.last_network_input = Some(now);
+        }
         if let Some(device) = self.device_at(serial, dev) {
             device.reports.add(now);
             #[allow(clippy::cast_precision_loss)] // µs latencies are small
@@ -890,6 +899,14 @@ impl Model {
                 device.battery = battery;
             }
         }
+    }
+
+    /// Whether a device sent input over a network link in the `within` before
+    /// `now`: somebody plays on this PC through Wi-Fi or another server.
+    #[must_use]
+    pub fn network_input_since(&self, now: Instant, within: Duration) -> bool {
+        self.last_network_input
+            .is_some_and(|at| now.saturating_duration_since(at) < within)
     }
 
     /// Whether Identify can rumble a just-presented device.
@@ -1220,6 +1237,7 @@ impl Model {
                 "reconnect": true,
                 "node_forget": true,
                 "server_names": true,
+                "quiet_wifi": true,
             },
             "nodes": nodes,
             "devices": devices,

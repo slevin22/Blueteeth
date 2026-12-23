@@ -1,0 +1,20 @@
+// Blueteeth (docs/wifi-quiet.md): the Blueteeth service (the `blueteeth` system
+// user, or a signed-in user's own run of it) may start and stop
+// blueteeth-wifi-quiet@<interface>.service, and nothing else, without a
+// password. That unit only ever turns off, and back on, the scans a connected
+// Wi-Fi interface makes by itself. Only for a local, active session (the person
+// at the computer), never over SSH, unless it is the service's own user.
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    if (unit &&
+        /^blueteeth-wifi-quiet@[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\.service$/.test(unit) &&
+        (verb === "start" || verb === "stop") &&
+        (subject.user === "blueteeth" || (subject.local && subject.active))) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

@@ -235,6 +235,10 @@ pub struct Network {
     /// Open the window to other devices on the network, over HTTPS with
     /// a sign-in (`super::lan_tls`; docs/lan-window.md).
     pub lan_window: bool,
+    /// While someone plays over the network, keep this PC's Wi-Fi from
+    /// looking for other access points by itself (`crate::wifi_quiet`;
+    /// docs/wifi-quiet.md).
+    pub quiet_wifi: bool,
 }
 
 /// Several Blueteeth computers (`crate::computers`): where devices play by
@@ -704,6 +708,7 @@ impl Default for Network {
             keep_devices_s: 5,
             latency_warn_ms: 15,
             lan_window: false,
+            quiet_wifi: false,
         }
     }
 }
@@ -1551,7 +1556,10 @@ fn settings_applies(patch: &Value) -> Applies {
                 match (section.as_str(), field.as_str()) {
                     ("general" | "access" | "mqtt", _)
                     | ("advanced", "update_url" | "tray_only")
-                    | ("network", "wifi_nodes" | "port" | "discovery" | "lan_window")
+                    | (
+                        "network",
+                        "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi",
+                    )
                     | (
                         "roaming",
                         "by_signal"
