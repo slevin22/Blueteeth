@@ -255,7 +255,8 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
                 set(OTA_SOURCES ${FIRMWARE_SRC}/../esp32/main/ota_esp32.c)
                 set(OTA_DEFINITIONS BLUETEETH_BOARD_NAME="esp32_atom_u" TEST_UNCHECKED_CHUNK=1234)
             endif()
-            add_executable(test_ota_${platform} test_ota.c ${OTA_SOURCES} ${FIRMWARE_SRC}/fw_sign.c)
+            add_executable(test_ota_${platform} test_ota.c ${OTA_SOURCES} ${FIRMWARE_SRC}/fw_sign.c
+                ${FIRMWARE_SRC}/ota_rules.c ${FIRMWARE_SRC}/storage.c)
             target_include_directories(test_ota_${platform} BEFORE PRIVATE ${CMAKE_CURRENT_LIST_DIR}/stubs/ota)
             target_include_directories(test_ota_${platform} PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
             target_include_directories(test_ota_${platform} SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})

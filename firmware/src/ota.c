@@ -1,5 +1,6 @@
 /*
- * Firmware updates over the tunnel (docs/ota.md).
+ * Firmware updates over the tunnel on the Pico (docs/ota.md): the RP2350's
+ * A/B partitions and trial boot. What is taken: ota_rules.c.
  */
 #include "ota.h"
 
@@ -19,31 +20,10 @@
 #include "pico/bootrom.h"
 #include "pico/flash.h"
 #include "btstack_run_loop.h"
-#include "btstack_tlv.h"
 #include "fw_image.h"
 #include "fw_sign.h"
-#include "fw_signing_key.h" // generated from firmware/signing/firmware-signing.pub
-#if BLUETEETH_WIFI
-#include "net_link.h"
-#endif
+#include "ota_rules.h"
 #include "resets.h"
-
-// The lowest version this node takes over the tunnel (anti-rollback,
-// docs/ota.md §9): the running version once a new image is confirmed.
-#define OTA_MINIMUM_TAG                                                                            \
-    (((uint32_t)'R' << 24) | ((uint32_t)'F' << 16) | ((uint32_t)'W' << 8) | 'M')
-
-enum {
-    OTA_BEGIN_UNSIGNED_SIZE = 4 + 32 + 3, // before 0.11.13: refused now
-    OTA_BEGIN_SIZE          = OTA_BEGIN_UNSIGNED_SIZE + FW_SIGN_SIGNATURE_SIZE,
-    // From 0.11.25 a flags byte may follow the signature.
-    OTA_BEGIN_FLAGS_SIZE  = OTA_BEGIN_SIZE + 1,
-    OTA_BEGIN_SLOT_SIZE     = OTA_BEGIN_FLAGS_SIZE + 1, // then the signing slot (§20.5)
-    OTA_BEGIN_FLAG_OLDER  = 0x01, // the owner confirmed going back to an older version
-};
-
-static const uint8_t ota_running_version[3] = {BLUETEETH_VERSION_MAJOR, BLUETEETH_VERSION_MINOR,
-                                               BLUETEETH_VERSION_PATCH};
 
 #if OTA_SUPPORTED
 // Bootrom scratch space for partition lookups and the trial confirmation.
@@ -55,28 +35,9 @@ static bool     ota_confirmed; // ...and it has been confirmed
 static bool     ota_active;    // an update is being received
 static bool     ota_written;   // ...and verified, ready to restart into
 static uint32_t ota_start;     // target partition, absolute flash offset
-static uint32_t ota_capacity;  // ...and its size
-static uint32_t ota_size;      // image size announced by UPDATE_BEGIN
-static uint32_t ota_next;      // next byte wanted
 static uint32_t ota_erased;    // bytes erased so far, from ota_start
-static uint8_t  ota_hash[32];
-static uint8_t  ota_version[3];
-static bool     ota_older; // this update may go back (OTA_BEGIN_FLAG_OLDER)
-
-// The signing slot of the update under way (§20.5), and the key it names: the
-// slot's signing key, the built-in one while no slot is in use (§20), or NULL.
-static uint8_t ota_slot;
-
-static const uint8_t *ota_signing_key(uint8_t slot)
-{
-#if BLUETEETH_WIFI
-    return net_link_signing_key(slot);
-#else
-    (void)slot;
-    return FW_SIGNING_PUBLIC_KEY; // no key slots without Wi-Fi
-#endif
-}
-static uint8_t  ota_signature[FW_SIGN_SIGNATURE_SIZE];
+static ota_update_t ota_update;    // the update being received
+static uint8_t      ota_signature[FW_SIGN_SIGNATURE_SIZE];
 static uint8_t  ota_page[FLASH_PAGE_SIZE];
 
 // While on trial the bootrom's watchdog restarts into the old image after
@@ -127,19 +88,6 @@ static void ota_watchdog_start(void)
 }
 
 
-static uint32_t ota_read_u32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
-static void ota_write_u32(uint8_t *p, uint32_t value)
-{
-    p[0] = (uint8_t)value;
-    p[1] = (uint8_t)(value >> 8);
-    p[2] = (uint8_t)(value >> 16);
-    p[3] = (uint8_t)(value >> 24);
-}
-
 // =============================================================================
 // Flash, with both cores and interrupts held off (as BTstack's storage does)
 // =============================================================================
@@ -176,40 +124,6 @@ static bool ota_write_page(uint32_t at, const uint8_t *page)
         ota_erased += FLASH_SECTOR_SIZE;
     }
     return ota_flash(false, ota_start + at, page);
-}
-
-// =============================================================================
-// Anti-rollback minimum, in BTstack's TLV storage
-// =============================================================================
-
-static bool ota_read_minimum(uint8_t out[3])
-{
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    return tlv != NULL && tlv->get_tag(context, OTA_MINIMUM_TAG, out, 3) == 3;
-}
-
-// A confirmed image raises (or, after a BOOTSEL flash of an older one or an
-// update the owner confirmed going back with, lowers) the minimum to its own
-// version.
-static void ota_store_minimum(void)
-{
-    uint8_t stored[3];
-    if (ota_read_minimum(stored) && fw_version_compare(stored, ota_running_version) == 0) {
-        return;
-    }
-    const btstack_tlv_t *tlv     = NULL;
-    void                *context = NULL;
-    btstack_tlv_get_instance(&tlv, &context);
-    if (tlv == NULL) {
-        return; // not ready yet; ota_init() tries again
-    }
-    uint8_t version[3];
-    memcpy(version, ota_running_version, sizeof version);
-    tlv->store_tag(context, OTA_MINIMUM_TAG, version, sizeof version);
-    printf("[ota] updates older than %u.%u.%u refused from now on\n", version[0], version[1],
-           version[2]);
 }
 
 // =============================================================================
@@ -252,7 +166,7 @@ void ota_init(void)
     // boot type alone isn't reliable (picotool's restart after a load is one
     // too).
     if (ota_trial && ota_confirmed) {
-        ota_store_minimum(); // confirmed before the storage was ready
+        ota_rules_store_minimum(); // confirmed before the storage was ready
     }
     if (ota_trial && !ota_confirmed) {
         printf("[ota] running a new image on trial; confirming once the service talks to us\n");
@@ -298,7 +212,7 @@ void ota_service_reached(void)
     if (!pending) {
         resets_note(RESET_STATE_CONFIRMED);
         started = to_ms_since_boot(get_absolute_time());
-        ota_store_minimum();
+        ota_rules_store_minimum();
         printf("[ota] storing the minimum took %lu ms\n",
                (unsigned long)(to_ms_since_boot(get_absolute_time()) - started));
         ota_watchdog_start(); // the trial's watchdog is done with
@@ -309,10 +223,11 @@ void ota_service_reached(void)
 // The partition to write: the A/B partner of the one we run from. (Not
 // rom_get_uf2_target_partition: that picks what a drag-and-drop would, which
 // is the running partition while it's on trial, and it disturbs the trial's
-// bookkeeping.)
-static bool ota_find_target(void)
+// bookkeeping.) Fills its absolute flash offset and size.
+static bool ota_find_target(uint32_t *start, uint32_t *capacity)
 {
 #if !OTA_SUPPORTED
+    (void)start, (void)capacity;
     return false;
 #else
     boot_info_t info;
@@ -346,19 +261,10 @@ static bool ota_find_target(void)
     if (last < first) {
         return false;
     }
-    ota_start    = first * FLASH_SECTOR_SIZE;
-    ota_capacity = (last + 1 - first) * FLASH_SECTOR_SIZE;
+    *start    = first * FLASH_SECTOR_SIZE;
+    *capacity = (last + 1 - first) * FLASH_SECTOR_SIZE;
     return true;
 #endif
-}
-
-// Whether `version` may be installed (fw_version_allowed); `older`: going
-// back was asked for.
-static bool ota_version_allowed(const uint8_t version[3], bool older)
-{
-    uint8_t minimum[3];
-    bool    stored = ota_read_minimum(minimum);
-    return fw_version_allowed(version, ota_running_version, stored ? minimum : NULL, older);
 }
 
 void ota_session_started(void)
@@ -368,75 +274,39 @@ void ota_session_started(void)
 
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
 {
-    uint8_t  status = OTA_READY_OK;
-    uint16_t chunk  = OTA_CHUNK;
-    if (length == OTA_BEGIN_UNSIGNED_SIZE) {
-        status = OTA_READY_UNSIGNED; // an older service, or one with no key
-        printf("[ota] update refused: not signed\n");
-    } else if (length != OTA_BEGIN_SIZE && length != OTA_BEGIN_FLAGS_SIZE &&
-               length != OTA_BEGIN_SLOT_SIZE) {
-        status = OTA_READY_BAD;
+    // A request that is refused leaves an update being received as it is.
+    ota_update_t   asked;
+    uint32_t       start     = 0;
+    uint32_t       capacity  = 0;
+    uint16_t       chunk     = OTA_CHUNK;
+    const uint8_t *signature = NULL;
+    uint8_t        status    = ota_rules_read(payload, length, &asked, &signature);
+    if (status != OTA_READY_OK) {
+        // not one this node understands, or not signed
     } else if (!OTA_SUPPORTED) {
         status = OTA_READY_UNSUPPORTED; // updated by its USB drive only
     } else if (ota_written || (ota_trial && !ota_confirmed)) {
         status = OTA_READY_BUSY; // restarting, or this image isn't confirmed yet
+    } else if (!ota_find_target(&start, &capacity)) {
+        status = OTA_READY_NO_TABLE;
     } else {
-        if (!ota_find_target()) {
-            status = OTA_READY_NO_TABLE;
-        } else {
-            ota_size = ota_read_u32(payload);
-            if (ota_size == 0 || ota_size > ota_capacity) {
-                status = OTA_READY_TOO_BIG;
-            }
-        }
+        // Checked up front, so a refused image isn't sent first; the
+        // signature again in ota_on_end() over the hash of what was written.
+        status = ota_rules_check(&asked, signature, capacity);
     }
-    // Checked up front too, so a refused image isn't sent first; the
-    // signature again in ota_on_end() over the hash of what was written.
-    bool older = length >= OTA_BEGIN_FLAGS_SIZE &&
-                 (payload[OTA_BEGIN_SIZE] & OTA_BEGIN_FLAG_OLDER) != 0;
-    if (status == OTA_READY_OK && !ota_version_allowed(payload + 36, older)) {
-        status = OTA_READY_TOO_OLD;
-        printf("[ota] update to %u.%u.%u refused: older than this node takes%s\n", payload[36],
-               payload[37], payload[38], older ? " (never below the downgrade floor)" : "");
-    }
-    uint8_t        slot = length == OTA_BEGIN_SLOT_SIZE ? payload[OTA_BEGIN_FLAGS_SIZE] : 0;
-    const uint8_t *key  = ota_signing_key(slot);
-    if (status == OTA_READY_OK && key == NULL) {
-        status = OTA_READY_UNSIGNED;
-        printf("[ota] update refused: signed by key slot %u, not in use\n", slot);
+    if (status == OTA_READY_UNCHECKED) {
+        chunk = 0; // the largest free memory block: not known here
     }
     if (status == OTA_READY_OK) {
-        fw_sign_result_t checked = fw_sign_check(key, payload + 36, ota_size, payload + 4,
-                                                 payload + OTA_BEGIN_UNSIGNED_SIZE);
-        if (checked == FW_SIGN_UNCHECKED) {
-            status = OTA_READY_UNCHECKED;
-            chunk  = 0; // the largest free memory block: not known here
-            printf("[ota] update refused: no memory to check its signature\n");
-        } else if (checked != FW_SIGN_GOOD) {
-            status = OTA_READY_UNSIGNED;
-            printf("[ota] update refused: not signed by this node's key\n");
-        }
-    }
-    if (status == OTA_READY_OK) {
-        memcpy(ota_hash, payload + 4, sizeof ota_hash);
-        memcpy(ota_version, payload + 36, sizeof ota_version);
-        ota_older = older;
-        ota_slot  = slot;
-        if (older && fw_version_compare(ota_version, ota_running_version) < 0) {
-            printf("[ota] going back to %u.%u.%u, as asked\n", ota_version[0], ota_version[1],
-                   ota_version[2]);
-        }
-        memcpy(ota_signature, payload + OTA_BEGIN_UNSIGNED_SIZE, sizeof ota_signature);
-        ota_active = true;
-        ota_next   = 0;
+        ota_update = asked;
+        memcpy(ota_signature, signature, sizeof ota_signature);
+        ota_start  = start;
         ota_erased = 0;
-        printf("[ota] receiving %u.%u.%u, %lu bytes, into flash at 0x%06lx\n", ota_version[0],
-               ota_version[1], ota_version[2], (unsigned long)ota_size, (unsigned long)ota_start);
+        ota_active = true;
+        printf("[ota] receiving %u.%u.%u, %lu bytes, into flash at 0x%06lx\n", asked.version[0],
+               asked.version[1], asked.version[2], (unsigned long)asked.size, (unsigned long)start);
     }
-    reply[0] = status;
-    reply[1] = (uint8_t)chunk;
-    reply[2] = (uint8_t)(chunk >> 8);
-    return 3;
+    return ota_rules_ready(status, chunk, reply);
 }
 
 size_t ota_on_data(const uint8_t *payload, size_t length, uint8_t *reply)
@@ -444,9 +314,8 @@ size_t ota_on_data(const uint8_t *payload, size_t length, uint8_t *reply)
     uint8_t status = OTA_ACK_OK;
     if (!ota_active) {
         status = OTA_ACK_NOT_STARTED;
-    } else if (length < 4 || ota_read_u32(payload) != ota_next || length - 4 > OTA_CHUNK ||
-               ota_next + (length - 4) > ota_size) {
-        status = OTA_ACK_OUT_OF_ORDER; // the service resends from ota_next
+    } else if (!ota_rules_data_fits(&ota_update, payload, length)) {
+        status = OTA_ACK_OUT_OF_ORDER; // the service resends from `next`
     } else {
         const uint8_t *data = payload + 4;
         size_t         n    = length - 4;
@@ -455,22 +324,20 @@ size_t ota_on_data(const uint8_t *payload, size_t length, uint8_t *reply)
             size_t take = n < FLASH_PAGE_SIZE ? n : FLASH_PAGE_SIZE;
             memset(ota_page, 0xFF, sizeof ota_page);
             memcpy(ota_page, data, take);
-            if ((ota_next % FLASH_PAGE_SIZE) != 0 ||
-                (take < FLASH_PAGE_SIZE && ota_next + take != ota_size)) {
+            if ((ota_update.next % FLASH_PAGE_SIZE) != 0 ||
+                (take < FLASH_PAGE_SIZE && ota_update.next + take != ota_update.size)) {
                 status = OTA_ACK_OUT_OF_ORDER; // only the last page may be short
-            } else if (!ota_write_page(ota_next, ota_page)) {
+            } else if (!ota_write_page(ota_update.next, ota_page)) {
                 status     = OTA_ACK_FLASH_ERROR;
                 ota_active = false;
             } else {
-                ota_next += (uint32_t)take;
+                ota_update.next += (uint32_t)take;
                 data += take;
                 n -= take;
             }
         }
     }
-    ota_write_u32(reply, ota_next);
-    reply[4] = status;
-    return 5;
+    return ota_rules_ack(&ota_update, status, reply);
 }
 
 bool ota_busy(void)
@@ -484,7 +351,7 @@ uint8_t ota_on_end(void)
         return OTA_DONE_NOT_STARTED;
     }
     ota_active = false;
-    if (ota_next != ota_size) {
+    if (ota_update.next != ota_update.size) {
         return OTA_DONE_BAD_SIZE;
     }
     // Read back through the untranslated window: XIP_BASE maps the running
@@ -495,25 +362,27 @@ uint8_t ota_on_end(void)
     rom_flash_flush_cache();
     const uint8_t *image = (const uint8_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + ota_start);
     uint8_t        hash[32];
-    if (mbedtls_sha256(image, ota_size, hash, 0) != 0) {
+    if (mbedtls_sha256(image, ota_update.size, hash, 0) != 0) {
         return OTA_DONE_FLASH_ERROR;
     }
-    if (memcmp(hash, ota_hash, sizeof hash) != 0) {
+    if (memcmp(hash, ota_update.hash, sizeof hash) != 0) {
         printf("[ota] image hash doesn't match; not restarting\n");
         return OTA_DONE_BAD_HASH;
     }
     // The signature over the hash of what is in flash, and the version
     // rule, before anything can restart into it.
-    if (!ota_version_allowed(ota_version, ota_older)) {
+    if (!ota_rules_version_allowed(&ota_update)) {
         printf("[ota] image too old for this node; not restarting\n");
         return OTA_DONE_BAD_SIGNATURE;
     }
-    const uint8_t *key = ota_signing_key(ota_slot);
+    const uint8_t *key = ota_rules_key(ota_update.slot);
     if (key == NULL) {
-        printf("[ota] key slot %u was disabled during the update; not restarting\n", ota_slot);
+        printf("[ota] key slot %u was disabled during the update; not restarting\n",
+               ota_update.slot);
         return OTA_DONE_BAD_SIGNATURE;
     }
-    fw_sign_result_t checked = fw_sign_check(key, ota_version, ota_size, hash, ota_signature);
+    fw_sign_result_t checked =
+        fw_sign_check(key, ota_update.version, ota_update.size, hash, ota_signature);
     if (checked == FW_SIGN_UNCHECKED) {
         printf("[ota] no memory to check the image's signature; not restarting\n");
         return OTA_DONE_UNCHECKED;
@@ -524,7 +393,7 @@ uint8_t ota_on_end(void)
     }
     // Same chip, other board: its flash size, so its storage, differ.
     char board[FW_IMAGE_MAX_BOARD];
-    if (!fw_image_board(image, ota_size, XIP_BASE, board, sizeof board) ||
+    if (!fw_image_board(image, ota_update.size, XIP_BASE, board, sizeof board) ||
         strcmp(board, BLUETEETH_BOARD_NAME) != 0) {
         printf("[ota] image built for board \"%s\", not %s; not restarting\n", board,
                BLUETEETH_BOARD_NAME);
@@ -567,16 +436,5 @@ void ota_print_status(void)
     printf("[ota] %s: updates by USB drive (BOOTSEL) only, none over the tunnel\n",
            BLUETEETH_BOARD_NAME);
 #endif
-    uint8_t        minimum[3];
-    const uint8_t *lowest = ota_running_version;
-    if (ota_read_minimum(minimum) && fw_version_compare(minimum, lowest) > 0) {
-        lowest = minimum;
-    }
-    printf("[ota] takes updates signed by key %02x%02x%02x%02x..., %u.%u.%u or later\n",
-           FW_SIGNING_PUBLIC_KEY[1], FW_SIGNING_PUBLIC_KEY[2], FW_SIGNING_PUBLIC_KEY[3],
-           FW_SIGNING_PUBLIC_KEY[4], lowest[0], lowest[1], lowest[2]);
-    if (ota_active) {
-        printf("[ota] receiving: %lu of %lu bytes\n", (unsigned long)ota_next,
-               (unsigned long)ota_size);
-    }
+    ota_rules_print(ota_active ? &ota_update : NULL);
 }

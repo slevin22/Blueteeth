@@ -291,10 +291,12 @@ static uint8_t data_at(uint32_t at, size_t size, uint32_t *next)
 static void send_from(uint32_t from)
 {
     uint32_t next = from;
-    while (next < sizeof test_image) {
+    uint8_t  status = OTA_ACK_OK;
+    while (next < sizeof test_image && status == OTA_ACK_OK) {
         size_t left = sizeof test_image - next;
-        CHECK(data_at(next, left < OTA_CHUNK ? left : OTA_CHUNK, &next) == OTA_ACK_OK);
+        status      = data_at(next, left < OTA_CHUNK ? left : OTA_CHUNK, &next);
     }
+    CHECK(status == OTA_ACK_OK);
 }
 
 static void put_u32(uint8_t *out, uint32_t value)
@@ -530,6 +532,24 @@ static void another_request_starts_over(void)
     CHECK(data_at(0, OTA_CHUNK, &next) == OTA_ACK_OK && next == OTA_CHUNK);
 }
 
+static void a_refused_request_leaves_a_running_update_alone(void)
+{
+    setup();
+    uint32_t  next;
+    request_t bad = GOOD;
+    bad.size      = IMAGE_SIZE + 1000;
+    bad.secret    = 7; // not our key
+    CHECK(begin(&GOOD) == OTA_READY_OK);
+    CHECK(data_at(0, OTA_CHUNK, &next) == OTA_ACK_OK);
+    CHECK(begin(&bad) == OTA_READY_UNSIGNED);
+    bad.size = PARTITION + 1;
+    CHECK(begin(&bad) == OTA_READY_TOO_BIG);
+    CHECK(ota_busy() && test_open <= 1);
+    send_from(next);
+    test_keys[0][0] = 0; // so the end is reached, and nothing is installed
+    CHECK(ota_on_end() == OTA_DONE_BAD_SIGNATURE);
+}
+
 // Last: the node then waits for its restart.
 static void a_good_image_is_installed_once(void)
 {
@@ -561,6 +581,7 @@ int main(void)
     RUN_TEST(a_slot_changed_during_the_update_ends_it);
     RUN_TEST(an_image_for_another_board_isnt_installed);
     RUN_TEST(another_request_starts_over);
+    RUN_TEST(a_refused_request_leaves_a_running_update_alone);
     RUN_TEST(a_good_image_is_installed_once);
     return test_harness_summary();
 }

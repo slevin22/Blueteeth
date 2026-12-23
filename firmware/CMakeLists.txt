@@ -166,6 +166,8 @@ set(M4_SOURCES
     src/rx_buffer.c
     src/beacon.c
     src/ota.c
+    src/ota_rules.c
+    src/storage.c
     src/fw_sign.c
     src/fw_image.c
     src/flash_bank.c
