@@ -4537,6 +4537,95 @@ mod tests {
     }
 
     #[test]
+    fn a_device_paired_again_replaces_its_bond_on_every_server() {
+        use blueteeth::tunnel::message::BondRecord;
+        const PAD: [u8; 6] = [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1];
+        let record = |key: u8| {
+            let mut bytes = vec![1, 0];
+            bytes.extend_from_slice(&PAD);
+            bytes.push(4);
+            bytes.extend_from_slice(&[key; 16]);
+            BondRecord::new(bytes).unwrap()
+        };
+        let main = Computer::new("anew-main", false);
+        let desk = Computer::new("anew-desk", false);
+        let (code, _) = main.shared().computers().open_code().unwrap();
+        desk.shared()
+            .computers()
+            .join(main.listener.local_addr(), &code)
+            .unwrap();
+        // A node on each, without bonds yet.
+        let attach = |on: &Computer, serial: &str| {
+            let (tx, rx) = mpsc::channel();
+            let shared = on.shared();
+            shared.node_attached(serial, tx);
+            shared
+                .model()
+                .node_found(serial, blueteeth::web::model::Link::Usb);
+            shared.model().node_hello(serial, [0, 12, 0], 1, 8);
+            shared.radio_hello(serial, [0, 12, 0]);
+            shared.radio_message(serial, Message::BondsEnd { count: 0 });
+            rx
+        };
+        let _main_node = attach(&main, "MAINNODE");
+        let desk_node = attach(&desk, "DESKNODE");
+        let held = |on: &Computer| {
+            let book = on.shared().bonds();
+            book.entry(&PAD).map(|e| (e.record.clone(), e.name.clone()))
+        };
+        let pair = |key: u8| {
+            main.shared()
+                .radio_message("MAINNODE", Message::BondRecord(record(key)));
+        };
+        let sent = |wanted: &[Message]| {
+            let mut got = Vec::new();
+            wait_until("the desk's node is told", || {
+                got.extend(desk_node.try_iter());
+                wanted.iter().all(|w| got.contains(w))
+            });
+        };
+
+        pair(1);
+        main.shared().bond_name(PAD, "Pro Controller");
+        sent(&[Message::BondPush(record(1))]);
+        wait_until("the desk has the name", || {
+            held(&desk) == Some((record(1), "Pro Controller".into()))
+        });
+
+        // Paired again on the main server: the desk's node gets the new
+        // bond, and drops any link made with the old one.
+        pair(2);
+        sent(&[
+            Message::BondPush(record(2)),
+            Message::DevDrop { address: PAD },
+        ]);
+        // A name heard since goes to the desk too, and both then agree.
+        main.shared().bond_name(PAD, "Pro Controller 2");
+        let new = Some((record(2), "Pro Controller 2".to_owned()));
+        wait_until("both agree", || held(&main) == new && held(&desk) == new);
+        thread::sleep(Duration::from_millis(2500));
+        assert_eq!((held(&main), held(&desk)), (new.clone(), new));
+
+        // Forgotten on the desk while a node of its own is away, then paired
+        // again on the main server.
+        desk.shared().node_detached("DESKNODE");
+        desk.shared().forget_device(PAD, false);
+        wait_until("forgotten on both", || held(&main).is_none());
+        pair(3);
+        wait_until("paired on both", || {
+            held(&desk).is_some_and(|(r, _)| r == record(3))
+        });
+        assert!(!desk.shared().bonds().forgetting(&PAD));
+        assert!(!main.shared().bonds().forgetting(&PAD));
+        let back = attach(&desk, "DESKNODE");
+        let told: Vec<Message> = back.try_iter().collect();
+        assert!(told.contains(&Message::BondPush(record(3))));
+        assert!(!told.contains(&Message::BondDelete { address: PAD }));
+        main.close();
+        desk.close();
+    }
+
+    #[test]
     fn a_server_leaves_the_cluster() {
         use blueteeth::computers::cluster::SlotUse;
         let main = Computer::new("lvmain", false);

@@ -585,6 +585,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
             return;
         };
         let mut book = shared.bonds();
+        let replaced;
         let outcome = match bond {
             None => {
                 if book.entry(&bytes).is_none() {
@@ -610,7 +611,11 @@ impl computers::sharing::SettingsIo for SharedSettings {
                     return;
                 };
                 let name = bond.get("name").and_then(Value::as_str).unwrap_or("");
-                let (outcome, what) = book.import(record, name);
+                let (mut outcome, what) = book.import(record, name);
+                // The cluster's name, even for a bond held already: kept, this
+                // server's would go back into the shared table each second.
+                outcome.changed |= book.set_name(bytes, name);
+                replaced = what == Imported::Replaced;
                 if what != Imported::Same {
                     info!("sharing: {address} paired on another computer; copying it to the nodes");
                 }
@@ -618,6 +623,11 @@ impl computers::sharing::SettingsIo for SharedSettings {
             }
         };
         shared.apply_bonds(&book, outcome);
+        drop(book);
+        if replaced {
+            // Links made with its old pairing end; it's connected elsewhere.
+            shared.drop_old_links(&bytes, None);
+        }
     }
 
     fn read_identity(&self) -> Option<String> {

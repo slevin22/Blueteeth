@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info};
 use serde_json::{json, Value};
 
-use super::model::{address_text, Model};
+use super::model::{address_text, Link, Model};
 use super::pairing::{parse, Refused};
 use super::Shared;
 use crate::tunnel::message::Message;
@@ -190,6 +190,26 @@ impl Shared {
         sent
     }
 
+    /// A device was paired again, so links it still has with its old pairing
+    /// end: every node but `keep` (the one that paired it) is asked to drop
+    /// it. All are asked, since the device may already be shown on `keep`; one
+    /// it isn't connected to only says so.
+    pub fn drop_old_links(&self, address: &[u8; 6], keep: Option<&str>) {
+        let nodes: Vec<String> = {
+            let model = self.model();
+            model
+                .nodes
+                .iter()
+                .filter(|n| n.plugged_in && n.link != Link::Computer && can_drop(n.firmware))
+                .map(|n| n.serial.clone())
+                .filter(|serial| Some(serial.as_str()) != keep)
+                .collect()
+        };
+        for node in nodes {
+            self.send_to_node(&node, Message::DevDrop { address: *address });
+        }
+    }
+
     /// A device disconnected: whether the window asked for it ("Reconnect
     /// Bluetooth" in the last few seconds), so it's held for the grace
     /// period whatever the reason.
@@ -228,7 +248,7 @@ impl Shared {
         match status {
             0 => debug!("node {node}: dropped {text}'s link; it should connect again"),
             1 => {
-                info!("node {node}: {text} wasn't connected there, so nothing was dropped");
+                debug!("node {node}: {text} wasn't connected there, so nothing was dropped");
                 if let Some(dropping) = self.reconnects().drops.get_mut(address) {
                     *dropping = Dropping {
                         phase: DropPhase::NotConnected,

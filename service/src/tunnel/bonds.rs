@@ -10,7 +10,8 @@
 //!   kept and copied to the other nodes; at `BONDS_END`, records the node
 //!   lacks are pushed to it (`BOND_PUSH`);
 //! - after a pairing (the node's `BOND_RECORD` sent unasked), keeps the new
-//!   record and pushes it to every other connected node;
+//!   record and pushes it to every other connected node; after one that
+//!   didn't work, gives the node back the record it dropped to try;
 //! - on Forget, drops the record and sends `BOND_DELETE` to every node, now
 //!   or when it next connects. Until each node has answered, the address is
 //!   on a pending list so a node's `BONDS_GET` can't bring it back.
@@ -170,6 +171,21 @@ fn cut(text: &str, limit: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// `name` trimmed, or nothing if it's only an address standing in for one.
+fn real_name(name: &str) -> &str {
+    let name = name.trim();
+    let address = name.len() == 17
+        && name.split(':').count() == 6
+        && name
+            .split(':')
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    if address {
+        ""
+    } else {
+        name
+    }
 }
 
 fn put_text(out: &mut Vec<u8>, text: &str) {
@@ -386,6 +402,39 @@ impl BondBook {
         outcome
     }
 
+    /// Whether `node` is still answering `BONDS_GET`.
+    #[must_use]
+    pub fn listing(&self, node: &str) -> bool {
+        self.listing.contains_key(node)
+    }
+
+    /// A pairing on `node` made `record`: it replaces any bond the device had
+    /// and any forget still to be sent, even while the node is listing.
+    pub fn paired(&mut self, node: &str, record: BondRecord) -> Outcome {
+        let address = record.address();
+        let listed = self.listing.remove(node);
+        let outcome = self.record(node, record);
+        if let Some(mut listed) = listed {
+            listed.insert(address);
+            self.listing.insert(node.to_owned(), listed);
+        }
+        outcome
+    }
+
+    /// `node` lost its bond for `address` to a pairing that didn't work: it's
+    /// pushed the master copy's, if there is one.
+    pub fn give_back(&mut self, node: &str, address: &Address) -> Outcome {
+        let mut outcome = Outcome::default();
+        if !self.online.contains(node) {
+            return outcome; // its next sync does it
+        }
+        if let Some(entry) = self.entries.get_mut(address) {
+            outcome.changed = entry.on.remove(node);
+            outcome.sends.push(push(node, &entry.record));
+        }
+        outcome
+    }
+
     /// A node finished answering `BONDS_GET`: pushes it every record it
     /// didn't list.
     pub fn end(&mut self, node: &str) -> Outcome {
@@ -476,7 +525,7 @@ impl BondBook {
             changed: self.deleting.remove(&address).is_some(),
             ..Outcome::default()
         };
-        let name = cut(name.trim(), MAX_NAME).to_owned();
+        let name = cut(real_name(name), MAX_NAME).to_owned();
         let what = match self.entries.get_mut(&address) {
             Some(entry) if entry.record == record => {
                 if entry.name.is_empty() && !name.is_empty() {
@@ -514,10 +563,11 @@ impl BondBook {
         (outcome, what)
     }
 
-    /// Notes a device's name (from a scan or when it connects). Returns
-    /// whether it changed.
+    /// Notes a device's name (from a scan or when it connects); no name, or an
+    /// address standing in for one, leaves it as it was. Returns whether it
+    /// changed.
     pub fn set_name(&mut self, address: Address, name: &str) -> bool {
-        let name = cut(name.trim(), MAX_NAME);
+        let name = cut(real_name(name), MAX_NAME);
         match self.entries.get_mut(&address) {
             Some(entry) if !name.is_empty() && entry.name != name => {
                 entry.name = name.to_owned();
@@ -774,6 +824,31 @@ mod tests {
         let back = sync(&mut book, "B", &[record(PAD, 1)]);
         assert_eq!(pushes(&back[1]), vec![("B".into(), PAD)]);
         assert_eq!(pushes(&back[2]), vec![("B".into(), KEYBOARD)]);
+    }
+
+    #[test]
+    fn an_address_never_stands_in_for_a_name() {
+        let mut book = BondBook::default();
+        sync(&mut book, "A", &[record(PAD, 1)]);
+        assert!(!book.set_name(PAD, "98:B6:E9:01:02:7C"));
+        assert!(book.set_name(PAD, "Pro Controller"));
+        assert!(!book.set_name(PAD, "98:b6:e9:01:02:7c"));
+        book.import(record(PAD, 2), "98:B6:E9:01:02:7C");
+        assert_eq!(book.entry(&PAD).unwrap().name, "Pro Controller");
+    }
+
+    #[test]
+    fn a_pairing_made_while_the_node_lists_its_bonds_beats_a_waiting_forget() {
+        let mut book = BondBook::default();
+        sync(&mut book, "A", &[record(PAD, 1)]);
+        book.forget(PAD);
+        book.node_gone("A");
+        book.node_connected("A");
+        let paired = book.paired("A", record(PAD, 2));
+        assert!(deletes(&paired).is_empty());
+        assert!(!book.forgetting(&PAD));
+        assert_eq!(book.entry(&PAD).unwrap().record, record(PAD, 2));
+        assert!(pushes(&book.end("A")).is_empty(), "A has it");
     }
 
     #[test]

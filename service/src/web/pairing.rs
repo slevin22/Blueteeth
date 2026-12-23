@@ -59,9 +59,17 @@ pub const QUIET_LIGHT_FIRMWARE: [u8; 3] = [0, 11, 18];
 /// A scan with no `SCAN_DONE` this long after its time is over.
 const SCAN_GRACE: Duration = Duration::from_secs(5);
 
-/// A pairing with no `PAIR_RESULT` this long is given up on (the node's own
-/// limit is 30 s, 60 s while a prompt waits).
+/// A pairing with no `PAIR_RESULT` this long after it started, or after its
+/// last prompt or answer, is over: the node's own limit counts from the same
+/// moments (30 s, 60 s while a prompt waits).
 const PAIR_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// `PAIR_RESULT` status: paired.
+const PAIRED: u8 = 0;
+
+/// `PAIR_RESULT` status: the node is still pairing something, this device
+/// perhaps.
+const PAIR_BUSY: u8 = 4;
 
 /// A signal older than this doesn't count for choosing the node that pairs.
 const SIGNAL_FRESH: Duration = Duration::from_secs(30);
@@ -122,6 +130,8 @@ struct PairJob {
     name: String,
     kind: &'static str,
     started: Instant,
+    /// What [`PAIR_TIMEOUT`] counts from.
+    limit_from: Instant,
     step: u8,
     /// The prompt waiting: kind and passkey.
     prompt: Option<(u8, u32)>,
@@ -419,6 +429,13 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
     })
 }
 
+impl PairJob {
+    /// Whether the node is still pairing: no result, and not given up on.
+    fn running(&self, now: Instant) -> bool {
+        self.result.is_none() && now.saturating_duration_since(self.limit_from) < PAIR_TIMEOUT
+    }
+}
+
 impl Found {
     fn from_result(result: &ScanResult) -> Self {
         Self {
@@ -612,9 +629,7 @@ impl Radio {
     /// Whether a pairing is under way (no result yet, not given up on).
     #[must_use]
     pub fn pairing(&self, now: Instant) -> bool {
-        self.pair.as_ref().is_some_and(|j| {
-            j.result.is_none() && now.saturating_duration_since(j.started) < PAIR_TIMEOUT
-        })
+        self.pair.as_ref().is_some_and(|j| j.running(now))
     }
 
     /// What `PAIR` to send for a device the scan found, and to which node:
@@ -666,6 +681,7 @@ impl Radio {
             },
             kind: found.kind(),
             started: now,
+            limit_from: now,
             step: 0,
             prompt: None,
             result: None,
@@ -691,13 +707,22 @@ impl Radio {
     }
 
     /// `PAIR_PROMPT`.
-    pub fn pair_prompt(&mut self, serial: &str, address: &Address, kind: u8, passkey: u32) {
+    pub fn pair_prompt(
+        &mut self,
+        serial: &str,
+        address: &Address,
+        kind: u8,
+        passkey: u32,
+        now: Instant,
+    ) {
         if let Some(job) = self.job_for(serial, address) {
             job.prompt = Some((kind, passkey));
+            job.limit_from = now;
         }
     }
 
-    /// `PAIR_RESULT`. Returns the device's name if it paired.
+    /// `PAIR_RESULT`. Returns the device's name if it paired and has one (not
+    /// the address that stands in for it).
     pub fn pair_result(&mut self, serial: &str, address: &Address, status: u8) -> Option<String> {
         let job = self.job_for(serial, address)?;
         job.result = Some(pair_result_text(status));
@@ -705,7 +730,19 @@ impl Radio {
         if status == 0 {
             job.step = 4;
         }
-        (status == 0).then(|| job.name.clone())
+        (status == 0 && job.name != address_text(&job.address)).then(|| job.name.clone())
+    }
+
+    /// Gives up on a pairing whose node never said how it ended. Returns the
+    /// node and the device.
+    pub fn expire_pair(&mut self, now: Instant) -> Option<(String, Address)> {
+        let job = self
+            .pair
+            .as_mut()
+            .filter(|j| j.result.is_none() && !j.running(now))?;
+        job.result = Some("timed_out");
+        job.prompt = None;
+        Some((job.node.clone(), job.address))
     }
 
     /// Whether the last pairing from the window is of `address`, and runs or
@@ -726,6 +763,7 @@ impl Radio {
         &mut self,
         answer: &str,
         passkey: Option<u32>,
+        now: Instant,
     ) -> Result<(String, Message), Refused> {
         let Some(job) = self.pair.as_mut().filter(|j| j.result.is_none()) else {
             return Err(refused(409, "No pairing is waiting for an answer"));
@@ -751,6 +789,7 @@ impl Radio {
             }
         };
         job.prompt = None;
+        job.limit_from = now;
         Ok((
             job.node.clone(),
             Message::PairInput {
@@ -772,19 +811,41 @@ impl Radio {
             self.pair = None;
             return Ok(None);
         }
-        self.pair_input("reject", None).map(Some)
+        self.pair_input("reject", None, now).map(Some)
     }
 
-    /// A node sent a bond: if it's the node pairing now (or just paired),
-    /// notes the bond's address (an LE device's identity address may differ
-    /// from the one paired) and returns the device's name.
+    /// A node sent a bond it wasn't asked for: if it's the node pairing now
+    /// (or just paired), and the first bond since, notes the bond's address (an
+    /// LE device's identity address may differ from the one paired) and returns
+    /// the device's name.
     pub fn bonded(&mut self, serial: &str, address: Address) -> Option<String> {
-        let job = self
-            .pair
-            .as_mut()
-            .filter(|j| j.node == serial && matches!(j.result, None | Some("paired")))?;
+        let job = self.pair.as_mut().filter(|j| {
+            j.node == serial
+                && matches!(j.result, None | Some("paired"))
+                && j.bond.is_none_or(|bond| bond == address)
+        })?;
         job.bond = Some(address);
         Some(job.name.clone()).filter(|n| *n != address_text(&job.address))
+    }
+
+    /// A device was forgotten: what the scan heard of its pairing is over.
+    pub fn forgotten(&mut self, address: &Address) {
+        let found = self.scan.as_mut().and_then(|s| s.found.get_mut(address));
+        for heard in found.into_iter().flat_map(|f| f.heard.values_mut()) {
+            heard.paired_here = false;
+        }
+    }
+
+    /// Whether a bond for `address` from `serial` is the one its pairing has
+    /// just made, rather than one of those it lists.
+    #[must_use]
+    pub fn just_paired(&self, serial: &str, address: &Address) -> bool {
+        self.pair.as_ref().is_some_and(|j| {
+            j.node == serial
+                && j.address == *address
+                && j.result == Some("paired")
+                && j.bond.is_none()
+        })
     }
 
     /// A device's name as the pairing or the scan heard it, if any.
@@ -956,6 +1017,7 @@ impl Radio {
             },
             kind: ask.kind,
             started: now,
+            limit_from: now,
             step: 0,
             prompt: None,
             result: None,
@@ -994,10 +1056,10 @@ impl Radio {
     /// The pairing running now, if any: its node and the device's
     /// addresses (as asked, and its bond's once the node sent it).
     #[must_use]
-    pub fn pairing_now(&self) -> Option<(String, Address, Option<Address>)> {
+    pub fn pairing_now(&self, now: Instant) -> Option<(String, Address, Option<Address>)> {
         self.pair
             .as_ref()
-            .filter(|job| job.result.is_none())
+            .filter(|job| job.running(now))
             .map(|job| (job.node.clone(), job.address, job.bond))
     }
 
@@ -1120,7 +1182,9 @@ impl Radio {
                             "class_of_device": f.class_of_device,
                             "appearance": f.appearance,
                             "pairing_mode": f.pairing_mode,
-                            "known": book.entry(address).is_some(),
+                            "known": book.entry(address).is_some()
+                                || (!book.forgetting(address)
+                                    && f.heard.values().any(|h| h.paired_here)),
                             "best": best,
                             "signals": signals,
                         }),
@@ -1142,8 +1206,7 @@ impl Radio {
             })
         });
         let pair = self.pair.as_ref().map(|job| {
-            let timed_out =
-                job.result.is_none() && now.saturating_duration_since(job.started) >= PAIR_TIMEOUT;
+            let timed_out = job.result.is_none() && !job.running(now);
             let bonded = job.bond.unwrap_or(job.address);
             let entry = book.entry(&bonded);
             let on = entry.map_or(0, |e| e.on.len());
@@ -1257,7 +1320,7 @@ impl Shared {
         // A node pairing a device again isn't sent its old pairing meanwhile
         // (it would pair with the old keys): the new one replaces it. Locks:
         // the bonds, then the radio, as elsewhere.
-        let pairing = self.radio().pairing_now();
+        let pairing = self.radio().pairing_now(Instant::now());
         let outputs = self.outputs();
         for (node, message) in outcome.sends {
             if let (Some((on, asked, bond)), Message::BondPush(record)) = (&pairing, &message) {
@@ -1359,7 +1422,8 @@ impl Shared {
                     address_text(&address),
                     prompt_text(kind)
                 );
-                self.radio().pair_prompt(serial, &address, kind, passkey);
+                self.radio()
+                    .pair_prompt(serial, &address, kind, passkey, now);
             }
             Message::PairResult { address, status } => {
                 info!(
@@ -1367,27 +1431,43 @@ impl Shared {
                     address_text(&address),
                     pair_result_text(status)
                 );
-                if let Some(name) = self.radio().pair_result(serial, &address, status) {
+                // Out of the `if let`, or the radio would stay locked in it.
+                let name = self.radio().pair_result(serial, &address, status);
+                if let Some(name) = name {
                     self.bond_name(address, &name);
+                }
+                if !matches!(status, PAIRED | PAIR_BUSY) {
+                    self.give_bond_back(serial, address);
                 }
                 self.identity_pair_ended(serial);
             }
             Message::BondRecord(record) => {
                 let address = record.address();
                 let mut book = self.bonds();
-                let had = book.entry(&address).is_some();
-                let mut outcome = book.record(serial, record);
+                let old = book.entry(&address).map(|e| e.record.clone());
+                let paired = self.radio().just_paired(serial, &address);
+                let listed = book.listing(serial) && !paired;
+                let mut outcome = if listed {
+                    book.record(serial, record)
+                } else {
+                    book.paired(serial, record)
+                };
                 let name = {
                     let mut radio = self.radio();
-                    radio
-                        .bonded(serial, address)
-                        .or_else(|| radio.name_for(&address))
+                    let paired = if listed {
+                        None
+                    } else {
+                        radio.bonded(serial, address)
+                    };
+                    paired.or_else(|| radio.name_for(&address))
                 };
                 if let Some(name) = name {
                     outcome.changed |= book.set_name(address, &name);
                 }
-                let paired_again = outcome.changed && !had;
-                if paired_again {
+                let added = outcome.changed && old.is_none();
+                let replaced =
+                    old.is_some_and(|old| book.entry(&address).is_some_and(|e| e.record != old));
+                if added {
                     info!(
                         "node {serial}: bond for {} kept in the master copy",
                         address_text(&address)
@@ -1406,8 +1486,11 @@ impl Shared {
                 }
                 self.apply_bonds(&book, outcome);
                 drop(book); // the settings lock is taken alone
-                if paired_again {
+                if added {
                     self.restore_after_pairing(&address);
+                }
+                if replaced {
+                    self.drop_old_links(&address, Some(serial));
                 }
             }
             Message::BondsEnd { count } => {
@@ -1480,6 +1563,28 @@ impl Shared {
             }
         }
         None
+    }
+
+    /// A pairing on `serial` didn't work: the node dropped its own bond as the
+    /// device answered, so it's given the one that still counts, if there is
+    /// one.
+    fn give_bond_back(&self, serial: &str, address: Address) {
+        let mut book = self.bonds();
+        let outcome = book.give_back(serial, &address);
+        self.apply_bonds(&book, outcome);
+    }
+
+    /// A pairing whose node never said how it ended is given up on. The room
+    /// chooser's thread calls this about once a second.
+    pub fn pairing_tick(&self, now: Instant) {
+        let expired = self.radio().expire_pair(now);
+        if let Some((node, address)) = expired {
+            info!(
+                "node {node}: pairing {}: no answer; given up",
+                address_text(&address)
+            );
+            self.give_bond_back(&node, address);
+        }
     }
 
     /// Connected nodes that pair, by serial.
@@ -1625,11 +1730,11 @@ impl Shared {
             }
         }
         if sent.is_empty() {
-            let text = if skipped.is_empty() {
-                "No node is connected. Plug one in by USB or connect it over Wi-Fi"
-            } else {
-                NEEDS_FIRMWARE
-            };
+            let text = skipped
+                .first()
+                .and_then(|s: &Value| s["why"].as_str())
+                .unwrap_or("No node is connected. Plug one in by USB or connect it over Wi-Fi")
+                .to_owned();
             return Err(refused(409, text));
         }
         sent.sort();
@@ -1701,7 +1806,8 @@ impl Shared {
         }
         // The pairing node stops its own scan; the others stop too, so the
         // radio is quiet and the list holds still.
-        for other in self.radio().scanning_nodes() {
+        let scanning = self.radio().scanning_nodes();
+        for other in scanning {
             if other != node {
                 self.send_to_node(&other, Message::ScanStop);
             }
@@ -1733,7 +1839,7 @@ impl Shared {
             }
             return Ok(json!({ "refused": true }));
         }
-        let (node, message) = self.radio().pair_input(answer, passkey)?;
+        let (node, message) = self.radio().pair_input(answer, passkey, Instant::now())?;
         if !self.send_to_node(&node, message) {
             return Err(refused(409, "The node has just gone"));
         }
@@ -1764,6 +1870,7 @@ impl Shared {
             let (outcome, later) = book.forget(address);
             let now = outcome.sends.len();
             self.apply_bonds(&book, outcome);
+            self.radio().forgotten(&address);
             (now, later)
         };
         {
@@ -2150,9 +2257,13 @@ pub fn parse(text: Option<&str>) -> Option<Address> {
 // =============================================================================
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)] // tests fail loudly by design
+#[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use crate::tunnel::message::{BondRecord, DevConnected};
+    use crate::web::logs::LogRing;
+    use std::sync::{mpsc, Arc};
+    use std::thread;
 
     const PAD: Address = [0x98, 0xB6, 0xE9, 0x01, 0x02, 0x7C];
 
@@ -2262,10 +2373,13 @@ mod tests {
         radio
             .start_pair(PAD, Some("A"), &none, &|_| true, now)
             .unwrap();
-        assert!(radio.pair_input("accept", None).is_err(), "no prompt yet");
+        assert!(
+            radio.pair_input("accept", None, now).is_err(),
+            "no prompt yet"
+        );
 
         radio.pair_progress("A", &PAD, 2);
-        radio.pair_prompt("A", &PAD, 3, 0);
+        radio.pair_prompt("A", &PAD, 3, 0, now);
         let book = BondBook::default();
         let json = radio.json(&book, &none, now);
         assert_eq!(json["pair"]["step"], 2);
@@ -2273,15 +2387,18 @@ mod tests {
             json["pair"]["prompt"],
             json!({"kind": "enter", "passkey": null})
         );
-        assert_eq!(radio.pair_input("accept", None).unwrap_err().status, 400);
+        assert_eq!(
+            radio.pair_input("accept", None, now).unwrap_err().status,
+            400
+        );
         assert_eq!(
             radio
-                .pair_input("passkey", Some(1_000_000))
+                .pair_input("passkey", Some(1_000_000), now)
                 .unwrap_err()
                 .status,
             400
         );
-        let (node, input) = radio.pair_input("passkey", Some(123_456)).unwrap();
+        let (node, input) = radio.pair_input("passkey", Some(123_456), now).unwrap();
         assert_eq!(node, "A");
         assert_eq!(
             input,
@@ -2291,7 +2408,7 @@ mod tests {
                 passkey: 123_456
             }
         );
-        radio.pair_prompt("A", &PAD, 2, 654_321);
+        radio.pair_prompt("A", &PAD, 2, 654_321, now);
         let json = radio.json(&book, &none, now);
         assert_eq!(
             json["pair"]["prompt"],
@@ -2653,7 +2770,7 @@ mod tests {
         radio
             .start_pair(PAD, Some("A"), &|_| 0, &|_| true, now)
             .unwrap();
-        let (_, cancel) = radio.pair_input("reject", None).unwrap();
+        let (_, cancel) = radio.pair_input("reject", None, now).unwrap();
         assert_eq!(
             cancel,
             Message::PairInput {
@@ -2670,6 +2787,428 @@ mod tests {
         assert_eq!(json["pair"]["device"], "C0:11:22:33:44:55");
         assert_eq!(json["pair"]["address"], "98:B6:E9:01:02:7C");
         assert_eq!(json["pair"]["no_bond"], false);
+    }
+
+    // ---------- pairing a paired device again ----------
+
+    const HELD: &str = "98:B6:E9:01:02:7C";
+
+    /// A bond of `transport` for [`PAD`], told apart by `key`.
+    fn bond(transport: Transport, key: u8) -> BondRecord {
+        let le = transport == Transport::Le;
+        let mut bytes = vec![if le { 2 } else { 1 }, 0];
+        bytes.extend_from_slice(&PAD);
+        if le {
+            bytes.extend_from_slice(&[key; 42]);
+            bytes.extend_from_slice(&[16, 1, 0, 1]);
+        } else {
+            bytes.push(4);
+            bytes.extend_from_slice(&[key; 16]);
+        }
+        BondRecord::new(bytes).unwrap()
+    }
+
+    /// The service with nodes attached, as their threads attach them.
+    struct Bench {
+        shared: Arc<Shared>,
+        transport: Transport,
+        nodes: BTreeMap<&'static str, mpsc::Receiver<Message>>,
+    }
+
+    impl Bench {
+        /// Nodes `A` and `B`, both holding [`PAD`]'s bond with key 1, under
+        /// the name "Pro Controller".
+        fn paired(transport: Transport) -> Self {
+            let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+            let mut bench = Self {
+                shared: Arc::new(shared),
+                transport,
+                nodes: BTreeMap::new(),
+            };
+            for node in ["A", "B"] {
+                bench.attach(node, &[bond(transport, 1)]);
+            }
+            bench.shared.bond_name(PAD, "Pro Controller");
+            bench.take("A");
+            bench.take("B");
+            bench
+        }
+
+        /// `node` connects and lists `bonds`.
+        fn attach(&mut self, node: &'static str, bonds: &[BondRecord]) {
+            let (tx, rx) = mpsc::channel();
+            self.shared.node_attached(node, tx);
+            self.shared.model().node_found(node, Link::Usb);
+            self.shared.model().node_hello(node, [0, 12, 0], 1, 8);
+            self.shared.radio_hello(node, [0, 12, 0]);
+            for record in bonds {
+                self.says(node, Message::BondRecord(record.clone()));
+            }
+            self.says(node, Message::BondsEnd { count: 0 });
+            self.nodes.insert(node, rx);
+        }
+
+        fn detach(&mut self, node: &'static str) {
+            self.nodes.remove(node);
+            self.shared.node_detached(node);
+            self.shared.model().node_stopped(node);
+        }
+
+        fn says(&self, node: &str, message: Message) {
+            assert!(self.shared.radio_message(node, message).is_none());
+        }
+
+        /// What `node` was sent since last asked.
+        fn take(&self, node: &str) -> Vec<Message> {
+            self.nodes
+                .get(node)
+                .map_or_else(Vec::new, |rx| rx.try_iter().collect())
+        }
+
+        /// The bonds among what `node` was sent.
+        fn pushed(&self, node: &str) -> Vec<BondRecord> {
+            self.take(node)
+                .into_iter()
+                .filter_map(|m| match m {
+                    Message::BondPush(record) => Some(record),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Looks for devices, hears the pad as `name` on A, and starts
+        /// pairing it there.
+        fn start(&self, name: &str) {
+            self.shared.start_scan(None, None).unwrap();
+            let mut heard = heard(-50, 2, name);
+            heard.transport = self.transport;
+            self.says("A", Message::ScanResult(heard));
+            self.shared.start_pair(PAD, Some("A")).unwrap();
+            self.take("A");
+            self.take("B");
+        }
+
+        fn result(&self, status: u8) {
+            self.says(
+                "A",
+                Message::PairResult {
+                    address: PAD,
+                    status,
+                },
+            );
+        }
+
+        /// The pairing on A works, making the bond with `key`.
+        fn finish(&self, key: u8) {
+            self.result(0);
+            self.says("A", Message::BondRecord(bond(self.transport, key)));
+        }
+
+        fn connect(&self, node: &str, dev: u8) {
+            let device = DevConnected {
+                dev,
+                transport: self.transport,
+                address_type: 0,
+                address: PAD,
+                id_source: crate::tunnel::message::IdSource::UsbIf,
+                vendor_id: 0x057E,
+                product_id: 0x2009,
+                version: 1,
+                name: "Pro Controller".into(),
+                descriptor: Vec::new(),
+            };
+            self.shared.model().device_connected(
+                node,
+                &crate::web::model::Presented {
+                    dev: &device,
+                    family: "Switch Pro Controller",
+                    busid: "1-1",
+                },
+            );
+        }
+
+        fn master(&self) -> (BondRecord, String) {
+            let book = self.shared.bonds();
+            let entry = book.entry(&PAD).unwrap();
+            (entry.record.clone(), entry.name.clone())
+        }
+
+        fn state(&self) -> Value {
+            let config = self.shared.config();
+            let now = Instant::now();
+            let mut state = self.shared.model().state_json(&config, &json!({}), now);
+            self.shared.decorate_state(&mut state, &config, now);
+            state
+        }
+    }
+
+    const BOTH: [Transport; 2] = [Transport::Classic, Transport::Le];
+
+    #[test]
+    fn a_device_paired_again_has_its_new_bond_on_every_node() {
+        for transport in BOTH {
+            let mut bench = Bench::paired(transport);
+            bench.attach("C", &[bond(transport, 1)]);
+            bench.detach("C");
+            bench.start("Pro Controller");
+            bench.finish(2);
+            assert_eq!(bench.master().0, bond(transport, 2));
+            assert_eq!(bench.pushed("B"), vec![bond(transport, 2)]);
+            bench.says(
+                "B",
+                Message::BondPushed {
+                    address: PAD,
+                    status: 0,
+                },
+            );
+            // C was away and lists the old one: it gets the new one.
+            bench.attach("C", &[bond(transport, 1)]);
+            assert_eq!(bench.pushed("C"), vec![bond(transport, 2)]);
+            // So does a node that has none, and A keeps its own.
+            bench.attach("D", &[]);
+            assert_eq!(bench.pushed("D"), vec![bond(transport, 2)]);
+            bench.detach("A");
+            bench.attach("A", &[bond(transport, 2)]);
+            assert!(bench.pushed("A").is_empty());
+            assert_eq!(bench.master().0, bond(transport, 2));
+        }
+    }
+
+    #[test]
+    fn a_scan_that_heard_no_name_leaves_a_paired_devices_name() {
+        for transport in BOTH {
+            let bench = Bench::paired(transport);
+            // On its own thread, so a lock taken twice fails the test
+            // rather than hanging it.
+            let (done, finished) = mpsc::channel();
+            thread::spawn(move || {
+                bench.start("");
+                bench.finish(2);
+                let _ = done.send(bench.master());
+            });
+            let (record, name) = finished
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the pairing's result is handled");
+            assert_eq!(record, bond(transport, 2));
+            assert_eq!(name, "Pro Controller");
+        }
+    }
+
+    #[test]
+    fn a_device_paired_again_under_another_name_takes_it() {
+        let bench = Bench::paired(Transport::Classic);
+        bench.start("Pro Controller");
+        bench.shared.bond_name(PAD, "Old Name");
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            bench.finish(2);
+            let _ = done.send(bench.master());
+        });
+        let (_, name) = finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the pairing's result is handled");
+        assert_eq!(name, "Pro Controller");
+    }
+
+    #[test]
+    fn a_device_paired_again_keeps_every_choice_the_owner_made() {
+        for transport in BOTH {
+            let bench = Bench::paired(transport);
+            let patch = json!({
+                "name": "Ana's pad", "icon": "star", "color": "#3b82f6",
+                "player": "2", "presentation": "xbox360", "joycon": "single",
+                "joycon_partner": "28:CD:C1:00:00:A1", "deadzone": 10,
+                "rumble": 50, "idle_minutes": 30, "computer": "this",
+                "handoff": "never",
+            });
+            bench.shared.patch_device(HELD, &patch, "test").unwrap();
+            let before = bench.shared.config().clone();
+            bench.start("Pro Controller");
+            bench.finish(2);
+            assert_eq!(*bench.shared.config(), before);
+        }
+    }
+
+    #[test]
+    fn a_failed_pairing_leaves_the_old_bond_and_gives_it_back_to_the_node() {
+        for transport in BOTH {
+            // Not found, timed out, refused, cancelled, another failure.
+            for status in [1, 2, 3, 6, 9] {
+                let bench = Bench::paired(transport);
+                bench.start("Pro Controller");
+                assert!(bench.pushed("A").is_empty(), "not while it pairs");
+                bench.result(status);
+                assert_eq!(bench.master().0, bond(transport, 1));
+                assert_eq!(bench.pushed("A"), vec![bond(transport, 1)], "{status}");
+                assert!(bench.pushed("B").is_empty(), "B never lost it");
+            }
+        }
+    }
+
+    #[test]
+    fn a_node_still_pairing_is_given_nothing_back() {
+        let bench = Bench::paired(Transport::Classic);
+        bench.start("Pro Controller");
+        // Busy: this device's pairing may be what it's busy with.
+        bench.result(PAIR_BUSY);
+        assert!(bench.pushed("A").is_empty());
+    }
+
+    #[test]
+    fn a_pairing_nobody_ends_is_given_up_on_after_its_last_prompt() {
+        let bench = Bench::paired(Transport::Le);
+        let start = Instant::now();
+        bench.start("Pro Controller");
+        let prompted = start + Duration::from_secs(25);
+        bench.shared.radio().pair_prompt("A", &PAD, 3, 0, prompted);
+        // The node may wait a minute for the passkey: it's still pairing.
+        bench.shared.pairing_tick(start + PAIR_TIMEOUT);
+        assert!(bench.pushed("A").is_empty());
+        bench.shared.pairing_tick(prompted + PAIR_TIMEOUT);
+        assert_eq!(bench.pushed("A"), vec![bond(Transport::Le, 1)]);
+        assert_eq!(bench.state()["pairing"]["pair"]["result"], "timed_out");
+        bench.shared.pairing_tick(prompted + PAIR_TIMEOUT * 2);
+        assert!(bench.pushed("A").is_empty(), "once");
+    }
+
+    #[test]
+    fn an_import_while_a_device_pairs_again_doesnt_send_the_old_bond() {
+        let bench = Bench::paired(Transport::Classic);
+        let sealed = {
+            let file = crate::web::backup::Pairings {
+                bonds: vec![(bond(Transport::Classic, 5), "Pro Controller".into())],
+                identity: None,
+            };
+            crate::web::backup::seal(&file.encode(), "a long passphrase").unwrap()
+        };
+        bench.start("Pro Controller");
+        bench
+            .shared
+            .import_pairings("a long passphrase", &sealed)
+            .unwrap();
+        assert!(bench.pushed("A").is_empty());
+        assert_eq!(bench.pushed("B"), vec![bond(Transport::Classic, 5)]);
+    }
+
+    #[test]
+    fn a_scan_knows_a_paired_device_until_its_forgotten() {
+        let bench = Bench::paired(Transport::Le);
+        bench.shared.start_scan(None, None).unwrap();
+        let mut result = heard(-50, 3, "");
+        result.transport = Transport::Le;
+        bench.says("A", Message::ScanResult(result.clone()));
+        // One heard under a private address: only the node can tell.
+        result.address = [0x4A, 0x11, 0x22, 0x33, 0x44, 0x55];
+        bench.says("A", Message::ScanResult(result));
+        let known = || -> Vec<bool> {
+            let state = bench.state();
+            let results = state["pairing"]["scan"]["results"].as_array().unwrap();
+            let mut all: Vec<(String, bool)> = results
+                .iter()
+                .map(|r| (r["address"].to_string(), r["known"] == true))
+                .collect();
+            all.sort();
+            all.into_iter().map(|(_, k)| k).collect()
+        };
+        assert_eq!(known(), [true, true]);
+        bench.shared.forget_device(PAD, false);
+        assert_eq!(known(), [true, false]);
+    }
+
+    #[test]
+    fn a_node_that_goes_while_pairing_gets_the_old_bond_when_its_back() {
+        for transport in BOTH {
+            let mut bench = Bench::paired(transport);
+            bench.start("Pro Controller");
+            bench.detach("A");
+            bench.attach("A", &[]);
+            assert_eq!(bench.pushed("A"), vec![bond(transport, 1)]);
+        }
+    }
+
+    #[test]
+    fn a_device_paired_again_is_dropped_by_the_node_it_was_on() {
+        for transport in BOTH {
+            let bench = Bench::paired(transport);
+            bench.connect("B", 3);
+            bench.start("Pro Controller");
+            // The new link may be announced before the pairing's result.
+            bench.connect("A", 1);
+            bench.finish(2);
+            let drop = Message::DevDrop { address: PAD };
+            assert!(bench.take("B").contains(&drop));
+            assert!(!bench.take("A").contains(&drop));
+            bench.shared.model().device_disconnected("B", 3);
+            let state = bench.state();
+            let shown = state["devices"].as_array().unwrap();
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0]["connected"], true);
+            assert_eq!(shown[0]["node"], "A");
+        }
+    }
+
+    #[test]
+    fn a_device_being_forgotten_and_paired_again_is_paired_everywhere() {
+        for transport in BOTH {
+            let mut bench = Bench::paired(transport);
+            bench.detach("B");
+            bench.shared.forget_device(PAD, false);
+            assert_eq!(bench.take("A"), vec![Message::BondDelete { address: PAD }]);
+            bench.start("Pro Controller");
+            bench.finish(2);
+            // Its answer to the forget comes after the new pairing.
+            bench.says(
+                "A",
+                Message::BondDeleted {
+                    address: PAD,
+                    status: 0,
+                },
+            );
+            assert!(!bench.shared.bonds().forgetting(&PAD));
+            bench.attach("B", &[bond(transport, 1)]);
+            let sent = bench.take("B");
+            assert!(!sent.contains(&Message::BondDelete { address: PAD }));
+            assert!(sent.contains(&Message::BondPush(bond(transport, 2))));
+            assert_eq!(bench.master().0, bond(transport, 2));
+        }
+    }
+
+    #[test]
+    fn an_unknown_device_allowed_again_keeps_its_name_and_takes_the_new_bond() {
+        let mut bench = Bench::paired(Transport::Classic);
+        bench.shared.config().settings.pairing.unknown = "ask".into();
+        bench.says("A", Message::UnknownDevice(unknown("")));
+        bench.shared.start_pair(PAD, None).unwrap();
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            bench.finish(2);
+            bench.attach("C", &[]);
+            let _ = done.send((bench.master(), bench.pushed("C")));
+        });
+        let ((record, name), pushed) = finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the pairing's result is handled");
+        assert_eq!(record, bond(Transport::Classic, 2));
+        assert_eq!(name, "Pro Controller");
+        assert_eq!(pushed, vec![record]);
+    }
+
+    #[test]
+    fn a_nodes_other_bonds_keep_their_names_when_it_syncs_after_a_pairing() {
+        let mut bench = Bench::paired(Transport::Classic);
+        let mut bytes = vec![1, 0, 0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1, 4];
+        bytes.extend_from_slice(&[7; 16]);
+        let other = BondRecord::new(bytes).unwrap();
+        bench.says("A", Message::BondRecord(other.clone()));
+        bench.shared.bond_name(other.address(), "Keyboard");
+        bench.start("Pro Controller");
+        bench.finish(2);
+        bench.detach("A");
+        bench.attach("A", &[bond(Transport::Classic, 2), other.clone()]);
+        let name = |a: &Address| bench.shared.bonds().entry(a).unwrap().name.clone();
+        assert_eq!(name(&other.address()), "Keyboard");
+        assert_eq!(name(&PAD), "Pro Controller");
+        assert_eq!(bench.state()["pairing"]["pair"]["device"], HELD);
     }
 
     #[test]

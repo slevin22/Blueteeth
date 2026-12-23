@@ -420,7 +420,7 @@ impl Shared {
                 all.changed |= outcome.changed;
                 all.sends.extend(outcome.sends);
             }
-            self.apply_imported_bonds(&book, all);
+            self.apply_bonds(&book, all);
         }
         let identity = match pairings.identity {
             None => "none",
@@ -449,24 +449,6 @@ impl Shared {
             "unchanged": unchanged,
             "identity": identity,
         }))
-    }
-
-    /// Writes `bonds.bin` if the master copy changed and sends the pushes
-    /// (as the pairing code does after a node's change).
-    fn apply_imported_bonds(&self, book: &bonds::BondBook, outcome: bonds::Outcome) {
-        if outcome.changed {
-            let path = self
-                .bond_file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(path) = path {
-                if let Err(e) = book.save(&path) {
-                    warn!("bonds: can't write {}: {e}", path.display());
-                }
-            }
-        }
-        self.send_all(outcome.sends);
     }
 
     /// Writes `identity.bin` and sends the pushes.

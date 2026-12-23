@@ -1060,6 +1060,7 @@ impl Shared {
     /// Decides what's due; returns when to look again.
     pub fn rooms_tick(&self, now: Instant) -> Option<Instant> {
         self.identity_tick(now);
+        self.pairing_tick(now);
         let rules = self.room_rules();
         let views = self.node_views();
         let (decided, gave_up, next) = {
