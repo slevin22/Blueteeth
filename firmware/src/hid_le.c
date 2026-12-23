@@ -47,11 +47,13 @@ enum {
     HID_LE_SCAN_INTERVAL = 48,
 #endif
     HID_LE_SCAN_WINDOW = 48,
-    HID_LE_SCAN_ACTIVE   = 1, // active, so scans also get names from scan responses
-    HID_LE_SCAN_FILTER   = 0, // accept all advertisements
+    HID_LE_SCAN_ACTIVE = 1, // active, so scans also get names from scan responses
+    HID_LE_SCAN_FILTER = 0, // accept all advertisements
 
     // Give up a connection attempt the device doesn't answer.
     HID_LE_CONNECT_TIMEOUT_MS = 10000,
+    // A cancelled attempt ends with an event; without one it's taken as ended.
+    HID_LE_CANCEL_TIMEOUT_MS = 1000,
 
     // GET_REPORT: Report characteristics remembered per link, and the
     // largest report read (an attribute's longest value, Core 5.3, Vol 3,
@@ -124,6 +126,10 @@ static hid_le_link_t                          hid_le_links[HID_LE_MAX_LINKS];
 static bool                                   hid_le_radio_working;
 static bool                                   hid_le_connecting;
 static bool                                   hid_le_connecting_switch2;
+// An attempt was cancelled and its end hasn't come yet. BTstack takes a new
+// one at once, but then never sends the cancel, or forgets to clear the old
+// one away, and refuses that device from then on.
+static bool                                   hid_le_cancelling;
 static bd_addr_t                              hid_le_connecting_address;
 // `pair` is waiting for this device's connection: its old bond goes when the link is up, so an attempt that never
 // connects (or is refused) leaves the bond as it was. Cleared whenever the attempt ends.
@@ -197,6 +203,7 @@ static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_t
 }
 
 static void hid_le_hid_started(hci_con_handle_t handle);
+static void hid_le_on_connect_timeout(btstack_timer_source_t *timer);
 static void hid_le_read_name(hid_le_link_t *link);
 
 // =============================================================================
@@ -214,7 +221,7 @@ static void hid_le_start_scan(void)
 static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bool switch2,
                               const char *why)
 {
-    if (hid_le_connecting) {
+    if (hid_le_connecting || hid_le_cancelling) {
         printf("[le] busy connecting to %s; try again shortly\n",
                bd_addr_to_str(hid_le_connecting_address));
         return ERROR_CODE_COMMAND_DISALLOWED;
@@ -248,26 +255,48 @@ static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bo
 #else
     btstack_run_loop_set_timer(&hid_le_connect_timer, HID_LE_CONNECT_TIMEOUT_MS);
 #endif
+    btstack_run_loop_set_timer_handler(&hid_le_connect_timer, &hid_le_on_connect_timeout);
     btstack_run_loop_add_timer(&hid_le_connect_timer);
     printf("[le] %s %s...\n", why, bd_addr_to_str(target));
     return ERROR_CODE_SUCCESS;
+}
+
+// The cancelled attempt has ended: another may start.
+static void hid_le_cancel_ended(void)
+{
+    btstack_run_loop_remove_timer(&hid_le_connect_timer);
+    hid_le_cancelling = false;
+}
+
+static void hid_le_on_cancel_timeout(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    hid_le_cancel_ended();
+    room_le_idle();
+}
+
+// Ends the attempt under way. A connection that completes anyway is still
+// handled.
+static void hid_le_cancel(void)
+{
+    btstack_run_loop_remove_timer(&hid_le_connect_timer);
+    hid_le_connecting = false;
+    hid_le_fresh      = false;
+    hid_le_cancelling = true;
+    btstack_run_loop_set_timer_handler(&hid_le_connect_timer, &hid_le_on_cancel_timeout);
+    btstack_run_loop_set_timer(&hid_le_connect_timer, HID_LE_CANCEL_TIMEOUT_MS);
+    btstack_run_loop_add_timer(&hid_le_connect_timer);
+    gap_connect_cancel(); // its end may come from inside this call
+    hid_le_start_scan();
 }
 
 static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
 {
     (void)timer;
     printf("[le] %s didn't answer; cancelling\n", bd_addr_to_str(hid_le_connecting_address));
-    // A cancel doesn't always produce a connection-complete event, so the
-    // state is cleared here rather than waited for; otherwise every later
-    // `pair` finds us still busy. A connection that completes anyway is
-    // still handled.
-    gap_connect_cancel();
-    hid_le_connecting = false;
-    hid_le_fresh      = false;
-    hid_le_start_scan();
+    hid_le_cancel();
     pairing_failed(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT); // didn't answer
     room_le_connect_result(hid_le_connecting_address, ERROR_CODE_PAGE_TIMEOUT);
-    room_le_idle();
 }
 
 // Connects to a device this node may take by itself (first come): not over
@@ -275,8 +304,13 @@ static void hid_le_on_connect_timeout(btstack_timer_source_t *timer)
 static void hid_le_connect_own(uint8_t address_type, const uint8_t address[6],
                                const uint8_t identity[6], bool switch2, const char *why)
 {
-    if (hid_le_connecting || !node_settings_device_allowed() ||
+    if (hid_le_connecting || hid_le_cancelling || !node_settings_device_allowed() ||
         room_refusing(TUNNEL_TRANSPORT_LE, identity)) {
+        return;
+    }
+    // Being paired: only the pairing connects to it, or its old bond would
+    // be used.
+    if (pairing_expects(address) || pairing_expects(identity)) {
         return;
     }
 #if BLUETEETH_PC
@@ -363,6 +397,17 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     sm_address_resolution_lookup(address_type, address);
 }
 
+// Whether the connected device is the one `pair` named: by its address, or by its bond if the radio
+// gave its identity for a private address.
+static bool hid_le_is_fresh(uint8_t address_type, const uint8_t address[6])
+{
+    if (memcmp(address, hid_le_fresh_address, BD_ADDR_LEN) == 0) {
+        return true;
+    }
+    int bond = bonds_le_lookup(address_type, address);
+    return bond >= 0 && bond == bonds_le_lookup(hid_le_fresh_type, hid_le_fresh_address);
+}
+
 static void hid_le_on_connection_complete(const uint8_t *packet)
 {
 #if BLUETEETH_PC
@@ -377,12 +422,18 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
         hid_le_connecting_switch2 = false;
     }
 #endif
+    uint8_t status = gap_subevent_le_connection_complete_get_status(packet);
+    if (hid_le_cancelling) {
+        hid_le_cancel_ended();
+        if (status != ERROR_CODE_SUCCESS) {
+            return; // the cancel's end; whoever asked was told then. room_tick starts the next
+        }
+    }
     btstack_run_loop_remove_timer(&hid_le_connect_timer);
     hid_le_connecting = false;
     bool    fresh     = hid_le_fresh;
     hid_le_fresh      = false; // this attempt's connection is over, one way or the other
 
-    uint8_t status = gap_subevent_le_connection_complete_get_status(packet);
     if (status != ERROR_CODE_SUCCESS) {
         printf("[le] connection failed (status 0x%02x)\n", status);
         hid_le_start_scan();
@@ -419,16 +470,39 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
         pairing_secured(address);
         switch2_connected(handle, link->address_type, address);
     } else if (link != NULL) {
-        if (fresh && memcmp(address, hid_le_fresh_address, BD_ADDR_LEN) == 0) {
-            // A fresh pairing was asked for: the old bond goes now that this device's link is up, so that it can't
-            // be used to encrypt (a device in pairing mode has usually forgotten us).
-            bonds_le_forget(hid_le_fresh_type, address);
+        if (fresh &&
+            hid_le_is_fresh(gap_subevent_le_connection_complete_get_peer_address_type(packet),
+                            address)) {
+            // A fresh pairing was asked for: the old bond goes now that this device's link is up,
+            // so that it can't be used to encrypt (a device in pairing mode has usually forgotten
+            // us). The device may have used a private address: its bond is under its identity.
+            bonds_le_forget_device(hid_le_fresh_type, hid_le_fresh_address);
         }
         // Encrypts with stored keys if bonded, otherwise starts pairing.
         sm_request_pairing(handle);
     }
     hid_le_start_scan();
     room_le_idle();
+}
+
+// A link this node can't use: its keys are refused, or its HID service can't
+// be read. BTstack keeps such a link up, and the device neither works nor
+// advertises while it has it, so it's dropped. Then it is left alone for a
+// while, so it can go to another node, unless a pairing was under way, which
+// has its own answer.
+static void hid_le_drop(hid_le_link_t *link, uint8_t status)
+{
+    hci_con_handle_t        handle = link->handle;
+    const hci_connection_t *acl    = hci_connection_for_handle(handle);
+    bool                    ours   = pairing_expects(link->address);
+    pairing_failed(link->address, status);
+    if (acl == NULL || acl->state != OPEN) {
+        return; // it has gone, or is going, by itself: not the device's fault
+    }
+    if (!ours) {
+        room_le_unusable(link->address_type, link->address, handle);
+    }
+    gap_disconnect(handle);
 }
 
 static void hid_le_on_connection_update(const uint8_t *packet)
@@ -501,7 +575,7 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
         if (link != NULL) {
             hid_le_hid_started(link->handle);
             if (status != ERROR_CODE_SUCCESS) {
-                pairing_failed(link->address, status);
+                hid_le_drop(link, status);
             }
         }
 #if BLUETEETH_ESP32 || BLUETEETH_PC
@@ -552,6 +626,7 @@ static void hid_le_connect_hids(hid_le_link_t *link)
         printf("[le] %s: can't start the HID client (status 0x%02x)\n",
                bd_addr_to_str(link->address), status);
         hid_le_hid_started(link->handle);
+        hid_le_drop(link, status);
     }
 }
 
@@ -816,7 +891,7 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
             printf("[le] %s: pairing failed (status 0x%02x, reason 0x%02x)\n",
                    bd_addr_to_str(link->address), status,
                    sm_event_pairing_complete_get_reason(packet));
-            pairing_failed(link->address, status);
+            hid_le_drop(link, status);
             break;
         }
         printf("[le] %s: paired and bonded\n", bd_addr_to_str(link->address));
@@ -837,13 +912,13 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
             status == ERROR_CODE_AUTHENTICATION_FAILURE) {
             printf("[le] %s: stored keys REJECTED (status 0x%02x)\n", bd_addr_to_str(link->address),
                    status);
-            pairing_failed(link->address, status);
+            hid_le_drop(link, status);
             break;
         }
         if (status != ERROR_CODE_SUCCESS) {
-            printf("[le] %s: link lost before encryption finished (status 0x%02x)\n",
-                   bd_addr_to_str(link->address), status);
-            pairing_failed(link->address, status);
+            printf("[le] %s: not encrypted (status 0x%02x)\n", bd_addr_to_str(link->address),
+                   status);
+            hid_le_drop(link, status);
             break;
         }
         printf("[le] %s: encrypted with STORED keys (no pairing)\n", bd_addr_to_str(link->address));
@@ -873,6 +948,7 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
         } else {
             btstack_run_loop_remove_timer(&hid_le_connect_timer);
             hid_le_connecting   = false;
+            hid_le_cancelling   = false;
             hid_le_fresh        = false;
             hid_le_hid_starting = HCI_CON_HANDLE_INVALID;
             hid_trace_link(HCI_CON_HANDLE_INVALID);
@@ -945,8 +1021,6 @@ void hid_le_init(void)
     hci_add_event_handler(&hid_le_hci_registration);
     hid_le_sm_registration.callback = &hid_le_on_sm_event;
     sm_add_event_handler(&hid_le_sm_registration);
-
-    btstack_run_loop_set_timer_handler(&hid_le_connect_timer, &hid_le_on_connect_timeout);
 }
 
 uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6])
@@ -988,7 +1062,7 @@ uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bo
 
 bool hid_le_busy(void)
 {
-    return hid_le_connecting;
+    return hid_le_connecting || hid_le_cancelling;
 }
 
 bool hid_le_has_link(const uint8_t address[6])
@@ -999,20 +1073,16 @@ bool hid_le_has_link(const uint8_t address[6])
 
 void hid_le_cancel_connect(const uint8_t address[6])
 {
-    if (!hid_le_connecting || memcmp(hid_le_connecting_address, address, BD_ADDR_LEN) != 0) {
-        return;
+    if (hid_le_connecting && memcmp(hid_le_connecting_address, address, BD_ADDR_LEN) == 0) {
+        hid_le_cancel();
     }
-    btstack_run_loop_remove_timer(&hid_le_connect_timer);
-    gap_connect_cancel();
-    hid_le_connecting = false;
-    hid_le_fresh      = false;
-    hid_le_start_scan();
 }
 
 #if BLUETEETH_PC
 int hid_le_pc_wanted(uint8_t address_types[], uint8_t addresses[][6], int max)
 {
-    if (!hid_le_radio_working || hid_le_connecting || !node_settings_device_allowed()) {
+    if (!hid_le_radio_working || hid_le_connecting || hid_le_cancelling ||
+        !node_settings_device_allowed()) {
         return 0;
     }
     int count = 0;

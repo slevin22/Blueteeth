@@ -14,6 +14,9 @@
 
 #include "btstack.h"
 #include "identity.h"
+#if BLUETEETH_ESP32
+#include "mbedtls/aes.h"
+#endif
 
 // =============================================================================
 // Helpers
@@ -58,6 +61,24 @@ static int bonds_le_find(uint8_t address_type, const uint8_t address[BOND_TEXT_A
         }
     }
     return -1;
+}
+
+// AES-128 of one block, both most significant byte first (Core 5.3, Vol 3,
+// Part H, 2.2.1). The ESP32 has no software AES in BTstack: its chip does it.
+static bool bonds_aes128(const uint8_t key[BOND_TEXT_KEY_LEN], const uint8_t in[16],
+                         uint8_t out[16])
+{
+#if BLUETEETH_ESP32
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    bool ok = mbedtls_aes_setkey_enc(&aes, key, 128) == 0 &&
+              mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_ENCRYPT, in, out) == 0;
+    mbedtls_aes_free(&aes); // wipes its copy of the key
+    return ok;
+#else
+    btstack_aes128_calc(key, in, out);
+    return true;
+#endif
 }
 
 static bool bonds_import_le(const bond_le_t *le)
@@ -212,6 +233,51 @@ bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_AD
     return bonds_le_find(address_type, address) >= 0;
 }
 
+bool bonds_le_resolves(const uint8_t irk[BOND_TEXT_KEY_LEN], uint8_t address_type,
+                       const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    static const uint8_t none[BOND_TEXT_KEY_LEN] = {0};
+    // Resolvable private: random, top two bits 0b01 (Core 5.3, Vol 6, Part B,
+    // 1.3.2.2). A bond without an IRK has zeros.
+    if (address_type != BD_ADDR_TYPE_LE_RANDOM || (address[0] & 0xC0) != 0x40 ||
+        memcmp(irk, none, sizeof none) == 0) {
+        return false;
+    }
+    // hash = ah(IRK, prand): the address is prand, then hash (Vol 3, Part H, 2.2.2).
+    uint8_t block[16] = {0};
+    uint8_t result[16];
+    memcpy(&block[13], address, 3);
+    return bonds_aes128(irk, block, result) && memcmp(&result[13], &address[3], 3) == 0;
+}
+
+int bonds_le_lookup(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    // An address the radio resolved itself comes with the identity types, 2
+    // and 3 for 0 and 1 (Vol 4, Part E, 7.7.65.2).
+    int found = bonds_le_find(address_type & 1, address);
+    for (int index = 0; found < 0 && index < le_device_db_max_count(); index++) {
+        int       type = BD_ADDR_TYPE_UNKNOWN;
+        bd_addr_t identity;
+        sm_key_t  irk;
+        le_device_db_info(index, &type, identity, irk);
+        if (type != BD_ADDR_TYPE_UNKNOWN && bonds_le_resolves(irk, address_type, address)) {
+            found = index;
+        }
+        memset(irk, 0, sizeof irk);
+    }
+    return found;
+}
+
+bool bonds_le_forget_device(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    int index = bonds_le_lookup(address_type, address);
+    if (index < 0) {
+        return false;
+    }
+    le_device_db_remove(index);
+    return true;
+}
+
 int bonds_le_count(void)
 {
     return le_device_db_count();
@@ -299,7 +365,7 @@ int bonds_for_each(void (*visit)(const bond_record_t *record, void *context), vo
 bool bonds_room_for(bool is_le, uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
 {
     if (is_le) {
-        return bonds_le_find(address_type, address) >= 0 ||
+        return bonds_le_lookup(address_type, address) >= 0 ||
                le_device_db_count() < le_device_db_max_count();
     }
     bond_record_t existing;
@@ -326,35 +392,37 @@ static bool bonds_classic_same(const bond_classic_t *a, const bond_classic_t *b)
            memcmp(a->link_key, b->link_key, sizeof a->link_key) == 0;
 }
 
-int bonds_store(const bond_record_t *record)
+bool bonds_has(const bond_record_t *record)
 {
     bond_record_t stored;
-    int           result = BONDS_STORED;
+    bool          same;
     if (record->kind == BOND_RECORD_CLASSIC) {
-        const bond_classic_t *classic = &record->as.classic;
-        if (bonds_classic_record(classic->address, &stored)) {
-            if (!bonds_classic_same(&stored.as.classic, classic)) {
-                bonds_import_classic(classic);
-            }
-        } else if (bonds_room_for(false, 0, classic->address)) {
-            bonds_import_classic(classic);
-        } else {
-            result = BONDS_TABLE_FULL;
-        }
+        same = bonds_classic_record(record->as.classic.address, &stored) &&
+               bonds_classic_same(&stored.as.classic, &record->as.classic);
     } else {
-        const bond_le_t *le    = &record->as.le;
-        int              index = bonds_le_find(le->address_type, le->address);
-        bool same = index >= 0 && bonds_le_record(index, &stored) &&
-                    bonds_le_same(&stored.as.le, le);
-        if (same) {
-            // already stored as it is
-        } else if (!bonds_room_for(true, le->address_type, le->address) ||
-                   !bonds_import_le(le)) {
-            result = BONDS_TABLE_FULL;
-        }
+        const bond_le_t *le = &record->as.le;
+        same = bonds_le_record(bonds_le_find(le->address_type, le->address), &stored) &&
+               bonds_le_same(&stored.as.le, le);
     }
     memset(&stored, 0, sizeof stored);
-    return result;
+    return same;
+}
+
+int bonds_store(const bond_record_t *record)
+{
+    if (bonds_has(record)) {
+        return BONDS_STORED; // already stored as it is
+    }
+    if (record->kind == BOND_RECORD_CLASSIC) {
+        const bond_classic_t *classic = &record->as.classic;
+        return bonds_room_for(false, 0, classic->address) && bonds_import_classic(classic)
+                   ? BONDS_STORED
+                   : BONDS_TABLE_FULL;
+    }
+    const bond_le_t *le = &record->as.le;
+    return bonds_room_for(true, le->address_type, le->address) && bonds_import_le(le)
+               ? BONDS_STORED
+               : BONDS_TABLE_FULL;
 }
 
 bool bonds_le_forget(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])

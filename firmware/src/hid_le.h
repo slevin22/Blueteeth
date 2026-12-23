@@ -33,7 +33,7 @@ uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6]);
 // ERROR_CODE_COMMAND_DISALLOWED while another connection is being made.
 uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bool switch2);
 
-// Whether a connection is being made (one at a time).
+// Whether a connection is being made (one at a time), or one just cancelled hasn't ended yet.
 bool hid_le_busy(void);
 
 // Whether `address` is connected, or being connected.

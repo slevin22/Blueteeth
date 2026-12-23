@@ -824,6 +824,23 @@ void room_le_connect_result(const uint8_t address[6], uint8_t status)
     }
 }
 
+void room_le_unusable(uint8_t address_type, const uint8_t address[6], hci_con_handle_t handle)
+{
+    // By identity, as the service knows it.
+    tunnel_connect_t device = {.address_type = address_type};
+    memcpy(device.address, address, BD_ADDR_LEN);
+    bond_record_t record;
+    if (bonds_le_record(sm_le_device_index(handle), &record)) {
+        device.address_type = record.as.le.address_type;
+        memcpy(device.address, record.as.le.address, BD_ADDR_LEN);
+    }
+    memset(&record, 0, sizeof record);
+    room_refuse(TUNNEL_TRANSPORT_LE, device.address, node_settings_room()->refuse_s, false);
+    if (room_mode == TUNNEL_ARBITRATION_SERVICE) {
+        room_send_failed(&device, TUNNEL_CONNECT_TIMED_OUT); // so it can choose another node
+    }
+}
+
 void room_le_idle(void)
 {
     room_connect_next();

@@ -32,6 +32,18 @@ void bonds_forget_all(void);
 // Whether an LE bond exists for this exact address and type.
 bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
 
+// Whether `address` is a private address made with this identity resolving key.
+bool bonds_le_resolves(const uint8_t irk[BOND_TEXT_KEY_LEN], uint8_t address_type,
+                       const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
+// The device DB slot of the bond with the device that uses `address`: its
+// identity address, or a private one made with the bond's key; -1 for none.
+// Up to one AES per bond: not for hot paths.
+int bonds_le_lookup(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
+// Forgets the bond bonds_le_lookup() finds. Returns whether there was one.
+bool bonds_le_forget_device(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
 // Number of LE bonds.
 int bonds_le_count(void);
 
@@ -63,6 +75,9 @@ bool bonds_le_record(int index, bond_record_t *out);
 // BONDS_TABLE_FULL instead of pushing out another device's bond. A record
 // identical to the stored one isn't written again.
 int bonds_store(const bond_record_t *record);
+
+// Whether a Classic or LE record is stored exactly as it is.
+bool bonds_has(const bond_record_t *record);
 
 // Whether a new bond with this device would fit without pushing out another.
 bool bonds_room_for(bool is_le, uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);

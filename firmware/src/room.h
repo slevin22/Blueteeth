@@ -92,6 +92,11 @@ bool room_refusing(uint8_t transport, const uint8_t address[6]);
 void room_le_connect_result(const uint8_t address[6], uint8_t status);
 void room_le_idle(void);
 
+// A connected LE device turned out to be unusable here (its keys refused, or
+// its HID service unreadable) and is being dropped: it's left alone for the
+// refuse time (key 0x05), and in mode 1 the service gets CONNECT_FAILED.
+void room_le_unusable(uint8_t address_type, const uint8_t address[6], hci_con_handle_t handle);
+
 // =============================================================================
 // Public API: hid_classic
 // =============================================================================
@@ -140,6 +145,11 @@ static inline void room_le_connect_result(const uint8_t address[6], uint8_t stat
     (void)address, (void)status;
 }
 static inline void room_le_idle(void) {}
+static inline void room_le_unusable(uint8_t address_type, const uint8_t address[6],
+                                    hci_con_handle_t handle)
+{
+    (void)address_type, (void)address, (void)handle;
+}
 static inline bool room_classic_check_start(hci_con_handle_t handle, const uint8_t address[6])
 {
     (void)handle, (void)address;
