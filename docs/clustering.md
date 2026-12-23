@@ -292,7 +292,9 @@ every item it holds that the others don't, instead of reviving them; the window 
   the shared Bluetooth identity as `secret/identity`. Taken from another server, a pairing goes
   into that server's master copy and on to its nodes as a backup import would; a forget is a
   deleted marker, and the server forgets it on its nodes too. A joining server keeps its own
-  pairings (they merge) but takes the cluster's identity.
+  pairings (they merge) but takes the cluster's identity in place of any it has, and gives it
+  to its nodes that used the old one, pairings or not. A device paired under the old address
+  needs pairing again. No server replaces the cluster's identity with its own.
 - **Members and slots (step 5, `service/src/computers/cluster.rs`, `protocol/tunnel.md`
   §21.5):** each server claims a slot with its own firmware signing key (`slots/<n>`) and keeps
   its member item (`members/<id>`). When two claim one slot (two PCs that both default to slot

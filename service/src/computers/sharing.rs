@@ -117,7 +117,8 @@ pub trait SettingsIo: Send + Sync {
     fn read_identity(&self) -> Option<String> {
         None
     }
-    /// Another computer's shared Bluetooth identity (hex): adopt it.
+    /// The cluster's shared Bluetooth identity (hex): use it in place of
+    /// this computer's.
     fn identity(&self, _identity: &str) {}
     /// The MQTT password record and id key (hex) now, if stored.
     fn read_mqtt(&self) -> MqttSecrets {
@@ -535,6 +536,10 @@ impl Sharing {
             return Vec::new();
         };
         let mut changes = Self::stamp_local(state, &local, now_ms);
+        let effects = Effects {
+            identity: Self::identity_to_take(state, &local),
+            ..Effects::default()
+        };
         if now_ms.saturating_sub(state.pruned_ms) >= PRUNE_EVERY_MS {
             state.pruned_ms = now_ms;
             changes.extend(Self::drop_old_per_server(state, &local.config, now_ms));
@@ -551,6 +556,8 @@ impl Sharing {
                 }
             }
         }
+        drop(guard);
+        effects.apply(&*io);
         if changes.is_empty() {
             Vec::new()
         } else {
@@ -743,6 +750,7 @@ impl Sharing {
                 Self::write_settings(state, &here.config, effects);
             }
             Self::apply_secrets(state, &reply.taken, effects);
+            effects.identity = Self::identity_to_take(state, here);
         }
         received
     }
@@ -762,7 +770,13 @@ impl Sharing {
                 .table
                 .set_document(BONDS, &here.bonds, &mut state.clock, now_ms),
         );
-        if let Some(identity) = &here.identity {
+        // Only the cluster's first: one that differs is taken from the table
+        // (`identity_to_take`), never replaced by this computer's.
+        let first = here
+            .identity
+            .as_ref()
+            .filter(|_| state.table.get(IDENTITY).is_none());
+        if let Some(identity) = first {
             changes.extend(state.table.set(
                 IDENTITY,
                 Value::String(identity.clone()),
@@ -825,7 +839,18 @@ impl Sharing {
         changes
     }
 
-    /// Hands pairings and the identity taken from another computer to this
+    /// The cluster's identity, if this computer uses another or none. Asked of
+    /// the table rather than of the changes just taken, so a computer whose
+    /// own differs for any reason comes back to the cluster's.
+    fn identity_to_take(state: &State, here: &Local) -> Option<String> {
+        if state.adopting {
+            return None;
+        }
+        let theirs = state.table.get(IDENTITY)?.as_str()?;
+        (here.identity.as_deref() != Some(theirs)).then(|| theirs.to_owned())
+    }
+
+    /// Hands pairings and MQTT secrets taken from another computer to this
     /// one's books.
     fn apply_secrets(state: &State, taken: &[Change], effects: &mut Effects) {
         let mut addresses: Vec<&str> = taken
@@ -839,11 +864,6 @@ impl Sharing {
             effects
                 .bonds
                 .push((address.to_owned(), has_record.then_some(bond)));
-        }
-        if taken.iter().any(|c| c.key == IDENTITY) {
-            if let Some(Value::String(identity)) = state.table.get(IDENTITY) {
-                effects.identity = Some(identity.clone());
-            }
         }
         if taken.iter().any(|c| c.key == MQTT_PASSWORD) {
             effects.mqtt_password = Some(match state.table.get(MQTT_PASSWORD) {
@@ -1352,6 +1372,34 @@ mod tests {
             .iter()
             .filter(|c| c.key.contains("record"))
             .all(|c| c.key.starts_with(crate::share::SECRET_PREFIX)));
+    }
+
+    #[test]
+    fn a_joining_computer_gives_up_its_own_identity() {
+        let (a, a_books) = computer_with_books("RC0000000000000A", false);
+        let (b, b_books) = computer_with_books("RC0000000000000B", true);
+        lock(&a_books.0).1 = Some("1d".into());
+        lock(&b_books.0).1 = Some("2e".into());
+        a.tick(1_000);
+        b.tick(1_000);
+        link(("RC0000000000000A", &a), ("RC0000000000000B", &b));
+        for part in &b.tick(2_000) {
+            a.receive("RC0000000000000B", true, part);
+        }
+        a.tick(3_000);
+        assert_eq!(lock(&b_books.0).1.as_deref(), Some("1d"), "B took it");
+        assert_eq!(lock(&a_books.0).1.as_deref(), Some("1d"), "A kept it");
+    }
+
+    #[test]
+    fn an_identity_other_than_the_clusters_is_never_shared() {
+        let (a, books) = computer_with_books("RC0000000000000A", false);
+        lock(&books.0).1 = Some("1d".into());
+        a.tick(1_000);
+        lock(&books.0).1 = Some("2e".into());
+        a.tick(2_000);
+        assert_eq!(a.get(IDENTITY), Some(json!("1d")));
+        assert_eq!(lock(&books.0).1.as_deref(), Some("1d"));
     }
 
     /// The MQTT secrets as a store keeps them (password record, id key).

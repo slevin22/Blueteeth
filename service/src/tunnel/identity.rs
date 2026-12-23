@@ -17,7 +17,10 @@
 //!   ([`IdentityBook::use_shared`]), since its own pairings need pairing
 //!   again afterwards;
 //! - a push answered "busy pairing" (3) is sent again when that node's
-//!   pairing ends.
+//!   pairing ends;
+//! - takes the cluster's identity in place of its own
+//!   ([`IdentityBook::replace`]). Nodes that used the replaced one follow,
+//!   bonds or not: they were sharing, and must go on doing so.
 //!
 //! The file, `identity.bin`, sits in the secrets folder beside the node keys
 //! and `bonds.bin`, written the same way. It holds keys: nothing here logs
@@ -122,6 +125,9 @@ pub enum UseError {
 #[derive(Debug, Default)]
 pub struct IdentityBook {
     shared: Option<SharedIdentity>,
+    /// The shared address the cluster's replaced, until the service stops: a
+    /// node that connects later may still use it.
+    replaced: Option<Address>,
     /// Connected nodes, by serial.
     nodes: BTreeMap<String, NodeEntry>,
     /// The node asked for its identity, and when.
@@ -358,6 +364,31 @@ impl IdentityBook {
         Some(outcome)
     }
 
+    /// The cluster's identity, in place of this service's own if it has one.
+    /// Returns what that asks (pushes to the nodes that used the replaced one
+    /// and to those with no bonds), or `None` if it's the one already here.
+    pub fn replace(&mut self, identity: SharedIdentity, now: Instant) -> Option<Outcome> {
+        if self.shared.as_ref() == Some(&identity) {
+            return None;
+        }
+        let before = self.shared_address();
+        info!(
+            "identity: the shared Bluetooth identity is {} (the cluster's), in place of {}; kept in the secrets folder",
+            text(&identity.address()),
+            before.as_ref().map_or_else(|| "none".into(), text)
+        );
+        self.shared = Some(identity);
+        self.replaced = before;
+        self.asked = None;
+        for entry in self.nodes.values_mut() {
+            entry.auto_pushed = false;
+            entry.retry_after_pair = false;
+        }
+        let mut outcome = self.evaluate(now);
+        outcome.changed = true;
+        Some(outcome)
+    }
+
     /// The whole shared identity, keys included: only for a pairings file.
     #[must_use]
     pub fn shared(&self) -> Option<&SharedIdentity> {
@@ -406,7 +437,7 @@ impl IdentityBook {
 
 impl IdentityBook {
     /// Asks for the identity if the service has none, else pushes it to
-    /// nodes that need it and have no bonds.
+    /// nodes that need it and have no bonds or used the replaced one.
     fn evaluate(&mut self, now: Instant) -> Outcome {
         let mut outcome = Outcome::default();
         let Some(shared) = &self.shared else {
@@ -418,12 +449,14 @@ impl IdentityBook {
             return outcome;
         };
         let address = shared.address();
+        let replaced = self.replaced;
         for (node, entry) in &mut self.nodes {
             let Some(report) = entry.report else {
                 continue;
             };
+            let follows = replaced == Some(report.active);
             if report.active == address
-                || report.bonds > 0
+                || (report.bonds > 0 && !follows)
                 || entry.pushing
                 || entry.auto_pushed
                 || entry.retry_after_pair
@@ -431,8 +464,13 @@ impl IdentityBook {
                 continue;
             }
             info!(
-                "identity: node {node} uses {} and has no pairings; giving it the shared identity {}",
+                "identity: node {node} uses {} and {}; giving it the shared identity {}",
                 text(&report.active),
+                if follows {
+                    "that was the shared address"
+                } else {
+                    "has no pairings"
+                },
                 text(&address)
             );
             entry.pushing = true;
@@ -650,6 +688,34 @@ mod tests {
         // Without the identity, nothing to give.
         let mut empty = IdentityBook::default();
         assert_eq!(empty.use_shared("P").unwrap_err(), UseError::NoShared);
+    }
+
+    #[test]
+    fn the_clusters_identity_replaces_this_ones_on_its_nodes() {
+        let now = Instant::now();
+        let mut book = IdentityBook {
+            shared: Some(identity(C1)),
+            ..IdentityBook::default()
+        };
+        // N gave the shared identity and has bonds; P has an address of its own.
+        book.report("N", report(C1, C1, FLAG_KEYS, 6), now);
+        book.report("P", report(A9, A9, FLAG_KEYS, 2), now);
+        let outcome = book.replace(identity(A1), now).unwrap();
+        assert!(outcome.changed, "the file is written");
+        assert_eq!(
+            sends(&outcome),
+            vec![("N".into(), PUSH)],
+            "P is left for the owner"
+        );
+        assert_eq!(book.shared_address(), Some(A1));
+        assert!(
+            book.replace(identity(A1), now).is_none(),
+            "nothing to do twice"
+        );
+
+        // A node that was away still follows when it connects.
+        let late = book.report("L", report(C1, C1, FLAG_KEYS, 6), now);
+        assert_eq!(sends(&late), vec![("L".into(), PUSH)]);
     }
 
     #[test]

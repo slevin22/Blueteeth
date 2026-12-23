@@ -636,10 +636,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
             return;
         };
         let mut book = shared.identity();
-        if book.shared() == Some(&identity) {
-            return;
-        }
-        if let Some(outcome) = book.adopt(identity, Instant::now()) {
+        if let Some(outcome) = book.replace(identity, Instant::now()) {
             info!("sharing: the shared Bluetooth address is the cluster's now");
             shared.apply_imported_identity(&book, outcome);
         }
@@ -890,5 +887,39 @@ mod pairing_merge_tests {
         );
         assert_eq!(mine["pair"]["node"], "A");
         assert_eq!(mine["scan"]["running"], true);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod shared_identity_tests {
+    use super::*;
+    use crate::computers::sharing::SettingsIo;
+    use crate::tunnel::message::IDENTITY_LEN;
+    use crate::web::logs::LogRing;
+
+    fn identity(last: u8) -> SharedIdentity {
+        let mut bytes = [0x77; IDENTITY_LEN];
+        bytes[..6].copy_from_slice(&[0x28, 0xCD, 0xC1, 0x00, 0x00, last]);
+        SharedIdentity::from_bytes(bytes)
+    }
+
+    #[test]
+    fn the_clusters_identity_replaces_one_already_here() {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let own = identity(0xC1);
+        let clusters = identity(0xA1);
+        shared.identity().adopt(own, Instant::now()).unwrap();
+        let io = SharedSettings(
+            Arc::downgrade(&shared),
+            crate::mqtt::secrets::Secrets::new(None),
+        );
+        io.identity(&hex(clusters.as_bytes()));
+        assert_eq!(shared.identity().shared(), Some(&clusters));
+        assert_eq!(io.read_identity(), Some(hex(clusters.as_bytes())));
     }
 }
