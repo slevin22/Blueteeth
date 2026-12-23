@@ -195,11 +195,7 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
             .into_iter()
             .find(|path| path.is_file());
         if let Some(edge) = edge {
-            if Command::new(edge)
-                .arg(format!("--app={url}"))
-                .spawn()
-                .is_ok()
-            {
+            if launch(Command::new(edge).arg(format!("--app={url}"))).is_ok() {
                 return Ok(());
             }
         }
@@ -211,14 +207,14 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
             .iter()
             .find_map(|name| find_on_path(name, &path));
         if let Some(browser) = browser {
-            if Command::new(browser)
-                .arg(format!("--app={url}"))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .is_ok()
-            {
+            let started = launch(
+                Command::new(browser)
+                    .arg(format!("--app={url}"))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            );
+            if started.is_ok() {
                 return Ok(());
             }
         }
@@ -297,6 +293,27 @@ pub fn parse_sc_state(text: &str) -> Option<u32> {
         .next()?
         .parse()
         .ok()
+}
+
+/// Runs `reg.exe` with no console window, and says how it ended.
+#[cfg(target_os = "windows")]
+fn reg(args: &[&str]) -> io::Result<std::process::ExitStatus> {
+    Command::new("reg.exe")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+}
+
+/// Starts a program and leaves it running. A thread waits for it to end:
+/// on Linux an ended program that no one waited for stays in the process
+/// table for as long as the tray runs.
+fn launch(command: &mut Command) -> io::Result<()> {
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -433,6 +450,20 @@ pub fn user_autostart_dir(
     Some(PathBuf::from(home).join(".config").join("autostart"))
 }
 
+/// Where a program running from `exe` is installed. Linux adds
+/// " (deleted)" to a running program's path once an upgrade has put a new
+/// file in its place; the path without it is that new file's.
+#[must_use]
+pub fn installed_path(exe: PathBuf) -> PathBuf {
+    match exe
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+    {
+        Some(path) if !exe.exists() => PathBuf::from(path),
+        _ => exe,
+    }
+}
+
 /// The tray's XDG autostart entry: starts `exe` at sign-in, or (`enabled`
 /// false) hides the package's entry for this user.
 #[must_use]
@@ -488,7 +519,7 @@ pub fn open_url(url: &str) -> io::Result<()> {
     let mut command = Command::new("xdg-open");
     // explorer.exe returns an error code even when it worked, so only a
     // failure to start counts.
-    command.arg(url).spawn().map(drop)
+    launch(command.arg(url))
 }
 
 /// Removes the notification app ID the tray had before the rename, if this
@@ -499,13 +530,7 @@ pub fn remove_old_app_id() -> bool {
     {
         let mut any = false;
         for key in OLD_APP_ID_KEYS {
-            any |= Command::new("reg.exe")
-                .args(["delete", key, "/f"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-                .is_ok_and(|status| status.success());
+            any |= reg(&["delete", key, "/f"]).is_ok_and(|status| status.success());
         }
         any
     }
@@ -521,23 +546,18 @@ pub fn remove_old_app_id() -> bool {
 fn register_app_id() -> bool {
     static DONE: OnceLock<bool> = OnceLock::new();
     *DONE.get_or_init(|| {
-        Command::new("reg.exe")
-            .args([
-                "add",
-                APP_ID_KEY,
-                "/v",
-                "DisplayName",
-                "/t",
-                "REG_SZ",
-                "/d",
-                "Blueteeth",
-                "/f",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .is_ok_and(|status| status.success())
+        reg(&[
+            "add",
+            APP_ID_KEY,
+            "/v",
+            "DisplayName",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "Blueteeth",
+            "/f",
+        ])
+        .is_ok_and(|status| status.success())
     })
 }
 
@@ -559,39 +579,39 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
             .join("WindowsPowerShell")
             .join("v1.0")
             .join("powershell.exe");
-        Command::new(powershell)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &TOAST_SCRIPT.replace("{APP_ID}", APP_ID),
-            ])
-            .env("BLUETEETH_TOAST_TITLE", title)
-            .env("BLUETEETH_TOAST_BODY", body)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(drop)
+        launch(
+            Command::new(powershell)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &TOAST_SCRIPT.replace("{APP_ID}", APP_ID),
+                ])
+                .env("BLUETEETH_TOAST_TITLE", title)
+                .env("BLUETEETH_TOAST_BODY", body)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW),
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Command::new("notify-send")
-            .args([
-                "--app-name=Blueteeth",
-                "--icon=blueteeth",
-                "--",
-                title,
-                body,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(drop)
+        launch(
+            Command::new("notify-send")
+                .args([
+                    "--app-name=Blueteeth",
+                    "--icon=blueteeth",
+                    "--",
+                    title,
+                    body,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
     }
 }
 
@@ -600,12 +620,7 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
 pub fn autostart_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        Command::new("reg.exe")
-            .args(["query", RUN_KEY, "/v", RUN_VALUE])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        reg(&["query", RUN_KEY, "/v", RUN_VALUE]).is_ok_and(|status| status.success())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -631,13 +646,7 @@ pub fn migrate_autostart() -> io::Result<bool> {
     #[cfg(target_os = "windows")]
     {
         let old = OLD_RUN_VALUES.iter().any(|value| {
-            Command::new("reg.exe")
-                .args(["query", RUN_KEY, "/v", value])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-                .is_ok_and(|status| status.success())
+            reg(&["query", RUN_KEY, "/v", value]).is_ok_and(|status| status.success())
         });
         if !old {
             return Ok(false);
@@ -679,28 +688,18 @@ pub fn migrate_autostart() -> io::Result<bool> {
 pub fn set_autostart(enabled: bool) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        let mut command = Command::new("reg.exe");
-        if enabled {
+        let status = if enabled {
             let exe = std::env::current_exe()?;
             let quoted = format!("\"{}\"", exe.display());
-            command.args([
+            reg(&[
                 "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &quoted, "/f",
-            ]);
+            ])?
         } else {
-            command.args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]);
-        }
-        let status = command
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
+            reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?
+        };
         // The old names' entries go either way (they may not be there).
         for value in OLD_RUN_VALUES {
-            let _ = Command::new("reg.exe")
-                .args(["delete", RUN_KEY, "/v", value, "/f"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
+            let _ = reg(&["delete", RUN_KEY, "/v", value, "/f"]);
         }
         if status.success() {
             Ok(())
@@ -716,7 +715,7 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
         )
         .ok_or_else(|| io::Error::other("no home folder for the autostart entry"))?;
         std::fs::create_dir_all(&dir)?;
-        let exe = std::env::current_exe()?;
+        let exe = installed_path(std::env::current_exe()?);
         std::fs::write(dir.join(AUTOSTART_FILE), autostart_entry(&exe, enabled))
     }
 }
@@ -780,6 +779,41 @@ mod tests {
         assert!(!autostart_entry_enabled(&off));
         let odd = autostart_entry(Path::new("/opt/a \"b\""), true);
         assert!(odd.contains(r#"Exec="/opt/a \"b\"""#));
+    }
+
+    #[test]
+    fn autostart_after_an_upgrade_starts_the_new_program() {
+        let replaced = PathBuf::from("/usr/bin/blueteeth-tray (deleted)");
+        assert_eq!(
+            installed_path(replaced),
+            Path::new("/usr/bin/blueteeth-tray")
+        );
+        let kept = PathBuf::from("/usr/bin/blueteeth-tray");
+        assert_eq!(installed_path(kept.clone()), kept);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::unwrap_used)] // tests fail loudly by design
+    fn programs_started_are_waited_for() {
+        let name = format!("blueteeth-launch-{}", std::process::id());
+        let program = std::env::temp_dir().join(&name);
+        std::os::unix::fs::symlink("/bin/true", &program).unwrap();
+        launch(&mut Command::new(&program)).unwrap();
+        // An ended program not waited for stays in /proc, a child of ours.
+        let left = || {
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .flatten()
+                .filter_map(|p| std::fs::read_to_string(p.path().join("stat")).ok())
+                .any(|stat| stat.contains(&format!("({})", &name[..15])))
+        };
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            !left()
+        });
+        let _ = std::fs::remove_file(program);
+        assert!(gone);
     }
 
     #[test]
