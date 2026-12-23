@@ -17,6 +17,7 @@
 #include "identity.h"
 #include "pc_os.h"
 #include "pc_storage.h"
+#include "radio.h"
 #if defined(BLUETEETH_USB_LINK) && BLUETEETH_USB_LINK
 #include "tunnel_node.h"
 #endif
@@ -183,7 +184,11 @@ static void pc_address_on_restart(btstack_timer_source_t *timer)
 {
     (void)timer;
     pc_address_phase = PC_ADDRESS_IDLE;
-    hci_power_control(HCI_POWER_ON);
+    // Bluetooth may have been switched off meanwhile: then it stays off, and
+    // the new settings are loaded when it is switched on.
+    if (radio_enabled()) {
+        hci_power_control(HCI_POWER_ON);
+    }
 }
 
 // The radio is up: is its address the wanted one? If not, change it (once per wanted address).
@@ -258,6 +263,13 @@ static void pc_address_on_event(uint8_t packet_type, uint16_t channel, uint8_t *
             // adapter-test waited a second here after the radio was off, before starting it again
             btstack_run_loop_set_timer(&pc_address_timer, PC_ADDRESS_RESTART_WAIT_MS);
             btstack_run_loop_add_timer(&pc_address_timer);
+        } else if (pc_address_phase == PC_ADDRESS_DROPPING) {
+            // The radio went off before the change was made (switched off, or
+            // restarted): nothing is under way, and it is tried again at the
+            // next start.
+            btstack_run_loop_remove_timer(&pc_address_timer);
+            pc_address_phase = PC_ADDRESS_IDLE;
+            pc_address_tried = false;
         }
         break;
     default:

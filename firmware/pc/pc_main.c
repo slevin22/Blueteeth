@@ -493,6 +493,11 @@ static void pc_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         return;
     }
     switch (btstack_event_state_get_state(packet)) {
+    case HCI_STATE_INITIALIZING:
+        if (!pc_stopping) {
+            pc_arm_watch(PC_START_LIMIT_MS, &pc_on_start_overdue); // also when it is switched on later
+        }
+        break;
     case HCI_STATE_WORKING:
         btstack_run_loop_remove_timer(&pc_watch_timer);
 
@@ -509,6 +514,8 @@ static void pc_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *pack
         printf("[pc] radio off\n");
         if (pc_stopping) {
             pc_leave_run_loop();
+        } else if (!radio_enabled()) {
+            btstack_run_loop_remove_timer(&pc_watch_timer); // switched off while it was starting
         }
         break;
     default:
@@ -849,7 +856,9 @@ int main(int argc, char **argv)
     btstack_run_loop_set_timer_handler(&pc_poll_timer, &pc_on_poll);
     btstack_run_loop_set_timer(&pc_poll_timer, PC_POLL_MS);
     btstack_run_loop_add_timer(&pc_poll_timer);
-    pc_arm_watch(PC_START_LIMIT_MS, &pc_on_start_overdue);
+    if (radio_enabled()) { // switched off, it isn't started, and the node waits for the service
+        pc_arm_watch(PC_START_LIMIT_MS, &pc_on_start_overdue);
+    }
     radio_start();
     if (run_seconds > 0) {
         static btstack_timer_source_t run_timer;
