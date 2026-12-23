@@ -1377,13 +1377,16 @@ impl DeviceSettings {
     }
 }
 
-/// The theme shows at once, and Wi-Fi nodes and their port within the
+/// The general settings are used at once, or by the tray icon when it next
+/// needs them; who may sign in, and whether the window needs the tray icon,
+/// apply from the next request; Wi-Fi nodes and their port within the
 /// service's 2-second check (the listener starts, stops or moves; a node on
 /// USB gets the new port at its next plug-in); the default presentation,
 /// Joy-Con mode and pass-through list apply at once (connected devices they
 /// change are unplugged and plugged in again, in Windows); the player
 /// settings move players between slots at once; the BOOTSEL and unknown
-/// device settings reach the nodes at once; the controller tuning (dead
+/// device settings reach the nodes at once, and the next scan takes the
+/// others; the controller tuning (dead
 /// zone, rumble, face buttons, idle), log detail and retention and the
 /// latency warning apply at once; where devices play and what happens while
 /// their computer is away apply at once (devices move between computers);
@@ -1398,8 +1401,8 @@ fn settings_applies(patch: &Value) -> Applies {
         for (section, fields) in sections {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
-                    ("general", "theme" | "check_updates")
-                    | ("advanced", "update_url")
+                    ("general" | "access" | "mqtt", _)
+                    | ("advanced", "update_url" | "tray_only")
                     | ("network", "wifi_nodes" | "port" | "discovery" | "lan_window")
                     | (
                         "roaming",
@@ -1431,14 +1434,13 @@ fn settings_applies(patch: &Value) -> Applies {
                     | (
                         "controllers",
                         "presentation" | "joycon" | "deadzone" | "rumble" | "nintendo_layout"
-                        | "idle_minutes",
+                        | "idle_minutes" | "battery_warning",
                     )
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")
                     | ("players", "slots" | "on_leave" | "pinned_away")
-                    | ("pairing", "bootsel_pairing" | "unknown")
-                    | ("computers", "default" | "when_away")
-                    | ("mqtt", _) => {}
+                    | ("pairing", _)
+                    | ("computers", "default" | "when_away") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
                     ("advanced", "usbip_port" | "window_port") => at_restart = true,
                     _ => used_now = false,
@@ -1598,6 +1600,17 @@ mod tests {
             Applies::Now
         );
         assert_eq!(config.passthrough_ids(), vec![(0x054C, 0x0CE6)]);
+
+        for used in [
+            json!({"access": {"roles": {"admins": ["ana"]}}}),
+            json!({"advanced": {"tray_only": false}}),
+            json!({"pairing": {"scan_seconds": 40, "search_node": ""}}),
+            json!({"general": {"notifications": {"on": true}}}),
+            json!({"controllers": {"battery_warning": 10}}),
+        ] {
+            let applies = config.patch_settings(&used).unwrap();
+            assert_eq!(applies, Applies::Now, "{used}");
+        }
 
         let applies = config
             .patch_settings(&json!({"roaming": {"margin_db": 8, "handoff": true}}))
