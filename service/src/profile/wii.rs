@@ -324,12 +324,7 @@ fn read_registers(address: u32, len: u16) -> Vec<u8> {
 
 /// The player lights for an Xbox 360 ring pattern, if it names a player.
 fn player_leds(pattern: u8) -> Option<u8> {
-    let player = match pattern {
-        2..=5 => pattern - 1, // flash, then on
-        6..=9 => pattern - 5, // on
-        _ => return None,
-    };
-    Some(0x10 << (player - 1))
+    xbox360::ring_player(pattern).map(|player| 0x10 << (player - 1))
 }
 
 impl Writer {

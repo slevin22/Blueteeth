@@ -182,6 +182,19 @@ pub fn parse_output(data: &[u8]) -> Option<Output> {
     }
 }
 
+/// The player number (1 to 4) an LED ring pattern names, if it names one.
+/// Patterns 0x02-0x05 flash the player's quadrant and then keep it lit,
+/// 0x06-0x09 light it at once; the rest are animations and "off". The
+/// numbering is the Linux `xpad` driver's, from `drivers/input/joystick/xpad.c`.
+#[must_use]
+pub fn ring_player(pattern: u8) -> Option<u8> {
+    match pattern {
+        2..=5 => Some(pattern - 1),
+        6..=9 => Some(pattern - 5),
+        _ => None,
+    }
+}
+
 /// A wired Xbox 360 controller: vendor class FF/FF/FF device, one gamepad
 /// interface (FF/5D/01) with a 48-byte configuration. `serial` may be empty.
 ///
@@ -287,5 +300,23 @@ mod tests {
         assert_eq!(parse_output(&[0x01, 0x03, 0x06]), Some(Output::Led(6)));
         assert_eq!(parse_output(&[0x00, 0x08]), None);
         assert_eq!(parse_output(&[0x02, 0x03, 0x00]), None);
+    }
+
+    #[test]
+    fn ring_patterns_name_a_player_or_none() {
+        for pattern in 0..=u8::MAX {
+            let expected = match pattern {
+                2 => Some(1),
+                3 => Some(2),
+                4 => Some(3),
+                5 => Some(4),
+                6 => Some(1),
+                7 => Some(2),
+                8 => Some(3),
+                9 => Some(4),
+                _ => None,
+            };
+            assert_eq!(ring_player(pattern), expected, "pattern {pattern}");
+        }
     }
 }

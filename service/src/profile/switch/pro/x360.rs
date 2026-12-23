@@ -224,12 +224,7 @@ fn give_rumble(half: &mut Half, frame: [u8; 4], now: Instant) {
 /// The player lights for an Xbox 360 ring pattern that names a player
 /// (flashing then on, or on): player n lights the first n.
 fn player_lights(pattern: u8) -> Option<u8> {
-    let player = match pattern {
-        2..=5 => pattern - 1,
-        6..=9 => pattern - 5,
-        _ => return None,
-    };
-    Some((1u8 << player) - 1)
+    xbox360::ring_player(pattern).map(|player| (1u8 << player) - 1)
 }
 
 impl DeviceHandler for XboxHandler {

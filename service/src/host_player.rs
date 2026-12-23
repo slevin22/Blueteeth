@@ -14,6 +14,8 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
+use crate::xbox360::ring_player;
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -96,11 +98,10 @@ pub fn decode(vendor: u16, product: u16, output: &[u8]) -> Option<u8> {
 // Helpers
 // =============================================================================
 
-/// The ring patterns that name a player: 2-5 flash then on, 6-9 on.
+/// The ring patterns that name a player ([`ring_player`]).
 fn xbox360(output: &[u8]) -> Option<u8> {
     match output {
-        [X360_LED, 0x03, pattern @ 2..=5, ..] => Some(pattern - 1),
-        [X360_LED, 0x03, pattern @ 6..=9, ..] => Some(pattern - 5),
+        [X360_LED, 0x03, pattern, ..] => ring_player(*pattern),
         _ => None,
     }
 }
