@@ -14,7 +14,8 @@
 //! - The service counts as stopped after [`MISSES_BEFORE_STOPPED`] polls in
 //!   a row without an answer, so one slow reply doesn't raise an alarm.
 //! - A low battery warns once, and again only after the device's battery
-//!   has risen [`BATTERY_REARM`] points above the level.
+//!   has risen [`BATTERY_REARM`] points above the level. If the device had
+//!   another notification within the minute, the warning waits it out.
 //! - A device that signs in to the window from the network (the state's
 //!   `lan.sessions`, docs/lan-window.md) is shown at every level but off,
 //!   so the owner notices one that wasn't theirs.
@@ -336,6 +337,14 @@ fn update_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     ));
 }
 
+/// Whether `source` may have a notification at `now`: none in the last
+/// [`PER_SOURCE_INTERVAL`].
+fn due(shown: &BTreeMap<String, Instant>, source: &str, now: Instant) -> bool {
+    shown
+        .get(source)
+        .is_none_or(|t| now.saturating_duration_since(*t) >= PER_SOURCE_INTERVAL)
+}
+
 /// Drops repeated texts, then sources shown within the last minute, then
 /// folds what is left into one summary if there is too much.
 fn tidy(notices: Vec<Notice>, shown: &mut BTreeMap<String, Instant>, now: Instant) -> Vec<Notice> {
@@ -344,9 +353,7 @@ fn tidy(notices: Vec<Notice>, shown: &mut BTreeMap<String, Instant>, now: Instan
         .into_iter()
         .filter(|n| seen.insert((n.title.clone(), n.body.clone())))
         .filter(|n| {
-            let due = shown
-                .get(&n.source)
-                .is_none_or(|t| now.saturating_duration_since(*t) >= PER_SOURCE_INTERVAL);
+            let due = due(shown, &n.source, now);
             if due {
                 shown.insert(n.source.clone(), now);
             }
@@ -436,7 +443,11 @@ impl Notifier {
                         let Some(battery) = device.battery.filter(|b| *b < t) else {
                             continue;
                         };
-                        if self.warned_low.insert(device.address.clone()) {
+                        // Counted as warned only if it will be shown: the
+                        // device may have just had another notification.
+                        let free = due(&self.shown, &device.address, now)
+                            && !out.iter().any(|n| n.source == device.address);
+                        if free && self.warned_low.insert(device.address.clone()) {
                             out.push(notice(
                                 &device.address,
                                 format!("{} battery low", device.display_name()),
@@ -810,6 +821,25 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(n.observe(Poll::Answered(Some(&on)), ALL, at(62)).len(), 1);
+    }
+
+    #[test]
+    fn a_device_connecting_with_a_low_battery_is_warned_about_after_the_minute() {
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        n.observe(Poll::Answered(Some(&base())), ALL, t);
+        let mut on = base();
+        on.devices[1] = device("B", Some("N1"), Some(10));
+        let shown = n.observe(Poll::Answered(Some(&on)), ALL, at(2));
+        assert_eq!(titles(&shown), ["Pad B connected"]);
+        assert!(n.observe(Poll::Answered(Some(&on)), ALL, at(4)).is_empty());
+        let shown = n.observe(Poll::Answered(Some(&on)), ALL, at(62));
+        assert_eq!(titles(&shown), ["Pad B battery low"]);
+        assert!(
+            n.observe(Poll::Answered(Some(&on)), ALL, at(130))
+                .is_empty()
+        );
     }
 
     #[test]
