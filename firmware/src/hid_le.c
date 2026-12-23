@@ -47,6 +47,8 @@ enum {
     HID_LE_SCAN_INTERVAL = 48,
 #endif
     HID_LE_SCAN_WINDOW = 48,
+    // As the ESP32 does, on any node while a device on it plays over Wi-Fi.
+    HID_LE_SCAN_INTERVAL_LIGHT = 160,
     HID_LE_SCAN_ACTIVE = 1, // active, so scans also get names from scan responses
     HID_LE_SCAN_FILTER = 0, // accept all advertisements
 
@@ -202,6 +204,8 @@ static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_t
     return NULL;
 }
 
+static bool hid_le_scan_light; // see hid_le_scan_lightly()
+
 static void hid_le_hid_started(hci_con_handle_t handle);
 static void hid_le_on_connect_timeout(btstack_timer_source_t *timer);
 static void hid_le_read_name(hid_le_link_t *link);
@@ -210,10 +214,16 @@ static void hid_le_read_name(hid_le_link_t *link);
 // Helpers: scanning and connecting
 // =============================================================================
 
+static void hid_le_set_scan(void)
+{
+    gap_set_scan_params(HID_LE_SCAN_ACTIVE,
+                        hid_le_scan_light ? HID_LE_SCAN_INTERVAL_LIGHT : HID_LE_SCAN_INTERVAL,
+                        HID_LE_SCAN_WINDOW, HID_LE_SCAN_FILTER);
+}
+
 static void hid_le_start_scan(void)
 {
-    gap_set_scan_params(HID_LE_SCAN_ACTIVE, HID_LE_SCAN_INTERVAL, HID_LE_SCAN_WINDOW,
-                        HID_LE_SCAN_FILTER);
+    hid_le_set_scan();
     gap_start_scan();
 }
 
@@ -1065,6 +1075,14 @@ uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bo
     return hid_le_connect(address_type, address, switch2,
                           switch2 ? "the service chose us; connecting (Switch 2) to"
                                   : "the service chose us; connecting to");
+}
+
+void hid_le_scan_lightly(bool light)
+{
+    if (light != hid_le_scan_light) {
+        hid_le_scan_light = light;
+        hid_le_set_scan(); // BTstack applies it to a scan that is running
+    }
 }
 
 bool hid_le_busy(void)

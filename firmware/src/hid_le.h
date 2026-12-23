@@ -33,6 +33,10 @@ uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6]);
 // ERROR_CODE_COMMAND_DISALLOWED while another connection is being made.
 uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bool switch2);
 
+// Scans 30 ms of every 100 ms rather than all the time: devices that wake
+// are noticed a moment later, and Wi-Fi has the antenna in between.
+void hid_le_scan_lightly(bool light);
+
 // Whether a connection is being made (one at a time), or one just cancelled hasn't ended yet.
 bool hid_le_busy(void);
 

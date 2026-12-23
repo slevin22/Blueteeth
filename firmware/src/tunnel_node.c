@@ -257,6 +257,19 @@ static void tunnel_node_send_connected(uint8_t dev)
     tunnel_node_send(TUNNEL_TYPE_DEV_CONNECTED, length, time_us_32());
 }
 
+#if BLUETEETH_WIFI
+// Lighter Bluetooth scanning while a device here plays over Wi-Fi: the two
+// share an antenna.
+static void tunnel_node_share_antenna(void)
+{
+    bool any = false;
+    for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
+        any = any || tunnel_node_devices[i].used;
+    }
+    hid_le_scan_lightly(any && net_link_ready());
+}
+#endif
+
 // =============================================================================
 // Helpers: device table
 // =============================================================================
@@ -332,6 +345,7 @@ static bool tunnel_node_on_wifi_setup(const tunnel_frame_t *frame)
 void tunnel_node_wifi_changed(void)
 {
     tunnel_node_send_wifi_status();
+    tunnel_node_share_antenna();
 }
 
 // status u8 (0 ok, 1 couldn't scan), count u8, then per network: rssi i8,
@@ -1067,6 +1081,9 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
            hid_kind_name(device->kind));
     tunnel_node_send_connected((uint8_t)dev);
     pairing_device_up(device->address);
+#if BLUETEETH_WIFI
+    tunnel_node_share_antenna();
+#endif
 }
 
 void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *report,
@@ -1107,6 +1124,9 @@ void tunnel_node_device_down(uint8_t transport, uint16_t id, uint8_t reason)
     size_t                    length =
         tunnel_dev_disconnected_encode(&message, tunnel_node_payload, sizeof tunnel_node_payload);
     tunnel_node_send(TUNNEL_TYPE_DEV_DISCONNECTED, length, time_us_32());
+#if BLUETEETH_WIFI
+    tunnel_node_share_antenna();
+#endif
 }
 
 void tunnel_node_device_got_report(uint8_t transport, uint16_t id, uint8_t status,
