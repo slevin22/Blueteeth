@@ -414,9 +414,9 @@ pub(crate) struct State {
     signing_dir: Option<PathBuf>,
     /// Sends a message to a node this computer holds.
     node_out: Option<NodeOut>,
-    /// Introductions waiting for a join code from a new member, by the
-    /// member it's for.
-    codes: HashMap<String, (String, mpsc::Sender<(String, u16)>)>,
+    /// Introductions waiting for a join code: by the new member it's asked
+    /// of and the member it's for.
+    codes: HashMap<(String, String), mpsc::Sender<(String, u16)>>,
     /// Fills asked for: (node, slot, what it reported) and when.
     asked: HashMap<(String, u8, [u8; 8], [u8; 8]), Instant>,
     /// The nodes that reported their slots since the service started, and
@@ -954,6 +954,11 @@ impl Computers {
         self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
     }
 
+    /// See [`Computers::forget_link`].
+    pub(super) fn forget_parts(&self, id: &str, dialled: bool) {
+        lock(&self.cluster).parts.remove(&(id.to_owned(), dialled));
+    }
+
     /// Asks the nodes held here for their slots when the slot table or this
     /// server's slot changed since they last reported them, or now and then
     /// while one lacks something ([`Computers::node_slots`] does the rest).
@@ -1331,9 +1336,10 @@ impl Computers {
         Ok(())
     }
 
-    /// A new member was added here (the window's "Add a server"): makes it
-    /// known, and introduces it to every other member in the background.
-    pub(crate) fn welcome(self: &Arc<Self>, id: &str, name: &str, address: SocketAddr) {
+    /// A new member is being added here (the window's "Add a server"): makes
+    /// it known. Before its link is kept: one that was removed earlier would
+    /// have it dropped again ([`Computers::cluster_tick`]).
+    pub(crate) fn admit(&self, id: &str, name: &str) {
         let existing = self.members().remove(id);
         if existing.as_ref().is_none_or(|m| m.removed) {
             let member = Member {
@@ -1348,6 +1354,10 @@ impl Computers {
             };
             self.publish(&format!("{MEMBERS}{id}"), Some(member.to_value()));
         }
+    }
+
+    /// Introduces a member added here to every other, in the background.
+    pub(crate) fn welcome(self: &Arc<Self>, id: &str, name: &str, address: SocketAddr) {
         let hub = self.clone();
         let (id, name) = (id.to_owned(), name.to_owned());
         let spawned = thread::Builder::new()
@@ -1376,11 +1386,10 @@ impl Computers {
                 continue;
             }
             let mut code = None;
+            let waiting = (new_id.to_owned(), other.clone());
             for _ in 0..10 {
                 let (tx, rx) = mpsc::channel();
-                lock(&self.cluster)
-                    .codes
-                    .insert(other.clone(), (new_id.to_owned(), tx));
+                lock(&self.cluster).codes.insert(waiting.clone(), tx);
                 if !self.send_to(new_id, request(&json!({"t": "code_for", "for": other}))) {
                     break;
                 }
@@ -1394,7 +1403,7 @@ impl Computers {
                     Err(_) => break,
                 }
             }
-            lock(&self.cluster).codes.remove(&other);
+            lock(&self.cluster).codes.remove(&waiting);
             let Some((code, port)) = code else {
                 warn!("cluster: couldn't introduce {new_name} to {other}; join them by hand");
                 continue;
@@ -1669,10 +1678,9 @@ impl Computers {
                     (String::new(), 0)
                 };
                 // Only from the server the code was asked of.
-                if let Some((asked, tx)) = lock(&self.cluster).codes.get(text("for")) {
-                    if asked == from {
-                        let _ = tx.send(answer);
-                    }
+                let asked = (from.to_owned(), text("for").to_owned());
+                if let Some(tx) = lock(&self.cluster).codes.get(&asked) {
+                    let _ = tx.send(answer);
                 }
                 Vec::new()
             }
@@ -2076,6 +2084,10 @@ mod tests {
         assert_eq!(a.slot, Some(0));
     }
 
+    const NEW: &str = "RC00000000000001";
+    const OTHER: &str = "RC00000000000002";
+    const FOR: &str = "RC00000000000003";
+
     struct NoStore;
 
     impl super::super::sharing::SettingsIo for NoStore {
@@ -2085,6 +2097,65 @@ mod tests {
         fn write(&self, _: &crate::web::settings::Config, _: crate::web::settings::Config) -> bool {
             true
         }
+    }
+
+    /// A hub in a cluster with [`NEW`], [`OTHER`] and [`FOR`], no links.
+    fn member_hub() -> Arc<Computers> {
+        let hub = Arc::new(Computers::default());
+        hub.sharing
+            .start("RC000000000000AA", None, Box::new(NoStore), None);
+        for id in [NEW, OTHER, FOR] {
+            hub.admit(id, id);
+        }
+        hub
+    }
+
+    #[test]
+    fn a_message_cut_off_by_a_lost_link_doesnt_spoil_the_next() {
+        let hub = member_hub();
+        let ask = json!({"t": "code_for", "for": FOR, "x": "y".repeat(PART)});
+        let parts = request(&ask);
+        assert!(hub.cluster_in(NEW, true, &parts[0]).is_empty());
+        hub.forget_link(NEW, true);
+        let answers: Vec<Message> = parts
+            .iter()
+            .flat_map(|part| hub.cluster_in(NEW, true, part))
+            .collect();
+        assert_eq!(answers.len(), 1, "answered with a code");
+    }
+
+    #[test]
+    fn two_servers_added_at_once_each_get_their_own_introduction() {
+        let hub = member_hub();
+        let waiting: Vec<_> = [NEW, OTHER]
+            .map(|id| {
+                let (tx, rx) = mpsc::channel();
+                let key = (id.to_owned(), FOR.to_owned());
+                lock(&hub.cluster).codes.insert(key, tx);
+                (id, rx)
+            })
+            .into();
+        for (id, _) in &waiting {
+            for part in request(&json!({"t": "code", "for": FOR, "code": id, "port": 1})) {
+                hub.cluster_in(id, true, &part);
+            }
+        }
+        for (id, rx) in &waiting {
+            assert_eq!(rx.try_recv().unwrap().0, *id);
+        }
+    }
+
+    #[test]
+    fn a_removed_server_let_in_again_is_a_member_before_its_link_is_kept() {
+        let hub = member_hub();
+        let key = format!("{MEMBERS}{NEW}");
+        let mut member = hub.members().remove(NEW).unwrap();
+        member.removed = true;
+        hub.publish(&key, Some(member.to_value()));
+        hub.admit(NEW, "Desk");
+        let again = hub.members().remove(NEW).unwrap();
+        assert!(!again.removed);
+        assert_ne!(again.join, member.join);
     }
 
     #[test]

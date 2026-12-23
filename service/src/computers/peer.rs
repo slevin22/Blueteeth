@@ -182,7 +182,7 @@ pub(crate) fn run(
                 hub.reached_at(id, address);
                 generation += 1;
                 // A new connection: its share messages start afresh.
-                hub.sharing().forget_link(id, true);
+                hub.forget_link(id, true);
                 backoff = FIRST_BACKOFF;
                 debug!("computers: connected to {id} at {address}");
                 let result = session(hub, id, generation, (reader, writer), rx, tx, stop);

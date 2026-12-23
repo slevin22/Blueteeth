@@ -1578,11 +1578,7 @@ fn run_session(
     let computer = options.shared.is_computer_link(node);
     if computer {
         // A new connection: its share messages start afresh.
-        options
-            .shared
-            .computers()
-            .sharing()
-            .forget_link(node, false);
+        options.shared.computers().forget_link(node, false);
     }
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();

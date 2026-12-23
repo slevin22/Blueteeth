@@ -630,6 +630,14 @@ impl Computers {
         &self.sharing
     }
 
+    /// A link to `id` starts afresh, or the computer was removed: drops the
+    /// messages it had begun on the connection this computer dialled
+    /// (`dialled`) or the one it took.
+    pub fn forget_link(&self, id: &str, dialled: bool) {
+        self.sharing.forget_link(id, dialled);
+        self.forget_parts(id, dialled);
+    }
+
     /// Sends share message parts to every linked computer but `except`.
     pub(crate) fn share_out(&self, parts: &[Message], except: Option<&str>) {
         if parts.is_empty() {
@@ -934,8 +942,8 @@ impl Computers {
 
     /// Whether `route` is still the routing of its number (not replaced by
     /// the same device announced through another node, nor gone).
-    fn is_current(&self, route: &Route) -> bool {
-        self.inner()
+    fn is_current(inner: &Inner, route: &Route) -> bool {
+        inner
             .joined
             .get(&route.peer)
             .and_then(|p| p.devices.get(&route.vdev))
@@ -960,8 +968,9 @@ impl Computers {
             return;
         }
         peer.devices.remove(&route.vdev);
-        drop(inner);
+        // Before another device can be given the number.
         self.send_routed(route, Message::DevDisconnected { dev: 0, reason });
+        drop(inner);
         // Room on that computer again: devices left waiting because it was
         // full are placed again (node threads compare the epoch).
         self.bump();
@@ -972,7 +981,8 @@ impl Computers {
     /// computer, renumbered for the link. Anything else is dropped, and so
     /// is anything from a route that was replaced or ended.
     pub fn forward(&self, route: &Route, message: Message) {
-        if self.is_current(route) {
+        let inner = self.inner();
+        if Self::is_current(&inner, route) {
             self.send_routed(route, message);
         }
     }
@@ -1057,6 +1067,10 @@ impl Computers {
         if accepted.id == id {
             return Err("That is this PC".into());
         }
+        let welcome = welcome && self.sharing.started();
+        if welcome && !self.is_joined(&accepted.id) {
+            self.admit(&accepted.id, &accepted.name);
+        }
         // An answer with the id of a computer joined already would replace
         // it (its key, its address) unseen: refused, whoever answered.
         let mut inner = self.inner();
@@ -1087,7 +1101,7 @@ impl Computers {
         );
         self.spawn_peer(&accepted.id);
         self.bump();
-        if welcome && self.sharing.started() {
+        if welcome {
             self.welcome(&accepted.id, &accepted.name, address);
         }
         Ok((accepted.id, accepted.name))
@@ -1176,6 +1190,10 @@ impl Computers {
         match result {
             Ok((id, name)) => {
                 info!("computers: {name} ({id}) at {from} can use this PC now");
+                let admits = admits && self.sharing.started();
+                if admits {
+                    self.admit(&id, &name);
+                }
                 let mut inner = self.inner();
                 inner.used_by.insert(id.clone(), name);
                 Self::save(&inner);
@@ -1185,7 +1203,7 @@ impl Computers {
                 let port = *lock(&offered_port);
                 self.link_back(&id, from.ip(), port);
                 self.bump();
-                if admits && self.sharing.started() {
+                if admits {
                     let port = port.unwrap_or_else(|| self.inner().listen_port);
                     let name = self.name_of(&id).unwrap_or_default();
                     self.welcome(&id, &name, SocketAddr::new(from.ip(), port));
@@ -1238,8 +1256,8 @@ impl Computers {
         };
         Self::save(&inner);
         drop(inner);
-        self.sharing.forget_link(id, true);
-        self.sharing.forget_link(id, false);
+        self.forget_link(id, true);
+        self.forget_link(id, false);
         self.bump();
         Some(removed)
     }
