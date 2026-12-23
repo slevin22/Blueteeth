@@ -112,6 +112,16 @@ target_compile_options(test_report_log PRIVATE ${TEST_WARNINGS})
 target_compile_definitions(test_report_log PRIVATE BLUETEETH_PC=1 _CRT_SECURE_NO_WARNINGS)
 add_test(NAME report_log COMMAND test_report_log)
 
+# The status page's connections, with lwIP, BTstack and the Pico SDK as
+# stand-ins (stubs/).
+add_executable(test_node_page test_node_page.c ${FIRMWARE_SRC}/node_page.c ${FIRMWARE_SRC}/web_text.c)
+target_include_directories(test_node_page PRIVATE ${CMAKE_CURRENT_LIST_DIR}/stubs ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_node_page PRIVATE ${TEST_WARNINGS})
+target_compile_definitions(test_node_page PRIVATE _CRT_SECURE_NO_WARNINGS
+    BLUETEETH_WIFI=1 BLUETEETH_USB_LINK=1
+    BLUETEETH_VERSION_MAJOR=0 BLUETEETH_VERSION_MINOR=0 BLUETEETH_VERSION_PATCH=0)
+add_test(NAME node_page COMMAND test_node_page)
+
 # fw_sign and net_kx against the shared vectors, with the Pico SDK's mbedtls
 # built for the host under the firmware's own mbedtls_config.h.
 if(NOT BLUETEETH_MBEDTLS_PATH)

@@ -7,6 +7,10 @@
 
 #include <stdint.h>
 
-uint32_t time_us_32(void);
+typedef uint64_t absolute_time_t;
+
+uint32_t        time_us_32(void);
+absolute_time_t get_absolute_time(void);
+uint32_t        to_ms_since_boot(absolute_time_t time);
 
 #endif

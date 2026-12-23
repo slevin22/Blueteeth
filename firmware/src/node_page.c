@@ -62,6 +62,7 @@ typedef enum {
 
 typedef struct {
     struct tcp_pcb *pcb;
+    uint32_t        number; // which connection this is: entries are used again
     uint32_t        opened_ms;
     uint32_t        answered_ms; // 0 until the answer is written
     bool            waiting;     // a whole request, waiting for page_out
@@ -74,7 +75,8 @@ static struct tcp_pcb   *page_listener;
 static page_connection_t page_connections[PAGE_CONNECTIONS];
 static char              page_out[PAGE_OUT_MAX];
 static page_connection_t *page_out_owner; // whose answer page_out holds until acknowledged
-static uint32_t          page_served; // pages answered since start
+static uint32_t          page_served;   // pages answered since start
+static uint32_t          page_accepted; // connections taken since start
 
 static setup_state_t          setup_state;
 static uint32_t               setup_until_ms;
@@ -200,7 +202,7 @@ static const char *page_link_text(void)
     return "Offline: can't reach the Blueteeth computer";
 }
 
-static void page_render_status(web_out_t *out)
+static void page_render_status(web_out_t *out, const wifi_state_t *wifi)
 {
     static tunnel_node_device_info_t devices[PAGE_DEVICES];
     web_device_t                     shown[PAGE_DEVICES];
@@ -210,8 +212,6 @@ static void page_render_status(web_out_t *out)
         shown[i].le   = devices[i].transport != TUNNEL_TRANSPORT_CLASSIC;
         shown[i].rssi = devices[i].rssi;
     }
-    wifi_state_t wifi;
-    wifi_get_state(&wifi);
     char serial4[5];
     page_serial4(serial4);
     web_status_t status = {
@@ -219,9 +219,9 @@ static void page_render_status(web_out_t *out)
         .serial4      = serial4,
         .version      = {BLUETEETH_VERSION_MAJOR, BLUETEETH_VERSION_MINOR, BLUETEETH_VERSION_PATCH},
         .uptime_s     = page_now_ms() / 1000,
-        .wifi_up      = wifi.link_status == CYW43_LINK_UP,
-        .wifi_ssid    = wifi.ssid,
-        .wifi_rssi    = wifi.rssi,
+        .wifi_up      = wifi->link_status == CYW43_LINK_UP,
+        .wifi_ssid    = wifi->ssid,
+        .wifi_rssi    = wifi->rssi,
         .link         = page_link_text(),
         .bluetooth_on = radio_enabled(),
         .devices      = shown,
@@ -325,7 +325,7 @@ static void page_on_join(web_out_t *out, const struct tcp_pcb *pcb, const char *
 
 // One complete request: writes the answer into page_out.
 static void page_answer(web_out_t *out, const struct tcp_pcb *pcb, const web_request_t *request,
-                        const char *body)
+                        const char *body, const wifi_state_t *wifi)
 {
     if (page_on_ap(pcb)) {
         // Every name resolves to the node here, so any path gets the setup
@@ -349,7 +349,7 @@ static void page_answer(web_out_t *out, const struct tcp_pcb *pcb, const web_req
     } else if (strcmp(request->path, "/") != 0) {
         web_render_error(out, "404 Not Found", "Nothing here. The node's page is at /.");
     } else {
-        page_render_status(out);
+        page_render_status(out, wifi);
     }
 }
 
@@ -365,8 +365,26 @@ static page_connection_t *page_connection(void *arg)
 // Answers a whole request (or a too-large one). page_out is sent without a
 // copy (lwIP's heap also carries the tunnel), so it stays this connection's
 // until everything is acknowledged; a second connection waits meanwhile.
+//
+// Reading the Wi-Fi state waits for the radio chip, and its driver hands lwIP
+// what arrives meanwhile: the callbacks below run inside this one. So it comes
+// first, before page_out is used, and the others only leave their connections
+// waiting while it runs.
 static err_t page_process(page_connection_t *c)
 {
+    static bool reading;
+    c->waiting = true;
+    if (reading) {
+        return ERR_OK; // answered from page_on_poll
+    }
+    uint32_t     number = c->number;
+    wifi_state_t wifi;
+    reading = true;
+    wifi_get_state(&wifi);
+    reading = false;
+    if (c->pcb == NULL || c->number != number) {
+        return ERR_ABRT; // it ended meanwhile: lwIP mustn't use it again
+    }
     c->waiting = false;
     web_out_t out;
     web_out_init(&out, page_out, sizeof page_out);
@@ -376,7 +394,7 @@ static err_t page_process(page_connection_t *c)
     } else if (web_parse_request(c->request, c->used, &request) != WEB_PARSE_OK) {
         web_render_error(&out, "400 Bad Request", "That request wasn't understood.");
     } else {
-        page_answer(&out, c->pcb, &request, c->request + request.header_length);
+        page_answer(&out, c->pcb, &request, c->request + request.header_length, &wifi);
     }
     // The request may hold a password: gone before anything is sent.
     memset(c->request, 0, c->used);
@@ -447,6 +465,11 @@ static err_t page_on_receive(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err
         if (p != NULL) {
             pbuf_free(p);
         }
+        if (err == ERR_OK && (c->waiting || c->answered_ms != 0)) {
+            // It only finished sending: the answer, sent from page_out itself,
+            // still has to reach it. page_on_sent or page_on_poll closes.
+            return ERR_OK;
+        }
         return page_close(c, false); // the browser closed
     }
     tcp_recved(pcb, p->tot_len);
@@ -492,6 +515,7 @@ static err_t page_on_accept(void *arg, struct tcp_pcb *pcb, err_t err)
         return ERR_ABRT;
     }
     c->pcb         = pcb;
+    c->number      = ++page_accepted;
     c->opened_ms   = page_now_ms();
     c->answered_ms = 0;
     c->used        = 0;
