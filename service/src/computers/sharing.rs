@@ -197,6 +197,9 @@ pub struct MqttSecrets {
     pub password: Option<zeroize::Zeroizing<String>>,
     /// The id key, hex.
     pub id_key: Option<zeroize::Zeroizing<String>>,
+    /// There is a password record, but it can't be read now: `password` is
+    /// `None` without having been removed.
+    pub password_unread: bool,
 }
 
 /// This computer's side of the sharing.
@@ -1135,7 +1138,10 @@ impl Sharing {
             Self::first_look(state, here, unread, effects);
         }
         let seen = state.seen.take().unwrap_or_default();
-        let now = Seen::of(here, &state.own_id);
+        let mut now = Seen::of(here, &state.own_id);
+        if here.mqtt.password_unread {
+            now.mqtt.password = seen.mqtt.password.clone();
+        }
         let State { table, clock, .. } = state;
         let mut changes = table.set_fields(&seen.settings, &now.settings, clock, now_ms);
         changes.extend(table.set_fields(&seen.bonds, &now.bonds, clock, now_ms));
@@ -1802,6 +1808,7 @@ mod tests {
             MqttSecrets {
                 password: books.0.clone().map(zeroize::Zeroizing::new),
                 id_key: books.1.clone().map(zeroize::Zeroizing::new),
+                password_unread: false,
             }
         }
         fn mqtt(&self, password: Option<Option<&str>>, id_key: Option<&str>) -> bool {
@@ -1814,6 +1821,25 @@ mod tests {
             }
             true
         }
+    }
+
+    #[test]
+    fn a_password_that_cant_be_read_for_a_while_isnt_shared_as_removed() {
+        let kept = Kept::default();
+        kept.edit(|k| k.mqtt.password = Some("record".to_owned().into()));
+        let a = server("RC0000000000000A", &kept, None, None);
+        a.tick(1_000);
+        assert_eq!(a.get(MQTT_PASSWORD), Some(json!("record")));
+        kept.edit(|k| {
+            k.mqtt.password = None;
+            k.mqtt.password_unread = true;
+        });
+        a.tick(2_000);
+        assert_eq!(a.get(MQTT_PASSWORD), Some(json!("record")), "kept");
+        // Really removed, whether or not it could be read in between.
+        kept.edit(|k| k.mqtt.password_unread = false);
+        a.tick(3_000);
+        assert_eq!(a.get(MQTT_PASSWORD), None);
     }
 
     #[test]

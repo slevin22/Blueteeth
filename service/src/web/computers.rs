@@ -692,8 +692,10 @@ impl computers::sharing::SettingsIo for SharedSettings {
     }
 
     fn read_mqtt(&self) -> computers::sharing::MqttSecrets {
+        let password = self.1.password_record();
         computers::sharing::MqttSecrets {
-            password: self.1.password_record(),
+            password_unread: password.is_none() && self.1.has_password_file(),
+            password,
             id_key: self.1.id_key_hex(),
         }
     }

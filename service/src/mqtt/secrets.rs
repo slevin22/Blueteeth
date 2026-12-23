@@ -203,6 +203,14 @@ impl Secrets {
         Some(text)
     }
 
+    /// Whether there is a password file, readable or not.
+    #[must_use]
+    pub fn has_password_file(&self) -> bool {
+        self.dir
+            .as_ref()
+            .is_some_and(|dir| dir.join(PASSWORD_FILE).exists())
+    }
+
     /// Keeps another server's password record ([`Self::password_record`]);
     /// `None` removes the stored password. Returns whether it changed.
     ///
