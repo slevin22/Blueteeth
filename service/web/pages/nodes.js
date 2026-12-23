@@ -610,13 +610,13 @@ function adaptersCard() {
     else if (job && job.done && job.key === a.key && !job.ok) result = h('p', { class: 'sm bad', role: 'alert' }, job.message);
     return h('div', { class: 'adapter', 'data-key': 'ad-' + a.key },
       h('span', { class: 'strong' }, a.description || 'Bluetooth adapter'),
-      h('span', { class: 'block sm muted' }, 'Realtek RTL8761BU. ' + state),
+      h('span', { class: 'block sm muted' }, 'Realtek RTL8761B. ' + state),
       runner,
       h('div', { class: 'adbtns' }, buttons),
       confirmUse, confirmBack, result);
   });
   return h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adapters on this PC'),
-    list.length ? rows : h('span', { class: 'sm muted' }, 'Plug in a supported USB Bluetooth adapter (Realtek RTL8761BU) to run it as a software node on this PC.'),
+    list.length ? rows : h('span', { class: 'sm muted' }, 'Plug in a supported USB Bluetooth adapter (Realtek RTL8761B) to run it as a software node on this PC.'),
     store.ui.adapterError ? h('p', { class: 'sm bad', role: 'alert' }, store.ui.adapterError) : null);
 }
 

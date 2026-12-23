@@ -1,7 +1,7 @@
 # PC node (`firmware/pc`)
 
 The node firmware's shared Bluetooth code (`firmware/src`) on Windows, on one named Realtek USB adapter
-(2C0A:8761, WinUSB). Plan: `docs/pc-adapter-plan.md`.
+(2C0A:8761 or 14B0:047A, WinUSB). Plan: `docs/pc-adapter-plan.md`.
 
 ## Build
 

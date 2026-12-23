@@ -14,9 +14,32 @@
 // Constants
 // =============================================================================
 
-// The supported adapter: a Realtek RTL8761BU dongle (tools/adapter-test).
-#define PC_ADAPTER_VENDOR_ID  0x2C0A
-#define PC_ADAPTER_PRODUCT_ID 0x8761
+// The supported adapters: Realtek RTL8761B-family dongles, by USB ID. Each was
+// started and scanned with Realtek's firmware by tools/adapter-test first.
+typedef struct {
+    uint16_t vendor_id;
+    uint16_t product_id;
+} pc_adapter_model_t;
+
+static const pc_adapter_model_t PC_ADAPTER_MODELS[] = {
+    {0x2C0A, 0x8761}, // RTL8761BU; tested with controllers
+    {0x14B0, 0x047A}, // "Generic Bluetooth Adapter", RTL8761B inside; started and scanned
+};
+#define PC_ADAPTER_MODEL_COUNT (sizeof PC_ADAPTER_MODELS / sizeof PC_ADAPTER_MODELS[0])
+
+// For messages: the supported USB IDs.
+#define PC_ADAPTER_MODELS_TEXT "Realtek RTL8761B: 2C0A:8761 or 14B0:047A"
+
+// Whether a USB vendor and product ID is a supported adapter.
+static inline bool pc_adapter_model_is_supported(uint16_t vendor_id, uint16_t product_id)
+{
+    for (size_t i = 0; i < PC_ADAPTER_MODEL_COUNT; i++) {
+        if (PC_ADAPTER_MODELS[i].vendor_id == vendor_id && PC_ADAPTER_MODELS[i].product_id == product_id) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Windows paths are at most 32767 characters; a USB device interface path is far shorter.
 #define PC_ADAPTER_PATH_MAX 512

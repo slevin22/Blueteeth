@@ -725,7 +725,7 @@ int main(int argc, char **argv)
     if (options.adapter == NULL) {
         int found = pc_adapter_list();
         if (found == 0) {
-            printf("no supported adapter (Realtek 2C0A:8761) is plugged in\n");
+            printf("no supported adapter (" PC_ADAPTER_MODELS_TEXT ") is plugged in\n");
         }
         pc_print_usage();
         return PC_EXIT_USAGE;

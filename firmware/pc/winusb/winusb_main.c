@@ -78,7 +78,7 @@ static int fail(int code, const char *what, int wdi_error)
 
 static int is_supported(const struct wdi_device_info *d)
 {
-    return d->vid == PC_ADAPTER_VENDOR_ID && d->pid == PC_ADAPTER_PRODUCT_ID && !d->is_composite;
+    return pc_adapter_model_is_supported(d->vid, d->pid) && !d->is_composite;
 }
 
 // --- list -----------------------------------------------------------------
@@ -253,10 +253,15 @@ static int remove_certificate(const wchar_t *store_name)
 
 static int uninstall_driver(const char *device_id)
 {
-    // Only the supported model, by its device id (USB\VID_2C0A&PID_8761\...).
-    char model[32];
-    snprintf(model, sizeof model, "USB\\VID_%04X&PID_%04X\\", PC_ADAPTER_VENDOR_ID, PC_ADAPTER_PRODUCT_ID);
-    if (_strnicmp(device_id, model, strlen(model)) != 0) {
+    // Only a supported model, by its device id (USB\VID_2C0A&PID_8761\...).
+    bool supported = false;
+    for (size_t i = 0; i < PC_ADAPTER_MODEL_COUNT && !supported; i++) {
+        char model[32];
+        snprintf(model, sizeof model, "USB\\VID_%04X&PID_%04X\\", PC_ADAPTER_MODELS[i].vendor_id,
+                 PC_ADAPTER_MODELS[i].product_id);
+        supported = _strnicmp(device_id, model, strlen(model)) == 0;
+    }
+    if (!supported) {
         return fail(EXIT_NO_ADAPTER, "that USB device isn't a supported adapter", 0);
     }
     wchar_t provider[128], inf[MAX_PATH];

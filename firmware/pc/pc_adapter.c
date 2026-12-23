@@ -67,12 +67,18 @@ static bool pc_adapter_enumerate(HDEVINFO devices, DWORD index, char *path, size
 
 static bool pc_adapter_is_supported_model(const char *path)
 {
-    char needle[32];
-    snprintf(needle, sizeof needle, "vid_%04x&pid_%04x", PC_ADAPTER_VENDOR_ID, PC_ADAPTER_PRODUCT_ID);
     char lower[PC_ADAPTER_PATH_MAX];
     strncpy_s(lower, sizeof lower, path, _TRUNCATE);
     _strlwr_s(lower, sizeof lower);
-    return strstr(lower, needle) != NULL;
+    for (size_t i = 0; i < PC_ADAPTER_MODEL_COUNT; i++) {
+        char needle[32];
+        snprintf(needle, sizeof needle, "vid_%04x&pid_%04x", PC_ADAPTER_MODELS[i].vendor_id,
+                 PC_ADAPTER_MODELS[i].product_id);
+        if (strstr(lower, needle) != NULL) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // =============================================================================
@@ -136,7 +142,7 @@ const char *pc_adapter_status_text(pc_adapter_status_t status)
     case PC_ADAPTER_NOT_FOUND:
         return "no USB device has that path (is the adapter plugged in? run without --adapter to list them)";
     case PC_ADAPTER_WRONG_MODEL:
-        return "that USB device is not the supported adapter (Realtek, 2C0A:8761)";
+        return "that USB device is not a supported adapter (" PC_ADAPTER_MODELS_TEXT ")";
     case PC_ADAPTER_NOT_WINUSB:
         return "the adapter is not on the WinUSB driver; nothing was changed";
     }

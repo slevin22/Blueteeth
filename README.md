@@ -71,7 +71,7 @@ installer brings it.
 | Raspberry Pi Pico 2 W | Builds; not yet tested on hardware | From the window |
 | Raspberry Pi Pico W | Builds; not yet tested on hardware | USB drive (BOOTSEL) only |
 | M5Stack ATOM U (ESP32) | Parked for now; personal, non-commercial use only | Over USB |
-| A PC's spare Realtek RTL8761BU USB adapter (`2C0A:8761`) | Works on Windows; set up by hand | With Blueteeth |
+| A PC's spare Realtek RTL8761BU USB adapter (`2C0A:8761`, or `14B0:047A`, not yet tested with a controller) | Works on Windows; set up by hand | With Blueteeth |
 
 Each node needs a USB cable to a PC (an extender reaches other rooms), or power and your 2.4 GHz
 Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),

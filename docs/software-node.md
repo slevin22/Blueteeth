@@ -18,7 +18,7 @@ too briefly to reconnect reliably through this adapter.
 1. If you use Bluetooth on this PC, keep it on the PC's other adapter. Windows can't use the one
    you give to Blueteeth.
 2. Switch the adapter to the WinUSB driver: run [Zadig](https://zadig.akeo.ie), pick
-   **Options → List All Devices**, choose the device whose USB ID reads `2C0A 8761` (check it:
+   **Options → List All Devices**, choose the device whose USB ID reads `2C0A 8761` or `14B0 047A` (check it:
    changing the wrong device can stop it working), choose **WinUSB** and **Replace Driver**.
 3. The software node and Realtek's firmware for the adapter come with the installer, in the
    `software-node` folder where Blueteeth is installed: `blueteeth-pc.exe`, `rtl8761bu_fw` and
@@ -59,10 +59,14 @@ changes**.
 still works as an ordinary Bluetooth adapter, with the kernel's `btusb` driver and the
 `rtl8761bu` files from linux-firmware (most distributions install them already).
 
-**Other adapters.** Only `2C0A:8761` is accepted today; any other adapter needs its USB ID added
+**Also accepted:** USB ID `14B0:047A`, an unbranded "Generic Bluetooth Adapter" with an RTL8761B
+inside. With the same Realtek firmware it starts, scans and restarts cleanly (2026-12-23). Pairing a
+controller through it hasn't been tested yet.
+
+**Other adapters.** Only those two USB IDs are accepted; any other adapter needs its USB ID added
 and a test first. Our best guess at what will work: other RTL8761B-family adapters (RTL8761BU,
 RTL8761BUV), sold as "Bluetooth 5.0" or "5.1" USB adapters, such as the TP-Link UB500, because
 they use the same chip and firmware. Newer RTL8761CU adapters ("Bluetooth 5.3") need different
 firmware and are untested. Adapters with Broadcom, CSR, Intel or other chips aren't supported.
 
-Details: [docs/pc-adapter-plan.md](docs/pc-adapter-plan.md).
+Details: [pc-adapter-plan.md](pc-adapter-plan.md).

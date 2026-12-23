@@ -307,7 +307,7 @@ Items 1 to 4 of §12 are built; the owner chose a self-signed driver (as Zadig m
   the package, only if its provider is "Blueteeth" (never Zadig's or anyone else's), which
   reinstalls the best driver left, and removes the certificate from both stores. It affects every
   adapter of that model using the package.
-- Only the supported model (2C0A:8761) is ever touched, by its USB ID, so the PC's built-in
+- Only the supported models (2C0A:8761 and 14B0:047A) are ever touched, by USB ID, so the PC's built-in
   Bluetooth isn't.
 - Tested on the desktop with the helper alone (2026-12-17): install over Zadig's package, then
   uninstall back to it, then install again; certificates present without a private key, then
