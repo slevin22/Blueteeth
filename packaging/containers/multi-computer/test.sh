@@ -37,11 +37,17 @@ fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 api() {
     local computer=$1
     shift
-    local out
-    out=$($engine exec "blueteeth-mc-$computer" rapi "$@" 2>&1)
+    local out problem
+    problem=$(mktemp)
+    # Kept apart: the engine may print warnings of its own.
+    out=$($engine exec "blueteeth-mc-$computer" rapi "$@" 2>"$problem")
     status=${out##*$'\n'}
-    [[ $status =~ ^[0-9]{3}$ ]] || status=000
     body=${out%$'\n'*}
+    if [[ ! $status =~ ^[0-9]{3}$ || $status == 000 ]]; then
+        status=000
+        body=$(<"$problem")
+    fi
+    rm -f "$problem"
 }
 # state_has COMPUTER JQ: whether the state matches the jq test.
 state_has() {
@@ -113,6 +119,10 @@ shown=$(jqx -r '.address // empty' <<<"$body")
 [[ -n ${addresses[main]} ]] ||
     addresses[main]=$($engine exec blueteeth-mc-desk getent hosts main | cut -d' ' -f1)
 echo "      main's address: ${addresses[main]:-none}"
+# The setting is taken up within a few seconds, the time it takes a person to
+# type the code on the other computer.
+main_listens() { $engine exec blueteeth-mc-desk bash -c "</dev/tcp/${addresses[main]%:*}/47130" 2>/dev/null; }
+wait_for "main: listening for other computers" 20 main_listens
 for computer in desk den; do
     if [[ $computer == den ]]; then
         # A code with one character changed is refused first.
