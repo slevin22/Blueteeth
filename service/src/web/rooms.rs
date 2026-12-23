@@ -1238,16 +1238,7 @@ impl Shared {
             .devices
             .iter()
             .any(|d| d.address == text && d.connected);
-        here || self
-            .computers()
-            .remote_status()
-            .iter()
-            .any(|(_, _, status)| {
-                status["devices"].as_array().is_some_and(|d| {
-                    d.iter()
-                        .any(|d| d["address"] == text.as_str() && d["connected"] == true)
-                })
-            })
+        here || self.computers().holder_of_device(&text).is_some()
     }
 
     /// What's known of every node to choose from: this server's, and, when
@@ -1265,6 +1256,19 @@ impl Shared {
     /// What's known of every connected node of this server.
     fn own_node_views(&self) -> BTreeMap<String, NodeView> {
         let connected: Vec<String> = self.outputs().keys().cloned().collect();
+        self.views_of(&connected)
+    }
+
+    /// What's known of `serial`, if it's a connected node of this server.
+    fn connected_view(&self, serial: &str) -> Option<NodeView> {
+        let connected = self.outputs().contains_key(serial);
+        connected
+            .then(|| self.views_of(&[serial.to_owned()]).remove(serial))
+            .flatten()
+    }
+
+    /// What's known of these connected nodes of this server.
+    fn views_of(&self, connected: &[String]) -> BTreeMap<String, NodeView> {
         let names: BTreeMap<String, (String, i8)> = {
             let config = self.config();
             connected
@@ -1530,13 +1534,17 @@ impl Shared {
                         .any(|d| d.address == text && d.connected)
                 };
                 // In a cluster, the server that chooses for every node does.
-                let view = self.own_node_views().remove(serial);
-                let forwarded = view.is_some_and(|view| {
-                    self.to_chooser(&json!({
-                        "k": "adv", "node": serial, "address": text,
-                        "address_type": address_type, "rssi": rssi,
-                        "connected": connected, "view": view,
-                    }))
+                let forwarded = self.computers().room_chooser().is_some_and(|chooser| {
+                    self.connected_view(serial).is_some_and(|view| {
+                        self.computers().send_room(
+                            &chooser,
+                            &json!({
+                                "k": "adv", "node": serial, "address": text,
+                                "address_type": address_type, "rssi": rssi,
+                                "connected": connected, "view": view,
+                            }),
+                        )
+                    })
                 });
                 if !forwarded {
                     let open =
@@ -2211,5 +2219,24 @@ mod tests {
             .map(|i| (format!("28:CD:C1:00:00:{i:02X}"), MoveChoice::Never))
             .collect();
         assert_eq!(wanted_overrides(&many).len(), MAX_HANDOFF_OVERRIDES);
+    }
+
+    #[test]
+    fn an_adverts_node_is_seen_as_when_every_node_is() {
+        let logs = std::sync::Arc::new(crate::web::logs::LogRing::default());
+        let shared = Shared::new(crate::web::settings::Config::default(), None, logs);
+        for serial in ["A1", "B2"] {
+            let (outputs, _) = mpsc::channel();
+            shared.node_attached(serial, outputs);
+            shared.model().node_found(serial, Link::Usb);
+            shared.model().node_hello(serial, [0, 11, 18], 1, 4);
+        }
+        shared.config().set_node_name("B2", Some("Den"));
+        shared.config().set_node_signal_offset("B2", -3);
+        let all = shared.own_node_views();
+        assert_eq!(all.len(), 2);
+        assert_eq!(shared.connected_view("B2").as_ref(), all.get("B2"));
+        assert_eq!(all["B2"].offset_db, -3);
+        assert_eq!(shared.connected_view("C3"), None, "not connected");
     }
 }

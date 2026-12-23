@@ -143,7 +143,7 @@ impl Shared {
         self.computers()
             .remote_status()
             .into_iter()
-            .map(|(id, name, mut status)| (id, name, status["pairing"].take()))
+            .map(|(id, name, status)| (id, name, status["pairing"].clone()))
             .collect()
     }
 

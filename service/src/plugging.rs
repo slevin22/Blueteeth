@@ -241,7 +241,11 @@ mod tests {
         plugs.plug("1-1", now);
         assert_eq!(next(&plugs, now).as_deref(), Some("1-1"));
         plugs.unplug("1-1", "gone");
-        assert_eq!(plugs.next_unplug(), "gone", "without waiting for the attach");
+        assert_eq!(
+            plugs.next_unplug(),
+            "gone",
+            "without waiting for the attach"
+        );
         plugs.unplugged();
         assert!(plugs.attach_ended());
         assert!(!plugs.attach_ended(), "once");

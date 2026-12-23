@@ -421,7 +421,7 @@ pub(crate) struct State {
     forward: Option<Forwarded>,
     room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came.
-    remote: HashMap<String, (Instant, Value)>,
+    remote: HashMap<String, (Instant, Arc<Value>)>,
     status_sent: Option<Instant>,
     /// Passed-on window requests waiting for their answer, by number.
     waiting: HashMap<u64, (String, AnswerTx)>,
@@ -513,19 +513,21 @@ impl Computers {
     /// each chooses for its own nodes, as before clusters.
     #[must_use]
     pub fn room_chooser(&self) -> Option<String> {
-        let own = self.own_id();
-        let members = self.members();
-        let inner = self.inner();
-        let lowest = inner
-            .joined
-            .iter()
-            .filter(|(id, peer)| {
-                peer.state == LinkState::Connected
-                    && members.get(*id).is_some_and(|m| !m.removed && !m.client)
-            })
-            .map(|(id, _)| id.clone())
-            .min()?;
-        (lowest < own).then_some(lowest)
+        let (own, mut linked) = {
+            let inner = self.inner();
+            let linked: Vec<String> = inner
+                .joined
+                .iter()
+                .filter(|(_, peer)| peer.state == LinkState::Connected)
+                .map(|(id, _)| id.clone())
+                .collect();
+            (inner.id.clone(), linked)
+        };
+        linked.retain(|id| *id < own);
+        // In order of id: the first that may choose does.
+        linked
+            .into_iter()
+            .find(|id| self.current_member(id).is_some_and(|m| !m.client))
     }
 
     /// Where window requests passed on from other servers are run (the
@@ -534,55 +536,59 @@ impl Computers {
         lock(&self.cluster).forward = Some(forward);
     }
 
-    /// The other servers' nodes and devices, fresh ones only: (server id,
-    /// server name, `{"nodes", "devices"}`).
-    #[must_use]
-    pub fn remote_status(&self) -> Vec<(String, String, Value)> {
+    /// The other servers' last status, those that count still, by server id.
+    /// Not copied: a window or a status message may still hold one. A server
+    /// removed since may be among them.
+    fn fresh_status(&self) -> Vec<(String, Arc<Value>)> {
         let now = Instant::now();
-        let all = self.members();
-        let cluster = lock(&self.cluster);
-        let mut out: Vec<(String, String, Value)> = cluster
+        let mut out: Vec<(String, Arc<Value>)> = lock(&self.cluster)
             .remote
             .iter()
-            .filter(|(id, (at, _))| {
-                now.duration_since(*at) < STATUS_FRESH && all.get(*id).is_some_and(|m| !m.removed)
-            })
-            .map(|(id, (_, status))| {
-                let name = all.get(id).map(|m| m.name.clone()).unwrap_or_default();
-                (id.clone(), name, status.clone())
-            })
+            .filter(|(_, (at, _))| now.duration_since(*at) < STATUS_FRESH)
+            .map(|(id, (_, status))| (id.clone(), status.clone()))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 
+    /// The other servers' nodes and devices, fresh ones only: (server id,
+    /// server name, `{"nodes", "devices"}`).
+    #[must_use]
+    pub fn remote_status(&self) -> Vec<(String, String, Arc<Value>)> {
+        self.fresh_status()
+            .into_iter()
+            .filter_map(|(id, status)| {
+                let name = self.current_member(&id)?.name;
+                Some((id, name, status))
+            })
+            .collect()
+    }
+
+    /// The first other server with an entry in `list` of its status that has
+    /// `value` for `key` and is `live`.
+    fn holder(&self, list: &str, key: &str, value: &str, live: &str) -> Option<String> {
+        self.fresh_status()
+            .into_iter()
+            .find(|(id, status)| {
+                let has = status[list]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|e| e[key] == value && e[live] == true));
+                has && self.current_member(id).is_some()
+            })
+            .map(|(id, _)| id)
+    }
+
     /// The other server holding node `serial` now, if one does.
     #[must_use]
     pub fn holder_of_node(&self, serial: &str) -> Option<String> {
-        self.remote_status()
-            .into_iter()
-            .find_map(|(id, _, status)| {
-                status["nodes"]
-                    .as_array()?
-                    .iter()
-                    .any(|n| n["serial"] == serial && n["plugged_in"] == true)
-                    .then_some(id)
-            })
+        self.holder("nodes", "serial", serial, "plugged_in")
     }
 
     /// The other server holding the node device `address` is connected
     /// through, if one does.
     #[must_use]
     pub fn holder_of_device(&self, address: &str) -> Option<String> {
-        self.remote_status()
-            .into_iter()
-            .find_map(|(id, _, status)| {
-                status["devices"]
-                    .as_array()?
-                    .iter()
-                    .any(|d| d["address"] == address && d["connected"] == true)
-                    .then_some(id)
-            })
+        self.holder("devices", "address", address, "connected")
     }
 
     /// Passes a window request on to server `id` and waits for its answer.
@@ -772,6 +778,16 @@ impl Computers {
     #[must_use]
     pub fn members(&self) -> BTreeMap<String, Member> {
         members(&self.sharing.under(MEMBERS))
+    }
+
+    /// Member `id`, as the shared table says, unless it isn't one or was
+    /// removed.
+    fn current_member(&self, id: &str) -> Option<Member> {
+        if !is_computer_id(id) {
+            return None;
+        }
+        let value = self.sharing.get(&format!("{MEMBERS}{id}"))?;
+        Some(Member::from_value(id, &value)).filter(|m| !m.removed)
     }
 
     /// The slot table, as the shared table says.
@@ -1256,14 +1272,14 @@ impl Computers {
     /// up at home within [`HOME_WAIT`], it's kept here for [`HOME_RETRY`].
     #[must_use]
     pub fn leaves_for_home(&self, serial: &str, home: Option<&str>) -> bool {
-        let own_id = self.own_id();
-        let members = self.members();
-        let home = home.filter(|h| members.get(*h).is_some_and(|m| !m.removed));
-        let home_up = home.filter(|h| *h != own_id).filter(|h| {
-            self.inner()
-                .joined
-                .get(*h)
-                .is_some_and(|p| p.state == LinkState::Connected)
+        // Asked for every Wi-Fi node several times a second: most have none.
+        let home_up = home.filter(|h| {
+            let linked = {
+                let inner = self.inner();
+                let peer = inner.joined.get(*h).filter(|_| *h != inner.id);
+                peer.is_some_and(|p| p.state == LinkState::Connected)
+            };
+            linked && self.current_member(h).is_some()
         });
         let Some(home) = home_up else {
             lock(&self.cluster).homing.remove(serial);
@@ -1314,7 +1330,7 @@ impl Computers {
         value: Option<Value>,
     ) -> Result<(), String> {
         if let Some(id) = server {
-            if self.members().get(id).is_none_or(|m| m.removed) {
+            if self.current_member(id).is_none() {
                 return Err("That server isn't in the cluster".to_owned());
             }
         }
@@ -1610,7 +1626,7 @@ impl Computers {
         // gets nothing); a joining server that hasn't caught up yet asks
         // its introducer to try again.
         let kind = text("t");
-        if !self.members().get(from).is_some_and(|m| !m.removed) {
+        if self.current_member(from).is_none() {
             if kind == "code_for" && self.sharing.adopting() {
                 return request(&json!({"t": "busy", "for": text("for")}));
             }
@@ -1639,7 +1655,7 @@ impl Computers {
             }
             "code_for" => {
                 let for_id = text("for");
-                let known = self.members().get(for_id).is_some_and(|m| !m.removed);
+                let known = self.current_member(for_id).is_some();
                 if !known && !self.sharing.adopting() {
                     warn!("cluster: {from} asked for a code for {for_id}, which isn't a member; refused");
                     return Vec::new();
@@ -1678,7 +1694,7 @@ impl Computers {
             "status" => {
                 lock(&self.cluster)
                     .remote
-                    .insert(from.to_owned(), (Instant::now(), body));
+                    .insert(from.to_owned(), (Instant::now(), Arc::new(body)));
                 Vec::new()
             }
             "http" => {
@@ -1741,7 +1757,7 @@ impl Computers {
         info: &SlotInfo,
     ) -> Option<Vec<Message>> {
         // Keys go only to the server holding the node now (its status says).
-        let holds = self.remote_status().iter().any(|(id, _, status)| {
+        let holds = self.fresh_status().iter().any(|(id, status)| {
             id == from
                 && status["nodes"].as_array().is_some_and(|n| {
                     n.iter()
@@ -1782,14 +1798,14 @@ impl Computers {
             return;
         };
         // Only the slot's own server may fill it, with the slot's key.
-        let from_member = self.members().remove(from);
+        let from_member = self.current_member(from);
         let signing = unhex(text("signing")).and_then(|b| <[u8; 65]>::try_from(b.as_slice()).ok());
         let link = unhex(text("link_key")).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
         let (Some(signing), Some(link)) = (signing, link) else {
             return;
         };
         let matches_table = self.slot_uses()[usize::from(slot)] == SlotUse::InUse { signing };
-        if from_member.is_none_or(|m| m.removed || m.slot != Some(slot)) || !matches_table {
+        if from_member.is_none_or(|m| m.slot != Some(slot)) || !matches_table {
             warn!("cluster: {from} sent keys for key slot {slot}, which isn't its own; ignored");
             return;
         }
@@ -2186,5 +2202,91 @@ mod tests {
         assert_eq!(sent, [Message::SlotDisable { slot: 0 }]);
         assert!(keys.old_keys(NODE).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Server `id`'s status, as it arrives.
+    fn say_status(hub: &Arc<Computers>, id: &str, status: &Value) {
+        let mut status = status.clone();
+        status["t"] = json!("status");
+        for part in request(&status) {
+            hub.cluster_in(id, true, &part);
+        }
+    }
+
+    #[test]
+    fn a_holder_is_the_first_server_that_says_so_and_is_still_a_member() {
+        const NODE: &str = "2307530000006681";
+        const PAD: &str = "28:CD:C1:00:00:D3";
+        let hub = member_hub();
+        let status = |live: bool| {
+            json!({
+                "nodes": [{"serial": NODE, "plugged_in": live}],
+                "devices": [{"address": PAD, "connected": live}],
+            })
+        };
+        say_status(&hub, NEW, &status(false));
+        assert_eq!(hub.holder_of_node(NODE), None, "listed, not held");
+        assert_eq!(hub.holder_of_device(PAD), None);
+        say_status(&hub, FOR, &status(true));
+        say_status(&hub, OTHER, &status(true));
+        assert_eq!(hub.holder_of_node(NODE).as_deref(), Some(OTHER));
+        assert_eq!(hub.holder_of_device(PAD).as_deref(), Some(OTHER));
+        let mut gone = hub.members().remove(OTHER).unwrap();
+        gone.removed = true;
+        hub.publish(&format!("{MEMBERS}{OTHER}"), Some(gone.to_value()));
+        assert_eq!(hub.holder_of_node(NODE).as_deref(), Some(FOR));
+        let ids: Vec<String> = hub.remote_status().into_iter().map(|s| s.0).collect();
+        assert_eq!(ids, [NEW, FOR]);
+    }
+
+    #[test]
+    fn asking_for_the_others_status_doesnt_copy_it() {
+        let hub = member_hub();
+        say_status(&hub, NEW, &json!({"nodes": [], "devices": []}));
+        let (first, second) = (hub.remote_status(), hub.remote_status());
+        assert!(Arc::ptr_eq(&first[0].2, &second[0].2));
+    }
+
+    #[test]
+    fn the_linked_server_with_the_lowest_id_that_isnt_a_client_chooses_rooms() {
+        let hub = member_hub();
+        hub.inner().id = "RC000000000000AA".into();
+        let link = |id: &str, state| {
+            let mut peer = Computers::new_peer(id.into(), "127.0.0.1:1".parse().unwrap());
+            peer.state = state;
+            hub.inner().joined.insert(id.into(), peer);
+        };
+        assert_eq!(hub.room_chooser(), None, "alone");
+        link(OTHER, LinkState::Connected);
+        link(NEW, LinkState::Connecting);
+        assert_eq!(hub.room_chooser().as_deref(), Some(OTHER));
+        link(NEW, LinkState::Connected);
+        assert_eq!(hub.room_chooser().as_deref(), Some(NEW));
+        let mut client = hub.members().remove(NEW).unwrap();
+        client.client = true;
+        hub.publish(&format!("{MEMBERS}{NEW}"), Some(client.to_value()));
+        assert_eq!(hub.room_chooser().as_deref(), Some(OTHER));
+        // This one, when its id is lower than theirs.
+        hub.inner().id = "RC00000000000000".into();
+        assert_eq!(hub.room_chooser(), None);
+    }
+
+    #[test]
+    fn a_node_with_no_home_stays_and_one_going_home_is_let_go() {
+        const NODE: &str = "2307530000006681";
+        let hub = member_hub();
+        hub.inner().id = "RC000000000000AA".into();
+        assert!(!hub.leaves_for_home(NODE, None));
+        assert!(
+            !hub.leaves_for_home(NODE, Some(NEW)),
+            "its home isn't linked"
+        );
+        let mut peer = Computers::new_peer("Desk".into(), "127.0.0.1:1".parse().unwrap());
+        peer.state = LinkState::Connected;
+        hub.inner().joined.insert(NEW.into(), peer);
+        assert!(hub.leaves_for_home(NODE, Some(NEW)));
+        assert!(lock(&hub.cluster).homing.contains_key(NODE));
+        assert!(!hub.leaves_for_home(NODE, None), "its home was taken away");
+        assert!(lock(&hub.cluster).homing.is_empty(), "and starts afresh");
     }
 }

@@ -515,7 +515,7 @@ impl Shared {
             .computers
             .remote_status()
             .into_iter()
-            .map(|(id, name, mut status)| (id, name, status["pairing"].take()))
+            .map(|(id, name, status)| (id, name, status["pairing"].clone()))
             .collect();
         let offsets: BTreeMap<String, i8> = self
             .config()
