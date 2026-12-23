@@ -9,7 +9,8 @@
 //!   at sign-in is an XDG autostart entry (the package's one in
 //!   `/etc/xdg/autostart`, overridden per user in `~/.config/autostart`);
 //!   the app window is a Chromium-family browser's `--app` when one is
-//!   installed, otherwise `xdg-open`.
+//!   installed, otherwise `xdg-open`; one tray per session holds a socket
+//!   name ([`claim_tray`]).
 
 // =============================================================================
 // Imports
@@ -17,6 +18,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::linux::net::SocketAddrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::net::{SocketAddr, UnixListener};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -97,8 +102,56 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)";
 
 // =============================================================================
+// Types
+// =============================================================================
+
+/// The right to show the tray icon, for as long as it's kept.
+#[derive(Debug)]
+pub struct TrayClaim {
+    #[cfg(target_os = "linux")]
+    _name: Option<UnixListener>,
+}
+
+// =============================================================================
 // Public API
 // =============================================================================
+
+/// Whether this run shows the tray icon; `opening` when it was started to
+/// open the window (`--open`). On Windows that run only opens the window.
+/// On Linux the app menu has no other way to bring the icon back after
+/// "Quit" or a first install, so it shows the icon too, unless this session
+/// has one already.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn claim_tray(opening: bool) -> Option<TrayClaim> {
+    (!opening).then_some(TrayClaim {})
+}
+
+/// See the Windows version.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn claim_tray(_opening: bool) -> Option<TrayClaim> {
+    // The runtime folder is one per signed-in user.
+    let session = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    claim_name(&format!("blueteeth-tray{session}"))
+}
+
+/// Holds `name` in Linux's abstract socket space: free again the moment the
+/// program ends, however it ends. `None` if another program holds it.
+#[cfg(target_os = "linux")]
+fn claim_name(name: &str) -> Option<TrayClaim> {
+    let bound = SocketAddr::from_abstract_name(name).and_then(|a| UnixListener::bind_addr(&a));
+    match bound {
+        Ok(listener) => Some(TrayClaim {
+            _name: Some(listener),
+        }),
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => None,
+        Err(e) => {
+            log::warn!("can't tell whether a tray icon is already shown: {e}");
+            Some(TrayClaim { _name: None })
+        }
+    }
+}
 
 /// Where Microsoft Edge may be, given the `ProgramFiles(x86)` and
 /// `ProgramFiles` folders, in the order to try them.
@@ -703,6 +756,17 @@ mod tests {
             "blueteeth-service"
         };
         assert_eq!(service, Path::new("app").join(name));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_tray_at_a_time_and_the_next_after_it_ends() {
+        let name = format!("blueteeth-tray-test-{}", std::process::id());
+        let first = claim_name(&name);
+        assert!(first.is_some());
+        assert!(claim_name(&name).is_none(), "already shown");
+        drop(first);
+        assert!(claim_name(&name).is_some(), "free again");
     }
 
     #[test]

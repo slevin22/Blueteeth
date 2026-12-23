@@ -2,8 +2,9 @@
 //!
 //! Usage: `blueteeth-tray [--demo] [--port N] [--open]`. `--demo` shows
 //! made-up status (labelled as such) instead of asking the service.
-//! `--open` only opens the Blueteeth window and exits (the Start menu's and
-//! the Linux app menu's "Blueteeth" launcher; docs/packaging.md). Set `RUST_LOG=debug`
+//! `--open` opens the Blueteeth window (the Start menu's and the Linux app
+//! menu's "Blueteeth" launcher; docs/packaging.md) and exits, except on Linux
+//! when no tray icon is shown: then it stays as the tray. Set `RUST_LOG=debug`
 //! for more detail.
 
 #![forbid(unsafe_code)]
@@ -59,7 +60,8 @@ const ADD_DEVICE_ROUTE: &str = "/add";
 struct Options {
     demo: bool,
     port: u16,
-    /// Open the window and exit, with no tray icon.
+    /// Open the window; show the tray icon only if [`platform::claim_tray`]
+    /// says so.
     open: bool,
 }
 
@@ -121,6 +123,25 @@ fn parse_options() -> Result<Options, String> {
         }
     }
     Ok(options)
+}
+
+/// Opens the Blueteeth window (`--open`).
+fn open_window(port: u16) -> Result<(), Box<dyn Error>> {
+    // The address holds the token, so it is never logged.
+    let url = Client::new(port)
+        .page(None)
+        .ok_or("Blueteeth isn't running: start the Blueteeth service first")?;
+    platform::open_app_window(&url)?;
+    Ok(())
+}
+
+/// Notes the tray's first start, so "first run only" means just that.
+fn note_first_start() {
+    if !settings::started_before() {
+        if let Err(e) = settings::note_started() {
+            warn!("couldn't note the tray's first start: {e}");
+        }
+    }
 }
 
 fn make_icon(kind: IconKind) -> Result<Icon, tray_icon::BadIcon> {
@@ -321,16 +342,11 @@ impl App {
     /// first start ever is noted whatever the setting, so "first run only"
     /// means just that.
     fn open_on_start(&self, setting: OpenOnStart) {
-        let started_before = settings::started_before();
-        if settings::should_open_on_start(setting, started_before) {
+        if settings::should_open_on_start(setting, settings::started_before()) {
             info!("opening the window as the tray starts ({setting:?})");
             self.open_page(None);
         }
-        if !started_before {
-            if let Err(e) = settings::note_started() {
-                warn!("couldn't note the tray's first start: {e}");
-            }
-        }
+        note_first_start();
     }
 
     /// Applies the window's "Start with Windows" choice when it differs from
@@ -465,13 +481,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     let options = parse_options()?;
     // Folders and the sign-in entry from before the rename to Blueteeth.
     blueteeth_tray::rename::run();
-    if options.open {
-        // The address holds the token, so it is never logged.
-        let url = Client::new(options.port)
-            .page(None)
-            .ok_or("Blueteeth isn't running: start the Blueteeth service first")?;
-        platform::open_app_window(&url)?;
-        return Ok(());
+    let opened = options.open.then(|| open_window(options.port));
+    let claim = platform::claim_tray(options.open);
+    if claim.is_none() && !options.demo {
+        return opened.unwrap_or(Ok(()));
+    }
+    // The window is open already: "Open the window when it starts" has
+    // nothing to add.
+    let start_handled = matches!(opened, Some(Ok(())));
+    if start_handled {
+        note_first_start();
+    }
+    if let Some(Err(e)) = opened {
+        error!("couldn't open the Blueteeth window: {e}");
     }
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
@@ -498,7 +520,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         tray_change_until: None,
         synced: false,
         window: WindowMode::default(),
-        start_handled: false,
+        start_handled,
         service,
     };
     event_loop.run_app(&mut app)?;

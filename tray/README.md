@@ -58,6 +58,10 @@ Quit tray icon
 When the service isn't answering, the same items stay in the same places, greyed out,
 with the reason: "Open Blueteeth (service not running)".
 
+**One icon.** On Linux only one tray runs per signed-in user. Opening Blueteeth from the app
+menu (`--open`) also shows the icon when there is none, such as after "Quit tray icon" or
+just after installing.
+
 ## Status API (draft)
 
 The tray asks `GET http://127.0.0.1:47800/api/v1/status` every 2 seconds and treats

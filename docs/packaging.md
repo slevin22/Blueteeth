@@ -205,7 +205,7 @@ and the distribution's own tools compute the library dependencies.
 | `modules-load.conf` | `/usr/lib/modules-load.d/blueteeth.conf` | loads `vhci-hcd` at boot |
 | `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | the nodes (1209:0002) to the `blueteeth` group, plus `uaccess` on them and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), for a run of the service as the person at the computer; and the supported Bluetooth adapters to the `blueteeth` group |
 | `software-node/` | `/usr/libexec/blueteeth/` | a PC's own adapter as a node (above) |
-| `blueteeth.desktop` | `/usr/share/applications/` | app menu "Blueteeth": `blueteeth-tray --open` |
+| `blueteeth.desktop` | `/usr/share/applications/` | app menu "Blueteeth": `blueteeth-tray --open`, which also shows the tray icon if there is none |
 | `blueteeth-tray.desktop` | `/etc/xdg/autostart/` | the tray at sign-in; the tray's menu overrides it per user in `~/.config/autostart` |
 | brand mark | `/usr/share/icons/hicolor/scalable/apps/blueteeth.svg` | |
 | firmware | `/usr/share/blueteeth/firmware/<board>/` | as on Windows |
