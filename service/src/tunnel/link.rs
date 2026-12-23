@@ -91,6 +91,8 @@ pub struct LinkReader {
     reader: Box<dyn Read + Send>,
     /// Over the network (errors say so) rather than USB.
     net: bool,
+    /// Over the pipes of a program on this computer.
+    pipes: bool,
     frames: Reader,
     expected_seq: Option<u16>,
     lost: u64,
@@ -145,6 +147,7 @@ fn pair(
         LinkReader {
             reader,
             net,
+            pipes: false,
             frames: Reader::new(),
             expected_seq: None,
             lost: 0,
@@ -338,7 +341,9 @@ pub fn from_pipes(
     reader: impl Read + Send + 'static,
     writer: impl Write + Send + 'static,
 ) -> (LinkReader, LinkWriter) {
-    pair(Box::new(reader), Box::new(writer), false)
+    let (mut reader, writer) = pair(Box::new(reader), Box::new(writer), false);
+    reader.pipes = true;
+    (reader, writer)
 }
 
 /// The opening handshake (protocol/tunnel.md §3): `PING` with a fresh
@@ -423,6 +428,12 @@ impl LinkReader {
     /// Whether this tunnel runs over the network rather than USB.
     pub fn is_net(&self) -> bool {
         self.net
+    }
+
+    /// Whether the node is a program on this computer: it has no Wi-Fi of
+    /// its own to set up.
+    pub fn is_program(&self) -> bool {
+        self.pipes
     }
 
     /// Frames lost since the fence, from gaps in the node's seq.

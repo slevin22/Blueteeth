@@ -463,14 +463,16 @@ pub fn store_keys(store: &KeyStore) -> Vec<(String, LinkKey)> {
 }
 
 /// The beacon keys for every node in `store` ([`store_keys`]): version 2
-/// with the key's slot for a node that has spoken link version 3 (key slots,
-/// §20), version 1 for the others.
+/// with the key's slot for a node with key slots (§20: it has spoken link
+/// version 3, or the key is for a later slot), version 1 for the others.
 #[must_use]
 pub fn store_beacon_keys(store: &KeyStore) -> Vec<BeaconKey> {
     store_keys(store)
         .iter()
         .filter_map(|(serial, link)| {
-            if store.link_version_seen(serial) >= 3 {
+            // Only a node with key slots can have a key for a slot other than
+            // the first, and it checks a version 1 beacon against that one.
+            if link.slot != 0 || store.link_version_seen(serial) >= 3 {
                 BeaconKey::new_v2(serial, &link.key, link.slot)
             } else {
                 BeaconKey::new(serial, &link.key)
@@ -818,6 +820,11 @@ mod tests {
         let beacons = store_beacon_keys(&store);
         let slots: Vec<_> = beacons.iter().map(|b| b.slot).collect();
         assert_eq!(slots, [Some(3), Some(0), None]);
+        // Set up over USB by this server, in slot 3, but not linked since:
+        // the node would look for a version 1 beacon's key in slot 0.
+        store.set_key("0000000000000001", &new).unwrap();
+        let slots: Vec<_> = store_beacon_keys(&store).iter().map(|b| b.slot).collect();
+        assert_eq!(slots[0], Some(3));
         let _ = fs::remove_dir_all(&dir);
     }
 

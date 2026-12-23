@@ -1898,7 +1898,8 @@ fn run_session(
                     warn!("node {node}: firmware before 0.5 can't read reports; update it");
                 }
                 node_firmware = hello.firmware;
-                can_net_setup = !wifi && hello.firmware >= NET_SETUP_FIRMWARE;
+                can_net_setup =
+                    !wifi && !reader.is_program() && hello.firmware >= NET_SETUP_FIRMWARE;
                 next_net_setup = Instant::now();
                 if !computer {
                     options.shared.radio_hello(node, hello.firmware);
