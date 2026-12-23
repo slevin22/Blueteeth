@@ -17,14 +17,14 @@
 // =============================================================================
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::backup::MAX_IMPORT_BODY;
-use super::http::{Answer, MAX_BODY};
+use super::http::{refusable, Answer, MAX_BODY};
 use super::pairing::Refused;
 use super::time::rfc3339;
 use super::Shared;
@@ -32,8 +32,6 @@ use super::Shared;
 // =============================================================================
 // Constants
 // =============================================================================
-
-const JSON: &str = "application/json";
 
 /// Most files tried with the same dated name before giving up.
 const MAX_SAME_NAME: u32 = 999;
@@ -56,10 +54,7 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
         "/api/v1/settings/reset" => post(method, || shared.reset_settings()),
         _ => return None,
     };
-    Some(match result {
-        Ok(value) => json_answer(200, &value),
-        Err(refused) => json_answer(refused.status, &json!({ "error": refused.text })),
-    })
+    Some(refusable(result, 200))
 }
 
 /// Largest request body read for `url`: a pairings file to import may be
@@ -123,6 +118,22 @@ pub fn create_new(dir: &Path, stem: &str, extension: &str) -> io::Result<(PathBu
     ))
 }
 
+/// Writes `bytes` to a new file, named as [`create_new`] does; one left
+/// half-written is removed. Its path.
+///
+/// # Errors
+/// Any I/O error.
+pub fn write_new(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let (path, mut file) = create_new(dir, stem, extension)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
 /// `YYYY-MM-DD` (UTC).
 #[must_use]
 pub fn date_stamp(time: SystemTime) -> String {
@@ -162,15 +173,6 @@ fn post(method: &str, run: impl FnOnce() -> Result<Value, Refused>) -> Result<Va
     }
 }
 
-fn json_answer(status: u16, value: &Value) -> Answer {
-    Answer {
-        status,
-        content_type: Some(JSON),
-        headers: Vec::new(),
-        body: value.to_string().into_bytes(),
-    }
-}
-
 // =============================================================================
 // Tests
 // =============================================================================
@@ -179,6 +181,7 @@ fn json_answer(status: u16, value: &Value) -> Answer {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]

@@ -11,6 +11,7 @@
 //! - [`latency`]: report latency from Bluetooth to the host (M3b).
 //! - [`mqtt`]: MQTT control with Home Assistant discovery.
 //! - [`passthrough`]: a Bluetooth HID device presented as a USB HID device.
+//! - [`hex`]: bytes and Bluetooth addresses as text.
 //! - [`hid_kind`]: whether a device is a mouse, keyboard, controller or
 //!   other, as nodes judge it for moving by device type.
 //! - [`hid_report`]: finds the controls in a HID report descriptor.
@@ -20,6 +21,7 @@
 //! - [`firmware`]: node firmware images (`.uf2`) for updates.
 //! - [`ota`]: sending a firmware update to a node over its tunnel.
 //! - [`signing`]: this PC's firmware signing key, and signing updates.
+//! - [`tls_client`]: TLS to an LDAP directory or MQTT broker.
 //! - [`grace`]: keeping a device's virtual USB device through a short gap
 //!   (a handoff between nodes, or a lost link).
 //! - [`players`]: player numbers: each gamepad's slot, and attaching
@@ -48,6 +50,7 @@ pub mod discovery;
 pub mod esp_rom;
 pub mod firmware;
 pub mod grace;
+pub mod hex;
 pub mod hid_kind;
 pub mod hid_report;
 pub mod host_player;
@@ -65,6 +68,7 @@ pub mod role;
 pub mod server;
 pub mod share;
 pub mod signing;
+pub mod tls_client;
 pub mod tunnel;
 pub mod updates;
 pub mod usbip;

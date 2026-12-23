@@ -46,25 +46,21 @@
 // Imports
 // =============================================================================
 
-use std::fs;
-use std::io::Write;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use hmac::{Hmac, Mac};
 use log::{info, warn};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::Sha256;
 use thiserror::Error;
 
 use super::pairing::Refused;
-use super::tools::{create_new, date_stamp, output_dir};
+use super::pbkdf2::derive;
+use super::tools::{date_stamp, output_dir, write_new};
 use super::Shared;
 use crate::tunnel::bonds::{self, Imported};
-use crate::tunnel::identity;
 use crate::tunnel::message::{BondRecord, SharedIdentity, IDENTITY_LEN, MAX_BOND_RECORD};
 
 // =============================================================================
@@ -105,7 +101,6 @@ pub const EXTENSION: &str = "blueteeth";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
-const KEY_LEN: usize = 32;
 /// Magic, version, iterations, salt, nonce.
 const HEADER_LEN: usize = 8 + 1 + 4 + SALT_LEN + NONCE_LEN;
 
@@ -240,7 +235,7 @@ pub fn open(file: &[u8], passphrase: &str) -> Result<Vec<u8>, BackupError> {
     let salt = &header[13..13 + SALT_LEN];
     let mut nonce = [0; NONCE_LEN];
     nonce.copy_from_slice(&header[13 + SALT_LEN..]);
-    let cipher = cipher(passphrase, salt, iterations).ok_or(BackupError::WontOpen)?;
+    let cipher = cipher(passphrase, salt, iterations);
     cipher
         .decrypt(
             &Nonce::from(nonce),
@@ -250,29 +245,6 @@ pub fn open(file: &[u8], passphrase: &str) -> Result<Vec<u8>, BackupError> {
             },
         )
         .map_err(|_| BackupError::WontOpen)
-}
-
-/// PBKDF2-HMAC-SHA256 (RFC 8018 §5.2), one 32-byte block. `None` only if
-/// HMAC refuses the key, which it doesn't for any length.
-#[must_use]
-pub fn pbkdf2_sha256(passphrase: &[u8], salt: &[u8], iterations: u32) -> Option<[u8; KEY_LEN]> {
-    let prf = <Hmac<Sha256> as KeyInit>::new_from_slice(passphrase).ok()?;
-    let mut first = prf.clone();
-    first.update(salt);
-    first.update(&1u32.to_be_bytes());
-    let mut u: [u8; KEY_LEN] = first.finalize().into_bytes().into();
-    let mut out = u;
-    for _ in 1..iterations {
-        let mut next = prf.clone();
-        next.update(&u);
-        u = next.finalize().into_bytes().into();
-        for (o, b) in out.iter_mut().zip(u) {
-            *o ^= b;
-        }
-    }
-    u.fill(0);
-    std::hint::black_box(&mut u);
-    Some(out)
 }
 
 /// Standard base64 (RFC 4648, `+/`, padded or not) to bytes; `None` if it
@@ -428,7 +400,7 @@ impl Shared {
                 let mut book = self.identity();
                 match book.adopt(shared, Instant::now()) {
                     Some(outcome) => {
-                        self.apply_imported_identity(&book, outcome);
+                        self.apply_identity(&book, outcome);
                         "adopted"
                     }
                     None => "kept",
@@ -449,36 +421,6 @@ impl Shared {
             "unchanged": unchanged,
             "identity": identity,
         }))
-    }
-
-    /// Writes `identity.bin` and sends the pushes.
-    pub(super) fn apply_imported_identity(
-        &self,
-        book: &identity::IdentityBook,
-        outcome: identity::Outcome,
-    ) {
-        if outcome.changed {
-            let path = self
-                .identity_file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(path) = path {
-                if let Err(e) = book.save(&path) {
-                    warn!("identity: can't write {}: {e}", path.display());
-                }
-            }
-        }
-        self.send_all(outcome.sends);
-    }
-
-    fn send_all(&self, sends: Vec<(String, crate::tunnel::message::Message)>) {
-        let outputs = self.outputs();
-        for (node, message) in sends {
-            if let Some(out) = outputs.get(&node) {
-                let _ = out.send(message);
-            }
-        }
     }
 }
 
@@ -523,12 +465,9 @@ fn cut(text: &str, limit: usize) -> &str {
     &text[..end]
 }
 
-fn cipher(passphrase: &str, salt: &[u8], iterations: u32) -> Option<ChaCha20Poly1305> {
-    let mut key = pbkdf2_sha256(passphrase.as_bytes(), salt, iterations)?;
-    let cipher = ChaCha20Poly1305::new(&Key::from(key));
-    key.fill(0);
-    std::hint::black_box(&mut key);
-    Some(cipher)
+fn cipher(passphrase: &str, salt: &[u8], iterations: u32) -> ChaCha20Poly1305 {
+    let key = derive(passphrase.as_bytes(), salt, iterations);
+    ChaCha20Poly1305::new(&Key::from(*key))
 }
 
 fn seal_with(payload: &[u8], passphrase: &str, iterations: u32) -> Result<Vec<u8>, BackupError> {
@@ -540,8 +479,7 @@ fn seal_with(payload: &[u8], passphrase: &str, iterations: u32) -> Result<Vec<u8
     header.extend_from_slice(&random);
     let mut nonce = [0; NONCE_LEN];
     nonce.copy_from_slice(&random[SALT_LEN..]);
-    let cipher = cipher(passphrase, &random[..SALT_LEN], iterations)
-        .ok_or_else(|| BackupError::Random("no key".into()))?;
+    let cipher = cipher(passphrase, &random[..SALT_LEN], iterations);
     let sealed = cipher
         .encrypt(
             &Nonce::from(nonce),
@@ -555,25 +493,6 @@ fn seal_with(payload: &[u8], passphrase: &str, iterations: u32) -> Result<Vec<u8
     Ok(header)
 }
 
-/// Writes `bytes` to a new file; a file left half-written is removed.
-fn write_new(
-    dir: &Path,
-    stem: &str,
-    extension: &str,
-    bytes: &[u8],
-) -> std::io::Result<std::path::PathBuf> {
-    let (path, mut file) = create_new(dir, stem, extension)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    match written {
-        Ok(()) => Ok(path),
-        Err(e) => {
-            let _ = fs::remove_file(&path);
-            Err(e)
-        }
-    }
-}
-
 // =============================================================================
 // Tests
 // =============================================================================
@@ -585,6 +504,7 @@ mod tests {
     use crate::tunnel::message::Message;
     use crate::web::logs::LogRing;
     use crate::web::settings::Config;
+    use std::fs;
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
 
@@ -651,30 +571,6 @@ mod tests {
                 .iter()
                 .any(|p| text.contains(p.as_str()))
         })
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    #[test]
-    fn pbkdf2_matches_the_published_vectors() {
-        // RFC 7914 §11 / the widely published PBKDF2-HMAC-SHA256 vectors.
-        let one = pbkdf2_sha256(b"password", b"salt", 1).unwrap();
-        assert_eq!(
-            hex(&one),
-            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
-        );
-        let two = pbkdf2_sha256(b"password", b"salt", 2).unwrap();
-        assert_eq!(
-            hex(&two),
-            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
-        );
-        let many = pbkdf2_sha256(b"password", b"salt", 4096).unwrap();
-        assert_eq!(
-            hex(&many),
-            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
-        );
     }
 
     #[test]

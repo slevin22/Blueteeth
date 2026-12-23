@@ -562,7 +562,7 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(listed(), [("Joy-Con 2 (R)".to_owned(), false)]);
-        let address = crate::web::pairing::parse(Some(pad)).unwrap();
+        let address = crate::hex::address(pad).unwrap();
         shared.forget_device(address, true);
         assert!(listed().is_empty());
     }

@@ -26,7 +26,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::http::{Answer, Asker, Incoming, Reply, Window, SECURITY_HEADERS};
+use super::http::{error, Answer, Asker, Incoming, Reply, Window, SECURITY_HEADERS};
 use super::tools;
 
 // =============================================================================
@@ -214,19 +214,6 @@ pub fn write_answer<W: Write>(out: &mut W, answer: Answer, keep: bool) -> io::Re
     out.write_all(head.as_bytes())?;
     out.write_all(&answer.body)?;
     out.flush()
-}
-
-/// A JSON error answer.
-#[must_use]
-pub fn error(status: u16, text: &str) -> Answer {
-    Answer {
-        status,
-        content_type: Some("application/json"),
-        headers: Vec::new(),
-        body: serde_json::json!({ "error": text })
-            .to_string()
-            .into_bytes(),
-    }
 }
 
 // =============================================================================

@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::settings::Config;
 use super::signal::SignalHistory;
 use super::time::rfc3339;
+pub use crate::hex::address_text;
 use crate::players::{PinnedAway, Rules, SlotTable};
 use crate::profile::switch::gen2;
 use crate::profile::xbox360_option;
@@ -1355,16 +1356,6 @@ pub fn bluetooth_json(node: Option<&NodeState>, wanted: bool) -> Value {
         .and_then(|n| n.bluetooth)
         .filter(|_| supported != Some(false));
     json!({"enabled": enabled, "wanted": wanted, "supported": supported})
-}
-
-/// `AA:BB:CC:DD:EE:FF` from the address bytes, most significant first.
-#[must_use]
-pub fn address_text(bytes: &[u8; 6]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":")
 }
 
 // =============================================================================

@@ -1,7 +1,7 @@
-//! Looking for devices and pairing them over the whole cluster
-//! (docs/clustering.md): the window and MQTT ask here, and each server's own
-//! nodes are asked through [`super::pairing`], on this server or, passed on,
-//! on the one holding them.
+//! Asking the cluster's other servers (docs/clustering.md): which one holds a
+//! node or device, passing a request on to it, and looking for devices and
+//! pairing them over the whole cluster. The window and MQTT ask here; each
+//! server's own nodes are asked through [`super::pairing`].
 
 // =============================================================================
 // Imports
@@ -64,11 +64,11 @@ fn split(nodes: Option<Vec<String>>, remote: BTreeMap<String, Vec<String>>) -> S
 // =============================================================================
 
 impl Shared {
-    /// Passes a pairing request on to server `id`: its answer.
+    /// Passes a request on to server `id`, as its window takes it: its answer.
     ///
     /// # Errors
     /// Its refusal, or 502 if it couldn't be asked.
-    pub(super) fn ask_server(
+    pub(crate) fn ask_server(
         &self,
         id: &str,
         method: &str,
@@ -95,6 +95,47 @@ impl Shared {
                 str::to_owned,
             ),
         })
+    }
+
+    /// The other server holding node `serial`, when this one doesn't.
+    #[must_use]
+    pub fn node_elsewhere(&self, serial: &str) -> Option<String> {
+        let here = {
+            let model = self.model();
+            model
+                .nodes
+                .iter()
+                .any(|n| n.serial == serial && n.plugged_in)
+        };
+        if here {
+            None
+        } else {
+            self.computers().holder_of_node(serial)
+        }
+    }
+
+    /// The other server whose node holds the device at `address`, when it
+    /// isn't connected through one of this computer's own nodes. A link from
+    /// another computer isn't one: the device plays here, but its node is the
+    /// other's.
+    #[must_use]
+    pub fn device_elsewhere(&self, address: &str) -> Option<String> {
+        let here = {
+            let model = self.model();
+            model.devices.iter().any(|d| {
+                d.address == address
+                    && d.connected
+                    && !d
+                        .node
+                        .as_deref()
+                        .is_some_and(crate::computers::is_computer_id)
+            })
+        };
+        if here {
+            None
+        } else {
+            self.computers().holder_of_device(address)
+        }
     }
 
     /// The other servers' own pairing parts: id, name and `pairing`.

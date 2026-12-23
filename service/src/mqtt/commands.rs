@@ -27,12 +27,12 @@
 // =============================================================================
 
 use log::{info, warn};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::snapshot::Snapshot;
 use super::topics::{valid_id, Topics};
 use crate::tunnel::message::setting;
-use crate::web::pairing::{self, Refused};
+use crate::web::pairing::Refused;
 use crate::web::Shared;
 
 // =============================================================================
@@ -358,12 +358,12 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
                                 } else {
                                     super::snapshot::PLAYER_CHOICES[i]
                                 };
-                                serde_json::json!({ "player": value })
+                                json!({ "player": value })
                             })
                             .ok_or_else(|| format!("{choice} isn't a player: Auto or 1 to 8"))
                     } else {
                         snap.plays_on_setting(choice)
-                            .map(|computer| serde_json::json!({ "computer": computer }))
+                            .map(|computer| json!({ "computer": computer }))
                             .ok_or_else(|| format!("No computer called {choice}"))
                     };
                     let result = patch.and_then(|p| actions.patch_device(&address, &p));
@@ -400,13 +400,12 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
 
 impl Actions for Shared {
     fn node_bluetooth(&self, serial: &str, on: bool) -> Result<String, String> {
-        if let Some(id) = node_elsewhere(self, serial) {
-            let body = serde_json::json!({ "enabled": on }).to_string();
+        if let Some(id) = self.node_elsewhere(serial) {
             return pass_on(
                 self,
                 &id,
                 &format!("/api/v1/nodes/{serial}/bluetooth"),
-                body.as_bytes(),
+                &json!({ "enabled": on }),
             )
             .map(|()| format!("Bluetooth {}", if on { "on" } else { "off" }));
         }
@@ -434,13 +433,18 @@ impl Actions for Shared {
     }
 
     fn node_action(&self, serial: &str, action: u8) -> Result<String, String> {
-        if let Some(id) = node_elsewhere(self, serial) {
+        if let Some(id) = self.node_elsewhere(serial) {
             let what = if action == setting::RESTART {
                 "restart"
             } else {
                 "identify"
             };
-            pass_on(self, &id, &format!("/api/v1/nodes/{serial}/{what}"), b"{}")?;
+            pass_on(
+                self,
+                &id,
+                &format!("/api/v1/nodes/{serial}/{what}"),
+                &json!({}),
+            )?;
         } else {
             Shared::node_action(self, serial, action, None).map_err(refusal)?;
         }
@@ -457,12 +461,12 @@ impl Actions for Shared {
     }
 
     fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
-        if let Some(id) = held_elsewhere(self, address) {
+        if let Some(id) = self.device_elsewhere(address) {
             pass_on(
                 self,
                 &id,
                 &format!("/api/v1/devices/{address}/reconnect-bluetooth"),
-                b"{}",
+                &json!({}),
             )?;
             return Ok("Reconnecting".into());
         }
@@ -471,12 +475,12 @@ impl Actions for Shared {
     }
 
     fn disconnect_bluetooth(&self, address: &str) -> Result<String, String> {
-        if let Some(id) = held_elsewhere(self, address) {
+        if let Some(id) = self.device_elsewhere(address) {
             pass_on(
                 self,
                 &id,
                 &format!("/api/v1/devices/{address}/disconnect-bluetooth"),
-                b"{}",
+                &json!({}),
             )?;
         } else {
             Shared::disconnect_bluetooth(self, address).map_err(refusal)?;
@@ -487,12 +491,12 @@ impl Actions for Shared {
     fn identify_device(&self, address: &str) -> Result<String, String> {
         // As Reconnect Bluetooth: a device connected through another
         // server's node is identified there.
-        if let Some(id) = held_elsewhere(self, address) {
+        if let Some(id) = self.device_elsewhere(address) {
             pass_on(
                 self,
                 &id,
                 &format!("/api/v1/devices/{address}/identify"),
-                b"{}",
+                &json!({}),
             )?;
             return Ok("Rumbling".into());
         }
@@ -501,7 +505,7 @@ impl Actions for Shared {
     }
 
     fn forget(&self, address: &str) -> Result<String, String> {
-        let bytes = pairing::parse(Some(address)).ok_or("No such device")?;
+        let bytes = crate::hex::address(address).ok_or("No such device")?;
         let done = self.forget_device(bytes, false);
         Ok(format!(
             "Forgotten: removed from {} node(s) now, {} when they connect",
@@ -530,7 +534,7 @@ impl Actions for Shared {
     }
 
     fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
-        let bytes = pairing::parse(Some(address)).ok_or("Not a Bluetooth address")?;
+        let bytes = crate::hex::address(address).ok_or("Not a Bluetooth address")?;
         let started = self.pair_everywhere(bytes, node).map_err(refusal)?;
         Ok(format!(
             "Pairing through node {}",
@@ -556,51 +560,12 @@ fn refusal(refused: Refused) -> String {
     refused.text
 }
 
-/// The other server of the cluster holding node `serial`, when this one
-/// doesn't (commands from Home Assistant reach every node, as one server
-/// connects for the cluster).
-fn node_elsewhere(shared: &Shared, serial: &str) -> Option<String> {
-    let here = shared
-        .model()
-        .nodes
-        .iter()
-        .any(|n| n.serial == serial && n.plugged_in);
-    if here {
-        None
-    } else {
-        shared.computers().holder_of_node(serial)
-    }
-}
-
-/// The server whose node holds `address`, when it isn't connected through
-/// one of this computer's own nodes (a link from another computer isn't).
-fn held_elsewhere(shared: &Shared, address: &str) -> Option<String> {
-    let here = shared.model().devices.iter().any(|d| {
-        d.address == address
-            && d.connected
-            && !d
-                .node
-                .as_deref()
-                .is_some_and(crate::computers::is_computer_id)
-    });
-    if here {
-        None
-    } else {
-        shared.computers().holder_of_device(address)
-    }
-}
-
 /// Passes a command on to server `id` as its window takes it.
-fn pass_on(shared: &Shared, id: &str, path: &str, body: &[u8]) -> Result<(), String> {
-    let (status, answer) = shared.computers().forward_request(id, "POST", path, body)?;
-    if status < 300 {
-        return Ok(());
-    }
-    let why = serde_json::from_slice::<Value>(&answer)
-        .ok()
-        .and_then(|v| v["error"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| format!("the other server answered {status}"));
-    Err(why)
+fn pass_on(shared: &Shared, id: &str, path: &str, body: &Value) -> Result<(), String> {
+    shared
+        .ask_server(id, "POST", path, body)
+        .map(|_| ())
+        .map_err(refusal)
 }
 
 // =============================================================================

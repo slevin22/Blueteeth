@@ -30,8 +30,8 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{info, warn};
 use rustls::{ServerConnection, StreamOwned};
 
-use super::front::{self, error, write_answer, Conn, Limits, Side, Timed, LIMITS, TICK};
-use super::http::{stream_events, Slot, Window};
+use super::front::{self, write_answer, Conn, Limits, Side, Timed, LIMITS, TICK};
+use super::http::{error, stream_events, Slot, Window};
 use super::lan::Status;
 use super::lan_cert;
 

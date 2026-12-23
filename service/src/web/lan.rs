@@ -45,6 +45,7 @@ use sha2::{Digest, Sha256};
 use super::http::{route, Route};
 use super::pairing::Refused;
 use super::time::rfc3339;
+use crate::hex;
 use crate::private_files;
 
 // =============================================================================
@@ -912,16 +913,13 @@ fn seconds(time: SystemTime) -> u64 {
 }
 
 fn hash(secret: &str) -> String {
-    Sha256::digest(secret.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex::encode(&Sha256::digest(secret.as_bytes()))
 }
 
 fn random_hex(bytes: usize) -> Option<String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).ok()?;
-    let text = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let text = hex::encode(&buf);
     buf.fill(0);
     Some(text)
 }

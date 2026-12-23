@@ -26,8 +26,9 @@ use log::{debug, info};
 use serde_json::{json, Value};
 
 use super::model::{address_text, Link, Model};
-use super::pairing::{parse, Refused};
+use super::pairing::Refused;
 use super::Shared;
+use crate::hex;
 use crate::tunnel::message::Message;
 
 // =============================================================================
@@ -95,7 +96,7 @@ impl Shared {
     /// # Errors
     /// 404 if the address isn't one, or the device isn't connected.
     pub fn reconnect(&self, address: &str) -> Result<Value, Refused> {
-        let bytes = parse(Some(address)).ok_or_else(not_connected)?;
+        let bytes = hex::address(address).ok_or_else(not_connected)?;
         let (node, _) = connected_on(&self.model(), address).ok_or_else(not_connected)?;
         info!("window: reconnecting {address} in Windows (node {node})");
         self.reconnects().asked.entry(node).or_default().push(bytes);
@@ -115,7 +116,7 @@ impl Shared {
     /// 404 if the device isn't connected; 409 if its node's firmware is
     /// before 0.11.1.
     pub fn reconnect_bluetooth(&self, address: &str) -> Result<Value, Refused> {
-        let bytes = parse(Some(address)).ok_or_else(not_connected)?;
+        let bytes = hex::address(address).ok_or_else(not_connected)?;
         let (node, firmware) = connected_on(&self.model(), address).ok_or_else(not_connected)?;
         if !can_drop(firmware) {
             return Err(Refused {
@@ -148,7 +149,7 @@ impl Shared {
     /// # Errors
     /// 404 if it isn't connected; 409 if its node's firmware can't drop it.
     pub fn disconnect_bluetooth(&self, address: &str) -> Result<Value, Refused> {
-        let bytes = parse(Some(address)).ok_or_else(not_connected)?;
+        let bytes = hex::address(address).ok_or_else(not_connected)?;
         let (node, firmware) = connected_on(&self.model(), address).ok_or_else(not_connected)?;
         if !can_drop(firmware) {
             return Err(Refused {
@@ -285,7 +286,9 @@ impl Shared {
             return;
         };
         for device in devices {
-            let phase = parse(device["address"].as_str())
+            let phase = device["address"]
+                .as_str()
+                .and_then(hex::address)
                 .and_then(|a| reconnects.drops.get(&a))
                 .map(|d| match d.phase {
                     DropPhase::Asked => "asked",

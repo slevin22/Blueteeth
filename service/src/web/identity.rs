@@ -76,7 +76,7 @@ impl Shared {
 
     /// Sends what an identity change asks and writes the file if the
     /// identity was just taken.
-    fn apply_identity(&self, book: &IdentityBook, outcome: Outcome) {
+    pub(super) fn apply_identity(&self, book: &IdentityBook, outcome: Outcome) {
         if outcome.changed {
             let path = self
                 .identity_file

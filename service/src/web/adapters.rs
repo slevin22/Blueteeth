@@ -180,7 +180,7 @@ pub fn adapters_path() -> Option<PathBuf> {
 #[must_use]
 pub fn key(path: &str) -> String {
     let hash = Sha256::digest(path.to_ascii_lowercase().as_bytes());
-    hash.iter().take(6).map(|b| format!("{b:02x}")).collect()
+    crate::hex::encode(&hash[..6])
 }
 
 /// Runs the driver helper with `arguments`: the lines it gave before its

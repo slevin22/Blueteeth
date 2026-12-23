@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::time::civil_from_days;
+use crate::hex;
 use crate::private_files;
 
 // =============================================================================
@@ -196,8 +197,8 @@ impl Cert {
         let bad = || io::Error::new(ErrorKind::InvalidData, "not hex");
         Ok(Some(Self {
             names: stored.names,
-            der: from_hex(&stored.cert).ok_or_else(bad)?,
-            key: from_hex(&stored.key).ok_or_else(bad)?,
+            der: hex::decode(&stored.cert).ok_or_else(bad)?,
+            key: hex::decode(&stored.key).ok_or_else(bad)?,
             not_after: stored.not_after,
         }))
     }
@@ -210,8 +211,8 @@ impl Cert {
         private_files::create_dir(dir)?;
         let stored = Stored {
             names: self.names.clone(),
-            cert: to_hex(&self.der),
-            key: to_hex(&self.key),
+            cert: hex::encode(&self.der),
+            key: hex::encode(&self.key),
             not_after: self.not_after,
         };
         let mut text = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
@@ -344,20 +345,6 @@ fn valid_label(text: &str) -> bool {
         && !text.ends_with('-')
 }
 
-fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
 // =============================================================================
 // Tests
 // =============================================================================
@@ -453,15 +440,5 @@ mod tests {
         let f = fingerprint(b"abc");
         assert!(f.starts_with("BA:78:16:BF:"));
         assert_eq!(f.split(':').count(), 32);
-    }
-
-    #[test]
-    fn hex_round_trips() {
-        assert_eq!(
-            from_hex(&to_hex(&[0, 1, 0xab, 0xff])).unwrap(),
-            [0, 1, 0xab, 0xff]
-        );
-        assert!(from_hex("abc").is_none());
-        assert!(from_hex("zz").is_none());
     }
 }

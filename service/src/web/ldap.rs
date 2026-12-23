@@ -208,7 +208,7 @@ pub fn sign_in(
 ) -> Result<Vec<String>, LdapError> {
     let failed = |why: String| LdapError::Failed(why);
     let (host, port) = server(&settings.url).ok_or_else(|| failed("no ldaps:// address".into()))?;
-    let config = tls_config(&settings.ca_file).map_err(failed)?;
+    let config = crate::tls_client::config(&settings.ca_file).map_err(failed)?;
     let name = rustls::pki_types::ServerName::try_from(host.clone())
         .map_err(|_| failed(format!("{host} isn't a host name")))?;
     let address = (host.as_str(), port)
@@ -520,38 +520,6 @@ fn member_of(entry: &[u8]) -> Option<Vec<String>> {
         }
     }
     Some(groups)
-}
-
-/// TLS for the directory: this crate's rustls with `aws-lc-rs`, trusting
-/// the CA file if one is set, else the system's certificates.
-fn tls_config(ca_file: &str) -> Result<rustls::ClientConfig, String> {
-    use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::CertificateDer;
-    let mut roots = rustls::RootCertStore::empty();
-    let ca_file = ca_file.trim();
-    if ca_file.is_empty() {
-        for cert in rustls_native_certs::load_native_certs().certs {
-            let _ = roots.add(cert); // some system certificates don't parse
-        }
-    } else {
-        let certs = CertificateDer::pem_file_iter(ca_file)
-            .map_err(|e| format!("can't read the CA file {ca_file}: {e}"))?;
-        for cert in certs {
-            let cert = cert.map_err(|e| format!("the CA file {ca_file} isn't PEM: {e}"))?;
-            roots
-                .add(cert)
-                .map_err(|e| format!("a certificate in {ca_file} can't be used: {e}"))?;
-        }
-    }
-    if roots.is_empty() {
-        return Err("no trusted certificates for the directory; set its CA file".into());
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS: {e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
 }
 
 /// Wipes a buffer that held a password.

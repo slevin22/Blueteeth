@@ -53,7 +53,7 @@ use super::lan::{self, Lan, SignInError};
 use super::ldap;
 use super::logs::line_json;
 use super::oidc;
-use super::pairing::{self, NodeChange, Refused};
+use super::pairing::{NodeChange, Refused};
 use super::settings::Config;
 use super::time::rfc3339;
 use super::token;
@@ -563,37 +563,8 @@ impl Window {
     /// device's node) another server holds and this one doesn't.
     fn holder_elsewhere(&self, route: &Route) -> Option<String> {
         match passed_on_about(route)? {
-            About::Node(s) => {
-                let here = self
-                    .shared
-                    .model()
-                    .nodes
-                    .iter()
-                    .any(|n| n.serial == *s && n.plugged_in);
-                if here {
-                    None
-                } else {
-                    self.shared.computers().holder_of_node(s)
-                }
-            }
-            About::Device(a) => {
-                // Connected through one of this computer's own nodes: not
-                // through a link from another computer, where the device
-                // plays here but its node is the other's.
-                let here = self.shared.model().devices.iter().any(|d| {
-                    d.address == *a
-                        && d.connected
-                        && !d
-                            .node
-                            .as_deref()
-                            .is_some_and(crate::computers::is_computer_id)
-                });
-                if here {
-                    None
-                } else {
-                    self.shared.computers().holder_of_device(a)
-                }
-            }
+            About::Node(serial) => self.shared.node_elsewhere(serial),
+            About::Device(address) => self.shared.device_elsewhere(address),
         }
     }
 
@@ -1225,7 +1196,7 @@ impl Window {
                     Err(e) => error(409, &e),
                 }
             }
-            Route::ForgetDevice(address) => match pairing::parse(Some(&address)) {
+            Route::ForgetDevice(address) => match crate::hex::address(&address) {
                 Some(bytes) => {
                     // `{"completely": true}` also drops its kept settings.
                     let completely = serde_json::from_slice::<Value>(&request.body)
@@ -1667,8 +1638,7 @@ impl Window {
                 "send {\"address\": \"AA:BB:CC:DD:EE:FF\", \"node\": serial or null}",
             );
         };
-        let Some(address) = parse_address(&pair.address).and_then(|a| pairing::parse(Some(&a)))
-        else {
+        let Some(address) = crate::hex::address(&pair.address) else {
             return error(400, "address: AA:BB:CC:DD:EE:FF");
         };
         let node = pair.node.as_deref();
@@ -1945,12 +1915,7 @@ pub fn fetch_site_ok(site: Option<&str>) -> bool {
 /// A Bluetooth address, `AA:BB:CC:DD:EE:FF` (either case), in capitals.
 #[must_use]
 pub fn parse_address(text: &str) -> Option<String> {
-    let parts: Vec<&str> = text.split(':').collect();
-    let ok = parts.len() == 6
-        && parts
-            .iter()
-            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
-    ok.then(|| text.to_ascii_uppercase())
+    crate::hex::address(text).map(|a| crate::hex::address_text(&a))
 }
 
 /// One server-sent event. Each line of `data` gets its own `data:` field.
@@ -2054,15 +2019,18 @@ fn valid_serial(text: &str) -> bool {
     (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn ok(value: &Value) -> Answer {
+/// 200 with `value`.
+pub(crate) fn ok(value: &Value) -> Answer {
     json_answer(200, value)
 }
 
-fn error(status: u16, text: &str) -> Answer {
+/// A refusal: `{"error": text}`.
+pub(crate) fn error(status: u16, text: &str) -> Answer {
     json_answer(status, &json!({ "error": text }))
 }
 
-fn json_answer(status: u16, value: &Value) -> Answer {
+/// `status` with `value`.
+pub(crate) fn json_answer(status: u16, value: &Value) -> Answer {
     Answer {
         status,
         content_type: Some(JSON),
@@ -2080,7 +2048,7 @@ fn optional_body<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Resul
 }
 
 /// A pairing or node answer: `status` with the value, or the refusal.
-fn refusable(result: Result<Value, Refused>, status: u16) -> Answer {
+pub(crate) fn refusable(result: Result<Value, Refused>, status: u16) -> Answer {
     match result {
         Ok(value) => json_answer(status, &value),
         Err(refused) => error(refused.status, &refused.text),
@@ -3632,7 +3600,7 @@ mod tests {
         let url = "/api/v1/nodes/A/settings";
         let (status, refusal) = call("POST", url, r#"{"max_devices": 3}"#);
         assert_eq!(status, 409);
-        assert_eq!(refusal["error"], pairing::NEEDS_FIRMWARE);
+        assert_eq!(refusal["error"], crate::web::pairing::NEEDS_FIRMWARE);
         // A refused change saves none of its parts.
         let (status, _) = call(
             "POST",

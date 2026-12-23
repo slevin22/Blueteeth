@@ -22,9 +22,7 @@
 // =============================================================================
 
 use std::fmt::Write as _;
-use std::fs;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Instant, SystemTime};
 
 use log::{info, warn};
@@ -32,7 +30,7 @@ use serde_json::{json, Value};
 
 use super::pairing::Refused;
 use super::time::rfc3339;
-use super::tools::{create_new, minute_stamp, output_dir};
+use super::tools::{minute_stamp, output_dir, write_new};
 use super::Shared;
 
 // =============================================================================
@@ -82,7 +80,7 @@ impl Shared {
         let now = SystemTime::now();
         let text = self.diagnostics_text(now);
         let stem = format!("Blueteeth diagnostics {}", minute_stamp(now));
-        let path = write_new(dir, &stem, &text).map_err(|e| {
+        let path = write_new(dir, &stem, "txt", text.as_bytes()).map_err(|e| {
             warn!(
                 "window: can't write the diagnostics file in {}: {e}",
                 dir.display()
@@ -350,21 +348,6 @@ fn duration_text(secs: u64) -> String {
     }
 }
 
-fn write_new(dir: &Path, stem: &str, text: &str) -> std::io::Result<PathBuf> {
-    let (path, mut file) = create_new(dir, stem, "txt")?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    match written {
-        Ok(()) => Ok(path),
-        Err(e) => {
-            let _ = fs::remove_file(&path);
-            Err(e)
-        }
-    }
-}
-
 // =============================================================================
 // Tests
 // =============================================================================
@@ -381,6 +364,7 @@ mod tests {
     use crate::web::logs::LogRing;
     use crate::web::model::{Link, Presented};
     use crate::web::settings::Config;
+    use std::fs;
     use std::net::Ipv4Addr;
     use std::sync::{mpsc, Arc};
 

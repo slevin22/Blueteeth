@@ -49,6 +49,7 @@ use super::secrets::{IdKey, Password, PasswordState, Secrets};
 use super::settings::MqttSettings;
 use super::snapshot::{self, Snapshot};
 use super::topics::{self, publishable, valid_id, Topics, Tracker, OFFLINE, ONLINE};
+use crate::tls_client;
 use crate::web::time::rfc3339;
 use crate::web::Shared;
 
@@ -560,7 +561,7 @@ impl Session {
             options.set_credentials(settings.username.clone(), secret);
         }
         if settings.tls {
-            let config = tls_config(settings)?;
+            let config = tls_client::config(&settings.ca_file).map_err(|e| format!("TLS: {e}"))?;
             options.set_transport(Transport::tls_with_config(TlsConfiguration::Rustls(
                 Arc::new(config),
             )));
@@ -921,41 +922,6 @@ fn error_text(e: &ConnectionError) -> String {
         ConnectionError::Tls(tls) => format!("TLS: {tls}"),
         other => other.to_string(),
     }
-}
-
-/// The TLS settings: this crate's rustls with `aws-lc-rs`, trusting the
-/// CA file if one is set, else the system's certificates.
-fn tls_config(settings: &MqttSettings) -> Result<rustls::ClientConfig, String> {
-    use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::CertificateDer;
-    let mut roots = rustls::RootCertStore::empty();
-    let ca_file = settings.ca_file.trim();
-    if ca_file.is_empty() {
-        for cert in rustls_native_certs::load_native_certs().certs {
-            let _ = roots.add(cert); // some system certificates don't parse
-        }
-        if roots.is_empty() {
-            return Err("TLS: no trusted certificates on this computer; set a CA file".into());
-        }
-    } else {
-        let certs = CertificateDer::pem_file_iter(ca_file)
-            .map_err(|e| format!("TLS: can't read the CA file {ca_file}: {e}"))?;
-        for cert in certs {
-            let cert = cert.map_err(|e| format!("TLS: the CA file {ca_file} isn't PEM: {e}"))?;
-            roots
-                .add(cert)
-                .map_err(|e| format!("TLS: a certificate in {ca_file} can't be used: {e}"))?;
-        }
-        if roots.is_empty() {
-            return Err(format!("TLS: no certificate in {ca_file}"));
-        }
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS: {e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
 }
 
 // =============================================================================
@@ -1319,9 +1285,8 @@ mod tests {
             ca_file: "Z:/no/such/ca.pem".into(),
             ..MqttSettings::default()
         };
-        assert!(tls_config(&settings)
-            .unwrap_err()
-            .starts_with("TLS: can't read the CA file"));
+        let refused = Session::open(&settings, None, &key()).err().unwrap();
+        assert!(refused.starts_with("TLS: can't read the CA file"));
     }
 
     #[test]

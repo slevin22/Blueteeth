@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 
 use super::client::{self, Status};
 use super::secrets::{PasswordError, PasswordState, Secrets};
-use crate::web::http::Answer;
+use crate::web::http::{error, ok, Answer};
 use crate::web::Shared;
 
 // =============================================================================
@@ -114,23 +114,6 @@ fn capital(text: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
-}
-
-fn ok(value: &Value) -> Answer {
-    json_answer(200, value)
-}
-
-fn error(status: u16, text: &str) -> Answer {
-    json_answer(status, &json!({ "error": text }))
-}
-
-fn json_answer(status: u16, value: &Value) -> Answer {
-    Answer {
-        status,
-        content_type: Some("application/json"),
-        headers: Vec::new(),
-        body: value.to_string().into_bytes(),
-    }
 }
 
 // =============================================================================

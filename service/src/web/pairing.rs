@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 use super::model::{address_text, Link};
 use super::settings::{Config, Pairing};
 use super::Shared;
+use crate::hex;
 use crate::tunnel::bonds::{
     Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
 };
@@ -1254,7 +1255,10 @@ impl Radio {
         let mut asks = self.asks_json(now);
         for ask in asks.as_array_mut().into_iter().flatten() {
             // Paired, but asking to pair anew: it lost its side of the pairing.
-            let known = parse(ask["address"].as_str()).is_some_and(|a| book.entry(&a).is_some());
+            let known = ask["address"]
+                .as_str()
+                .and_then(hex::address)
+                .is_some_and(|a| book.entry(&a).is_some());
             ask["known"] = json!(known);
         }
         json!({ "scan": scan, "pair": pair, "asks": asks })
@@ -2259,11 +2263,17 @@ impl Shared {
         };
         devices.retain(|d| {
             let connected = d["connected"].as_bool().unwrap_or(false);
-            let forgotten = parse(d["address"].as_str()).is_some_and(|a| book.forgetting(&a));
+            let forgotten = d["address"]
+                .as_str()
+                .and_then(hex::address)
+                .is_some_and(|a| book.forgetting(&a));
             connected || !forgotten
         });
         for device in devices.iter_mut() {
-            let entry = parse(device["address"].as_str()).and_then(|a| book.entry(&a));
+            let entry = device["address"]
+                .as_str()
+                .and_then(hex::address)
+                .and_then(|a| book.entry(&a));
             device["paired"] =
                 entry.map_or(Value::Null, |e| json!({ "on": e.on.len(), "of": total }));
         }

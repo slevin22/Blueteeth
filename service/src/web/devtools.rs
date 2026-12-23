@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 use log::info;
 use serde_json::{json, Value};
 
-use super::pairing::{parse, Refused};
+use super::pairing::Refused;
 use super::settings::Config;
 use super::Shared;
+use crate::hex;
 use crate::profile::tuning::TuningCell;
 
 // =============================================================================
@@ -109,7 +110,7 @@ impl Shared {
     /// 404 if it isn't connected; 409 if it can't rumble (passed through,
     /// or a gamepad Blueteeth can't drive).
     pub fn identify_device(&self, address: &str) -> Result<Value, Refused> {
-        let bytes = parse(Some(address)).ok_or_else(not_connected)?;
+        let bytes = hex::address(address).ok_or_else(not_connected)?;
         let node = {
             let model = self.model();
             let device = model

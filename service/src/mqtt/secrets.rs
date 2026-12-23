@@ -28,6 +28,7 @@ use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::settings::MqttSettings;
+use crate::hex;
 use crate::private_files;
 
 // =============================================================================
@@ -236,8 +237,7 @@ impl Secrets {
     pub fn id_key_hex(&self) -> Option<Zeroizing<String>> {
         let bytes =
             Zeroizing::new(private_files::read(&self.dir.as_ref()?.join(ID_KEY_FILE)).ok()?);
-        (bytes.len() == 32)
-            .then(|| Zeroizing::new(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+        (bytes.len() == 32).then(|| Zeroizing::new(hex::encode(&bytes)))
     }
 
     /// Keeps another server's id key (hex), so every server of a cluster
@@ -245,21 +245,17 @@ impl Secrets {
     ///
     /// # Errors
     /// No secrets folder, not 32 bytes of hex, or the write failed.
-    pub fn set_id_key_hex(&self, hex: &str) -> io::Result<bool> {
+    pub fn set_id_key_hex(&self, text: &str) -> io::Result<bool> {
         let dir = self
             .dir
             .as_ref()
             .ok_or_else(|| io::Error::other("no secrets folder"))?;
-        if self.id_key_hex().as_deref().map(String::as_str) == Some(hex) {
+        if self.id_key_hex().as_deref().map(String::as_str) == Some(text) {
             return Ok(false);
         }
-        let mut key = Zeroizing::new([0u8; 32]);
-        if hex.len() != 64 {
-            return Err(io::Error::other("an id key is 32 bytes"));
-        }
-        for (i, byte) in key.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2).unwrap_or("zz"), 16)
-                .map_err(|_| io::Error::other("an id key is hex"))?;
+        let key = Zeroizing::new(hex::decode(text).unwrap_or_default());
+        if key.len() != 32 {
+            return Err(io::Error::other("an id key is 32 bytes of hex"));
         }
         private_files::create_dir(dir)?;
         private_files::write_private(&dir.join(ID_KEY_FILE), key.as_slice())?;
@@ -359,7 +355,7 @@ impl IdKey {
         mac.update(&[0]);
         mac.update(text.as_bytes());
         let out = mac.finalize().into_bytes();
-        out.iter().take(8).map(|b| format!("{b:02x}")).collect()
+        hex::encode(&out[..8])
     }
 }
 

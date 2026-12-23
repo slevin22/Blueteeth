@@ -38,12 +38,13 @@ use std::time::Instant;
 use log::{info, warn};
 use serde_json::{json, Value};
 
-use super::http::Answer;
+use super::http::{refusable, Answer};
 use super::model::Link;
 use super::pairing::Refused;
 use super::settings::Config;
 use super::Shared;
 use crate::computers::{self, Computers, JoinCode, Removed};
+use crate::hex;
 use crate::tunnel::bonds::Imported;
 use crate::tunnel::keys::KeyStore;
 use crate::tunnel::message::{BondRecord, SharedIdentity};
@@ -56,15 +57,6 @@ fn refused(status: u16, text: impl Into<String>) -> Refused {
     Refused {
         status,
         text: text.into(),
-    }
-}
-
-fn json_answer(status: u16, value: &Value) -> Answer {
-    Answer {
-        status,
-        content_type: Some("application/json"),
-        headers: Vec::new(),
-        body: value.to_string().into_bytes(),
     }
 }
 
@@ -167,10 +159,7 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
         }
         _ => Err(refused(404, "not found")),
     };
-    Some(match result {
-        Ok(value) => json_answer(200, &value),
-        Err(refused) => json_answer(refused.status, &json!({ "error": refused.text })),
-    })
+    Some(refusable(result, 200))
 }
 
 impl Shared {
@@ -610,7 +599,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
             .map(|(address, entry)| {
                 (
                     super::model::address_text(address),
-                    json!({ "record": hex(entry.record.as_bytes()), "name": entry.name }),
+                    json!({ "record": hex::encode(entry.record.as_bytes()), "name": entry.name }),
                 )
             })
             .collect();
@@ -621,7 +610,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
         let Some(shared) = self.0.upgrade() else {
             return false;
         };
-        let Some(bytes) = address_bytes(address) else {
+        let Some(bytes) = hex::address(address) else {
             warn!("sharing: a pairing for {address:?}, not an address; ignored");
             return false;
         };
@@ -644,7 +633,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
                 let record = bond
                     .get("record")
                     .and_then(Value::as_str)
-                    .and_then(unhex)
+                    .and_then(hex::decode)
                     .and_then(BondRecord::new)
                     .filter(|record| record.address() == bytes);
                 let Some(record) = record else {
@@ -674,14 +663,16 @@ impl computers::sharing::SettingsIo for SharedSettings {
     fn read_identity(&self) -> Option<String> {
         let shared = self.0.upgrade()?;
         let book = shared.identity();
-        book.shared().map(|identity| hex(identity.as_bytes()))
+        book.shared()
+            .map(|identity| hex::encode(identity.as_bytes()))
     }
 
     fn identity(&self, identity: &str) {
         let Some(shared) = self.0.upgrade() else {
             return;
         };
-        let Some(identity) = unhex(identity).and_then(|bytes| SharedIdentity::from_slice(&bytes))
+        let Some(identity) =
+            hex::decode(identity).and_then(|bytes| SharedIdentity::from_slice(&bytes))
         else {
             warn!("sharing: the shared Bluetooth identity can't be read; kept this one");
             return;
@@ -689,7 +680,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
         let mut book = shared.identity();
         if let Some(outcome) = book.replace(identity, Instant::now()) {
             info!("sharing: the shared Bluetooth address is the cluster's now");
-            shared.apply_imported_identity(&book, outcome);
+            shared.apply_identity(&book, outcome);
         }
     }
 
@@ -726,28 +717,6 @@ impl computers::sharing::SettingsIo for SharedSettings {
         }
         stored
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
-fn address_bytes(text: &str) -> Option<[u8; 6]> {
-    let parts: Vec<u8> = text
-        .split(':')
-        .map(|p| u8::from_str_radix(p, 16).ok())
-        .collect::<Option<_>>()?;
-    parts.try_into().ok()
 }
 
 /// Adds the other servers' searches, pairings and asks (`remote`: id, name
@@ -977,9 +946,9 @@ mod shared_identity_tests {
             crate::mqtt::secrets::Secrets::new(None),
             computers::sharing::Unread::default(),
         );
-        io.identity(&hex(clusters.as_bytes()));
+        io.identity(&hex::encode(clusters.as_bytes()));
         assert_eq!(shared.identity().shared(), Some(&clusters));
-        assert_eq!(io.read_identity(), Some(hex(clusters.as_bytes())));
+        assert_eq!(io.read_identity(), Some(hex::encode(clusters.as_bytes())));
     }
 
     /// A made-up pairing for `address`, as the table has it.
@@ -988,7 +957,7 @@ mod shared_identity_tests {
         record.extend_from_slice(&address);
         record.push(4);
         record.extend_from_slice(&[7; 16]);
-        json!({ "record": hex(&record), "name": name })
+        json!({ "record": hex::encode(&record), "name": name })
     }
 
     #[test]
