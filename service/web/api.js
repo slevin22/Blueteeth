@@ -635,11 +635,12 @@ export async function flashBoard(drive, board) {
 }
 
 // An ESP32 board on a USB-serial port (docs/esp32.md): the port goes in the body, since on Linux it's a path.
-export async function flashSerial(port, board) {
+// replace: the node that runs on it, when it is flashed again.
+export async function flashSerial(port, board, replace = null) {
   store.ui.serialFlash = { state: 'starting', port };
   emit();
   try {
-    await backend.send('POST', '/serial/flash', board ? { port, board } : { port });
+    await backend.send('POST', '/serial/flash', { port, ...(board ? { board } : {}), ...(replace ? { replace } : {}) });
     store.ui.serialFlash = null;
     await refreshState();
     return true;

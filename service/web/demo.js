@@ -768,8 +768,11 @@ export function createBackend() {
       if (path === '/serial/flash' && method === 'POST') {
         // An ESP32 board on a USB-serial port (docs/esp32.md): writing takes about 2 minutes; here, 8 s.
         if (state.serial_flash && ['connecting', 'writing', 'waiting_for_node'].includes(state.serial_flash.state)) throw Object.assign(new Error('Another board is being flashed'), { status: 409 });
-        const p = state.serial_boards.find((x) => x.port === body.port && !x.node);
+        const p = state.serial_boards.find((x) => x.port === body.port);
         if (!p) throw Object.assign(new Error((body.port || 'That port') + " isn't a USB-serial port Blueteeth can flash"), { status: 409 });
+        if (p.node && body.replace !== p.node) throw Object.assign(new Error(p.port + ' runs node ' + p.node + ". Say that it's to be flashed again"), { status: 409 });
+        const again = p.node;
+        if (again) { state.nodes = state.nodes.filter((n) => n.serial !== again); p.node = null; recompute(); }
         const total = 1047472;
         const job = { port: p.port, board: 'esp32_atom_u', board_name: 'M5Stack ATOM U (ESP32)', version: '0.11.26', state: 'connecting', done: 0, total, error: null, serial: null };
         state.serial_flash = job;

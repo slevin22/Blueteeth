@@ -85,7 +85,7 @@ impl Shared {
     }
 
     /// Ends node `serial`'s session, if it has one here. Whether it had.
-    fn end_session(&self, serial: &str) -> bool {
+    pub(super) fn end_session(&self, serial: &str) -> bool {
         let stop = self
             .node_stopper
             .lock()

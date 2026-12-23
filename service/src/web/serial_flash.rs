@@ -8,8 +8,13 @@
 //! alone, and keeps here which ports didn't answer ([`ProbeBackoff`]) and
 //! which run a node ([`Shared::serial_node_on`]).
 //!
+//! A board that runs a node can be flashed again, if the request names that
+//! node (the window asks first): the way out when the node takes no updates
+//! from this PC, its firmware built with another PC's key.
+//!
 //! A flash, in its own thread:
 //!
+//! 0. A node running on the port has its session ended, which frees the port.
 //! 1. Open the port (the scan may hold it for a moment: a few tries).
 //! 2. Reset into the ROM loader, write the build's files (bootloader,
 //!    partition table, update data, app), check each, restart. Pairings and
@@ -34,6 +39,8 @@ use crate::tunnel::link::ProbeBackoff;
 
 /// How long a fresh node has to answer on its port after a flash.
 const NODE_WAIT: Duration = Duration::from_secs(40);
+/// How long a node running on the port has to let go of it.
+const RELEASE_WAIT: Duration = Duration::from_secs(10);
 /// How long the port is tried before giving up (the scan may hold it).
 const OPEN_WAIT: Duration = Duration::from_secs(8);
 
@@ -214,9 +221,10 @@ impl Shared {
     }
 }
 
-/// `POST /api/v1/serial/flash` `{"port": "COM9", "board": "esp32_atom_u"}`:
-/// starts flashing the board on `port` as `board` (the only ESP32 board, if
-/// it names none). Returns the version.
+/// `POST /api/v1/serial/flash` `{"port": "COM9", "board": "esp32_atom_u",
+/// "replace": "<serial>"}`: starts flashing the board on `port` as `board`
+/// (the only ESP32 board, if it names none). `replace` names the node that
+/// runs on it, if one does. Returns the version.
 ///
 /// # Errors
 /// Why it wasn't started (as text for the window); nothing was written.
@@ -232,21 +240,33 @@ pub fn start_serial_flash_request(
         Some(_) => None,
     }
     .ok_or("Blueteeth has no firmware for that board")?;
-    let version = start_serial_flash(shared, &port, board)?;
+    let replace = match asked.get("replace") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(serial)) => Some(serial.as_str()),
+        Some(_) => return Err("replace: the serial of the node on that port".into()),
+    };
+    let version = start_serial_flash(shared, &port, board, replace)?;
     Ok((port, version))
 }
 
 /// Starts flashing `board`'s firmware to the board on `port`, in its own
-/// thread. Returns the version.
+/// thread. Returns the version. `replace` is the node the owner agreed to
+/// flash over; it has to be the one running on the port.
 ///
 /// # Errors
 /// Why it wasn't started: a port that isn't a listed USB-serial one,
-/// one running a node, a flash under way, or no firmware.
+/// one running a node that `replace` doesn't name or that is being updated,
+/// a flash under way, or no firmware.
 pub fn start_serial_flash(
     shared: &Arc<Shared>,
     port: &str,
     board: &'static Board,
+    replace: Option<&str>,
 ) -> Result<[u8; 3], String> {
+    // Before the ports are locked: the model is never locked after them.
+    if replace.is_some_and(|node| shared.model().update_running(node, Instant::now())) {
+        return Err("The node on that board is being updated. Wait for it to finish".into());
+    }
     let image = shared
         .firmware_for(board)
         .map_err(|e| format!("No {} firmware on this PC: {e}", board.name))?;
@@ -255,20 +275,21 @@ pub fn start_serial_flash(
         .and_then(|file| file.parent().map(PathBuf::from))
         .ok_or_else(|| format!("No {} firmware on this PC", board.name))?;
     let files = esp_rom::load_build(&folder).map_err(|e| e.to_string())?;
-    {
+    let running = {
         let mut serial = shared.serial_ports();
         if !serial.listed.iter().any(|p| p == port) {
             return Err(format!(
                 "{port} isn't a USB-serial port Blueteeth can flash"
             ));
         }
-        if let Some(node) = serial.nodes.get(port) {
-            return Err(format!(
-                "{port} runs node {node}: update it from the list of nodes instead"
-            ));
-        }
         if serial.running() {
             return Err("Another board is being flashed".into());
+        }
+        let running = serial.nodes.get(port).cloned();
+        if let Some(node) = running.as_ref().filter(|n| replace != Some(n.as_str())) {
+            return Err(format!(
+                "{port} runs node {node}. Say that it's to be flashed again"
+            ));
         }
         serial.job = Some(SerialJob {
             port: port.to_owned(),
@@ -279,23 +300,59 @@ pub fn start_serial_flash(
             error: None,
             serial: None,
         });
-    }
+        running
+    };
     info!(
-        "window: flashing {} {} onto the board on {port}",
+        "window: flashing {} {} onto the board on {port}{}",
         board.name,
-        image.version_text()
+        image.version_text(),
+        running
+            .as_ref()
+            .map_or_else(String::new, |n| format!(", over node {n}"))
     );
     let (shared, port) = (shared.clone(), port.to_owned());
-    thread::spawn(move || run_flash(&shared, &port, &files));
+    thread::spawn(move || run_flash(&shared, &port, &files, running.as_deref()));
     Ok(image.version)
 }
 
-fn run_flash(shared: &Arc<Shared>, port: &str, files: &[esp_rom::FlashFile]) {
+/// Ends `node`'s session and waits until it has let go of `port`. The scan
+/// doesn't open it again meanwhile ([`SerialPorts::may_probe`]).
+fn release(shared: &Shared, port: &str, node: &str, wait: Duration) -> bool {
+    shared.end_session(node);
+    let deadline = Instant::now() + wait;
+    while shared.serial_ports().nodes.contains_key(port) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+fn run_flash(
+    shared: &Arc<Shared>,
+    port: &str,
+    files: &[esp_rom::FlashFile],
+    running: Option<&str>,
+) {
     let set = |f: &dyn Fn(&mut SerialJob)| {
         if let Some(job) = shared.serial_ports().job.as_mut() {
             f(job);
         }
     };
+    if let Some(node) = running {
+        if !release(shared, port, node, RELEASE_WAIT) {
+            warn!("flash of the board on {port}: node {node} didn't let go of the port");
+            set(&|job| {
+                job.step = SerialStep::Failed;
+                job.error = Some(
+                    "The node on it didn't let go of the port, so nothing was written. Try again"
+                        .into(),
+                );
+            });
+            return;
+        }
+    }
     // The node scan may be trying the port: a few tries.
     let started = Instant::now();
     let result = loop {
@@ -333,6 +390,7 @@ fn run_flash(shared: &Arc<Shared>, port: &str, files: &[esp_rom::FlashFile]) {
         let node = shared.serial_ports().nodes.get(port).cloned();
         if let Some(node) = node {
             info!("flash of the board on {port}: node {node} answered");
+            shared.model().update_over(&node);
             set(&|job| {
                 job.step = SerialStep::Done;
                 job.serial = Some(node.clone());
@@ -390,6 +448,33 @@ mod tests {
             "the fresh node is looked for at once"
         );
         assert_eq!(serial.job_json()["state"], "waiting_for_node");
+    }
+
+    #[test]
+    fn a_running_node_lets_go_of_the_port_before_a_flash() {
+        use crate::web::logs::LogRing;
+        use crate::web::settings::Config;
+        const NODE: &str = "E53264B708000190";
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        shared.serial_node_on("COM9", Some(NODE));
+        // No session to end: the port stays the node's, and nothing is written.
+        assert!(!release(&shared, "COM9", NODE, Duration::from_millis(60)));
+        // One that ends a moment after it's told to.
+        let ending = shared.clone();
+        shared.set_node_stopper(Arc::new(move |serial| {
+            assert_eq!(serial, NODE);
+            let ending = ending.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(80));
+                ending.serial_node_on("COM9", None);
+            });
+            true
+        }));
+        assert!(release(&shared, "COM9", NODE, Duration::from_secs(5)));
     }
 
     #[test]

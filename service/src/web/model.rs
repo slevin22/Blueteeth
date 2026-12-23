@@ -512,6 +512,14 @@ impl Model {
         }
     }
 
+    /// The node was flashed over USB: why its last update failed no longer
+    /// counts.
+    pub fn update_over(&mut self, serial: &str) {
+        for node in self.nodes.iter_mut().filter(|n| n.serial == serial) {
+            node.update = None;
+        }
+    }
+
     /// Whether an update is running for a node at `now`: sending, checking,
     /// or restarting and not yet given up on.
     #[must_use]

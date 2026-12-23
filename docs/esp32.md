@@ -123,12 +123,17 @@ most. A port another program has open is looked at again after 30 s; nothing is 
 instead (`COM9,COM12`), tried every 2 s, or be `off`.
 
 **First install, or a board whose firmware won't run:** plug it in and open the Firmware page.
-Under **Set up an ESP32 node**, each USB-serial port without a node is listed with **Flash Blueteeth
+Under **Set up or reflash an ESP32 node**, each USB-serial port is listed with **Flash Blueteeth
 **. The service resets the board into its ROM loader, checks the chip, writes the bootloader,
 partition table, update data and the app (checking each region's MD5), and restarts it. The
 NVS partition, which holds the pairings, the shared address, the settings, the Wi-Fi network
-and the node key, isn't written, so a board flashed again keeps all of it. A port with a node
-running isn't offered: update that node instead.
+and the node key, isn't written, so a board flashed again keeps all of it.
+
+**Flashing a board that runs a node** (2026-12-23): offered there too, as **Reflash**, after a
+confirmation. A node whose firmware was built with another PC's key takes no updates from this one,
+and this is the way out. The request names the node (`"replace": "<serial>"`), so another board on
+that port meanwhile isn't flashed by mistake; the service ends the node's session, waits up to 10 s
+until the port is free, and flashes as above. Refused while the node is being updated.
 
 **Updates:** from the Firmware or Nodes page, over USB or Wi-Fi, as for an RP2350 Pico
 (`docs/ota.md`): signed by this PC, never older than the node has run, written to the other

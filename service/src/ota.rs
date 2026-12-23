@@ -87,8 +87,8 @@ impl Deref for UpdateRequest {
 
 /// The error shown when a node refuses an update's signature.
 pub const NOT_SIGNED: &str = "The update isn't signed by this PC's Blueteeth key. This node's \
-     firmware was built with another PC's key (or none): flash it once over USB (a Pico by \
-     BOOTSEL, an ESP32 from the Firmware page) with firmware built on this PC";
+     firmware was built with another PC's key (or none): flash it once over USB from the \
+     Firmware page (a Pico by BOOTSEL, an ESP32 with Reflash)";
 
 /// The error shown when a node had no memory to check an update's signature.
 pub const NOT_CHECKED: &str = "The node was too short of memory to check the update, so nothing \

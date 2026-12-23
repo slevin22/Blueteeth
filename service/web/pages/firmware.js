@@ -132,32 +132,40 @@ function serialArea(st) {
     out.push(h('span', { class: 'block sm muted topgap12' }, 'This PC has no ESP32 firmware to flash.'));
     return h('span', { class: 'block', 'aria-live': 'polite' }, out);
   }
-  const free = ports.filter((p) => !p.node);
-  if (store.ui.serialAsk && !free.some((p) => p.port === store.ui.serialAsk)) store.ui.serialAsk = null; // the port went away
-  for (const p of ports.filter((q) => q.node)) {
-    out.push(h('span', { class: 'block sm muted topgap12' }, h('b', { class: 'mono' }, p.port), ' runs ' + nodeName(st, p.node) + '. Update it from the list of nodes.'));
-  }
-  for (const p of free) {
-    const as = store.ui.serialAs[p.port] || kinds[0].sdk;
-    out.push(h('span', { class: 'block sm topgap12' }, 'Found a USB-serial board on ', h('b', { class: 'mono' }, p.port), '.'));
+  const asked = store.ui.serialAsk; // the port, and the node on it then: another one there is asked about anew
+  if (asked && !ports.some((p) => p.port === asked.port && (p.node || null) === asked.node)) store.ui.serialAsk = null;
+  for (const p of ports) {
+    const node = p.node ? st.nodes.find((n) => n.serial === p.node) : null;
+    const who = p.node ? nodeName(st, p.node) : null;
+    const own = kinds.find((k) => k.sdk === node?.board?.sdk);
+    const as = store.ui.serialAs[p.port] || (own || kinds[0]).sdk;
+    const version = kinds.find((k) => k.sdk === as)?.version;
+    out.push(h('span', { class: 'block sm topgap12' }, p.node
+      ? [h('b', null, who), ' runs on ', h('b', { class: 'mono' }, p.port), node?.firmware ? ', firmware ' + node.firmware : '', '. Update it from the list of nodes, or reflash it here if that doesn’t work.']
+      : ['Found a USB-serial board on ', h('b', { class: 'mono' }, p.port), '.']));
     if (kinds.length > 1) {
       const id = 'serial-as-' + p.port;
       out.push(h('span', { class: 'inl topgap12' }, h('label', { for: id, class: 'sm' }, 'Which board is it?'),
         h('select', { id, class: 'fld', disabled: busy, onchange: (e) => { store.ui.serialAs[p.port] = e.target.value; emit(); } },
           kinds.map((k) => h('option', { value: k.sdk, selected: k.sdk === as }, k.name)))));
     }
-    if (store.ui.serialAsk === p.port && !busy && !LAN) {
-      // Asked first: it could be someone's other project on that board.
-      out.push(h('div', { class: 'confirm topgap12', role: 'alertdialog', 'aria-label': 'Flash Blueteeth onto ' + p.port + '?', 'aria-describedby': 'ser-why-' + p.port },
-        h('span', { id: 'ser-why-' + p.port }, h('b', null, 'Flash Blueteeth onto ' + p.port + '? '), 'This replaces whatever is on the board on that port. It can’t be undone.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.serialAsk = null; flashSerial(p.port, as); } }, 'Replace it and flash'),
+    if (store.ui.serialAsk?.port === p.port && !busy && !LAN) {
+      // Asked first: a node goes away for a while, and a board without one could be someone's other project.
+      const on = node?.devices || 0;
+      const title = p.node ? 'Reflash ' + who + ' with ' + version + '?' : 'Flash Blueteeth onto ' + p.port + '?';
+      const why = p.node
+        ? 'It is offline for about 3 minutes' + (on ? ', and its ' + (on === 1 ? 'device disconnects' : on + ' devices disconnect') : '') + '. Its pairings, Wi-Fi and settings stay. Leave it plugged in.'
+        : 'This replaces whatever is on the board on that port. It can’t be undone.';
+      out.push(h('div', { class: 'confirm topgap12', role: 'alertdialog', 'aria-label': title, 'aria-describedby': 'ser-why-' + p.port },
+        h('span', { id: 'ser-why-' + p.port }, h('b', null, title + ' '), why),
+        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.serialAsk = null; flashSerial(p.port, as, p.node); } }, p.node ? 'Reflash it' : 'Replace it and flash'),
         h('button', { type: 'button', class: 'act', onclick: () => { store.ui.serialAsk = null; emit(); } }, 'Not now')));
       continue;
     }
-    out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { store.ui.serialAsk = p.port; emit(); } },
-      busy && local?.port === p.port ? 'Starting…' : 'Flash Blueteeth onto ' + p.port));
+    out.push(h('button', { type: 'button', class: (p.node ? 'act' : 'pri') + ' topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { store.ui.serialAsk = { port: p.port, node: p.node || null }; emit(); } },
+      busy && local?.port === p.port ? 'Starting…' : p.node ? 'Reflash ' + who : 'Flash Blueteeth onto ' + p.port));
   }
-  if (!free.length && !busy) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for an ESP32 board on a USB-serial port…'));
+  if (!ports.length && !busy) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for an ESP32 board on a USB-serial port…'));
   if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Blueteeth on the computer it is plugged into.'));
   if (local && local.state === 'error') out.push(h('span', { class: 'block sm bad topgap12', role: 'alert' }, sentence(local.msg)));
   return h('span', { class: 'block', 'aria-live': 'polite' }, out);
@@ -165,7 +173,7 @@ function serialArea(st) {
 
 function esp32Guide(st, flashing) {
   return h('section', { class: 'panel c-tl', 'aria-labelledby': 'esp-h' },
-    h('h2', { id: 'esp-h', class: 'h2 indent' }, 'Set up an ESP32 node'),
+    h('h2', { id: 'esp-h', class: 'h2 indent' }, 'Set up or reflash an ESP32 node'),
     h('p', { class: 'sm muted indent' }, 'ESP32 boards work like the Picos, a little slower: an update takes about 3 minutes over USB. The Nodes part of the guide says which models work and their limits.'),
     h('ol', { class: 'guide' }, ESP_STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
       h('span', { class: 'gnum' }, i + 1),

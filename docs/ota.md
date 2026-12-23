@@ -386,8 +386,8 @@ restart (the images carry no bootrom version, so the bootrom doesn't prefer the 
 **Recovery: BOOTSEL.** Hold BOOTSEL, plug in, and copy an older
 `blueteeth_m4.uf2` onto the `RP2350` drive (or use **Flash Blueteeth**). That needs the board in
 hand, and works below 0.11.13 too. When that image confirms, the minimum follows it down. The same goes for a node whose
-firmware was built with another PC's key (or a lost key): flash it by BOOTSEL once with
-firmware built on this PC.
+firmware was built with another PC's key (or a lost key): flash it over USB once, a Pico by BOOTSEL,
+an ESP32 with **Reflash** on the Firmware page (docs/esp32.md).
 
 **Transition (once).** Nodes on 0.11.12 and earlier accept unsigned images, so the first signed
 firmware is installed the old way:
