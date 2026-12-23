@@ -207,6 +207,22 @@ expect_ok "desk: pad pinned to player 3" "$body"
 green() { fake_log | grep -q '^output dev=0 type=2 report=.\{16\}00c000'; }
 wait_for "outputs come back: desk's player light reaches the node" 20 green
 
+# "Steal device" (the tray's menu): asked on the computer that wants it.
+offers() { $engine exec "blueteeth-mc-$1" bash -c 'rapi GET /api/v1/status | head -n -1 | jq -e "$0" >/dev/null' "$2" 2>/dev/null; }
+wait_for "den: the pad can be stolen from desk" 30 \
+    offers den ".devices[] | select(.address == \"$pad\" and .plays_on == \"desk-pc\" and .can_steal)"
+api den POST "/api/v1/devices/$pad/play-here"
+expect_ok "den: pad stolen" "$body"
+wait_for "den: the stolen pad appears" 30 device_on den
+wait_for "desk: the stolen pad is gone" 30 device_not_on desk
+wait_for "main: the pad plays on den" 30 \
+    state_has main ".devices[] | select(.address == \"$pad\" and .plays_on == \"${ids[den]}\")"
+api den POST "/api/v1/devices/$pad/play-here"
+if [[ $status == 409 ]]; then pass "den: stealing it twice is refused"; else fail "den: stealing it twice (HTTP $status: $body)"; fi
+api main POST "/api/v1/devices/$pad/play-here"
+expect_ok "main: pad stolen back by the server whose node holds it" "$body"
+wait_for "den: the pad is gone again" 30 device_not_on den
+
 # --- 4. Moved to den -------------------------------------------------------------------
 api main PATCH "/api/v1/devices/$pad" "{\"computer\": \"${ids[den]}\"}"
 expect_ok "main: pad set to play on den" "$body"

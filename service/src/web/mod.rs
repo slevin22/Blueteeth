@@ -73,6 +73,7 @@ pub mod model;
 pub mod oidc;
 pub mod pairing;
 pub mod pbkdf2;
+pub mod plays;
 pub mod reconnect;
 pub mod reset;
 pub mod rooms;

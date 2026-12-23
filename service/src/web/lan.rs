@@ -741,6 +741,7 @@ pub fn local_only(path: &str) -> bool {
     ];
     let lower = path.to_ascii_lowercase();
     PREFIXES.iter().any(|p| lower.starts_with(p))
+        || lower.ends_with("/play-here") // "here" is this PC, not the phone
         || lower.contains("signing")
         || lower.contains("key")
 }

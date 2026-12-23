@@ -25,6 +25,10 @@ const TOKEN_HEADER: &str = "X-Blueteeth-Token";
 /// The service is on this machine, so anything slower means it's stuck.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Stealing a device saves the settings and shares them, which can take
+/// longer than reading.
+const STEAL_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The window's settings: the tray reads those it acts on, and writes
 /// "Start with Windows".
 const SETTINGS_PATH: &str = "/api/v1/settings";
@@ -46,6 +50,21 @@ struct AutostartGeneral {
 // =============================================================================
 // Types
 // =============================================================================
+
+/// What [`Client::steal`] did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Stolen {
+    /// The device's name.
+    pub name: String,
+    /// The computer it played on.
+    pub from: String,
+}
+
+/// Why the service refused.
+#[derive(Debug, serde::Deserialize)]
+struct Refusal {
+    error: String,
+}
 
 /// A client for the service on 127.0.0.1.
 pub struct Client {
@@ -175,6 +194,39 @@ impl Client {
                 false
             }
         }
+    }
+
+    /// "Steal device": has the device at `address` play on this computer.
+    /// Its name, and the computer it played on.
+    ///
+    /// # Errors
+    /// Why not, in the service's words where it gave any.
+    pub fn steal(&self, address: &str) -> Result<Stolen, String> {
+        let gone = || "The Blueteeth service isn't answering".to_owned();
+        let path = format!("/api/v1/devices/{address}/play-here");
+        let (url, token) = self.url(&path).ok_or_else(gone)?;
+        let mut reply = self
+            .agent
+            .post(&url)
+            .config()
+            .timeout_global(Some(STEAL_TIMEOUT))
+            .http_status_as_error(false) // a refusal says why
+            .build()
+            .header(TOKEN_HEADER, &token)
+            .send_empty()
+            .map_err(|e| {
+                debug!("steal request failed: {e}");
+                self.forget_token();
+                gone()
+            })?;
+        let status = reply.status();
+        if status.is_success() {
+            return reply.body_mut().read_json().map_err(|e| e.to_string());
+        }
+        Err(reply
+            .body_mut()
+            .read_json::<Refusal>()
+            .map_or_else(|_| format!("The service answered {status}"), |r| r.error))
     }
 
     /// Asks the service for its status. Any failure (not running, no token

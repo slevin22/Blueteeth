@@ -1198,28 +1198,6 @@ impl Model {
             "players": self.players_json(config),
         })
     }
-
-    /// `GET /api/v1/status`, the tray's view.
-    #[must_use]
-    pub fn status_json(&self, config: &Config) -> Value {
-        let nodes: Vec<Value> = self
-            .nodes
-            .iter()
-            .map(|n| {
-                json!({
-                    "serial": n.serial,
-                    "name": super::node_name(config, &n.serial),
-                    "plugged_in": n.plugged_in,
-                })
-            })
-            .collect();
-        let devices: Vec<Value> = self
-            .devices
-            .iter()
-            .map(|d| json!({"name": self.label(d, config), "node": d.node}))
-            .collect();
-        json!({"nodes": nodes, "devices": devices})
-    }
 }
 
 /// `usb` or `wifi`.
@@ -1895,9 +1873,7 @@ mod tests {
         assert!(!model.devices[0].connected);
         assert!(!model.nodes[0].plugged_in);
         assert_eq!(model.devices.len(), 2);
-        let status = model.status_json(&Config::default());
-        assert_eq!(status["devices"][0]["node"], Value::Null);
-        assert_eq!(status["nodes"][0]["plugged_in"], false);
+        assert_eq!(model.devices[0].node, None);
     }
 
     #[test]

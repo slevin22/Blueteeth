@@ -43,7 +43,7 @@ same as the menu's "Open Blueteeth":
 ```text
 Blueteeth: 2 devices connected
 ──────────
-Devices  ▸   Xbox Wireless Controller: connected through Node A
+Devices  ▸   Xbox Wireless Controller: connected through Node A, plays on DESK-PC  ▸
              TH80 keyboard: not connected
 Nodes    ▸   Node A: plugged in, 2 devices
              Node B: not plugged in
@@ -57,6 +57,11 @@ Quit tray icon
 
 When the service isn't answering, the same items stay in the same places, greyed out,
 with the reason: "Open Blueteeth (service not running)".
+
+**Steal device.** In a cluster, a device that plays on another computer opens a list of its own:
+**Steal device → Yes, play it on this computer** sets its "Plays on" to this computer, until
+somebody changes it. A notification says it moved, or why it didn't. On a client the item isn't
+there: clients change nothing.
 
 **One icon.** On Linux only one tray runs per signed-in user. Opening Blueteeth from the app
 menu (`--open`) also shows the icon when there is none, such as after "Quit tray icon" or
@@ -75,14 +80,18 @@ page (M6); until then the tray shows "the service isn't running" unless run with
     { "serial": "2307530000006681", "name": "Node A", "plugged_in": true }
   ],
   "devices": [
-    { "name": "Xbox Wireless Controller", "node": "2307530000006681" },
-    { "name": "TH80 keyboard", "node": null }
+    { "address": "28:CD:C1:00:00:A1", "name": "Xbox Wireless Controller",
+      "node": "2307530000006681", "plays_on": "DESK-PC", "can_steal": true },
+    { "address": "28:CD:C1:00:00:A2", "name": "TH80 keyboard",
+      "node": null, "plays_on": null, "can_steal": false }
   ]
 }
 ```
 
 `devices[].node` is the serial of the node the device is connected through, or `null`
-when it isn't connected. The menu's **Add device…** opens `/add-device` on the same page.
+when it isn't connected. `plays_on` names the other computer it plays on (`null`: this one), and
+`can_steal` says whether `POST /api/v1/devices/<address>/play-here` would bring it here. In a
+cluster the lists hold every server's nodes and devices. The menu's **Add device…** opens `/add-device` on the same page.
 
 ## Settings it follows
 

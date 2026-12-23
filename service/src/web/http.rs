@@ -208,6 +208,9 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/reconnect`: unplug its virtual USB
     /// device and plug a fresh one in; Bluetooth stays connected.
     ReconnectDevice(String),
+    /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
+    /// computer it plays on to this one ([`super::plays`]).
+    PlayHere(String),
     /// `POST /api/v1/devices/<address>/reconnect-bluetooth`: have its node
     /// drop the Bluetooth link so it connects again.
     ReconnectBluetooth(String),
@@ -1122,10 +1125,7 @@ impl Window {
                 headers: Vec::new(),
                 body: asset.body.as_bytes().to_vec(),
             },
-            Route::Status => {
-                let config = self.shared.config();
-                ok(&self.shared.model().status_json(&config))
-            }
+            Route::Status => ok(&self.shared.status_json()),
             Route::State => ok(&self.state_json_for(asker)),
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
             Route::GetSettings => ok(&json!(self.shared.config().settings)),
@@ -1223,6 +1223,7 @@ impl Window {
                 }
             }
             Route::ReconnectDevice(address) => refusable(self.shared.reconnect(&address), 202),
+            Route::PlayHere(address) => refusable(self.shared.play_here(&address), 200),
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
             }
@@ -1772,6 +1773,10 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["devices", address, "reconnect"] => match parse_address(address) {
                 Some(address) => only("POST", Route::ReconnectDevice(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "play-here"] => match parse_address(address) {
+                Some(address) => only("POST", Route::PlayHere(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "reconnect-bluetooth"] => match parse_address(address) {

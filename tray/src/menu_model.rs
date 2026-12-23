@@ -17,6 +17,9 @@
 //! Quit tray icon                          the service keeps running
 //! ```
 //!
+//! A device that plays on another computer opens a list of its own, with
+//! "Steal device" and, in one more list, the click that confirms it.
+//!
 //! Devices and nodes keep the service's order, so nothing moves around
 //! between refreshes. When the service isn't answering, the same items stay
 //! in place, greyed out, and say why.
@@ -32,12 +35,15 @@ use crate::status::{ServiceState, Status};
 // =============================================================================
 
 /// Something the user can choose from the menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Open the service's web page.
     Open,
     /// Open the web page's pairing screen.
     AddDevice,
+    /// Have the device at this Bluetooth address, which plays on another
+    /// computer, play on this one.
+    Steal(String),
     /// Start the Windows service.
     StartService,
     /// Stop the Windows service.
@@ -100,6 +106,9 @@ const ACTIONS: [(Action, &str); 7] = [
     (Action::Quit, "quit"),
 ];
 
+/// Before the address in the menu ID of [`Action::Steal`].
+const STEAL_ID: &str = "steal:";
+
 const DEMO_SUFFIX: &str = " (demo data)";
 
 // =============================================================================
@@ -122,16 +131,44 @@ fn device_entries(status: &Status) -> Vec<Entry> {
         .devices
         .iter()
         .map(|device| {
-            let place = match device.node.as_deref() {
+            let mut place = match device.node.as_deref() {
                 Some(serial) => {
                     let node = status.node_name(serial).unwrap_or(serial);
                     format!("connected through {node}")
                 }
                 None => "not connected".to_owned(),
             };
-            Entry::Info(format!("{}: {place}", device.name))
+            if let Some(computer) = &device.plays_on {
+                place = format!("{place}, plays on {computer}");
+            }
+            let label = format!("{}: {place}", device.name);
+            match &device.plays_on {
+                Some(computer) if device.can_steal => Entry::Submenu {
+                    label,
+                    enabled: true,
+                    entries: vec![steal_entry(&device.address, computer)],
+                },
+                _ => Entry::Info(label),
+            }
         })
         .collect()
+}
+
+/// "Steal device" for the device at `address`, which plays on `computer`:
+/// a further list, so that one stray click takes nothing from anybody.
+fn steal_entry(address: &str, computer: &str) -> Entry {
+    Entry::Submenu {
+        label: "Steal device".to_owned(),
+        enabled: true,
+        entries: vec![
+            Entry::Info(format!("Take it from {computer}?")),
+            Entry::Item {
+                action: Action::Steal(address.to_owned()),
+                label: "Yes, play it on this computer".to_owned(),
+                enabled: true,
+            },
+        ],
+    }
 }
 
 fn node_entries(status: &Status) -> Vec<Entry> {
@@ -162,20 +199,26 @@ fn node_entries(status: &Status) -> Vec<Entry> {
 impl Action {
     /// The menu ID that stands for this action.
     #[must_use]
-    pub fn id(self) -> &'static str {
+    pub fn id(&self) -> String {
+        if let Self::Steal(address) = self {
+            return format!("{STEAL_ID}{address}");
+        }
         ACTIONS
             .iter()
-            .find(|(action, _)| *action == self)
-            .map_or("", |(_, id)| id)
+            .find(|(action, _)| action == self)
+            .map_or_else(String::new, |(_, id)| (*id).to_owned())
     }
 
     /// The action a menu ID stands for, if any.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
+        if let Some(address) = id.strip_prefix(STEAL_ID) {
+            return Some(Self::Steal(address.to_owned()));
+        }
         ACTIONS
             .iter()
             .find(|(_, known)| *known == id)
-            .map(|(action, _)| *action)
+            .map(|(action, _)| action.clone())
     }
 }
 
@@ -323,9 +366,32 @@ mod tests {
     #[test]
     fn action_ids_round_trip() {
         for (action, _) in ACTIONS {
-            assert_eq!(Action::from_id(action.id()), Some(action));
+            assert_eq!(Action::from_id(&action.id()), Some(action));
         }
         assert_eq!(Action::from_id("nonsense"), None);
+        let steal = Action::Steal("28:CD:C1:00:00:A1".to_owned());
+        assert_eq!(Action::from_id(&steal.id()), Some(steal));
+    }
+
+    #[test]
+    fn stealing_takes_a_second_click_and_is_offered_only_where_it_works() {
+        let mut status = Status::demo();
+        let menu = build(&ServiceState::Running(status.clone()), false, false, false);
+        let pad = submenu(
+            submenu(&menu, "Devices"),
+            "Xbox Wireless Controller: connected through Node A, plays on DESK-PC",
+        );
+        assert_eq!(pad.len(), 1, "nothing to click before the question");
+        let ask = submenu(pad, "Steal device");
+        assert_eq!(info(ask), ["Take it from DESK-PC?"]);
+        assert!(enabled(ask, Action::Steal("28:CD:C1:00:00:A1".to_owned())));
+        // On a client, only where it plays.
+        status.devices[0].can_steal = false;
+        let menu = build(&ServiceState::Running(status), false, false, false);
+        assert_eq!(
+            info(submenu(&menu, "Devices"))[0],
+            "Xbox Wireless Controller: connected through Node A, plays on DESK-PC"
+        );
     }
 
     #[test]
@@ -363,7 +429,6 @@ mod tests {
         assert_eq!(
             info(submenu(&menu, "Devices")),
             [
-                "Xbox Wireless Controller: connected through Node A",
                 "MX Master 3: connected through Node A",
                 "TH80 keyboard: not connected",
             ]
@@ -399,8 +464,11 @@ mod tests {
         let status = Status {
             nodes: vec![],
             devices: vec![Device {
+                address: String::new(),
                 name: "Pad".to_owned(),
                 node: Some("S9".to_owned()),
+                plays_on: None,
+                can_steal: false,
             }],
         };
         let menu = build(&ServiceState::Running(status), false, false, false);

@@ -392,6 +392,23 @@ impl App {
         match action {
             Action::Open => self.open_page(None),
             Action::AddDevice => self.open_page(Some(ADD_DEVICE_ROUTE)),
+            Action::Steal(address) => {
+                let client = Arc::clone(&self.client);
+                // Off this thread: the request can wait for a few seconds.
+                thread::spawn(move || {
+                    let (title, body) = match client.steal(&address) {
+                        Ok(stolen) => (
+                            format!("{} plays here now", stolen.name),
+                            format!("It played on {} before.", stolen.from),
+                        ),
+                        Err(why) => ("The device wasn't stolen".to_owned(), why),
+                    };
+                    info!("steal device {address}: {title}");
+                    if let Err(e) = platform::show_notification(&title, &body) {
+                        warn!("couldn't show a notification: {e}");
+                    }
+                });
+            }
             Action::ToggleAutostart => {
                 let wanted = !self.autostart;
                 match platform::set_autostart(wanted) {

@@ -1,0 +1,209 @@
+//! Where each device plays, for the tray: its status
+//! (`GET /api/v1/status`), and "Steal device"
+//! (`POST /api/v1/devices/<address>/play-here`), which has a device that
+//! plays on another computer of the cluster play on this one.
+//!
+//! Stealing sets the device's "Plays on" to this computer, as the window's
+//! Devices page does, so it lasts until somebody changes it. The server
+//! whose node holds the device follows the setting and moves it at once. A
+//! Joy-Con pair plays where one of its halves says, so both are set.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::BTreeSet;
+
+use serde_json::{json, Value};
+
+use super::pairing::Refused;
+use super::Shared;
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The name of the computer a connected `device` (as the state lists it)
+/// plays on or waits for, if that isn't this one, `own_id`.
+fn elsewhere(device: &Value, own_id: &str) -> Option<String> {
+    if device["connected"] != true {
+        return None;
+    }
+    let name = match device["plays_on"].as_str() {
+        Some(id) if id == own_id => return None,
+        Some(_) => &device["plays_on_name"],
+        // Another server's entry: it plays on that server.
+        None if device["held_by"].is_object() => &device["held_by"]["name"],
+        None => return None,
+    };
+    Some(name.as_str().unwrap_or("another computer").to_owned())
+}
+
+/// The status from the window's `state`, on the computer `own_id`. A device
+/// can be stolen if it plays elsewhere, unless this computer is a `client`,
+/// which changes nothing.
+fn status_of(state: &Value, own_id: &str, client: bool) -> Value {
+    let nodes: Vec<Value> = list(&state["nodes"])
+        .iter()
+        .map(|n| json!({"serial": n["serial"], "name": n["name"], "plugged_in": n["plugged_in"]}))
+        .collect();
+    let devices: Vec<Value> = list(&state["devices"])
+        .iter()
+        .map(|d| {
+            let elsewhere = elsewhere(d, own_id);
+            json!({
+                "address": d["address"],
+                "name": d["label"],
+                "node": d["node"],
+                "can_steal": elsewhere.is_some() && !client,
+                "plays_on": elsewhere,
+            })
+        })
+        .collect();
+    json!({"nodes": nodes, "devices": devices})
+}
+
+/// `address` and the other half of its Joy-Con pair, from any of `lists` of
+/// devices: only the computer a pair plays on knows it.
+fn with_mate<'a>(address: &str, lists: impl Iterator<Item = &'a Value>) -> BTreeSet<String> {
+    let mut all = BTreeSet::from([address.to_owned()]);
+    for device in lists.flat_map(list) {
+        let pair = (device["address"].as_str(), device["pair_with"].as_str());
+        if let (Some(one), Some(other)) = pair {
+            if one == address {
+                all.insert(other.to_owned());
+            } else if other == address {
+                all.insert(one.to_owned());
+            }
+        }
+    }
+    all
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+impl Shared {
+    /// `GET /api/v1/status`: every node and device of the cluster, in short.
+    #[must_use]
+    pub fn status_json(&self) -> Value {
+        let state = self.recent_state();
+        status_of(&state, &self.computers().own_id(), crate::role::is_client())
+    }
+
+    /// "Steal device": the device at `address`, which plays on another
+    /// computer, plays on this one from now on. Answers `{"name", "from"}`:
+    /// the device, and the computer it played on.
+    ///
+    /// # Errors
+    /// [`Refused`]: 404 for a device that isn't connected, 409 if it plays
+    /// here already, or why the settings can't be changed.
+    pub fn play_here(&self, address: &str) -> Result<Value, Refused> {
+        let state = self.state_now();
+        let device = list(&state["devices"])
+            .iter()
+            .find(|d| d["address"] == address && d["connected"] == true)
+            .ok_or_else(|| Refused {
+                status: 404,
+                text: "That device isn't connected now".into(),
+            })?;
+        let name = device["label"].as_str().unwrap_or(address);
+        let own_id = self.computers().own_id();
+        let from = elsewhere(device, &own_id).ok_or_else(|| Refused {
+            status: 409,
+            text: format!("{name} plays on this computer already"),
+        })?;
+        let remote = self.computers().remote_status();
+        let lists = remote
+            .iter()
+            .map(|(_, _, status)| &status["devices"])
+            .chain([&state["devices"]]);
+        let here = json!({"computer": crate::computers::THIS});
+        for one in with_mate(address, lists) {
+            self.patch_device(&one, &here, "steal device")?;
+        }
+        Ok(json!({"name": name, "from": from}))
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    const HERE: &str = "RC00000000000001";
+    const DESK: &str = "RC00000000000002";
+    const PAD: &str = "28:CD:C1:00:00:A1";
+    const LEFT: &str = "28:CD:C1:00:00:A2";
+    const RIGHT: &str = "28:CD:C1:00:00:A3";
+
+    #[test]
+    fn a_device_plays_elsewhere_only_while_another_computer_has_it() {
+        let at = |device: Value| elsewhere(&device, HERE);
+        // This server's node, played here, there, or waiting for there.
+        assert_eq!(at(json!({"connected": true, "plays_on": null})), None);
+        let away = json!({"connected": true, "plays_on": DESK, "plays_on_name": "DESK-PC"});
+        assert_eq!(at(away).as_deref(), Some("DESK-PC"));
+        // Another server's node: played there, on a third, or sent here.
+        let held = |plays_on: Value, name: Value| {
+            json!({"connected": true, "plays_on": plays_on, "plays_on_name": name,
+                   "held_by": {"id": DESK, "name": "DESK-PC"}})
+        };
+        assert_eq!(
+            at(held(Value::Null, Value::Null)).as_deref(),
+            Some("DESK-PC")
+        );
+        let third = held(json!("RC00000000000003"), json!("DEN-PC"));
+        assert_eq!(at(third).as_deref(), Some("DEN-PC"));
+        assert_eq!(at(held(json!(HERE), json!("ME"))), None);
+        // Asleep: nowhere.
+        let asleep = json!({"connected": false, "held_by": {"name": "DESK-PC"}});
+        assert_eq!(at(asleep), None);
+    }
+
+    #[test]
+    fn the_status_offers_stealing_on_servers_only() {
+        let state = json!({
+            "nodes": [{"serial": "S1", "name": "Den", "plugged_in": true, "firmware": "0.13.3"}],
+            "devices": [
+                {"address": PAD, "label": "Pad", "node": "S1", "connected": true,
+                 "held_by": {"id": DESK, "name": "DESK-PC"}},
+                {"address": LEFT, "label": "Keys", "node": null, "connected": false},
+            ],
+        });
+        let server = status_of(&state, HERE, false);
+        assert_eq!(
+            server["nodes"],
+            json!([{"serial": "S1", "name": "Den", "plugged_in": true}])
+        );
+        assert_eq!(
+            server["devices"][0],
+            json!({"address": PAD, "name": "Pad", "node": "S1",
+                   "plays_on": "DESK-PC", "can_steal": true})
+        );
+        assert_eq!(server["devices"][1]["can_steal"], false);
+        let client = status_of(&state, HERE, true);
+        assert_eq!(client["devices"][0]["plays_on"], "DESK-PC");
+        assert_eq!(client["devices"][0]["can_steal"], false);
+    }
+
+    #[test]
+    fn both_halves_of_a_pair_move_whichever_is_stolen() {
+        let ours = json!([{"address": LEFT}, {"address": RIGHT}, {"address": PAD}]);
+        let theirs = json!([{"address": LEFT, "pair_with": RIGHT}]);
+        let both = BTreeSet::from([LEFT.to_owned(), RIGHT.to_owned()]);
+        assert_eq!(with_mate(LEFT, [&ours, &theirs].into_iter()), both);
+        assert_eq!(with_mate(RIGHT, [&ours, &theirs].into_iter()), both);
+        let alone = BTreeSet::from([PAD.to_owned()]);
+        assert_eq!(with_mate(PAD, [&ours, &theirs].into_iter()), alone);
+    }
+}

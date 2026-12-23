@@ -37,11 +37,20 @@ pub struct Node {
 /// One paired Bluetooth device.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Device {
+    /// Its Bluetooth address (none from a service up to 0.5.0).
+    #[serde(default)]
+    pub address: String,
     /// The device's name.
     pub name: String,
     /// Serial of the node it is connected through, or none when it isn't
     /// connected.
     pub node: Option<String>,
+    /// The other computer it plays on, or none when it plays on this one.
+    #[serde(default)]
+    pub plays_on: Option<String>,
+    /// Whether this computer may have it play here instead.
+    #[serde(default)]
+    pub can_steal: bool,
 }
 
 /// The service's status reply.
@@ -108,9 +117,12 @@ impl Status {
             name: name.to_owned(),
             plugged_in,
         };
-        let device = |name: &str, node: Option<&str>| Device {
+        let device = |name: &str, node: Option<&str>, plays_on: Option<&str>| Device {
+            address: "28:CD:C1:00:00:A1".to_owned(),
             name: name.to_owned(),
             node: node.map(str::to_owned),
+            plays_on: plays_on.map(str::to_owned),
+            can_steal: plays_on.is_some(),
         };
         Self {
             nodes: vec![
@@ -118,9 +130,13 @@ impl Status {
                 node("D04C810000004002", "Node B", false),
             ],
             devices: vec![
-                device("Xbox Wireless Controller", Some("2307530000006681")),
-                device("MX Master 3", Some("2307530000006681")),
-                device("TH80 keyboard", None),
+                device(
+                    "Xbox Wireless Controller",
+                    Some("2307530000006681"),
+                    Some("DESK-PC"),
+                ),
+                device("MX Master 3", Some("2307530000006681"), None),
+                device("TH80 keyboard", None, None),
             ],
         }
     }
@@ -148,6 +164,9 @@ mod tests {
         assert_eq!(status.devices_on("S1"), 1);
         assert_eq!(status.node_name("S1"), Some("Den"));
         assert_eq!(status.node_name("S2"), None);
+        // An older service says nothing of where a device plays.
+        assert!(!status.devices[0].can_steal);
+        assert_eq!(status.devices[0].plays_on, None);
     }
 
     #[test]
