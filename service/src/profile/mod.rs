@@ -309,8 +309,8 @@ impl Converter {
                 crate::xbox360::IN_ENDPOINT,
                 crate::xbox360::State::default().report().to_vec(),
             )),
-            Self::Ds4(_) => Some(playstation::ds4::neutral()),
-            Self::DualSense(_) => Some(playstation::dualsense::neutral()),
+            Self::Ds4(converter) => Some(converter.neutral()),
+            Self::DualSense(converter) => Some(converter.neutral()),
             Self::Switch(converter) => converter.neutral(),
         }
     }

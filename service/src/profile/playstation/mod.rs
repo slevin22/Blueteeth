@@ -51,6 +51,13 @@ const LIGHTBAR: [[u8; 3]; 8] = [
     [0xC0, 0xC0, 0xC0], // white
 ];
 
+/// A touch point's tracking byte with no finger on it (bit 7; research
+/// §3.3, §4.2).
+const NOT_TOUCHING: u8 = 0x80;
+/// The battery byte until the pad has sent its own: both pads' level 10,
+/// which hosts read as full, so none warns of a low battery.
+const STATUS_UNKNOWN: u8 = 0x0A;
+
 /// CRC32 seeds: the HIDP transaction header the CRC starts with (research §2).
 #[rustfmt::skip]
 pub mod seed {

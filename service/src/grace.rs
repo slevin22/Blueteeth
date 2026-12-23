@@ -188,7 +188,8 @@ fn retarget(message: Message, dev: u8) -> Message {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
-    use crate::profile::playstation::{ds4, dualsense};
+    use crate::profile::{build, Choices};
+    use crate::tunnel::message::{DevConnected, IdSource, Transport};
 
     const PAD: [u8; 6] = [1, 2, 3, 4, 5, 6];
 
@@ -256,14 +257,31 @@ mod tests {
 
     #[test]
     fn playstation_neutral_reports_release_everything() {
-        for (endpoint, usb) in [ds4::neutral(), dualsense::neutral()] {
-            assert_eq!(endpoint, 4);
+        let neutral = |product_id| {
+            let dev = DevConnected {
+                dev: 1,
+                transport: Transport::Classic,
+                address_type: 0,
+                address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+                id_source: IdSource::UsbIf,
+                vendor_id: 0x054C,
+                product_id,
+                version: 0x0100,
+                name: "Wireless Controller".to_owned(),
+                descriptor: vec![0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0],
+            };
+            let presented = build(&dev, mpsc::channel().0, &Choices::default()).unwrap();
+            presented.converter.neutral().unwrap()
+        };
+        let (ds4, dualsense) = (neutral(0x09CC), neutral(0x0CE6));
+        for (endpoint, usb) in [&ds4, &dualsense] {
+            assert_eq!(*endpoint, 4);
             assert_eq!(usb.len(), 64);
             assert_eq!(&usb[..5], &[0x01, 0x80, 0x80, 0x80, 0x80], "sticks centred");
         }
-        assert_eq!(ds4::neutral().1[5], 0x08, "DS4: hat released, no buttons");
-        assert_eq!(&ds4::neutral().1[6..10], &[0, 0, 0, 0]);
-        let dualsense = dualsense::neutral().1;
+        assert_eq!(ds4.1[5], 0x08, "DS4: hat released, no buttons");
+        assert_eq!(&ds4.1[6..10], &[0, 0, 0, 0]);
+        let dualsense = dualsense.1;
         assert_eq!(&dualsense[5..7], &[0, 0], "DualSense: triggers up");
         assert_eq!(dualsense[8], 0x08, "hat released, no buttons");
         assert_eq!(&dualsense[9..11], &[0, 0]);

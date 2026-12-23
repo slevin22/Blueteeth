@@ -47,7 +47,10 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info};
 
-use super::{address_le, ideal_calibration, lock, put_crc, seed, xbox_state, SONY_VENDOR_ID};
+use super::{
+    address_le, ideal_calibration, lock, put_crc, seed, xbox_state, NOT_TOUCHING, SONY_VENDOR_ID,
+    STATUS_UNKNOWN,
+};
 use crate::descriptors::{ConfigurationBuilder, DescriptorError, DeviceDescriptor};
 use crate::device::{DeviceDescriptors, DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
@@ -136,6 +139,10 @@ const RUMBLE_V2_FIRMWARE: u16 = 0x0224;
 const ANIMATION: Duration = Duration::from_millis(3500);
 /// Ask a pad stuck in reduced mode to switch at most this often.
 const SWITCH_RETRY: Duration = Duration::from_secs(1);
+/// USB input offsets of both touch points' tracking bytes.
+const TOUCH_POINTS_AT: [usize; 2] = [33, 37];
+/// USB input offset of the battery and charging byte.
+const STATUS_AT: usize = 53;
 /// Bluetooth CRC at the end of feature answers: cleared for USB.
 const CRC_LEN: usize = 4;
 
@@ -223,6 +230,9 @@ pub struct Converter {
     last_switch: Option<Instant>,
     /// Presented as an Xbox 360 controller, not the wired DualSense.
     xbox360: bool,
+    /// The battery and charging byte of the pad's last full report, for
+    /// reports that don't carry it.
+    status: u8,
 }
 
 /// The virtual Xbox 360 controller's rumble, for a DualSense presented as
@@ -353,6 +363,7 @@ impl Converter {
             resent_after_animation: false,
             last_switch: None,
             xbox360,
+            status: STATUS_UNKNOWN,
         };
         converter.switch_to_full_reports(Instant::now());
         converter
@@ -378,11 +389,13 @@ impl Converter {
         let usb = match (bt.first()?, bt.len()) {
             (&report::BT_FULL, len) if len >= report::BT_FULL_MIN_LEN => {
                 self.after_animation(now);
-                full_to_usb(bt)
+                let usb = full_to_usb(bt);
+                self.status = usb[STATUS_AT];
+                usb
             }
             (&report::BT_REDUCED, len) if len >= report::BT_REDUCED_LEN => {
                 self.switch_to_full_reports(now);
-                reduced_to_usb(bt)
+                reduced_to_usb(bt, self.status)
             }
             _ => return None,
         };
@@ -390,6 +403,14 @@ impl Converter {
             return Some((xbox360::IN_ENDPOINT, usb_to_xbox(&usb).report().to_vec()));
         }
         Some((IN_ENDPOINT, usb))
+    }
+
+    /// The wired report that releases everything (sticks centred, no
+    /// buttons, triggers up, no touch): sent while the pad is away for a
+    /// moment, so nothing stays held. The battery stays as last reported.
+    #[must_use]
+    pub fn neutral(&self) -> (u8, Vec<u8>) {
+        (IN_ENDPOINT, reduced_to_usb(&NEUTRAL_BT, self.status))
     }
 
     /// Reports to read from the pad at connect: firmware, then calibration
@@ -526,14 +547,6 @@ fn full_to_usb(bt: &[u8]) -> Vec<u8> {
 /// released, no buttons, triggers up.
 const NEUTRAL_BT: [u8; 10] = [0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0];
 
-/// The wired report that releases everything (sticks centred, no buttons,
-/// triggers up, no touch): sent while the pad is away for a moment, so
-/// nothing stays held.
-#[must_use]
-pub fn neutral() -> (u8, Vec<u8>) {
-    (IN_ENDPOINT, reduced_to_usb(&NEUTRAL_BT))
-}
-
 /// The Xbox 360 controls in a USB 0x01 report (sticks, L2, R2, counter,
 /// then three button bytes).
 pub(crate) fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
@@ -546,8 +559,9 @@ pub(crate) fn usb_to_xbox(usb: &[u8]) -> xbox360::State {
 }
 
 /// Reduced Bluetooth 0x01 (DS4 order: sticks, 3 button bytes, triggers)
-/// to the full USB layout, with no motion or touch.
-fn reduced_to_usb(bt: &[u8]) -> Vec<u8> {
+/// to the full USB layout, with no motion or touch. It doesn't carry the
+/// battery: `status` is that byte.
+fn reduced_to_usb(bt: &[u8], status: u8) -> Vec<u8> {
     let mut usb = vec![0u8; report::USB_INPUT_LEN];
     usb[0] = report::USB_INPUT;
     usb[1..5].copy_from_slice(&bt[1..5]); // sticks
@@ -556,6 +570,10 @@ fn reduced_to_usb(bt: &[u8]) -> Vec<u8> {
     usb[8] = bt[5]; // hat, face buttons
     usb[9] = bt[6]; // shoulders, Create, Options, stick clicks
     usb[10] = bt[7] & 0x03; // PS, touchpad (the rest is a counter)
+    for at in TOUCH_POINTS_AT {
+        usb[at] = NOT_TOUCHING;
+    }
+    usb[STATUS_AT] = status;
     usb
 }
 
@@ -806,6 +824,23 @@ mod tests {
         assert_eq!(&bt[..3], &[0x31, 0x00, 0x10]);
         assert_eq!((bt[41], bt[44]), (output::SETUP_LIGHTBAR, output::FADE_OUT));
         assert!(crc_ok(seed::OUTPUT, bt));
+    }
+
+    #[test]
+    fn reports_without_touch_or_battery_say_not_touching_and_the_last_battery() {
+        let (_device, mut converter, _handler, _rx) = built();
+        let points = |usb: &[u8]| TOUCH_POINTS_AT.map(|at| usb[at] & 0x80);
+        let reduced = [0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0];
+        for usb in [converter.input(&reduced).unwrap().1, converter.neutral().1] {
+            assert_eq!(points(&usb), [0x80; 2]);
+            assert_eq!(usb[STATUS_AT], STATUS_UNKNOWN, "not an empty battery");
+        }
+        let mut full = vec![0u8; 78];
+        full[0] = 0x31;
+        full[STATUS_AT + 1] = 0x17; // Bluetooth has one more header byte
+        converter.input(&full).unwrap();
+        assert_eq!(converter.neutral().1[STATUS_AT], 0x17);
+        assert_eq!(converter.input(&reduced).unwrap().1[STATUS_AT], 0x17);
     }
 
     #[test]
