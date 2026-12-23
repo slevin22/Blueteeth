@@ -399,24 +399,44 @@ pub fn fetch_discovery(issuer: &str) -> Result<Discovery, String> {
     parse_discovery(issuer, &body)
 }
 
+/// Why a code wasn't exchanged (each a sentence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExchangeError {
+    /// The provider turned the code down.
+    Refused(String),
+    /// The provider couldn't be asked, or didn't answer as it should.
+    Failed(String),
+}
+
+impl ExchangeError {
+    fn from_send(e: &ureq::Error) -> Self {
+        match e {
+            ureq::Error::StatusCode(400..=499) => {
+                Self::Refused(format!("the provider refused the sign-in: {e}"))
+            }
+            _ => Self::Failed(format!("the provider didn't answer: {e}")),
+        }
+    }
+}
+
 /// Exchanges `code` at the token endpoint: its answer.
 ///
 /// # Errors
-/// Why not, as a sentence.
-pub fn exchange(client_id: &str, code: &str, pending: &Pending) -> Result<String, String> {
-    let agent = crate::updates::https_agent(0)?;
+/// See [`ExchangeError`].
+pub fn exchange(client_id: &str, code: &str, pending: &Pending) -> Result<String, ExchangeError> {
+    let agent = crate::updates::https_agent(0).map_err(ExchangeError::Failed)?;
     let mut answer = agent
         .post(&pending.discovery.token_endpoint)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Accept", "application/json")
         .send(token_body(client_id, code, pending))
-        .map_err(|e| format!("the provider refused the sign-in: {e}"))?;
+        .map_err(|e| ExchangeError::from_send(&e))?;
     answer
         .body_mut()
         .with_config()
         .limit(MAX_ANSWER)
         .read_to_string()
-        .map_err(|e| format!("can't read the provider's answer: {e}"))
+        .map_err(|e| ExchangeError::Failed(format!("can't read the provider's answer: {e}")))
 }
 
 /// The value of `name` in a URL's query, decoded.
@@ -569,6 +589,22 @@ mod tests {
             "email_verified": true,
             "groups": ["family"],
         })
+    }
+
+    #[test]
+    fn only_a_providers_no_counts_as_a_refusal() {
+        for status in [400, 401, 403] {
+            let e = ExchangeError::from_send(&ureq::Error::StatusCode(status));
+            assert!(matches!(e, ExchangeError::Refused(_)), "{status}");
+        }
+        for e in [
+            ureq::Error::StatusCode(502),
+            ureq::Error::HostNotFound,
+            ureq::Error::ConnectionFailed,
+        ] {
+            let e = ExchangeError::from_send(&e);
+            assert!(matches!(e, ExchangeError::Failed(_)), "{e:?}");
+        }
     }
 
     #[test]

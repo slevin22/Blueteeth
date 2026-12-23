@@ -74,8 +74,10 @@ and the installer would have to carry.
   401 a signed-out device gets lists the buttons (`accounts`). The end of a sign-in is a small
   page that sets the cookie and moves on to `/`, not a redirect, so the `SameSite=Strict`
   cookie is sent on the next load.
-- Refused sign-ins (a bad token, an account not let in) count with wrong codes towards the
-  pause. A session remembers "account via provider", shown under Network → Signed-in devices.
+- Starting a sign-in counts as a try: 10 per device per 10 minutes, as with codes, and none
+  while signing in is paused. Refused sign-ins (a code or token the provider or the service
+  turns down, an account not let in) count with wrong codes towards the pause; a provider that
+  can't be reached doesn't. A session remembers "account via provider", shown under Network → Signed-in devices.
 - Not yet: "Sign in on this PC too" (`access.here`).
 
 ## As built (2026-12-17): LDAP, option 2 (owner's choice)

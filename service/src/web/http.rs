@@ -319,6 +319,20 @@ fn sign_in_page(status: u16, text: &str, session: Option<&str>) -> Answer {
     }
 }
 
+/// What a sign-in over the limits is told, and the seconds to wait.
+fn too_many_tries(refused: &SignInError) -> (u64, String) {
+    let seconds = match refused {
+        SignInError::Throttled(s) | SignInError::Paused(s) => *s,
+        _ => 60,
+    };
+    let minutes = seconds.div_ceil(60);
+    let text = format!(
+        "Too many tries. Try again in {minutes} minute{}.",
+        if minutes == 1 { "" } else { "s" }
+    );
+    (seconds, text)
+}
+
 /// What a client's window answers a change (`crate::role`).
 pub const CLIENT_ONLY_SHOWS: &str =
     "This PC is a Blueteeth client: change things from one of the cluster's servers";
@@ -700,18 +714,8 @@ impl Window {
         }
         let now = Instant::now();
         if let Err(refused) = self.lan.account_try(peer, now) {
-            let seconds = match refused {
-                SignInError::Throttled(s) | SignInError::Paused(s) => s,
-                _ => 60,
-            };
-            let minutes = seconds.div_ceil(60);
-            let mut answer = error(
-                429,
-                &format!(
-                    "Too many tries. Try again in {minutes} minute{}.",
-                    if minutes == 1 { "" } else { "s" }
-                ),
-            );
+            let (seconds, text) = too_many_tries(&refused);
+            let mut answer = error(429, &text);
             answer.headers.push(("Retry-After", seconds.to_string()));
             return answer;
         }
@@ -874,11 +878,19 @@ impl Window {
         ok(&json!({ "user": key, "added": !known }))
     }
 
-    /// `GET /api/v1/lan/oidc/start`: off to the provider.
-    fn oidc_start(&self, request: &Incoming) -> Answer {
+    /// `GET /api/v1/lan/oidc/start`: off to the provider. Counts as a sign-in
+    /// try from `peer`, and `back` takes only what this gave out, so one
+    /// device can't keep the provider busy or have signing in paused.
+    fn oidc_start(&self, request: &Incoming, peer: IpAddr) -> Answer {
         let settings = self.shared.config().settings.access.oidc.clone();
         if !settings.on || request.method != "GET" {
             return error(404, "not found");
+        }
+        if let Err(refused) = self.lan.account_try(peer, Instant::now()) {
+            let (seconds, text) = too_many_tries(&refused);
+            let mut answer = sign_in_page(429, &text, None);
+            answer.headers.push(("Retry-After", seconds.to_string()));
+            return answer;
         }
         // Host was checked against the certificate's names (screen_lan).
         let Some(host) = header(&request.headers, "Host") else {
@@ -934,7 +946,17 @@ impl Window {
         let now_s = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let signed = oidc::exchange(&settings.client_id, &code, &pending)
+        let answer = match oidc::exchange(&settings.client_id, &code, &pending) {
+            Ok(answer) => Ok(answer),
+            Err(oidc::ExchangeError::Refused(why)) => Err(why),
+            Err(oidc::ExchangeError::Failed(why)) => {
+                // Not the person's doing: it doesn't count as a wrong try.
+                warn!("window: can't sign in with {}: {why}", settings.name);
+                let text = format!("Couldn't reach {}: {why}.", settings.name);
+                return sign_in_page(502, &text, None);
+            }
+        };
+        let signed = answer
             .and_then(|answer| oidc::account_from(&answer, &settings.client_id, &pending, now_s));
         let (account, groups) = match signed {
             Ok(found) => found,
@@ -995,7 +1017,7 @@ impl Window {
             return Reply::Answer(self.sign_in(request, peer));
         }
         if path == oidc::START {
-            return Reply::Answer(self.oidc_start(request));
+            return Reply::Answer(self.oidc_start(request, peer));
         }
         if path == oidc::BACK {
             return Reply::Answer(self.oidc_back(request, peer));
@@ -2825,6 +2847,28 @@ mod tests {
         let plain = on.replace("https://auth", "http://auth");
         let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], &plain)));
         assert_eq!(set.status, 400);
+    }
+
+    #[test]
+    fn one_device_starts_only_so_many_provider_sign_ins() {
+        let w = lan_window();
+        let on = r#"{"access": {"oidc": {"on": true, "name": "Authentik",
+            "issuer": "https://auth.invalid/", "client_id": "blueteeth"}}}"#;
+        let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], on)));
+        assert_eq!(set.status, 200);
+        let start = |from: &str| {
+            let get = lan_request("GET", oidc::START, &[], "");
+            answer(w.handle_lan(&get, from.parse().unwrap()))
+        };
+        for _ in 0..lan::IP_TRIES {
+            assert_eq!(start(PHONE).status, 502, "no such provider");
+        }
+        let refused = start(PHONE);
+        assert_eq!(refused.status, 429);
+        assert!(refused.headers.iter().any(|(n, _)| *n == "Retry-After"));
+        // Others still can, and nothing was paused.
+        assert_eq!(start("192.168.1.31").status, 502);
+        assert!(w.lan.paused_s(Instant::now()).is_none());
     }
 
     #[test]
