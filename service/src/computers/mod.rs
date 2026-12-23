@@ -30,6 +30,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -215,6 +216,18 @@ struct Inner {
     /// joined this one is dialled back (`network.port`, the same default
     /// on every computer).
     listen_port: u16,
+    /// Counts the lists made for `computers.json` ([`Inner::list`]).
+    lists: u64,
+}
+
+/// The list of computers as `computers.json` is to have it, made while
+/// [`Inner`] is locked and written once it's let go ([`Computers::save`]).
+#[must_use = "it isn't written yet"]
+struct List {
+    /// Its place among those made: a later one is never replaced by it.
+    number: u64,
+    file: PathBuf,
+    text: serde_json::Result<Vec<u8>>,
 }
 
 /// What [`Computers::remove`] removed.
@@ -229,7 +242,13 @@ pub enum Removed {
 
 /// The hub (see the module notes).
 pub struct Computers {
+    /// Forwarding a device's reports needs it, so it isn't held while the list
+    /// of computers is written.
     inner: Mutex<Inner>,
+    /// The number of the [`List`] last written, held while one is, so they
+    /// are written in order. Only [`Computers::save`] takes it, with no other
+    /// lock held.
+    saved: Mutex<u64>,
     desk: Mutex<JoinDesk>,
     epoch: AtomicU64,
     seq: AtomicU64,
@@ -454,6 +473,40 @@ fn with_dev(message: Message, dev: u8) -> Option<Message> {
     })
 }
 
+impl Inner {
+    /// The list to save, as it is now. `None` with nowhere to keep it.
+    fn list(&mut self) -> Option<List> {
+        let file = self.keys.as_ref()?.dir().join(COMPUTERS_FILE);
+        let saved = Saved {
+            id: self.id.clone(),
+            joined: self
+                .joined
+                .iter()
+                .map(|(id, p)| SavedJoined {
+                    id: id.clone(),
+                    name: p.name.clone(),
+                    address: p.address.to_string(),
+                    host: p.host.clone(),
+                })
+                .collect(),
+            used_by: self
+                .used_by
+                .iter()
+                .map(|(id, name)| SavedMain {
+                    id: id.clone(),
+                    name: name.clone(),
+                })
+                .collect(),
+        };
+        self.lists += 1;
+        Some(List {
+            number: self.lists,
+            file,
+            text: serde_json::to_vec_pretty(&saved),
+        })
+    }
+}
+
 impl Peer {
     fn away(&self, now: Instant, grace: Duration) -> bool {
         self.state != LinkState::Connected && now.saturating_duration_since(self.since) > grace
@@ -471,6 +524,7 @@ impl Default for Computers {
                 name: host_name(),
                 ..Inner::default()
             }),
+            saved: Mutex::new(0),
             desk: Mutex::new(JoinDesk::default()),
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -536,10 +590,11 @@ impl Computers {
                 Ok(id) => inner.id = id,
                 Err(e) => warn!("computers: no id for this computer: {e}"),
             }
-            Self::save(&inner);
         }
         let ids: Vec<String> = inner.joined.keys().cloned().collect();
+        let list = inner.list();
         drop(inner);
+        self.save(list);
         for id in ids {
             self.spawn_peer(&id);
         }
@@ -589,7 +644,6 @@ impl Computers {
                 _ => {}
             }
         }
-        Self::save(inner);
     }
 
     /// Starts sharing the settings with the other computers (see
@@ -706,8 +760,9 @@ impl Computers {
                     .insert(id.to_owned(), Self::new_peer(name, address));
             }
         }
-        Self::save(&inner);
+        let list = inner.list();
         drop(inner);
+        self.save(list);
         self.spawn_peer(id);
         self.bump();
     }
@@ -751,39 +806,25 @@ impl Computers {
         }
     }
 
-    fn save(inner: &Inner) {
-        let Some(store) = &inner.keys else {
+    /// Writes a list made while `inner` was locked, unless a later one has
+    /// been: call it with `inner` unlocked.
+    fn save(&self, list: Option<List>) {
+        let Some(List { number, file, text }) = list else {
             return;
         };
-        let saved = Saved {
-            id: inner.id.clone(),
-            joined: inner
-                .joined
-                .iter()
-                .map(|(id, p)| SavedJoined {
-                    id: id.clone(),
-                    name: p.name.clone(),
-                    address: p.address.to_string(),
-                    host: p.host.clone(),
-                })
-                .collect(),
-            used_by: inner
-                .used_by
-                .iter()
-                .map(|(id, name)| SavedMain {
-                    id: id.clone(),
-                    name: name.clone(),
-                })
-                .collect(),
-        };
-        let result = serde_json::to_vec_pretty(&saved)
-            .map_err(std::io::Error::other)
-            .and_then(|text| {
-                keys::create_dir(store.dir())?;
-                keys::write_private(&store.dir().join(COMPUTERS_FILE), &text)
-            });
-        if let Err(e) = result {
-            warn!("computers: can't save the list: {e}");
+        let mut saved = lock(&self.saved);
+        if number <= *saved {
+            return;
+        }
+        let written = text.map_err(std::io::Error::other).and_then(|text| {
+            if let Some(dir) = file.parent() {
+                keys::create_dir(dir)?;
+            }
+            keys::write_private(&file, &text)
+        });
+        match written {
+            Ok(()) => *saved = number,
+            Err(e) => warn!("computers: can't save the list: {e}"),
         }
     }
 
@@ -1093,8 +1134,9 @@ impl Computers {
         inner
             .used_by
             .insert(accepted.id.clone(), accepted.name.clone());
-        Self::save(&inner);
+        let list = inner.list();
         drop(inner);
+        self.save(list);
         info!(
             "computers: {} ({}) at {address} joined; devices can play there now",
             accepted.name, accepted.id
@@ -1196,8 +1238,9 @@ impl Computers {
                 }
                 let mut inner = self.inner();
                 inner.used_by.insert(id.clone(), name);
-                Self::save(&inner);
+                let list = inner.list();
                 drop(inner);
+                self.save(list);
                 // Both ways (clusters): link back to it, on the port it
                 // gave.
                 let port = *lock(&offered_port);
@@ -1254,8 +1297,9 @@ impl Computers {
             info!("computers: {name} ({id}) can no longer use this PC");
             Removed::Main(id.to_owned())
         };
-        Self::save(&inner);
+        let list = inner.list();
         drop(inner);
+        self.save(list);
         self.forget_link(id, true);
         self.forget_link(id, false);
         self.bump();
@@ -1326,19 +1370,20 @@ impl Computers {
     /// What a link thread needs to connect: the address, this computer's
     /// id and the link key. `None` if the computer was removed.
     pub(crate) fn dial(&self, id: &str) -> Option<Dial> {
-        let inner = self.inner();
-        let peer = inner.joined.get(id)?;
-        let key = inner
-            .keys
-            .as_ref()
-            .and_then(|keys| keys.computer_key(id).ok().flatten());
-        Some(Dial {
-            last: peer.address,
-            host: peer.host.clone(),
-            name: peer.name.clone(),
-            serial: inner.id.clone(),
-            key,
-        })
+        let (mut dial, keys) = {
+            let inner = self.inner();
+            let peer = inner.joined.get(id)?;
+            let dial = Dial {
+                last: peer.address,
+                host: peer.host.clone(),
+                name: peer.name.clone(),
+                serial: inner.id.clone(),
+                key: None,
+            };
+            (dial, inner.keys.clone())
+        };
+        dial.key = keys.and_then(|keys| keys.computer_key(id).ok().flatten());
+        Some(dial)
     }
 
     /// The link to `id` got through at `address`: kept, so it's tried first
@@ -1353,8 +1398,9 @@ impl Computers {
         }
         info!("computers: {} ({id}) is at {address} now", peer.name);
         peer.address = address;
-        Self::save(&inner);
+        let list = inner.list();
         drop(inner);
+        self.save(list);
         self.bump();
     }
 
@@ -1380,8 +1426,9 @@ impl Computers {
                 .as_deref()
                 .unwrap_or("its last address, else its name")
         );
-        Self::save(&inner);
+        let list = inner.list();
         drop(inner);
+        self.save(list);
         self.bump();
         Ok(())
     }
@@ -1850,7 +1897,8 @@ mod tests {
         hub.inner()
             .used_by
             .insert("RC00000000000002".into(), "Main".into());
-        Computers::save(&hub.inner());
+        let list = hub.inner().list();
+        hub.save(list);
         let saved: Saved =
             serde_json::from_str(&fs::read_to_string(dir.join(COMPUTERS_FILE)).unwrap()).unwrap();
         assert_eq!(saved.id, id);
@@ -1866,6 +1914,24 @@ mod tests {
         assert_eq!(store.key("RC00000000000002").unwrap(), None);
         assert!(!hub.is_used_by("RC00000000000002"));
         assert_eq!(hub.remove(DESK), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_earlier_list_never_replaces_a_later_one() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-lists-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let hub = hub();
+        hub.inner().keys = Some(Arc::new(KeyStore::new(dir.clone())));
+        let earlier = hub.inner().list();
+        hub.inner().used_by.insert(DESK.into(), "Desk".into());
+        let later = hub.inner().list();
+        // As when the thread that made the later one writes first.
+        hub.save(later);
+        hub.save(earlier);
+        let saved: Saved =
+            serde_json::from_str(&fs::read_to_string(dir.join(COMPUTERS_FILE)).unwrap()).unwrap();
+        assert_eq!(saved.used_by.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
