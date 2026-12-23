@@ -243,6 +243,30 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
     target_compile_options(test_pc_address PRIVATE ${TEST_WARNINGS})
     target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC)
     add_test(NAME pc_address COMMAND test_pc_address WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # The update rules on both platforms' code (stubs/ota: the Pico SDK's and
+    # ESP-IDF's calls), with signatures made by the test.
+    if(TARGET host_mbedtls)
+        foreach(platform pico esp32)
+            if(platform STREQUAL pico)
+                set(OTA_SOURCES ${FIRMWARE_SRC}/ota.c ${FIRMWARE_SRC}/fw_image.c)
+                set(OTA_DEFINITIONS BLUETEETH_BOARD_NAME="pico2_w" TEST_UNCHECKED_CHUNK=0)
+            else()
+                set(OTA_SOURCES ${FIRMWARE_SRC}/../esp32/main/ota_esp32.c)
+                set(OTA_DEFINITIONS BLUETEETH_BOARD_NAME="esp32_atom_u" TEST_UNCHECKED_CHUNK=1234)
+            endif()
+            add_executable(test_ota_${platform} test_ota.c ${OTA_SOURCES} ${FIRMWARE_SRC}/fw_sign.c)
+            target_include_directories(test_ota_${platform} BEFORE PRIVATE ${CMAKE_CURRENT_LIST_DIR}/stubs/ota)
+            target_include_directories(test_ota_${platform} PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+            target_include_directories(test_ota_${platform} SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+            target_compile_options(test_ota_${platform} PRIVATE ${TEST_WARNINGS})
+            target_compile_definitions(test_ota_${platform} PRIVATE ${OTA_DEFINITIONS}
+                ENABLE_BLE ENABLE_CLASSIC BLUETEETH_WIFI=1 BLUETEETH_VERSION_MAJOR=0
+                BLUETEETH_VERSION_MINOR=13 BLUETEETH_VERSION_PATCH=3)
+            target_link_libraries(test_ota_${platform} PRIVATE host_mbedtls)
+            add_test(NAME ota_${platform} COMMAND test_ota_${platform})
+        endforeach()
+    endif()
 else()
     message(WARNING "No BTstack found (set BLUETEETH_BTSTACK_PATH or PICO_SDK_PATH), or MSVC: the "
         "bluetooth and pc_address tests are skipped")
