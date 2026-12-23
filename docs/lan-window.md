@@ -65,6 +65,9 @@ local until it is listed (`lan::lan_allowed`).
    certificate's details, check the SHA-256 fingerprint matches the PC's, then go on.
 4. On the PC: Network → "Show a sign-in code"; type it on the phone.
 
+A server without a desktop does steps 1, 3 and 4 from a terminal: `blueteeth-setup phone-access on`,
+then `blueteeth-setup sign-in-code` ([headless.md](headless.md)).
+
 ## Residual risks
 
 - The first visit trusts whatever certificate the phone is shown; comparing the fingerprint is

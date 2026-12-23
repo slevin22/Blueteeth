@@ -29,14 +29,14 @@ if [[ $version != "$tray_version" ]]; then
 fi
 echo "== Blueteeth $version: building ($format)"
 
-(cd "$repo/service" && cargo build --release --locked --target "$target" --bin blueteeth-service)
+(cd "$repo/service" && cargo build --release --locked --target "$target" --bin blueteeth-service --bin blueteeth-setup)
 (cd "$repo/tray" && cargo build --release --locked --target "$target" --bin blueteeth-tray)
 (cd "$repo/service" && cargo build --release --locked --target "$target" --features fake-node --bin blueteeth-fake-node)
 
 bin="$work/bin"
 mkdir -p "$bin" "$out/test-tools"
 release="$CARGO_TARGET_DIR/$target/release"
-cp "$release/blueteeth-service" "$release/blueteeth-tray" "$bin/"
+cp "$release/blueteeth-service" "$release/blueteeth-setup" "$release/blueteeth-tray" "$bin/"
 cp "$release/blueteeth-fake-node" "$out/test-tools/"
 python3 "$repo/packaging/third-party-licenses.py" --target "$target" \
     --out "$bin/THIRD-PARTY-LICENSES.txt" "$repo/service/Cargo.toml" "$repo/tray/Cargo.toml"
@@ -62,7 +62,7 @@ deb)
     cp -a "$stage" "$pkg"
     mkdir -p "$pkg/DEBIAN"
     shlibs=$(cd "$work" && mkdir -p debian && : > debian/control &&
-        dpkg-shlibdeps -O -e"$pkg/usr/bin/blueteeth-service" -e"$pkg/usr/bin/blueteeth-tray" \
+        dpkg-shlibdeps -O -e"$pkg/usr/bin/blueteeth-service" -e"$pkg/usr/bin/blueteeth-setup" -e"$pkg/usr/bin/blueteeth-tray" \
             -e"$pkg/usr/libexec/blueteeth/software-node/blueteeth-pc" 2>/dev/null |
         sed -n 's/^shlibs:Depends=//p')
     {

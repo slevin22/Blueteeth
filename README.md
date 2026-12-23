@@ -174,7 +174,8 @@ You should see it on the **Devices** page as connected, and games see a wired co
 room, flash another board and plug it in there, or give it your Wi-Fi on its **Nodes** page.
 
 **Fedora, Debian and Ubuntu:** install the `.rpm` or `.deb` from the same release. The service
-runs as a systemd system service, started at boot.
+runs as a systemd system service, started at boot. It needs no desktop: see
+[Headless server](docs/headless.md).
 
 **Phones and tablets** open the window over HTTPS on port 47801. Turn it on under **Network →
 Phone access**. On Windows, allow the port on private networks:
@@ -219,6 +220,7 @@ themselves: see [docs/rename.md](docs/rename.md).
 |---|---|
 | Learn the window, step by step | The **Guide** page in the window (each page's **?** opens its part) |
 | Set up phones, tablets and account sign-in | [Phone access](docs/lan-window.md) · [Sign-in, roles, Authentik](docs/sign-in.md) |
+| Run a server without a desktop | [Headless server](docs/headless.md) |
 | Connect Home Assistant | [MQTT](docs/mqtt.md) |
 | Use several PCs | [Clusters](docs/clustering.md) · [Several computers](docs/multi-computer.md) |
 | Understand room choosing | [Room choosing](docs/room-choosing.md) |

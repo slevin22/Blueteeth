@@ -18,6 +18,12 @@ path = "src/bin/usbip-demo.rs"
 name = "blueteeth-service"
 path = "src/bin/blueteeth-service.rs"
 
+# Setup commands for a server without a desktop (docs/headless.md); in the
+# Linux packages.
+[[bin]]
+name = "blueteeth-setup"
+path = "src/bin/blueteeth-setup.rs"
+
 [[bin]]
 name = "tunnel-check"
 path = "src/bin/tunnel-check.rs"

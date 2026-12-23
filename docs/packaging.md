@@ -201,6 +201,7 @@ and the distribution's own tools compute the library dependencies.
 | File | Installed as | Why |
 |---|---|---|
 | `blueteeth-service`, `blueteeth-tray` | `/usr/bin/` | |
+| `blueteeth-setup` | `/usr/bin/` | joining a cluster and phone access from a terminal, for a server without a desktop ([headless.md](headless.md)) |
 | `blueteeth.service` | `/usr/lib/systemd/system/` | the service, **a systemd system service** started at boot (as the Windows service), as its own `blueteeth` user; enabled and started when the package is first installed (below) |
 | `blueteeth.sysusers` | `/usr/lib/sysusers.d/blueteeth.conf` | that user (no sign-in, home `/var/lib/blueteeth`), in `dialout` for the ESP32 nodes' serial ports |
 | `blueteeth-usbip@.service`, `blueteeth-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/blueteeth/` | attaching as root (below) |

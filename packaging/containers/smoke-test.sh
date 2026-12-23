@@ -53,7 +53,7 @@ if [[ -z $files ]]; then
 fi
 
 # --- Files ----------------------------------------------------------------------
-for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blueteeth/blueteeth-usbip \
+for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-setup /usr/bin/blueteeth-tray /usr/libexec/blueteeth/blueteeth-usbip \
     /usr/libexec/blueteeth/software-node/blueteeth-pc /usr/libexec/blueteeth/software-node/rtl8761bu_fw \
     /usr/libexec/blueteeth/software-node/rtl8761bu_config /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES-software-node.txt \
     /usr/lib/systemd/system/blueteeth.service /usr/lib/sysusers.d/blueteeth.conf /usr/lib/systemd/system/blueteeth-usbip@.service \
@@ -63,7 +63,7 @@ for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blue
     /usr/share/licenses/blueteeth/LICENSE.txt /usr/share/licenses/blueteeth/LICENSE-EXCEPTION.txt /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES.txt; do
     check "installed: $path" test -s "$path"
 done
-check "programs are executable" test -x /usr/bin/blueteeth-service -a -x /usr/bin/blueteeth-tray -a -x /usr/libexec/blueteeth/blueteeth-usbip
+check "programs are executable" test -x /usr/bin/blueteeth-service -a -x /usr/bin/blueteeth-setup -a -x /usr/bin/blueteeth-tray -a -x /usr/libexec/blueteeth/blueteeth-usbip
 no_setuid() {
     local path
     while read -r path; do
@@ -74,7 +74,7 @@ no_setuid() {
     done <<<"$files"
 }
 check "no setuid or setgid files" no_setuid
-check "every library the programs need is there" bash -c '! ldd /usr/bin/blueteeth-service /usr/bin/blueteeth-tray /usr/libexec/blueteeth/software-node/blueteeth-pc | grep "not found"'
+check "every library the programs need is there" bash -c '! ldd /usr/bin/blueteeth-service /usr/bin/blueteeth-setup /usr/bin/blueteeth-tray /usr/libexec/blueteeth/software-node/blueteeth-pc | grep "not found"'
 check "usbip is installed (dependency)" bash -c 'command -v usbip'
 check "vhci-hcd is loaded at boot" grep -qx vhci-hcd /usr/lib/modules-load.d/blueteeth.conf
 if [[ -d /usr/share/blueteeth/firmware ]]; then
@@ -121,6 +121,10 @@ check "software node lists adapters (as JSON)" \
 check "software node refuses an adapter that isn't there (exit 3)" \
     bash -c '/usr/libexec/blueteeth/software-node/blueteeth-pc --adapter usb-none --data /tmp/none; [ $? -eq 3 ] && [ ! -e /tmp/none ]'
 
+check "setup command says the service isn't running" \
+    bash -c 'blueteeth-setup status 2>&1 | grep -q "isn.t running"'
+check "setup command refuses one it doesn't know (exit 2)" bash -c 'blueteeth-setup nonsense 2>/dev/null; [ $? -eq 2 ]'
+
 # --- The service, as the system unit runs it --------------------------------------------
 # No systemd in these containers: run it as the unit does (User=, Environment=,
 # StateDirectory=, RuntimeDirectory=).
@@ -151,6 +155,22 @@ check "the window offers this computer's adapters as nodes" \
     bash -c "curl -fsS -H 'X-Blueteeth-Token: $token' http://127.0.0.1:$port/api/v1/adapters | jq -e '.supported and .system == \"Linux\"'"
 check "a setting saves" api -X PATCH -H 'Content-Type: application/json' \
     -d '{"network": {"discovery": "manual"}}' "http://127.0.0.1:$port/api/v1/settings"
+# Phone access from a terminal, as whoever is signed in (docs/headless.md).
+setup() { runuser -u "$user" -- env -u BLUETEETH_WINDOW_DIR blueteeth-setup "$@"; }
+# says TEXT ARG...: whether it says that, done or refused.
+says() {
+    local want=$1 said
+    shift
+    said=$(setup "$@" 2>&1)
+    echo "$said"
+    grep -qE "$want" <<<"$said"
+}
+check "setup command shows the server's status" says "^Phone access: off" status
+check "no sign-in code before phone access is on" says "phone-access on" sign-in-code
+check "setup command turns phone access on, with its address" says "https://.*:47801" phone-access on
+check "the window answers over HTTPS" curl -ksS -o /dev/null "https://127.0.0.1:47801/"
+check "setup command shows a sign-in code" says "^  [0-9]{6}$" sign-in-code
+check "setup command turns phone access off" says "is off" phone-access off
 check "settings file is 0600, the blueteeth user's" bash -c "[ \"\$(stat -c '%a %U' $state/.config/blueteeth/config.toml)\" = '600 blueteeth' ]"
 check "settings folder is 0700" mode_is 700 "$state/.config/blueteeth"
 check "the data folder is 0700" mode_is 700 "$state"

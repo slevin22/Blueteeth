@@ -152,6 +152,43 @@ for computer in desk den; do
         state_has "$computer" ".computers.joined[] | select(.id == \"${ids[main]}\" and .state == \"connected\")"
 done
 
+# The setup command (docs/headless.md): den leaves, then joins again from a
+# terminal, as a server without a desktop does.
+setup() {
+    local computer=$1
+    shift
+    $engine exec "blueteeth-mc-$computer" blueteeth-setup "$@" 2>&1
+}
+api den POST /api/v1/computers/leave
+expect_ok "den: left the cluster" "$body"
+wait_for "den: alone again" 20 state_has den '.computers.cluster.in_cluster == false'
+wait_for "main: den gone" 30 den_not_listed
+said=$(setup main add-server)
+code=$(grep -oE '[A-Z0-9]{4}(-[A-Z0-9]{4}){4}' <<<"$said" | head -n 1)
+if [[ -n $code ]]; then pass "main: setup command shows a join code"; else fail "main: no join code ($said)"; fi
+if said=$(setup den join "$code" main); then
+    pass "den: setup command joins by main's name"
+else
+    fail "den: setup command didn't join ($said)"
+fi
+wait_for "main: link to den connected again" 30 \
+    state_has main ".computers.joined[] | select(.id == \"${ids[den]}\" and .state == \"connected\")"
+if said=$(setup den join "$code" main); then
+    fail "den: joined twice ($said)"
+elif grep -q "in a cluster already" <<<"$said"; then
+    pass "den: joining twice is refused, with the reason"
+else
+    fail "den: joining twice was refused without the reason ($said)"
+fi
+# Phone access on den only: main keeps its own value.
+if said=$(setup den phone-access on) && grep -q 'https://' <<<"$said"; then
+    pass "den: setup command turns phone access on"
+else
+    fail "den: phone access didn't start ($said)"
+fi
+sleep 5 # long enough for a shared setting to reach main
+if state_has main '.lan.on == false'; then pass "main: its own phone access is untouched"; else fail "main: phone access changed too"; fi
+
 # --- 2. The fake node --------------------------------------------------------------
 $engine exec -d blueteeth-mc-main bash -c \
     'blueteeth-fake-node --seconds 600 --stop-file /tmp/stop-fake-node >/tmp/fake-node.log 2>&1'

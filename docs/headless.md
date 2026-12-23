@@ -1,0 +1,76 @@
+# A server without a desktop
+
+Blueteeth's Linux service needs no desktop: it starts at boot and runs with nobody signed in. Its
+window answers only on the server itself until you open it to your network, so the first steps are
+done over SSH with `blueteeth-setup`, which the `.rpm` and `.deb` install.
+
+## Set it up
+
+1. Install the package on the server. `--no-install-recommends` (Debian, Ubuntu) or
+   `--setopt=install_weak_deps=False` (Fedora) leaves out what only a desktop uses.
+2. If the server has a firewall, open TCP **47130** (nodes and other servers) and, for phone access,
+   TCP **47801**. With firewalld:
+
+   ```bash
+   sudo firewall-cmd --permanent --add-port=47130/tcp --add-port=47801/tcp && sudo firewall-cmd --reload
+   ```
+3. Then one of these:
+
+**You already run Blueteeth on another PC.** On that PC, open **Network → Add a server → Show a
+code**. On the new server, with that PC's name or address:
+
+```bash
+blueteeth-setup join KQ7M-2XPA-9RTV-HC4D-W8NB DESK-PC
+```
+
+From then on, manage the server from the window of any server in the cluster. Three settings to look
+at there:
+
+- **Network → Change settings for →** the new server: turn **Allow nodes over Wi-Fi** on.
+- **Nodes →** a Wi-Fi node **→ Home server**: choose the new server, so the node stays with it.
+- **Network → When a server is offline**: **Wait for it** keeps a keyboard from typing on the
+  server while the PC it plays on is off.
+
+**This is your only server.** Open its window to your network and sign in from a browser:
+
+```bash
+blueteeth-setup phone-access on
+```
+
+```bash
+blueteeth-setup sign-in-code
+```
+
+The first shows the addresses and the certificate's fingerprint, which should match the one in the
+browser's warning. A code lasts 2 minutes; the browser then stays signed in for 30 days.
+
+## The commands
+
+| Command | Does |
+|---|---|
+| `status` | Shows this server, its cluster and phone access |
+| `join CODE SERVER` | Joins the cluster of that server (name or address) |
+| `add-server` | Shows a code for another server to join this one |
+| `phone-access on\|off` | Opens this server's window to your network, or closes it; other servers keep their own setting |
+| `sign-in-code` | Shows a code to sign in from a browser |
+
+Joining takes the cluster's settings and Bluetooth address in place of the server's own, so devices
+paired with it may need pairing again. If it has any, `join` stops and asks for `--replace`.
+
+## Limits
+
+- Some things work only in the window on the server itself, even with phone access on: Home
+  Assistant, the Advanced settings, flashing boards, and exporting or importing pairings
+  ([phone access](lan-window.md)). In a cluster, Home Assistant is one setup for every server, so set
+  it up in the window of another one.
+- A virtual machine works, given the node or adapter's USB device if you plug one in. A container
+  sharing its host's kernel can hold Wi-Fi nodes, but devices can't play on it unless the host has
+  `vhci-hcd`.
+
+## How it works
+
+`blueteeth-setup` (`service/src/setup.rs`) asks the running service over the window's API on
+`127.0.0.1`, with the window token, as the tray does. Everyone signed in to the server can read that
+token (`docs/packaging.md`), so the command needs no `sudo` and gives nobody anything new. The
+service makes the same checks as for the window, and the window stays closed to the network until you
+open it.
