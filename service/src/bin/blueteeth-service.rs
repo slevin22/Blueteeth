@@ -3041,7 +3041,7 @@ fn parse_ids(text: &str) -> Option<(u16, u16)> {
 
 fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     const USAGE: &str = "usage: blueteeth-service [--no-attach] [--stats] [--read-reports] \
-        [--passthrough VID:PID]...\n       blueteeth-service --install-service | --uninstall-service \
+        [--passthrough VID:PID]...\n       blueteeth-service --install-service [--leave-stopped] | --uninstall-service \
         (Windows, elevated)";
     let mut attach = true;
     let mut stats = false;
@@ -3243,9 +3243,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     Capture::install(logs.clone())?;
     match first.as_deref() {
         Some("--install-service") => {
+            let start = match std::env::args().nth(2).as_deref() {
+                None => true,
+                Some("--leave-stopped") => false,
+                Some(_) => {
+                    return Err(
+                        "usage: blueteeth-service --install-service [--leave-stopped]".into(),
+                    )
+                }
+            };
             let exe = std::env::current_exe()?;
-            blueteeth::winservice::install(&exe)?;
-            info!("the Blueteeth service is installed and running");
+            blueteeth::winservice::install(&exe, start)?;
+            info!("the Blueteeth service is installed");
             return Ok(());
         }
         Some("--uninstall-service") => {

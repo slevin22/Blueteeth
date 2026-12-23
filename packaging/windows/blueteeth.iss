@@ -39,6 +39,8 @@
 ; The Windows Firewall rule that lets nodes and servers reach the service.
 #define FirewallRule "Blueteeth service"
 #define OlderRunValue "Roamba tray"
+; Where Inno Setup notes this app (its AppId, below) when it is installed.
+#define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{AF94493A-D346-40D6-9023-A29058B62E2B}_is1"
 
 [Setup]
 AppId={{AF94493A-D346-40D6-9023-A29058B62E2B}
@@ -134,8 +136,9 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile=any"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
 ; Server or client (docs/clustering.md, Clients), read by the service as it starts.
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--set-role {code:RoleWord}"; Flags: runhidden waituntilterminated
-; Registers (or updates) the Windows service and starts it (docs/packaging.md).
-Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
+; Registers (or updates) the Windows service and starts it, unless it was
+; stopped when this setup began (docs/packaging.md).
+Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service{code:LeaveStopped}"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
 Filename: "{app}\blueteeth-tray.exe"; Description: "Show the Blueteeth tray icon now"; Flags: postinstall nowait skipifsilent runasoriginaluser
 Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (needed to attach devices)"; Flags: postinstall shellexec skipifsilent; Check: not UsbipPresent
 
@@ -159,6 +162,10 @@ var
   UsbipNeedsRestart: Boolean;
   UsbipMissingPage: TOutputMsgWizardPage;
   RolePage: TInputOptionWizardPage;
+  Upgrading: Boolean;          { Blueteeth is installed already }
+  TrayStartsNow: Boolean;      { this user's tray starts at sign-in now }
+  TrayTaskSet: Boolean;        { the autostart task has been brought in line }
+  ServiceWasStopped: Boolean;  { the service is installed, but not running }
 
 { The role this PC had: its role file says client, else a server. }
 function WasClient: Boolean;
@@ -178,6 +185,35 @@ begin
   begin
     if RolePage.Values[1] then Result := 'client' else Result := 'server';
   end;
+end;
+
+{ Whether the service is installed and stopped. SERVICE_STOPPED is state 1
+  in sc.exe's answer; if that can't be read, it counts as running. }
+function ServiceIsStopped: Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'), '/C sc.exe query Blueteeth | findstr /R /C:"STATE *: 1 "', '',
+    SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+{ What follows --install-service: a service its owner stopped stays so. }
+function LeaveStopped(Param: String): String;
+begin
+  if ServiceWasStopped then Result := ' --leave-stopped' else Result := '';
+end;
+
+{ On an upgrade the autostart task starts as the tray's menu left it, not as
+  it was at the last setup; choosing it on the page, or tasks on the command
+  line, still counts. Once, when the task list is there. }
+procedure SetTrayTask;
+begin
+  if TrayTaskSet then
+    Exit;
+  TrayTaskSet := True;
+  if Upgrading and not TrayStartsNow and (ExpandConstant('{param:TASKS|}') = '') and
+     (ExpandConstant('{param:MERGETASKS|}') = '') then
+    WizardSelectTasks('!autostart');
 end;
 
 function UsbipPresent: Boolean;
@@ -223,6 +259,13 @@ begin
   UsbipResult := UsbipNotRun;
   UsbipResultCode := 0;
   UsbipNeedsRestart := False;
+  Upgrading := RegKeyExists(HKEY_LOCAL_MACHINE, '{#UninstallKey}') or
+    RegKeyExists(HKEY_CURRENT_USER, '{#UninstallKey}');
+  TrayStartsNow := RegValueExists(HKEY_CURRENT_USER, '{#RunKey}', '{#RunValue}') or
+    RegValueExists(HKEY_CURRENT_USER, '{#RunKey}', '{#OldRunValue}') or
+    RegValueExists(HKEY_CURRENT_USER, '{#RunKey}', '{#OlderRunValue}');
+  TrayTaskSet := False;
+  ServiceWasStopped := False;
   Result := True;
 end;
 
@@ -250,6 +293,8 @@ procedure CurPageChanged(CurPageID: Integer);
 var
   Why: String;
 begin
+  if CurPageID = wpSelectTasks then
+    SetTrayTask;
   if CurPageID = UsbipMissingPage.ID then
   begin
     case UsbipResult of
@@ -320,6 +365,8 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  SetTrayTask;  { a silent setup shows no pages }
+  ServiceWasStopped := ServiceIsStopped;
   StopBlueteeth;
   RemovePerUserInstall;
   HandOverData;

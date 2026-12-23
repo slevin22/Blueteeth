@@ -85,6 +85,7 @@ deb)
         echo "$description" | sed 's/^/ /'
     } > "$pkg/DEBIAN/control"
     echo "/etc/xdg/autostart/blueteeth-tray.desktop" > "$pkg/DEBIAN/conffiles"
+    install -m0755 "$here/maintainer/preinst" "$pkg/DEBIAN/preinst"
     install -m0755 "$here/maintainer/postinst" "$pkg/DEBIAN/postinst"
     install -m0755 "$here/maintainer/prerm" "$pkg/DEBIAN/prerm"
     install -m0755 "$here/maintainer/postrm" "$pkg/DEBIAN/postrm"

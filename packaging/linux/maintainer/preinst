@@ -1,0 +1,9 @@
+#!/bin/sh
+# Blueteeth .deb: before install or upgrade. Leaves a note for postinst when
+# the package isn't there now, its settings files kept from before or not:
+# dpkg gives postinst the old version in both that case and an upgrade.
+set -e
+if [ "$1" = "install" ]; then
+    : > /run/blueteeth-installing
+fi
+exit 0

@@ -51,9 +51,11 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   removes the rule.
 
   After installing it runs `blueteeth-service.exe --install-service`, which creates or updates the
-  service: automatic start; restarted by Windows on failure (after 5 s, 10 s and 60 s, the count
+  service: automatic start (an upgrade keeps the start type the service has, such as Manual or
+  Disabled); restarted by Windows on failure (after 5 s, 10 s and 60 s, the count
   reset after a day); and permissions (`sc sdset`) that let anyone signed in on the PC start, stop
-  and query it. Then it starts the service. `--uninstall-service` stops and removes it. Windows runs
+  and query it. Then it starts the service, unless it was stopped when the setup began
+  (`--leave-stopped`). `--uninstall-service` stops and removes it. Windows runs
   the service with `--service`; without that flag the same program runs as a plain program
   (development runs).
 - **The window token** lives in `%ProgramData%\Blueteeth Window\window-token`, with `window-port`
@@ -70,7 +72,8 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   project's own code still has no `unsafe`: the service entry function ignores its raw-pointer
   arguments instead of using the crate's macro.
 - **Start with Windows**: the service always starts with Windows. The task (on by default) now
-  only means the tray icon at sign-in: it writes the tray's own `Run` value (`HKCU\…\Run`,
+  only means the tray icon at sign-in (on an upgrade its box starts as the tray's own menu left
+  it, not as it was at the last setup): it writes the tray's own `Run` value (`HKCU\…\Run`,
   "Blueteeth tray"), the same one the tray's menu toggles. **The tray no longer starts the service
   itself** when the Windows service is installed (Windows starts it at boot; if it is stopped,
   someone stopped it). A development build with no installed service still starts
@@ -198,7 +201,7 @@ and the distribution's own tools compute the library dependencies.
 | File | Installed as | Why |
 |---|---|---|
 | `blueteeth-service`, `blueteeth-tray` | `/usr/bin/` | |
-| `blueteeth.service` | `/usr/lib/systemd/system/` | the service, **a systemd system service** started at boot (as the Windows service), as its own `blueteeth` user; enabled and started by the package |
+| `blueteeth.service` | `/usr/lib/systemd/system/` | the service, **a systemd system service** started at boot (as the Windows service), as its own `blueteeth` user; enabled and started when the package is first installed (below) |
 | `blueteeth.sysusers` | `/usr/lib/sysusers.d/blueteeth.conf` | that user (no sign-in, home `/var/lib/blueteeth`), in `dialout` for the ESP32 nodes' serial ports |
 | `blueteeth-usbip@.service`, `blueteeth-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/blueteeth/` | attaching as root (below) |
 | `50-blueteeth-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the `blueteeth` user (and the active local user, for a run of the service as themselves) start/stop that unit only |
@@ -226,6 +229,10 @@ signed in reads, as `%ProgramData%\Blueteeth Window` on Windows ("any signed-in 
 `ProtectHome=yes`, `PrivateTmp=yes` and `NoNewPrivileges=yes`. Removing the package leaves
 `/var/lib/blueteeth` and the user; delete them to clear everything.
 
+**Upgrades keep your choices.** The first install enables the service and starts it; so does an
+install after the package was removed. An upgrade leaves it enabled or disabled as it was, and
+restarts it only if it was running.
+
 From 0.3.0 and before (a user service): the package stops enabling the user unit. Settings in
 `~/.config/blueteeth` aren't moved (owner, 2026-12-16: backwards compatibility isn't a concern);
 to keep them, copy that folder to `/var/lib/blueteeth/.config/blueteeth` (owned by `blueteeth`)
@@ -250,13 +257,6 @@ template unit plus a polkit rule** (no setuid helper, no sudoers):
   `blueteeth-service` it starts, and have root attach a made-up USB device.
 - The polkit rule allows `start`/`stop` of units matching exactly that name pattern, without a
   password, for the `blueteeth` user (the system service), or a **local, active** session.
-- The service (`blueteeth::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
-  thread and `stop` to detach; at start it stops any left from an earlier run.
-
-To check on real hardware (not possible in containers): that polkit treats the user service as
-the active session's (polkit falls back to the user's graphical session for processes outside a
-session); otherwise add the user's service to the session or widen the rule to the user's own
-units.
 - **Running the service as yourself** (development, or instead of the system service): everything
   works except attaching, which the helper refuses ("isn't the Blueteeth service", in
   `journalctl -u 'blueteeth-usbip@*'`), until an administrator allows your user. Run
@@ -273,6 +273,13 @@ units.
   takes it back. It has to be the installed `/usr/bin/blueteeth-service`, as ever. Without the
   drop-in, `usbip` can still be run by hand as root (the service logs the command with
   `--no-attach`).
+- The service (`blueteeth::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
+  thread and `stop` to detach; at start it stops any left from an earlier run.
+
+To check on real hardware (not possible in containers): that polkit treats the user service as
+the active session's (polkit falls back to the user's graphical session for processes outside a
+session); otherwise add the user's service to the session or widen the rule to the user's own
+units.
 
 Other Linux behaviour: the window opens in a Chromium-family browser's `--app` window when one is
 installed (else `xdg-open`), notifications use `notify-send`, start at sign-in is XDG autostart.
@@ -312,8 +319,8 @@ packaging/test-release.sh'`.
   `systemd-analyze verify` on both units, `udevadm verify` on the rule, `desktop-file-validate`;
   the helper refuses a bad bus ID; runs the service as a user with `--no-attach` and checks the
   window answers on 127.0.0.1:47800 with the token (401 without), a setting saves, token and
-  settings files are 0600 in 0700 folders; removes the package and checks nothing is left and the
-  user service is no longer enabled.
+  settings files are 0600 in 0700 folders; checks that a service turned off stays off over an
+  upgrade; removes the package and checks nothing is left and the user service is no longer enabled.
 - **multi** (`containers/multi-computer/`): three services (main, desk, den) in containers on one
   network, built from the `.rpm`, `--no-attach` (containers have no `vhci-hcd`), driven through
   their HTTP APIs: desk and den join main with codes; a fake node (`blueteeth-fake-node`, the

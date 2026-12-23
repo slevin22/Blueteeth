@@ -185,6 +185,21 @@ if ((fails)); then
     tail -n 30 /tmp/service.log | sed 's/^/      /'
 fi
 
+# --- Upgrade ------------------------------------------------------------------------
+enabled=/etc/systemd/system/multi-user.target.wants/blueteeth.service
+systemctl disable blueteeth.service >/dev/null 2>&1
+if [[ $kind == deb ]]; then
+    check "package installs over itself" env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "$pkg"
+else
+    check "package installs over itself" rpm -U --replacepkgs --nosignature "$pkg"
+fi
+check "a service turned off stays off over an upgrade" test ! -e "$enabled"
+if [[ $kind == deb ]]; then
+    env DEBIAN_FRONTEND=noninteractive apt-get remove -y blueteeth >/dev/null 2>&1
+    check "package installs again after its removal" env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
+    check "and enables the service again" test -L "$enabled"
+fi
+
 # --- Removal ------------------------------------------------------------------------
 if [[ $kind == deb ]]; then
     check "package removes (purge)" env DEBIAN_FRONTEND=noninteractive apt-get purge -y blueteeth

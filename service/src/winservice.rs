@@ -7,9 +7,10 @@
 //!   `--service`); a stop or shutdown sets [`stopping`], which the body's
 //!   main loop checks, and the service then reports itself stopped.
 //! - [`install`] (`--install-service`, from the installer, elevated)
-//!   creates or updates the service: automatic start, restarted by Windows
-//!   if it fails, and startable and stoppable by anyone signed in on this
-//!   PC (the tray's Start, Stop and Restart); then starts it.
+//!   creates or updates the service: automatic start (an existing one keeps
+//!   its start type), restarted by Windows if it fails, and startable and stoppable by anyone signed in on this
+//!   PC (the tray's Start, Stop and Restart); then starts it, unless asked
+//!   to leave it stopped or it's disabled.
 //! - [`uninstall`] (`--uninstall-service`) stops and removes it.
 //!
 //! Without `--service` the program runs as before (a development run, or
@@ -163,13 +164,13 @@ mod imp {
         std::process::exit(i32::from(exit != 0));
     }
 
-    pub fn install(exe: &Path) -> Result<(), String> {
+    pub fn install(exe: &Path, start: bool) -> Result<(), String> {
         let manager = ServiceManager::local_computer(
             None::<&str>,
             ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
         )
         .map_err(|e| format!("can't open the service manager (run elevated): {e}"))?;
-        let info = ServiceInfo {
+        let mut info = ServiceInfo {
             name: OsString::from(NAME),
             display_name: OsString::from("Blueteeth"),
             service_type: ServiceType::OWN_PROCESS,
@@ -182,11 +183,15 @@ mod imp {
             account_password: None,
         };
         let access = ServiceAccess::QUERY_STATUS
+            | ServiceAccess::QUERY_CONFIG
             | ServiceAccess::CHANGE_CONFIG
             | ServiceAccess::START
             | ServiceAccess::STOP;
         let service = match manager.open_service(NAME, access) {
             Ok(service) => {
+                if let Ok(now) = service.query_config() {
+                    info.start_type = now.start_type;
+                }
                 service
                     .change_config(&info)
                     .map_err(|e| format!("can't update the service: {e}"))?;
@@ -231,6 +236,9 @@ mod imp {
         }
         match service.query_status() {
             Ok(s) if s.current_state == ServiceState::Running => {}
+            _ if !start || info.start_type == ServiceStartType::Disabled => {
+                info!("the Blueteeth service is left stopped");
+            }
             _ => service
                 .start::<&str>(&[])
                 .map_err(|e| format!("can't start the service: {e}"))?,
@@ -291,18 +299,19 @@ pub fn run(body: Box<dyn Fn() -> Result<(), String> + Send + Sync>) -> Result<()
     }
 }
 
-/// Creates or updates the service for `exe` and starts it (elevated).
+/// Creates or updates the service for `exe` and, with `start`, starts it
+/// (elevated).
 ///
 /// # Errors
 /// Why it couldn't (not elevated, or outside Windows).
-pub fn install(exe: &std::path::Path) -> Result<(), String> {
+pub fn install(exe: &std::path::Path, start: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        imp::install(exe)
+        imp::install(exe, start)
     }
     #[cfg(not(windows))]
     {
-        let _ = exe;
+        let _ = (exe, start);
         Err("--install-service is for Windows".to_owned())
     }
 }

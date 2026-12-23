@@ -3,8 +3,16 @@
 # %post does the same.
 set -e
 if [ "$1" = "configure" ]; then
-    # The service is a system service, as its own user, started at boot.
-    # Before 0.3.1 it was a user service enabled for everyone: no longer.
+    # The service is a system service, as its own user, started at boot: set
+    # up so when it's installed, and left as the owner has it on an upgrade.
+    # Before 0.3.1 it was a user service enabled for everyone: no longer, so
+    # coming from there counts as an install.
+    first=no
+    if [ -z "$2" ] || [ -e /run/blueteeth-installing ] ||
+        [ -L /etc/systemd/user/default.target.wants/blueteeth.service ]; then
+        first=yes
+    fi
+    rm -f /run/blueteeth-installing
     systemctl --global disable blueteeth.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/user/default.target.wants/blueteeth.service
     systemd-sysusers blueteeth.conf >/dev/null 2>&1 || true
@@ -13,11 +21,17 @@ if [ "$1" = "configure" ]; then
         udevadm trigger --subsystem-match=usb --attr-match=idVendor=$vendor >/dev/null 2>&1 || true
     done
     modprobe vhci-hcd >/dev/null 2>&1 || true
-    systemctl enable blueteeth.service >/dev/null 2>&1 || true
+    if [ "$first" = yes ]; then
+        systemctl enable blueteeth.service >/dev/null 2>&1 || true
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
-        # Started now, or restarted on the new version.
-        systemctl restart blueteeth.service >/dev/null 2>&1 || true
+        # Started now, or if it's running, restarted on the new version.
+        if [ "$first" = yes ]; then
+            systemctl restart blueteeth.service >/dev/null 2>&1 || true
+        else
+            systemctl try-restart blueteeth.service >/dev/null 2>&1 || true
+        fi
     fi
 fi
 exit 0
