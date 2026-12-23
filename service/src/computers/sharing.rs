@@ -12,7 +12,7 @@
 //! server, an optional override ([`PER_SERVER`]); each server applies its
 //! own override, else the default. A server joining a cluster keeps its own
 //! values: those that differ from the cluster's defaults become its
-//! overrides. [`ONLY_HERE`] fields are never shared. "This computer" (`this` in `computers.default` and
+//! overrides (but [`FROM_CLUSTER`]'s it takes). [`ONLY_HERE`] fields are never shared. "This computer" (`this` in `computers.default` and
 //! a device's `computer`) is shared as the computer's id and read back as
 //! `this` on that computer.
 //!
@@ -99,6 +99,11 @@ pub const LOCAL: &[&str] = &[
     "advanced/update_url",
     "advanced/tray_only",
 ];
+/// Fields of [`LOCAL`] a joining server takes from the cluster rather than
+/// keeping its own (owner, 2026-12-23): a new server has Wi-Fi nodes off, and
+/// would stay off in a cluster that uses them. It can still be given its own
+/// value afterwards.
+const FROM_CLUSTER: &[&str] = &["network/wifi_nodes"];
 /// Sections of the settings with one entry per device or node: an entry or a
 /// field the table lacks was removed. Any other field is always there, so one
 /// the table lacks is a server's that doesn't know it, and stays as it is.
@@ -1186,7 +1191,8 @@ impl Sharing {
     /// with no default yet seeds the default, except when `joining`: a
     /// server that just caught up may not have every default yet (the first
     /// changes can come before them), and its newer seed would replace the
-    /// cluster's, so it makes its own override instead.
+    /// cluster's, so it makes its own override instead. It keeps nothing of
+    /// its own for [`FROM_CLUSTER`].
     fn stamp_per_server(
         state: &mut State,
         config: &Config,
@@ -1197,6 +1203,9 @@ impl Sharing {
         for (path, value) in per_server_fields(config) {
             let seen = state.seen.as_ref().and_then(|s| s.per_server.get(&path));
             if !joining && seen == Some(&value) {
+                continue;
+            }
+            if joining && FROM_CLUSTER.contains(&path.as_str()) {
                 continue;
             }
             let own = per_server_key(&state.own_id, &path);
@@ -2039,6 +2048,47 @@ mod tests {
         let json = a.per_server_json();
         assert_eq!(json["defaults"]["network/port"], json!(47130));
         assert_eq!(json["servers"][B]["network/port"], json!(50001));
+    }
+
+    #[test]
+    fn a_joining_server_has_wifi_nodes_as_the_cluster_does() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        for (cluster, own) in [(true, false), (false, true)] {
+            // The defaults come at once, or after a first change without them.
+            for late in [false, true] {
+                let (a, a_store) = computer(A, false);
+                let (b, b_store) = computer(B, true);
+                a_store.edit(|c| c.settings.network.wifi_nodes = cluster);
+                b_store.edit(|c| c.settings.network.wifi_nodes = own);
+                a.tick(1_000);
+                if late {
+                    a_store.edit(|c| c.settings.controllers.rumble = 1);
+                    let first = a.tick(2_000);
+                    deliver((A, &a), (B, &b), first);
+                }
+                link((A, &a), (B, &b));
+                a.tick(3_000);
+                b.tick(3_000);
+                link((A, &a), (B, &b));
+                let on = |store: &Store| store.get().settings.network.wifi_nodes;
+                assert_eq!(
+                    (on(&a_store), on(&b_store)),
+                    (cluster, cluster),
+                    "late {late}"
+                );
+                let servers = &a.per_server_json()["servers"];
+                assert!(
+                    servers[B].get("network/wifi_nodes").is_none(),
+                    "none of its own"
+                );
+                // Once in, it can be given its own.
+                b_store.edit(|c| c.settings.network.wifi_nodes = own);
+                let live = b.tick(4_000);
+                deliver((B, &b), (A, &a), live);
+                assert_eq!((on(&a_store), on(&b_store)), (cluster, own));
+            }
+        }
     }
 
     #[test]

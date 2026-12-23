@@ -26,7 +26,8 @@ blueteeth-setup join KQ7M-2XPA-9RTV-HC4D-W8NB DESK-PC
 From then on, manage the server from the window of any server in the cluster. Three settings to look
 at there:
 
-- **Network → Change settings for →** the new server: turn **Allow nodes over Wi-Fi** on.
+- **Network → Allow nodes over Wi-Fi**: the new server has it as the cluster does. If it's off for
+  the whole cluster, turn it on there.
 - **Nodes →** a Wi-Fi node **→ Home server**: choose the new server, so the node stays with it.
 - **Network → When a server is offline**: **Wait for it** keeps a keyboard from typing on the
   server while the PC it plays on is off.

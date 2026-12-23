@@ -277,7 +277,8 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   and optional per-server values (`per_server/<server id>/<field>`); a server applies its own
   value, else the default. An edit on a server's own settings page becomes its own value when
   it differs from the default. The first server to share a field seeds its default; a PC
-  joining a cluster keeps its values, those that differ becoming its own. If two linked servers
+  joining a cluster keeps its values, those that differ becoming its own, except Network's Wi-Fi
+  nodes (owner, 2026-12-23): a new server has them off, so it takes the cluster's setting. If two linked servers
   seed one default at once, the one whose seed loses keeps its value as its own. Advanced's
   firmware file (a path on that PC) is never shared. Window (owner, 2026-12-17): Settings →
   General and Advanced, and Network's settings, start with **Change settings for**: the whole
