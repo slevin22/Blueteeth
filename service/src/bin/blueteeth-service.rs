@@ -246,6 +246,9 @@ struct Held {
     /// Vendor ID, product ID and report descriptor: a device that comes
     /// back must match to carry on with the same virtual device.
     ids: (u16, u16, Vec<u8>),
+    /// How it's presented: chosen otherwise meanwhile, it's plugged in
+    /// afresh.
+    choices: Choices,
 }
 
 /// A device away for its grace period.
@@ -567,11 +570,12 @@ fn add_device(
 }
 
 impl Held {
-    fn new(dev: &DevConnected, relay: Relay) -> Self {
+    fn new(dev: &DevConnected, relay: Relay, choices: &Choices) -> Self {
         Self {
             relay,
             address: dev.address,
             ids: (dev.vendor_id, dev.product_id, dev.descriptor.clone()),
+            choices: choices.clone(),
         }
     }
 }
@@ -653,18 +657,20 @@ fn depart(
 }
 
 /// A device in its grace period is back (on this node or another): carries
-/// on with the same virtual device if it's the same kind of device, or
-/// gives it back to be released.
+/// on with the same virtual device if it's the same kind of device and
+/// still presented the same way, or gives it back to be released.
 fn resume(
     node: &str,
     dev: &DevConnected,
     parked: Parked,
     outputs: &Sender<Message>,
     choices: &Choices,
-) -> Result<((DeviceHandle, Converter), Held), Parked> {
-    let held = Held::new(dev, parked.held.relay.clone());
-    if held.ids != parked.held.ids {
-        return Err(parked);
+) -> Result<((DeviceHandle, Converter), Held), Box<Parked>> {
+    let held = Held::new(dev, parked.held.relay.clone(), choices);
+    if held.ids != parked.held.ids
+        || !profile::same_presentation(dev, &parked.held.choices, choices)
+    {
+        return Err(Box::new(parked));
     }
     parked.held.relay.retarget(outputs.clone(), dev.dev);
     let sender = parked.held.relay.sender();
@@ -678,7 +684,7 @@ fn resume(
     };
     let Some(converter) = converter else {
         parked.held.relay.pause();
-        return Err(parked);
+        return Err(Box::new(parked));
     };
     info!(
         "node {node} dev {}: {} \"{}\" is back; carrying on as {} (was node {} dev {})",
@@ -809,7 +815,7 @@ impl Presenting {
                     book.add(member, pair, added.0.clone());
                 }
                 drop(book);
-                self.held.insert(dev.dev, Held::new(dev, relay));
+                self.held.insert(dev.dev, Held::new(dev, relay, &choices));
                 show_connected(options, node, dev, &added);
                 self.devices.insert(dev.dev, added);
                 self.announced.insert(dev.dev, (dev.clone(), choices));
@@ -3961,6 +3967,30 @@ mod tests {
         connect(&mut presenting, &server, &options, &other, &outputs);
         presenting.disconnected(&server, &options, NODE, 3, 0x13);
         assert_eq!(lock_grace(&options.grace).len(), 1, "released");
+    }
+
+    #[test]
+    fn a_held_device_comes_back_as_it_is_now_chosen_to_be_presented() {
+        let (server, options) = (Server::new(), options());
+        let mut node = TestNode::new("A");
+        let dev = pad(0, 0x2009, "Pro Controller");
+        let mut park = || {
+            node.connect(&server, &options, &dev);
+            node.presenting
+                .disconnected(&server, &options, "A", dev.dev, 0x08);
+            lock_grace(&options.grace).take(&dev.address).unwrap()
+        };
+        let choices = || options.shared.choices_for(&options.choices, &dev);
+        let outputs = mpsc::channel().0;
+
+        assert!(resume("A", &dev, park(), &outputs, &choices()).is_ok());
+
+        let parked = park();
+        patch_device(&options, &dev, &json!({"presentation": "xbox360"}));
+        assert!(
+            resume("A", &dev, parked, &outputs, &choices()).is_err(),
+            "plugged in afresh"
+        );
     }
 
     #[test]
