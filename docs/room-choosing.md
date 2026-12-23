@@ -80,6 +80,8 @@ adapter node beside it).
 - **The chooser decides as before**, over its own nodes and the others' that reported in the last
   10 s, and sends `connect` to the server holding the chosen node, which sends the `CONNECT`.
   A device connected through any server's node isn't chosen for.
+- **Another server's node counts for handoffs:** a server whose only node could hand a device
+  off lets it, while another server has a node on firmware 0.11 with its Bluetooth on.
 - **If a message can't go** (the chooser just went away), the server decides for its own nodes,
   as before clusters. Classic devices still page the shared address: first answer wins.
 - Where the device then plays is its "Plays on" setting, whichever server holds the node.

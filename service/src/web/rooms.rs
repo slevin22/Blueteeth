@@ -291,7 +291,14 @@ pub struct Rooms {
     remote: BTreeMap<String, (String, NodeView, Instant)>,
     /// `CONNECT`s given up on since the last look: device and node.
     gave_up: Vec<(Address, String)>,
+    /// Whether another server's node could take a device handed off here,
+    /// and when that was looked at.
+    elsewhere: bool,
+    elsewhere_at: Option<Instant>,
 }
+
+/// How often the other servers' nodes are looked at for `elsewhere`.
+const ELSEWHERE_EVERY: Duration = Duration::from_secs(1);
 
 /// How long another server's node counts as there after its last report.
 const REMOTE_NODE_FRESH: Duration = Duration::from_secs(10);
@@ -976,6 +983,20 @@ fn push_event(
     });
 }
 
+/// Whether a node, as another server's status lists it, can take a device by
+/// signal: connected there, on firmware 0.11, with its Bluetooth on.
+fn takes_devices(node: &Value) -> bool {
+    let firmware: Vec<u8> = node["firmware"]
+        .as_str()
+        .unwrap_or_default()
+        .split('.')
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    node["plugged_in"] == true
+        && node["bluetooth"]["enabled"] != false
+        && firmware.as_slice() >= ROOM_FIRMWARE.as_slice()
+}
+
 fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
     match why {
         Why::Only => "the only node that could take it".into(),
@@ -1061,6 +1082,7 @@ impl Shared {
     pub fn rooms_tick(&self, now: Instant) -> Option<Instant> {
         self.identity_tick(now);
         self.pairing_tick(now);
+        self.look_elsewhere(now);
         let rules = self.room_rules();
         let views = self.node_views();
         let (decided, gave_up, next) = {
@@ -1324,9 +1346,40 @@ impl Shared {
         }
     }
 
+    /// Notes whether another server of the cluster has a node that could take
+    /// a device handed off here; when that changes, this server's nodes are
+    /// told whether to hand off.
+    fn look_elsewhere(&self, now: Instant) {
+        {
+            let mut rooms = self.rooms();
+            let due = rooms
+                .elsewhere_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= ELSEWHERE_EVERY);
+            if !due {
+                return;
+            }
+            rooms.elsewhere_at = Some(now);
+        }
+        let elsewhere = self
+            .computers()
+            .remote_status()
+            .iter()
+            .filter_map(|(_, _, status)| status["nodes"].as_array())
+            .flatten()
+            .any(takes_devices);
+        let changed = std::mem::replace(&mut self.rooms().elsewhere, elsewhere) != elsewhere;
+        if changed {
+            self.room_nodes_changed();
+        }
+    }
+
     /// Whether another connected node could take a device `serial` hands
-    /// off: one that lets the service choose, with its Bluetooth on.
+    /// off: one that lets the service choose, with its Bluetooth on, on this
+    /// server or another of the cluster (one server chooses for them all).
     fn another_could_take(&self, serial: &str) -> bool {
+        if self.rooms().elsewhere {
+            return true;
+        }
         let others: Vec<String> = self
             .outputs()
             .keys()
@@ -2020,6 +2073,20 @@ mod tests {
         let t4 = t3 + Duration::from_secs(5);
         rooms.connect_failed("A", PAD, FAILED_TIMED_OUT, t4, &v);
         assert_eq!(press(&mut rooms, t4).as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn another_servers_node_counts_only_while_it_can_take_a_device() {
+        let node = |firmware: &str, plugged_in: bool, enabled: Value| {
+            json!({ "firmware": firmware, "plugged_in": plugged_in,
+                    "bluetooth": { "enabled": enabled } })
+        };
+        assert!(takes_devices(&node("0.11.18", true, json!(true))));
+        assert!(takes_devices(&node("0.12.0", true, Value::Null)));
+        assert!(!takes_devices(&node("0.10.3", true, json!(true))));
+        assert!(!takes_devices(&node("0.11.18", false, json!(true))));
+        assert!(!takes_devices(&node("0.11.18", true, json!(false))));
+        assert!(!takes_devices(&json!({ "plugged_in": true })));
     }
 
     #[test]
