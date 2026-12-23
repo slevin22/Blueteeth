@@ -39,6 +39,7 @@
 #include "pico/cyw43_arch.h"
 #include "pico/unique_id.h"
 #include "radio.h"
+#include "report_log.h"
 #if BLUETEETH_USB_LINK
 #include "pc_link.h"
 #endif
@@ -126,6 +127,7 @@ static btstack_timer_source_t                 pc_poll_timer; // looks for a requ
 static uint32_t                               pc_poll_count;
 static const char                            *pc_adapter_path;
 static bool                                   pc_tunnel;       // the tunnel to the service runs on standard input and output
+static bool                                   pc_logging;      // the text goes to the --log file
 static bool                                   pc_link_started;
 static int                                  pc_exit_code = PC_EXIT_OK;
 
@@ -159,6 +161,15 @@ void watchdog_reboot(uint32_t pc, uint32_t sp, uint32_t delay_ms)
 
 void watchdog_update(void)
 {
+}
+
+// Report bytes are for a person at this program's console: with --tunnel the text goes to the service, and with --log
+// to a file.
+void report_log_to_screen(const char *line)
+{
+    if (!pc_tunnel && !pc_logging) {
+        printf("%s\n", line);
+    }
 }
 
 // tunnel_node.c's storage report counts flash-bank errors; a file has none.
@@ -803,6 +814,7 @@ int main(int argc, char **argv)
     if (options.log != NULL && !pc_text_to_log(options.log)) {
         return PC_EXIT_FILES;
     }
+    pc_logging = options.log != NULL;
 
     pc_adapter_allow_only(options.adapter);
     pc_adapter_path = options.adapter;

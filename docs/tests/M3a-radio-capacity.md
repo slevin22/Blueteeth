@@ -37,8 +37,8 @@ while the device is in use. The node timestamps every input report, in microseco
 - the **jitter** (standard deviation of the gaps);
 - the 99th-percentile and worst gap.
 
-`stats reset` starts a new measurement, and `reports off` stops the sampled report lines
-so printing can't disturb the timing. On connection, the node also logs each BLE device's
+`stats reset` starts a new measurement. The sampled report lines are off unless `reports on`
+turned them on; `reports off` stops them so printing can't disturb the timing. On connection, the node also logs each BLE device's
 **connection interval**, and each Classic device's **sniff interval** when it enters sniff
 mode. Both cap how often a device can send.
 

@@ -45,7 +45,7 @@ Read this first, then `docs/plan.md`, which holds the full design.
 **Related, from the same evening:**
 - The keyboard fix (BTstack's other CCC search, 0.11.39) is committed and on all three nodes. "BT5.0 KB" pairs in under 4 s through the living room node; not tested through Node 0190.
 - The living room node refused two output reports just after that keyboard connected, so its Caps Lock light may not work. Not looked into.
-- Nodes print samples of device reports, key presses included, to their USB console. Turning that off was recommended, not decided.
+- Nodes print samples of device reports, key presses included, only to a person at the console who types `reports on`: never by default, in LOG frames or in a log file.
 - "Back to the list" on the Pair page didn't respond once after a timed-out pairing. Clearing it through the service worked; cause not found.
 - `tools/adapter-test/` (untracked) is the test program for the desktop's Realtek adapter; waiting for the owner to run it there and send `result.txt`.
 

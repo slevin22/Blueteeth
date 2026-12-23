@@ -25,6 +25,7 @@ enum {
     REPORT_LOG_MAX_SOURCES = 12,  // up to 8 devices, with room for reconnects
     REPORT_LOG_INTERVAL_MS = 500, // at most two lines a second per device
     REPORT_LOG_MAX_BYTES   = 24,  // bytes shown per sampled report
+    REPORT_LOG_MAX_LINE    = 160, // the text before them, and three characters each
 };
 
 // =============================================================================
@@ -41,7 +42,7 @@ typedef struct {
 } report_log_source_t;
 
 static report_log_source_t report_log_sources[REPORT_LOG_MAX_SOURCES];
-static bool                report_log_printing = true;
+static bool                report_log_printing; // off until the console asks
 
 // =============================================================================
 // Helpers
@@ -113,14 +114,27 @@ void report_log_report(const char *transport, uint16_t id, const uint8_t *report
     }
     source->last_print_ms = now;
 
-    printf("[hid %s %u] report %" PRIu32 ", %u bytes:", transport, (unsigned)id, source->count,
-           (unsigned)len);
+    // What a device sends holds what is typed on it: only to the console's
+    // screen, never through printf, whose output some nodes put in a log.
+    char line[REPORT_LOG_MAX_LINE];
+    int  used = snprintf(line, sizeof line, "[hid %s %u] report %" PRIu32 ", %u bytes:", transport,
+                         (unsigned)id, source->count, (unsigned)len);
     uint16_t shown = len < REPORT_LOG_MAX_BYTES ? len : REPORT_LOG_MAX_BYTES;
     for (uint16_t i = 0; i < shown; i++) {
-        printf(" %02x", report[i]);
+        used += snprintf(line + used, sizeof line - (size_t)used, " %02x", report[i]);
     }
-    printf("%s\n", shown < len ? " ..." : "");
+    snprintf(line + used, sizeof line - (size_t)used, "%s", shown < len ? " ..." : "");
+    report_log_to_screen(line);
+    memset(line, 0, sizeof line);
 }
+
+#if !BLUETEETH_ESP32 && !BLUETEETH_PC
+// The Pico's printouts go to its console and nowhere else.
+void report_log_to_screen(const char *line)
+{
+    printf("%s\n", line);
+}
+#endif
 
 void report_log_forget(const char *transport, uint16_t id)
 {

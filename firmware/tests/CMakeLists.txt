@@ -104,6 +104,14 @@ target_include_directories(test_rx_buffer PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_rx_buffer PRIVATE ${TEST_WARNINGS})
 add_test(NAME rx_buffer COMMAND test_rx_buffer)
 
+# What a device sends is shown only on request. BLUETEETH_PC: the test is the
+# platform that provides the screen.
+add_executable(test_report_log test_report_log.c ${FIRMWARE_SRC}/report_log.c ${FIRMWARE_SRC}/report_stats.c)
+target_include_directories(test_report_log PRIVATE ${CMAKE_CURRENT_LIST_DIR}/stubs ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_report_log PRIVATE ${TEST_WARNINGS})
+target_compile_definitions(test_report_log PRIVATE BLUETEETH_PC=1 _CRT_SECURE_NO_WARNINGS)
+add_test(NAME report_log COMMAND test_report_log)
+
 # fw_sign and net_kx against the shared vectors, with the Pico SDK's mbedtls
 # built for the host under the firmware's own mbedtls_config.h.
 if(NOT BLUETEETH_MBEDTLS_PATH)

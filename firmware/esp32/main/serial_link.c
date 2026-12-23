@@ -39,6 +39,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "pico/time.h"
+#include "report_log.h"
 #include "tunnel_frame.h"
 #include "tunnel_msg.h"
 #include "tunnel_node.h"
@@ -226,6 +227,17 @@ static void link_rx_task(void *arg)
 static void line_write_raw(const char *text, size_t length)
 {
     uart_write_bytes(LINK_UART, text, length);
+}
+
+// Report bytes, on the run loop: straight to the UART for a person at the
+// console, and dropped while the service talks. Not through stdout, whose
+// lines become LOG frames and end up in the service's log.
+void report_log_to_screen(const char *line)
+{
+    if (!usb_link_service_present()) {
+        line_write_raw(line, strlen(line));
+        line_write_raw("\r\n", 2);
+    }
 }
 
 // On the run loop: queued lines go out as LOG frames, or as text.

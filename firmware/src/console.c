@@ -61,7 +61,7 @@ static const char CONSOLE_HELP[] =
     "  import <line>        store one exported line; reboot after importing\n"
     "  forget all           delete every bond (keeps the identity)\n"
     "  stats [reset]        report timing per device (M3 capacity test)\n"
-    "  reports on|off       show or hide sampled report lines\n"
+    "  reports on|off       show or hide sampled report lines (KEYS TYPED!), off at start\n"
     "  radio on|off         switch Bluetooth on or off\n"
 #if BLUETEETH_USB_LINK
     "  usb                  USB tunnel status\n"
