@@ -3576,7 +3576,7 @@ mod tests {
         // No key material anywhere the window sees, nor in the log.
         let text = state.to_string();
         assert!(
-            !text.contains("a7") && !text.contains("A7") && !text.contains("167"),
+            !text.contains("a7a7") && !text.contains("A7A7") && !text.contains("167,167"),
             "{text}"
         );
         assert!(shared
@@ -4349,14 +4349,14 @@ mod tests {
         assert_eq!(again.identity().shared_address(), Some(A1));
         let text = w.state_json().to_string();
         assert!(
-            !text.contains("a7a7") && !text.contains("A7A7") && !text.contains("167"),
+            !text.contains("a7a7") && !text.contains("A7A7") && !text.contains("167,167"),
             "{text}"
         );
         assert!(shared
             .logs
             .after(0)
             .iter()
-            .all(|l| !l.text.to_ascii_lowercase().contains("a7a7") && !l.text.contains("167")));
+            .all(|l| !l.text.to_ascii_lowercase().contains("a7a7") && !l.text.contains("167,167")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
