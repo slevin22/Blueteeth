@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde_json::{json, Value};
 
+use super::live::Files;
 use super::model::{address_text, Link};
 use super::settings::{Config, Pairing};
 use super::Shared;
@@ -1952,6 +1953,7 @@ impl Shared {
             "(its settings kept for if it's paired again)"
         };
         info!("window: forgot {text} {how}: told {now} node(s) now, {later} when they connect");
+        self.state_changed();
         // Still connected: its link goes too, or it plays on, unpaired.
         self.drop_forgotten(&address);
         json!({ "forgotten": true, "nodes_now": now, "nodes_later": later })
@@ -2174,7 +2176,7 @@ impl Shared {
     /// node's `settings`, `signal_offset_db` and `pairing` support, each
     /// device's `paired` (on N of M nodes), devices known only from their
     /// bond, and hides forgotten devices that aren't connected.
-    pub fn decorate_state(&self, state: &mut Value, config: &Config, now: Instant) {
+    pub fn decorate_state(&self, state: &mut Value, config: &Config, files: &Files, now: Instant) {
         // A changed `pairing` setting reaches the nodes here (the window is
         // open while it changes) or when each next lists its settings.
         let wanted = wanted_pairing_settings(&config.settings.pairing);
@@ -2184,9 +2186,9 @@ impl Shared {
         }
         self.decorate_identity(state);
         self.decorate_rooms(state, config);
-        self.decorate_signing(state);
-        self.decorate_boards(state, config);
-        self.decorate_serial(state, config);
+        Self::decorate_signing(state, files);
+        Self::decorate_boards(state, files);
+        self.decorate_serial(state, files);
         let offsets: BTreeMap<String, i8> = config
             .nodes
             .iter()
@@ -2969,7 +2971,8 @@ mod tests {
             let config = self.shared.config();
             let now = Instant::now();
             let mut state = self.shared.model().state_json(&config, &json!({}), now);
-            self.shared.decorate_state(&mut state, &config, now);
+            self.shared
+                .decorate_state(&mut state, &config, &Files::default(), now);
             state
         }
     }

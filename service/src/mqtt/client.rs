@@ -125,6 +125,8 @@ pub trait Service: Actions + Send + Sync + 'static {
     fn mqtt_settings(&self) -> MqttSettings;
     /// The state as the window has it.
     fn state(&self) -> Value;
+    /// A command ran: the state from before it is out of date.
+    fn changed(&self) {}
     /// In a cluster, the name of the server that connects instead of this
     /// one; `None` when this one connects.
     fn connects_elsewhere(&self) -> Option<String> {
@@ -280,6 +282,10 @@ impl Service for Shared {
 
     fn state(&self) -> Value {
         snapshot::read_state(self)
+    }
+
+    fn changed(&self) {
+        self.state_changed();
     }
 
     fn connects_elsewhere(&self) -> Option<String> {
@@ -498,6 +504,7 @@ impl<S: Service> Runner<S> {
         };
         let snap = filtered(self.service.as_ref(), ids, &mut self.forgotten);
         let outcome = commands::run(&command, &snap, self.service.as_ref(), &origin);
+        self.service.changed();
         if let Some(address) = outcome.forgotten {
             self.forgotten.insert(address);
         }

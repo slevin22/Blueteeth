@@ -192,9 +192,7 @@ impl Shared {
     /// node on it; `serial_flash`: the current or last flash; and
     /// `esp32_boards`: the boards it can be flashed as, with whether this
     /// PC has their firmware.
-    /// The settings are locked by the caller: `config` is them.
-    pub fn decorate_serial(&self, state: &mut Value, config: &super::settings::Config) {
-        let configured = super::configured_firmware_path(config);
+    pub fn decorate_serial(&self, state: &mut Value, files: &super::live::Files) {
         let (ports, job) = {
             let serial = self.serial_ports();
             let ports: Vec<Value> = serial
@@ -206,10 +204,7 @@ impl Shared {
         };
         let boards: Vec<Value> = esp32_boards()
             .map(|b| {
-                let version = self
-                    .firmware_for_from(b, configured.clone())
-                    .ok()
-                    .map(|i| version_text(i.version));
+                let version = files.boards.get(b.sdk);
                 json!({ "sdk": b.sdk, "name": b.name, "version": version })
             })
             .collect();

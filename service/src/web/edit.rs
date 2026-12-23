@@ -113,6 +113,7 @@ impl Shared {
         }
         let before = std::mem::replace(&mut *config, after.clone());
         self.player_rules_changed(&config);
+        self.state_changed();
         Ok(Edited {
             value,
             before,

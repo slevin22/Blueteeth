@@ -1057,6 +1057,15 @@ impl Window {
 
     /// Answers a request that passed its checks.
     fn dispatch(&self, request: &Incoming, asker: &Asker) -> Reply {
+        let reply = self.answer(request, asker);
+        if request.method != "GET" {
+            // Whatever it did, no stream shows the state from before it.
+            self.shared.state_changed();
+        }
+        reply
+    }
+
+    fn answer(&self, request: &Incoming, asker: &Asker) -> Reply {
         let path = path_of(&request.url);
         let route = route(&request.method, &request.url);
         if request.body_too_large {
@@ -1262,32 +1271,33 @@ impl Window {
     /// signed-in devices or whether a sign-in code is open.
     #[must_use]
     pub fn state_json_for(&self, asker: &Asker) -> Value {
-        let service = json!({
+        self.for_asker(&self.shared.state_now(), asker)
+    }
+
+    /// The state for `asker`'s event stream, which sends it about once a
+    /// second.
+    fn recent_state_for(&self, asker: &Asker) -> Value {
+        self.for_asker(&self.shared.recent_state(), asker)
+    }
+
+    /// The state everyone shares, with what depends on this window or on who
+    /// asks. Only here does it get the sign-ins, which another device never
+    /// sees.
+    fn for_asker(&self, common: &Value, asker: &Asker) -> Value {
+        let mut state = common.clone();
+        state["service"] = json!({
             "version": VERSION,
             "usbip": crate::attach_driver::ready(),
             "system": crate::attach_driver::SYSTEM,
             "started": rfc3339(self.shared.started),
             "role": crate::role::current().word(),
         });
-        let available = self.shared.firmware().ok().map(|f| f.version_text());
-        let config = self.shared.config();
-        let model = self.shared.model();
-        let now = Instant::now();
-        let mut state = model.state_json(&config, &service, now);
-        drop(model);
-        self.shared.decorate_state(&mut state, &config, now);
-        let grace = Duration::from_secs(u64::from(config.settings.roaming.grace_s));
-        self.shared.decorate_reconnects(&mut state, grace, now);
-        let port = config.settings.network.port;
-        state["firmware_available"] = json!(available);
-        state["boot_boards"] = self.shared.boards().json(Instant::now());
-        state["security"] = json!({ "folder_protected": crate::private_files::folder_protected() });
-        let looking = config.settings.general.check_updates;
+        let (looking, on) = {
+            let config = self.shared.config();
+            let settings = &config.settings;
+            (settings.general.check_updates, settings.network.lan_window)
+        };
         state["update"] = self.updates.json(looking);
-        let on = config.settings.network.lan_window;
-        drop(config);
-        // Settings unlocked first (see decorate_computers).
-        self.shared.decorate_computers(&mut state, port, now);
         let session = match asker {
             Asker::Pc => None,
             Asker::Lan(id) => Some(id.as_str()),
@@ -2090,7 +2100,7 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
             }
         }
         if Instant::now() >= next_state {
-            let frame = sse_frame("state", &window.state_json_for(asker).to_string());
+            let frame = sse_frame("state", &window.recent_state_for(asker).to_string());
             if send(&mut out, &frame).is_err() {
                 return;
             }
@@ -2651,6 +2661,46 @@ mod tests {
         let removed = ask("DELETE", "/api/v1/accounts/ana%40home", "");
         assert_eq!(removed.status, 200);
         assert_eq!(body(&removed)["accounts"], json!([]));
+    }
+
+    #[test]
+    fn a_shared_state_never_shows_another_device_the_sign_ins() {
+        let w = lan_window();
+        let cookie = signed_in(&w);
+        let id = {
+            let cookies = [cookie.as_str()];
+            let phone = PHONE.parse().unwrap();
+            w.lan
+                .session(&cookies, phone, Instant::now(), SystemTime::now())
+                .unwrap()
+        };
+        w.lan.open_code(Instant::now()).unwrap();
+        // This PC's window first, then the phone's, from the same state.
+        for _ in 0..2 {
+            let pc = w.recent_state_for(&Asker::Pc);
+            assert_eq!(pc["lan"]["sessions"][0]["id"], id.as_str());
+            assert!(pc["lan"]["code_open_s"].is_u64());
+            let phone = w.recent_state_for(&Asker::Lan(id.clone()));
+            assert_eq!(phone["lan"]["here"], "lan");
+            assert_eq!(phone["lan"]["session"], id.as_str());
+            for hidden in ["sessions", "code_open_s", "paused_s"] {
+                assert!(phone["lan"].get(hidden).is_none(), "{hidden}");
+            }
+        }
+        for own in ["lan", "update"] {
+            assert!(w.shared.recent_state().get(own).is_none(), "{own}");
+        }
+    }
+
+    #[test]
+    fn a_stream_shows_what_a_request_changed_at_once() {
+        let w = window();
+        let slots = |w: &Window| w.recent_state_for(&Asker::Pc)["players"]["slots"].clone();
+        assert_eq!(slots(&w), 4);
+        let body = r#"{"players": {"slots": 8}}"#;
+        let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], body)));
+        assert_eq!(set.status, 200);
+        assert_eq!(slots(&w), 8);
     }
 
     #[test]

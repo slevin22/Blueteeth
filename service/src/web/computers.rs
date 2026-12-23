@@ -395,11 +395,7 @@ impl Shared {
     /// the other servers of the cluster show.
     #[must_use]
     pub fn local_status(&self) -> Value {
-        let config = self.config();
-        let now = Instant::now();
-        let mut state = self.model().state_json(&config, &json!({}), now);
-        self.decorate_state(&mut state, &config, now);
-        drop(config);
+        let state = self.recent_own_state();
         let nodes: Vec<Value> = state["nodes"]
             .as_array()
             .map(|nodes| {
@@ -426,7 +422,7 @@ impl Shared {
             .unwrap_or_default();
         // This server's own search, pairing and asks: every window of the
         // cluster shows them (`merge_pairing`).
-        json!({ "nodes": nodes, "devices": devices, "pairing": state["pairing"].take() })
+        json!({ "nodes": nodes, "devices": devices, "pairing": state["pairing"] })
     }
 
     /// Adds the other servers' nodes and devices to the state (clusters),

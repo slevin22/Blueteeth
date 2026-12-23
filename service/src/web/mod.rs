@@ -4,6 +4,7 @@
 //!
 //! - [`settings`]: the settings model and `config.toml`.
 //! - [`model`]: nodes and devices as the node threads report them.
+//! - [`live`]: the state the window, MQTT and other servers show, built once.
 //! - [`logs`]: the logger that also keeps lines for the Log page.
 //! - [`http`]: the web server on `127.0.0.1:47800`.
 //! - [`front`]: the strict HTTP/1.1 reader both of its listeners use.
@@ -66,6 +67,7 @@ pub mod lan;
 pub mod lan_cert;
 pub mod lan_tls;
 pub mod ldap;
+pub mod live;
 pub mod logs;
 pub mod model;
 pub mod oidc;
@@ -225,6 +227,10 @@ pub struct Shared {
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
+    /// The state as last built for everyone ([`live`]).
+    live: Mutex<live::Live>,
+    /// Counts the owner's changes, so a state from before one isn't shown.
+    state_changes: AtomicU64,
     /// The model's count of player slot changes ([`Model::players_epoch`]),
     /// read without locking the model.
     players_epoch: Arc<AtomicU64>,
@@ -274,6 +280,8 @@ impl Shared {
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             presentation_epoch: AtomicU64::new(0),
+            live: Mutex::new(live::Live::default()),
+            state_changes: AtomicU64::new(0),
             players_epoch,
             config: Mutex::new(config),
             config_path,
@@ -412,7 +420,8 @@ impl Shared {
     /// `advanced.firmware_file` setting, else [`default_firmware_path`].
     #[must_use]
     pub fn firmware_path(&self) -> Option<PathBuf> {
-        configured_firmware_path(&self.config())
+        let configured = self.config().settings.advanced.firmware_file.clone();
+        configured_firmware_path(&configured)
     }
 
     /// The firmware the service would install, read again whenever the
@@ -424,8 +433,7 @@ impl Shared {
         self.firmware_at(self.firmware_path())
     }
 
-    /// [`Shared::firmware`] from `path` (the configuration's, for callers
-    /// that already hold it locked).
+    /// [`Shared::firmware`] from `path`, for callers that have it.
     fn firmware_at(&self, path: Option<PathBuf>) -> Result<Arc<FirmwareImage>, String> {
         let Some(path) = path else {
             return Err("no home folder to find the firmware in".into());
@@ -558,11 +566,10 @@ impl Shared {
     /// Adds `firmware_signing` to the state: whether this PC has a
     /// signing key (`key`), its `fingerprint`, the `first_signed` firmware
     /// and the `command` that makes the key.
-    pub fn decorate_signing(&self, state: &mut serde_json::Value) {
-        let public = self.signing_dir().and_then(|d| signing::public_key(&d));
+    pub fn decorate_signing(state: &mut serde_json::Value, files: &live::Files) {
         state["firmware_signing"] = serde_json::json!({
-            "key": public.is_some(),
-            "fingerprint": public.map(|p| signing::fingerprint(&p)),
+            "key": files.signing.is_some(),
+            "fingerprint": files.signing,
             "first_signed": firmware::version_text(SIGNED_FIRMWARE),
             "command": signing::MAKE_COMMAND,
         });
@@ -707,10 +714,10 @@ impl Shared {
     }
 }
 
-/// The firmware file `config` gives: the `advanced.firmware_file` setting,
-/// else [`default_firmware_path`].
-fn configured_firmware_path(config: &Config) -> Option<PathBuf> {
-    let configured = config.settings.advanced.firmware_file.trim();
+/// The firmware file the `advanced.firmware_file` setting gives, else
+/// [`default_firmware_path`].
+fn configured_firmware_path(setting: &str) -> Option<PathBuf> {
+    let configured = setting.trim();
     if configured.is_empty() {
         default_firmware_path()
     } else {
@@ -954,7 +961,7 @@ mod tests {
         // A node that checks: no key, no update, and the window says how.
         shared.model().node_hello("N1", [0, 11, 13], 1, 5);
         let mut state = json!({});
-        shared.decorate_signing(&mut state);
+        Shared::decorate_signing(&mut state, &shared.files());
         assert_eq!(state["firmware_signing"]["key"], false);
         assert_eq!(state["firmware_signing"]["first_signed"], "0.11.13");
         let e = shared.start_update("N1", false).unwrap_err();
@@ -965,7 +972,7 @@ mod tests {
 
         // With a key: signed, and the signature checks out.
         let created = signing::create(&keys).unwrap();
-        shared.decorate_signing(&mut state);
+        Shared::decorate_signing(&mut state, &shared.files());
         assert_eq!(state["firmware_signing"]["key"], true);
         assert_eq!(
             state["firmware_signing"]["fingerprint"],

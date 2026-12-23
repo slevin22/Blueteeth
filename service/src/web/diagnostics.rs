@@ -102,14 +102,15 @@ impl Shared {
             "usbip": true,
             "started": rfc3339(self.started),
         });
+        let files = self.files();
         let (config, mut state) = {
             let config = self.config();
             let instant = Instant::now();
             let mut state = self.model().state_json(&config, &service, instant);
-            self.decorate_state(&mut state, &config, instant);
+            self.decorate_state(&mut state, &config, &files, instant);
             (config.clone(), state)
         };
-        state["firmware_available"] = json!(self.firmware().ok().map(|f| f.version_text()));
+        state["firmware_available"] = json!(files.offered);
         let empty = Vec::new();
         let nodes = state["nodes"].as_array().unwrap_or(&empty);
         let devices = state["devices"].as_array().unwrap_or(&empty);

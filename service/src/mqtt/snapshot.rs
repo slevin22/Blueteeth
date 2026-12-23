@@ -134,21 +134,15 @@ pub struct Snapshot {
 // =============================================================================
 
 /// The state as the window has it (`GET /api/v1/state`, less the parts
-/// only the window needs). Takes the locks the window takes, in the same
-/// order, briefly.
+/// only the window needs), as built within the last second or since the
+/// owner's last change.
 #[must_use]
 pub fn read_state(shared: &Shared) -> Value {
+    let mut state = (*shared.recent_state()).clone();
     let config = shared.config();
-    let now = Instant::now();
-    let mut state = shared.model().state_json(&config, &json!({}), now);
-    shared.decorate_state(&mut state, &config, now);
-    add_unbonded(shared, &mut state, &config, now);
-    let port = config.settings.network.port;
-    let default = config.settings.computers.default.clone();
-    drop(config);
-    shared.decorate_computers(&mut state, port, now);
+    add_unbonded(shared, &mut state, &config, Instant::now());
     // Where "Default" plays (`this` or a joined computer's id).
-    state["computers"]["default"] = json!(default);
+    state["computers"]["default"] = json!(config.settings.computers.default);
     state
 }
 

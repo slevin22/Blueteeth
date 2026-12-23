@@ -428,8 +428,7 @@ impl Shared {
     /// install on it, for its board (`null`: none, or a board Blueteeth has no
     /// firmware for).
     /// `config` is the caller's (locked) configuration.
-    pub fn decorate_boards(&self, state: &mut Value, config: &super::settings::Config) {
-        let configured = super::configured_firmware_path(config);
+    pub fn decorate_boards(state: &mut Value, files: &super::live::Files) {
         let Some(nodes) = state["nodes"].as_array_mut() else {
             return;
         };
@@ -437,9 +436,7 @@ impl Shared {
             let sdk = node["board"]["sdk"]
                 .as_str()
                 .unwrap_or(firmware::default_board().sdk);
-            let available = firmware::board(sdk)
-                .and_then(|b| self.firmware_for_from(b, configured.clone()).ok())
-                .map(|image| image.version_text());
+            let available = files.boards.get(sdk);
             node["firmware_available"] = json!(available);
         }
     }
@@ -1387,8 +1384,7 @@ mod tests {
             {"serial": "PW", "board": {"sdk": "pico_w"}},
             {"serial": "OLD", "board": null},
         ]});
-        let config = shared.config().clone();
-        shared.decorate_boards(&mut state, &config);
+        Shared::decorate_boards(&mut state, &shared.files());
         let available: Vec<&Value> = (0..4)
             .map(|i| &state["nodes"][i]["firmware_available"])
             .collect();
