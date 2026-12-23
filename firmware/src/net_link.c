@@ -19,7 +19,6 @@
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
 #include "mbedtls/chachapoly.h"
-#include "mbedtls/md.h"
 #include "net_kx.h"
 #include "pico/cyw43_arch.h"
 #include "pico/rand.h"
@@ -332,24 +331,6 @@ static void net_close(const char *why)
     net_pending_length = 0;
     net_set_state(NET_IDLE);
     net_next_try_ms = net_now_ms() + NET_RETRY_MS;
-}
-
-// HMAC-SHA256(key, a || b || c); b and c may be empty.
-static bool net_hmac(const uint8_t *key, size_t key_length, const uint8_t *a, size_t a_length,
-                     const uint8_t *b, size_t b_length, const uint8_t *c, size_t c_length,
-                     uint8_t out[32])
-{
-    const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    mbedtls_md_context_t     md;
-    mbedtls_md_init(&md);
-    bool ok = mbedtls_md_setup(&md, sha256, 1) == 0 &&
-              mbedtls_md_hmac_starts(&md, key, key_length) == 0 &&
-              mbedtls_md_hmac_update(&md, a, a_length) == 0 &&
-              (b_length == 0 || mbedtls_md_hmac_update(&md, b, b_length) == 0) &&
-              (c_length == 0 || mbedtls_md_hmac_update(&md, c, c_length) == 0) &&
-              mbedtls_md_hmac_finish(&md, out) == 0;
-    mbedtls_md_free(&md); // wipes its copy of the key
-    return ok;
 }
 
 // Link version 3 (§8, §20.2): the X25519 shared secret with the service's
@@ -760,14 +741,14 @@ static bool net_beacon_verified(const uint8_t *data, const beacon_t *beacon)
     const char *label = beacon->version == BEACON_VERSION_2 ? BEACON_KEY_LABEL_2 : BEACON_KEY_LABEL;
     char        serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(serial, sizeof serial);
-    uint8_t beacon_key[32];
-    uint8_t input[BEACON_MAC_INPUT_SIZE_2];
-    uint8_t mac[32];
-    size_t  input_length = beacon_mac_input(serial, data, beacon->version, input);
-    bool    ok = net_hmac(link_key, NET_KEY_SIZE, (const uint8_t *)label, strlen(label), NULL, 0,
-                          NULL, 0, beacon_key) &&
-              net_hmac(beacon_key, sizeof beacon_key, input, input_length, NULL, 0, NULL, 0, mac) &&
-              beacon_tag_matches(beacon, mac);
+    uint8_t              beacon_key[NET_KX_SIZE];
+    uint8_t              input[BEACON_MAC_INPUT_SIZE_2];
+    uint8_t              mac[NET_KX_SIZE];
+    const uint8_t *const parts[1] = {input};
+    const size_t         length   = beacon_mac_input(serial, data, beacon->version, input);
+    bool                 ok       = net_kx_hmac(link_key, label, NULL, NULL, 0, beacon_key) &&
+                                    net_kx_hmac(beacon_key, "", parts, &length, 1, mac) &&
+                                    beacon_tag_matches(beacon, mac);
     net_kx_wipe(beacon_key, sizeof beacon_key);
     net_kx_wipe(mac, sizeof mac);
     return ok;

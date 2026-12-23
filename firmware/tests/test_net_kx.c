@@ -310,6 +310,48 @@ static void time_one_exchange(void)
 // Runner
 // =============================================================================
 
+// The beacon's key, made from a label alone, and its tag, made from parts
+// with no label (§18), against discovery-vectors.txt.
+static void beacon_keys_and_tags_match_the_vectors(void)
+{
+    FILE *file = fopen(DISCOVERY_VECTORS_PATH, "r");
+    CHECK(file != NULL);
+    if (file == NULL) {
+        return;
+    }
+    char line[MAX_LINE];
+    int  keys = 0;
+    int  tags = 0;
+    while (fgets(line, sizeof line, file) != NULL) {
+        char    key_text[80];
+        char    serial[20];
+        char    expected_text[100];
+        uint8_t key[32];
+        uint8_t expected[64];
+        uint8_t made[32];
+        uint8_t beacon_key[32];
+        if (sscanf(line, "kdisc %79s %99s", key_text, expected_text) == 2) {
+            CHECK(from_hex(key_text, key, sizeof key) == sizeof key);
+            CHECK(from_hex(expected_text, expected, sizeof expected) == sizeof made);
+            CHECK(net_kx_hmac(key, "roamba discovery", NULL, NULL, 0, made));
+            CHECK(memcmp(made, expected, sizeof made) == 0);
+            keys++;
+        } else if (sscanf(line, "beacon %*s %19s %79s %*s %*s %*s %*s %99s", serial, key_text,
+                          expected_text) == 3) {
+            CHECK(from_hex(key_text, key, sizeof key) == sizeof key);
+            CHECK(from_hex(expected_text, expected, sizeof expected) == 23 + 16);
+            const uint8_t *const parts[2]   = {(const uint8_t *)serial, expected};
+            const size_t         lengths[2] = {strlen(serial), 23};
+            CHECK(net_kx_hmac(key, "roamba discovery", NULL, NULL, 0, beacon_key));
+            CHECK(net_kx_hmac(beacon_key, "", parts, lengths, 2, made));
+            CHECK(memcmp(made, &expected[23], 16) == 0);
+            tags++;
+        }
+    }
+    fclose(file);
+    CHECK(keys == 2 && tags == 3);
+}
+
 int main(void)
 {
     read_vectors();
@@ -317,6 +359,7 @@ int main(void)
     RUN_TEST(public_keys_and_the_shared_secret_match_the_vectors);
     RUN_TEST(session_keys_and_records_match_the_vectors);
     RUN_TEST(version_3_keys_match_the_slot_vectors);
+    RUN_TEST(beacon_keys_and_tags_match_the_vectors);
     RUN_TEST(rfc_7748_iterations);
     RUN_TEST(low_order_public_keys_are_refused);
     RUN_TEST(time_one_exchange);

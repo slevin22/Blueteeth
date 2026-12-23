@@ -78,6 +78,12 @@ bool net_kx_session_keys_v3(const uint8_t link_key[NET_KX_SIZE],
                             const uint8_t service_public[NET_KX_SIZE], uint8_t slot,
                             uint8_t n2s[NET_KX_SIZE], uint8_t s2n[NET_KX_SIZE]);
 
+// HMAC-SHA256(key, label || each part): what the session keys above, and the
+// discovery beacon's key and tag (beacon.h), are made with. The label has no
+// NUL in what is signed, and may be "". False if mbedtls fails.
+bool net_kx_hmac(const uint8_t key[NET_KX_SIZE], const char *label, const uint8_t *const parts[],
+                 const size_t lengths[], int count, uint8_t out[NET_KX_SIZE]);
+
 // Wipes `length` bytes so the compiler can't drop it.
 void net_kx_wipe(void *buffer, size_t length);
 

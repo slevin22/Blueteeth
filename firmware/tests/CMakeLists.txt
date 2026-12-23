@@ -186,6 +186,7 @@ if(BLUETEETH_MBEDTLS_PATH AND EXISTS ${BLUETEETH_MBEDTLS_PATH}/library/ecdsa.c)
     target_compile_definitions(test_net_kx PRIVATE
         TUNNEL_MD_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/tunnel.md"
         SLOT_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/slot-vectors.txt" # link version 3
+        DISCOVERY_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/discovery-vectors.txt"
         _CRT_SECURE_NO_WARNINGS) # fopen and sscanf are fine in a test
     target_link_libraries(test_net_kx PRIVATE host_mbedtls)
     add_test(NAME net_kx COMMAND test_net_kx)

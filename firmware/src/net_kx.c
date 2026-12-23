@@ -73,26 +73,6 @@ static bool net_kx_x25519(const uint8_t secret[NET_KX_SIZE], const uint8_t *poin
     return ok;
 }
 
-// HMAC-SHA256(key, label || the parts of a transcript: five for version 2,
-// six for version 3).
-static bool net_kx_hmac(const uint8_t key[NET_KX_SIZE], const char *label,
-                        const uint8_t *const parts[], const size_t lengths[], int count,
-                        uint8_t out[NET_KX_SIZE])
-{
-    const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    mbedtls_md_context_t     md;
-    mbedtls_md_init(&md);
-    bool ok = mbedtls_md_setup(&md, sha256, 1) == 0 &&
-              mbedtls_md_hmac_starts(&md, key, NET_KX_SIZE) == 0 &&
-              mbedtls_md_hmac_update(&md, (const uint8_t *)label, strlen(label)) == 0;
-    for (int i = 0; ok && i < count; i++) {
-        ok = mbedtls_md_hmac_update(&md, parts[i], lengths[i]) == 0;
-    }
-    ok = ok && mbedtls_md_hmac_finish(&md, out) == 0;
-    mbedtls_md_free(&md); // wipes its copy of the key
-    return ok;
-}
-
 // =============================================================================
 // Public API
 // =============================================================================
@@ -160,6 +140,23 @@ bool net_kx_session_keys_v3(const uint8_t link_key[NET_KX_SIZE],
         net_kx_wipe(n2s, NET_KX_SIZE);
         net_kx_wipe(s2n, NET_KX_SIZE);
     }
+    return ok;
+}
+
+bool net_kx_hmac(const uint8_t key[NET_KX_SIZE], const char *label, const uint8_t *const parts[],
+                 const size_t lengths[], int count, uint8_t out[NET_KX_SIZE])
+{
+    const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    mbedtls_md_context_t     md;
+    mbedtls_md_init(&md);
+    bool ok = mbedtls_md_setup(&md, sha256, 1) == 0 &&
+              mbedtls_md_hmac_starts(&md, key, NET_KX_SIZE) == 0 &&
+              mbedtls_md_hmac_update(&md, (const uint8_t *)label, strlen(label)) == 0;
+    for (int i = 0; ok && i < count; i++) {
+        ok = mbedtls_md_hmac_update(&md, parts[i], lengths[i]) == 0;
+    }
+    ok = ok && mbedtls_md_hmac_finish(&md, out) == 0;
+    mbedtls_md_free(&md); // wipes its copy of the key
     return ok;
 }
 

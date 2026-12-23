@@ -3,7 +3,7 @@
  * key slot, §20.3): its layout, the
  * checks that need no key, the tag comparison and the replay rule. Pure C
  * with no SDK, so the host tests build it; the HMAC itself is the caller's
- * (net_link.c, with mbedtls), since only it holds the node key.
+ * (net_link.c, with net_kx_hmac), since only it holds the node key.
  */
 
 #ifndef BEACON_H
