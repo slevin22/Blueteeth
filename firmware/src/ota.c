@@ -368,7 +368,8 @@ void ota_session_started(void)
 
 size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
 {
-    uint8_t status = OTA_READY_OK;
+    uint8_t  status = OTA_READY_OK;
+    uint16_t chunk  = OTA_CHUNK;
     if (length == OTA_BEGIN_UNSIGNED_SIZE) {
         status = OTA_READY_UNSIGNED; // an older service, or one with no key
         printf("[ota] update refused: not signed\n");
@@ -409,6 +410,7 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
                                                  payload + OTA_BEGIN_UNSIGNED_SIZE);
         if (checked == FW_SIGN_UNCHECKED) {
             status = OTA_READY_UNCHECKED;
+            chunk  = 0; // the largest free memory block: not known here
             printf("[ota] update refused: no memory to check its signature\n");
         } else if (checked != FW_SIGN_GOOD) {
             status = OTA_READY_UNSIGNED;
@@ -432,8 +434,8 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
                ota_version[1], ota_version[2], (unsigned long)ota_size, (unsigned long)ota_start);
     }
     reply[0] = status;
-    reply[1] = (uint8_t)OTA_CHUNK;
-    reply[2] = (uint8_t)(OTA_CHUNK >> 8);
+    reply[1] = (uint8_t)chunk;
+    reply[2] = (uint8_t)(chunk >> 8);
     return 3;
 }
 

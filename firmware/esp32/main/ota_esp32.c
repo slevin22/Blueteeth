@@ -72,6 +72,7 @@ static bool                   ota_older;
 // The signing slot of the update under way (§20.5), and the key it names: the
 // slot's signing key, the built-in one while no slot is in use (§20), or NULL.
 static uint8_t ota_slot;
+static uint8_t ota_key[FW_SIGN_PUBLIC_KEY_SIZE]; // the key its signature was checked with
 
 static const uint8_t *ota_signing_key(uint8_t slot)
 {
@@ -319,6 +320,7 @@ size_t ota_on_begin(const uint8_t *payload, size_t length, uint8_t *reply)
         memcpy(ota_version, payload + 36, sizeof ota_version);
         ota_older  = older;
         ota_slot   = slot;
+        memcpy(ota_key, key, sizeof ota_key);
         ota_active = true;
         ota_next   = 0;
         if (older && fw_version_compare(ota_version, ota_running_version) < 0) {
@@ -391,7 +393,14 @@ uint8_t ota_on_end(void)
     // The signature was checked in ota_on_begin(), over this version, size and
     // hash, and the image has just matched that hash: it is the signed one.
     // Not checked again: with Wi-Fi and Bluetooth on, the check ran out of
-    // memory here and good updates were refused.
+    // memory here and good updates were refused. What may have changed since
+    // is the slot: its key must still be the one that check used.
+    const uint8_t *key = ota_signing_key(ota_slot);
+    if (key == NULL || memcmp(key, ota_key, sizeof ota_key) != 0) {
+        printf("[ota] key slot %u was changed or disabled during the update; not restarting\n",
+               ota_slot);
+        return OTA_DONE_BAD_SIGNATURE;
+    }
     if (!ota_version_allowed(ota_version, ota_older)) {
         printf("[ota] image too old for this node; not restarting\n");
         return OTA_DONE_BAD_SIGNATURE;
