@@ -30,8 +30,8 @@
 #endif
 
 enum {
-    DISCOVERY_MAX_NAME    = TUNNEL_MAX_NAME,
-    DISCOVERY_PRINT_NAME  = 31, // console lines stay short
+    DISCOVERY_MAX_NAME   = TUNNEL_MAX_NAME,
+    DISCOVERY_PRINT_NAME = 31, // console lines stay short
 
     // Console scan: inquiry length in 1.28 s units (Core 5.3, Vol 4, Part E,
     // 7.1.1), ~10 s, with LE results collected a little longer.
@@ -40,12 +40,15 @@ enum {
 
     // Service scans of 10 s or more leave the last 4 s of the inquiry for
     // asking nameless Classic devices their names.
-    DISCOVERY_NAME_TIME_S   = 4,
-    DISCOVERY_MAX_UNITS     = 0x30, // the inquiry's longest
+    DISCOVERY_NAME_TIME_S = 4,
+    DISCOVERY_MAX_UNITS   = 0x30, // the inquiry's longest
+    // Stopping an inquiry takes the radio a moment, and BTstack refuses a new
+    // one until then: how often it's tried.
+    DISCOVERY_INQUIRY_RETRY_MS = 50,
 
     // SCAN_RESULT again for a signal change of 3 dB or more, at most once a second.
-    DISCOVERY_RSSI_STEP      = 3,
-    DISCOVERY_RSSI_EVERY_MS  = 1000,
+    DISCOVERY_RSSI_STEP     = 3,
+    DISCOVERY_RSSI_EVERY_MS = 1000,
 
     // LE advertising report types that can't be connected to (Core 5.3,
     // Vol 4, Part E, 7.7.65.2): ADV_SCAN_IND and ADV_NONCONN_IND.
@@ -103,6 +106,8 @@ static discovery_device_t                     discovery_devices[DISCOVERY_MAX_DE
 static bool                                   discovery_running;
 static uint8_t                                discovery_for; // DISCOVERY_FOR_*
 static bool                                   discovery_inquiring;
+static uint8_t                                discovery_inquiry_due; // units: refused, tried again
+static btstack_timer_source_t                 discovery_inquiry_timer;
 static discovery_device_t                    *discovery_name_pending;
 static btstack_timer_source_t                 discovery_timer;
 static btstack_packet_callback_registration_t discovery_hci_registration;
@@ -228,7 +233,8 @@ static void discovery_report(discovery_device_t *device, bool name_new)
 // (a name request needs the radio the inquiry is using). One at a time.
 static void discovery_request_name(void)
 {
-    if (!discovery_running || discovery_inquiring || discovery_name_pending != NULL) {
+    if (!discovery_running || discovery_inquiring || discovery_inquiry_due != 0 ||
+        discovery_name_pending != NULL) {
         return;
     }
     for (int i = 0; i < DISCOVERY_MAX_DEVICES; i++) {
@@ -307,10 +313,35 @@ static void discovery_on_name(const uint8_t *packet)
 // Helpers: running
 // =============================================================================
 
+// Starts the Classic inquiry, now or as soon as an earlier one has ended.
+static void discovery_inquire(uint8_t units)
+{
+    uint8_t status        = gap_inquiry_start(units);
+    discovery_inquiring   = status == ERROR_CODE_SUCCESS;
+    discovery_inquiry_due = 0;
+    if (status == ERROR_CODE_COMMAND_DISALLOWED && hci_get_state() == HCI_STATE_WORKING) {
+        discovery_inquiry_due = units;
+        gap_inquiry_stop(); // one stopped before it had begun may be running
+        btstack_run_loop_set_timer(&discovery_inquiry_timer, DISCOVERY_INQUIRY_RETRY_MS);
+        btstack_run_loop_add_timer(&discovery_inquiry_timer);
+    } else if (!discovery_inquiring) {
+        printf("[scan] Classic inquiry failed to start (0x%02x); LE only\n", status);
+    }
+}
+
+static void discovery_on_inquiry_retry(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    discovery_inquire(discovery_inquiry_due);
+}
+
 // Stops looking; returns who the scan was for.
 static uint8_t discovery_halt(void)
 {
     btstack_run_loop_remove_timer(&discovery_timer);
+    btstack_run_loop_remove_timer(&discovery_inquiry_timer);
+    discovery_inquiry_due = 0;
+    discovery_running     = false; // before the inquiry's end, which may come from inside the call
     if (discovery_inquiring) {
         gap_inquiry_stop();
         discovery_inquiring = false;
@@ -328,9 +359,8 @@ static uint8_t discovery_halt(void)
         discovery_name_pending = NULL;
     }
 #endif
-    discovery_running = false;
-    uint8_t was       = discovery_for;
-    discovery_for     = DISCOVERY_FOR_CONSOLE;
+    uint8_t was   = discovery_for;
+    discovery_for = DISCOVERY_FOR_CONSOLE;
     return was;
 }
 
@@ -391,11 +421,7 @@ static void discovery_begin(uint8_t inquiry_units, uint32_t duration_ms, uint8_t
     discovery_running      = true;
     discovery_for          = for_whom;
 
-    uint8_t status      = gap_inquiry_start(inquiry_units);
-    discovery_inquiring = status == ERROR_CODE_SUCCESS;
-    if (!discovery_inquiring) {
-        printf("[scan] Classic inquiry failed to start (0x%02x); LE only\n", status);
-    }
+    discovery_inquire(inquiry_units);
     btstack_run_loop_set_timer(&discovery_timer, duration_ms);
     btstack_run_loop_add_timer(&discovery_timer);
 }
@@ -445,6 +471,7 @@ void discovery_init(void)
     discovery_hci_registration.callback = &discovery_on_hci_event;
     hci_add_event_handler(&discovery_hci_registration);
     btstack_run_loop_set_timer_handler(&discovery_timer, &discovery_on_timer);
+    btstack_run_loop_set_timer_handler(&discovery_inquiry_timer, &discovery_on_inquiry_retry);
 }
 
 void discovery_start(void)
