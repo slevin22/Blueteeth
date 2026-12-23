@@ -731,6 +731,11 @@ impl Computers {
             .filter_map(|n| Some((n["serial"].as_str()?, n)))
             .filter(|(serial, _)| known_serial(serial) && !removed.contains(*serial))
             .map(|(serial, n)| (serial.to_owned(), Via::of_node(n)))
+            // A removed node still in reach over Wi-Fi may link once more
+            // before every server knows: only a cable brings it back.
+            .filter(|(serial, via)| {
+                via.link != "wifi" || !self.sharing.is_deleted(&format!("{KNOWN_NODES}{serial}"))
+            })
             .collect();
         let writes = lock(&self.cluster).seen.tick(Instant::now(), &here);
         let own = self.own_id();

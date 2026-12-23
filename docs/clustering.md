@@ -636,7 +636,8 @@ paired causes some confusion".
   (every second, also one that was off at the time and sees it when its link is back): it ends a
   Wi-Fi session of the node if it has one, takes the node off its window and settings, and
   deletes its own key files. The shared key slot stops covering the node by itself (it follows the
-  known nodes).
+  known nodes). A node still in reach over Wi-Fi may link to a server that hasn't seen the marker
+  yet: that doesn't bring it back, only a USB cable does, and the server ends that session.
 - **The rule for a marker** (`computers::removal`): a server follows a marker only if the node isn't
   connected to it by USB (or its own adapter) now, and the marker is newer than the last time that
   server had the node on USB. That time is the `node-<serial>.usb` note (Unix ms), written when a

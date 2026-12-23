@@ -22,7 +22,12 @@
 //!    its new key to the old marker, even when this server hadn't seen the
 //!    marker yet;
 //! 4. a Wi-Fi session of the node here, if there is one, is ended first (the
-//!    next second finds it gone).
+//!    next second finds it gone), and looked for once more after the keys are
+//!    deleted.
+//!
+//! A removed node still in reach over Wi-Fi may link to another server before
+//! that one has seen the marker. That never makes the item live again: only a
+//! node connected by USB does ([`Computers::remember_nodes`]).
 //!
 //! Each marker is followed once ([`State::followed`]); a node removed again
 //! has a newer marker.
@@ -161,11 +166,11 @@ impl Computers {
                     Ok(()) => info!(
                         "node {serial}: removed on another server; its link keys here are deleted"
                     ),
-                    Err(e) => {
-                        warn!("node {serial}: can't delete its link keys: {e}");
-                        continue;
-                    }
+                    Err(e) => warn!("node {serial}: can't delete its link keys: {e}"),
                 }
+                // Looked at once more in a second: a link that opened just
+                // before the keys went is ended then.
+                continue;
             }
             lock(&self.cluster).followed.insert(serial, marker_ms);
         }
@@ -266,9 +271,12 @@ mod tests {
         hub.follow_node_removals(&keys);
         assert!(!keys.has_node_files(NODE));
         assert_eq!(*window.dropped.lock().unwrap(), [NODE]);
-        // Once: the next second doesn't ask the window again.
+        // Once more after the keys are gone, for a link opened just before.
         hub.follow_node_removals(&keys);
-        assert_eq!(window.dropped.lock().unwrap().len(), 1);
+        assert_eq!(window.dropped.lock().unwrap().len(), 2);
+        // Then the marker is done with.
+        hub.follow_node_removals(&keys);
+        assert_eq!(window.dropped.lock().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -295,6 +303,29 @@ mod tests {
         window.usb.lock().unwrap().clear();
         hub.follow_node_removals(&keys);
         assert!(keys.key(NODE).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_removed_node_comes_back_by_usb_only() {
+        let (hub, keys, _, dir) = server("remove-relink");
+        known(&hub);
+        keys.set_shared(
+            vec![crate::computers::shared_slot::Secret::from([7; 32])],
+            BTreeSet::from([NODE.to_owned()]),
+        );
+        assert_eq!(keys.link_keys(NODE).unwrap().len(), 1, "the shared one");
+        keys.forget(NODE).unwrap();
+        assert!(keys.link_keys(NODE).unwrap().is_empty());
+        // Removed on another server: the node links here over Wi-Fi once more.
+        hub.sharing.set(&format!("{KNOWN_NODES}{NODE}"), None);
+        let status = |link: &str| json!({"nodes": [{"serial": NODE, "plugged_in": true, "link": link}], "devices": []});
+        hub.remember_nodes(&status("wifi"));
+        assert!(hub.known_nodes().is_empty(), "the removal holds");
+        hub.remember_nodes(&status("usb"));
+        assert_eq!(hub.known_nodes(), [NODE]);
+        hub.remember_nodes(&status("wifi"));
+        assert_eq!(hub.known_nodes(), [NODE]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

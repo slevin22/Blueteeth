@@ -509,11 +509,17 @@ impl KeyStore {
     }
 
     /// Deletes the node's keys (current, earlier ones and the version 2
-    /// mark), its setup note and its USB note, if it has them.
+    /// mark), its setup note and its USB note, if it has them, and stops
+    /// taking the cluster's shared key from it.
     ///
     /// # Errors
     /// [`KeyError::BadSerial`] or an I/O error.
     pub fn forget(&self, serial: &str) -> Result<(), KeyError> {
+        {
+            let mut live = self.live();
+            live.shared.1.remove(serial);
+            live.proven.remove(serial);
+        }
         for extension in NODE_FILES {
             remove_if_there(&self.path(serial, extension)?)?;
         }
