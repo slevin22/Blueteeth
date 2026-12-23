@@ -43,7 +43,7 @@ use rumqttc::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::commands::{self, Actions, NotCommand};
+use super::commands::{self, Actions, Command, NotCommand};
 use super::discovery::{self, DEVICE_ENTITIES, HUB_ENTITIES, NODE_ENTITIES};
 use super::secrets::{IdKey, Password, PasswordState, Secrets};
 use super::settings::MqttSettings;
@@ -78,6 +78,10 @@ const CLEANUP: Duration = Duration::from_secs(5);
 /// A "Pair a device" that found nothing gives up this long after the scan
 /// stops.
 const PAIR_GRACE: Duration = Duration::from_secs(5);
+
+/// How long "Pair a device" waits for a new device before it takes one that
+/// is paired already.
+const PAIRED_AFTER: Duration = Duration::from_secs(8);
 
 /// `rumqttc`'s request channel.
 const CHANNEL: usize = 64;
@@ -486,6 +490,9 @@ impl<S: Service> Runner<S> {
         if let Some(address) = outcome.forgotten {
             self.forgotten.insert(address);
         }
+        if command == Command::PairStop {
+            self.auto_pair = None;
+        }
         if let Some(node) = outcome.auto_pair {
             self.auto_pair = Some(AutoPair {
                 node,
@@ -862,8 +869,9 @@ fn filtered<S: Service + ?Sized>(
     snap
 }
 
-/// "Pair a device": pairs the first device in pairing mode the scan finds,
-/// as the BOOTSEL button does.
+/// "Pair a device": pairs the first device in pairing mode the scan finds, as
+/// the BOOTSEL button does; after [`PAIRED_AFTER`] without a new one, one
+/// that is paired already is paired again.
 fn auto_pair<S: Service + ?Sized>(
     service: &S,
     waiting: &mut Option<AutoPair>,
@@ -877,13 +885,18 @@ fn auto_pair<S: Service + ?Sized>(
         *waiting = None;
         return;
     }
-    if let Some(address) = snap.candidates.first() {
+    let waited = now.saturating_duration_since(wait.started);
+    let again = snap
+        .paired_candidates
+        .first()
+        .filter(|_| snap.looking && waited >= PAIRED_AFTER);
+    if let Some(address) = snap.candidates.first().or(again) {
         match service.pair(address, wait.node.as_deref()) {
             Ok(text) => info!("mqtt: found a device in pairing mode; {text}"),
             Err(e) => warn!("mqtt: found a device in pairing mode but couldn't pair it: {e}"),
         }
         *waiting = None;
-    } else if !snap.looking && now.saturating_duration_since(wait.started) > PAIR_GRACE {
+    } else if !snap.looking && waited > PAIR_GRACE {
         info!("mqtt: no device in pairing mode was found");
         *waiting = None;
     }
@@ -1222,6 +1235,41 @@ mod tests {
         stop.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_paired_device_is_paired_again_only_when_nothing_new_turns_up() {
+        let service = FakeService {
+            settings: Mutex::new(MqttSettings::default()),
+            state: Mutex::new(Value::Null),
+            actions: Fake::default(),
+        };
+        let start = Instant::now();
+        let asked = |snap: &Snapshot, after: Duration| {
+            let mut waiting = Some(AutoPair {
+                node: None,
+                started: start,
+            });
+            let before = service.actions.calls().len();
+            auto_pair(&service, &mut waiting, snap, start + after);
+            service.actions.calls().get(before).cloned()
+        };
+        let mut snap = Snapshot {
+            looking: true,
+            paired_candidates: vec!["OLD".into()],
+            ..Snapshot::default()
+        };
+        assert_eq!(asked(&snap, Duration::from_secs(1)), None);
+        let again = asked(&snap, PAIRED_AFTER).unwrap();
+        assert!(again.starts_with("pair OLD"), "{again}");
+        // The search was stopped: nothing is paired.
+        snap.looking = false;
+        assert_eq!(asked(&snap, PAIRED_AFTER), None);
+        // A new device goes first, at once.
+        snap.looking = true;
+        snap.candidates = vec!["NEW".into()];
+        let new = asked(&snap, Duration::from_secs(1)).unwrap();
+        assert!(new.starts_with("pair NEW"), "{new}");
     }
 
     #[test]

@@ -18,6 +18,8 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use super::secrets::IdKey;
+use crate::web::pairing::never_bonds;
+use crate::web::settings::Config;
 use crate::web::Shared;
 
 // =============================================================================
@@ -122,6 +124,9 @@ pub struct Snapshot {
     /// Devices the scan found that "Pair a device" may pair: in pairing
     /// mode, not paired yet, input devices; strongest first. Addresses.
     pub candidates: Vec<String>,
+    /// The same, of those paired already: paired again if nothing new turns
+    /// up.
+    pub paired_candidates: Vec<String>,
 }
 
 // =============================================================================
@@ -137,6 +142,7 @@ pub fn read_state(shared: &Shared) -> Value {
     let now = Instant::now();
     let mut state = shared.model().state_json(&config, &json!({}), now);
     shared.decorate_state(&mut state, &config, now);
+    add_unbonded(shared, &mut state, &config, now);
     let port = config.settings.network.port;
     let default = config.settings.computers.default.clone();
     drop(config);
@@ -144,6 +150,29 @@ pub fn read_state(shared: &Shared) -> Value {
     // Where "Default" plays (`this` or a joined computer's id).
     state["computers"]["default"] = json!(default);
     state
+}
+
+/// Adds the devices that pair without a bond and haven't connected since the
+/// service started: nothing else in the state shows they're still paired.
+fn add_unbonded(shared: &Shared, state: &mut Value, config: &Config, now: Instant) {
+    let model = shared.model();
+    let Some(devices) = state["devices"].as_array_mut() else {
+        return;
+    };
+    for (address, name) in &model.remembered {
+        let gone = !never_bonds(name)
+            || config.forgotten.contains_key(address)
+            || devices.iter().any(|d| d["address"] == address.as_str());
+        if gone {
+            continue;
+        }
+        let mut device = model.device_json_by_address(address, config, now);
+        if device["label"] == device["name"] {
+            device["label"] = json!(name);
+        }
+        device["name"] = json!(name);
+        devices.push(device);
+    }
 }
 
 impl Snapshot {
@@ -275,18 +304,19 @@ impl Snapshot {
         let looking = scan["running"].as_bool().unwrap_or(false);
         let pair = &state["pairing"]["pair"];
         let pairing = !pair.is_null() && pair["result"].is_null();
-        let candidates = scan["results"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-            .iter()
-            .filter(|r| {
-                r["pairing_mode"].as_bool().unwrap_or(false)
-                    && !r["known"].as_bool().unwrap_or(true)
-                    && r["kind"].as_str().is_some_and(|k| PAIRABLE.contains(&k))
-            })
-            .filter_map(|r| text(&r["address"]))
-            .collect();
+        let found = |paired: bool| -> Vec<String> {
+            scan["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| {
+                    r["pairing_mode"].as_bool().unwrap_or(false)
+                        && r["known"].as_bool() == Some(paired)
+                        && r["kind"].as_str().is_some_and(|k| PAIRABLE.contains(&k))
+                })
+                .filter_map(|r| text(&r["address"]))
+                .collect()
+        };
         Self {
             computer,
             computers,
@@ -295,7 +325,8 @@ impl Snapshot {
             devices,
             looking,
             pairing,
-            candidates,
+            candidates: found(false),
+            paired_candidates: found(true),
         }
     }
 
@@ -512,6 +543,28 @@ pub(crate) mod tests {
 
         assert!(snap.looking && !snap.pairing);
         assert_eq!(snap.candidates, vec!["11:22:33:44:55:66".to_owned()]);
+        assert_eq!(snap.paired_candidates, vec!["11:22:33:44:55:88".to_owned()]);
+    }
+
+    #[test]
+    fn a_device_without_a_bond_stays_listed_after_a_restart_until_forgotten() {
+        let shared = Shared::new(Config::default(), None, std::sync::Arc::default());
+        let (pad, bonded) = ("28:CD:C1:00:00:A1", "28:CD:C1:00:00:A2");
+        // Remembered from before the restart; the second one's bond is gone,
+        // so it isn't paired any more.
+        shared.remember_device_name(pad, "Joy-Con 2 (R)");
+        shared.remember_device_name(bonded, "Wireless Controller");
+        let listed = || -> Vec<(String, bool)> {
+            Snapshot::from_state(&read_state(&shared), &key())
+                .devices
+                .into_iter()
+                .map(|d| (d.name, d.connected))
+                .collect()
+        };
+        assert_eq!(listed(), [("Joy-Con 2 (R)".to_owned(), false)]);
+        let address = crate::web::pairing::parse(Some(pad)).unwrap();
+        shared.forget_device(address, true);
+        assert!(listed().is_empty());
     }
 
     #[test]

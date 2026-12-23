@@ -76,7 +76,8 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 - Restart and Forget need their own word as payload; in Home Assistant they are buttons, never
   switches.
 - Pairing from MQTT works like the node's BOOTSEL button: it pairs the first controller, keyboard
-  or mouse found in pairing mode that isn't paired yet. A device that asks for a passkey is shown
+  or mouse found in pairing mode that isn't paired yet, on whichever server of a cluster holds the
+  node. If none turns up in 8 s, one that is paired already is paired again. A device that asks for a passkey is shown
   in the window.
 
 ## Home Assistant entities
