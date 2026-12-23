@@ -74,6 +74,7 @@ pub mod oidc;
 pub mod pairing;
 pub mod pbkdf2;
 pub mod plays;
+pub mod quick;
 pub mod reconnect;
 pub mod reset;
 pub mod rooms;
@@ -225,6 +226,8 @@ pub struct Shared {
     reconnects: Mutex<reconnect::Reconnects>,
     /// Each device's tuning cell, and Identify requests.
     device_tools: Mutex<devtools::DeviceTools>,
+    /// The devices listened to for a quick switch's buttons.
+    quick: quick::QuickTools,
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
@@ -280,6 +283,7 @@ impl Shared {
             room_wake: Mutex::new(None),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
+            quick: quick::QuickTools::default(),
             presentation_epoch: AtomicU64::new(0),
             live: Mutex::new(live::Live::default()),
             state_changes: AtomicU64::new(0),

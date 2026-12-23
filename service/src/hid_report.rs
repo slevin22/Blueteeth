@@ -5,7 +5,8 @@
 //!
 //! Only input reports are mapped. Output and feature reports are passed on
 //! as the host writes them, so they need no map. Array inputs (keyboard key
-//! lists) are skipped over, not mapped: no profile needs them.
+//! lists) are kept apart ([`List`]): no profile needs them, only quick
+//! switching (`crate::quick_switch`).
 
 // =============================================================================
 // Constants
@@ -18,6 +19,8 @@ pub mod page {
     pub const GENERIC_DESKTOP : u16 = 0x01;
     /// Simulation controls: Xbox triggers are Brake and Accelerator.
     pub const SIMULATION      : u16 = 0x02;
+    /// Keys, by what a US keyboard prints on them.
+    pub const KEYBOARD        : u16 = 0x07;
     /// Buttons, numbered from 1.
     pub const BUTTON          : u16 = 0x09;
     /// Media keys and the like.
@@ -91,11 +94,39 @@ pub struct Field {
 /// [`Field::application`] of a control outside any application collection.
 pub const NO_APPLICATION: u8 = u8::MAX;
 
+/// An array input: `count` places next to each other, each saying which of
+/// its controls is on (a keyboard's list of the keys held).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    /// The first place, with the lowest value's usage.
+    pub first: Field,
+    /// How many places.
+    pub count: u32,
+    /// The usages of the values from the logical minimum up, where they
+    /// aren't one range from [`Self::first`]'s.
+    usages: Vec<(u16, u16)>,
+}
+
+/// One input report's size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportSize {
+    /// Its ID, 0 if the device doesn't use IDs.
+    pub report_id: u8,
+    /// Its bits, without the ID byte.
+    pub bits: u32,
+    /// The top-level collection it starts in, as [`Field::application`].
+    pub application: u8,
+}
+
 /// The input controls a descriptor declares.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputMap {
     /// Every variable input control, in descriptor order.
     pub fields: Vec<Field>,
+    /// Every array input, in descriptor order.
+    pub lists: Vec<List>,
+    /// Every input report's size, in descriptor order.
+    pub reports: Vec<ReportSize>,
     /// Whether reports start with a report ID byte.
     pub uses_report_ids: bool,
     /// Usage page and usage of each top-level (application) collection, in
@@ -157,6 +188,33 @@ impl Locals {
         let index = usize::try_from(index).unwrap_or(usize::MAX);
         self.usages.get(index).or(self.usages.last()).copied()
     }
+
+    /// An array input at `offset`, if its usages are given.
+    fn list(&self, globals: &Globals, offset: u32, application: u8) -> Option<List> {
+        let paged = |(page, usage)| {
+            let page = if page == 0 { globals.usage_page } else { page };
+            (page, usage)
+        };
+        let (usage_page, usage) = paged(self.usage_min.or(self.usages.first().copied())?);
+        let usages = match self.usage_min {
+            Some(_) => Vec::new(),
+            None => self.usages.iter().copied().map(paged).collect(),
+        };
+        Some(List {
+            first: Field {
+                report_id: globals.report_id,
+                usage_page,
+                usage,
+                bit_offset: offset,
+                bit_size: globals.report_size,
+                logical_min: globals.logical_min,
+                logical_max: globals.logical_max,
+                application,
+            },
+            count: globals.report_count,
+            usages,
+        })
+    }
 }
 
 // =============================================================================
@@ -205,8 +263,6 @@ impl InputMap {
         let mut globals = Globals::default();
         let mut stack: Vec<Globals> = Vec::new();
         let mut locals = Locals::default();
-        // Bits of input so far in each report, by report ID.
-        let mut offsets: Vec<(u8, u32)> = Vec::new();
         let mut depth = 0u32;
         let mut application = NO_APPLICATION;
 
@@ -233,13 +289,11 @@ impl InputMap {
                     }
                     let flags = unsigned(data);
                     let bits = globals.report_size * globals.report_count;
-                    let offset = match offsets.iter_mut().find(|(id, _)| *id == globals.report_id) {
-                        Some((_, offset)) => offset,
-                        None => {
-                            offsets.push((globals.report_id, 0));
-                            &mut offsets.last_mut().ok_or(ParseError::Unsupported(at))?.1
-                        }
-                    };
+                    let size = map.size_of(globals.report_id, application);
+                    let offset = map.reports[size].bits;
+                    if flags & (CONSTANT | VARIABLE) == 0 {
+                        map.lists.extend(locals.list(&globals, offset, application));
+                    }
                     if flags & CONSTANT == 0 && flags & VARIABLE != 0 {
                         for index in 0..globals.report_count {
                             let Some((page, usage)) = locals.usage(index) else {
@@ -249,7 +303,7 @@ impl InputMap {
                                 report_id: globals.report_id,
                                 usage_page: if page == 0 { globals.usage_page } else { page },
                                 usage,
-                                bit_offset: *offset + index * globals.report_size,
+                                bit_offset: offset + index * globals.report_size,
                                 bit_size: globals.report_size,
                                 logical_min: globals.logical_min,
                                 logical_max: globals.logical_max,
@@ -257,7 +311,7 @@ impl InputMap {
                             });
                         }
                     }
-                    *offset += bits;
+                    map.reports[size].bits = offset.saturating_add(bits);
                     locals = Locals::default();
                 }
                 tag::FEATURE => {
@@ -331,12 +385,42 @@ impl InputMap {
         Ok(map)
     }
 
+    /// Where report `report_id`'s size is in [`Self::reports`], added if new.
+    fn size_of(&mut self, report_id: u8, application: u8) -> usize {
+        if let Some(at) = self.reports.iter().position(|r| r.report_id == report_id) {
+            return at;
+        }
+        self.reports.push(ReportSize {
+            report_id,
+            bits: 0,
+            application,
+        });
+        self.reports.len() - 1
+    }
+
     /// The first input control with this usage.
     pub fn find(&self, usage_page: u16, usage: u16) -> Option<Field> {
         self.fields
             .iter()
             .find(|f| f.usage_page == usage_page && f.usage == usage)
             .copied()
+    }
+}
+
+impl List {
+    /// The control a place holding `value` says is on.
+    #[must_use]
+    pub fn usage(&self, value: i64) -> Option<(u16, u16)> {
+        let first = &self.first;
+        if value < i64::from(first.logical_min) || value > i64::from(first.logical_max) {
+            return None;
+        }
+        let index = value - i64::from(first.logical_min);
+        if self.usages.is_empty() {
+            let usage = u16::try_from(i64::from(first.usage) + index).ok()?;
+            return Some((first.usage_page, usage));
+        }
+        self.usages.get(usize::try_from(index).ok()?).copied()
     }
 }
 

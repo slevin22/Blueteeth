@@ -33,6 +33,8 @@ export function createBackend() {
       used_by: [],
       join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
     },
+    // A keyboard and mouse that move together (docs/quick-switching.md).
+    quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] }],
     shared_identity: SHARED,
     boot_boards: [],
     serial_boards: [{ port: 'COM9', node: null }],
@@ -69,7 +71,7 @@ export function createBackend() {
     ],
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
   };
-  if (fresh) Object.assign(state, { nodes: [], devices: [], shared_identity: null, serial_boards: [] });
+  if (fresh) Object.assign(state, { nodes: [], devices: [], quick_switches: [], shared_identity: null, serial_boards: [] });
   const accounts = [{ user: 'ana', created: 1797000000 }];
   // The software node's adapters page (GET /adapters): one adapter Windows still uses.
   const adapters = { supported: true, system: 'Windows', adapters: [{ key: '0a1b2c3d4e5f', description: 'Bluetooth Radio', ready: false, driver: 'BTHUSB', used: false, plugged_in: true }], job: null };
@@ -352,6 +354,7 @@ export function createBackend() {
   ];
   let scanAt = 0;
   const nodeOf = (s) => state.nodes.find((x) => x.serial === s);
+  const listening = {};
   const err = (status, msg) => Object.assign(new Error(msg), { status });
   const syncing = () => state.nodes.filter((n) => n.pairing);
   function joinBondSync() {
@@ -643,6 +646,38 @@ export function createBackend() {
         if (body.players || body.network || body.computers || body.roaming) recompute();
         const adv = body.advanced && ('usbip_port' in body.advanced || 'window_port' in body.advanced);
         return { settings: clone(settings), applies: adv ? 'service_restart' : body.roaming ? 'conn' : 'now' };
+      }
+      // Quick switching (service/src/web/quick.rs).
+      const qb = path.match(/^\/devices\/([^/]+)\/buttons$/);
+      if (qb && method === 'POST') {
+        const d = state.devices.find((x) => x.address === qb[1]);
+        if (!d || !d.connected) throw err(404, "That device isn't connected now. Wake it first.");
+        // Pressed for you: the second button joins the first, then both are let go.
+        const pressed = d.kind === 'keyboard' ? ['key:E0', 'key:45'] : d.kind === 'mouse' ? ['button:4', 'button:5'] : ['pad:LB', 'pad:RB'];
+        if (body && body.start) listening[qb[1]] = Date.now();
+        const t = Date.now() - (listening[qb[1]] || 0);
+        return { listening: t < 3200, held: t < 1600 || t > 3000 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed, pressed: t < 1600 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed };
+      }
+      const qr = path.match(/^\/quick-switches(?:\/([0-9a-f]{8})(\/run)?)?$/);
+      if (qr) {
+        const q = state.quick_switches.find((x) => x.id === qr[1]);
+        if (qr[1] && !q) throw err(404, "There's no such quick switch");
+        if (qr[2]) {
+          const all = clusterView().members.filter((m) => m.state === 'this' || m.state === 'connected');
+          const order = (q.computers.length ? q.computers : all.map((m) => m.id)).filter((x) => all.some((m) => m.id === x));
+          const setting = state.devices.find((x) => x.address === q.device)?.settings.computer || 'default';
+          const from = setting === 'default' || setting === 'this' ? state.computers.this.id : setting;
+          const to = order[(order.indexOf(from) + 1) % order.length];
+          if (!to || to === from) throw err(409, 'No other computer it goes to is online');
+          for (const a of q.devices) { const d = state.devices.find((x) => x.address === a); if (d) d.settings.computer = to === state.computers.this.id ? 'this' : to; }
+          recompute();
+          return { to: all.find((m) => m.id === to).name };
+        }
+        if (method === 'DELETE') { state.quick_switches = state.quick_switches.filter((x) => x !== q); return {}; }
+        if (method === 'PATCH') { Object.assign(q, clone(body)); return { id: q.id }; }
+        const made = { id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), ...clone(body) };
+        state.quick_switches.push(made);
+        return { id: made.id };
       }
       const id = path.match(/^\/devices\/([^/]+)\/identify$/);
       if (id && method === 'POST') {

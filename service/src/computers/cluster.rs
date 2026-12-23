@@ -352,6 +352,10 @@ pub type StatusOut = Arc<dyn Fn() -> Value + Send + Sync>;
 /// body) → (HTTP status, body).
 pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
 
+/// Where a client's quick switch requests go: the member asking, and the
+/// quick switch's id (`crate::web::quick`).
+pub type QuickAsked = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// Where "room" messages from other servers go (choosing a room across the
 /// cluster, `crate::web::rooms`): the sender's id and the message.
 pub type RoomHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
@@ -420,6 +424,7 @@ pub(crate) struct State {
     parts: HashMap<(String, bool), Vec<u8>>,
     status_out: Option<StatusOut>,
     forward: Option<Forwarded>,
+    quick: Option<QuickAsked>,
     room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came.
     remote: HashMap<String, (Instant, Arc<Value>)>,
@@ -531,6 +536,30 @@ impl Computers {
         linked
             .into_iter()
             .find(|id| self.current_member(id).is_some_and(|m| !m.client))
+    }
+
+    /// What a client's request to move a quick switch's devices goes to:
+    /// the member asking, and the quick switch's id.
+    pub fn set_quick(&self, quick: QuickAsked) {
+        lock(&self.cluster).quick = Some(quick);
+    }
+
+    /// Asks a server connected now to move quick switch `id`'s devices, as
+    /// a client can't. Whether one was asked.
+    pub fn ask_quick(&self, id: &str) -> bool {
+        let linked: Vec<String> = {
+            let inner = self.inner();
+            inner
+                .joined
+                .iter()
+                .filter(|(_, peer)| peer.state == LinkState::Connected)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        linked
+            .into_iter()
+            .filter(|server| self.current_member(server).is_some_and(|m| !m.client))
+            .any(|server| self.send_to(&server, request(&json!({"t": "quick", "id": id}))))
     }
 
     /// Where window requests passed on from other servers are run (the
@@ -1760,6 +1789,14 @@ impl Computers {
                 }
                 Vec::new()
             }
+            "quick" => {
+                let handler = lock(&self.cluster).quick.clone();
+                // Asked of a server only: a client changes nothing.
+                if let Some(handler) = handler.filter(|_| !crate::role::is_client()) {
+                    handler(from, text("id"));
+                }
+                Vec::new()
+            }
             "http_answer" => {
                 let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
                 let status = body
@@ -2289,6 +2326,24 @@ mod tests {
         assert_eq!(hub.holder_of_node(NODE).as_deref(), Some(FOR));
         let ids: Vec<String> = hub.remote_status().into_iter().map(|s| s.0).collect();
         assert_eq!(ids, [NEW, FOR]);
+    }
+
+    #[test]
+    fn a_quick_switch_request_comes_with_the_member_that_sent_it() {
+        let hub = member_hub();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        hub.set_quick(Arc::new(move |from, id| {
+            lock(&kept).push((from.to_owned(), id.to_owned()));
+        }));
+        // Who asks is who the link is with, whatever the message says.
+        for part in request(&json!({"t": "quick", "id": "0000000a", "from": OTHER})) {
+            assert!(hub.cluster_in(NEW, true, &part).is_empty());
+        }
+        for part in request(&json!({"t": "quick", "id": "0000000b"})) {
+            hub.cluster_in("RC00000000000099", true, &part); // not a member
+        }
+        assert_eq!(*lock(&asked), [(NEW.to_owned(), "0000000a".to_owned())]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! `fake-node` feature, never in a release.
 //!
 //! Usage: `blueteeth-fake-node [--service ADDR:PORT] [--serial SERIAL]
-//! [--seconds N] [--stop-file PATH]`. It makes a Wi-Fi key for `SERIAL` in this user's key
+//! [--seconds N] [--stop-file PATH] [--press-file PATH]`. It makes a Wi-Fi key for `SERIAL` in this user's key
 //! store (so run it as the service's user, beside the service, with
 //! `network.wifi_nodes` on), connects to the service's node port over the
 //! network link (version 2, as the firmware does), answers the fence and
@@ -12,7 +12,8 @@
 //! service sends it is printed as `output dev=D type=T report=HEX`, so the
 //! test can see outputs come back from wherever the device plays. After
 //! `N` seconds (default 300), or as soon as `PATH` exists, the pad
-//! disconnects and it exits.
+//! disconnects and it exits. With `--press-file`, the pad also sends its
+//! controls: L1 and R1 held while that file exists, nothing otherwise.
 
 #![forbid(unsafe_code)]
 
@@ -35,7 +36,7 @@ use blueteeth::tunnel::net;
 // =============================================================================
 
 const USAGE: &str =
-    "usage: blueteeth-fake-node [--service ADDR:PORT] [--serial SERIAL] [--seconds N] [--stop-file PATH]";
+    "usage: blueteeth-fake-node [--service ADDR:PORT] [--serial SERIAL] [--seconds N] [--stop-file PATH] [--press-file PATH]";
 
 /// A serial shaped like a node's (16 hex digits).
 const DEFAULT_SERIAL: &str = "FA4E0DE000000001";
@@ -61,6 +62,7 @@ struct Options {
     serial: String,
     seconds: u64,
     stop_file: Option<PathBuf>,
+    press_file: Option<PathBuf>,
 }
 
 fn parse_options() -> Result<Options, String> {
@@ -69,6 +71,7 @@ fn parse_options() -> Result<Options, String> {
         serial: DEFAULT_SERIAL.to_owned(),
         seconds: 300,
         stop_file: None,
+        press_file: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -78,6 +81,7 @@ fn parse_options() -> Result<Options, String> {
             "--serial" => options.serial = value,
             "--seconds" => options.seconds = value.parse().map_err(|_| USAGE)?,
             "--stop-file" => options.stop_file = Some(PathBuf::from(value)),
+            "--press-file" => options.press_file = Some(PathBuf::from(value)),
             _ => return Err(USAGE.to_owned()),
         }
     }
@@ -97,6 +101,13 @@ fn ds4() -> DevConnected {
         name: "Wireless Controller".to_owned(),
         descriptor: GAMEPAD.to_vec(),
     }
+}
+
+/// The pad's short report over Bluetooth: its ID, the sticks centred, no
+/// D-pad, then L1 and R1 if `pressed`.
+fn controls(pressed: bool) -> Vec<u8> {
+    let shoulders = if pressed { 0x03 } else { 0 };
+    vec![0x01, 0x80, 0x80, 0x80, 0x80, 0x08, shoulders, 0, 0, 0]
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -129,6 +140,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut announced = false;
     let stopped = || options.stop_file.as_ref().is_some_and(|path| path.exists());
     while Instant::now() < end && !stopped() {
+        // Often enough: the service's PING every 200 ms ends each wait.
+        if let Some(file) = options.press_file.as_ref().filter(|_| announced) {
+            writer.send(&Message::InputReport {
+                dev: 0,
+                report: controls(file.exists()),
+            })?;
+        }
         let Some(frame) = reader.next(Instant::now() + READ_WAIT)? else {
             continue;
         };

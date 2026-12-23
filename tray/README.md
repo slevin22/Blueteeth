@@ -61,7 +61,8 @@ with the reason: "Open Blueteeth (service not running)".
 **Steal device.** In a cluster, a device that plays on another computer opens a list of its own:
 **Steal device → Yes, play it on this computer** sets its "Plays on" to this computer, until
 somebody changes it. A notification says it moved, or why it didn't. On a client the item isn't
-there: clients change nothing.
+there: clients change nothing. For a button that does this without the menu, see
+[quick switching](../docs/quick-switching.md).
 
 **One icon.** On Linux only one tray runs per signed-in user. Opening Blueteeth from the app
 menu (`--open`) also shows the icon when there is none, such as after "Quit tray icon" or

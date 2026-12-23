@@ -391,6 +391,8 @@ changes it has seen; deleted markers keep items deleted; unknown items survive a
   board is on the PC it's plugged into).
 - Updates: any server signs with its own slot's signing key.
 - Player numbers stay per server (each runs its own slot table).
+- **Quick switching** ([quick-switching.md](quick-switching.md)): buttons on a device that move it, or a
+  group, to the next PC. Shared like the other settings; a client asks a server to make the change.
 
 ## Where a node lives (decided: optional home)
 

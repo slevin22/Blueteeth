@@ -23,8 +23,22 @@ use super::Shared;
 // Helpers
 // =============================================================================
 
-fn list(value: &Value) -> &[Value] {
+pub(super) fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The id of the computer a connected `device` (as the state lists it) plays
+/// on or waits for; `None` for one that isn't connected.
+pub(super) fn plays_at(device: &Value, own_id: &str) -> Option<String> {
+    if device["connected"] != true {
+        return None;
+    }
+    let id = device["plays_on"]
+        .as_str()
+        // Another server's entry: it plays on that server.
+        .or_else(|| device["held_by"]["id"].as_str())
+        .unwrap_or(own_id);
+    Some(id.to_owned())
 }
 
 /// The name of the computer a connected `device` (as the state lists it)
@@ -118,16 +132,22 @@ impl Shared {
             status: 409,
             text: format!("{name} plays on this computer already"),
         })?;
+        let here = json!({"computer": crate::computers::THIS});
+        for one in self.with_joycon_mate(address, &state) {
+            self.patch_device(&one, &here, "steal device")?;
+        }
+        Ok(json!({"name": name, "from": from}))
+    }
+
+    /// `address`, and the other half when it's in a Joy-Con pair, here or on
+    /// another server. `state`: the window's.
+    pub(super) fn with_joycon_mate(&self, address: &str, state: &Value) -> BTreeSet<String> {
         let remote = self.computers().remote_status();
         let lists = remote
             .iter()
             .map(|(_, _, status)| &status["devices"])
             .chain([&state["devices"]]);
-        let here = json!({"computer": crate::computers::THIS});
-        for one in with_mate(address, lists) {
-            self.patch_device(&one, &here, "steal device")?;
-        }
-        Ok(json!({"name": name, "from": from}))
+        with_mate(address, lists)
     }
 }
 
@@ -167,7 +187,13 @@ mod tests {
         assert_eq!(at(held(json!(HERE), json!("ME"))), None);
         // Asleep: nowhere.
         let asleep = json!({"connected": false, "held_by": {"name": "DESK-PC"}});
-        assert_eq!(at(asleep), None);
+        assert_eq!(at(asleep.clone()), None);
+
+        let id = |device: Value| plays_at(&device, HERE);
+        assert_eq!(id(json!({"connected": true})).as_deref(), Some(HERE));
+        assert_eq!(id(held(Value::Null, Value::Null)).as_deref(), Some(DESK));
+        assert_eq!(id(held(json!(HERE), json!("ME"))).as_deref(), Some(HERE));
+        assert_eq!(id(asleep), None);
     }
 
     #[test]

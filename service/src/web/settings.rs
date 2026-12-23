@@ -521,6 +521,39 @@ pub struct NodeSettings {
     pub home: Option<String>,
 }
 
+/// The most quick switches.
+pub const MAX_QUICK_SWITCHES: usize = 16;
+/// The most devices one moves.
+const MAX_SWITCHED: usize = 8;
+/// The most buttons held together for one.
+pub const MAX_BUTTONS: usize = 4;
+/// The longest hold, ms.
+const MAX_HOLD_MS: u16 = 5000;
+/// The most computers in one's list.
+const MAX_SWITCH_COMPUTERS: usize = 16;
+
+/// One quick switch (docs/quick-switching.md), keyed by its id: buttons held
+/// on a device that move it, or a group, to the next computer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QuickSwitch {
+    /// The owner's name for it.
+    pub name: String,
+    /// The devices it moves, by address.
+    pub devices: Vec<String>,
+    /// The device its buttons are pressed on, by address: one it moves or
+    /// another.
+    pub device: String,
+    /// The buttons that must be down together
+    /// (`crate::quick_switch::Button`'s text), sorted.
+    pub buttons: Vec<String>,
+    /// How long they must be held, ms (0: at once).
+    pub hold_ms: u16,
+    /// The ids of the computers it goes through, in order, never `this`;
+    /// empty: every one in the cluster.
+    pub computers: Vec<String>,
+}
+
 /// The whole settings file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -537,6 +570,9 @@ pub struct Config {
     /// Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub forgotten: BTreeMap<String, DeviceSettings>,
+    /// Quick switches, by id. Only written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub quick_switches: BTreeMap<String, QuickSwitch>,
 }
 
 /// When a change takes effect, as the window says it.
@@ -861,6 +897,17 @@ impl Config {
         Ok((next, applies))
     }
 
+    /// Applies a patch to a quick switch, or adds one.
+    ///
+    /// # Errors
+    /// [`SettingsError`] if it's invalid; nothing changes then.
+    pub fn patch_quick_switch(&mut self, id: &str, patch: &Value) -> Result<(), SettingsError> {
+        let current = self.quick_switches.get(id).cloned().unwrap_or_default();
+        let next = merged(&current, patch)?.checked()?;
+        self.quick_switches.insert(id.to_owned(), next);
+        Ok(())
+    }
+
     /// Forgets `address`: its settings and name (`own_name`, the name it
     /// gives, when the owner hasn't named it) are kept aside, or with
     /// `completely`, removed, and any kept from before too. Returns whether
@@ -1119,6 +1166,11 @@ impl Config {
                 changed = true;
             }
         }
+        for switch in self.quick_switches.values_mut() {
+            let before = switch.computers.len();
+            switch.computers.retain(|c| c != id);
+            changed |= switch.computers.len() != before;
+        }
         changed
     }
 }
@@ -1375,6 +1427,88 @@ impl DeviceSettings {
         }
         Ok(())
     }
+}
+
+impl QuickSwitch {
+    /// Itself with addresses in capitals and its buttons sorted, once
+    /// everything in it is allowed.
+    ///
+    /// # Errors
+    /// [`SettingsError::Value`] for the first thing that isn't.
+    fn checked(mut self) -> Result<Self, SettingsError> {
+        let address = |field: &str, text: &str| {
+            super::http::parse_address(text).ok_or_else(|| {
+                problem(
+                    field,
+                    "must be Bluetooth addresses, such as 58:2F:40:00:00:D3",
+                )
+            })
+        };
+        self.name = self.name.trim().to_owned();
+        if self.name.is_empty()
+            || self.name.chars().count() > 64
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(problem(
+                "name",
+                "must be 1 to 64 characters, without control characters",
+            ));
+        }
+        self.device = address("device", &self.device)?;
+        self.devices = self
+            .devices
+            .iter()
+            .map(|d| address("devices", d))
+            .collect::<Result<_, _>>()?;
+        few("devices", &self.devices, 1, MAX_SWITCHED)?;
+        few("buttons", &self.buttons, 1, MAX_BUTTONS)?;
+        if self.held().len() != self.buttons.len() {
+            return Err(problem("buttons", "has one Blueteeth doesn't know"));
+        }
+        self.buttons = self.held().iter().map(ToString::to_string).collect();
+        within("hold_ms", self.hold_ms, 0, MAX_HOLD_MS)?;
+        if !self.computers.is_empty() {
+            few("computers", &self.computers, 2, MAX_SWITCH_COMPUTERS)?;
+        }
+        for id in &self.computers {
+            if !crate::computers::is_computer_id(id) {
+                return Err(problem("computers", "must be computers' ids"));
+            }
+        }
+        Ok(self)
+    }
+
+    /// Whether it can be used. One put together from two servers' changes
+    /// (removed on one, edited on the other) can lack parts.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.clone().checked().is_ok_and(|checked| checked == *self)
+    }
+
+    /// Its buttons, without any this version doesn't know.
+    #[must_use]
+    pub fn held(&self) -> crate::quick_switch::Held {
+        self.buttons.iter().filter_map(|b| b.parse().ok()).collect()
+    }
+}
+
+fn problem(field: &str, problem: impl Into<String>) -> SettingsError {
+    SettingsError::Value {
+        field: field.into(),
+        problem: problem.into(),
+    }
+}
+
+/// `list` has from `low` to `high` entries, each once.
+fn few(field: &str, list: &[String], low: usize, high: usize) -> Result<(), SettingsError> {
+    if !(low..=high).contains(&list.len()) {
+        return Err(problem(field, format!("must have {low} to {high}")));
+    }
+    let different: std::collections::BTreeSet<&String> = list.iter().collect();
+    if different.len() != list.len() {
+        return Err(problem(field, "has the same one twice"));
+    }
+    Ok(())
 }
 
 /// The general settings are used at once, or by the tray icon when it next
@@ -1926,6 +2060,60 @@ mod tests {
             .patch_device("A", &json!({"name": "a\u{7}b"}))
             .is_err());
         assert!(config.patch_device("A", &json!({"colour": "red"})).is_err());
+    }
+
+    #[test]
+    fn a_quick_switch_is_checked_and_written_one_way() {
+        let mut config = Config::default();
+        let good = json!({
+            "name": " Desk ", "devices": ["28:cd:c1:00:00:a1"], "device": "28:CD:C1:00:00:A2",
+            "buttons": ["key:E0", "key:39"], "hold_ms": 800,
+            "computers": ["RC00000000000002", "RC00000000000001"],
+        });
+        config.patch_quick_switch("0000000a", &good).unwrap();
+        let kept = &config.quick_switches["0000000a"];
+        assert_eq!(kept.name, "Desk");
+        assert_eq!(kept.devices, ["28:CD:C1:00:00:A1"]);
+        assert_eq!(kept.buttons, ["key:39", "key:E0"]);
+        assert_eq!(
+            kept.computers[0], "RC00000000000002",
+            "in the owner's order"
+        );
+        assert!(kept.complete());
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        assert!(!toml::to_string(&Config::default())
+            .unwrap()
+            .contains("quick_switches"));
+
+        let one = "28:CD:C1:00:00:A1";
+        for wrong in [
+            json!({"name": "  "}),
+            json!({"name": "x".repeat(65)}),
+            json!({"devices": []}),
+            json!({"devices": [one, one]}),
+            json!({"devices": ["pad"]}),
+            json!({"device": ""}),
+            json!({"buttons": []}),
+            json!({"buttons": ["key:39", "key:39"]}),
+            json!({"buttons": ["key:nope"]}),
+            json!({"buttons": ["pad:A", "pad:B", "pad:X", "pad:Y", "pad:LB"]}),
+            json!({"hold_ms": 5001}),
+            json!({"computers": ["RC00000000000001"]}),
+            json!({"computers": ["this", "RC00000000000001"]}),
+            json!({"colour": "red"}),
+        ] {
+            let before = config.clone();
+            assert!(
+                config.patch_quick_switch("0000000a", &wrong).is_err(),
+                "{wrong}"
+            );
+            assert_eq!(config, before);
+        }
+        // A computer that left is taken out of the lists.
+        assert!(config.forget_computer("RC00000000000002"));
+        let left = &config.quick_switches["0000000a"];
+        assert_eq!(left.computers, ["RC00000000000001"]);
     }
 
     #[test]

@@ -426,6 +426,65 @@ export function stopDiagnose() {
   store.ui.diagnose = null;
 }
 
+// ---------- quick switching (docs/quick-switching.md) ----------
+export async function saveQuick(id, body) {
+  setSaved('quick', { state: 'saving' });
+  try {
+    await backend.send(id ? 'PATCH' : 'POST', '/quick-switches' + (id ? '/' + id : ''), body);
+    await refreshState();
+    setSaved('quick', { state: 'saved', applies: 'now' });
+    return true;
+  } catch (e) {
+    setSaved('quick', { state: 'error', msg: failed(e) });
+    return false;
+  } finally { emit(); }
+}
+export async function removeQuick(id) {
+  setSaved('quick', { state: 'saving' });
+  try {
+    await backend.send('DELETE', '/quick-switches/' + id);
+    await refreshState();
+    setSaved('quick', { state: 'saved', applies: 'now' });
+  } catch (e) { setSaved('quick', { state: 'error', msg: failed(e) }); }
+  emit();
+}
+export async function runQuick(id) {
+  setSaved('quick:' + id, { state: 'saving' });
+  try {
+    const r = await backend.send('POST', '/quick-switches/' + id + '/run', {});
+    setSaved('quick:' + id, { state: 'saved', to: r.to });
+    await refreshState();
+  } catch (e) { setSaved('quick:' + id, { state: 'error', msg: failed(e) }); }
+  emit();
+}
+
+// Listens for the buttons pressed on a device, on the PC it plays on: store.ui.quickListen {address, held, error}
+// while it does. onPressed gets them once they're let go. Leaving the page stops it.
+let listenTimer = null;
+export function listenQuick(address, onPressed) {
+  stopQuick();
+  const me = store.ui.quickListen = { address, held: [], error: null };
+  const ask = async (start) => {
+    let r;
+    try { r = await backend.send('POST', '/devices/' + address + '/buttons', start ? { start: true } : {}); }
+    catch (e) { if (store.ui.quickListen === me) { me.error = failed(e); emit(); } return; }
+    if (store.ui.quickListen !== me) return;
+    if (!location.hash.startsWith('#/devices/quick')) { stopQuick(); return; }
+    me.held = r.held;
+    if (r.listening) listenTimer = setTimeout(ask, 200);
+    else if (r.pressed.length) { stopQuick(); onPressed(r.pressed); }
+    else me.error = 'Nothing was pressed. Try again.';
+    emit();
+  };
+  ask(true);
+  emit();
+}
+export function stopQuick() {
+  if (listenTimer) clearTimeout(listenTimer);
+  listenTimer = null;
+  store.ui.quickListen = null;
+}
+
 // ---------- node Wi-Fi ----------
 // The password is only ever a function argument: it is sent once and never stored or logged.
 function wifiUi(serial, v) {

@@ -191,7 +191,7 @@ if state_has main '.lan.on == false'; then pass "main: its own phone access is u
 
 # --- 2. The fake node --------------------------------------------------------------
 $engine exec -d blueteeth-mc-main bash -c \
-    'blueteeth-fake-node --seconds 600 --stop-file /tmp/stop-fake-node >/tmp/fake-node.log 2>&1'
+    'blueteeth-fake-node --seconds 600 --stop-file /tmp/stop-fake-node --press-file /tmp/press >/tmp/fake-node.log 2>&1'
 wait_for "main: the fake node's pad connected" 30 device_on main
 
 # --- 3. Routed to desk -----------------------------------------------------------------
@@ -222,6 +222,28 @@ if [[ $status == 409 ]]; then pass "den: stealing it twice is refused"; else fai
 api main POST "/api/v1/devices/$pad/play-here"
 expect_ok "main: pad stolen back by the server whose node holds it" "$body"
 wait_for "den: the pad is gone again" 30 device_not_on den
+
+# Quick switching (docs/quick-switching.md): set up on desk; L1 and R1 on the
+# pad move it from main to den, and back with the next press.
+press() { $engine exec blueteeth-mc-main touch /tmp/press; }
+let_go() { $engine exec blueteeth-mc-main rm -f /tmp/press; sleep 2; }
+api desk POST /api/v1/quick-switches "{\"name\": \"Pad\", \"device\": \"$pad\", \"devices\": [\"$pad\"],
+    \"buttons\": [\"pad:LB\", \"pad:RB\"], \"computers\": [\"${ids[main]}\", \"${ids[den]}\"]}"
+expect_ok "desk: quick switch added" "$body"
+quick=$(jqx -r '.id' <<<"$body")
+wait_for "main: has the quick switch" 30 state_has main ".quick_switches[] | select(.id == \"$quick\")"
+let_go
+press
+wait_for "den: the pad's buttons brought it" 30 device_on den
+sleep 3
+if device_on den; then pass "den: still held, the pad stays"; else fail "den: held buttons sent the pad on"; fi
+let_go
+press
+wait_for "main: the next press brought the pad back" 30 device_on main
+let_go
+api desk DELETE "/api/v1/quick-switches/$quick"
+expect_ok "desk: quick switch removed" "$body"
+wait_for "main: the quick switch is gone" 30 state_has main '.quick_switches == []'
 
 # --- 4. Moved to den -------------------------------------------------------------------
 api main PATCH "/api/v1/devices/$pad" "{\"computer\": \"${ids[den]}\"}"

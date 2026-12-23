@@ -171,9 +171,13 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
         Role::ReadOnly => false,
         Role::Operator => {
             let lower = path.to_ascii_lowercase();
-            ["/api/v1/devices/", "/api/v1/forgotten/"]
-                .iter()
-                .any(|p| lower.starts_with(p))
+            [
+                "/api/v1/devices/",
+                "/api/v1/forgotten/",
+                "/api/v1/quick-switches",
+            ]
+            .iter()
+            .any(|p| lower.starts_with(p))
                 || matches!(
                     lower.as_str(),
                     "/api/v1/pair" | "/api/v1/pair/input" | "/api/v1/scan"

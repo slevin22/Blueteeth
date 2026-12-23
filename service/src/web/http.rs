@@ -54,6 +54,7 @@ use super::ldap;
 use super::logs::line_json;
 use super::oidc;
 use super::pairing::{NodeChange, Refused};
+use super::quick;
 use super::time::rfc3339;
 use super::token;
 use super::tools;
@@ -208,6 +209,17 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/reconnect`: unplug its virtual USB
     /// device and plug a fresh one in; Bluetooth stays connected.
     ReconnectDevice(String),
+    /// `POST /api/v1/devices/<address>/buttons`: listen to it for a quick
+    /// switch's buttons ([`super::quick`]).
+    DeviceButtons(String),
+    /// `POST /api/v1/quick-switches`.
+    AddQuickSwitch,
+    /// `PATCH /api/v1/quick-switches/<id>`.
+    PatchQuickSwitch(String),
+    /// `DELETE /api/v1/quick-switches/<id>`.
+    RemoveQuickSwitch(String),
+    /// `POST /api/v1/quick-switches/<id>/run`.
+    RunQuickSwitch(String),
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`super::plays`]).
     PlayHere(String),
@@ -539,7 +551,9 @@ impl Window {
                 | Route::PairInput
                 | Route::DismissPair
         );
-        if passed_on_about(&route(method, path)).is_none() && !pairing {
+        // Listening is for the computer the device plays on, not its node's.
+        let buttons = matches!(route(method, path), Route::DeviceButtons(_));
+        if passed_on_about(&route(method, path)).is_none() && !pairing && !buttons {
             warn!(
                 "window: refused {method} {path} passed on from another server: not a node action"
             );
@@ -1223,6 +1237,15 @@ impl Window {
                 }
             }
             Route::ReconnectDevice(address) => refusable(self.shared.reconnect(&address), 202),
+            Route::DeviceButtons(address) => {
+                self.device_buttons(&address, &request.body, passed_on)
+            }
+            Route::AddQuickSwitch => self.quick_edit(&request.body, |s, b| s.add_quick_switch(b)),
+            Route::PatchQuickSwitch(id) => {
+                self.quick_edit(&request.body, |s, b| s.patch_quick_switch(&id, b))
+            }
+            Route::RemoveQuickSwitch(id) => refusable(self.shared.remove_quick_switch(&id), 200),
+            Route::RunQuickSwitch(id) => refusable(self.shared.run_quick_switch(&id), 200),
             Route::PlayHere(address) => refusable(self.shared.play_here(&address), 200),
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
@@ -1450,6 +1473,36 @@ impl Window {
         header(headers, TOKEN_HEADER)
             .or_else(|| OLD_TOKEN_HEADERS.iter().find_map(|h| header(headers, h)))
             .is_some_and(|t| token::matches(t, &self.token))
+    }
+
+    fn quick_edit(
+        &self,
+        body: &[u8],
+        edit: impl FnOnce(&Shared, &Value) -> Result<Value, Refused>,
+    ) -> Answer {
+        match parse_body(body) {
+            Ok(body) => refusable(edit(&self.shared, &body), 200),
+            Err(answer) => answer,
+        }
+    }
+
+    /// Listens to a device on the computer it plays on ([`super::quick`]).
+    fn device_buttons(&self, address: &str, body: &[u8], passed_on: bool) -> Answer {
+        let request = match parse_body(body) {
+            Ok(request) => request,
+            Err(answer) => return answer,
+        };
+        let Some(at) = self.shared.device_plays_at(address) else {
+            return error(404, "That device isn't connected now. Wake it first.");
+        };
+        if at == self.shared.computers().own_id() {
+            return ok(&self.shared.quick_listen(address, request["start"] == true));
+        }
+        if passed_on {
+            return error(409, "That device has just moved. Try again.");
+        }
+        let path = format!("/api/v1/devices/{address}/buttons");
+        refusable(self.shared.ask_server(&at, "POST", &path, &request), 200)
     }
 
     fn patch_device(&self, address: &str, body: &[u8]) -> Answer {
@@ -1775,6 +1828,19 @@ pub fn route(method: &str, url: &str) -> Route {
                 Some(address) => only("POST", Route::ReconnectDevice(address)),
                 None => Route::NotFound,
             },
+            ["devices", address, "buttons"] => match parse_address(address) {
+                Some(address) => only("POST", Route::DeviceButtons(address)),
+                None => Route::NotFound,
+            },
+            ["quick-switches"] => only("POST", Route::AddQuickSwitch),
+            ["quick-switches", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchQuickSwitch((*id).to_owned()),
+                "DELETE" => Route::RemoveQuickSwitch((*id).to_owned()),
+                _ => Route::WrongMethod,
+            },
+            ["quick-switches", id, "run"] if quick::valid_id(id) => {
+                only("POST", Route::RunQuickSwitch((*id).to_owned()))
+            }
             ["devices", address, "play-here"] => match parse_address(address) {
                 Some(address) => only("POST", Route::PlayHere(address)),
                 None => Route::NotFound,

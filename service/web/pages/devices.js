@@ -2,6 +2,7 @@ import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDia
 import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
 import { roomLine, roomEvents } from './signal.js';
 import { KIND, ROOM } from '../rooms.js';
+import { quickPanel, quickRow } from './quick.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
@@ -476,6 +477,7 @@ export default function devices({ route, chip }) {
   const nConn = all.filter((d) => d.connected).length;
   const flt = store.ui.devFilter;
   const shown = all.filter((d) => flt === 'all' || (flt === 'conn' ? d.connected : !d.connected));
+  const quick = route.arg === 'quick' && 'quick_switches' in st;
   const cur = all.find((d) => d.address === route.arg) || (route.arg ? null : all[0]);
 
   const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
@@ -484,10 +486,12 @@ export default function devices({ route, chip }) {
     h('div', { class: 'pad8' }, group({ label: 'Show', view: true, value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
       options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
     shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'),
+    quickRow(st, quick),
     forgottenBox(st));
 
   let right;
-  if (cur) right = detail(st, cur, st.features || {}, weakDbm);
+  if (quick) right = quickPanel(st, backLink());
+  else if (cur) right = detail(st, cur, st.features || {}, weakDbm);
   else right = h('section', { class: 'panel c-tr detail' }, backLink(), route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Pair to pair one.', 'info'));
 
   return h('main', { class: 'main split' + (route.arg ? ' picked' : '') }, h('div', { class: 'row grow' }, list, right));

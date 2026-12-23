@@ -191,6 +191,7 @@ impl Shared {
         let port = self.config().settings.network.port;
         // The settings unlocked first (see decorate_computers).
         self.decorate_computers(&mut state, port, now);
+        state["quick_switches"] = self.quick_json();
         let whole = Arc::new(state);
         live.whole = Some(whole.clone());
         whole

@@ -99,6 +99,7 @@ use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::tuning::Activity;
 use blueteeth::profile::{self, Choices, Converter};
+use blueteeth::quick_switch::{pad_held, release_reports, Held as HeldButtons, Watch};
 use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing::{self, SLOTS_FIRMWARE};
@@ -728,6 +729,25 @@ fn release(
     }
 }
 
+/// Lets go of everything held on a device about to leave, so no key stays
+/// down on this computer: it is told before the device is unplugged. Not
+/// for a Joy-Con pair, whose other half may play on.
+fn let_go(node: &str, dev: u8, (handle, converter): &(DeviceHandle, Converter), descriptor: &[u8]) {
+    let reports: Vec<(u8, Vec<u8>)> = match converter {
+        Converter::Passthrough => release_reports(descriptor)
+            .into_iter()
+            .map(|report| (blueteeth::passthrough::IN_ENDPOINT, report))
+            .collect(),
+        _ if converter.pair().is_some() => Vec::new(),
+        _ => converter.neutral().into_iter().collect(),
+    };
+    for (endpoint, report) in reports {
+        if let Err(e) = handle.send_input(endpoint, report) {
+            debug!("node {node} dev {dev}: letting go: {e}");
+        }
+    }
+}
+
 /// The devices a node presents, and what's needed to present them again.
 /// (Joy-Con pairs, which can span nodes, are kept in [`Options::joycons`].)
 #[derive(Default)]
@@ -812,6 +832,9 @@ impl Presenting {
     fn release(&mut self, server: &Server, options: &Options, node: &str, dev: u8) {
         let held = self.held.remove(&dev);
         if let Some(old) = self.devices.remove(&dev) {
+            if let Some((announced, _)) = self.announced.get(&dev) {
+                let_go(node, dev, &old, &announced.descriptor);
+            }
             release(
                 server,
                 &options.attach,
@@ -855,6 +878,9 @@ impl Presenting {
         let Some(gone) = self.devices.remove(&dev) else {
             return;
         };
+        if let Some((announced, _)) = &announced {
+            let_go(node, dev, &gone, &announced.descriptor);
+        }
         let kept = self.held.remove(&dev);
         // Asked for from the window: held whatever the reason (§16).
         let asked =
@@ -947,6 +973,75 @@ impl Presenting {
             }
         }
         read
+    }
+}
+
+/// Quick switching for the devices one node presents here
+/// (docs/quick-switching.md).
+#[derive(Default)]
+struct Quick {
+    watch: Watch,
+    /// The settings and the devices (number and bus ID) it was set up for.
+    seen: Option<(u64, Vec<(u8, String)>)>,
+}
+
+impl Quick {
+    /// Watches the devices with a quick switch among those presented now,
+    /// and fires the holds that are over.
+    fn follow(&mut self, options: &Options, presenting: &Presenting, now: Instant) {
+        let shared = &options.shared;
+        let epoch = shared.quick_epoch();
+        let same = self.seen.as_ref().is_some_and(|(before, devices)| {
+            *before == epoch
+                && devices.len() == presenting.devices.len()
+                && devices.iter().all(|(dev, busid)| {
+                    let there = presenting.devices.get(dev);
+                    there.is_some_and(|(handle, _)| handle.busid() == busid)
+                })
+        });
+        if !same {
+            let mut watched = BTreeSet::new();
+            for (dev, (handle, converter)) in &presenting.devices {
+                let Some((announced, _)) = presenting.announced.get(dev) else {
+                    continue;
+                };
+                let address = address(&announced.address);
+                let Some(wanted) = shared.quick_wanted(&address) else {
+                    continue;
+                };
+                let raw = matches!(converter, Converter::Passthrough);
+                let descriptor = raw.then_some(announced.descriptor.as_slice());
+                let arrived = !self.seen.as_ref().is_some_and(|(_, devices)| {
+                    devices
+                        .iter()
+                        .any(|(d, busid)| d == dev && busid == handle.busid())
+                });
+                self.watch
+                    .watch(*dev, &address, descriptor, wanted, arrived);
+                watched.insert(*dev);
+            }
+            self.watch.retain(|dev| watched.contains(&dev));
+            let devices = presenting.devices.iter();
+            let devices = devices.map(|(dev, (handle, _))| (*dev, handle.busid().to_owned()));
+            self.seen = Some((epoch, devices.collect()));
+        }
+        for id in self.watch.due(now) {
+            shared.quick_pressed(id);
+        }
+    }
+
+    /// The buttons held on `dev` after a report.
+    fn held(&mut self, options: &Options, dev: u8, held: &HeldButtons, now: Instant) {
+        let Some((address, fired)) = self.watch.held(dev, held, now) else {
+            return;
+        };
+        let setting_up = options.shared.quick_listening(address);
+        options.shared.quick_heard(address, held);
+        if !setting_up {
+            for id in fired {
+                options.shared.quick_pressed(id);
+            }
+        }
     }
 }
 
@@ -1604,6 +1699,7 @@ fn run_session(
     // Idle timers, and devices rumbling for Identify until when.
     let mut idle = Idle::default();
     let mut identifying: HashMap<u8, Instant> = HashMap::new();
+    let mut quick = Quick::default();
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
@@ -1827,6 +1923,10 @@ fn run_session(
         }
         if let Some(until) = identifying.values().min() {
             wait = wait.min((*until).max(now));
+        }
+        quick.follow(options, &presenting, now);
+        if let Some(due) = quick.watch.due_at() {
+            wait = wait.min(due.max(now));
         }
         let wake = match (wake, update.as_ref().and_then(Updater::wake_at)) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2133,11 +2233,16 @@ fn run_session(
                         .map(|(_, choices)| choices.tuning.get())
                         .unwrap_or_default();
                     let mut controls = None;
+                    let pressed = quick.watch.raw(dev, &report);
                     if let Some((endpoint, report)) = converter.input(report, tuning) {
                         controls = converter.controls(&report);
                         if let Err(e) = handle.send_input(endpoint, report) {
                             error!("node {node} dev {dev}: {e}");
                         }
+                    }
+                    let pressed = pressed.or_else(|| controls.as_ref().map(pad_held));
+                    if let Some(held) = pressed {
+                        quick.held(options, dev, &held, last_frame);
                     }
                     let delivered = host_us();
                     let arrived = lock_sync(&sync).to_host(frame.timestamp);
@@ -3375,6 +3480,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     let unplugging = (server.clone(), options.attach.clone());
     thread::spawn(move || run_unplugger(&unplugging.0, &unplugging.1));
     Shared::start_rooms(&shared);
+    shared.take_quick_requests();
 
     options.attach.clear_leftovers();
     info!("Blueteeth service running; waiting for nodes");
@@ -5205,6 +5311,105 @@ mod tests {
         desk.close();
     }
 
+    /// A keyboard on the same node moves itself and the pad from main to the
+    /// desk with two keys, isn't sent on while they're still held there, and
+    /// brings both back with the next press. Set up on the desk, by
+    /// listening to the keyboard on main.
+    fn quick_switch_there_and_back(
+        main: &Computer,
+        desk: &Computer,
+        node: &FakeNode,
+        pad: &DevConnected,
+    ) {
+        /// A boot keyboard: modifiers, a reserved byte, six keys.
+        #[rustfmt::skip]
+        const DESCRIPTOR: [u8; 41] = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
+            0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08,
+            0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+            0x95, 0x06, 0x75, 0x08, 0x25, 0x65, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
+        ];
+        let keyboard = DevConnected {
+            dev: 1,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA2],
+            id_source: IdSource::Unknown,
+            vendor_id: 0,
+            product_id: 0,
+            name: "Keyboard".into(),
+            descriptor: DESCRIPTOR.to_vec(),
+            ..pad.clone()
+        };
+        let press = |modifiers: u8, key: u8| {
+            let report = vec![modifiers, 0, key, 0, 0, 0, 0, 0];
+            node.give(Message::InputReport { dev: 1, report });
+        };
+        let both_on = |computer: &Computer| {
+            [&keyboard, pad].iter().all(|d| {
+                let there = computer.device(&d.address);
+                there.is_some_and(|d| d.connected && d.busid.is_some())
+            })
+        };
+        node.give(Message::DevConnected(keyboard.clone()));
+        wait_until("the keyboard on main", || both_on(main));
+
+        // The keys, as the window hears them (here, straight on main).
+        let text = address(&keyboard.address);
+        main.shared().quick_listen(&text, true);
+        thread::sleep(Duration::from_millis(500)); // the node's thread takes it up
+        press(0x01, 0);
+        press(0x01, 0x1E);
+        press(0, 0);
+        wait_until("the keys heard", || {
+            main.shared().quick_listen(&text, false)["listening"] == false
+        });
+        let keys = main.shared().quick_listen(&text, false)["pressed"].clone();
+        assert_eq!(keys, json!(["key:1E", "key:E0"]));
+
+        desk.shared()
+            .add_quick_switch(&json!({
+                "name": "Both", "devices": [text.clone(), address(&pad.address)],
+                "device": text, "buttons": keys,
+            }))
+            .unwrap();
+        wait_until("the quick switch on main", || {
+            main.shared()
+                .quick_wanted(&text)
+                .is_some_and(|w| !w.is_empty())
+        });
+        thread::sleep(Duration::from_millis(500));
+
+        press(0x01, 0x1E);
+        wait_until("both on the desk", || both_on(desk));
+        // Still held on arrival: they stay. Let go and pressed again: back.
+        for _ in 0..5 {
+            press(0x01, 0x1E);
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(both_on(desk), "a held combination doesn't bounce them on");
+        press(0, 0);
+        press(0x01, 0x1E);
+        wait_until("both back on main", || both_on(main));
+        press(0, 0);
+
+        let ids: Vec<String> = main
+            .shared()
+            .config()
+            .quick_switches
+            .keys()
+            .cloned()
+            .collect();
+        for id in ids {
+            main.shared().remove_quick_switch(&id).unwrap();
+        }
+        wait_until("the quick switch gone from the desk", || {
+            desk.shared().config().quick_switches.is_empty()
+        });
+        node.give(Message::DevDisconnected {
+            dev: 1,
+            reason: 0x13,
+        });
+    }
+
     #[test]
     fn two_computers_join_route_play_and_move_a_device() {
         let main = Computer::new("main", true);
@@ -5342,6 +5547,8 @@ mod tests {
         wait_until("the DS4 gone from the desk", || {
             desk.device(&dev.address).is_some_and(|d| !d.connected)
         });
+
+        quick_switch_there_and_back(&main, &desk, &node, &dev);
 
         // And back, through the default.
         patch_device(&main.options, &dev, &json!({"computer": "default"}));

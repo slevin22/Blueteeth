@@ -107,7 +107,7 @@ const FROM_CLUSTER: &[&str] = &["network/wifi_nodes"];
 /// Sections of the settings with one entry per device or node: an entry or a
 /// field the table lacks was removed. Any other field is always there, so one
 /// the table lacks is a server's that doesn't know it, and stays as it is.
-const ENTRIES: &[&str] = &["devices", "nodes", "forgotten"];
+const ENTRIES: &[&str] = &["devices", "nodes", "forgotten", "quick_switches"];
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
 const LOOK_EVERY_MS: u64 = 60 * 1000;
@@ -1619,6 +1619,46 @@ mod tests {
         send((MAIN, &a), (DESK, &b), 6_000);
         assert_eq!(a_store.get().devices["AA"].computer, DEN, "main keeps den");
         assert_eq!(a_store.get().devices["AA"].player, "3");
+    }
+
+    #[test]
+    fn quick_switches_are_added_edited_and_removed_everywhere() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        let (a, a_store) = computer(A, false);
+        let (b, b_store) = computer(B, false);
+        a.tick(1_000);
+        b.tick(1_000);
+        link((A, &a), (B, &b));
+        let send = |from: (&str, &Sharing), to: (&str, &Sharing), now: u64| {
+            for part in &from.1.tick(now) {
+                let _ = to.1.receive(from.0, true, part);
+            }
+        };
+        let switch = serde_json::json!({
+            "name": "Desk", "devices": ["28:CD:C1:00:00:A1"], "device": "28:CD:C1:00:00:A1",
+            "buttons": ["pad:LB", "pad:RB"], "computers": [B, A],
+        });
+        a_store.edit(|c| c.patch_quick_switch("0000000a", &switch).unwrap());
+        send((A, &a), (B, &b), 2_000);
+        let on_b = b_store.get().quick_switches["0000000a"].clone();
+        assert_eq!(on_b, a_store.get().quick_switches["0000000a"]);
+        assert_eq!(on_b.computers, [B, A], "ids, on every server alike");
+
+        // Two servers change different parts: both stay.
+        a_store.edit(|c| c.quick_switches.get_mut("0000000a").unwrap().hold_ms = 900);
+        b_store.edit(|c| c.quick_switches.get_mut("0000000a").unwrap().name = "Den".into());
+        send((A, &a), (B, &b), 3_000);
+        send((B, &b), (A, &a), 4_000);
+        link((A, &a), (B, &b)); // what crossed on the way
+        for store in [&a_store, &b_store] {
+            let kept = store.get().quick_switches["0000000a"].clone();
+            assert_eq!((kept.hold_ms, kept.name.as_str()), (900, "Den"));
+        }
+
+        b_store.edit(|c| c.quick_switches.clear());
+        send((B, &b), (A, &a), 5_000);
+        assert!(a_store.get().quick_switches.is_empty());
     }
 
     #[test]

@@ -26,6 +26,8 @@
 //!   (a handoff between nodes, or a lost link).
 //! - [`players`]: player numbers: each gamepad's slot, and attaching
 //!   virtual devices in slot order.
+//! - [`quick_switch`]: buttons or keys that move devices to the next
+//!   computer.
 //! - [`discovery`]: the beacon nodes find the service by when its address
 //!   changes (protocol/tunnel.md §18).
 //! - [`computers`]: several Blueteeth computers: joining one to another, and
@@ -65,6 +67,7 @@ pub mod players;
 pub mod plugging;
 pub mod private_files;
 pub mod profile;
+pub mod quick_switch;
 pub mod report_requests;
 pub mod role;
 pub mod server;
