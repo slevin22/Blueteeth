@@ -191,6 +191,8 @@ pub struct Link {
     last_command: Option<Instant>,
     last_write: Option<Instant>,
     flash: HashMap<u32, u8>,
+    /// Counts the flash replies kept ([`Self::spi_revision`]).
+    flash_revision: u64,
     /// The latest state, as a Switch 1 0x30 report.
     pub full: Option<[u8; FULL_LEN]>,
     /// Battery voltage, mV (0 until the first state).
@@ -231,6 +233,7 @@ impl Link {
             last_command: None,
             last_write: None,
             flash: HashMap::new(),
+            flash_revision: 0,
             full: None,
             battery_mv: 0,
             rumble: [0.0; 4],
@@ -326,6 +329,12 @@ impl Link {
                 .map(|a| self.spi_byte(a))
                 .collect(),
         )
+    }
+
+    /// Changes whenever flash bytes arrive, and only then, as what
+    /// [`Self::spi`] makes up depends on nothing else that changes.
+    pub fn spi_revision(&self) -> u64 {
+        self.flash_revision
     }
 
     /// Handles an input report from the controller (report ID first).
@@ -490,6 +499,7 @@ impl Link {
             for (i, byte) in data.iter().skip(8).take(usize::from(data[0])).enumerate() {
                 self.flash.insert(address + i as u32, *byte);
             }
+            self.flash_revision = self.flash_revision.wrapping_add(1);
         }
         self.waiting = None;
     }
@@ -979,5 +989,29 @@ mod tests {
         let leds: Vec<_> = writes.iter().filter(|w| w[1] == CMD_LEDS).collect();
         assert!(!leds.is_empty());
         assert!(leds.iter().all(|w| w[9] == 0x03));
+    }
+
+    #[test]
+    fn the_spi_revision_changes_when_flash_arrives_and_only_then() {
+        let (tx, rx) = mpsc::channel();
+        let mut link = Link::new(1, Model::Pro, tx);
+        let before = link.spi_revision();
+        let left_before = link.spi(0x603D, 9).unwrap();
+        let flash = |a: u32| match a.checked_sub(STICK_1) {
+            Some(i) if i < 9 => [
+                pack([0x7F0, 0x810]),
+                pack([0x500, 0x520]),
+                pack([0x480, 0x4A0]),
+            ]
+            .concat()[i as usize],
+            _ => 0xFF,
+        };
+        let now = run(&mut link, &rx, flash);
+        let after = link.spi_revision();
+        assert_ne!(before, after);
+        assert_ne!(link.spi(0x603D, 9).unwrap(), left_before, "it took effect");
+        // State reports and the like leave the flash, and so the revision, alone.
+        link.input(&state_report([0; 3], [1, 2, 3], [4, 5, 6]), now);
+        assert_eq!(link.spi_revision(), after);
     }
 }

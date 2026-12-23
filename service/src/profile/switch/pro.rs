@@ -30,6 +30,7 @@
 // Imports
 // =============================================================================
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -130,6 +131,14 @@ struct Half {
     link: Backend,
     /// When the Xbox 360 rumble was last given to it.
     rumble_at: Option<Instant>,
+    /// Its left and right stick calibrations, once worked out from its
+    /// flash. They are good for as long as `cal_revision` is the flash's.
+    cal: Cell<[Option<StickCal>; 2]>,
+    /// The [`Backend::spi_revision`] that `cal` was worked out at.
+    cal_revision: Cell<u64>,
+    /// How many times a calibration was worked out from the flash.
+    #[cfg(test)]
+    cal_reads: Cell<u32>,
 }
 
 /// The presented Pro Controller's state, shared by its converters and its
@@ -264,6 +273,10 @@ impl Pad {
             address,
             link,
             rumble_at: None,
+            cal: Cell::new([None; 2]),
+            cal_revision: Cell::new(0),
+            #[cfg(test)]
+            cal_reads: Cell::new(0),
         });
         token
     }
@@ -632,7 +645,31 @@ impl Pad {
     /// The Joy-Con's stick calibration: user calibration if set, else factory.
     /// `right_stick` picks the right stick's calibration (a Pro
     /// Controller has both; a Joy-Con only its own).
+    ///
+    /// Worked out once per half and kept until more flash arrives, as every
+    /// input report needs it. A controller that rejoins is a new [`Half`],
+    /// with nothing kept.
     fn stick_cal(&self, half: &Half, right_stick: bool) -> StickCal {
+        let revision = half.link.spi_revision();
+        if half.cal_revision.get() != revision {
+            half.cal.set([None; 2]);
+            half.cal_revision.set(revision);
+        }
+        let slot = usize::from(right_stick);
+        if let Some(cal) = half.cal.get()[slot] {
+            return cal;
+        }
+        let cal = self.read_stick_cal(half, right_stick);
+        let mut kept = half.cal.get();
+        kept[slot] = Some(cal);
+        half.cal.set(kept);
+        #[cfg(test)]
+        half.cal_reads.set(half.cal_reads.get() + 1);
+        cal
+    }
+
+    /// [`Self::stick_cal`], read from the flash each time.
+    fn read_stick_cal(&self, half: &Half, right_stick: bool) -> StickCal {
         let read = |at: u32, len: u8| half.link.spi(at, len);
         let (user_magic, user, factory) = if right_stick {
             (0x801B, 0x801D, 0x6046)
@@ -1091,7 +1128,7 @@ mod tests {
     use crate::tunnel::message::{IdSource, Transport};
 
     /// A controller the rig plays: role, its outputs, device type, flash.
-    type Played = (Role, mpsc::Receiver<Message>, u8, fn(u32) -> u8);
+    type Played = (Role, mpsc::Receiver<Message>, u8, Box<dyn Fn(u32) -> u8>);
 
     struct Rig {
         pad: Pad,
@@ -1127,29 +1164,42 @@ mod tests {
             }
         }
 
-        fn add(&mut self, role: Role, dev: u8, device_type: u8, flash: fn(u32) -> u8) {
+        fn add(
+            &mut self,
+            role: Role,
+            dev: u8,
+            device_type: u8,
+            flash: impl Fn(u32) -> u8 + 'static,
+        ) {
             let (tx, rx) = mpsc::channel();
             let address = [0x98, 0xB6, 0xE9, 0x00, 0x00, dev];
             let link = Backend::One(super::super::link::Link::new(dev, tx));
             self.pad.join(role, address, link, self.now);
-            self.links.push((role, rx, device_type, flash));
+            self.links.push((role, rx, device_type, Box::new(flash)));
         }
 
         /// Plays the controllers for a while, answering every subcommand.
         fn run(&mut self) -> Vec<Vec<u8>> {
             let mut to_host = Vec::new();
             for _ in 0..40 {
-                for (role, rx, device_type, flash) in &self.links {
-                    for bt in sent(rx) {
-                        if let Some(reply) = answer(&bt, flash, *device_type) {
-                            to_host.extend(self.pad.input(*role, &reply, self.now));
-                        }
+                to_host.extend(self.step());
+            }
+            to_host
+        }
+
+        /// One round of answers, then the time for the next.
+        fn step(&mut self) -> Vec<Vec<u8>> {
+            let mut to_host = Vec::new();
+            for (role, rx, device_type, flash) in &self.links {
+                for bt in sent(rx) {
+                    if let Some(reply) = answer(&bt, flash, *device_type) {
+                        to_host.extend(self.pad.input(*role, &reply, self.now));
                     }
                 }
-                self.now += Duration::from_millis(50);
-                for (role, ..) in &self.links {
-                    self.pad.pump(*role, self.now);
-                }
+            }
+            self.now += Duration::from_millis(50);
+            for (role, ..) in &self.links {
+                self.pad.pump(*role, self.now);
             }
             to_host
         }
@@ -1409,5 +1459,200 @@ mod tests {
             served.strings,
             ["Blueteeth", "Pro Controller", "28CDC10000A1"]
         );
+    }
+
+    // ---- Stick calibration, kept per half ----------------------------------
+
+    /// Flash holding the calibrations given: factory (left at 0x603D, right
+    /// at 0x6046) and user (magic, then left at 0x8012 and right at 0x801D).
+    fn cal_flash(
+        factory: [[u8; 3]; 6],
+        user: Option<[[u8; 3]; 6]>,
+        magic: [u8; 2],
+    ) -> impl Fn(u32) -> u8 + 'static {
+        let mut flash = std::collections::HashMap::new();
+        for (i, b) in factory.concat().into_iter().enumerate() {
+            flash.insert(0x603D + i as u32, b);
+        }
+        if let Some(user) = user {
+            let bytes = user.concat();
+            for (i, b) in bytes[..9].iter().enumerate() {
+                flash.insert(0x8012 + i as u32, *b);
+            }
+            for (i, b) in bytes[9..].iter().enumerate() {
+                flash.insert(0x801D + i as u32, *b);
+            }
+            for side in [0x8010, 0x801B] {
+                flash.insert(side, magic[0]);
+                flash.insert(side + 1, magic[1]);
+            }
+        }
+        move |a| flash.get(&a).copied().unwrap_or(0xFF)
+    }
+
+    /// Three pairs (left: above, centre, below; right: centre, below,
+    /// above), as 6 triples.
+    fn triples(left: [[u16; 2]; 3], right: [[u16; 2]; 3]) -> [[u8; 3]; 6] {
+        let mut out = [[0; 3]; 6];
+        for (i, v) in left.iter().chain(right.iter()).enumerate() {
+            out[i] = pack(*v);
+        }
+        out
+    }
+
+    fn whole(flash: impl Fn(u32) -> u8 + 'static) -> Rig {
+        let mut rig = Rig::new(false);
+        rig.add(Role::Whole, 4, TYPE_PRO, flash);
+        rig
+    }
+
+    fn cals(rig: &Rig) -> [StickCal; 2] {
+        let half = rig.pad.half(Role::Whole).unwrap();
+        [false, true].map(|right| rig.pad.stick_cal(half, right))
+    }
+
+    fn read_cals(rig: &Rig) -> [StickCal; 2] {
+        let half = rig.pad.half(Role::Whole).unwrap();
+        [false, true].map(|right| rig.pad.read_stick_cal(half, right))
+    }
+
+    #[test]
+    fn kept_calibrations_match_reading_the_flash_for_many_flashes() {
+        let ranges = [
+            0u16, 0x40, 0x41, 0x100, 0x400, 0x500, 0x600, 0xA00, 0xFA0, 0xFFF,
+        ];
+        let centres = [0u16, 0x100, 0x101, 0x7F0, 0x810, 0xEFF, 0xF00, 0xFFF];
+        let mut checked = 0;
+        for &range in &ranges {
+            for &centre in &centres {
+                for &other in &ranges {
+                    let good = triples(
+                        [[range, other], [centre, centre], [other, range]],
+                        [[centre, other], [range, range], [other, other]],
+                    );
+                    let user = triples(
+                        [[other, other], [centre, range], [range, other]],
+                        [[range, centre], [other, range], [centre, other]],
+                    );
+                    for (user, magic) in [
+                        (None, [0xFF, 0xFF]),
+                        (Some(user), [0xB2, 0xA1]),
+                        (Some(user), [0xB2, 0x00]),
+                        (Some(good), [0xB2, 0xA1]),
+                    ] {
+                        let mut rig = whole(cal_flash(good, user, magic));
+                        // Before any flash has arrived.
+                        assert_eq!(cals(&rig), read_cals(&rig));
+                        assert_eq!(cals(&rig), [StickCal::default(); 2]);
+                        rig.run();
+                        let read = read_cals(&rig);
+                        for _ in 0..3 {
+                            assert_eq!(cals(&rig), read);
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 10 * 8 * 10 * 4);
+    }
+
+    #[test]
+    fn user_calibration_beats_factory_and_a_bad_one_is_not_replaced() {
+        let factory = triples(
+            [[0x500, 0x500], [0x7F0, 0x810], [0x400, 0x400]],
+            [[0x800, 0x800], [0x600, 0x600], [0x700, 0x700]],
+        );
+        let user = triples(
+            [[0x580, 0x590], [0x7E0, 0x7F0], [0x440, 0x450]],
+            [[0x810, 0x820], [0x610, 0x620], [0x710, 0x720]],
+        );
+        let mut rig = whole(cal_flash(factory, Some(user), [0xB2, 0xA1]));
+        rig.run();
+        let [left, right] = cals(&rig);
+        assert_eq!(
+            left,
+            StickCal {
+                centre: [2016.0, 2032.0],
+                above: [1408.0, 1424.0],
+                below: [1088.0, 1104.0],
+            }
+        );
+        assert_eq!(
+            right,
+            StickCal {
+                centre: [2064.0, 2080.0],
+                above: [1808.0, 1824.0],
+                below: [1552.0, 1568.0],
+            }
+        );
+        // Without the magic the factory one is used.
+        let mut rig = whole(cal_flash(factory, Some(user), [0, 0]));
+        rig.run();
+        assert_eq!(
+            cals(&rig)[0],
+            StickCal {
+                centre: [2032.0, 2064.0],
+                above: [1280.0, 1280.0],
+                below: [1024.0, 1024.0],
+            }
+        );
+        // A user calibration that isn't usable gives the default; it does
+        // not fall back to the factory one.
+        let blank = [[0xFF; 3]; 6];
+        let mut rig = whole(cal_flash(factory, Some(blank), [0xB2, 0xA1]));
+        rig.run();
+        assert_eq!(cals(&rig), [StickCal::default(); 2]);
+    }
+
+    #[test]
+    fn flash_that_arrives_later_replaces_the_default_that_was_kept() {
+        let factory = triples(
+            [[0x500, 0x500], [0x7F0, 0x810], [0x400, 0x400]],
+            [[0x800, 0x800], [0x600, 0x600], [0x700, 0x700]],
+        );
+        let mut rig = whole(cal_flash(factory, None, [0, 0]));
+        let reads = |rig: &Rig| rig.pad.half(Role::Whole).unwrap().cal_reads.get();
+        // Nothing has arrived: the default, worked out once per stick.
+        for _ in 0..5 {
+            assert_eq!(cals(&rig), [StickCal::default(); 2]);
+        }
+        assert_eq!(reads(&rig), 2);
+        // The init reads the flash while it runs.
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            rig.step();
+            seen.push(cals(&rig));
+        }
+        let last = seen[seen.len() - 1];
+        assert_ne!(last, [StickCal::default(); 2], "the flash took effect");
+        assert_eq!(last, read_cals(&rig));
+        for cal in &seen {
+            // Never a mixture, and never stale: always what the flash read so
+            // far gives.
+            assert!(cal == &[StickCal::default(); 2] || cal == &last, "{cal:?}");
+        }
+        // Once settled, asking again reads nothing.
+        let settled = reads(&rig);
+        for _ in 0..5 {
+            assert_eq!(cals(&rig), last);
+        }
+        assert_eq!(reads(&rig), settled);
+    }
+
+    #[test]
+    fn the_xbox_controls_read_the_flash_once_not_per_report() {
+        let factory = triples(
+            [[0x500, 0x500], [0x7F0, 0x810], [0x400, 0x400]],
+            [[0x800, 0x800], [0x600, 0x600], [0x700, 0x700]],
+        );
+        let mut rig = whole(cal_flash(factory, None, [0, 0]));
+        rig.run();
+        rig.full(Role::Whole, [0; 10]);
+        let first = rig.pad.xbox_state();
+        for _ in 0..50 {
+            assert_eq!(rig.pad.xbox_state(), first);
+        }
+        assert_eq!(rig.pad.half(Role::Whole).unwrap().cal_reads.get(), 2);
     }
 }

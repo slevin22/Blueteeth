@@ -105,6 +105,9 @@ pub struct Link {
     /// The device info reply's data (subcommand 0x02).
     pub info: Option<Vec<u8>>,
     spi: HashMap<u32, u8>,
+    /// Counts the flash replies kept, so what is worked out from the flash
+    /// ([`Self::spi_revision`]) can tell when it is out of date.
+    spi_revision: u64,
     /// The latest 0x30 report.
     pub full: Option<[u8; FULL_LEN]>,
     init_done: bool,
@@ -129,6 +132,7 @@ impl Link {
             rumble_due: false,
             info: None,
             spi: HashMap::new(),
+            spi_revision: 0,
             full: None,
             init_done: false,
             last_mode_request: None,
@@ -190,6 +194,11 @@ impl Link {
         (address..address + u32::from(len))
             .map(|a| self.spi.get(&a).copied())
             .collect()
+    }
+
+    /// Changes whenever flash bytes arrive, and only then.
+    pub fn spi_revision(&self) -> u64 {
+        self.spi_revision
     }
 
     /// Whether the init has finished (each step answered or given up).
@@ -374,6 +383,7 @@ impl Link {
                     for (a, byte) in (address..).zip(bytes) {
                         self.spi.insert(a, *byte);
                     }
+                    self.spi_revision = self.spi_revision.wrapping_add(1);
                 }
             }
             _ => {}

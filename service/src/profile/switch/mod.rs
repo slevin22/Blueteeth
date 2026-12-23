@@ -452,6 +452,14 @@ impl Backend {
         }
     }
 
+    /// Changes whenever the flash [`Self::spi`] answers from changes.
+    pub fn spi_revision(&self) -> u64 {
+        match self {
+            Self::One(l) => l.spi_revision(),
+            Self::Two(l) => l.spi_revision(),
+        }
+    }
+
     /// Handles an input report from the controller.
     pub fn input(&mut self, bt: &[u8], now: Instant) -> Event {
         match self {
