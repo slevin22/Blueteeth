@@ -220,10 +220,16 @@ const tasks=[
 ['done','Signal: prefer nodes plugged into a computer over Wi-Fi ones, per kind of device, unless the signal is weaker than a level you set'],
 ['done','Sign-in roles: Admins, Operators (devices only), Read only; by account or OIDC/LDAP group'],
 ['done','Guide: setting up Authentik sign-in, and roles'],
-['wait','Look into passing Bluetooth devices through to Bluetooth receivers (Joy-Cons to a Switch): report only'],
-['wait','New README, and a README standard in the Claude standards'],
+['done','Looked into passing Bluetooth devices through to Bluetooth receivers (Joy-Cons to a Switch): report in docs/bt-passthrough.md'],
+['done','New README, and a README standard in the Claude standards'],
+['done','Software node: your second adapter (14B0:047A) works as a node; crash on its first start fixed'],
+['done','Software node on Linux: set up from the Nodes page, in the .deb and .rpm (tested with an emulated adapter, not a real one)'],
+['done','Software node: seven more USB IDs with the same chip (TP-Link UB500, ASUS USB-BT500, Edimax BT-8500, UGREEN and others); a wrong chip is refused before any firmware is loaded'],
+['done','Software node: pulling the adapter out on Windows no longer leaves its program hanging'],
 ['wait','Later: Test page for a device playing on another server']];
 const tests=[
+['Software node on Linux','Install the .deb or .rpm, plug in a supported adapter, Nodes → Use as a node, pair a controller; then Give back to Linux'],
+['Software node: unplug (Windows)','Pull the adapter out and put it back in the same port: its node comes back by itself'],
 ['Icons and colours','After installing: give a controller an icon and a colour on its page; check the Devices list and Home Assistant (State icon, Colour sensor)'],
 ['Forget keeps settings','Forget a controller with a name you gave it, pair it again: the name, icon and Player come back. Then try Forget completely'],
 ['Disconnect Bluetooth','On a connected controller press Disconnect Bluetooth: it should switch off and show asleep'],
@@ -260,6 +266,12 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['2d7723c','Software node on Linux; seven more USB IDs; the chip is checked first'],
+['09c7c71','Nothing is sent before the service\'s first frame (firmware 0.13.2)'],
+['39be032','Software node: the 14B0:047A adapter'],
+['db3a958','Software node: crash on the first start fixed'],
+['b13fc8f','New README'],
+['220c69a','Report: passing Bluetooth devices through'],
 ['95d1e84','Sign-in roles; Authentik steps in the Guide'],
 ['edb9474','Prefer plugged-in nodes, per kind of device'],
 ['bb307a1','Device icons and colours, Forget keeps settings, Disconnect Bluetooth, Identify anywhere'],
