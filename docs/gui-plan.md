@@ -615,6 +615,10 @@ says "Needs node firmware 0.10 — update it from the Firmware page".
   (`PAIR_INPUT` reject → status 6), and the result in plain words. Done: what was paired, the
   address its bond is under (an LE device's identity address), "copied to N other nodes" (not
   for Switch 2 controllers, which don't bond), Pair another / Set it up.
+- **What a search found doesn't stay** (owner, 2026-12-23): the list goes a minute after the search,
+  or the last pairing from it, is over (`RESULTS_KEPT`), on each server by itself. Until then every
+  device in it can be paired, also one last heard over 30 s ago (by the node that heard it last). Clear does it at
+  once on every server (`DELETE /api/v1/scan/results`), which operators on phones may too.
 - **Bond sync.** The master copy is `bonds.bin` in the secrets folder next to the identity keys
   (same folder and permissions as `keys.rs`; never in `config.toml`, logs, the window or the API;
   not encrypted at rest yet: DPAPI needs `unsafe` or a new crate). After each SYNC the service

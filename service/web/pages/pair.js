@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, startScan, stopScan, pairDevice, pairInput, dismissPair } from '../api.js';
+import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair } from '../api.js';
 import { h, group, notice, nodeName, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
@@ -78,7 +78,7 @@ function findPanel(st, scan, able, which, old) {
 
   let status;
   if (running) status = 'Looking… ' + left + ' s left. Results appear as they are heard.';
-  else if (scan) status = 'Done looking. ' + (all.length ? 'Pick one and press Pair.' : '');
+  else if (scan) status = 'Done looking. ' + (all.length ? 'Pick one and press Pair.' + (st.features?.scan_clear ? ' The list clears itself after a minute.' : '') : '');
   else status = 'Put the device in pairing mode, then press Start looking.';
 
   const nodes = scan && scan.nodes.length ? h('div', { class: 'wrap gap8 sm' }, scan.nodes.map((n) =>
@@ -109,7 +109,9 @@ function findPanel(st, scan, able, which, old) {
         h('span', { class: 'sm muted', role: 'status' }, status)),
       running
         ? h('button', { type: 'button', class: 'act', onclick: () => { stopScan(); } }, 'Stop')
-        : h('button', { type: 'button', class: 'pri', disabled: !able.length, onclick: look }, scan ? 'Look again' : 'Start looking')),
+        : h('span', { class: 'wrap gap8' },
+          st.features?.scan_clear && all.length ? h('button', { type: 'button', class: 'act', onclick: () => { clearScan(); } }, 'Clear') : null,
+          h('button', { type: 'button', class: 'pri', disabled: !able.length, onclick: look }, scan ? 'Look again' : 'Start looking'))),
     ui.scanError ? notice(ui.scanError) : null,
     ui.pairError ? notice(ui.pairError) : null,
     nodes, skipped, list,

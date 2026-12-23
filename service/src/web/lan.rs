@@ -185,7 +185,7 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
             .any(|p| lower.starts_with(p))
                 || matches!(
                     lower.as_str(),
-                    "/api/v1/pair" | "/api/v1/pair/input" | "/api/v1/scan"
+                    "/api/v1/pair" | "/api/v1/pair/input" | "/api/v1/scan" | "/api/v1/scan/results"
                 )
         }
     }
@@ -1376,6 +1376,7 @@ mod tests {
             ("POST", "/api/v1/pair/input"),
             ("POST", "/api/v1/scan"),
             ("DELETE", "/api/v1/scan"),
+            ("DELETE", "/api/v1/scan/results"),
         ] {
             assert!(role_allows(Role::Operator, method, path), "{method} {path}");
             assert!(

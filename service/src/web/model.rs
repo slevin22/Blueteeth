@@ -1304,6 +1304,7 @@ impl Model {
                 "node_forget": true,
                 "server_names": true,
                 "quiet_wifi": true,
+                "scan_clear": true,
             },
             "nodes": nodes,
             "devices": devices,

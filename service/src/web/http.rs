@@ -238,6 +238,8 @@ pub enum Route {
     StartScan,
     /// `DELETE /api/v1/scan`: stop looking.
     StopScan,
+    /// Drops what the search found.
+    ClearScan,
     /// `POST /api/v1/pair`: pair a device the scan found.
     Pair,
     /// `DELETE /api/v1/pair`: clear a finished pairing, or reject a prompt.
@@ -551,6 +553,7 @@ impl Window {
             route(method, path),
             Route::StartScan
                 | Route::StopScan
+                | Route::ClearScan
                 | Route::Pair
                 | Route::PairInput
                 | Route::DismissPair
@@ -1269,6 +1272,7 @@ impl Window {
             Route::DiagnoseDevice(address) => refusable(self.shared.diagnose(&address), 200),
             Route::StartScan => self.start_scan(&request.body, passed_on),
             Route::StopScan => self.stop_scan(passed_on),
+            Route::ClearScan => self.clear_scan(passed_on),
             Route::Pair => self.pair(&request.body, passed_on),
             Route::DismissPair => self.dismiss_pair(passed_on),
             Route::PairInput => self.pair_input(&request.body, passed_on),
@@ -1679,6 +1683,14 @@ impl Window {
         })
     }
 
+    fn clear_scan(&self, passed_on: bool) -> Answer {
+        ok(&if passed_on {
+            self.shared.clear_scan()
+        } else {
+            self.shared.clear_scan_everywhere()
+        })
+    }
+
     fn pair(&self, body: &[u8], passed_on: bool) -> Answer {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -1880,6 +1892,7 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::StopScan,
                 _ => Route::WrongMethod,
             },
+            ["scan", "results"] => only("DELETE", Route::ClearScan),
             ["pair"] => match method {
                 "POST" => Route::Pair,
                 "DELETE" => Route::DismissPair,
@@ -3105,6 +3118,8 @@ mod tests {
         );
         assert_eq!(route("POST", "/api/v1/scan"), Route::StartScan);
         assert_eq!(route("DELETE", "/api/v1/scan"), Route::StopScan);
+        assert_eq!(route("DELETE", "/api/v1/scan/results"), Route::ClearScan);
+        assert_eq!(route("GET", "/api/v1/scan/results"), Route::WrongMethod);
         assert_eq!(route("POST", "/api/v1/pair"), Route::Pair);
         assert_eq!(route("DELETE", "/api/v1/pair"), Route::DismissPair);
         assert_eq!(route("POST", "/api/v1/pair/input"), Route::PairInput);
@@ -3343,8 +3358,10 @@ mod tests {
         // Pairing actions run here (and say why they can't: no node).
         let (status, _) = w.forwarded("POST", "/api/v1/scan", b"{\"nodes\": [\"N1\"]}".to_vec());
         assert_eq!(status, 409);
-        let (status, _) = w.forwarded("DELETE", "/api/v1/scan", Vec::new());
-        assert_eq!(status, 200);
+        for path in ["/api/v1/scan", "/api/v1/scan/results"] {
+            let (status, _) = w.forwarded("DELETE", path, Vec::new());
+            assert_eq!(status, 200, "{path}");
+        }
         let (status, _) = w.forwarded("DELETE", "/api/v1/pair", Vec::new());
         assert_ne!(status, 403);
         // Nothing else.

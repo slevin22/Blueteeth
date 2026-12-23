@@ -24,7 +24,7 @@ export function createBackend() {
     // ?demo&client shows a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     wifi_quiet: { state: 'off', error: null },
-    features: { quiet_wifi: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
+    features: { quiet_wifi: true, scan_clear: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
       this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', host_name: 'GAMING-PC', role: 'main', slot: 0 },
@@ -368,6 +368,7 @@ export function createBackend() {
     const sc = state.pairing.scan;
     if (!sc) return;
     const el = (Date.now() - scanAt) / 1000;
+    if (!sc.running && !state.pairing.pair && el > sc.seconds + 60) { state.pairing.scan = null; return; } // as the service (RESULTS_KEPT)
     sc.elapsed_s = Math.floor(el);
     if (sc.running) {
       for (const f of FAKE) {
@@ -848,6 +849,7 @@ export function createBackend() {
         if (sc && sc.running) { sc.running = false; for (const n of sc.nodes) if (n.state === 'scanning') n.state = 'stopped'; }
         return { stopping: sc ? sc.nodes.length : 0 };
       }
+      if (path === '/scan/results' && method === 'DELETE') { state.pairing.scan = null; return { cleared: true }; }
       if (path === '/pair' && method === 'POST') return startPair(body || {});
       if (path === '/pair/input' && method === 'POST') return pairAnswer(body || {});
       if (path === '/pair' && method === 'DELETE') {
@@ -976,6 +978,7 @@ export function createBackend() {
         const mine = perServer.servers[me]?.[f];
         putAt(f, mine !== undefined ? mine : perServer.defaults[f]);
         state.computers.cluster = clusterView();
+        recompute();
         return { set: true };
       }
       const pause = path.match(/^\/computers\/([^/]+)\/pause$/);

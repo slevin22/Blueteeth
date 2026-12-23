@@ -186,6 +186,18 @@ impl Shared {
         here
     }
 
+    /// Stops looking and drops what was found, on every server. One too old
+    /// to know this keeps its list until its next search.
+    pub fn clear_scan_everywhere(&self) -> Value {
+        let here = self.clear_scan();
+        for (id, _, pairing) in self.remote_pairing() {
+            if pairing["scan"].is_object() {
+                let _ = self.ask_server(&id, "DELETE", "/api/v1/scan/results", &Value::Null);
+            }
+        }
+        here
+    }
+
     /// Looks for devices on every node of the cluster, or on `nodes`,
     /// whichever server holds them: each server starts its own.
     ///

@@ -63,6 +63,10 @@ pub const QUIET_LIGHT_FIRMWARE: [u8; 3] = [0, 11, 18];
 /// A scan with no `SCAN_DONE` this long after its time is over.
 const SCAN_GRACE: Duration = Duration::from_secs(5);
 
+/// How long what a scan found is kept once it's over (or once a pairing from
+/// it is): most of it is other people's and passes by.
+const RESULTS_KEPT: Duration = Duration::from_secs(60);
+
 /// A pairing with no `PAIR_RESULT` this long after it started, or after its
 /// last prompt or answer, is over: the node's own limit counts from the same
 /// moments (30 s, 60 s while a prompt waits).
@@ -124,6 +128,8 @@ struct Scan {
     /// The nodes asked, and how each ended (`None` while it looks).
     nodes: BTreeMap<String, Option<&'static str>>,
     found: BTreeMap<Address, Found>,
+    /// When it, or the last pairing from it, was seen to be over.
+    over: Option<Instant>,
 }
 
 /// A pairing the owner started.
@@ -473,7 +479,8 @@ impl Found {
     }
 
     /// The node that hears it best, with each node's correction added, among
-    /// `usable` nodes and fresh readings.
+    /// `usable` nodes and fresh readings; without one, the node that heard it
+    /// last.
     fn best(
         &self,
         now: Instant,
@@ -493,12 +500,12 @@ impl Found {
             })
             .map(|(node, _)| node.clone())
             .or_else(|| {
-                // No node has a reading: any usable node that heard it lately.
+                // No node has a fresh reading: the usable node that heard it
+                // last. Whatever is still listed can be tried.
                 self.heard
                     .iter()
-                    .find(|(node, h)| {
-                        now.saturating_duration_since(h.at) <= SIGNAL_FRESH && usable(node)
-                    })
+                    .filter(|(node, _)| usable(node))
+                    .max_by_key(|(_, h)| h.at)
                     .map(|(node, _)| node.clone())
             })
     }
@@ -577,7 +584,32 @@ impl Radio {
             seconds,
             nodes: nodes.iter().map(|n| (n.clone(), None)).collect(),
             found: BTreeMap::new(),
+            over: None,
         });
+    }
+
+    /// Drops the scan and what it found.
+    pub fn clear_scan(&mut self) {
+        self.scan = None;
+    }
+
+    /// Drops what a scan found [`RESULTS_KEPT`] after it was over; not while
+    /// a device from it is being paired. Whether it did.
+    pub fn expire_scan(&mut self, now: Instant) -> bool {
+        let busy = self.pairing(now);
+        let Some(scan) = &mut self.scan else {
+            return false;
+        };
+        if busy || scan_running(scan, now) {
+            scan.over = None;
+            return false;
+        }
+        let over = *scan.over.get_or_insert(now);
+        if now.saturating_duration_since(over) < RESULTS_KEPT {
+            return false;
+        }
+        self.scan = None;
+        true
     }
 
     /// Whether a scan is running.
@@ -1629,6 +1661,9 @@ impl Shared {
     /// nodes put off while pairing are offered again. The room
     /// chooser's thread calls this about once a second.
     pub fn pairing_tick(&self, now: Instant) {
+        if self.radio().expire_scan(now) {
+            self.state_changed();
+        }
         let expired = self.radio().expire_pair(now);
         if let Some((node, address)) = expired {
             info!(
@@ -1831,6 +1866,14 @@ impl Shared {
             self.send_to_node(node, Message::ScanStop);
         }
         json!({ "stopping": nodes.len() })
+    }
+
+    /// `DELETE /api/v1/scan/results`: stops looking and drops what was found.
+    pub fn clear_scan(&self) -> Value {
+        self.stop_scan();
+        self.radio().clear_scan();
+        self.state_changed();
+        json!({ "cleared": true })
     }
 
     /// `POST /api/v1/pair`: pairs a device the scan found.
@@ -2505,6 +2548,41 @@ mod tests {
         assert_eq!(json["pair"]["result"], "node_gone");
         assert_eq!(json["scan"]["nodes"][0]["state"], "gone");
         assert_eq!(json["scan"]["running"], false);
+    }
+
+    #[test]
+    fn what_a_scan_found_goes_a_while_after_it() {
+        let mut radio = Radio::default();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        assert!(!radio.expire_scan(t0), "nothing to drop");
+        radio.scan_started(&["A".to_owned()], 20, t0);
+        radio.scan_result("A", &heard(-50, 2, ""), t0);
+        assert!(!radio.expire_scan(at(10)), "still looking");
+        radio.scan_done("A", 0);
+        assert!(!radio.expire_scan(at(20)));
+        // A pairing from it, however long ago it was heard: kept for its
+        // length, then as long again.
+        radio
+            .start_pair(PAD, None, &|_| 0, &|_| true, at(70))
+            .unwrap();
+        assert!(!radio.expire_scan(at(100)), "being paired");
+        radio.pair_result("A", &PAD, 1);
+        assert!(!radio.expire_scan(at(110)));
+        assert!(!radio.expire_scan(at(169)), "kept to try again");
+        assert!(radio.expire_scan(at(170)));
+        let json = radio.json(&BondBook::default(), &|_| 0, at(170));
+        assert_eq!(json["scan"], Value::Null);
+
+        radio.scan_started(&["A".to_owned()], 20, at(300));
+        radio.scan_result("A", &heard(-50, 2, ""), at(300));
+        radio.clear_scan();
+        // One heard as the node stops isn't listed again.
+        assert!(radio
+            .scan_result("A", &heard(-50, 2, "Pad"), at(301))
+            .is_none());
+        let json = radio.json(&BondBook::default(), &|_| 0, at(301));
+        assert_eq!(json["scan"], Value::Null);
     }
 
     #[test]

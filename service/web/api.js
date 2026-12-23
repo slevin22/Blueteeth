@@ -680,6 +680,14 @@ export async function stopScan() {
   try { await backend.send('DELETE', '/scan'); await refreshState(); } catch (e) { store.ui.scanError = failed(e); emit(); }
 }
 
+// Drops what the search found, on every server.
+export async function clearScan() {
+  store.ui.pairError = null;
+  store.ui.scanError = null;
+  store.ui.scanSkipped = null;
+  try { await backend.send('DELETE', '/scan/results'); await refreshState(); } catch (e) { store.ui.scanError = failed(e); emit(); }
+}
+
 // node: null for the node that hears it best.
 export async function pairDevice(address, node) {
   store.ui.pairError = null;
