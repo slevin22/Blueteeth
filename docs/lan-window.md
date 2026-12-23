@@ -20,7 +20,7 @@ unread; the TLS handshake and request head within 15 s (16 KiB, 64 headers); a b
 only with `Content-Length` (no chunked uploads); idle keep-alive connections close after 30 s.
 
 **Certificate** (`service/src/web/lan_cert.rs`). Made by `rcgen` on first use: ECDSA P-256,
-valid 800 days, SANs this PC's name (`name`, `name.local`) and its LAN IPv4 addresses. Kept in
+valid 800 days, SANs this PC's name (`name`, `name.local`; the part before the first dot) and its LAN IPv4 addresses. Kept in
 `%ProgramData%\Blueteeth\secrets\lan-window-cert.json` (written with `write_private`). Every 30 s
 the listener looks at the addresses; if one appears that the certificate doesn't name (or the
 certificate is within 30 days of its end), a new one is made, and phones warn again once. The

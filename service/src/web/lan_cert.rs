@@ -269,14 +269,7 @@ pub fn fingerprint(der: &[u8]) -> String {
 /// called from the listener's own thread, not per request.
 #[must_use]
 pub fn local_names() -> Vec<String> {
-    let host = std::env::var(if cfg!(windows) {
-        "COMPUTERNAME"
-    } else {
-        "HOSTNAME"
-    })
-    .ok()
-    .map(|h| h.trim().to_ascii_lowercase())
-    .filter(|h| valid_label(h));
+    let host = host_label(&crate::computers::host_name());
     let mut addresses: Vec<Ipv4Addr> = crate::tunnel::net::lan_ipv4().into_iter().collect();
     if let Some(host) = &host {
         if let Ok(found) = (host.as_str(), 0).to_socket_addrs() {
@@ -287,6 +280,13 @@ pub fn local_names() -> Vec<String> {
         }
     }
     names_for(host.as_deref(), &addresses)
+}
+
+/// The DNS label in a PC's name, in lower case: `gaming-pc` for
+/// `Gaming-PC.example.com`, or none if it can't be one.
+fn host_label(name: &str) -> Option<String> {
+    let label = name.split('.').next().unwrap_or_default();
+    valid_label(label).then(|| label.to_ascii_lowercase())
 }
 
 /// The names for a PC called `host` with `addresses`: `host`,
@@ -389,6 +389,15 @@ mod tests {
         );
         assert_eq!(names_for(Some("bad name"), &[]), Vec::<String>::new());
         assert_eq!(names_for(None, &addresses[..1]), ["192.168.1.20"]);
+    }
+
+    #[test]
+    fn the_host_is_the_first_label_of_the_pcs_name() {
+        assert_eq!(host_label("Gaming-PC").as_deref(), Some("gaming-pc"));
+        let full = host_label("den.example.com");
+        assert_eq!(full.as_deref(), Some("den"));
+        assert_eq!(host_label("This PC"), None);
+        assert_eq!(host_label(""), None);
     }
 
     #[test]
