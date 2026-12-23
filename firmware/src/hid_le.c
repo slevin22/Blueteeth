@@ -881,6 +881,12 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
         break;
     }
 
+    case SM_EVENT_IDENTITY_CREATED:
+        // Sent as soon as BTstack has stored the bond, perhaps in the place
+        // of another device's.
+        bonds_le_changed();
+        break;
+
     case SM_EVENT_PAIRING_COMPLETE:
         link   = hid_le_link_by_handle(sm_event_pairing_complete_get_handle(packet));
         status = sm_event_pairing_complete_get_status(packet);
@@ -942,6 +948,7 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 
     switch (hci_event_packet_get_type(packet)) {
     case BTSTACK_EVENT_STATE:
+        bonds_le_changed();
         hid_le_radio_working = btstack_event_state_get_state(packet) == HCI_STATE_WORKING;
         if (hid_le_radio_working) {
             hid_le_start_scan();

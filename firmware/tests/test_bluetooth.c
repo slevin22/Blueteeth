@@ -603,6 +603,98 @@ static void a_scan_started_again_looks_for_classic_devices_too(void)
 // Main
 // =============================================================================
 
+// =============================================================================
+// Tests: bonded addresses kept in RAM
+// =============================================================================
+
+static void a_strangers_advertisements_read_no_flash(void)
+{
+    setup();
+    bond_record_t pad   = le_bond(PAD, 0x11);
+    bond_record_t other = le_bond(OTHER, 0x12);
+    CHECK(bonds_store(&pad) == BONDS_STORED && bonds_store(&other) == BONDS_STORED);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, KEYBOARD);
+    int before = fake_storage_reads();
+    for (int i = 0; i < 100; i++) {
+        fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, KEYBOARD);
+    }
+    CHECK(fake_storage_reads() == before);
+    // A bonded one is looked up in its own slot only.
+    CHECK(bonds_le_is_bonded(BD_ADDR_TYPE_LE_PUBLIC, PAD));
+    CHECK(fake_storage_reads() == before + 1);
+    teardown();
+}
+
+static bool public_bond(const uint8_t address[6])
+{
+    return bonds_le_is_bonded(BD_ADDR_TYPE_LE_PUBLIC, address);
+}
+
+static void bonded_addresses_follow_every_change_here(void)
+{
+    setup();
+    bond_record_t pad   = le_bond(PAD, 0x11);
+    bond_record_t other = le_bond(OTHER, 0x12);
+    CHECK(!public_bond(PAD));
+    CHECK(bonds_store(&pad) == BONDS_STORED);
+    CHECK(public_bond(PAD) && !public_bond(OTHER));
+    CHECK(!bonds_le_is_bonded(BD_ADDR_TYPE_LE_RANDOM, PAD));
+    CHECK(bonds_import(&other));
+    CHECK(public_bond(PAD) && public_bond(OTHER));
+    pad.as.le.ltk[0] = 0x33; // new keys: removed and added again
+    CHECK(bonds_store(&pad) == BONDS_STORED);
+    CHECK(public_bond(PAD) && public_bond(OTHER));
+    CHECK(bonds_le_forget(BD_ADDR_TYPE_LE_PUBLIC, PAD));
+    CHECK(!public_bond(PAD) && public_bond(OTHER));
+    CHECK(bonds_store(&pad) == BONDS_STORED && public_bond(PAD));
+    CHECK(bonds_le_forget_device(BD_ADDR_TYPE_LE_RANDOM, PRIVATE)); // by its key
+    CHECK(!public_bond(PAD) && public_bond(OTHER));
+    CHECK(bonds_store(&pad) == BONDS_STORED && public_bond(PAD));
+    CHECK(bonds_forget(OTHER));
+    CHECK(public_bond(PAD) && !public_bond(OTHER));
+    bonds_forget_all();
+    CHECK(!public_bond(PAD) && !public_bond(OTHER));
+    teardown();
+}
+
+static void bonded_addresses_follow_btstacks_own_changes(void)
+{
+    setup();
+    uint8_t address[6];
+    memcpy(address, PAD, sizeof address);
+    CHECK(!public_bond(PAD));
+    for (int i = 0; i < le_device_db_max_count(); i++) {
+        address[5] = (uint8_t)(PAD[5] + i);
+        fake_sm_stores_bond(BD_ADDR_TYPE_LE_PUBLIC, address);
+        CHECK(public_bond(address));
+    }
+    // One more takes the oldest one's place: the count stays the same.
+    address[5]++;
+    fake_sm_stores_bond(BD_ADDR_TYPE_LE_PUBLIC, address);
+    CHECK(bonds_le_count() == le_device_db_max_count());
+    CHECK(public_bond(address) && !public_bond(PAD) && public_bond(OTHER));
+    // A bond removed without an event.
+    le_device_db_remove(bonds_le_lookup(BD_ADDR_TYPE_LE_PUBLIC, OTHER));
+    CHECK(!public_bond(OTHER) && public_bond(address));
+    teardown();
+}
+
+static void a_missed_change_never_calls_a_stranger_bonded(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(bonds_store(&pad) == BONDS_STORED && public_bond(PAD));
+    // Another bond in the same slot, and nobody said so.
+    bd_addr_t address;
+    sm_key_t  irk = {0};
+    memcpy(address, OTHER, sizeof address);
+    le_device_db_remove(bonds_le_lookup(BD_ADDR_TYPE_LE_PUBLIC, PAD));
+    le_device_db_add(BD_ADDR_TYPE_LE_PUBLIC, address, irk);
+    CHECK(!public_bond(PAD));
+    CHECK(public_bond(OTHER)); // that was noticed
+    teardown();
+}
+
 int main(void)
 {
     RUN_TEST(private_addresses_resolve_with_their_key_only);
@@ -625,5 +717,9 @@ int main(void)
     RUN_TEST(cancelling_a_classic_pairing_keeps_the_old_bond);
     RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
     RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
+    RUN_TEST(a_strangers_advertisements_read_no_flash);
+    RUN_TEST(bonded_addresses_follow_every_change_here);
+    RUN_TEST(bonded_addresses_follow_btstacks_own_changes);
+    RUN_TEST(a_missed_change_never_calls_a_stranger_bonded);
     return test_harness_summary();
 }

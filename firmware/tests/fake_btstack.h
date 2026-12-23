@@ -26,6 +26,10 @@ void fake_pass(uint32_t ms);
 // Tells the modules the radio's state (HCI_STATE_*), as an event does.
 void fake_radio_state(uint8_t state);
 
+// How many times a tag has been read from the store in memory, which on a
+// node is flash.
+int fake_storage_reads(void);
+
 // Whether a timer was added while it was already in the list, which breaks
 // BTstack's.
 bool fake_timer_added_twice(void);
@@ -44,6 +48,10 @@ void fake_sm_set_index(hci_con_handle_t handle, int index);
 int  fake_sm_requests(void);
 void fake_sm_reencrypted(hci_con_handle_t handle, uint8_t status);
 void fake_sm_paired(hci_con_handle_t handle, uint8_t status);
+
+// BTstack stores a bond itself, as when a pairing ends: in the oldest one's
+// place if the table is full. The event for it follows.
+void fake_sm_stores_bond(uint8_t address_type, const uint8_t address[6]);
 
 // The HID service of an LE link has been read (or not).
 void fake_hids_connected(hci_con_handle_t handle, uint8_t status);

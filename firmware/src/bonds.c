@@ -19,6 +19,22 @@
 #endif
 
 // =============================================================================
+// State
+// =============================================================================
+
+// The device DB's addresses, by slot, so that an advertisement from a device
+// that isn't bonded (most of them) reads no flash. Read again after anything
+// that may have changed them (bonds_le_changed). A bond BTstack removes by
+// itself changes the count.
+typedef struct {
+    uint8_t   type; // BD_ADDR_TYPE_UNKNOWN: an empty slot
+    bd_addr_t address;
+} bonds_le_address_t;
+
+static bonds_le_address_t bonds_le_addresses[NVM_NUM_DEVICE_DB_ENTRIES];
+static int                bonds_le_addresses_count = -1; // the DB's count then; -1: read again
+
+// =============================================================================
 // Helpers
 // =============================================================================
 
@@ -48,19 +64,41 @@ static bool bonds_le_entry(int index, bond_le_t *out)
     return true;
 }
 
+// Whether slot `index` holds the bond of this address, in flash.
+static bool bonds_le_slot_is(int index, uint8_t address_type,
+                             const uint8_t address[BOND_TEXT_ADDRESS_LEN])
+{
+    int       entry_type = BD_ADDR_TYPE_UNKNOWN;
+    bd_addr_t entry_address;
+    le_device_db_info(index, &entry_type, entry_address, NULL);
+    return entry_type == (int)address_type &&
+           memcmp(entry_address, address, BOND_TEXT_ADDRESS_LEN) == 0;
+}
+
 static int bonds_le_find(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
 {
     for (int index = 0; index < le_device_db_max_count(); index++) {
-        int       entry_type = BD_ADDR_TYPE_UNKNOWN;
-        bd_addr_t entry_address;
-        sm_key_t  irk;
-        le_device_db_info(index, &entry_type, entry_address, irk);
-        if (entry_type == (int)address_type &&
-            memcmp(entry_address, address, BOND_TEXT_ADDRESS_LEN) == 0) {
+        if (bonds_le_slot_is(index, address_type, address)) {
             return index;
         }
     }
     return -1;
+}
+
+static void bonds_le_read_addresses(void)
+{
+    for (int index = 0; index < NVM_NUM_DEVICE_DB_ENTRIES; index++) {
+        int type = BD_ADDR_TYPE_UNKNOWN;
+        le_device_db_info(index, &type, bonds_le_addresses[index].address, NULL);
+        bonds_le_addresses[index].type = (uint8_t)type;
+    }
+    bonds_le_addresses_count = le_device_db_count();
+}
+
+static void bonds_le_remove(int index)
+{
+    le_device_db_remove(index);
+    bonds_le_changed();
 }
 
 // AES-128 of one block, both most significant byte first (Core 5.3, Vol 3,
@@ -86,7 +124,7 @@ static bool bonds_import_le(const bond_le_t *le)
     // Replace rather than duplicate an existing entry for the same device.
     int existing = bonds_le_find(le->address_type, le->address);
     if (existing >= 0) {
-        le_device_db_remove(existing);
+        bonds_le_remove(existing);
     }
 
     bd_addr_t address;
@@ -99,6 +137,7 @@ static bool bonds_import_le(const bond_le_t *le)
     memcpy(ltk, le->ltk, sizeof ltk);
 
     int index = le_device_db_add(le->address_type, address, irk);
+    bonds_le_changed();
     if (index < 0) {
         return false;
     }
@@ -224,13 +263,34 @@ void bonds_forget_all(void)
     gap_delete_all_link_keys();
     switch2_forget_all();
     for (int index = 0; index < le_device_db_max_count(); index++) {
-        le_device_db_remove(index);
+        bonds_le_remove(index);
     }
 }
 
 bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN])
 {
-    return bonds_le_find(address_type, address) >= 0;
+    if (bonds_le_addresses_count != le_device_db_count()) {
+        bonds_le_read_addresses();
+    }
+    for (int index = 0; index < NVM_NUM_DEVICE_DB_ENTRIES; index++) {
+        const bonds_le_address_t *known = &bonds_le_addresses[index];
+        if (known->type == address_type && address_type != BD_ADDR_TYPE_UNKNOWN &&
+            memcmp(known->address, address, BD_ADDR_LEN) == 0) {
+            // Only flash says that a device is bonded. If it doesn't, a
+            // change was missed: the list is read again too.
+            if (bonds_le_slot_is(index, address_type, address)) {
+                return true;
+            }
+            bonds_le_changed();
+            return bonds_le_find(address_type, address) >= 0;
+        }
+    }
+    return false;
+}
+
+void bonds_le_changed(void)
+{
+    bonds_le_addresses_count = -1;
 }
 
 bool bonds_le_resolves(const uint8_t irk[BOND_TEXT_KEY_LEN], uint8_t address_type,
@@ -274,7 +334,7 @@ bool bonds_le_forget_device(uint8_t address_type, const uint8_t address[BOND_TEX
     if (index < 0) {
         return false;
     }
-    le_device_db_remove(index);
+    bonds_le_remove(index);
     return true;
 }
 
@@ -431,7 +491,7 @@ bool bonds_le_forget(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRE
     if (index < 0) {
         return false;
     }
-    le_device_db_remove(index);
+    bonds_le_remove(index);
     return true;
 }
 

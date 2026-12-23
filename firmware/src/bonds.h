@@ -29,8 +29,14 @@ bool bonds_import(const bond_record_t *record);
 // Deletes every Classic and LE bond. The identity is kept.
 void bonds_forget_all(void);
 
-// Whether an LE bond exists for this exact address and type.
+// Whether an LE bond exists for this exact address and type. Asked for every
+// advertisement: from addresses kept in RAM, so a no reads no flash.
 bool bonds_le_is_bonded(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRESS_LEN]);
+
+// BTstack may have stored or replaced an LE bond itself (a pairing), or Bluetooth
+// was switched on or off: the addresses kept in RAM are read again when next
+// needed. This module does it itself for its own changes.
+void bonds_le_changed(void);
 
 // Whether `address` is a private address made with this identity resolving key.
 bool bonds_le_resolves(const uint8_t irk[BOND_TEXT_KEY_LEN], uint8_t address_type,

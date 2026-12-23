@@ -141,9 +141,12 @@ static fake_tag_t *fake_tag(uint32_t tag, bool add)
     return add ? empty : NULL;
 }
 
+static int fake_reads;
+
 static int fake_get_tag(void *context, uint32_t tag, uint8_t *buffer, uint32_t size)
 {
     (void)context;
+    fake_reads++;
     const fake_tag_t *found = fake_tag(tag, false);
     if (found == NULL) {
         return 0;
@@ -240,6 +243,11 @@ void fake_radio_state(uint8_t state)
     fake_emit(fake_hci, event);
 }
 
+int fake_storage_reads(void)
+{
+    return fake_reads;
+}
+
 bool fake_timer_added_twice(void)
 {
     return fake_twice;
@@ -317,6 +325,15 @@ void fake_sm_reencrypted(hci_con_handle_t handle, uint8_t status)
 void fake_sm_paired(hci_con_handle_t handle, uint8_t status)
 {
     fake_sm_event(SM_EVENT_PAIRING_COMPLETE, handle, status);
+}
+
+void fake_sm_stores_bond(uint8_t address_type, const uint8_t address[6])
+{
+    bd_addr_t identity;
+    sm_key_t  irk = {0};
+    memcpy(identity, address, BD_ADDR_LEN);
+    le_device_db_add(address_type, identity, irk);
+    fake_sm_event(SM_EVENT_IDENTITY_CREATED, HCI_CON_HANDLE_INVALID, 0);
 }
 
 void fake_hids_connected(hci_con_handle_t handle, uint8_t status)
