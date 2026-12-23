@@ -247,28 +247,25 @@ impl Shared {
     /// `base` was read stay (`sharing::keep_edits_since`); the next tick
     /// shares them. Whether they could be saved; nothing changes if not.
     fn settings_from_cluster(&self, base: &Config, next: Config) -> bool {
-        let mut config = self.config();
-        let next = crate::computers::sharing::keep_edits_since(base, &config, next);
-        if *config == next {
+        let edited = self.edit_settings(|config| {
+            *config = crate::computers::sharing::keep_edits_since(base, config, next);
+            Ok(())
+        });
+        let Ok(edited) = edited else {
+            return false;
+        };
+        if edited.after == edited.before {
             return true;
         }
-        if *base != *config {
+        if *base != edited.before {
             info!("sharing: kept the edits made here meanwhile");
         }
-        if let Some(path) = &self.config_path {
-            if let Err(e) = next.save(path) {
-                warn!("sharing: can't save {}: {e}", path.display());
-                return false;
-            }
-        }
-        let before = std::mem::replace(&mut *config, next).settings.roaming;
-        self.player_rules_changed(&config);
-        drop(config);
         info!("sharing: settings changed on another computer");
         self.presentation_changed();
         self.handoff_choices_changed();
-        if before != self.config().settings.roaming {
-            self.roaming_changed(&before);
+        let before = &edited.before.settings.roaming;
+        if *before != edited.after.settings.roaming {
+            self.roaming_changed(before);
         }
         true
     }
@@ -372,17 +369,11 @@ impl Shared {
     pub fn remove_server(&self, id: &str, lost: bool) -> Result<Value, Refused> {
         match self.computers.remove_member(id, lost) {
             Some(Removed::Joined(id)) => {
-                let mut config = self.config();
-                let mut next = config.clone();
-                if next.forget_computer(&id) {
-                    if let Some(path) = &self.config_path {
-                        if let Err(e) = next.save(path) {
-                            warn!("window: can't save the settings: {e}");
-                        }
-                    }
-                    *config = next;
-                }
-                drop(config);
+                // Even if it can't be saved: it's gone from the cluster, so
+                // nothing may still play there.
+                self.edit_settings_anyway(|c| {
+                    c.forget_computer(&id);
+                });
                 self.presentation_changed();
                 Ok(json!({ "removed": id }))
             }

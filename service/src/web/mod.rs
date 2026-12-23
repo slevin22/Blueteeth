@@ -13,6 +13,7 @@
 //! - [`signal`]: each device's signal over the last ten minutes.
 //! - [`pairing`]: pairing from the window, forgetting, bond sync and node
 //!   settings.
+//! - [`edit`]: changing the settings and saving them.
 //! - [`cluster_pairing`]: looking and pairing over every server of a cluster.
 //! - [`identity`]: the shared Bluetooth identity, copied to every node.
 //! - [`rooms`]: choosing which node a device connects through, by signal.
@@ -56,6 +57,7 @@ pub mod cluster_pairing;
 pub mod computers;
 pub mod devtools;
 pub mod diagnostics;
+pub mod edit;
 pub mod fitted_light;
 pub mod front;
 pub mod http;
@@ -82,7 +84,7 @@ pub mod tools;
 use boards::Boards;
 use logs::LogRing;
 use model::{address_text, Link, Model};
-use pairing::Radio;
+use pairing::{Radio, Refused};
 use settings::Config;
 
 // =============================================================================
@@ -330,28 +332,16 @@ impl Shared {
     /// The answer: `{"device", "applies"}`.
     ///
     /// # Errors
-    /// The HTTP status and why: 400 for a setting refused, 500 if the
-    /// settings can't be saved.
+    /// [`Refused`]: 400 for a setting refused, 500 if the settings can't be
+    /// saved.
     pub fn patch_device(
         &self,
         address: &str,
         patch: &serde_json::Value,
         who: &str,
-    ) -> Result<serde_json::Value, (u16, String)> {
-        let mut config = self.config();
-        let mut next = config.clone();
-        let applies = match next.patch_device(address, patch) {
-            Ok((_, applies)) => applies,
-            Err(e) => return Err((400, e.to_string())),
-        };
-        if let Some(path) = &self.config_path {
-            if let Err(e) = next.save(path) {
-                log::warn!("{who}: can't save {}: {e}", path.display());
-                return Err((500, format!("couldn't save the settings: {e}")));
-            }
-        }
-        *config = next;
-        self.player_rules_changed(&config);
+    ) -> Result<serde_json::Value, Refused> {
+        let edited = self.edit_settings(|c| c.patch_device(address, patch))?;
+        let (_, applies) = edited.value;
         let keys: Vec<&str> = patch
             .as_object()
             .map(|o| o.keys().map(String::as_str).collect())
@@ -361,8 +351,7 @@ impl Shared {
         self.presentation_changed();
         let device =
             self.model()
-                .device_json_by_address(address, &config, std::time::Instant::now());
-        drop(config);
+                .device_json_by_address(address, &edited.after, std::time::Instant::now());
         if patch.get("handoff").is_some() {
             // Its own choice for moving mid-session goes to the nodes.
             self.handoff_choices_changed();
@@ -648,6 +637,27 @@ impl Shared {
         };
         model.bluetooth_asked(serial, enabled);
         outputs.send(Message::BluetoothSet { enabled }).is_ok()
+    }
+
+    /// Keeps the owner's wish for a node's Bluetooth, and sends it at once if
+    /// the node is connected; otherwise it's applied when it connects.
+    /// Whether it was sent.
+    ///
+    /// # Errors
+    /// [`Refused`]: 409 for a node that can't turn it off, 500 if the settings
+    /// can't be saved.
+    pub fn set_node_bluetooth(&self, serial: &str, enabled: bool) -> Result<bool, Refused> {
+        if !enabled && self.model().bluetooth_supported(serial) == Some(false) {
+            return Err(Refused {
+                status: 409,
+                text: "Needs node firmware 0.9.2 — update it from the Firmware page".into(),
+            });
+        }
+        self.edit_settings(|c| {
+            c.set_node_bluetooth(serial, enabled);
+            Ok(())
+        })?;
+        Ok(self.send_bluetooth(serial, enabled))
     }
 
     /// A node sent its `BLUETOOTH_STATE`: notes it, and returns the

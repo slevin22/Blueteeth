@@ -409,22 +409,7 @@ impl Actions for Shared {
             )
             .map(|()| format!("Bluetooth {}", if on { "on" } else { "off" }));
         }
-        // As `Window::set_node_bluetooth`: refused for a node that can't
-        // turn it off; the wish is saved, then sent now or at connect.
-        if !on && self.model().bluetooth_supported(serial) == Some(false) {
-            return Err("Needs node firmware 0.9.2 — update it from the Firmware page".into());
-        }
-        {
-            let mut config = self.config();
-            let mut next = config.clone();
-            next.set_node_bluetooth(serial, on);
-            if let Some(path) = &self.config_path {
-                next.save(path)
-                    .map_err(|e| format!("couldn't save the settings: {e}"))?;
-            }
-            *config = next;
-        }
-        let sent = self.send_bluetooth(serial, on);
+        let sent = self.set_node_bluetooth(serial, on).map_err(refusal)?;
         Ok(format!(
             "Bluetooth {}{}",
             if on { "on" } else { "off" },
@@ -530,7 +515,7 @@ impl Actions for Shared {
     fn patch_device(&self, address: &str, patch: &Value) -> Result<String, String> {
         Shared::patch_device(self, address, patch, "mqtt")
             .map(|_| "Changed".to_owned())
-            .map_err(|(_, why)| why)
+            .map_err(refusal)
     }
 
     fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {

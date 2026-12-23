@@ -54,7 +54,6 @@ use super::ldap;
 use super::logs::line_json;
 use super::oidc;
 use super::pairing::{NodeChange, Refused};
-use super::settings::Config;
 use super::time::rfc3339;
 use super::token;
 use super::tools;
@@ -1447,10 +1446,7 @@ impl Window {
             Ok(patch) => patch,
             Err(answer) => return answer,
         };
-        match self.shared.patch_device(address, &patch, "window") {
-            Ok(answer) => ok(&answer),
-            Err((status, why)) => error(status, &why),
-        }
+        refusable(self.shared.patch_device(address, &patch, "window"), 200)
     }
 
     fn patch_settings(&self, body: &[u8], asker: &Asker) -> Answer {
@@ -1461,25 +1457,17 @@ impl Window {
         if matches!(asker, Asker::Lan(_)) && lan::local_settings(&patch) {
             return error(403, lan::ONLY_HERE);
         }
-        let mut config = self.shared.config();
-        let mut next = config.clone();
-        let applies = match next.patch_settings(&patch) {
-            Ok(applies) => applies,
-            Err(e) => return error(400, &e.to_string()),
+        let edited = match self.shared.edit_settings(|c| c.patch_settings(&patch)) {
+            Ok(edited) => edited,
+            Err(e) => return refusable(Err(e.into()), 200),
         };
-        if let Err(answer) = self.save(&next) {
-            return answer;
-        }
-        let before = std::mem::replace(&mut *config, next).settings.roaming;
-        self.shared.player_rules_changed(&config);
         info!("window: settings changed ({})", keys(&patch));
         self.shared.presentation_changed();
-        let answer = json!({ "settings": config.settings, "applies": applies });
-        drop(config);
-        if before != self.shared.config().settings.roaming {
-            self.shared.roaming_changed(&before);
+        let before = &edited.before.settings.roaming;
+        if *before != edited.after.settings.roaming {
+            self.shared.roaming_changed(before);
         }
-        ok(&answer)
+        ok(&json!({ "settings": edited.after.settings, "applies": edited.value }))
     }
 
     /// Checks the network and password, and sends them to the node. The
@@ -1558,22 +1546,10 @@ impl Window {
         let Ok(switch) = serde_json::from_slice::<Switch>(body) else {
             return error(400, "send {\"enabled\": true} or {\"enabled\": false}");
         };
-        if !switch.enabled && self.shared.model().bluetooth_supported(serial) == Some(false) {
-            return error(
-                409,
-                "Needs node firmware 0.9.2 — update it from the Firmware page",
-            );
-        }
-        {
-            let mut config = self.shared.config();
-            let mut next = config.clone();
-            next.set_node_bluetooth(serial, switch.enabled);
-            if let Err(answer) = self.save(&next) {
-                return answer;
-            }
-            *config = next;
-        }
-        let sent = self.shared.send_bluetooth(serial, switch.enabled);
+        let sent = match self.shared.set_node_bluetooth(serial, switch.enabled) {
+            Ok(sent) => sent,
+            Err(refused) => return refusable(Err(refused), 200),
+        };
         info!(
             "window: node {serial}: Bluetooth {}{}",
             if switch.enabled { "on" } else { "off" },
@@ -1737,17 +1713,6 @@ impl Window {
             }
             Err(e) => error(409, &e.to_string()),
         }
-    }
-
-    /// Saves the settings; nothing changes if that fails.
-    fn save(&self, config: &Config) -> Result<(), Answer> {
-        let Some(path) = &self.shared.config_path else {
-            return Ok(());
-        };
-        config.save(path).map_err(|e| {
-            warn!("window: can't save {}: {e}", path.display());
-            error(500, &format!("couldn't save the settings: {e}"))
-        })
     }
 }
 
@@ -2187,6 +2152,7 @@ mod tests {
         }
     }
     use crate::web::logs::LogRing;
+    use crate::web::settings::Config;
     use std::io::BufRead;
     use std::net::TcpStream;
 

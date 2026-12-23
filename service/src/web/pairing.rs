@@ -1691,18 +1691,19 @@ impl Shared {
         if !software {
             return;
         }
-        let mut config = self.config();
-        if config.node_name(serial).is_some() {
+        if self.config().node_name(serial).is_some() {
             return;
         }
-        let name = config.free_node_name(&crate::computers::host_name());
-        config.set_node_name(serial, Some(&name));
-        if let Some(path) = &self.config_path {
-            if let Err(e) = config.save(path) {
-                warn!("can't save {}: {e}", path.display());
+        // Even if it can't be saved: this is asked again and again while the
+        // node is connected, and it must not try, and fail, each time.
+        let host = crate::computers::host_name();
+        self.edit_settings_anyway(|c| {
+            if c.node_name(serial).is_none() {
+                let name = c.free_node_name(&host);
+                c.set_node_name(serial, Some(&name));
             }
-        }
-        drop(config);
+        });
+        let name = self.config().node_name(serial).unwrap_or_default();
         info!("node {serial}: named {name}, after this PC");
         self.room_name_listed(serial);
     }
@@ -1935,18 +1936,12 @@ impl Shared {
                     .filter(|n| !n.is_empty() && *n != text)
                     .or_else(|| model.remembered.get(&text).cloned())
             };
-            let mut config = self.config();
-            let mut next = config.clone();
-            if next.forget_device(&text, completely, own_name.as_deref()) {
-                let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
-                match saved {
-                    Ok(()) => {
-                        *config = next;
-                        self.player_rules_changed(&config); // its pin is gone
-                    }
-                    Err(e) => warn!("window: can't save the settings: {e}"),
-                }
-            }
+            // Left as they were if they can't be saved, and logged: the
+            // pairing is gone either way.
+            let _ = self.edit_settings(|c| {
+                c.forget_device(&text, completely, own_name.as_deref());
+                Ok(())
+            });
         }
         if completely {
             self.forget_device_name(&text);
@@ -1966,46 +1961,22 @@ impl Shared {
     /// back.
     fn restore_after_pairing(&self, address: &Address) {
         let text = address_text(address);
-        let mut config = self.config();
-        if !config.forgotten.contains_key(&text) {
-            return;
-        }
-        let mut next = config.clone();
-        next.restore_device(&text);
-        let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
-        match saved {
-            Ok(()) => {
-                *config = next;
-                self.player_rules_changed(&config);
-                info!("window: {text} paired again: its settings are back");
-            }
-            Err(e) => warn!("window: can't save the settings: {e}"),
+        let edited = self.edit_settings(|c| Ok(c.restore_device(&text)));
+        if edited.is_ok_and(|e| e.value) {
+            info!("window: {text} paired again: its settings are back");
         }
     }
 
     /// The settings kept for forgotten devices: removed for `address`.
     /// Returns whether there were any.
     pub fn drop_forgotten_settings(&self, address: &str) -> bool {
-        let mut config = self.config();
-        if !config.forgotten.contains_key(address) {
-            return false;
+        let edited = self.edit_settings(|c| Ok(c.forgotten.remove(address).is_some()));
+        let removed = edited.is_ok_and(|e| e.value);
+        if removed {
+            self.forget_device_name(address);
+            info!("window: kept settings of forgotten {address} removed");
         }
-        let mut next = config.clone();
-        next.forgotten.remove(address);
-        let saved = self.config_path.as_ref().map_or(Ok(()), |p| next.save(p));
-        match saved {
-            Ok(()) => {
-                *config = next;
-                drop(config);
-                self.forget_device_name(address);
-                info!("window: kept settings of forgotten {address} removed");
-                true
-            }
-            Err(e) => {
-                warn!("window: can't save the settings: {e}");
-                false
-            }
-        }
+        removed
     }
 
     /// Each node's signal correction, dB.
@@ -2125,22 +2096,18 @@ impl Shared {
             }
         }
         if change.name.is_some() || change.signal_offset_db.is_some() || change.home.is_some() {
-            let mut config = self.config();
-            let mut next = config.clone();
-            if let Some(name) = &change.name {
-                next.set_node_name(serial, name.as_deref());
-            }
-            if let Some(offset) = change.signal_offset_db {
-                next.set_node_signal_offset(serial, offset);
-            }
-            if let Some(home) = &change.home {
-                next.set_node_home(serial, home.as_deref());
-            }
-            if let Some(path) = &self.config_path {
-                next.save(path)
-                    .map_err(|e| refused(500, format!("couldn't save the settings: {e}")))?;
-            }
-            *config = next;
+            self.edit_settings(|c| {
+                if let Some(name) = &change.name {
+                    c.set_node_name(serial, name.as_deref());
+                }
+                if let Some(offset) = change.signal_offset_db {
+                    c.set_node_signal_offset(serial, offset);
+                }
+                if let Some(home) = &change.home {
+                    c.set_node_home(serial, home.as_deref());
+                }
+                Ok(())
+            })?;
         }
         if change.name.is_some() {
             self.room_name_listed(serial);

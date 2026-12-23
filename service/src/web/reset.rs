@@ -15,7 +15,7 @@
 // Imports
 // =============================================================================
 
-use log::{info, warn};
+use log::info;
 use serde_json::{json, Value};
 
 use super::pairing::Refused;
@@ -35,34 +35,22 @@ impl Shared {
     /// # Errors
     /// [`Refused`] (500) if the file can't be written; nothing changes then.
     pub fn reset_settings(&self) -> Result<Value, Refused> {
-        let mut config = self.config();
-        let next = Config::default();
-        if let Some(path) = &self.config_path {
-            next.save(path).map_err(|e| {
-                warn!("window: can't save {}: {e}", path.display());
-                Refused {
-                    status: 500,
-                    text: format!("Couldn't save the settings: {e}"),
-                }
-            })?;
-        }
-        let restart = restart_needed(&config, &next);
-        let devices = config.devices.len();
-        let nodes = config.nodes.len();
-        let before = std::mem::replace(&mut *config, next).settings.roaming;
-        self.player_rules_changed(&config);
+        let edited = self.edit_settings(|c| {
+            *c = Config::default();
+            Ok(())
+        })?;
+        let (old, new) = (&edited.before, &edited.after);
+        let (devices, nodes) = (old.devices.len(), old.nodes.len());
         info!(
             "window: settings reset to defaults ({devices} device(s) and {nodes} node(s) had their own); pairings, node keys and Wi-Fi setups kept"
         );
-        let answer = json!({ "settings": config.settings, "restart": restart });
-        let changed = before != config.settings.roaming;
-        drop(config);
         self.presentation_changed();
-        if changed {
+        let before = &old.settings.roaming;
+        if *before != new.settings.roaming {
             // As a settings change does: nodes on 0.11 get the room settings.
-            self.roaming_changed(&before);
+            self.roaming_changed(before);
         }
-        Ok(answer)
+        Ok(json!({ "settings": new.settings, "restart": restart_needed(old, new) }))
     }
 }
 
