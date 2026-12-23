@@ -129,7 +129,9 @@ static uint32_t                               pc_poll_count;
 static const char                            *pc_adapter_path;
 static bool                                   pc_tunnel;       // the tunnel to the service runs on standard input and output
 static bool                                   pc_logging;      // the text goes to the --log file
+#if BLUETEETH_USB_LINK
 static bool                                   pc_link_started;
+#endif
 static int                                  pc_exit_code = PC_EXIT_OK;
 
 // =============================================================================
