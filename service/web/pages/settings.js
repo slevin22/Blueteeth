@@ -140,6 +140,18 @@ function accessRows(o, p) {
   ];
 }
 
+// Accounts and groups typed with commas between them. A directory name (cn=family,ou=groups,dc=example,dc=com) has
+// commas of its own: after a piece with an =, pieces like ou=groups belong to it. "\," is a comma in a name.
+export function splitNames(text) {
+  const out = [];
+  for (const piece of text.match(/(?:\\.|[^,\\])+/g) || []) {
+    const last = out.length - 1;
+    if (last >= 0 && out[last].includes('=') && /^\s*[a-z][a-z0-9.-]*\s*=/i.test(piece)) out[last] += ',' + piece.trim();
+    else if (piece.trim()) out.push(piece.trim());
+  }
+  return out;
+}
+
 // LDAP (docs/sign-in.md): a user name and password form on the sign-in page, checked against a directory over LDAPS.
 function ldapRows(o, p) {
   const text = (key, id, label, hint, check, why, mono = true) => row({ label, forId: id, hint,
@@ -153,15 +165,15 @@ function ldapRows(o, p) {
     text('user_dn', 'l-dn', 'Sign in as', 'With {user} for the typed name: uid={user},ou=people,dc=example,dc=com, or {user}@example.com for Active Directory.', (x) => x === '' || x.split('{user}').length === 2, 'Put {user} in it once.'),
     text('search_base', 'l-base', 'Where users are', 'Only for {user}@domain with groups below: where to look the user up, such as dc=example,dc=com.', () => true, ''),
     text('ca_file', 'l-ca', 'CA file', 'A PEM file of the CA that signed the directory’s certificate, on each server. Empty: the system’s trusted certificates.', () => true, ''),
-    row({ label: 'Who may sign in', forId: 'l-allow', hint: 'User names and groups as group:name (its common name, read from memberOf), separated by commas. Nobody else gets in; empty lets nobody in.',
-      control: field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) }),
+    row({ label: 'Who may sign in', forId: 'l-allow', hint: 'User names and groups as group:name (its common name or its whole DN, read from memberOf), separated by commas. Nobody else gets in; empty lets nobody in.',
+      control: field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: splitNames(v) }) }) }),
   ];
 }
 
 // Roles (docs/sign-in.md "Roles"): who of those signed in with an account may change what.
 function roleRows(o, p) {
   const list = (key, id, label, hint) => row({ label, forId: id, hint,
-    control: field({ id, value: (o[key] || []).join(', '), label, width: 300, onCommit: (v) => p({ [key]: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) });
+    control: field({ id, value: (o[key] || []).join(', '), label, width: 300, onCommit: (v) => p({ [key]: splitNames(v) }) }) });
   const none = !(o.admins || []).length && !(o.operators || []).length;
   return [
     h('h3', { class: 'h3' }, 'Roles'),
