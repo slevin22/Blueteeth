@@ -893,6 +893,41 @@ static void taken_frames_are_wiped(void)
     CHECK(memcmp(reader.buffer, zeros, sizeof zeros) == 0);
 }
 
+static int  fed_count;
+static bool fed_in_order;
+
+static void on_fed_frame(const tunnel_frame_t *frame)
+{
+    fed_in_order = fed_in_order && frame->type == TUNNEL_TYPE_PING && frame->length == 4 &&
+                   frame->seq == fed_count;
+    fed_count++;
+}
+
+// More than the reader holds at once, in pieces of several sizes, with junk
+// in front.
+static void every_frame_in_the_fed_bytes_is_taken_in_order(void)
+{
+    enum { PINGS = 3 * TUNNEL_MAX_FRAME / (TUNNEL_OVERHEAD + 4) };
+    static uint8_t         stream[5 + PINGS * (TUNNEL_OVERHEAD + 4)];
+    static tunnel_reader_t reader;
+    static const size_t    PIECES[] = {1, 7, 64, 1000, sizeof stream};
+    memset(stream, TUNNEL_MAGIC_0, 5);
+    size_t length = 5 + ping_stream(stream + 5, sizeof stream - 5, PINGS);
+    CHECK(length > 2 * sizeof reader.buffer);
+    for (size_t i = 0; i < sizeof PIECES / sizeof PIECES[0]; i++) {
+        tunnel_reader_init(&reader);
+        fed_count    = 0;
+        fed_in_order = true;
+        for (size_t at = 0; at < length; at += PIECES[i]) {
+            size_t left = length - at;
+            tunnel_reader_feed(&reader, &stream[at], left < PIECES[i] ? left : PIECES[i],
+                               &on_fed_frame);
+        }
+        CHECK(fed_count == PINGS && fed_in_order);
+        CHECK(tunnel_reader_waiting(&reader) == 0);
+    }
+}
+
 int main(void)
 {
     load_vectors();
@@ -909,6 +944,7 @@ int main(void)
     RUN_TEST(every_frame_behind_a_damaged_length_is_found);
     RUN_TEST(giving_up_finds_the_frames_behind);
     RUN_TEST(taken_frames_are_wiped);
+    RUN_TEST(every_frame_in_the_fed_bytes_is_taken_in_order);
     RUN_TEST(node_messages_encode_to_the_vectors);
     RUN_TEST(received_messages_decode_from_the_vectors);
     RUN_TEST(short_payloads_are_refused);

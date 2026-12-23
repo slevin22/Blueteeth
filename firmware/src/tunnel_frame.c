@@ -171,6 +171,25 @@ bool tunnel_reader_next(tunnel_reader_t *reader, tunnel_frame_t *frame)
     }
 }
 
+void tunnel_reader_feed(tunnel_reader_t *reader, const uint8_t *data, size_t length,
+                        void (*take)(const tunnel_frame_t *frame))
+{
+    size_t offset = 0;
+    while (offset < length) {
+        size_t taken = tunnel_reader_add(reader, &data[offset], length - offset);
+        offset += taken;
+        bool           found = false;
+        tunnel_frame_t frame;
+        while (tunnel_reader_next(reader, &frame)) {
+            found = true;
+            take(&frame);
+        }
+        if (taken == 0 && !found) {
+            break; // can't happen (see tunnel_reader_add); never spin
+        }
+    }
+}
+
 size_t tunnel_reader_waiting(const tunnel_reader_t *reader)
 {
     return reader->used - reader->returned;

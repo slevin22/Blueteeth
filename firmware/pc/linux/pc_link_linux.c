@@ -129,6 +129,16 @@ static void pc_link_on_room(btstack_data_source_t *source, btstack_data_source_c
     pc_link_flush();
 }
 
+static void pc_link_on_frame(const tunnel_frame_t *frame)
+{
+    if (pc_link_ignored) {
+        return;
+    }
+    pc_link_active        = true;
+    pc_link_last_frame_ms = btstack_run_loop_get_time_ms();
+    tunnel_node_on_frame(frame);
+}
+
 static void pc_link_on_input(btstack_data_source_t *source, btstack_data_source_callback_type_t type)
 {
     (void)source;
@@ -142,27 +152,8 @@ static void pc_link_on_input(btstack_data_source_t *source, btstack_data_source_
         pc_link_close();
         return;
     }
-    size_t length = (size_t)got;
-    size_t offset = 0;
-    pc_link_bytes_in += (uint32_t)length;
-    while (offset < length) {
-        size_t taken = tunnel_reader_add(&pc_link_reader, &chunk[offset], length - offset);
-        offset += taken;
-        bool           found = false;
-        tunnel_frame_t frame;
-        while (tunnel_reader_next(&pc_link_reader, &frame)) {
-            found = true;
-            if (pc_link_ignored) {
-                continue;
-            }
-            pc_link_active        = true;
-            pc_link_last_frame_ms = btstack_run_loop_get_time_ms();
-            tunnel_node_on_frame(&frame);
-        }
-        if (taken == 0 && !found) {
-            break; // can't happen (see tunnel_reader_add); never spin
-        }
-    }
+    pc_link_bytes_in += (uint32_t)got;
+    tunnel_reader_feed(&pc_link_reader, chunk, (size_t)got, &pc_link_on_frame);
 }
 
 // =============================================================================

@@ -111,6 +111,16 @@ static DWORD WINAPI pc_link_writer_thread(LPVOID unused)
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
 
+static void pc_link_on_frame(const tunnel_frame_t *frame)
+{
+    if (pc_link_ignored) {
+        return;
+    }
+    pc_link_active        = true;
+    pc_link_last_frame_ms = btstack_run_loop_get_time_ms();
+    tunnel_node_on_frame(frame);
+}
+
 static void pc_link_process(btstack_data_source_t *source, btstack_data_source_callback_type_t type)
 {
     (void)source;
@@ -118,25 +128,7 @@ static void pc_link_process(btstack_data_source_t *source, btstack_data_source_c
     size_t length = pc_link_chunk_length;
     pc_link_chunk_length = 0;
     pc_link_bytes_in += (uint32_t)length;
-    size_t offset = 0;
-    while (offset < length) {
-        size_t taken = tunnel_reader_add(&pc_link_reader, &pc_link_chunk[offset], length - offset);
-        offset += taken;
-        bool           found = false;
-        tunnel_frame_t frame;
-        while (tunnel_reader_next(&pc_link_reader, &frame)) {
-            found = true;
-            if (pc_link_ignored) {
-                continue;
-            }
-            pc_link_active        = true;
-            pc_link_last_frame_ms = btstack_run_loop_get_time_ms();
-            tunnel_node_on_frame(&frame);
-        }
-        if (taken == 0 && !found) {
-            break; // can't happen (see tunnel_reader_add); never spin
-        }
-    }
+    tunnel_reader_feed(&pc_link_reader, pc_link_chunk, length, &pc_link_on_frame);
     if (pc_link_closed) {
         if (pc_link_on_closed != NULL) {
             void (*handler)(void) = pc_link_on_closed;

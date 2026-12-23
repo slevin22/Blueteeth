@@ -70,6 +70,11 @@ size_t tunnel_reader_add(tunnel_reader_t *reader, const uint8_t *data, size_t le
 // into the reader and stays valid until the next call to either function.
 bool tunnel_reader_next(tunnel_reader_t *reader, tunnel_frame_t *frame);
 
+// Both of the above in turn for all of `data`: calls `take` with each frame it
+// completes, in order.
+void tunnel_reader_feed(tunnel_reader_t *reader, const uint8_t *data, size_t length,
+                        void (*take)(const tunnel_frame_t *frame));
+
 // How many bytes it holds that aren't part of a frame it returned.
 size_t tunnel_reader_waiting(const tunnel_reader_t *reader);
 

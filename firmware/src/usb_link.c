@@ -96,6 +96,16 @@ static void usb_link_drain(void)
     tud_vendor_n_write_flush(USB_LINK_TUNNEL);
 }
 
+static void usb_link_on_frame(const tunnel_frame_t *frame)
+{
+    if (usb_link_ignored) {
+        return;
+    }
+    usb_link_active        = true;
+    usb_link_last_frame_ms = to_ms_since_boot(get_absolute_time());
+    tunnel_node_on_frame(frame);
+}
+
 // Hands received bytes to the frame reader, and frames to tunnel_node.
 static void usb_link_receive(void)
 {
@@ -103,25 +113,7 @@ static void usb_link_receive(void)
     while (tud_vendor_n_available(USB_LINK_TUNNEL) > 0) {
         uint32_t count = tud_vendor_n_read(USB_LINK_TUNNEL, buffer, sizeof buffer);
         usb_link_bytes_in += count;
-        size_t offset = 0;
-        while (offset < count) {
-            size_t taken = tunnel_reader_add(&usb_link_reader, &buffer[offset], count - offset);
-            offset += taken;
-            bool           found = false;
-            tunnel_frame_t frame;
-            while (tunnel_reader_next(&usb_link_reader, &frame)) {
-                found = true;
-                if (usb_link_ignored) {
-                    continue;
-                }
-                usb_link_active        = true;
-                usb_link_last_frame_ms = to_ms_since_boot(get_absolute_time());
-                tunnel_node_on_frame(&frame);
-            }
-            if (taken == 0 && !found) {
-                break; // can't happen (see tunnel_reader_add); never spin
-            }
-        }
+        tunnel_reader_feed(&usb_link_reader, buffer, count, &usb_link_on_frame);
     }
 }
 
