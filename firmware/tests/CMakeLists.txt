@@ -127,6 +127,19 @@ target_compile_definitions(test_node_page PRIVATE _CRT_SECURE_NO_WARNINGS
     BLUETEETH_VERSION_MAJOR=0 BLUETEETH_VERSION_MINOR=0 BLUETEETH_VERSION_PATCH=0)
 add_test(NAME node_page COMMAND test_node_page)
 
+# How the PC node finds its adapter, on a made-up /sys.
+if(CMAKE_SYSTEM_NAME STREQUAL Linux)
+    add_executable(test_pc_adapter test_pc_adapter.c
+        ${FIRMWARE_SRC}/../pc/linux/pc_adapter_linux.c)
+    set_source_files_properties(${FIRMWARE_SRC}/../pc/linux/pc_adapter_linux.c PROPERTIES
+        COMPILE_DEFINITIONS "opendir=test_opendir;_GNU_SOURCE")
+    target_include_directories(test_pc_adapter PRIVATE ${FIRMWARE_SRC}/../pc
+        ${CMAKE_CURRENT_LIST_DIR})
+    target_compile_options(test_pc_adapter PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_pc_adapter PRIVATE PC_ADAPTER_SYSFS="devices")
+    add_test(NAME pc_adapter COMMAND test_pc_adapter WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
+
 # fw_sign and net_kx against the shared vectors, with the Pico SDK's mbedtls
 # built for the host under the firmware's own mbedtls_config.h.
 if(NOT BLUETEETH_MBEDTLS_PATH)

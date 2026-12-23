@@ -28,7 +28,9 @@
 // Constants
 // =============================================================================
 
-#define PC_ADAPTER_SYSFS     "/sys/bus/usb/devices"
+#ifndef PC_ADAPTER_SYSFS // the test has its own
+#define PC_ADAPTER_SYSFS "/sys/bus/usb/devices"
+#endif
 #define PC_ADAPTER_TEXT_MAX  128
 #define PC_ADAPTER_SYSFS_MAX 512 // PC_ADAPTER_SYSFS, a name (at most 255) and a file
 
@@ -37,6 +39,7 @@
 // =============================================================================
 
 typedef struct {
+    char     name[64]; // what sysfs calls it, such as "1-2.3"
     char     path[PC_ADAPTER_PATH_MAX];
     char     product[PC_ADAPTER_TEXT_MAX]; // the name the adapter gives itself
     char     driver[PC_ADAPTER_TEXT_MAX];  // the driver of its Bluetooth interface; "" for none
@@ -50,6 +53,7 @@ typedef struct {
 // =============================================================================
 
 static char pc_adapter_allowed_path[PC_ADAPTER_PATH_MAX];
+static char pc_adapter_last_name[64]; // where pc_adapter_check last found its adapter
 
 // =============================================================================
 // Helpers
@@ -108,10 +112,11 @@ static bool pc_adapter_controller(const char *name, char *controller, size_t con
 static bool pc_adapter_describe(const char *name, pc_adapter_found_t *found)
 {
     const char *ports = strchr(name, '-');
-    if (ports == NULL || strchr(name, ':') != NULL || strlen(name) >= 64) {
+    if (ports == NULL || strchr(name, ':') != NULL || strlen(name) >= sizeof found->name) {
         return false; // a root hub, or an interface of a device
     }
     memset(found, 0, sizeof *found);
+    snprintf(found->name, sizeof found->name, "%s", name);
     found->vendor_id  = pc_adapter_read_hex(name, "idVendor");
     found->product_id = pc_adapter_read_hex(name, "idProduct");
     char controller[PC_ADAPTER_TEXT_MAX];
@@ -169,6 +174,7 @@ static bool pc_adapter_check_one(const pc_adapter_found_t *found, void *context)
     if (strcasecmp(found->path, wanted->path) != 0) {
         return true;
     }
+    snprintf(pc_adapter_last_name, sizeof pc_adapter_last_name, "%s", found->name);
     if (!pc_adapter_model_is_supported(found->vendor_id, found->product_id)) {
         wanted->status = PC_ADAPTER_WRONG_MODEL;
     } else if (access(found->node, R_OK | W_OK) != 0) {
@@ -247,6 +253,12 @@ pc_adapter_status_t pc_adapter_check(const char *path)
 
 bool pc_adapter_present(const char *path)
 {
+    // Asked every few seconds: first where it was last time, and only if it
+    // isn't there (gone, or the bus has another number) at every device.
+    pc_adapter_found_t found;
+    if (pc_adapter_describe(pc_adapter_last_name, &found) && strcasecmp(found.path, path) == 0) {
+        return true;
+    }
     return pc_adapter_check(path) != PC_ADAPTER_NOT_FOUND;
 }
 
