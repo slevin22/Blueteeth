@@ -99,8 +99,12 @@ static uint32_t             tunnel_node_errors_sent;
 // =============================================================================
 
 // Every frame takes a seq even if it's dropped, so the service sees the gap.
+// Before the service's first frame the node is silent (protocol/tunnel.md §3): nothing is made, so no seq is taken.
 static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
 {
+    if (tunnel_node_frames_received == 0) {
+        return;
+    }
     tunnel_frame_t frame = {
         .type      = type,
         .seq       = tunnel_node_seq++,
