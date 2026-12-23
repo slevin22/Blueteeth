@@ -78,6 +78,15 @@ pub enum Side {
     Lan(IpAddr),
 }
 
+/// A stream whose reads can be given an end.
+pub trait Timed {
+    /// Reads from now on give up at `deadline` (`TimedOut`). A stream whose
+    /// read never waits longer than its own time limit needs nothing here.
+    fn read_until(&mut self, _deadline: Instant) {}
+}
+
+impl Timed for std::net::TcpStream {}
+
 /// A connection: the stream and what was read past the last request.
 pub struct Conn<S> {
     /// The stream.
@@ -119,7 +128,7 @@ impl<S> Conn<S> {
 ///
 /// # Errors
 /// If an answer can't be written.
-pub fn requests<S: Read + Write>(
+pub fn requests<S: Read + Write + Timed>(
     window: &Window,
     conn: &mut Conn<S>,
     side: Side,
@@ -224,11 +233,12 @@ pub fn error(status: u16, text: &str) -> Answer {
 // Helpers
 // =============================================================================
 
-impl<S: Read> Conn<S> {
+impl<S: Read + Timed> Conn<S> {
     /// Reads more into the buffer, waiting until `deadline`. `Gone` at the
     /// deadline, at the end of the stream or when the listener stops.
     fn fill(&mut self, deadline: Instant, stop: &AtomicBool) -> Result<(), ReadError> {
         let mut chunk = [0u8; 4096];
+        self.stream.read_until(deadline);
         loop {
             if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
                 return Err(ReadError::Gone);

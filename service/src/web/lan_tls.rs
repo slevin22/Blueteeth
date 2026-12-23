@@ -20,7 +20,7 @@
 // Imports
 // =============================================================================
 
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -30,7 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{info, warn};
 use rustls::{ServerConnection, StreamOwned};
 
-use super::front::{self, error, write_answer, Conn, Side, LIMITS, TICK};
+use super::front::{self, error, write_answer, Conn, Limits, Side, Timed, LIMITS, TICK};
 use super::http::{stream_events, Slot, Window};
 use super::lan::Status;
 use super::lan_cert;
@@ -48,6 +48,43 @@ const CHECK: Duration = Duration::from_secs(1);
 /// How often the addresses are looked at while listening, and a failed
 /// start is tried again.
 const ADDRESSES: Duration = Duration::from_secs(30);
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// The socket under TLS. One read through rustls takes as many from here as
+/// a whole handshake or record needs, however slowly they come, so the time
+/// limit [`front`] sets is kept here too.
+struct Socket {
+    tcp: TcpStream,
+    until: Option<Instant>,
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.tcp.read(buf)
+    }
+}
+
+impl Timed for StreamOwned<ServerConnection, Socket> {
+    fn read_until(&mut self, deadline: Instant) {
+        self.sock.until = Some(deadline);
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
 
 // =============================================================================
 // Public API
@@ -242,7 +279,7 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
         let spawned = thread::Builder::new()
             .name("window lan request".into())
             .spawn(move || {
-                if let Err(e) = connection(&window, stream, peer.ip(), &tls, &stop) {
+                if let Err(e) = connection(&window, stream, peer.ip(), &tls, &stop, LIMITS) {
                     log::debug!("window: phones and tablets: {peer}: {e}");
                 }
                 drop(slot);
@@ -263,14 +300,15 @@ fn connection(
     peer: IpAddr,
     tls: &Arc<rustls::ServerConfig>,
     stop: &AtomicBool,
+    limits: Limits,
 ) -> io::Result<()> {
     tcp.set_nonblocking(false)?;
     tcp.set_read_timeout(Some(TICK))?;
-    tcp.set_write_timeout(Some(LIMITS.body))?;
+    tcp.set_write_timeout(Some(limits.body))?;
     tcp.set_nodelay(true)?;
     let session = ServerConnection::new(tls.clone()).map_err(io::Error::other)?;
-    let mut conn = Conn::new(StreamOwned::new(session, tcp));
-    match front::requests(window, &mut conn, Side::Lan(peer), stop, LIMITS)? {
+    let mut conn = Conn::new(StreamOwned::new(session, Socket { tcp, until: None }));
+    match front::requests(window, &mut conn, Side::Lan(peer), stop, limits)? {
         Some(asker) => {
             // An event stream: it has the connection until it ends.
             let Some(slot) = window.stream_slot() else {
@@ -281,7 +319,7 @@ fn connection(
                 )?;
                 return close(conn.stream);
             };
-            conn.stream.sock.set_read_timeout(None)?;
+            conn.stream.sock.tcp.set_read_timeout(None)?;
             stream_events(window, Box::new(conn.stream), &asker);
             drop(slot);
             Ok(())
@@ -291,7 +329,7 @@ fn connection(
 }
 
 /// Ends the TLS session cleanly.
-fn close(mut stream: StreamOwned<ServerConnection, TcpStream>) -> io::Result<()> {
+fn close(mut stream: StreamOwned<ServerConnection, Socket>) -> io::Result<()> {
     stream.conn.send_close_notify();
     stream.flush()
 }
@@ -304,7 +342,6 @@ fn close(mut stream: StreamOwned<ServerConnection, TcpStream>) -> io::Result<()>
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
 mod tests {
     use super::*;
-    use std::io::Read;
 
     #[test]
     fn only_local_peers_are_answered() {
@@ -345,6 +382,45 @@ mod tests {
         let mut out = Vec::new();
         let _ = stream.read_to_end(&mut out);
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_handshake_that_trickles_in_is_closed_at_the_limit() {
+        use crate::web::logs::LogRing;
+        use crate::web::settings::Config;
+        use crate::web::Shared;
+
+        let names = vec!["127.0.0.1".to_owned()];
+        let cert = lan_cert::Cert::generate(&names, SystemTime::now()).unwrap();
+        let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        let window = Window::new(Arc::new(shared), "token".into(), 47_800);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, peer) = listener.accept().unwrap();
+        // The start of a handshake record 8 KiB long, a byte at a time, well
+        // within each read's own time limit.
+        let trickle = thread::spawn(move || {
+            let head = [0x16, 3, 1, 0x20, 0x00, 1, 0, 0x1F, 0xFC];
+            for byte in head.into_iter().chain(std::iter::repeat(0)) {
+                if client.write_all(&[byte]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let limits = Limits {
+            head: Duration::from_secs(1),
+            ..LIMITS
+        };
+        let tls = cert.server_config().unwrap();
+        let (done, closed) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            let _ = connection(&window, server, peer.ip(), &tls, &stop, limits);
+            let _ = done.send(());
+        });
+        assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());
+        trickle.join().unwrap();
     }
 
     #[test]
