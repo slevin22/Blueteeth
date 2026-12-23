@@ -39,7 +39,7 @@ The ones marked "Not yet" are those Linux's own driver lists for this chip, so t
 3. Press **Use as a node**, then **Use it**.
 
 It then appears on the Nodes page like a node on USB, takes the shared address, and pairs and plays
-like any other node. The same place has **Stop**, **Restart**, **Stop using** and **Give back**.
+like any other node. It has the PC's name until you give it another. The same place has **Stop**, **Restart**, **Stop using** and **Give back**.
 
 **On Windows**, Blueteeth gives the adapter Windows' own WinUSB driver, signed with a certificate
 made on your PC. **Give back to Windows** removes both.

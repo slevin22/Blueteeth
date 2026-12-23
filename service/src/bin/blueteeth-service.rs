@@ -1782,6 +1782,7 @@ fn run_session(
         }
         if now >= next_ping {
             options.shared.identity_tick(now);
+            options.shared.name_software_node(node);
             cookie = cookie.wrapping_add(1);
             let _ = outputs.send(Message::Ping { cookie });
             next_ping = now + PING_INTERVAL;

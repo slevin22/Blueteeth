@@ -1524,6 +1524,37 @@ impl Shared {
         }
     }
 
+    /// Gives a software node with no name the name of the PC it runs on,
+    /// this one. Kept in the settings, so the cluster's other servers, which
+    /// can't tell where it runs, show it too. Called while the node is
+    /// connected, not only as it connects: joining a cluster replaces the
+    /// settings, and the owner can clear the name.
+    pub fn name_software_node(&self, serial: &str) {
+        let software = self.model().nodes.iter().any(|n| {
+            n.serial == serial
+                && n.board
+                    .as_ref()
+                    .is_some_and(|b| b.sdk == crate::firmware::SOFTWARE_BOARD)
+        });
+        if !software {
+            return;
+        }
+        let mut config = self.config();
+        if config.node_name(serial).is_some() {
+            return;
+        }
+        let name = config.free_node_name(&crate::computers::host_name());
+        config.set_node_name(serial, Some(&name));
+        if let Some(path) = &self.config_path {
+            if let Err(e) = config.save(path) {
+                warn!("can't save {}: {e}", path.display());
+            }
+        }
+        drop(config);
+        info!("node {serial}: named {name}, after this PC");
+        self.room_name_listed(serial);
+    }
+
     /// `UNKNOWN_DEVICE`: shown to the owner, or refused at once if the
     /// setting is `refuse` (the node hasn't had the change yet).
     fn unknown_device(&self, serial: &str, device: &UnknownDevice, now: Instant) {

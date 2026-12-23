@@ -983,6 +983,33 @@ mod tests {
     }
 
     #[test]
+    fn a_software_node_is_named_after_its_pc_unless_the_owner_named_it() {
+        let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        let host = crate::computers::host_name();
+        let board = |sdk: &str| model::NodeBoard {
+            sdk: sdk.into(),
+            updates: false,
+        };
+        for (serial, sdk) in [("S1", "pc"), ("S2", "pc"), ("S3", "pc"), ("P1", "pico_w")] {
+            shared.model().node_board(serial, board(sdk));
+        }
+        shared.config().set_node_name("S3", Some("Den"));
+        for serial in ["S1", "S2", "S3", "P1", "unheard"] {
+            shared.name_software_node(serial);
+        }
+        assert_eq!(shared.config().node_name("S1"), Some(host.clone()));
+        assert_eq!(shared.config().node_name("S2"), Some(format!("{host} 2")));
+        assert_eq!(shared.config().node_name("S3").as_deref(), Some("Den"));
+        assert_eq!(shared.config().node_name("P1"), None, "not a software node");
+        assert_eq!(shared.config().node_name("unheard"), None);
+
+        // The owner clears a name: back to the PC's.
+        shared.config().set_node_name("S3", None);
+        shared.name_software_node("S3");
+        assert_eq!(shared.config().node_name("S3"), Some(format!("{host} 3")));
+    }
+
+    #[test]
     fn choices_combine_cli_settings_and_device() {
         let dev = DevConnected {
             dev: 0,

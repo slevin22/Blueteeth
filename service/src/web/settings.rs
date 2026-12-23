@@ -937,6 +937,19 @@ impl Config {
         self.nodes.get(serial).and_then(|n| n.name.clone())
     }
 
+    /// `wanted`, or the first of `wanted 2`, `wanted 3`… that no node has.
+    #[must_use]
+    pub fn free_node_name(&self, wanted: &str) -> String {
+        let taken = |name: &str| self.nodes.values().any(|n| n.name.as_deref() == Some(name));
+        let mut name = wanted.to_owned();
+        let mut number = 2;
+        while taken(&name) {
+            name = format!("{wanted} {number}");
+            number += 1;
+        }
+        name
+    }
+
     /// Whether the owner wants a node's Bluetooth on (it is unless they
     /// turned it off).
     #[must_use]
