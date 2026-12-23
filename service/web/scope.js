@@ -62,8 +62,9 @@ export function scoped(path, mine, setMine) {
     return {
       value: def,
       onPick: (v) => setPerServer(DEFAULT, path, v),
-      tag: h('span', { class: 'pstag' }, h('b', null, 'Per server'), ' · cluster default' +
-        (own.length ? '; ' + own.map(nameOf).join(', ') + (own.length === 1 ? ' has its own' : ' have their own') : ', used by every server')),
+      // The picker above says what "Per server" means; only a server that differs is worth a line of its own.
+      tag: h('span', { class: 'pstag' }, h('b', null, 'Per server'),
+        own.length ? ' · ' + own.map(nameOf).join(', ') + (own.length === 1 ? ' has its own' : ' have their own') : null),
     };
   }
   const m = all.find((x) => x.id === s);

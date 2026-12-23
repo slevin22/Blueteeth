@@ -51,7 +51,7 @@ Nodes    ▸   Node A: plugged in, 2 devices
 Open Blueteeth
 Add device…
 ──────────
-✓ Start tray icon with Windows
+✓ Start tray icon at sign-in
 Quit tray icon
 ```
 
@@ -91,7 +91,7 @@ General settings (see `docs/gui-plan.md` §5.7):
 
 | Setting | What the tray does |
 |---|---|
-| Start with Windows | Adds or removes its sign-in entry (its own menu item does the same) |
+| Start at sign-in | Adds or removes its sign-in entry (its own menu item does the same) |
 | Open the window when it starts | Once per start, when the service first answers; "first run" uses `%LOCALAPPDATA%\Blueteeth\tray-first-run-done` |
 | Window opens in | Open Blueteeth, Add device… and double click use Edge `--app`, or the default browser |
 | Notifications | Windows toasts for changes between polls (`src/notify.rs`); while on, it also reads `GET /api/v1/state` |

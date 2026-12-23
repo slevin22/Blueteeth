@@ -192,10 +192,10 @@ function sectionBody(sec, set) {
     const G = (key, label, options, hint) => perServer('general/' + key, { label, hint, mine: g[key], setMine: (v) => p({ [key]: v }),
       make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
     return [
-      G('autostart', 'Start with Windows', onOff, 'The service always runs; this is the tray icon.'),
+      G('autostart', 'Start at sign-in', onOff, 'The tray icon. The service always runs.'),
       G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
-      G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge; without it, your browser.'),
-      G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow Windows']], 'Follow Windows: light or dark as Windows (or this device) is set. Changes at once.'),
+      G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
+      G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
       ...notificationRows(g, p),
       G('check_updates', 'Check for new versions of Blueteeth', onOff, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page; nothing is downloaded or installed.' + checkedText()),
     ];
@@ -203,9 +203,9 @@ function sectionBody(sec, set) {
   if (sec === 'controllers') {
     const c = set.controllers, p = P('controllers');
     return [
-      row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other controllers already appear as one; keyboards and mice never change. Connected controllers it changes are plugged back in, in Windows, at once.' }),
+      row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other controllers already appear as one; keyboards and mice never change. Connected controllers it changes are replugged at once.' }),
       row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['position', 'By position'], ['label', 'By label']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By position: the right button is always Xbox B. By label: A stays A. Changes at once.' }),
-      row({ label: 'Joy-Con halves', control: group({ label: 'Joy-Con halves', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Together'], ['single', 'On their own']] }), hint: 'For Joy-Cons connecting for the first time. Together: two halves act as one controller. Connected Joy-Cons it changes are plugged back in, in Windows, at once.' }),
+      row({ label: 'Joy-Con halves', control: group({ label: 'Joy-Con halves', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Together'], ['single', 'On their own']] }), hint: 'For Joy-Cons connecting for the first time. Together: two halves act as one controller. Connected Joy-Cons it changes are replugged at once.' }),
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
       row({ label: 'Rumble strength', forId: 's-rm', control: slider({ id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Of the strength the game asks for. 0 turns rumble off. Not for devices passed through unchanged.' }),
       row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'Where the tray icon’s low-battery notification starts, when Notifications and “A device’s battery is low” are on in General. Off still warns below 15 %.' }),

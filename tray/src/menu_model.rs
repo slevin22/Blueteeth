@@ -13,7 +13,7 @@
 //! Add device…
 //! Service  ▸                              start, stop, restart (installed service only)
 //! ──────────
-//! ✓ Start tray icon with Windows
+//! ✓ Start tray icon at sign-in
 //! Quit tray icon                          the service keeps running
 //! ```
 //!
@@ -266,7 +266,7 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -
         Entry::Separator,
         Entry::Check {
             action: Action::ToggleAutostart,
-            label: "Start tray icon with Windows".to_owned(),
+            label: "Start tray icon at sign-in".to_owned(),
             checked: autostart,
         },
         Entry::Item {
@@ -425,7 +425,7 @@ mod tests {
         assert!(enabled(&down, Action::Quit));
         assert!(down.contains(&Entry::Check {
             action: Action::ToggleAutostart,
-            label: "Start tray icon with Windows".to_owned(),
+            label: "Start tray icon at sign-in".to_owned(),
             checked: true,
         }));
     }

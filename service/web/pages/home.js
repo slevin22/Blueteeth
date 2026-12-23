@@ -97,6 +97,35 @@ function ring(taken, total) {
     s('text', { x: 100, y: 104, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--muted)' }, 'player slots taken'));
 }
 
+const driverName = (st) => (st.service.system === 'Linux' ? 'USB/IP driver' : 'usbip-win2 driver');
+
+// What a new installation still needs, in order (docs/gui-plan.md §4.1); null once every step is done.
+function setupPanel(st, boards, devs) {
+  if (st.service.role === 'client') return null; // set up from one of the cluster's servers
+  const linux = st.service.system === 'Linux';
+  const link = (href, text) => h('a', { class: 'link', href }, text);
+  const steps = [
+    [st.service.usbip, 'Install the ' + driverName(st),
+      linux ? 'It hands controllers to this PC. Install the usbip package (linux-tools-generic on Ubuntu); this page notices by itself.'
+        : 'It hands controllers to Windows. Install usbip-win2, then restart the PC.'],
+    [boards.some((n) => n.plugged_in), 'Connect a node',
+      ['Plug a new board into this PC: the ', link('#/firmware', 'Firmware page'), ' sets it up. Or run a spare USB Bluetooth adapter as one, on the ', link('#/nodes', 'Nodes page'), '.']],
+    [!!st.shared_identity || st.features?.identity === false, 'Get the shared Bluetooth address',
+      'Taken from the first node by itself, a few seconds after it connects. Every node then uses it. To add this PC to a cluster, join before pairing anything here.'],
+    [devs.length > 0, 'Pair your first device',
+      ['Put a controller in pairing mode, then look for it on the ', link('#/pair', 'Pair page'), '.']],
+  ];
+  if (steps.every(([done]) => done)) return null;
+  const next = steps.findIndex(([done]) => !done);
+  return h('section', { class: 'panel setup', 'aria-labelledby': 'setup-h', 'data-key': 'setup' },
+    h('h2', { id: 'setup-h', class: 'h2' }, 'Finish setting up'),
+    h('ol', { class: 'setupsteps' }, steps.map(([done, title, how], i) =>
+      h('li', { class: done ? 'done' : i === next ? 'next' : null, 'aria-current': i === next ? 'step' : null },
+        h('span', { class: 'sn' + (done ? ' done' : ''), 'aria-hidden': 'true' }, done ? '✓' : String(i + 1)),
+        h('div', null, h('p', { class: 'strong' }, title, done ? h('span', { class: 'sr' }, ' (done)') : null),
+          done ? null : h('p', { class: 'sm muted' }, how))))));
+}
+
 export default function home({ chip }) {
   const st = store.state;
   const devs = visibleDevices(st);
@@ -126,8 +155,8 @@ export default function home({ chip }) {
       h('li', { class: 'muted' }, plugged + ' of ' + boards.length + ' nodes'),
       h('li', { class: 'muted' }, connected.length + ' device' + (connected.length === 1 ? '' : 's') + ' connected'),
       st.service.usbip
-        ? h('li', { class: 'muted' }, checkIcon(), 'usbip-win2 driver')
-        : h('li', { class: 'warnt' }, triIcon(12), 'usbip-win2 driver not found')),
+        ? h('li', { class: 'muted' }, checkIcon(), driverName(st))
+        : h('li', { class: 'warnt' }, triIcon(12), driverName(st) + ' not found')),
     h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
 
   const rooms = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
@@ -141,6 +170,7 @@ export default function home({ chip }) {
     h('div', { class: 'sleepers' }, h('span', { class: 'sm muted' }, asleep.length ? 'Paired, asleep:' : 'No sleeping devices.'),
       asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 4.5, fill: 'none', stroke: 'var(--skipped)', 'stroke-width': 1.5 })), devLabel(d)))));
 
+  const setup = setupPanel(st, boards, devs);
   const cards = serverCards(st, devs, weakDbm);
   const servers = cards ? h('section', { class: 'panel', 'aria-labelledby': 'srv-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'srv-h', class: 'h2' }, 'Servers'),
@@ -173,5 +203,5 @@ export default function home({ chip }) {
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
   return h('main', { class: 'main' }, header, updateNotice(st),
-    h('div', { class: 'row grow' }, h('div', { class: 'col grow2 homemain' }, rooms, servers), h('aside', { class: 'col side homeside' }, players, recent)));
+    h('div', { class: 'row grow' + (setup ? ' insetup' : '') }, h('div', { class: 'col grow2 homemain' }, setup, setup && !boards.length ? null : rooms, servers), h('aside', { class: 'col side homeside' }, players, recent)));
 }

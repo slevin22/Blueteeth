@@ -4,10 +4,10 @@ import { roomLine, roomEvents } from './signal.js';
 import { KIND, ROOM } from '../rooms.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
 
-// In a cluster: which server the device connects through (its node's), owner 2026-12-17.
+// In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
-  if (!d.connected || !st.computers?.cluster?.in_cluster) return '';
-  return ' through ' + (d.held_by ? d.held_by.name : 'this PC');
+  if (!d.connected || !d.held_by || !st.computers?.cluster?.in_cluster) return '';
+  return ' through ' + d.held_by.name;
 }
 
 function listRow(st, d, cur, weakDbm) {
@@ -17,7 +17,7 @@ function listRow(st, d, cur, weakDbm) {
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
     h('span', { class: 'grow0 iconrow' }, deviceIcon(d, 20),
-      h('span', { class: 'grow0' }, h('span', { class: 'block strong500 ell' }, devLabel(d)), h('span', { class: 'block sm muted' }, where))),
+      h('span', { class: 'grow0' }, h('span', { class: 'block strong500 wrapany' }, devLabel(d)), h('span', { class: 'block sm muted' }, where))),
     h('span', { class: 'sm muted nowrap' }, slot ? 'Player ' + slot : ''));
 }
 
@@ -75,7 +75,7 @@ const PRES_NOTE = {
   xbox360: 'Works in every game that takes an Xbox controller. Gyro, touchpad and lights are lost.',
   passthrough: 'The raw Bluetooth device, unchanged. For testing and tools that read it directly.',
   already: 'Already appears as an Xbox 360 controller, which every game that takes an Xbox controller can use.',
-  none: 'Windows sees it as it is. Keyboards, mice and other devices that aren’t game controllers are never changed.',
+  none: 'The PC sees it as it is. Keyboards, mice and other devices that aren’t game controllers are never changed.',
 };
 
 const SONY_PADS = { 0x05c4: 'DualShock 4', 0x09cc: 'DualShock 4', 0x0ce6: 'DualSense', 0x0df2: 'DualSense Edge' };
@@ -92,7 +92,7 @@ function xboxOption(d) {
   return 'none';
 }
 
-// The "How Windows sees it" choices that apply to a device, and which one is current.
+// The "How the PC sees it" choices that apply to a device, and which one is current.
 function presentation(d, set, single) {
   const kind = xboxOption(d);
   if (kind === 'none') return { kind, options: null, value: 'native', note: PRES_NOTE.none };
@@ -119,11 +119,11 @@ function playerNote(st, d, set, kind) {
     : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s asleep. ' : '';
   const slots = st.players?.slots || 4;
   const rule = pin && Number(set.player) > slots ? 'Pinned past the ' + slots + ' slots, so it plays as Auto. '
-    : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects, or the number Windows, Steam or a game gives it. ';
+    : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects, or the number the PC, Steam or a game gives it. ';
   const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
   let lights;
   if (set.presentation === 'passthrough') lights = 'Passed through, Blueteeth sets no lights.';
-  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual controller is attached in slot order, so the player number games see usually matches; Windows has the last word, and its lights follow Windows’ number.';
+  else if (kind === 'native' || set.presentation === 'xbox360') lights = 'As an Xbox 360 controller its virtual controller is attached in slot order, so the player number games see usually matches; the PC has the last word, and its lights follow the PC’s number.';
   else if (sony === 'DualShock 4') lights = 'Sets its light bar colour.';
   else if (sony) lights = 'Sets its player dots and light bar colour.';
   else lights = 'Sets its player lights.';
@@ -198,7 +198,7 @@ function tuningBox(d, set, pres) {
   ];
 }
 
-// The Diagnose panel: live facts and the controls as Windows gets them (after the dead zone and face buttons).
+// The Diagnose panel: live facts and the controls as the PC gets them (after the dead zone and face buttons).
 function stick(x, y, label) {
   const px = 28 + (x / 32768) * 24, py = 28 - (y / 32768) * 24;
   return s('svg', { width: 56, height: 56, viewBox: '0 0 56 56', role: 'img', 'aria-label': label + ' ' + x + ', ' + y },
@@ -264,7 +264,7 @@ function moveBox(d, set) {
 
 const IDENTIFY_HINT = 'Rumbles it for a moment and flashes its lights where it has them.';
 
-const RECONNECT_HINT = 'Unplugs and plugs it back in, in Windows. Bluetooth stays connected.';
+const RECONNECT_HINT = 'Unplugs it from the PC and plugs it back in. Bluetooth stays connected.';
 const DISCONNECT_BT_HINT = 'Drops the Bluetooth link and lets it sleep, as when it’s left idle. Most controllers switch off; a few connect again by themselves.';
 const RECONNECT_BT_HINT = 'Drops the Bluetooth link so it connects again. Some controllers switch off instead; press their home button.';
 const BT_PHASE = {
@@ -286,7 +286,7 @@ function reconnectStatus(d) {
   else if (db && db.state === 'saved' && Date.now() - db.at < 8000) out.push(line('Disconnected. Wake it to connect again.'));
   if (rc && rc.state === 'saving') out.push(line('Replugging…'));
   else if (rc && rc.state === 'error') out.push(line("Couldn't replug: " + rc.msg, true));
-  else if (rc && rc.state === 'saved' && Date.now() - rc.at < 8000) out.push(line('Plugged back in, in Windows.'));
+  else if (rc && rc.state === 'saved' && Date.now() - rc.at < 8000) out.push(line('Plugged back in.'));
   if (rb && rb.state === 'saving') out.push(line('Reconnecting…'));
   else if (rb && rb.state === 'error') out.push(line("Couldn't reconnect Bluetooth: " + rb.msg, true));
   else if (BT_PHASE[d.bluetooth_reconnect]) out.push(line(BT_PHASE[d.bluetooth_reconnect], d.bluetooth_reconnect === 'away'));
@@ -354,8 +354,8 @@ function detail(st, d, features, weakDbm) {
       savedBadge(store, key)),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
-        h('p', { class: 'lbl' }, 'How Windows sees it'),
-        pres.options ? group({ label: 'How Windows sees it', value: pres.value, onPick: (v) => patchDevice(d.address, { presentation: v }),
+        h('p', { class: 'lbl' }, 'How the PC sees it'),
+        pres.options ? group({ label: 'How the PC sees it', value: pres.value, onPick: (v) => patchDevice(d.address, { presentation: v }),
           options: pres.options }) : null,
         h('p', { class: 'note' }, pres.note)),
       h('div', { class: 'colc' },
@@ -376,7 +376,6 @@ function detail(st, d, features, weakDbm) {
     h('div', { class: 'cols' },
       moveBox(d, set),
       features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null),
-    h('div', { class: 'cols' }, lookBox(d, set)),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),
@@ -389,11 +388,12 @@ function detail(st, d, features, weakDbm) {
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))),
         h('details', { class: 'techbox' }, h('summary', null, 'Details'),
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
+    lookBox(d, set),
     h('div', { class: 'actions' },
       // Test shows the controllers of the browser it runs in: on another device, that device's, not the PC's.
       LAN ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
-        onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug in Windows'),
+        onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
@@ -416,28 +416,29 @@ function detail(st, d, features, weakDbm) {
         !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Replug, the Bluetooth buttons, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
         !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Blueteeth service.') : null,
         LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Blueteeth on the computer: there it shows what games on the computer see.') : null,
-        h('p', { class: 'note nomar' }, h('b', null, 'Replug in Windows: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
+        h('p', { class: 'note nomar' }, h('b', null, 'Replug: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), canRb || !d.connected ? DISCONNECT_BT_HINT : DISCONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Identify: '), canId || !d.connected ? IDENTIFY_HINT : IDENTIFY_HINT + ' ' + idWhy + '.')),
       diagOpen && d.connected ? diagnosePanel(d) : null));
 }
 
-// Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md).
+// Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md). Folded: chosen once, if at all.
 function lookBox(d, set) {
   const chosen = set.icon && set.icon !== 'auto' ? set.icon : 'auto';
   const color = set.color || '';
   const auto = autoIcon(d);
   const pick = (id, label) => h('button', {
-    type: 'button', class: 'iconpick', 'aria-pressed': id === chosen ? 'true' : 'false', title: label, 'aria-label': label,
+    type: 'button', class: 'iconpick' + (id === 'auto' ? ' auto' : ''), 'aria-pressed': id === chosen ? 'true' : 'false', title: label, 'aria-label': label,
     onclick: () => patchDevice(d.address, { icon: id }),
-  }, iconById(id === 'auto' ? auto : id, 22, color || null), id === 'auto' ? h('span', { class: 'autotag' }, 'Auto') : null);
+  }, iconById(id === 'auto' ? auto : id, 22, color || null), id === 'auto' ? h('span', null, 'Auto') : null);
   const swatch = (c, label) => h('button', {
     type: 'button', class: 'swatch' + (c ? '' : ' none'), 'aria-pressed': c === color ? 'true' : 'false', title: label, 'aria-label': label,
     style: c ? { background: c } : null, onclick: () => patchDevice(d.address, { color: c }),
   });
   const custom = color && !DEVICE_COLORS.some(([c]) => c === color);
-  return h('div', { class: 'colc lookbox' },
+  return h('details', { class: 'lookbox', 'data-key': 'look' },
+    h('summary', null, 'Icon and colour'),
     h('p', { class: 'lbl' }, 'Icon'),
     h('div', { class: 'icongrid', role: 'group', 'aria-label': 'Icon' },
       pick('auto', 'Auto: by what it is (' + DEVICE_ICONS.find(([i]) => i === auto)[1] + ')'),

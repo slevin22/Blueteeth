@@ -39,6 +39,7 @@
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod attach_driver;
 pub mod computers;
 pub mod demo_devices;
 pub mod descriptors;

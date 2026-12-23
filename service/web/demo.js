@@ -18,9 +18,11 @@ function dev(address, name, o) {
 
 export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+  const asked = new URLSearchParams(location.search);
+  const fresh = asked.has('new');
   const state = {
-    // ?demo&client shows a client's window.
-    service: { version: '0.1.0', usbip: true, started, role: new URLSearchParams(location.search).has('client') ? 'client' : 'server' },
+    // ?demo&client shows a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
+    service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     features: { settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
@@ -67,6 +69,7 @@ export function createBackend() {
     ],
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
   };
+  if (fresh) Object.assign(state, { nodes: [], devices: [], shared_identity: null, serial_boards: [] });
   const accounts = [{ user: 'ana', created: 1797000000 }];
   // The software node's adapters page (GET /adapters): one adapter Windows still uses.
   const adapters = { supported: true, system: 'Windows', adapters: [{ key: '0a1b2c3d4e5f', description: 'Bluetooth Radio', ready: false, driver: 'BTHUSB', used: false, plugged_in: true }], job: null };

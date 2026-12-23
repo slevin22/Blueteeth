@@ -47,12 +47,13 @@ function resultRow(st, r, which, busy) {
   const name = r.name || r.address;
   const sub = [KIND[r.kind] || 'Device', r.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth', r.name ? r.address : null,
     r.known ? 'paired already' : r.signals.some((s) => s.paired_here) ? 'paired on a node' : r.pairing_mode ? 'in pairing mode' : null].filter(Boolean).join(' · ');
+  const again = r.known;
   return h('div', { class: 'res', role: 'listitem', 'data-key': r.address },
     h('span', { class: 'strong ell' }, name),
-    h('span', { class: 'sm muted' }, sub),
+    h('span', { class: 'sm muted' }, sub, again ? h('span', { class: 'block' }, 'Pairing it again replaces the old pairing. Its name, icon and settings stay.') : null),
     h('span', { class: 'sigs', 'aria-label': 'Signal by room' }, r.signals.map((s) => signalRow(st, r, s))),
-    h('button', { type: 'button', class: 'pri pairbtn', disabled: busy, 'aria-label': 'Pair ' + name,
-      onclick: () => { pairDevice(r.address, which === 'all' ? null : which); } }, 'Pair'));
+    h('button', { type: 'button', class: 'pri pairbtn', disabled: busy, 'aria-label': 'Pair ' + name + (again ? ' again' : ''),
+      onclick: () => { pairDevice(r.address, which === 'all' ? null : which); } }, again ? 'Pair again' : 'Pair'));
 }
 
 function findPanel(st, scan, able, which, old) {
@@ -242,5 +243,5 @@ export default function pair({ chip }) {
 
   return h('main', { class: 'main' },
     h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Pair a device'), chip(), steps),
-    h('div', { class: 'row grow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)));
+    h('div', { class: 'row grow pairrow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)));
 }

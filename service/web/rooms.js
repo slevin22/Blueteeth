@@ -13,7 +13,7 @@ export const ROOM = {
   handoff_keyboards: { label: 'Keyboards', hint: 'Keyboards and keypads, also with a touchpad.' },
   handoff_controllers: { label: 'Controllers', hint: 'Including Switch and Steam controllers.' },
   handoff_other: { label: 'Other devices', hint: 'Remotes and anything else. Each device’s page can choose Always or Never for that device. Nodes before firmware 0.11.18 move every device.' },
-  grace_s: { label: 'Keep a dropped controller for', hint: 'If it comes back in any room in time, Windows and games see a pause, not an unplug. Joy-Cons used together and passthrough devices are always unplugged.' },
+  grace_s: { label: 'Keep a dropped controller for', hint: 'If it comes back in any room in time, the PC and games see a pause, not an unplug. Joy-Cons used together and passthrough devices are always unplugged.' },
 };
 export const ON_OFF = [[true, 'On'], [false, 'Off']];
 

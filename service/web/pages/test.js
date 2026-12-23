@@ -23,7 +23,7 @@ function presented(id) {
   if (/xbox 360|xinput/i.test(id || '')) return 'xbox360';
   return null;
 }
-// What Windows sees for a Blueteeth device, from its settings and family.
+// What the PC sees for a Blueteeth device, from its settings and family.
 function devicePresented(d) {
   const p = d.settings?.presentation;
   if (p === 'xbox360') return 'xbox360';
@@ -225,7 +225,7 @@ export default function test({ route, chip }) {
       h('p', { class: 'muted' }, LAN
         ? 'Browsers only list a controller after it has sent an input. Press any button on a controller connected to this phone or tablet.'
         : 'Browsers only list a controller after it has sent an input. Press any button on a controller that is connected to Blueteeth, and it will appear here.'),
-      LAN ? null : h('p', { class: 'note' }, 'Blueteeth presents Bluetooth controllers to Windows as virtual USB controllers, so this is the same view a game gets.'));
+      LAN ? null : h('p', { class: 'note' }, 'Blueteeth presents Bluetooth controllers to the PC as virtual USB controllers, so this is the same view a game gets.'));
   } else {
     const std = gp.mapping === 'standard';
     const m = match(gp, list);

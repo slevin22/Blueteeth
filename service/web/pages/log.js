@@ -20,7 +20,7 @@ export default function log({ chip }) {
     h('section', { class: 'panel c-br grow2', 'aria-labelledby': 'log-h' },
       h('div', { class: 'phead wrap gap12' }, h('h1', { id: 'log-h', class: 'h1' }, 'Log'), chip(),
         group({ label: 'Filter', view: true, value: f, onPick: (v) => { store.ui.logFilter = v; emit(); }, options: [['all', 'Everything'], ['conn', 'Connections'], ['problems', 'Problems']] }),
-        h('input', { class: 'fld grow2', type: 'search', 'data-view': '', 'aria-label': 'Search the log', placeholder: 'Search: words, a device or a room', value: store.ui.logQuery,
+        h('input', { class: 'fld grow2', type: 'search', 'data-view': '', 'aria-label': 'Search the log', placeholder: 'Search the log', value: store.ui.logQuery,
           oninput: (e) => { store.ui.logQuery = e.target.value; emit(); } }),
         diagnosticsButton('Save diagnostics…'), diagnosticsLine()),
       h('div', { role: 'log', 'aria-label': 'Log lines', class: 'loglist' },

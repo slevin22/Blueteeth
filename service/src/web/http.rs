@@ -1294,7 +1294,8 @@ impl Window {
     pub fn state_json_for(&self, asker: &Asker) -> Value {
         let service = json!({
             "version": VERSION,
-            "usbip": true,
+            "usbip": crate::attach_driver::ready(),
+            "system": crate::attach_driver::SYSTEM,
             "started": rfc3339(self.shared.started),
             "role": crate::role::current().word(),
         });
@@ -2414,7 +2415,7 @@ mod tests {
         assert_eq!(wrong.status, 401);
         let header = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
         assert_eq!(header.status, 200);
-        assert_eq!(body(&header)["service"]["usbip"], true);
+        assert!(body(&header)["service"]["usbip"].is_boolean());
         // A tray from before a rename sends an old header name.
         for old in OLD_TOKEN_HEADERS {
             let old = answer(w.handle(&request("GET", "/api/v1/state", &[(old, TOKEN)], "")));

@@ -157,10 +157,6 @@ const GRACE_CHECK: Duration = Duration::from_millis(250);
 /// How often virtual devices waiting to be attached are checked.
 const ATTACH_CHECK: Duration = Duration::from_millis(50);
 
-/// usbip-win2's command-line tool, where its installer puts it. Override
-/// with the `BLUETEETH_USBIP` environment variable.
-const DEFAULT_USBIP: &str = r"C:\Program Files\USBip\usbip.exe";
-
 /// usbip-win2's USB/IP port unless told otherwise.
 const DEFAULT_USBIP_PORT: u16 = 3240;
 
@@ -3060,10 +3056,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
             _ => return Err(USAGE.to_owned()),
         }
     }
-    let usbip = attach.then(|| {
-        std::env::var_os("BLUETEETH_USBIP")
-            .map_or_else(|| PathBuf::from(DEFAULT_USBIP), PathBuf::from)
-    });
+    let usbip = attach.then(blueteeth::attach_driver::windows_tool);
     // Linux: root attaches, through the packages' helper unit.
     let helper = cfg!(target_os = "linux");
     let keys = KeyStore::default_dir().map(|dir| Arc::new(KeyStore::new(dir)));

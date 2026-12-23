@@ -124,12 +124,14 @@ visible label. Home's logo is the page's look; a visually hidden h1 "Home" names
 1. Service installed and started; tray icon appears.
 2. Double-click → window opens on Home, which shows a setup checklist instead of the map until
    each step is done:
-   - **usbip-win2 driver** found (or a link to install it, with the reason).
+   - **The driver** found (usbip-win2, or on Linux `vhci-hcd` and the `usbip` tool), or how to
+     install it.
    - **At least one node** connected (with "plug a node in by USB").
    - **Shared identity** set: the first node's address becomes the identity; later nodes are
      offered "Use the shared identity" (§4.6).
    - **Add your first device** → Add.
-3. The checklist folds away once done, and can be reopened from Settings.
+3. The checklist goes away once done, and comes back if a step stops being true. With a node but
+   no device yet, it stands above the map.
 
 ### 4.2 Pair a device (built 2026-12-16, §6.4; was "Add")
 1. **Add** → choose **which node scans** (default: all nodes at once; the one hearing it best
@@ -517,7 +519,7 @@ battery is below" (0/10/20 %), which notifications use.
 
 | Setting | Values | Default |
 |---|---|---|
-| Start with Windows (tray) | on · off | on |
+| Start at sign-in (tray) | on · off | on |
 | Open the window on start | always · first run · never | first run |
 | Theme | dark · light · system | system (dark if unknown) |
 | Notifications | master switch, then one switch per kind | all off |

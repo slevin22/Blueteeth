@@ -123,9 +123,9 @@ const go = (href, t) => h('a', { class: 'glink', href }, t);
 function body(id) {
   switch (id) {
     case 'how': return [
-      flow('How Blueteeth works: your controller connects to the nearest node, in its room. The node passes it to this PC by USB cable or Wi-Fi. Blueteeth gives it to Windows, which sees a normal controller.',
-        ['Your controller', 'The nearest node, in its room', 'This PC, by USB cable or Wi-Fi', 'Blueteeth', 'Windows sees a normal controller']),
-      p('A ', b('node'), ' is a small board that listens for Bluetooth in one room. Your controller connects to the node nearest to it. The node sends everything on to Blueteeth on this PC, and Blueteeth hands it to Windows as if the controller were plugged in, so games need no setup. All nodes use one ', b('shared Bluetooth address'), ', so your controllers see them as one Bluetooth adapter: pair once, play in any room.'),
+      flow('How Blueteeth works: your controller connects to the nearest node, in its room. The node passes it to this PC by USB cable or Wi-Fi. Blueteeth gives it to the PC, which sees a normal controller.',
+        ['Your controller', 'The nearest node, in its room', 'This PC, by USB cable or Wi-Fi', 'Blueteeth', 'The PC sees a normal controller']),
+      p('A ', b('node'), ' is a small board that listens for Bluetooth in one room. Your controller connects to the node nearest to it. The node sends everything on to Blueteeth on this PC, and Blueteeth hands it to the PC as if the controller were plugged in, so games need no setup. All nodes use one ', b('shared Bluetooth address'), ', so your controllers see them as one Bluetooth adapter: pair once, play in any room.'),
       p(go('#/', 'Home'), ' shows each room and the devices connected there now.'),
     ];
     case 'add': return [
@@ -135,7 +135,8 @@ function body(id) {
         ['The ', go('#/pair', 'Pair'), ' page shows how to put common controllers in pairing mode. Many stop after a minute: start again if nothing shows up.'],
         ['Without the window: briefly press the ', b('BOOTSEL'), ' button on a running node. It pairs the first controller, keyboard or mouse in pairing mode, and its light blinks fast meanwhile. Turn this on in ', b('Settings → Pairing'), '.'],
         ['Joy-Con: the two halves play ', b('together'), ' as one controller. To use each ', b('on its own'), ', change it on the device’s page in ', go('#/devices', 'Devices'), '.'],
-        ['To remove a device, open it in Devices and choose ', b('Forget device…'), ' It then needs pairing mode to connect again.']),
+        ['To remove a device, open it in Devices and choose ', b('Forget device…'), ' It then needs pairing mode to connect again.'],
+        ['Paired, but it won’t connect? Put it in pairing mode and pair it again: the new pairing replaces the old one, and its name, icon and settings stay.']),
     ];
     case 'rooms': return [
       flow('Moving between rooms: a controller wakes near two rooms. The nodes listen for a moment and the strongest room wins. It connects there and stays connected while you move. If it drops, it has a while to come back in any room.',
@@ -143,16 +144,16 @@ function body(id) {
       ul(
         ['A paired device that isn’t connected is ', b('asleep'), '. Press a button on it (often the home button) and it connects in whichever room hears it.'],
         ['Bluetooth LE devices, such as newer Xbox controllers, go to the room with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the room they call.'],
-        [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back in any room in time, Windows and games see a pause, not an unplug.'],
+        [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back in any room in time, the PC and games see a pause, not an unplug.'],
         [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer room takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
         ['These live in ', b('Settings → Choosing a room'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.']),
     ];
     case 'players': return [
       ul(
-        [b('Auto'), ': a controller takes the lowest free number when it connects, and keeps it. If Windows, Steam or a game sets its lights to a player number, it takes that number instead.'],
+        [b('Auto'), ': a controller takes the lowest free number when it connects, and keeps it. If the PC, Steam or a game sets its lights to a player number, it takes that number instead.'],
         [b('Pinned'), ': it always gets the same number. On the ', go('#/players', 'Players'), ' page choose a number, then the device.'],
         ['While a pinned device is asleep, its number is held for it, or lent to another player (', b('Players → Rules'), '). You can have 4 or 8 numbers.'],
-        [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers Windows gives the numbers; Blueteeth keeps the order when it can.'],
+        [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers the PC gives the numbers; Blueteeth keeps the order when it can.'],
         ['Keyboards and mice get no number.']),
     ];
     case 'nodes': return [
@@ -201,10 +202,10 @@ function body(id) {
           ['Is it awake and charged?', 'Press its home button, or charge it']],
         'Devices → the device → Diagnose, then the Log'),
       ul(
-        [b('Diagnose'), ', on a device’s page in Devices, shows what Blueteeth knows about it and what Windows gets from it.'],
-        ['The ', go('#/test', 'Test'), ' page shows the buttons and sticks as Windows sees them.'],
+        [b('Diagnose'), ', on a device’s page in Devices, shows what Blueteeth knows about it and what the PC gets from it.'],
+        ['The ', go('#/test', 'Test'), ' page shows the buttons and sticks as the PC sees them.'],
         ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics…'), ' there writes a text file to send with a bug report.'],
-        ['If Home says ', b('usbip-win2 driver not found'), ': Blueteeth needs that driver to hand controllers to Windows. Install it, then restart the PC.']),
+        ['If Home says ', b('driver not found'), ': Blueteeth needs it to hand controllers to the PC. On Windows, install usbip-win2, then restart the PC. On Linux, install the ', b('usbip'), ' package (', b('linux-tools-generic'), ' on Ubuntu).']),
     ];
     default: return [];
   }
