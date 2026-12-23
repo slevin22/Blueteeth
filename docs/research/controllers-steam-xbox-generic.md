@@ -363,7 +363,8 @@ Triton does not use the 2015 64-byte `ValveInReport` framing. It uses ordinary n
 | 40–45 | gyro |
 | 46–53 | quaternion (0x42 only) |
 
-Stick Y is inverted relative to XInput: SDL negates it [SDL-triton].
+Stick Y is up-positive, like XInput's: SDL and Linux negate it for their own down-positive axes, as SDL
+also does XInput's [SDL-triton, Linux-hid-steam]. Copy it into a 360 report unchanged.
 
 **Button bits (u32 at offset 2)** [SDL-triton]:
 

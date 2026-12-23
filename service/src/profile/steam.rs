@@ -408,7 +408,8 @@ impl Original {
     }
 }
 
-/// A 2026 state report (0x45) as Xbox 360 state.
+/// A 2026 state report (0x45) as Xbox 360 state. Its sticks are up-positive,
+/// as an Xbox 360 controller's are.
 fn triton_state(report: &[u8]) -> Option<State> {
     if report.first() != Some(&triton::STATE) || report.len() < triton::STATE_LEN {
         return None;
@@ -440,15 +441,14 @@ fn triton_state(report: &[u8]) -> Option<State> {
         }
     }
     let trigger = |i| (i16_at(i).max(0) >> 7) as u8;
-    let up = |i| i16_at(i).saturating_neg();
     Some(State {
         buttons,
         left_trigger: trigger(6),
         right_trigger: trigger(8),
         left_x: i16_at(10),
-        left_y: up(12),
+        left_y: i16_at(12),
         right_x: i16_at(14),
-        right_y: up(16),
+        right_y: i16_at(16),
     })
 }
 
@@ -808,8 +808,8 @@ mod tests {
         report[2..6].copy_from_slice(&held.to_le_bytes());
         report[6..8].copy_from_slice(&32767i16.to_le_bytes());
         report[10..12].copy_from_slice(&1000i16.to_le_bytes());
-        report[12..14].copy_from_slice(&(-2000i16).to_le_bytes());
-        report[16..18].copy_from_slice(&i16::MIN.to_le_bytes());
+        report[12..14].copy_from_slice(&2000i16.to_le_bytes()); // left stick up
+        report[16..18].copy_from_slice(&i16::MIN.to_le_bytes()); // right stick down
         let (_, usb) = converter.input(&report).unwrap();
         let buttons = u16::from_le_bytes([usb[2], usb[3]]);
         assert_eq!(
@@ -819,7 +819,7 @@ mod tests {
         assert_eq!((usb[4], usb[5]), (255, 0));
         assert_eq!(i16::from_le_bytes([usb[6], usb[7]]), 1000);
         assert_eq!(i16::from_le_bytes([usb[8], usb[9]]), 2000);
-        assert_eq!(i16::from_le_bytes([usb[12], usb[13]]), i16::MAX);
+        assert_eq!(i16::from_le_bytes([usb[12], usb[13]]), i16::MIN);
         assert!(converter.input(&[0x43, 1, 2]).is_none());
     }
 
