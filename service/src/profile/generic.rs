@@ -41,7 +41,7 @@ use crate::passthrough;
 use crate::tunnel::message::{DevConnected, IdSource};
 use crate::xbox360::{self, button, State};
 
-use super::pad::{self, axis};
+use super::pad::{self, axis, consumer, simulation, usage};
 
 // =============================================================================
 // Constants
@@ -49,43 +49,6 @@ use super::pad::{self, axis};
 
 /// USB vendor IDs whose pads get their own profiles: Sony, Nintendo, Valve.
 const OWN_PROFILE_VENDORS: [u16; 3] = [0x054C, 0x057E, 0x28DE];
-
-#[rustfmt::skip]
-mod usage {
-    pub const JOYSTICK         : u16 = 0x04;
-    pub const GAME_PAD         : u16 = 0x05;
-    pub const MULTI_AXIS       : u16 = 0x08;
-    pub const X                : u16 = 0x30;
-    pub const Y                : u16 = 0x31;
-    pub const Z                : u16 = 0x32;
-    pub const RX               : u16 = 0x33;
-    pub const RY               : u16 = 0x34;
-    pub const RZ               : u16 = 0x35;
-    pub const SLIDER           : u16 = 0x36;
-    pub const DIAL             : u16 = 0x37;
-    pub const WHEEL            : u16 = 0x38;
-    pub const HAT_SWITCH       : u16 = 0x39;
-    pub const SYSTEM_MAIN_MENU : u16 = 0x85;
-    pub const DPAD_UP          : u16 = 0x90;
-    pub const DPAD_DOWN        : u16 = 0x91;
-    pub const DPAD_RIGHT       : u16 = 0x92;
-    pub const DPAD_LEFT        : u16 = 0x93;
-}
-
-#[rustfmt::skip]
-mod simulation {
-    pub const RUDDER      : u16 = 0xBA;
-    pub const THROTTLE    : u16 = 0xBB;
-    pub const ACCELERATOR : u16 = 0xC4;
-    pub const BRAKE       : u16 = 0xC5;
-    pub const STEERING    : u16 = 0xC8;
-}
-
-#[rustfmt::skip]
-mod consumer {
-    pub const AC_HOME : u16 = 0x223;
-    pub const AC_BACK : u16 = 0x224;
-}
 
 const MIN_BUTTONS: u16 = 10;
 const MAX_BUTTONS: u16 = 16;

@@ -42,7 +42,7 @@ use crate::passthrough;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 
-use super::pad::{self, axis};
+use super::pad::{self, axis, consumer, simulation, usage};
 use super::playstation::lock;
 use super::tuning::TuningCell;
 
@@ -51,30 +51,6 @@ use super::tuning::TuningCell;
 // =============================================================================
 
 const MICROSOFT_VENDOR_ID: u16 = 0x045E;
-
-/// Usages the profile reads (HID Usage Tables 1.5 §4, §5).
-#[rustfmt::skip]
-mod usage {
-    pub const X           : u16 = 0x30;
-    pub const Y           : u16 = 0x31;
-    pub const Z           : u16 = 0x32;
-    pub const RX          : u16 = 0x33;
-    pub const RY          : u16 = 0x34;
-    pub const RZ          : u16 = 0x35;
-    pub const HAT_SWITCH  : u16 = 0x39;
-    pub const ACCELERATOR : u16 = 0xC4;
-    pub const BRAKE       : u16 = 0xC5;
-}
-
-/// Usages on the Consumer page.
-#[rustfmt::skip]
-mod consumer {
-    pub const AC_HOME : u16 = 0x223;
-    pub const AC_BACK : u16 = 0x224;
-}
-
-/// Generic Desktop System Main Menu: layout W's Xbox button.
-const SYSTEM_MAIN_MENU: u16 = 0x85;
 
 /// Layouts A and B: buttons (Button page, 1-based) and the Xbox 360 button
 /// each becomes, in Linux's gamepad order as SDL maps them. Buttons 3, 6, 9
@@ -300,9 +276,10 @@ impl Converter {
         let simulation = |usage| in_report(map.find(page::SIMULATION, usage));
 
         let (layout, right_x, right_y, left_trigger, right_trigger, mut buttons) =
-            if let (Some(brake), Some(accelerator)) =
-                (simulation(usage::BRAKE), simulation(usage::ACCELERATOR))
-            {
+            if let (Some(brake), Some(accelerator)) = (
+                simulation(simulation::BRAKE),
+                simulation(simulation::ACCELERATOR),
+            ) {
                 if button(BUTTON_COUNT_15).is_none() || button(BUTTON_COUNT_15 + 1).is_some() {
                     return None;
                 }
@@ -347,7 +324,7 @@ impl Converter {
         // The Xbox button in a report of its own (W: System Main Menu; A:
         // AC Home). If it's in the main report instead, it's just a button.
         let guide_field = map
-            .find(page::GENERIC_DESKTOP, SYSTEM_MAIN_MENU)
+            .find(page::GENERIC_DESKTOP, usage::SYSTEM_MAIN_MENU)
             .or_else(|| map.find(page::CONSUMER, consumer::AC_HOME));
         let guide = match guide_field {
             Some(field) if field.report_id == report_id => {

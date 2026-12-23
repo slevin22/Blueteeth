@@ -25,6 +25,47 @@ const HAT: [u16; 8] = [
     button::DPAD_UP | button::DPAD_LEFT,
 ];
 
+/// Generic Desktop page usages the gamepad profiles read (HID Usage Tables
+/// 1.5 §4).
+#[rustfmt::skip]
+pub mod usage {
+    pub const JOYSTICK         : u16 = 0x04;
+    pub const GAME_PAD         : u16 = 0x05;
+    pub const MULTI_AXIS       : u16 = 0x08;
+    pub const X                : u16 = 0x30;
+    pub const Y                : u16 = 0x31;
+    pub const Z                : u16 = 0x32;
+    pub const RX               : u16 = 0x33;
+    pub const RY               : u16 = 0x34;
+    pub const RZ               : u16 = 0x35;
+    pub const SLIDER           : u16 = 0x36;
+    pub const DIAL             : u16 = 0x37;
+    pub const WHEEL            : u16 = 0x38;
+    pub const HAT_SWITCH       : u16 = 0x39;
+    pub const SYSTEM_MAIN_MENU : u16 = 0x85;
+    pub const DPAD_UP          : u16 = 0x90;
+    pub const DPAD_DOWN        : u16 = 0x91;
+    pub const DPAD_RIGHT       : u16 = 0x92;
+    pub const DPAD_LEFT        : u16 = 0x93;
+}
+
+/// Simulation Controls page usages (HID Usage Tables 1.5 §5).
+#[rustfmt::skip]
+pub mod simulation {
+    pub const RUDDER      : u16 = 0xBA;
+    pub const THROTTLE    : u16 = 0xBB;
+    pub const ACCELERATOR : u16 = 0xC4;
+    pub const BRAKE       : u16 = 0xC5;
+    pub const STEERING    : u16 = 0xC8;
+}
+
+/// Consumer page usages (HID Usage Tables 1.5 §15).
+#[rustfmt::skip]
+pub mod consumer {
+    pub const AC_HOME : u16 = 0x223;
+    pub const AC_BACK : u16 = 0x224;
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -70,4 +111,49 @@ pub fn hat(field: &Field, report: &[u8], uses_ids: bool) -> Option<u16> {
             .copied()
             .unwrap_or(0),
     )
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_usage_values_are_the_hid_usage_tables_ones() {
+        let desktop = [
+            (usage::JOYSTICK, 0x04),
+            (usage::GAME_PAD, 0x05),
+            (usage::MULTI_AXIS, 0x08),
+            (usage::X, 0x30),
+            (usage::Y, 0x31),
+            (usage::Z, 0x32),
+            (usage::RX, 0x33),
+            (usage::RY, 0x34),
+            (usage::RZ, 0x35),
+            (usage::SLIDER, 0x36),
+            (usage::DIAL, 0x37),
+            (usage::WHEEL, 0x38),
+            (usage::HAT_SWITCH, 0x39),
+            (usage::SYSTEM_MAIN_MENU, 0x85),
+            (usage::DPAD_UP, 0x90),
+            (usage::DPAD_DOWN, 0x91),
+            (usage::DPAD_RIGHT, 0x92),
+            (usage::DPAD_LEFT, 0x93),
+        ];
+        let others = [
+            (simulation::RUDDER, 0xBA),
+            (simulation::THROTTLE, 0xBB),
+            (simulation::ACCELERATOR, 0xC4),
+            (simulation::BRAKE, 0xC5),
+            (simulation::STEERING, 0xC8),
+            (consumer::AC_HOME, 0x223),
+            (consumer::AC_BACK, 0x224),
+        ];
+        for (value, spec) in desktop.into_iter().chain(others) {
+            assert_eq!(value, spec);
+        }
+    }
 }
