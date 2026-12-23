@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use serde_json::{json, Value};
@@ -42,6 +42,7 @@ use super::http::{refusable, Answer};
 use super::model::Link;
 use super::pairing::Refused;
 use super::settings::Config;
+use super::time::rfc3339;
 use super::Shared;
 use crate::computers::{self, Computers, JoinCode, Removed};
 use crate::hex;
@@ -493,6 +494,48 @@ impl Shared {
         }
     }
 
+    /// Gives every node its `last_seen`: null while a server holds it, else
+    /// where and when it was last connected, from the cluster's table or
+    /// this server's own record, whichever is newer; and the link it had,
+    /// for a node known only from the cluster.
+    fn add_last_seen(&self, state: &mut Value) {
+        let Some(nodes) = state["nodes"].as_array_mut() else {
+            return;
+        };
+        let this_name = self.computers.this().1;
+        for node in nodes {
+            let serial = node["serial"].as_str().unwrap_or_default().to_owned();
+            if node["plugged_in"] == true || computers::is_computer_id(&serial) {
+                node["last_seen"] = Value::Null;
+                continue;
+            }
+            let theirs = self.computers.last_seen(&serial).map(|(last, name, this)| {
+                let time = SystemTime::UNIX_EPOCH + Duration::from_millis(last.at);
+                json!({
+                    "at": rfc3339(time), "server": name, "this": this,
+                    "link": last.via.link, "where": last.via.place,
+                })
+            });
+            // RFC 3339 in UTC to the second sorts as time does.
+            let newer = |a: &Value, b: &Value| a["at"].as_str() >= b["at"].as_str();
+            let own = node["last_seen"].take();
+            let seen = match theirs {
+                Some(theirs) if own.is_null() || newer(&theirs, &own) => {
+                    let wifi = theirs["link"] == "wifi";
+                    node["link"] = json!(if wifi { "wifi" } else { "usb" });
+                    theirs
+                }
+                _ if own.is_null() => Value::Null,
+                _ => {
+                    let mut own = own;
+                    own["server"] = json!(this_name);
+                    own
+                }
+            };
+            node["last_seen"] = seen;
+        }
+    }
+
     /// Adds `computers` to the state, names main computers' links (and
     /// marks them, so the window never offers them node actions), and
     /// names where each routed device plays.
@@ -526,6 +569,7 @@ impl Shared {
             .collect();
         merge_pairing(&mut state["pairing"], &remote, &offsets);
         self.add_known_nodes(state, now);
+        self.add_last_seen(state);
         if let Some(nodes) = state["nodes"].as_array_mut() {
             for node in nodes {
                 let serial = node["serial"].as_str().unwrap_or_default().to_owned();
@@ -1122,5 +1166,135 @@ mod shared_identity_tests {
             secrets.set_id_key_hex(&"ab".repeat(32)).unwrap();
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod last_seen_tests {
+    use super::*;
+    use crate::computers::last_seen::{self, Last, Via};
+    use crate::web::logs::LogRing;
+
+    const NODE: &str = "2307530000006681";
+    const KEY: &str = "nodes/2307530000006681";
+    const DESK: &str = "RC0000000000A1B2";
+
+    /// A server in a cluster with `DESK-PC` as one of its members.
+    fn shared() -> Arc<Shared> {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let io = SharedSettings(
+            Arc::downgrade(&shared),
+            crate::mqtt::secrets::Secrets::new(None),
+            computers::sharing::Unread::default(),
+            None,
+        );
+        shared
+            .computers()
+            .sharing()
+            .start("RC000000000000AA", None, Box::new(io), None);
+        shared.computers().admit(DESK, "DESK-PC");
+        shared
+    }
+
+    /// The cluster says `NODE` was last on `link` at `place` (Unix ms `at`).
+    fn say(shared: &Shared, at: u64, server: &str, link: &str, place: &str) {
+        let last = Last {
+            at,
+            server: server.into(),
+            via: Via::new(link, Some(place)),
+        };
+        let item = last_seen::with_last(None, &last);
+        let _ = shared.computers().sharing().set(KEY, Some(item));
+    }
+
+    fn state(shared: &Shared) -> Value {
+        let mut state = json!({ "nodes": shared.model().state_json(
+            &Config::default(), &json!({}), Instant::now())["nodes"] });
+        shared.add_known_nodes(&mut state, Instant::now());
+        shared.add_last_seen(&mut state);
+        state
+    }
+
+    #[test]
+    fn a_node_known_only_from_the_cluster_says_where_it_was_and_keeps_its_link() {
+        let shared = shared();
+        say(
+            &shared,
+            1_798_034_700_000,
+            DESK,
+            "wifi",
+            "192.168.1.60:51234",
+        );
+        let node = &state(&shared)["nodes"][0];
+        assert_eq!(node["serial"], NODE);
+        assert_eq!(node["plugged_in"], false);
+        assert_eq!(node["link"], "wifi", "no longer 'not plugged in'");
+        assert_eq!(
+            node["last_seen"],
+            json!({"at": "2026-12-23T14:05:00Z", "server": "DESK-PC", "this": false,
+                   "link": "wifi", "where": "192.168.1.60:51234"})
+        );
+    }
+
+    #[test]
+    fn a_server_that_left_the_cluster_has_no_name_and_an_old_item_has_nothing() {
+        let shared = shared();
+        say(&shared, 1_798_034_700_000, DESK, "usb", "COM9");
+        let key = format!("members/{DESK}");
+        let mut member = shared.computers().sharing().get(&key).unwrap();
+        member["removed"] = json!(true);
+        let _ = shared.computers().sharing().set(&key, Some(member));
+        let node = &state(&shared)["nodes"][0];
+        assert_eq!(node["last_seen"]["server"], Value::Null);
+        assert_eq!(node["last_seen"]["where"], "COM9");
+        // Written before `last` existed.
+        let _ = shared
+            .computers()
+            .sharing()
+            .set(KEY, Some(json!({"since": 1})));
+        let node = &state(&shared)["nodes"][0];
+        assert_eq!(node["last_seen"], Value::Null);
+        assert_eq!(node["link"], "usb");
+    }
+
+    #[test]
+    fn a_connected_node_has_no_last_seen_and_a_stopped_one_has_its_own_record() {
+        let shared = shared();
+        shared.model().node_found(NODE, Link::Wifi);
+        shared
+            .model()
+            .node_via(NODE, "wifi", Some("192.168.1.60:51234"));
+        let node = &state(&shared)["nodes"][0];
+        assert_eq!(node["plugged_in"], true);
+        assert_eq!(node["last_seen"], Value::Null);
+        assert_eq!(node["via"]["where"], "192.168.1.60:51234");
+        shared.model().node_stopped(NODE);
+        let node = &state(&shared)["nodes"][0];
+        assert_eq!(node["via"], Value::Null);
+        let seen = &node["last_seen"];
+        assert_eq!(seen["this"], true);
+        assert_eq!(seen["link"], "wifi");
+        assert_eq!(seen["where"], "192.168.1.60:51234");
+        assert!(seen["at"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(seen["server"], shared.computers().this().1);
+        // The cluster has an older record: this server's own is newer.
+        say(&shared, 1_000, DESK, "usb", "COM9");
+        assert_eq!(state(&shared)["nodes"][0]["last_seen"]["link"], "wifi");
+        // A newer one is the node's now (it was on another server since).
+        say(
+            &shared,
+            crate::share::now_ms() + 60_000,
+            DESK,
+            "usb",
+            "COM9",
+        );
+        let node = &state(&shared)["nodes"][0];
+        assert_eq!(node["last_seen"]["server"], "DESK-PC");
+        assert_eq!(node["link"], "usb");
     }
 }

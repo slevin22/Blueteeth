@@ -104,7 +104,7 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **pair** | Bluetooth pairing only: Pair page, "Pair a device", "Paired". | "pair" for Joy-Con |
 | **together** / **on its own** | Joy-Con halves used as one controller, or each alone. "Joy-Con: Together / On its own"; "Together with: <name>"; global "Joy-Con halves: Together / On their own"; Home "L 60% · R 55%". | "pair mode", "single mode", "Pair with" |
 | **asleep** | A paired device that isn't connected. Players: "held for DualSense (asleep)". | "away", "not connected" |
-| **offline: <reason>** | A node (or computer) that can't be reached: "Offline: not plugged in", "Offline: no Wi-Fi". | "unreachable", "not reachable", a bare "Not plugged in" |
+| **offline: <reason>** | A node (or computer) that can't be reached: "Offline: not plugged in", "Offline: can't reach it over Wi-Fi" (from the node's last link, which a node known only from the cluster has too). | "unreachable", "not reachable", a bare "Not plugged in" |
 | **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
 | **phones and tablets** | What opens the window over the network: panel "Phone access", setting "Open this window from phones and tablets", list "Signed-in phones and tablets". | "other devices" |
 | **computer** | Another PC running Blueteeth: "Plays on", "Add a computer". **This PC** is this computer's name. | "PC", "machine" for another one |
@@ -441,6 +441,15 @@ Built 2026-12-16 (§6.4): Room name, Signal correction (−20 to 20 dB, service-
 at once (1–8; the node lists its own value and cap: 0.10 nodes default to 4 and hold 6), Status
 light On · Quiet · Off, Identify and Restart. Bluetooth transmit power shows only if the node
 lists it; Pico nodes never do (the CYW43439 can't). The rest of this table isn't built.
+
+**Last seen** (an offline node only): the card says "Last seen 2 h ago" (the exact date, time and
+zone as the time's title), and the node's page "Last seen 23 Dec, 14:05 by DESK-PC over Wi-Fi, at
+192.168.1.60:51234" in the viewer's local time: "by this PC" for this server, "on COM9" for a
+serial node, "over USB" for a plain USB node, "through its own Bluetooth adapter" for a PC's own
+adapter, and "by a server that has left the cluster" when that server was removed. A node never
+seen since this was added shows nothing. The record is in the cluster's table (docs/clustering.md,
+Known nodes), so every server shows it. The offline reason follows the node's last link ("Offline:
+can't reach it over Wi-Fi" for a Wi-Fi node).
 
 **Status light** On · Quiet · Off (Quiet built 2026-12-16, node firmware 0.11.18, §13 key
 `0x02` = 2, applies now), hint "Quiet: solid while a device is connected, otherwise off with a

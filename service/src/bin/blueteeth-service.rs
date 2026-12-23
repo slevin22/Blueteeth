@@ -2386,6 +2386,7 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         .and_then(|stats| {
             info!("node {serial}: found on {port}");
             options.shared.model().node_found(&serial, Link::Usb);
+            options.shared.model().node_via(&serial, "usb", Some(port));
             options.shared.serial_node_on(port, Some(&serial));
             let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
             options.shared.serial_node_on(port, None);
@@ -2759,6 +2760,7 @@ fn run_adapter_once(
             info!("node {serial}: found ({name})");
             note_status(&adapter.device, "running");
             options.shared.model().node_found(&serial, Link::Usb);
+            options.shared.model().node_via(&serial, "adapter", None);
             // Takes the reader and the writer: the program's input closes
             // when the session ends, which is how it is told to stop.
             let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
@@ -2922,6 +2924,10 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
     };
     info!("node {serial}: connected over Wi-Fi from {peer}");
     options.shared.model().node_found(&serial, link);
+    options
+        .shared
+        .model()
+        .node_via(&serial, "wifi", Some(&peer.to_string()));
     let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
     options.shared.model().node_stopped(&serial);
     match result {

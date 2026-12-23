@@ -49,6 +49,7 @@ use crate::web::settings::Config;
 
 pub mod cluster;
 pub mod join;
+pub mod last_seen;
 pub mod peer;
 pub mod sharing;
 

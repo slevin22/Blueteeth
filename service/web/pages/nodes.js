@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes } from '../dom.js';
-import { wifiInfo, linkName, offlineText, isSoftware } from '../wifi.js';
+import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -93,6 +93,7 @@ function card(st, n, sel) {
     n.held_by ? h('span', { class: 'sm muted' }, 'Held by ' + n.held_by.name) : null,
     h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))),
     h('span', { class: 'sm muted' }, text),
+    seenShort(n) ? h('span', { class: 'sm muted wrapany' }, seenShort(n)) : null,
     st.features?.wifi_setup && !isSoftware(n) ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
     h('span', { class: 'kvs' }, kv.map(([k, v, c]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + c }, v)])),
     st.features?.ota ? cardUpdate(st, n) : null,
@@ -644,6 +645,7 @@ export default function nodes({ route, chip }) {
     h('div', { class: 'between wrap gap12' },
       h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
+    seenLine(sel) ? h('p', { class: 'sm muted nomar wrapany' }, offlineText(sel) + '. ', seenLine(sel), '.') : null,
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
     f.node_settings ? settingsSection(st, sel, f) : notice("Node settings aren't available yet."),
     f.identity ? identitySection(st, sel) : null,

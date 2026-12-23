@@ -898,7 +898,9 @@ fn client_may_write_key(client: &str, key: &str) -> bool {
 /// - its own member item, still a client (a removed one may come back as
 ///   a server only with a new join);
 /// - a key slot that is free, disabled, or the one its member item holds;
-/// - a node the cluster doesn't know yet;
+/// - a node the cluster doesn't know yet, and `last` (where and when it was
+///   last connected, `computers::last_seen`) of a node it holds, with its
+///   own id as `server`, the rest of the item as it is;
 /// - a pairing made on one of its nodes (added or updated, never deleted).
 #[must_use]
 pub fn client_may_write(client: &str, change: &Change, table: &Table) -> bool {
@@ -927,10 +929,38 @@ pub fn client_may_write(client: &str, change: &Change, table: &Table) -> bool {
         return free || its_own;
     }
     if key.starts_with(NODE_PREFIX) {
-        return held.is_none() && value.is_some();
+        return client_may_write_node(client, held, value);
     }
     // A pairing: added or updated.
     value.is_some()
+}
+
+/// Whether a client may write `value` for a known node held as `held`: a
+/// new node, or the known one with a newer `last` of its own (`client` as
+/// the `server`). A `last` of another server's is never written.
+fn client_may_write_node(client: &str, held: Option<&Value>, value: Option<&Value>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let own_last = |v: &Value| {
+        v.get("last")
+            .is_some_and(|l| l.get("server").and_then(Value::as_str) == Some(client))
+    };
+    let Some(held) = held else {
+        return value.get("last").is_none() || own_last(value);
+    };
+    let without_last = |v: &Value| {
+        let mut v = v.clone();
+        if let Some(object) = v.as_object_mut() {
+            object.remove("last");
+        }
+        v
+    };
+    let newer = |a: &Value, b: &Value| {
+        let at = |v: &Value| v.pointer("/last/at").and_then(Value::as_u64);
+        at(a) >= at(b)
+    };
+    own_last(value) && without_last(value) == without_last(held) && newer(value, held)
 }
 
 /// Wipes a buffer that may have held shared secrets.
@@ -1616,6 +1646,30 @@ mod tests {
         assert!(may(&c("nodes/N1", Some(json!({"since": 1}))), &table));
         table.set("nodes/N1", json!({"since": 1}), &mut clock, 3);
         assert!(!may(&c("nodes/N1", None), &table));
+        // Where and when a node was last connected: its own, as the server.
+        let last = |server: &str, at: u64| {
+            json!({"since": 1, "last": {"at": at, "server": server, "link": "wifi",
+                                        "where": "192.168.1.60:51234"}})
+        };
+        assert!(may(&c("nodes/N2", Some(last("RC01", 5))), &table), "new");
+        assert!(!may(&c("nodes/N2", Some(last("RC02", 5))), &table));
+        assert!(
+            may(&c("nodes/N1", Some(last("RC01", 5))), &table),
+            "its own"
+        );
+        assert!(!may(&c("nodes/N1", Some(last("RC02", 5))), &table));
+        assert!(!may(&c("nodes/N1", Some(json!({"since": 2}))), &table));
+        assert!(!may(
+            &c("nodes/N1", Some(json!({"since": 1, "x": 1}))),
+            &table
+        ));
+        table.set("nodes/N1", last("RC01", 5), &mut clock, 4);
+        assert!(may(&c("nodes/N1", Some(last("RC01", 9))), &table), "newer");
+        assert!(!may(&c("nodes/N1", Some(last("RC01", 4))), &table), "older");
+        assert!(!may(&c("nodes/N1", Some(json!({"since": 1}))), &table));
+        assert!(!may(&c("nodes/N1", None), &table));
+        table.set("nodes/N1", last("RC02", 7), &mut clock, 5);
+        assert!(may(&c("nodes/N1", Some(last("RC01", 9))), &table), "moved");
         assert!(may(&c("secret/bonds/AA", Some(json!("k"))), &table));
         assert!(!may(&c("secret/bonds/AA", None), &table));
         // Nothing else.

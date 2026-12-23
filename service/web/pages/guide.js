@@ -166,7 +166,7 @@ function body(id) {
         [b('Wi-Fi'), ': turn on ', b('Allow nodes over Wi-Fi'), ' on the ', go('#/network', 'Network'), ' page. Then, with the node plugged in, enter your Wi-Fi on its page in ', go('#/nodes', 'Nodes'), '. Unplug it and power it from any USB charger.'],
         [b('Its own page'), ': a node on Wi-Fi shows a small read-only page at its address (the link is on its Nodes page; ', b('Status page'), ' turns it off). With no working Wi-Fi, hold its BOOTSEL button 5 seconds: it opens the network ', b('Blueteeth-setup-<last 4 of its serial>'), ' for 10 minutes, where a phone can enter your Wi-Fi. That network is open, so setting up over USB is safer.'],
         [b('Updates'), ': the Firmware page shows each node’s version and an ', b('Update'), ' button. Updates are signed by this PC, and nodes take no others. Updating over USB is safest.'],
-        [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: no Wi-Fi'), ': check it has power and your Wi-Fi works.']),
+        [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b("Offline: can't reach it over Wi-Fi"), ': check it has power and your Wi-Fi works. On the Nodes page, an offline node also says when, by which server and where (its Wi-Fi address, or its USB port) it was last connected.']),
     ];
     case 'computers': return [
       ul(

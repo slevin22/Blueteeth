@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 use super::settings::Config;
 use super::signal::SignalHistory;
 use super::time::rfc3339;
+use crate::computers::is_computer_id;
+use crate::computers::last_seen::Via;
 pub use crate::hex::address_text;
 use crate::players::{PinnedAway, Rules, SlotTable};
 use crate::profile::switch::gen2;
@@ -208,6 +210,9 @@ pub struct NodeState {
     /// The `BLUETOOTH_SET` sent for the current disagreement, so it's sent
     /// once and not again for every `BLUETOOTH_STATE`.
     pub bluetooth_sent: Option<bool>,
+    /// When (Unix ms) and how it was last connected here, or is now; never
+    /// for a main computer's link.
+    pub seen: Option<(u64, Via)>,
 }
 
 /// A node's board, as its `NODE_BOARD` says (protocol/tunnel.md §4.1).
@@ -361,6 +366,7 @@ impl NodeState {
             bluetooth: None,
             bluetooth_refused: false,
             bluetooth_sent: None,
+            seen: None,
         }
     }
 }
@@ -394,6 +400,18 @@ impl Model {
         node.plugged_in = true;
         node.link = link;
         node.frames = Rate::default();
+        let usb = (link == Link::Usb).then_some("USB");
+        node.seen = (link != Link::Computer && !is_computer_id(serial))
+            .then(|| (crate::share::now_ms(), Via::new(link_text(link), usb)));
+    }
+
+    /// Where the node just found is connected: `link` (`usb`, `wifi` or
+    /// `adapter`, this PC's own adapter) at `place` (a Wi-Fi node's peer
+    /// address and port, a serial node's port).
+    pub fn node_via(&mut self, serial: &str, link: &str, place: Option<&str>) {
+        if let Some(seen) = &mut self.node_mut(serial).seen {
+            seen.1 = Via::new(link, place);
+        }
     }
 
     /// A node said `HELLO`. A node restarting into an update is confirming
@@ -678,6 +696,9 @@ impl Model {
             }
         }
         node.plugged_in = false;
+        if let Some(seen) = &mut node.seen {
+            seen.0 = crate::share::now_ms();
+        }
         node.bluetooth_sent = None;
         node.frames = Rate::default();
         node.round_trip_us = None;
@@ -1629,6 +1650,28 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "update": update_json(n, now),
         "board": n.board.as_ref().map(board_json),
         "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
+        "via": n.seen.as_ref().filter(|_| n.plugged_in).map(|(_, via)| via_json(via)),
+        "last_seen": n.seen.as_ref().filter(|_| !n.plugged_in).map(|(at, via)| last_seen_json(*at, via)),
+    })
+}
+
+/// Where a node is connected now, in the state: `link` and `where` (or null).
+fn via_json(via: &Via) -> Value {
+    json!({ "link": via.link, "where": via.place })
+}
+
+/// A node's `last_seen` in the state, from this server's own record: when
+/// (RFC 3339), by this server, over which link and where. The cluster's
+/// record, if newer, replaces it (`Shared::decorate_computers`).
+#[must_use]
+pub fn last_seen_json(at_ms: u64, via: &Via) -> Value {
+    let time = SystemTime::UNIX_EPOCH + Duration::from_millis(at_ms);
+    json!({
+        "at": rfc3339(time),
+        "server": Value::Null,
+        "this": true,
+        "link": via.link,
+        "where": via.place,
     })
 }
 
@@ -1660,6 +1703,56 @@ mod tests {
         assert_eq!(node["name"], "Den");
         assert_eq!(node["plugged_in"], false);
         assert_eq!(node["firmware"], Value::Null);
+    }
+
+    #[test]
+    fn a_node_remembers_how_it_was_connected_and_when_it_stopped() {
+        let mut model = Model::default();
+        let config = Config::default();
+        let now = Instant::now();
+        let node = |model: &Model| node_json(&model.nodes[0], &config, now);
+        model.node_found("N1", Link::Usb);
+        let first = node(&model);
+        assert_eq!(first["last_seen"], Value::Null, "connected");
+        assert_eq!(first["via"], json!({"link": "usb", "where": "USB"}));
+        model.node_via("N1", "usb", Some("COM9"));
+        assert_eq!(node(&model)["via"]["where"], "COM9");
+        model.node_stopped("N1");
+        let off = node(&model);
+        assert_eq!(off["via"], Value::Null);
+        assert_eq!(off["last_seen"]["link"], "usb");
+        assert_eq!(off["last_seen"]["where"], "COM9");
+        assert_eq!(off["last_seen"]["this"], true);
+        // Over Wi-Fi: the peer's address, and no `where` before it's known.
+        model.node_found("N2", Link::Wifi);
+        assert_eq!(model.nodes[1].seen.as_ref().unwrap().1.place, None);
+        model.node_via("N2", "wifi", Some("192.168.1.60:51234"));
+        model.node_stopped("N2");
+        let wifi = node_json(&model.nodes[1], &config, now);
+        assert_eq!(wifi["last_seen"]["where"], "192.168.1.60:51234");
+        assert_eq!(wifi["link"], "wifi");
+        // Its own adapter.
+        model.node_found("N3", Link::Usb);
+        model.node_via("N3", "adapter", None);
+        model.node_stopped("N3");
+        let adapter = node_json(&model.nodes[2], &config, now);
+        assert_eq!(adapter["last_seen"]["link"], "adapter");
+        assert_eq!(adapter["last_seen"]["where"], Value::Null);
+    }
+
+    #[test]
+    fn a_main_computers_link_has_no_last_seen() {
+        let mut model = Model::default();
+        let config = Config::default();
+        model.node_found("RC000000000000AA", Link::Computer);
+        model.node_via("RC000000000000AA", "wifi", Some("192.168.1.61:51234"));
+        model.node_stopped("RC000000000000AA");
+        let node = node_json(&model.nodes[0], &config, Instant::now());
+        assert_eq!(node["last_seen"], Value::Null);
+        assert_eq!(node["via"], Value::Null);
+        // A node never found has none either.
+        let never = offline_node_json("2307530000006681", &config, Instant::now());
+        assert_eq!(never["last_seen"], Value::Null);
     }
 
     fn announced(dev: u8, last: u8, name: &str, product_id: u16) -> DevConnected {

@@ -301,6 +301,18 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
 - **Known nodes:** each server records the nodes it sees under `nodes/<serial>`, so every
   server's Nodes page lists every node, offline when no server holds it (2026-12-17: a server
   with Wi-Fi nodes off and no link listed none).
+  **Last seen:** the item also has `last`, `{"at": <Unix ms>, "server": <server id>, "link":
+  "usb" | "wifi" | "adapter", "where": <text>}`: when a server last held the node, over which link
+  and where (a Wi-Fi node's address and port as the server saw them, a serial node's port, `USB`;
+  none for the PC's own adapter). A server writes it when a node connects, when it stops, and
+  every 10 minutes while it stays connected (so a server that loses power still leaves a recent
+  time), never for a main computer's link, and on a stop only into an item that is still there
+  and still its own, so a forgotten node isn't brought back. A client may write it only with its
+  own id as `server` and the rest of the item unchanged. Older servers pass the field on; an item
+  without it shows nothing. The state's nodes have `last_seen`: `null` while a server holds the
+  node, else `{"at": RFC 3339, "server": name or null if that server has left, "this", "link",
+  "where"}` (this server's own record when it is newer), and the Nodes page shows it for offline
+  nodes ("Last seen 23 Dec, 14:05 by DESK-PC over Wi-Fi, at 192.168.1.60:51234").
 - **One turn at a time:** a tick, a received share message and a per-server edit each hold the
   sharing's turn lock from reading this server's settings to applying the table's changes, so a
   tick can't stamp settings read before another server's change over it. The window never takes

@@ -68,6 +68,7 @@ use log::{info, warn};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::last_seen::{self, Last, Via};
 use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
 use crate::hex::{decode as unhex, encode as hex};
 use crate::signing;
@@ -432,6 +433,8 @@ pub(crate) struct State {
     next_request: u64,
     /// Nodes whose home is another server, by serial.
     homing: HashMap<String, Homing>,
+    /// What this server last wrote as each node's `last`.
+    seen: last_seen::Recorder,
 }
 
 /// Of this server (`own_id`, `own_slot`) and the others not offline
@@ -670,20 +673,69 @@ impl Computers {
     }
 
     /// Records the nodes in `status` (this server's) that the cluster
-    /// doesn't know yet.
+    /// doesn't know yet, and where and when each was last connected here
+    /// ([`last_seen`]).
+    ///
+    /// Called with no lock held: the recorder's turn is taken and given
+    /// back before the shared table is touched.
     fn remember_nodes(&self, status: &Value) {
-        let serials = status["nodes"]
+        if self.sharing.adopting() {
+            return;
+        }
+        let here: BTreeMap<String, Via> = status["nodes"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|n| n["serial"].as_str())
-            .filter(|s| known_serial(s) && !self.sharing.adopting());
-        for serial in serials {
+            .filter(|n| n["plugged_in"] != false)
+            .filter_map(|n| Some((n["serial"].as_str()?, n)))
+            .filter(|(serial, _)| known_serial(serial))
+            .map(|(serial, n)| (serial.to_owned(), Via::of_node(n)))
+            .collect();
+        let writes = lock(&self.cluster).seen.tick(Instant::now(), &here);
+        let own = self.own_id();
+        let now = crate::share::now_ms();
+        for write in writes {
+            let key = format!("{KNOWN_NODES}{}", write.serial);
+            let held = self.sharing.get(&key);
+            let last = Last {
+                at: now,
+                server: own.clone(),
+                via: write.via,
+            };
+            // A node that stopped only updates the item it has, and only
+            // while it's this server's: it never brings back a forgotten
+            // node, and never writes over the server it moved to.
+            if !write.connected
+                && !held
+                    .as_ref()
+                    .is_some_and(|item| Last::of_item(item).is_none_or(|l| l.server == own))
+            {
+                continue;
+            }
+            self.publish(&key, Some(last_seen::with_last(held.as_ref(), &last)));
+        }
+        for (serial, via) in here {
             let key = format!("{KNOWN_NODES}{serial}");
             if self.sharing.get(&key).is_none() {
-                self.publish(&key, Some(json!({ "since": crate::share::now_ms() })));
+                let last = Last {
+                    at: now,
+                    server: own.clone(),
+                    via,
+                };
+                self.publish(&key, Some(last_seen::with_last(None, &last)));
             }
         }
+    }
+
+    /// Where and when node `serial` was last connected, from the cluster's
+    /// table, with the name of the server (`None`: it's gone from the
+    /// cluster) and whether that was this one.
+    #[must_use]
+    pub fn last_seen(&self, serial: &str) -> Option<(Last, Option<String>, bool)> {
+        let last = Last::of_item(&self.sharing.get(&format!("{KNOWN_NODES}{serial}"))?)?;
+        let this = last.server == self.own_id();
+        let name = self.current_member(&last.server).map(|m| m.name);
+        Some((last, name, this))
     }
 
     /// In a cluster, the name of the server that connects to the MQTT
@@ -2269,6 +2321,98 @@ mod tests {
         // This one, when its id is lower than theirs.
         hub.inner().id = "RC00000000000000".into();
         assert_eq!(hub.room_chooser(), None);
+    }
+
+    const SEEN_NODE: &str = "2307530000006681";
+    const SEEN_KEY: &str = "nodes/2307530000006681";
+
+    fn status_of_node(live: bool) -> Value {
+        let nodes = if live {
+            json!([{"serial": SEEN_NODE, "plugged_in": true, "link": "wifi",
+                    "via": {"link": "wifi", "where": "192.168.1.60:51234"}}])
+        } else {
+            json!([])
+        };
+        json!({ "nodes": nodes, "devices": [] })
+    }
+
+    /// The node's `last` in the table.
+    fn last_of(hub: &Computers) -> Option<Last> {
+        Last::of_item(&hub.sharing.get(SEEN_KEY)?)
+    }
+
+    #[test]
+    fn a_node_is_recorded_when_it_connects_again_only_after_ten_minutes_and_when_it_stops() {
+        let hub = member_hub();
+        hub.inner().id = "RC000000000000AA".into();
+        hub.remember_nodes(&status_of_node(true));
+        let first = last_of(&hub).unwrap();
+        assert_eq!(first.server, "RC000000000000AA");
+        assert_eq!(first.via.link, "wifi");
+        assert_eq!(first.via.place.as_deref(), Some("192.168.1.60:51234"));
+        assert_eq!(hub.sharing.get(SEEN_KEY).unwrap()["since"], first.at);
+        // Connected on: not written again.
+        thread::sleep(Duration::from_millis(5));
+        hub.remember_nodes(&status_of_node(true));
+        assert_eq!(last_of(&hub).unwrap().at, first.at);
+        // Gone: the time it stopped.
+        hub.remember_nodes(&status_of_node(false));
+        let stopped = last_of(&hub).unwrap();
+        assert!(stopped.at > first.at);
+        assert_eq!(stopped.via, first.via);
+        assert_eq!(hub.sharing.get(SEEN_KEY).unwrap()["since"], first.at);
+    }
+
+    #[test]
+    fn a_node_that_was_forgotten_or_moved_on_isnt_written_when_it_stops() {
+        let hub = member_hub();
+        hub.inner().id = "RC000000000000AA".into();
+        hub.remember_nodes(&status_of_node(true));
+        hub.forget_known_node(SEEN_NODE);
+        hub.remember_nodes(&status_of_node(false));
+        assert!(hub.sharing.get(SEEN_KEY).is_none(), "not brought back");
+        // Held by another server by the time this one sees it stop.
+        hub.remember_nodes(&status_of_node(true));
+        let theirs = Last {
+            at: crate::share::now_ms() + 1000,
+            server: OTHER.into(),
+            via: Via::new("usb", Some("USB")),
+        };
+        hub.publish(SEEN_KEY, Some(last_seen::with_last(None, &theirs)));
+        hub.remember_nodes(&status_of_node(false));
+        assert_eq!(last_of(&hub), Some(theirs));
+    }
+
+    #[test]
+    fn a_nodes_last_names_its_server_unless_it_left_the_cluster() {
+        let hub = member_hub();
+        hub.inner().id = "RC000000000000AA".into();
+        // From before `last` existed: nothing to say.
+        hub.publish(SEEN_KEY, Some(json!({"since": 1})));
+        assert_eq!(hub.last_seen(SEEN_NODE), None);
+        let last = |server: &str| Last {
+            at: 1_766_500_300_000,
+            server: server.into(),
+            via: Via::new("wifi", Some("192.168.1.60:51234")),
+        };
+        hub.publish(SEEN_KEY, Some(last_seen::with_last(None, &last(OTHER))));
+        let (seen, name, this) = hub.last_seen(SEEN_NODE).unwrap();
+        assert_eq!(
+            (seen, name.as_deref(), this),
+            (last(OTHER), Some(OTHER), false)
+        );
+        hub.publish(
+            SEEN_KEY,
+            Some(last_seen::with_last(None, &last("RC000000000000AA"))),
+        );
+        assert!(hub.last_seen(SEEN_NODE).unwrap().2, "this one");
+        // The server was removed.
+        hub.publish(SEEN_KEY, Some(last_seen::with_last(None, &last(OTHER))));
+        let mut gone = hub.members().remove(OTHER).unwrap();
+        gone.removed = true;
+        hub.publish(&format!("{MEMBERS}{OTHER}"), Some(gone.to_value()));
+        let (_, name, this) = hub.last_seen(SEEN_NODE).unwrap();
+        assert_eq!((name, this), (None, false));
     }
 
     #[test]
