@@ -158,7 +158,9 @@ mod tests {
         let path = path_from(Some(OsString::from("base"))).unwrap();
         assert_eq!(
             path,
-            Path::new("base").join("Blueteeth").join("window-token")
+            Path::new("base")
+                .join(crate::rename::DATA_NAME)
+                .join("window-token")
         );
         assert_eq!(path_from(None), None);
         assert_eq!(path_from(Some(OsString::new())), None);

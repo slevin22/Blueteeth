@@ -418,7 +418,9 @@ mod tests {
     #[test]
     fn first_run_file_sits_next_to_the_token() {
         let path = first_run_path(Some(OsString::from("C:\\Users\\x\\AppData\\Local"))).unwrap();
-        assert!(path.ends_with("Blueteeth/tray-first-run-done"));
+        assert!(
+            path.ends_with(PathBuf::from(crate::rename::DATA_NAME).join("tray-first-run-done"))
+        );
         assert_eq!(first_run_path(Some(OsString::new())), None);
         assert_eq!(first_run_path(None), None);
     }
