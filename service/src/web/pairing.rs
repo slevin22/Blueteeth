@@ -344,6 +344,14 @@ pub fn device_kind(class_of_device: u32, appearance: u16, name: &str) -> &'stati
     }
 }
 
+/// Whether a device called `name` pairs without making a bond: a Switch 2
+/// controller.
+#[must_use]
+pub fn never_bonds(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("joy-con 2") || name.contains("switch 2") || name.contains("switch2")
+}
+
 fn transport_text(transport: Transport) -> &'static str {
     match transport {
         Transport::Classic => "classic",
@@ -1211,12 +1219,11 @@ impl Radio {
             let entry = book.entry(&bonded);
             let on = entry.map_or(0, |e| e.on.len());
             let here = entry.is_some_and(|e| e.on.contains(&job.node));
-            let lower = job.name.to_ascii_lowercase();
             json!({
                 "address": address_text(&job.address),
                 "device": address_text(&bonded),
                 // Switch 2 controllers don't bond: they work on every node already.
-                "no_bond": lower.starts_with("joy-con 2") || lower.contains("switch 2") || lower.contains("switch2"),
+                "no_bond": never_bonds(&job.name),
                 "name": job.name,
                 "kind": job.kind,
                 "node": job.node,
@@ -1894,6 +1901,9 @@ impl Shared {
                 }
             }
         }
+        if completely {
+            self.forget_device_name(&text);
+        }
         let how = if completely {
             "completely"
         } else {
@@ -1939,6 +1949,8 @@ impl Shared {
         match saved {
             Ok(()) => {
                 *config = next;
+                drop(config);
+                self.forget_device_name(address);
                 info!("window: kept settings of forgotten {address} removed");
                 true
             }
@@ -1950,7 +1962,7 @@ impl Shared {
     }
 
     /// Each node's signal correction, dB.
-    fn signal_offsets(&self) -> BTreeMap<String, i8> {
+    pub(super) fn signal_offsets(&self) -> BTreeMap<String, i8> {
         self.config()
             .nodes
             .iter()

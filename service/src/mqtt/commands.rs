@@ -511,7 +511,7 @@ impl Actions for Shared {
 
     fn start_scan(&self, node: Option<&str>) -> Result<String, String> {
         let nodes = node.map(|n| vec![n.to_owned()]);
-        let started = Shared::start_scan(self, nodes, None).map_err(refusal)?;
+        let started = self.scan_everywhere(nodes, None).map_err(refusal)?;
         Ok(format!(
             "Looking for devices for {} s; the first in pairing mode is paired",
             started["seconds"]
@@ -519,8 +519,7 @@ impl Actions for Shared {
     }
 
     fn stop_scan(&self) -> Result<String, String> {
-        let stopped: Value = Shared::stop_scan(self);
-        let _ = stopped;
+        self.stop_scan_everywhere();
         Ok("Stopped looking".into())
     }
 
@@ -532,7 +531,7 @@ impl Actions for Shared {
 
     fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
         let bytes = pairing::parse(Some(address)).ok_or("Not a Bluetooth address")?;
-        let started = Shared::start_pair(self, bytes, node).map_err(refusal)?;
+        let started = self.pair_everywhere(bytes, node).map_err(refusal)?;
         Ok(format!(
             "Pairing through node {}",
             started["node"].as_str().unwrap_or("?")

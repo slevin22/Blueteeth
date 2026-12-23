@@ -4627,6 +4627,62 @@ mod tests {
     }
 
     #[test]
+    fn a_node_on_another_server_pairs_and_takes_devices_moving_on() {
+        use blueteeth::mqtt::commands::Actions;
+        use blueteeth::tunnel::message::{setting, NodeSetting};
+        let main = Computer::new("reach-main", false);
+        let desk = Computer::new("reach-desk", false);
+        // The desk's window, which runs what other servers pass on.
+        let desk_shared = desk.options.shared.clone();
+        let _window = blueteeth::web::http::Window::new(desk_shared, "token".into(), 47_800);
+        let (code, _) = main.shared().computers().open_code().unwrap();
+        desk.shared()
+            .computers()
+            .join(main.listener.local_addr(), &code)
+            .unwrap();
+        main.settings(&json!({"roaming": {"handoff": true}}));
+        let below = |value: u8| NodeSetting::byte(setting::HANDOFF_BELOW, value);
+        let attach = |on: &Computer, serial: &str| {
+            let (tx, rx) = mpsc::channel();
+            let shared = on.shared();
+            shared.node_attached(serial, tx);
+            shared
+                .model()
+                .node_found(serial, blueteeth::web::model::Link::Usb);
+            shared.model().node_hello(serial, [0, 12, 0], 1, 8);
+            shared.radio_hello(serial, [0, 12, 0]);
+            shared.radio_message(serial, Message::NodeSettings(vec![below(0)]));
+            rx
+        };
+        let main_node = attach(&main, "MAINNODE");
+        let desk_node = attach(&desk, "DESKNODE");
+
+        // The main server's only node may hand a weak device off: the desk's
+        // can take it.
+        let handoff = below((-80i8).to_le_bytes()[0]);
+        wait_until("the node may hand off", || {
+            main.shared().rooms_tick(Instant::now());
+            main_node
+                .try_iter()
+                .any(|m| matches!(m, Message::NodeSettings(list) if list.contains(&handoff)))
+        });
+
+        // "Pair a device here", from Home Assistant, on the desk's node.
+        let shared: &Shared = main.shared();
+        wait_until("the desk's node looks", || {
+            let _ = Actions::start_scan(shared, Some("DESKNODE"));
+            desk_node
+                .try_iter()
+                .any(|m| matches!(m, Message::ScanStart { .. }))
+        });
+        assert!(!main_node
+            .try_iter()
+            .any(|m| matches!(m, Message::ScanStart { .. })));
+        main.close();
+        desk.close();
+    }
+
+    #[test]
     fn a_server_leaves_the_cluster() {
         use blueteeth::computers::cluster::SlotUse;
         let main = Computer::new("lvmain", false);

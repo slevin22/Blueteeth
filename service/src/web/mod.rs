@@ -13,6 +13,7 @@
 //! - [`signal`]: each device's signal over the last ten minutes.
 //! - [`pairing`]: pairing from the window, forgetting, bond sync and node
 //!   settings.
+//! - [`cluster_pairing`]: looking and pairing over every server of a cluster.
 //! - [`identity`]: the shared Bluetooth identity, copied to every node.
 //! - [`rooms`]: choosing which node a device connects through, by signal.
 //! - [`reconnect`]: the Devices page's Reconnect and Reconnect Bluetooth,
@@ -51,6 +52,7 @@ pub mod adapters;
 pub mod assets;
 pub mod backup;
 pub mod boards;
+pub mod cluster_pairing;
 pub mod computers;
 pub mod devtools;
 pub mod diagnostics;
@@ -289,11 +291,28 @@ impl Shared {
                 .remember_name(address, name)
                 .then(|| model.remembered.clone())
         };
-        let Some(names) = saved else { return };
+        if let Some(names) = saved {
+            self.save_device_names(&names);
+        }
+    }
+
+    /// Forgets the name a device gave itself: nothing is kept of it any more.
+    pub fn forget_device_name(&self, address: &str) {
+        let saved = {
+            let mut model = self.model();
+            let known = model.remembered.remove(address).is_some();
+            known.then(|| model.remembered.clone())
+        };
+        if let Some(names) = saved {
+            self.save_device_names(&names);
+        }
+    }
+
+    fn save_device_names(&self, names: &BTreeMap<String, String>) {
         let Some(path) = names_path(self.config_path.as_deref()) else {
             return;
         };
-        if let Err(e) = save_names(&path, &names) {
+        if let Err(e) = save_names(&path, names) {
             warn!("can't save {}: {e}", path.display());
         }
     }
