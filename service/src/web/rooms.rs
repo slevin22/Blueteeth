@@ -1684,7 +1684,7 @@ impl Shared {
                 let (room, events) = rooms.json(&address, now, &name);
                 device["room"] = room;
                 device["room_events"] = events;
-                let kind = Kind::from_name(device["kind"].as_str().unwrap_or_default());
+                let kind = Kind::from_word(device["kind"].as_str().unwrap_or_default());
                 let choice = device["settings"]["handoff"]
                     .as_str()
                     .and_then(MoveChoice::from_setting)

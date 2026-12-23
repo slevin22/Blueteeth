@@ -133,18 +133,6 @@ impl Kind {
         }
     }
 
-    /// From [`Kind::as_str`]'s word; anything else is [`Kind::Unknown`].
-    #[must_use]
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "mouse" => Self::Mouse,
-            "keyboard" => Self::Keyboard,
-            "controller" => Self::Controller,
-            "other" => Self::Other,
-            _ => Self::Unknown,
-        }
-    }
-
     /// Its bit in node setting `0x0E`; 0 for [`Kind::Unknown`].
     #[must_use]
     pub fn bit(self) -> u8 {
@@ -417,5 +405,21 @@ mod tests {
         assert_eq!(Choice::Never.byte(), 2);
         let all = [Kind::Mouse, Kind::Keyboard, Kind::Controller, Kind::Other];
         assert_eq!(all.iter().fold(0, |m, k| m | k.bit()), ALL_KINDS);
+    }
+
+    #[test]
+    fn a_kind_comes_back_from_its_word_and_anything_else_is_unknown() {
+        for kind in [
+            Kind::Unknown,
+            Kind::Mouse,
+            Kind::Keyboard,
+            Kind::Controller,
+            Kind::Other,
+        ] {
+            assert_eq!(Kind::from_word(kind.as_str()), kind);
+        }
+        for word in ["", "Mouse", "gamepad", "mouse "] {
+            assert_eq!(Kind::from_word(word), Kind::Unknown);
+        }
     }
 }
