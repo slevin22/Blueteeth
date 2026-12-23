@@ -23,6 +23,7 @@
 
 #include "boards.h"
 #include "bootsel.h"
+#include "button.h"
 #include "btstack.h"
 #include "btstack_port_esp32.h"
 #include "console.h"
@@ -277,6 +278,7 @@ void app_main(void)
     console_init();
     resets_start();
     ota_init();
+    button_init();
     bootsel_init(); // the board's button: a short press pairs, a long one cancels
     node_apply_address();
     radio_start();

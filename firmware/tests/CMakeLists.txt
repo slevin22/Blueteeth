@@ -251,6 +251,15 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
     target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC)
     add_test(NAME pc_address COMMAND test_pc_address WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+    # The button's presses, with the test as the button and the timer.
+    add_executable(test_bootsel test_bootsel.c ${FIRMWARE_SRC}/bootsel.c)
+    target_include_directories(test_bootsel PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_bootsel SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_bootsel PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_bootsel PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1
+        BLUETEETH_WIFI=1)
+    add_test(NAME bootsel COMMAND test_bootsel)
+
     # The tags in BTstack's store, and the Wi-Fi network in one of them.
     add_executable(test_storage test_storage.c fake_btstack.c ${BTSTACK_PARTS}
         ${FIRMWARE_SRC}/storage.c ${FIRMWARE_SRC}/wifi_store.c)

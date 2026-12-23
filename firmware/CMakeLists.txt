@@ -152,6 +152,7 @@ pico_add_extra_outputs(blueteeth_m1)
 set(M4_SOURCES
     ${M1_SOURCES}
     src/bootsel.c
+    src/bootsel_pico.c
     src/tunnel_frame.c
     src/tunnel_msg.c
     src/tunnel_node.c

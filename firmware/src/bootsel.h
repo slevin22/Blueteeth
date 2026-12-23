@@ -12,13 +12,23 @@
  * read every 100 ms from the BTstack run loop, where no flash write can be
  * under way, and not at all while a firmware update is received.
  *
+ * What the presses do is in bootsel.c for every board; reading the button is
+ * each board's own (bootsel_pico.c; the ESP32's in esp32/main/button.c, whose
+ * button is on a pin of its own).
+ *
  * Only in the tunnel image (it needs pairing.c).
  */
 
 #ifndef BLUETEETH_BOOTSEL_H
 #define BLUETEETH_BOOTSEL_H
 
+#include <stdbool.h>
+
 // Starts reading the button. Call once, after the run loop is set up.
 void bootsel_init(void);
+
+// The board's own part: whether the button is pressed. False if it can't be
+// read now; what was read last then still counts.
+bool bootsel_read(bool *pressed);
 
 #endif

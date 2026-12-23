@@ -3,13 +3,13 @@ set(BLUETEETH_SRC "${CMAKE_CURRENT_LIST_DIR}/../../src")
 
 # As the Pico node (../../CMakeLists.txt, blueteeth_m4), without the parts the
 # ESP32 does its own way: main, the USB link and descriptors, Wi-Fi, updates,
-# flash banks and images, resets and the BOOTSEL button.
+# flash banks and images, resets and reading the button.
 set(BLUETEETH_SHARED
     bond_text bonds console discovery hid_classic classic_pending hid_le identity
     node_settings radio report_log report_stats switch2
     tunnel_frame tunnel_msg tunnel_node pairing room hid_kind
     net_link net_kx key_slots rx_buffer beacon fw_sign web_text node_page setup_net
-    ota_rules storage wifi_store)
+    ota_rules storage wifi_store bootsel)
 set(BLUETEETH_SHARED_SRCS "")
 foreach(name IN LISTS BLUETEETH_SHARED)
     list(APPEND BLUETEETH_SHARED_SRCS "${BLUETEETH_SRC}/${name}.c")
