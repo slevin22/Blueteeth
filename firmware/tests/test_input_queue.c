@@ -1,0 +1,420 @@
+/*
+ * Unit tests for input_queue (protocol/tunnel.md §22): the batches against the
+ * shared vector, the road from the link to UDP and back, what gives way when
+ * the queue is full, and a whole session over a network that loses, delays,
+ * repeats and reorders, where every report must arrive once and in order.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "input_queue.h"
+#include "test_harness.h"
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+static input_queue_t queue;
+static uint8_t       batch[INPUT_BATCH_MAX];
+static size_t        batch_length;
+
+// Asks, writes and says it was sent, as net_link.c does.
+static input_send_t step(bool link_free, uint32_t now)
+{
+    input_send_t send = input_queue_next(&queue, link_free, now, &batch_length);
+    if (send != INPUT_SEND_NOTHING) {
+        memset(batch, 0xEE, sizeof batch);
+        input_queue_encode(&queue, send, batch);
+        input_queue_sent(&queue, send, now);
+    }
+    return send;
+}
+
+static bool add(uint8_t dev, bool replaces, const char *report, uint32_t now)
+{
+    return input_queue_add(&queue, dev, 1, replaces, now, (const uint8_t *)report,
+                           (uint16_t)strlen(report), now);
+}
+
+static uint32_t u32_at(const uint8_t *in)
+{
+    return in[0] | ((uint32_t)in[1] << 8) | ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
+}
+
+// The reports in the last batch, joined with commas.
+static const char *reports(void)
+{
+    static char text[2 * INPUT_BATCH_MAX];
+    size_t      used = 0;
+    text[0]          = 0;
+    for (size_t at = INPUT_BATCH_FIXED; at < batch_length;) {
+        size_t length = batch[at + 8] | ((size_t)batch[at + 9] << 8);
+        used += (size_t)snprintf(&text[used], sizeof text - used, "%s%.*s", used > 0 ? "," : "",
+                                 (int)length, (const char *)&batch[at + INPUT_ENTRY_FIXED]);
+        at += INPUT_ENTRY_FIXED + length;
+    }
+    return text;
+}
+
+// `number` as nine digits, without an end.
+static void number_into(char *out, int number)
+{
+    char digits[16];
+    snprintf(digits, sizeof digits, "%09d", number);
+    memcpy(out, digits, 9);
+}
+
+// A queue on the UDP road, everything so far confirmed.
+static void start_on_udp(uint32_t now)
+{
+    input_queue_init(&queue, true, now);
+    CHECK(step(true, now) == INPUT_SEND_LINK); // the marker
+    CHECK(step(true, now) == INPUT_SEND_UDP);  // a probe
+    input_queue_confirmed(&queue, 1, now);
+    CHECK(queue.road == INPUT_ROAD_UDP);
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+static void test_batch_matches_the_vector(void)
+{
+    FILE *file = fopen(INPUT_VECTORS_PATH, "r");
+    CHECK(file != NULL);
+    if (file == NULL) {
+        return;
+    }
+    char line[512];
+    char hex[512] = "";
+    while (fgets(line, sizeof line, file) != NULL) {
+        sscanf(line, "batch %511s", hex);
+    }
+    fclose(file);
+    CHECK(strlen(hex) == 2 * (INPUT_BATCH_FIXED + 2 * INPUT_ENTRY_FIXED + 4));
+
+    input_queue_init(&queue, false, 0);
+    queue.last    = 0x01020301;
+    queue.written = 0x01020301;
+    CHECK(input_queue_add(&queue, 1, 7, true, 0x11223344, (const uint8_t[]){1, 2, 3}, 3, 0));
+    queue.last++; // a number let go of
+    CHECK(input_queue_add(&queue, 0, 255, true, 0x11223355, (const uint8_t[]){0xAA}, 1, 0));
+    CHECK(step(true, 0) == INPUT_SEND_LINK);
+    CHECK(batch_length == strlen(hex) / 2);
+    for (size_t i = 0; i < batch_length; i++) {
+        unsigned byte = 0;
+        sscanf(&hex[2 * i], "%2x", &byte);
+        CHECK(batch[i] == byte);
+    }
+}
+
+static void test_without_udp_each_report_goes_once_over_the_link(void)
+{
+    input_queue_init(&queue, false, 0);
+    CHECK(step(true, 0) == INPUT_SEND_LINK); // the marker: no reports
+    CHECK(batch_length == INPUT_BATCH_FIXED && u32_at(batch) == 1);
+    CHECK(step(true, 0) == INPUT_SEND_NOTHING);
+    CHECK(input_queue_due(&queue, 0) == INPUT_NEVER_MS);
+    add(0, true, "a", 1);
+    CHECK(step(true, 1) == INPUT_SEND_LINK);
+    CHECK(strcmp(reports(), "a") == 0 && u32_at(batch) == 2);
+    // The link is backed up: they wait, then go together.
+    add(0, false, "b", 2);
+    CHECK(step(false, 2) == INPUT_SEND_NOTHING);
+    add(0, false, "c", 3);
+    CHECK(step(true, 3) == INPUT_SEND_LINK);
+    CHECK(strcmp(reports(), "b,c") == 0);
+    CHECK(queue.used == 0);
+}
+
+static void test_a_probe_never_lets_go_of_what_is_on_the_link(void)
+{
+    input_queue_init(&queue, true, 0);
+    add(0, true, "a", 0);
+    CHECK(step(true, 0) == INPUT_SEND_LINK);
+    CHECK(step(true, 0) == INPUT_SEND_UDP);
+    CHECK(batch_length == INPUT_BATCH_FIXED && u32_at(batch) == 0);
+}
+
+static void test_udp_repeats_what_isnt_confirmed(void)
+{
+    start_on_udp(0);
+    add(0, true, "a", 10);
+    CHECK(step(true, 10) == INPUT_SEND_UDP && strcmp(reports(), "a") == 0);
+    add(0, true, "b", 18);
+    CHECK(step(true, 18) == INPUT_SEND_UDP && strcmp(reports(), "a,b") == 0);
+    CHECK(step(true, 18) == INPUT_SEND_NOTHING);
+    input_queue_confirmed(&queue, 2, 20); // "a"
+    add(0, true, "c", 26);
+    CHECK(step(true, 26) == INPUT_SEND_UDP && strcmp(reports(), "b,c") == 0);
+    // Nothing more to send: the last ones go again until confirmed.
+    CHECK(input_queue_due(&queue, 26) == 20);
+    CHECK(step(true, 45) == INPUT_SEND_NOTHING);
+    CHECK(step(true, 46) == INPUT_SEND_UDP && strcmp(reports(), "b,c") == 0);
+    CHECK(input_queue_due(&queue, 46) == 40);
+    input_queue_confirmed(&queue, 4, 50);
+    CHECK(queue.used == 0 && input_queue_due(&queue, 50) == INPUT_NEVER_MS);
+    // An old confirmation, late, and one for a number never given out.
+    input_queue_confirmed(&queue, 2, 51);
+    input_queue_confirmed(&queue, 999, 51);
+    CHECK(queue.confirmed == 4);
+}
+
+static void test_blocked_udp_is_left_alone_for_longer_and_longer(void)
+{
+    input_queue_init(&queue, true, 0);
+    CHECK(step(true, 0) == INPUT_SEND_LINK);
+    int      probes = 0;
+    uint32_t last   = 0;
+    uint32_t gap    = 0;
+    for (uint32_t now = 0; now < 200000; now += 10) {
+        if (step(true, now) == INPUT_SEND_UDP) {
+            probes++;
+            gap  = now - last > gap ? now - last : gap;
+            last = now;
+        }
+        CHECK(queue.road == INPUT_ROAD_LINK);
+    }
+    CHECK(probes >= 9 && probes <= 21); // 3 at a time: 0, 5, 15, 35, 75, 135, 195 s
+    CHECK(gap <= 61000);
+}
+
+static void test_udp_going_quiet_moves_everything_to_the_link(void)
+{
+    start_on_udp(0);
+    add(0, false, "a", 100);
+    step(true, 100);
+    add(0, false, "b", 110);
+    step(true, 110);
+    for (uint32_t now = 120; now < 350; now += 10) {
+        input_queue_check(&queue, now);
+        CHECK(queue.road == INPUT_ROAD_UDP);
+        CHECK(step(true, now) != INPUT_SEND_LINK);
+    }
+    input_queue_check(&queue, 350);
+    CHECK(queue.road == INPUT_ROAD_LINK);
+    CHECK(step(true, 350) == INPUT_SEND_LINK && strcmp(reports(), "a,b") == 0);
+    CHECK(queue.used == 0);
+    // Quiet with nothing owed is only a device at rest.
+    start_on_udp(1000);
+    input_queue_check(&queue, 900000);
+    CHECK(queue.road == INPUT_ROAD_UDP);
+}
+
+static void test_a_full_queue_keeps_the_newest_state_and_every_movement(void)
+{
+    char state[60];
+    memset(state, 'x', sizeof state - 1);
+    state[sizeof state - 1] = 0;
+    input_queue_init(&queue, false, 0);
+    step(true, 0);
+    add(1, false, "m1", 1);
+    add(1, false, "m2", 2);
+    add(2, true, "Other", 3);
+    for (int i = 0; i < 200; i++) {
+        number_into(&state[50], i);
+        CHECK(add(0, true, state, 10));
+    }
+    add(1, false, "m3", 20);
+    CHECK(queue.used <= sizeof queue.data);
+    CHECK(step(true, 21) == INPUT_SEND_LINK);
+    CHECK(batch_length <= INPUT_BATCH_MAX);
+    CHECK(strncmp(reports(), "m1,m2,Other,x", 13) == 0);
+    CHECK(strstr(reports(), "000000199,m3") != NULL);
+    CHECK(strstr(reports(), "000000000") == NULL);
+    CHECK(queue.let_go > 100);
+    // Only what can't be replaced: then the oldest goes.
+    for (int i = 0; i < 200; i++) {
+        number_into(&state[50], i);
+        CHECK(add(1, false, state, 30));
+    }
+    step(true, 31);
+    CHECK(strstr(reports(), "000000199") != NULL);
+    // Too large for any batch, and empty.
+    static const uint8_t huge[INPUT_QUEUE_SIZE] = {0};
+    CHECK(!input_queue_add(&queue, 0, 1, true, 0, huge, sizeof huge, 40));
+    CHECK(!input_queue_add(&queue, 0, 1, true, 0, huge, 0, 40));
+}
+
+static void test_a_report_with_another_id_or_length_replaces_nothing(void)
+{
+    char other[400];
+    memset(other, 'y', sizeof other - 1);
+    other[sizeof other - 1] = 0;
+    input_queue_init(&queue, false, 0);
+    step(true, 0);
+    add(0, true, "1state", 1);
+    add(0, true, "2battery", 1);
+    add(0, true, "1longer state", 1);
+    add(0, true, other, 2);
+    add(0, true, other, 3);
+    add(0, true, other, 4);
+    add(0, true, other, 5); // room only by letting one of these go
+    step(true, 6);
+    CHECK(strncmp(reports(), "1state,2battery,1longer state,y", 31) == 0);
+}
+
+// =============================================================================
+// A whole session
+// =============================================================================
+
+enum { MOST_IN_FLIGHT = 4000 };
+
+typedef struct {
+    bool         used;
+    input_send_t road;  // SEND_NOTHING: a confirmation
+    uint32_t     at;    // when it arrives
+    uint32_t     order; // the link's order
+    uint32_t     number;
+    size_t       length;
+    uint8_t      bytes[INPUT_BATCH_MAX];
+} packet_t;
+
+static packet_t flying[MOST_IN_FLIGHT];
+
+static packet_t *fly(void)
+{
+    for (int i = 0; i < MOST_IN_FLIGHT; i++) {
+        if (!flying[i].used) {
+            memset(&flying[i], 0, offsetof(packet_t, bytes));
+            flying[i].used = true;
+            return &flying[i];
+        }
+    }
+    CHECK(!"too many packets in flight");
+    exit(1);
+}
+
+typedef struct {
+    int  loss;    // percent of datagrams, each way
+    int  repeat;  // percent sent twice
+    int  delay;   // ms, up to
+    int  stall;   // every so many ms the link stops for 400 ms; 0 never
+    bool blocked; // UDP doesn't get through for the second third
+} network_t;
+
+// Runs a session: a mouse's movements (never let go of here) numbered in
+// their reports. The service's rules are those of service/src/tunnel/input.rs.
+static void run(network_t net, unsigned seed)
+{
+    srand(seed);
+    memset(flying, 0, sizeof flying);
+    input_queue_init(&queue, true, 0);
+    uint32_t done = 0, link_order = 0, link_next = 0, link_busy = 0;
+    int      made = 0, got = 0, wrong = 0, worst = 0;
+    enum { LENGTH = 30000 };
+    static uint32_t made_at[LENGTH];
+    for (uint32_t now = 0; now < LENGTH + 5000; now++) {
+        bool quiet = net.blocked && now > LENGTH / 3 && now < 2 * LENGTH / 3;
+        if (net.stall > 0 && now % (uint32_t)net.stall == 0) {
+            link_busy = now + 400;
+        }
+        if (now < LENGTH && now % 8 == 0) {
+            uint8_t report[2] = {(uint8_t)made, (uint8_t)(made >> 8)};
+            made_at[made++]   = now;
+            input_queue_add(&queue, 0, 1, false, now, report, 2, now);
+        }
+        input_queue_check(&queue, now);
+        input_send_t send;
+        while ((send = step(now >= link_busy, now)) != INPUT_SEND_NOTHING) {
+            int copies = send == INPUT_SEND_UDP
+                             ? (quiet || rand() % 100 < net.loss ? 0 : 1 + (rand() % 100 < net.repeat))
+                             : 1;
+            for (int c = 0; c < copies; c++) {
+                packet_t *p = fly();
+                p->road     = send;
+                p->length   = batch_length;
+                p->order    = send == INPUT_SEND_LINK ? link_order++ : 0;
+                p->at       = now + 1 + (uint32_t)(rand() % net.delay);
+                memcpy(p->bytes, batch, batch_length);
+            }
+        }
+        for (int i = 0; i < MOST_IN_FLIGHT; i++) {
+            packet_t *p = &flying[i];
+            if (!p->used || p->at > now) {
+                continue;
+            }
+            if (p->road == INPUT_SEND_NOTHING) {
+                input_queue_confirmed(&queue, p->number, now);
+                p->used = false;
+                continue;
+            }
+            if (p->road == INPUT_SEND_LINK) {
+                if (p->order != link_next) {
+                    continue; // TCP keeps the order
+                }
+                link_next++;
+                i = -1; // the next may be here already
+            }
+            uint32_t last = u32_at(p->bytes);
+            for (size_t at = INPUT_BATCH_FIXED; at < p->length;) {
+                uint32_t number = last - (p->bytes[at] | ((uint32_t)p->bytes[at + 1] << 8));
+                size_t   length = p->bytes[at + 8] | ((size_t)p->bytes[at + 9] << 8);
+                if ((int32_t)(number - done) > 0) {
+                    int id = p->bytes[at + 10] | (p->bytes[at + 11] << 8);
+                    wrong += id != got;
+                    got  = id + 1;
+                    done = number;
+                    int late = (int)(now - made_at[id]);
+                    worst    = late > worst ? late : worst;
+                }
+                at += INPUT_ENTRY_FIXED + length;
+            }
+            if ((int32_t)(last - done) > 0) {
+                done = last;
+            }
+            p->used = false;
+            if (!quiet && rand() % 100 >= net.loss) {
+                packet_t *c = fly();
+                c->number   = done;
+                c->at       = now + 1 + (uint32_t)(rand() % net.delay);
+            }
+        }
+    }
+    printf("  loss %d%%, delay to %d ms%s%s: %d of %d, worst %d ms, %lu changes of road\n", net.loss,
+           net.delay, net.stall > 0 ? ", link stalls" : "", net.blocked ? ", UDP blocked a while" : "",
+           got, made, worst, (unsigned long)queue.moves);
+    CHECK(got == made);
+    CHECK(wrong == 0); // each once, in order, none missing
+    CHECK(queue.let_go == 0);
+}
+
+static void test_every_report_arrives_once_and_in_order(void)
+{
+    const network_t networks[] = {
+        {0, 0, 5, 0, false},   {5, 2, 20, 0, false},  {30, 10, 60, 0, false},
+        {60, 0, 40, 0, false}, {5, 2, 20, 0, true},   {30, 5, 40, 3000, true},
+        {100, 0, 20, 0, false},
+    };
+    for (size_t i = 0; i < sizeof networks / sizeof networks[0]; i++) {
+        for (unsigned seed = 1; seed <= 5; seed++) {
+            run(networks[i], seed);
+        }
+    }
+}
+
+// =============================================================================
+// Runner
+// =============================================================================
+
+int main(void)
+{
+    RUN_TEST(test_batch_matches_the_vector);
+    RUN_TEST(test_without_udp_each_report_goes_once_over_the_link);
+    RUN_TEST(test_a_probe_never_lets_go_of_what_is_on_the_link);
+    RUN_TEST(test_udp_repeats_what_isnt_confirmed);
+    RUN_TEST(test_blocked_udp_is_left_alone_for_longer_and_longer);
+    RUN_TEST(test_udp_going_quiet_moves_everything_to_the_link);
+    RUN_TEST(test_a_full_queue_keeps_the_newest_state_and_every_movement);
+    RUN_TEST(test_a_report_with_another_id_or_length_replaces_nothing);
+    RUN_TEST(test_every_report_arrives_once_and_in_order);
+    return test_harness_summary();
+}

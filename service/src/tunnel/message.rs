@@ -41,6 +41,8 @@ pub mod kind {
     pub const INPUT_REPORT: u8 = 0x12;
     pub const OUTPUT_REPORT: u8 = 0x13;
     pub const HANDOFF_OVERRIDES: u8 = 0x14;
+    pub const INPUT_OFFER: u8 = 0x15;
+    pub const INPUT_BATCH: u8 = 0x16;
     pub const PING: u8 = 0x20;
     pub const PONG: u8 = 0x21;
     pub const LOG: u8 = 0x22;
@@ -988,6 +990,13 @@ pub enum Message {
     /// mid-session; the list replaces the node's last one whole (firmware
     /// 0.11.18, §14). At most [`MAX_HANDOFF_OVERRIDES`].
     HandoffOverrides(Vec<HandoffOverride>),
+    /// Service → node over Wi-Fi: send input reports in numbered batches
+    /// from now on, by UDP to this port if they get through (firmware
+    /// 0.14.0, §22).
+    InputOffer {
+        /// The service's UDP port; 0: only over this link.
+        port: u16,
+    },
     /// Service → node: drop the link to this device but keep its pairing,
     /// so it connects again (firmware 0.11.1, §16).
     DevDrop {
@@ -1407,6 +1416,7 @@ impl Message {
             Self::LinkWeak { .. } => kind::LINK_WEAK,
             Self::Handoff { .. } => kind::HANDOFF,
             Self::HandoffOverrides(_) => kind::HANDOFF_OVERRIDES,
+            Self::InputOffer { .. } => kind::INPUT_OFFER,
             Self::Identity(_) => kind::IDENTITY,
             Self::IdentityGet => kind::IDENTITY_GET,
             Self::IdentityRecord(_) => kind::IDENTITY_RECORD,
@@ -1782,6 +1792,7 @@ impl Message {
                     }
                 }
             }
+            kind::INPUT_OFFER => Self::InputOffer { port: c.u16()? },
             kind::HANDOFF_OVERRIDES => {
                 let count = usize::from(c.u8()?);
                 if count > MAX_HANDOFF_OVERRIDES {
@@ -2231,6 +2242,7 @@ impl Message {
                 }
             }
             Self::Arbitration { mode } => out.push(*mode),
+            Self::InputOffer { port } => out.extend_from_slice(&port.to_le_bytes()),
             Self::HandoffOverrides(entries) => {
                 if entries.len() > MAX_HANDOFF_OVERRIDES {
                     return Err(invalid(kind, "more than 32 devices"));

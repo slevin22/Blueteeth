@@ -53,6 +53,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::frame::{MAX_PAYLOAD, OVERHEAD};
+use super::input::{InputKeys, InputSocket, Merged};
 use super::keys::{KeyStore, LinkKey};
 use super::link::{self, LinkReader, LinkWriter};
 
@@ -256,6 +257,8 @@ pub struct Incoming {
     proven: Option<OnProven>,
     /// This service's key slot, sent in a version 3 answer (§20.2).
     slot: u8,
+    /// Where its input can come by UDP (§22).
+    input: Option<Arc<InputSocket>>,
 }
 
 /// What the listener does with a connection that starts with
@@ -294,6 +297,11 @@ fn session_key(key: &NodeKey, label: &[u8], parts: &[&[u8]]) -> [u8; KEY_LEN] {
 }
 
 /// The 96-bit nonce: the record count (u64 LE), then four zero bytes.
+/// A key made from another by its label alone: HMAC-SHA256(key, label).
+pub(super) fn derive_key(key: &[u8; KEY_LEN], label: &[u8]) -> [u8; KEY_LEN] {
+    session_key(&NodeKey(*key), label, &[])
+}
+
 fn record_nonce(counter: u64) -> Nonce {
     let mut nonce = [0; 12];
     nonce[..8].copy_from_slice(&counter.to_le_bytes());
@@ -540,6 +548,18 @@ impl SessionKeys {
         Self {
             node_to_service: session_key(key, LABEL_V3_NODE_TO_SERVICE, &parts),
             service_to_node: session_key(key, LABEL_V3_SERVICE_TO_NODE, &parts),
+        }
+    }
+
+    /// These two keys (for the shared vectors).
+    #[cfg(test)]
+    pub(super) fn from_bytes(
+        node_to_service: [u8; KEY_LEN],
+        service_to_node: [u8; KEY_LEN],
+    ) -> Self {
+        Self {
+            node_to_service,
+            service_to_node,
         }
     }
 
@@ -873,6 +893,7 @@ impl Incoming {
             peer,
             proven: None,
             slot: 0,
+            input: None,
         }
     }
 
@@ -880,6 +901,13 @@ impl Incoming {
     #[must_use]
     pub fn with_slot(mut self, slot: u8) -> Self {
         self.slot = slot;
+        self
+    }
+
+    /// Its input can come by UDP to this socket.
+    #[must_use]
+    pub fn with_input(mut self, input: Option<Arc<InputSocket>>) -> Self {
+        self.input = input;
         self
     }
 
@@ -968,6 +996,12 @@ impl Incoming {
             reader = reader.on_first_record(proven);
         }
         let writer = RecordWrite::new(stream, keys.service_to_node());
+        // Computers (§19) speak version 2, so only nodes get here.
+        if self.hello.version == LINK_VERSION_3 {
+            let input = InputKeys::derive(&keys);
+            let merged = Merged::new(reader, input, self.peer.ip(), self.input.as_deref())?;
+            return Ok(link::from_merged(merged, writer));
+        }
         Ok(link::from_streams(reader, writer))
     }
 }
@@ -1291,6 +1325,13 @@ impl Listener {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
+        let input = match InputSocket::start(address) {
+            Ok(socket) => Some(Arc::new(socket)),
+            Err(e) => {
+                warn!("can't listen on UDP {address} for the nodes' input: {e}; it comes over TCP");
+                None
+            }
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = thread::spawn(move || {
@@ -1316,6 +1357,7 @@ impl Listener {
                     continue;
                 }
                 let (keys, handler, greeting) = (keys.clone(), handler.clone(), greeting.clone());
+                let input = input.clone();
                 let join = join.clone();
                 thread::spawn(move || {
                     // The handshake count drops once the node has proved its key.
@@ -1331,7 +1373,8 @@ impl Listener {
                     // Until it has proved its key: a hello alone, which
                     // anyone can send, keeps its place in the count.
                     let release_when_proven = release.clone();
-                    let wrapped = move |mut incoming: Incoming| {
+                    let wrapped = move |incoming: Incoming| {
+                        let mut incoming = incoming.with_input(input.clone());
                         let before = incoming.proven.take();
                         let release = release_when_proven.clone();
                         handler(incoming.when_proven(Box::new(move || {

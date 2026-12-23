@@ -139,4 +139,8 @@ int tunnel_node_device_list(tunnel_node_device_info_t *out, int max);
 // BOND_RECORD's bytes are wiped from the node's buffers once it's sent.
 void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length);
 
+// Where net_link.c writes a batch of input for tunnel_node_send_message(),
+// at once: the buffer every message is made in (INPUT_BATCH_MAX fits).
+uint8_t *tunnel_node_batch_buffer(void);
+
 #endif // TUNNEL_NODE_H

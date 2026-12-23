@@ -11,6 +11,8 @@
 //!   node's the same (§12).
 //! - [`identity`]: the shared Bluetooth identity, and copying it to every
 //!   node (§15).
+//! - [`input`]: input reports in numbered batches, over UDP where it gets
+//!   through (§22).
 //! - [`child`]: a node that is a program this service starts (a PC's own
 //!   Bluetooth adapter), with the tunnel over its pipes.
 //!
@@ -21,6 +23,7 @@ pub mod bonds;
 pub mod child;
 pub mod frame;
 pub mod identity;
+pub mod input;
 pub mod keys;
 pub mod link;
 pub mod message;

@@ -109,6 +109,16 @@ target_include_directories(test_rx_buffer PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_rx_buffer PRIVATE ${TEST_WARNINGS})
 add_test(NAME rx_buffer COMMAND test_rx_buffer)
 
+# Input reports in batches: against the shared vector (the service's Rust
+# tests read it too), and over networks that lose, delay and reorder.
+add_executable(test_input_queue test_input_queue.c ${FIRMWARE_SRC}/input_queue.c)
+target_include_directories(test_input_queue PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_input_queue PRIVATE ${TEST_WARNINGS})
+target_compile_definitions(test_input_queue PRIVATE
+    INPUT_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/input-vectors.txt"
+    _CRT_SECURE_NO_WARNINGS) # fopen, sscanf and rand are fine in a test
+add_test(NAME input_queue COMMAND test_input_queue)
+
 # What a device sends is shown only on request. BLUETEETH_PC: the test is the
 # platform that provides the screen.
 add_executable(test_report_log test_report_log.c ${FIRMWARE_SRC}/report_log.c ${FIRMWARE_SRC}/report_stats.c)
@@ -200,6 +210,7 @@ if(BLUETEETH_MBEDTLS_PATH AND EXISTS ${BLUETEETH_MBEDTLS_PATH}/library/ecdsa.c)
         TUNNEL_MD_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/tunnel.md"
         SLOT_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/slot-vectors.txt" # link version 3
         DISCOVERY_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/discovery-vectors.txt"
+        INPUT_VECTORS_PATH="${CMAKE_CURRENT_LIST_DIR}/../../protocol/input-vectors.txt"
         _CRT_SECURE_NO_WARNINGS) # fopen and sscanf are fine in a test
     target_link_libraries(test_net_kx PRIVATE host_mbedtls)
     add_test(NAME net_kx COMMAND test_net_kx)

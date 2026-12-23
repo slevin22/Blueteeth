@@ -9,11 +9,13 @@
 #include "net_link.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "beacon.h"
 #include "btstack.h"
 #include "fw_signing_key.h"
+#include "input_queue.h"
 #include "key_slots.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcp.h"
@@ -64,6 +66,16 @@ enum {
     // middle choose the weaker one.
     NET_LINK_VERSION  = 3,
 
+    // Input reports in datagrams (§22): the session's id, the datagram
+    // count, then a sealed batch, or the number the service confirms.
+    NET_INPUT_ID_SIZE     = 8,
+    NET_INPUT_HEADER_SIZE = NET_INPUT_ID_SIZE + 8,
+    NET_INPUT_ANSWER_SIZE = NET_INPUT_HEADER_SIZE + 4 + NET_TAG_SIZE,
+    // With this many segments not acknowledged the link has stalled: what
+    // is queued behind them would only be old when it arrives. A good link
+    // with several busy controllers has fewer.
+    NET_INPUT_SEGMENTS = 16,
+
     // The service's beacon (protocol/tunnel.md §18).
     NET_LOOK_AFTER_MS     = 10000, // link down this long: listen to beacons
     NET_FLASH_GAP_MS      = 60000, // a moved address is stored at most this often
@@ -101,6 +113,20 @@ typedef enum {
     NET_HANDSHAKE,  // hello sent, waiting for the service's nonce and public key
     NET_READY,      // sealed frames both ways
 } net_state_t;
+
+// Input reports in numbered batches (§22), for one session. Made with it and
+// gone with it: an ESP32 has no static memory left for this.
+typedef struct {
+    input_queue_t              queue;
+    bool                       on;   // the service asked for batches
+    uint16_t                   port; // the service's, for datagrams; 0 none
+    struct udp_pcb            *pcb;
+    uint8_t                    id[NET_INPUT_ID_SIZE];
+    mbedtls_chachapoly_context tx;
+    mbedtls_chachapoly_context rx;
+    uint64_t                   tx_counter;
+    uint64_t                   rx_counter; // the lowest the next answer may have
+} net_input_t;
 
 // =============================================================================
 // State
@@ -156,6 +182,10 @@ static tunnel_reader_t        net_reader;
 static uint32_t               net_connections;
 static uint32_t               net_failures;
 static btstack_timer_source_t net_timer;
+
+static net_input_t            *net_input; // while connected, if there was memory for it
+static btstack_timer_source_t  net_input_timer;
+static bool                    net_input_timed;
 
 // The service's beacon (§18, §20.3). Its key is made from a slot's link key
 // for each beacon checked; like it, it's never logged.
@@ -258,8 +288,57 @@ static void net_wipe_ephemeral(void)
     net_have_ephemeral = false;
 }
 
+static void net_input_end(void)
+{
+    if (net_input_timed) {
+        btstack_run_loop_remove_timer(&net_input_timer);
+        net_input_timed = false;
+    }
+    if (net_input == NULL) {
+        return;
+    }
+    if (net_input->pcb != NULL) {
+        udp_remove(net_input->pcb);
+    }
+    mbedtls_chachapoly_free(&net_input->tx);
+    mbedtls_chachapoly_free(&net_input->rx);
+    net_kx_wipe(net_input, sizeof *net_input);
+    free(net_input);
+    net_input = NULL;
+}
+
+// The datagram keys and the session's id (§22), from the session's keys.
+// Without memory for it all, input stays on the link as it was.
+static void net_input_begin(const uint8_t n2s[NET_KX_SIZE], const uint8_t s2n[NET_KX_SIZE])
+{
+    net_input_end();
+    net_input = calloc(1, sizeof *net_input);
+    if (net_input == NULL) {
+        printf("[net] no memory for input batches\n");
+        return;
+    }
+    mbedtls_chachapoly_init(&net_input->tx);
+    mbedtls_chachapoly_init(&net_input->rx);
+    uint8_t tx[NET_KX_SIZE];
+    uint8_t rx[NET_KX_SIZE];
+    uint8_t id[NET_KX_SIZE];
+    bool    ok = net_kx_hmac(n2s, NET_KX_LABEL_INPUT_N2S, NULL, NULL, 0, tx) &&
+              net_kx_hmac(s2n, NET_KX_LABEL_INPUT_S2N, NULL, NULL, 0, rx) &&
+              net_kx_hmac(n2s, NET_KX_LABEL_INPUT_ID, NULL, NULL, 0, id) &&
+              mbedtls_chachapoly_setkey(&net_input->tx, tx) == 0 &&
+              mbedtls_chachapoly_setkey(&net_input->rx, rx) == 0;
+    memcpy(net_input->id, id, sizeof net_input->id);
+    net_kx_wipe(tx, sizeof tx);
+    net_kx_wipe(rx, sizeof rx);
+    net_kx_wipe(id, sizeof id);
+    if (!ok) {
+        net_input_end();
+    }
+}
+
 static void net_wipe_keys(void)
 {
+    net_input_end();
     mbedtls_chachapoly_free(&net_tx);
     mbedtls_chachapoly_free(&net_rx);
     net_wipe_ephemeral();
@@ -365,6 +444,9 @@ static bool net_start_session(const uint8_t answer[NET_ANSWER_SIZE])
                                 service_public, slot, n2s, s2n) &&
          mbedtls_chachapoly_setkey(&net_tx, n2s) == 0 &&
          mbedtls_chachapoly_setkey(&net_rx, s2n) == 0;
+    if (ok) {
+        net_input_begin(n2s, s2n);
+    }
     net_kx_wipe(shared, sizeof shared);
     net_kx_wipe(n2s, sizeof n2s);
     net_kx_wipe(s2n, sizeof s2n);
@@ -544,6 +626,144 @@ static void net_process(void)
 }
 
 // =============================================================================
+// Input in batches (protocol/tunnel.md §22)
+// =============================================================================
+
+static bool net_input_link_free(void)
+{
+    return net_state == NET_READY && net_pending_length == 0 &&
+           tcp_sndqueuelen(net_pcb) < NET_INPUT_SEGMENTS &&
+           tcp_sndbuf(net_pcb) >= 2 + TUNNEL_OVERHEAD + INPUT_BATCH_MAX + NET_TAG_SIZE;
+}
+
+// Seals the batch in place in the packet it leaves in. One that can't be sent
+// (no memory, no route) counts as lost on the way: it's sent again.
+static void net_input_send_datagram(input_send_t send, size_t length)
+{
+    net_input_t *input  = net_input;
+    size_t       total  = NET_INPUT_HEADER_SIZE + length + NET_TAG_SIZE;
+    struct pbuf *packet = pbuf_alloc(PBUF_TRANSPORT, (u16_t)total, PBUF_RAM);
+    if (packet == NULL) {
+        return;
+    }
+    uint8_t *header = packet->payload;
+    uint8_t *body   = &header[NET_INPUT_HEADER_SIZE];
+    uint8_t  nonce[12];
+    net_nonce(input->tx_counter, nonce);
+    input->tx_counter++; // never again, whatever happens to this one
+    memcpy(header, input->id, NET_INPUT_ID_SIZE);
+    memcpy(&header[NET_INPUT_ID_SIZE], nonce, 8);
+    input_queue_encode(&input->queue, send, body);
+    if (mbedtls_chachapoly_encrypt_and_tag(&input->tx, length, nonce, header, NET_INPUT_HEADER_SIZE,
+                                           body, body, &body[length]) == 0) {
+        udp_sendto(input->pcb, packet, &net_pcb->remote_ip, input->port);
+    }
+    pbuf_free(packet);
+}
+
+static void net_input_on_timer(btstack_timer_source_t *timer);
+
+// Has the timer look again in `ms`, unless it will sooner.
+static void net_input_look_in(uint32_t ms)
+{
+    if (net_input_timed) {
+        btstack_run_loop_remove_timer(&net_input_timer);
+    }
+    net_input_timed = ms != INPUT_NEVER_MS;
+    if (net_input_timed) {
+        btstack_run_loop_set_timer_handler(&net_input_timer, &net_input_on_timer);
+        btstack_run_loop_set_timer(&net_input_timer, ms);
+        btstack_run_loop_add_timer(&net_input_timer);
+    }
+}
+
+// Sends what is to be sent now. Not from an lwIP callback: those can run in
+// the middle of another frame being made (see net_open_record()); they have
+// the timer do it.
+static void net_input_pump(void)
+{
+    size_t       length;
+    input_send_t send;
+    while (net_input != NULL &&
+           (send = input_queue_next(&net_input->queue, net_input_link_free(), net_now_ms(),
+                                    &length)) != INPUT_SEND_NOTHING) {
+        if (send == INPUT_SEND_LINK) {
+            uint8_t *payload = tunnel_node_batch_buffer();
+            input_queue_encode(&net_input->queue, send, payload);
+            tunnel_node_send_message(TUNNEL_TYPE_INPUT_BATCH, payload, length);
+        } else {
+            net_input_send_datagram(send, length);
+        }
+        if (net_input == NULL) {
+            return; // sending takes in what arrives, and that can close the link
+        }
+        input_queue_sent(&net_input->queue, send, net_now_ms());
+    }
+    if (net_input != NULL) {
+        net_input_look_in(input_queue_due(&net_input->queue, net_now_ms()));
+    }
+}
+
+static void net_input_on_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    net_input_timed = false;
+    if (net_input == NULL || !net_input->on) {
+        return;
+    }
+    input_road_t before = net_input->queue.road;
+    input_queue_check(&net_input->queue, net_now_ms());
+    if (before == INPUT_ROAD_UDP && net_input->queue.road == INPUT_ROAD_LINK) {
+        printf("[net] input: no answer by UDP; over the link again\n");
+    }
+    net_input_pump();
+}
+
+// A confirmation from the service. Anyone can send a datagram: one that isn't
+// its, or is older than the last, is dropped.
+static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
+                                const ip_addr_t *from, u16_t from_port)
+{
+    (void)arg;
+    (void)pcb;
+    (void)from;
+    (void)from_port;
+    uint8_t data[NET_INPUT_ANSWER_SIZE];
+    bool    right = p->tot_len == sizeof data;
+    if (right) {
+        pbuf_copy_partial(p, data, sizeof data, 0);
+    }
+    pbuf_free(p);
+    if (!right || net_input == NULL || memcmp(data, net_input->id, NET_INPUT_ID_SIZE) != 0) {
+        return;
+    }
+    uint64_t counter = 0;
+    for (int i = 7; i >= 0; i--) {
+        counter = (counter << 8) | data[NET_INPUT_ID_SIZE + i];
+    }
+    uint8_t nonce[12];
+    uint8_t number[4];
+    net_nonce(counter, nonce);
+    if (counter < net_input->rx_counter ||
+        mbedtls_chachapoly_auth_decrypt(&net_input->rx, sizeof number, nonce, data,
+                                        NET_INPUT_HEADER_SIZE,
+                                        &data[NET_INPUT_HEADER_SIZE + sizeof number],
+                                        &data[NET_INPUT_HEADER_SIZE], number) != 0) {
+        return;
+    }
+    net_input->rx_counter = counter + 1;
+    input_road_t before   = net_input->queue.road;
+    input_queue_confirmed(&net_input->queue,
+                          (uint32_t)number[0] | ((uint32_t)number[1] << 8) |
+                              ((uint32_t)number[2] << 16) | ((uint32_t)number[3] << 24),
+                          net_now_ms());
+    if (before != INPUT_ROAD_UDP && net_input->queue.road == INPUT_ROAD_UDP) {
+        printf("[net] input goes by UDP\n");
+    }
+    net_input_look_in(input_queue_due(&net_input->queue, net_now_ms()));
+}
+
+// =============================================================================
 // Callbacks (lwIP and the BTstack run loop; same async context)
 // =============================================================================
 
@@ -576,6 +796,10 @@ static err_t net_on_sent(void *arg, struct tcp_pcb *pcb, u16_t length)
     (void)pcb;
     (void)length;
     net_flush_pending();
+    if (net_input != NULL && net_input->on && net_input->queue.used > 0 &&
+        net_input->queue.road != INPUT_ROAD_UDP && net_input_link_free()) {
+        net_input_look_in(0); // it may have waited for this
+    }
     return net_pcb == NULL ? ERR_ABRT : ERR_OK;
 }
 
@@ -1017,6 +1241,35 @@ bool net_link_send(const uint8_t *frame, size_t length)
     return true;
 }
 
+void net_link_offer_input(uint16_t port)
+{
+    if (net_input == NULL || net_input->on || !net_dispatching) {
+        return; // over USB, or asked twice
+    }
+    if (port != 0) {
+        net_input->pcb = udp_new_ip_type(IPADDR_TYPE_V4);
+        if (net_input->pcb != NULL && udp_bind(net_input->pcb, IP4_ADDR_ANY, 0) == ERR_OK) {
+            net_input->port     = port;
+            udp_recv(net_input->pcb, net_input_on_answer, NULL);
+        }
+    }
+    input_queue_init(&net_input->queue, net_input->port != 0, net_now_ms());
+    net_input->on = true;
+    net_input_pump();
+}
+
+bool net_link_input(uint8_t dev, uint8_t generation, bool replaces, uint32_t timestamp,
+                    const uint8_t *report, uint16_t length)
+{
+    if (net_state != NET_READY || net_input == NULL || !net_input->on ||
+        !input_queue_add(&net_input->queue, dev, generation, replaces, timestamp, report, length,
+                         net_now_ms())) {
+        return false;
+    }
+    net_input_pump();
+    return true;
+}
+
 bool net_link_frame_from_wifi(void)
 {
     return net_dispatching;
@@ -1103,6 +1356,12 @@ void net_link_print_status(void)
            "shared)\n",
            NET_LINK_VERSION, (unsigned long)((net_kx_public_us + net_kx_shared_us + 500) / 1000),
            (unsigned long)net_kx_public_us, (unsigned long)net_kx_shared_us);
+    if (net_input != NULL && net_input->on) {
+        static const char *const roads[] = {"over the link", "over the link, moving to UDP", "by UDP"};
+        printf("net: input %s; %lu change(s) of road, %lu report(s) let go, %u bytes waiting\n",
+               roads[net_input->queue.road], (unsigned long)net_input->queue.moves,
+               (unsigned long)net_input->queue.let_go, (unsigned)net_input->queue.used);
+    }
     printf("net: key slots:");
     for (int i = 0; i < KEY_SLOTS; i++) {
         static const char marks[] = {'-', 'U', 'X'};

@@ -21,6 +21,7 @@ use nusb::MaybeFuture;
 use thiserror::Error;
 
 use super::frame::{Frame, FrameError, Reader};
+use super::input::Merged;
 use super::message::{Message, MessageError};
 
 // =============================================================================
@@ -86,9 +87,17 @@ pub enum LinkError {
     Restarted,
 }
 
+/// Where a tunnel's bytes come from.
+enum Source {
+    /// One byte stream.
+    Stream(Box<dyn Read + Send>),
+    /// A node's TCP link, with its input from datagrams too (§22).
+    Merged(Box<Merged>),
+}
+
 /// The receiving half of a tunnel.
 pub struct LinkReader {
-    reader: Box<dyn Read + Send>,
+    source: Source,
     /// Over the network (errors say so) rather than USB.
     net: bool,
     /// Over the pipes of a program on this computer.
@@ -138,14 +147,10 @@ fn io_error(net: bool, error: std::io::Error) -> LinkError {
     }
 }
 
-fn pair(
-    reader: Box<dyn Read + Send>,
-    writer: Box<dyn Write + Send>,
-    net: bool,
-) -> (LinkReader, LinkWriter) {
+fn pair(source: Source, writer: Box<dyn Write + Send>, net: bool) -> (LinkReader, LinkWriter) {
     (
         LinkReader {
-            reader,
+            source,
             net,
             pipes: false,
             frames: Reader::new(),
@@ -192,7 +197,11 @@ pub fn open(node: &nusb::DeviceInfo) -> Result<(LinkReader, LinkWriter), LinkErr
         .reader(PACKET_SIZE)
         .with_num_transfers(4)
         .with_read_timeout(READ_TIMEOUT);
-    Ok(pair(Box::new(reader), Box::new(writer), false))
+    Ok(pair(
+        Source::Stream(Box::new(reader)),
+        Box::new(writer),
+        false,
+    ))
 }
 
 /// A serial node: a COM port (`COM9`) or device path (`/dev/ttyUSB0`)
@@ -213,7 +222,11 @@ pub fn open_serial(port: &str) -> Result<(LinkReader, LinkWriter), LinkError> {
         .open()?;
     reader.write_request_to_send(false)?;
     let writer = reader.try_clone()?;
-    Ok(pair(Box::new(reader), Box::new(writer), false))
+    Ok(pair(
+        Source::Stream(Box::new(reader)),
+        Box::new(writer),
+        false,
+    ))
 }
 
 /// USB vendors of the USB-serial chips ESP32 boards use (docs/esp32.md):
@@ -330,7 +343,15 @@ pub fn from_streams(
     reader: impl Read + Send + 'static,
     writer: impl Write + Send + 'static,
 ) -> (LinkReader, LinkWriter) {
-    pair(Box::new(reader), Box::new(writer), true)
+    pair(Source::Stream(Box::new(reader)), Box::new(writer), true)
+}
+
+/// [`from_streams`] for a node whose input can also come in datagrams.
+pub(super) fn from_merged(
+    merged: Merged,
+    writer: impl Write + Send + 'static,
+) -> (LinkReader, LinkWriter) {
+    pair(Source::Merged(Box::new(merged)), Box::new(writer), true)
 }
 
 /// A tunnel over the pipes of a program this service started (`child`):
@@ -341,7 +362,7 @@ pub fn from_pipes(
     reader: impl Read + Send + 'static,
     writer: impl Write + Send + 'static,
 ) -> (LinkReader, LinkWriter) {
-    let (mut reader, writer) = pair(Box::new(reader), Box::new(writer), false);
+    let (mut reader, writer) = pair(Source::Stream(Box::new(reader)), Box::new(writer), false);
     reader.pipes = true;
     (reader, writer)
 }
@@ -404,24 +425,75 @@ impl LinkReader {
     /// # Errors
     /// [`LinkError::Usb`] if USB fails (typically: the node was unplugged).
     pub fn next(&mut self, deadline: Instant) -> Result<Option<Frame>, LinkError> {
-        let mut buffer = [0; 512];
         loop {
-            if let Some(frame) = self.frames.next_frame() {
-                return self.checked(frame);
+            if let Some(frame) = self.take()? {
+                return Ok(Some(frame));
             }
             // Read before checking the deadline, so a deadline already
             // past still takes in what has arrived instead of starving.
-            match self.reader.read(&mut buffer) {
-                Ok(count) => self.frames.push(&buffer[..count]),
-                Err(e) if e.kind() == ErrorKind::TimedOut => {}
-                Err(e) => return Err(io_error(self.net, e)),
-            }
-            if let Some(frame) = self.frames.next_frame() {
-                return self.checked(frame);
+            self.fill(deadline)?;
+            if let Some(frame) = self.take()? {
+                return Ok(Some(frame));
             }
             if Instant::now() >= deadline {
                 return Ok(None);
             }
+        }
+    }
+
+    /// The next frame of what has been read.
+    fn take(&mut self) -> Result<Option<Frame>, LinkError> {
+        loop {
+            if let Source::Merged(merged) = &mut self.source {
+                if let Some(report) = merged.next_ready() {
+                    return Ok(Some(report));
+                }
+            }
+            let Some(frame) = self.frames.next_frame() else {
+                return Ok(None);
+            };
+            let frame = self.checked(frame)?;
+            match &mut self.source {
+                Source::Stream(_) => return Ok(Some(frame)),
+                Source::Merged(merged) => {
+                    if let Some(frame) = merged.look_at(frame) {
+                        return Ok(Some(frame));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reads what comes next, for [`READ_TIMEOUT`] at most.
+    fn fill(&mut self, deadline: Instant) -> Result<(), LinkError> {
+        match &mut self.source {
+            Source::Stream(reader) => {
+                let mut buffer = [0; 512];
+                match reader.read(&mut buffer) {
+                    Ok(count) => self.frames.push(&buffer[..count]),
+                    Err(e) if e.kind() == ErrorKind::TimedOut => {}
+                    Err(e) => return Err(io_error(self.net, e)),
+                }
+            }
+            Source::Merged(merged) => {
+                let limit = deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(READ_TIMEOUT);
+                if let Some(bytes) = merged.wait(limit).map_err(|e| io_error(self.net, e))? {
+                    self.frames.push(&bytes);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The port for `INPUT_OFFER`, on a link that takes batches of input
+    /// (§22): 0 if they can only come over TCP.
+    #[must_use]
+    pub fn input_port(&self) -> Option<u16> {
+        match &self.source {
+            Source::Stream(_) => None,
+            Source::Merged(merged) => Some(merged.port()),
         }
     }
 
@@ -448,7 +520,7 @@ impl LinkReader {
 
     /// `frame`, after noting its sequence number; an error if it shows the
     /// node restarted.
-    fn checked(&mut self, frame: Frame) -> Result<Option<Frame>, LinkError> {
+    fn checked(&mut self, frame: Frame) -> Result<Frame, LinkError> {
         // A node starts counting at 0; after a fence, a jump back to 0 (not
         // the wrap from 65535) means it restarted under an open link.
         // So does any other step back, or a leap to a low number: its first
@@ -458,7 +530,7 @@ impl LinkReader {
             return Err(LinkError::Restarted);
         }
         self.track_seq(frame.seq);
-        Ok(Some(frame))
+        Ok(frame)
     }
 
     fn track_seq(&mut self, seq: u16) {
@@ -543,7 +615,7 @@ mod tests {
             bytes.extend(frame.encode().unwrap());
         }
         let (mut reader, _) = pair(
-            Box::new(std::io::Cursor::new(bytes)),
+            Source::Stream(Box::new(std::io::Cursor::new(bytes))),
             Box::new(std::io::sink()),
             false,
         );

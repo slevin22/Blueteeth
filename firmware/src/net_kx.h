@@ -34,6 +34,11 @@ enum {
 // Link version 3 (key slots, protocol/tunnel.md §20.2, firmware 0.12.0).
 #define NET_KX_LABEL_V3_N2S "blueteeth v3 n2s"
 #define NET_KX_LABEL_V3_S2N "blueteeth v3 s2n"
+// Input datagrams (§22, firmware 0.14.0): keys and the session's id, made
+// from a session key.
+#define NET_KX_LABEL_INPUT_N2S "blueteeth v3 input n2s"
+#define NET_KX_LABEL_INPUT_S2N "blueteeth v3 input s2n"
+#define NET_KX_LABEL_INPUT_ID  "blueteeth v3 input id"
 
 // =============================================================================
 // Types

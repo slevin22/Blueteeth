@@ -352,6 +352,68 @@ static void beacon_keys_and_tags_match_the_vectors(void)
     CHECK(keys == 2 && tags == 3);
 }
 
+// The datagram keys and the session's id (§22), and a datagram each way,
+// against input-vectors.txt.
+static void input_keys_and_datagrams_match_the_vectors(void)
+{
+    enum { ID = 8, HEADER = 16, TAG = 16 };
+    static const char *const names[] = {"n2s",   "s2n",          "id",          "key_n2s", "key_s2n",
+                                        "batch", "datagram_n2s", "datagram_s2n"};
+    enum { N2S, S2N, SESSION, KEY_N2S, KEY_S2N, BATCH, FROM_NODE, TO_NODE, COUNT };
+    uint8_t value[COUNT][128];
+    size_t  length[COUNT] = {0};
+    FILE   *file          = fopen(INPUT_VECTORS_PATH, "r");
+    CHECK(file != NULL);
+    if (file == NULL) {
+        return;
+    }
+    char line[MAX_LINE];
+    while (fgets(line, sizeof line, file) != NULL) {
+        char name[20];
+        char text[300];
+        if (line[0] != '#' && sscanf(line, "%19s %299s", name, text) == 2) {
+            for (int i = 0; i < COUNT; i++) {
+                if (strcmp(name, names[i]) == 0) {
+                    length[i] = from_hex(text, value[i], sizeof value[i]);
+                }
+            }
+        }
+    }
+    fclose(file);
+    uint8_t made[32];
+    CHECK(net_kx_hmac(value[N2S], NET_KX_LABEL_INPUT_N2S, NULL, NULL, 0, made));
+    CHECK(length[KEY_N2S] == 32 && memcmp(made, value[KEY_N2S], 32) == 0);
+    CHECK(net_kx_hmac(value[S2N], NET_KX_LABEL_INPUT_S2N, NULL, NULL, 0, made));
+    CHECK(length[KEY_S2N] == 32 && memcmp(made, value[KEY_S2N], 32) == 0);
+    CHECK(net_kx_hmac(value[N2S], NET_KX_LABEL_INPUT_ID, NULL, NULL, 0, made));
+    CHECK(length[SESSION] == ID && memcmp(made, value[SESSION], ID) == 0);
+
+    // Sealed in place, as net_link.c does.
+    uint8_t                    datagram[128] = {0};
+    uint8_t                    nonce[12]     = {5};
+    mbedtls_chachapoly_context cipher;
+    mbedtls_chachapoly_init(&cipher);
+    memcpy(datagram, value[SESSION], ID);
+    datagram[ID] = 5;
+    memcpy(&datagram[HEADER], value[BATCH], length[BATCH]);
+    CHECK(mbedtls_chachapoly_setkey(&cipher, value[KEY_N2S]) == 0);
+    CHECK(mbedtls_chachapoly_encrypt_and_tag(&cipher, length[BATCH], nonce, datagram, HEADER,
+                                             &datagram[HEADER], &datagram[HEADER],
+                                             &datagram[HEADER + length[BATCH]]) == 0);
+    CHECK(length[FROM_NODE] == HEADER + length[BATCH] + TAG);
+    CHECK(memcmp(datagram, value[FROM_NODE], length[FROM_NODE]) == 0);
+
+    uint8_t number[4];
+    nonce[0] = 9;
+    CHECK(length[TO_NODE] == HEADER + sizeof number + TAG && value[TO_NODE][ID] == 9);
+    CHECK(mbedtls_chachapoly_setkey(&cipher, value[KEY_S2N]) == 0);
+    CHECK(mbedtls_chachapoly_auth_decrypt(&cipher, sizeof number, nonce, value[TO_NODE], HEADER,
+                                          &value[TO_NODE][HEADER + sizeof number],
+                                          &value[TO_NODE][HEADER], number) == 0);
+    CHECK(memcmp(number, (const uint8_t[]){4, 3, 2, 1}, sizeof number) == 0);
+    mbedtls_chachapoly_free(&cipher);
+}
+
 int main(void)
 {
     read_vectors();
@@ -360,6 +422,7 @@ int main(void)
     RUN_TEST(session_keys_and_records_match_the_vectors);
     RUN_TEST(version_3_keys_match_the_slot_vectors);
     RUN_TEST(beacon_keys_and_tags_match_the_vectors);
+    RUN_TEST(input_keys_and_datagrams_match_the_vectors);
     RUN_TEST(rfc_7748_iterations);
     RUN_TEST(low_order_public_keys_are_refused);
     RUN_TEST(time_one_exchange);

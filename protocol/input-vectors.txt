@@ -1,0 +1,17 @@
+# Input batches and datagrams (protocol/tunnel.md §22). Read by the service's
+# Rust tests and the firmware's host tests; made by neither, from the RFCs in
+# plain Python (HMAC-SHA256, ChaCha20-Poly1305). All hex.
+#
+# n2s, s2n: the link's session keys. id: the session's id. key_n2s, key_s2n:
+# the datagram keys. batch: last number 0x01020304; report 0x01020302 of dev 1,
+# generation 7, time 0x11223344, 01 02 03; report 0x01020304 of dev 0,
+# generation 255, time 0x11223355, AA. datagram_n2s: that batch, count 5.
+# datagram_s2n: the confirmation of 0x01020304, count 9.
+n2s 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+s2n 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+id 47c382ec6290ebf7
+key_n2s 3c064a25903330aaaa159670d38e67cf2235e6c8bbf00c964b95b6ca1cca9eac
+key_s2n 8b809e4b7930ae3529952c9a3cc06cc89d62bf4c9646e3920e81a56e9dfe3da2
+batch 0403020102000107443322110300010203000000ff553322110100aa
+datagram_n2s 47c382ec6290ebf70500000000000000a1094ca5067199a0959b92cb0e659cf893c0b63973ec4358ca494ead0e81a3c12df64a1bb77f9be1f618f26b
+datagram_s2n 47c382ec6290ebf7090000000000000021bc7f4386200b60947c350a891b066ee1d1ffa9

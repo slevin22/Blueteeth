@@ -113,6 +113,8 @@ than its layout is an error.
 | `0x12` | `INPUT_REPORT` | node → service | 1 |
 | `0x13` | `OUTPUT_REPORT` | service → node | 1 |
 | `0x14` | `HANDOFF_OVERRIDES` | service → node | 1 (firmware 0.11.18, §14) |
+| `0x15` | `INPUT_OFFER` | service → node | 1 (firmware 0.14.0, §22) |
+| `0x16` | `INPUT_BATCH` | node → service | 1 (firmware 0.14.0, §22) |
 | `0x20` | `PING` | either | 1 |
 | `0x21` | `PONG` | either | 1 |
 | `0x22` | `LOG` | node → service | 1 |
@@ -198,6 +200,8 @@ its report descriptor is known.
 17    n  name               UTF-8, not NUL-terminated
 17+n  2  descriptor_length  m, at least 1
 19+n  m  descriptor         the HID report descriptor, as the device gave it
+…     1  generation         firmware 0.14.0: how many devices have had this dev,
+                            wrapping (§22); left out if the message has no room
 ```
 
 If the whole message would be over 2048 bytes, the node doesn't announce the
@@ -1375,3 +1379,86 @@ them until the node says so in `SLOTS`, or links with them. Until then it keeps 
 before with their slots: it doesn't disable or refill those slots on the node, sends beacons
 (§20.3) for each, and answers a hello with one of the keys, chosen by the first byte of the node's
 nonce. A node that isn't in the slot named closes the connection and tries again with a new nonce.
+
+## 22. Input in batches, by UDP (firmware 0.14.0)
+
+TCP (§8) hands over nothing that follows a lost segment until that segment has been sent again, and
+lwIP's timer for that runs in steps of 500 ms. On a busy 2.4 GHz network one lost packet can hold up
+every report behind it. So on Wi-Fi, input reports can take a road of their own. Everything else
+stays on the link, and USB, serial and software nodes are as before.
+
+**The offer.** After a `HELLO` with firmware 0.14.0 or later over link version 3, the service sends
+**`INPUT_OFFER`** (0x15): port u16, the UDP port it takes input on (the number of its TCP port), or 0
+if it has none. A node without it, or offered nothing, sends `INPUT_REPORT`s as ever. An offer over
+USB is ignored.
+
+**Numbers.** From the offer on, the node numbers its input reports: u32, from 2, one more for each,
+wrapping. Number 1 is no report but the marker that starts numbering.
+
+**A batch** holds reports, oldest first. Integers are little-endian:
+
+```text
+0   4  last        the last number the node has given out
+then for each report:
+0   2  behind      how far its number is behind `last`
+2   1  dev
+3   1  generation  as in the DEV_CONNECTED of the device it's from
+4   4  timestamp   when it arrived over Bluetooth, on the node's clock (§2.2)
+8   2  length      at least 1
+10  n  report      as in INPUT_REPORT
+```
+
+- Numbers only go up in a batch. A number at or below `last` that the service hasn't had, and that
+  the batch leaves out, is a report the node let go of: it won't come.
+- The service takes each report once, by number, in order, as the `INPUT_REPORT` it stands for.
+- **Generation.** A batch by UDP can overtake the `DEV_CONNECTED` of a device in it. The service
+  leaves a report whose generation is ahead of the one it knows, and all after it, for a later batch
+  (1 s at most), and drops one whose generation is behind: that device has gone. So a report never
+  reaches another device that has since got the same `dev`.
+
+**Two roads.** The same batch goes either way:
+
+- **`INPUT_BATCH`** (0x16): as a frame on the link. Each report goes once. The first batch after an
+  offer always goes this way, even with no reports in it, as the marker.
+- **A datagram.** It holds **every report the service hasn't confirmed**, so the next one makes good
+  whatever was lost. If no report comes, the same ones go again after 20 ms, then 40, then every 80.
+
+| Offset | Bytes | Field |
+|---|---|---|
+| 0 | 8 | the session's id |
+| 8 | 8 | the sender's datagram count, u64, from 0, never repeated |
+| 16 | n | the plaintext, sealed with ChaCha20-Poly1305 |
+| 16+n | 16 | the tag |
+
+The nonce is the count (u64 LE) and four zero bytes; bytes 0–15 are the associated data. The plaintext
+is a batch from the node, and from the service a **confirmation**: u32, the number up to which it has
+taken every report or knows it isn't coming. The keys are made from the link's two session keys (§20.2),
+so they are new for every connection and never shared with the link's records:
+
+- node to service: HMAC-SHA256(n2s key, `blueteeth v3 input n2s`)
+- service to node: HMAC-SHA256(s2n key, `blueteeth v3 input s2n`)
+- id: the first 8 bytes of HMAC-SHA256(n2s key, `blueteeth v3 input id`)
+
+Either side drops, without a word, a datagram with an id it doesn't know, one that doesn't open, and
+one whose count isn't above the last it opened (an older one holds nothing a newer one doesn't). The
+service also wants it from the address at the other end of the link. A datagram never closes the link.
+The service confirms a batch at once if its last confirmation is 10 ms old, else when it is.
+
+**Which road.** The node starts on the link and sends an empty batch by UDP (`last` is what has been
+confirmed, so it lets go of nothing), three times 100 ms apart. When a confirmation comes back it
+keeps what it sends on the link until that is confirmed, and once everything sent before then is, it
+moves to UDP. If nothing is confirmed for 250 ms while something is owed, it goes back to the link
+with every report that wasn't, and tries UDP again after 5 s, then 10, 20, 40 and every 60. Numbers
+make it safe: a report that comes both ways counts once.
+
+**When Wi-Fi stalls.** The node keeps at most 1300 bytes of reports, so all of them fit in one
+datagram. When there's no room, the oldest report that a later one replaces gives way: from the same
+controller, with the same report ID and length. Mouse movements, keys, a Switch controller's answers
+to commands (0x21, and 0x06 on Switch 2) and anything from a Steam controller aren't replaced; the
+oldest goes only if nothing else can. On the link a batch waits while 16 segments or more are
+unacknowledged, rather than join the end of that queue.
+
+**The antenna.** A Pico node scans for Bluetooth devices all the time, on the antenna it also has Wi-Fi
+on. While a device on it plays over Wi-Fi it scans 30 ms of every 100, as an ESP32 always does.
+
+Vectors: `protocol/input-vectors.txt`, checked by the service's and the firmware's tests.

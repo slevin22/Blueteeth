@@ -37,6 +37,10 @@ enum {
     // Each device's own choice for moving mid-session (§14, firmware 0.11.18).
     TUNNEL_TYPE_HANDOFF_OVERRIDES = 0x14, // service → node: count u8, (addr[6], choice u8)×count
 
+    // Input reports in numbered batches (§22, firmware 0.14.0).
+    TUNNEL_TYPE_INPUT_OFFER = 0x15, // service → node, over Wi-Fi: UDP port u16 (0 none)
+    TUNNEL_TYPE_INPUT_BATCH = 0x16, // node → service: input_queue.h
+
     TUNNEL_TYPE_PING             = 0x20,
     TUNNEL_TYPE_PONG             = 0x21,
     TUNNEL_TYPE_LOG              = 0x22,

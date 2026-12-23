@@ -41,6 +41,17 @@ bool net_link_configured(void);
 // Seals and sends one tunnel frame. False if not ready or no room.
 bool net_link_send(const uint8_t *frame, size_t length);
 
+// INPUT_OFFER over the Wi-Fi link (§22): input reports go in numbered batches
+// from now on, by UDP to the service's `port` (0: none) if they get through.
+void net_link_offer_input(uint16_t port);
+
+// Takes an input report for a batch. `generation`: which device has had the
+// index `dev`, as its DEV_CONNECTED says; `replaces`: see input_queue.h.
+// False if the service hasn't asked for batches or it's too large for one:
+// send an INPUT_REPORT then.
+bool net_link_input(uint8_t dev, uint8_t generation, bool replaces, uint32_t timestamp,
+                    const uint8_t *report, uint16_t length);
+
 // 0 idle, 1 connecting, 2 handshake, 3 connected (WIFI_STATUS's `net`).
 uint8_t net_link_state(void);
 

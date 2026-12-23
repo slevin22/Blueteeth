@@ -105,6 +105,7 @@ use blueteeth::signing::{self, SLOTS_FIRMWARE};
 use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::child;
 use blueteeth::tunnel::identity::IDENTITY_FILE;
+use blueteeth::tunnel::input::INPUT_FIRMWARE;
 use blueteeth::tunnel::keys::KeyStore;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{
@@ -1877,6 +1878,12 @@ fn run_session(
                     hello.protocol_version,
                     hello.max_devices,
                 );
+                if let Some(port) = reader
+                    .input_port()
+                    .filter(|_| hello.firmware >= INPUT_FIRMWARE)
+                {
+                    let _ = outputs.send(Message::InputOffer { port });
+                }
                 info!(
                     "node {node}: firmware {}.{}.{}, protocol {}",
                     hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version

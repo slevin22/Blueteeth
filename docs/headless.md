@@ -8,11 +8,11 @@ done over SSH with `blueteeth-setup`, which the `.rpm` and `.deb` install.
 
 1. Install the package on the server. `--no-install-recommends` (Debian, Ubuntu) or
    `--setopt=install_weak_deps=False` (Fedora) leaves out what only a desktop uses.
-2. If the server has a firewall, open TCP **47130** (nodes and other servers) and, for phone access,
-   TCP **47801**. With firewalld:
+2. If the server has a firewall, open **47130**, TCP for nodes and other servers and UDP for quicker input
+   from nodes on Wi-Fi, and, for phone access, TCP **47801**. With firewalld:
 
    ```bash
-   sudo firewall-cmd --permanent --add-port=47130/tcp --add-port=47801/tcp && sudo firewall-cmd --reload
+   sudo firewall-cmd --permanent --add-port=47130/tcp --add-port=47130/udp --add-port=47801/tcp && sudo firewall-cmd --reload
    ```
 3. Then one of these:
 

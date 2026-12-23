@@ -67,6 +67,10 @@ typedef struct {
     uint8_t           address_type;
     uint8_t           address[TUNNEL_ADDRESS_LEN];
     bool              uses_report_ids;
+    // How many devices have had this index (§22), and whether its
+    // DEV_CONNECTED said so: only then can its reports go in batches.
+    uint8_t           generation;
+    bool              batched;
     tunnel_node_ids_t ids;
     uint8_t           name_length;
     char              name[TUNNEL_MAX_NAME];
@@ -128,6 +132,11 @@ static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
 }
 
 static void tunnel_node_identity_soon(void);
+
+uint8_t *tunnel_node_batch_buffer(void)
+{
+    return tunnel_node_payload;
+}
 
 void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t length)
 {
@@ -226,7 +235,7 @@ static uint8_t tunnel_node_name_length(const char *name)
 
 static void tunnel_node_send_connected(uint8_t dev)
 {
-    const tunnel_node_device_t *device = &tunnel_node_devices[dev];
+    tunnel_node_device_t *device = &tunnel_node_devices[dev];
     uint16_t                    descriptor_length;
     const uint8_t              *descriptor = tunnel_node_descriptor(device, &descriptor_length);
     if (descriptor == NULL || descriptor_length == 0) {
@@ -254,10 +263,27 @@ static void tunnel_node_send_connected(uint8_t dev)
         tunnel_node_send_log(TUNNEL_LOG_ERROR, "device's report descriptor is too long to send");
         return;
     }
+    device->batched = length < sizeof tunnel_node_payload;
+    if (device->batched) {
+        tunnel_node_payload[length++] = device->generation;
+    }
     tunnel_node_send(TUNNEL_TYPE_DEV_CONNECTED, length, time_us_32());
 }
 
 #if BLUETEETH_WIFI
+// Whether a later report like this one makes it worthless: a controller's
+// buttons and sticks. Not a Switch controller's answer to a command (0x21;
+// 0x06 on a Switch 2 one), nor anything of a Steam controller's, which sends
+// different things under one ID.
+static bool tunnel_node_is_state(const tunnel_node_device_t *device, uint8_t report_id)
+{
+    enum { NINTENDO = 0x057E, VALVE = 0x28DE, SWITCH_ANSWER = 0x21, SWITCH2_ANSWER = 0x06 };
+    bool answer = device->ids.vendor_id == NINTENDO &&
+                  (report_id == SWITCH_ANSWER || report_id == SWITCH2_ANSWER);
+    return device->kind == HID_KIND_CONTROLLER && device->uses_report_ids &&
+           device->ids.vendor_id != VALVE && !answer;
+}
+
 // Lighter Bluetooth scanning while a device here plays over Wi-Fi: the two
 // share an antenna.
 static void tunnel_node_share_antenna(void)
@@ -1046,6 +1072,9 @@ void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
     int dev = tunnel_node_find(transport, id);
     if (dev < 0) {
         dev = tunnel_node_free_slot();
+        if (dev >= 0) {
+            tunnel_node_devices[dev].generation++;
+        }
     }
     if (dev < 0) {
         tunnel_node_send_log(TUNNEL_LOG_ERROR, "device table full; device not announced");
@@ -1102,6 +1131,14 @@ void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *re
     if (length == 0) {
         return;
     }
+#if BLUETEETH_WIFI
+    const tunnel_node_device_t *device = &tunnel_node_devices[dev];
+    if (device->batched && net_link_input((uint8_t)dev, device->generation,
+                                          tunnel_node_is_state(device, report[0]), arrived, report,
+                                          length)) {
+        return;
+    }
+#endif
     tunnel_input_report_t message = {.dev = (uint8_t)dev, .length = length, .report = report};
     size_t                size =
         tunnel_input_report_encode(&message, tunnel_node_payload, sizeof tunnel_node_payload);
@@ -1182,6 +1219,11 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         // The network link drops these, so this one came over USB.
         tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
         tunnel_node_send(TUNNEL_TYPE_NET_SETUP_DONE, 1, time_us_32());
+        break;
+    case TUNNEL_TYPE_INPUT_OFFER:
+        if (frame->length >= 2) {
+            net_link_offer_input((uint16_t)(frame->payload[0] | (frame->payload[1] << 8)));
+        }
         break;
     case TUNNEL_TYPE_SLOTS_GET:
         tunnel_node_send_slots();
