@@ -813,7 +813,9 @@ impl Window {
         Some(match (method, rest) {
             ("GET", "") => ok(&list(computers)),
             ("DELETE", user) if user.len() > 1 => {
-                let Some(key) = accounts::user_key(&user[1..]) else {
+                let Some(key) =
+                    percent_decode(&user[1..]).and_then(|user| accounts::user_key(&user))
+                else {
                     return Some(error(404, "No such account"));
                 };
                 if !computers.accounts().iter().any(|(name, _)| *name == key) {
@@ -2869,6 +2871,27 @@ mod tests {
         // Others still can, and nothing was paused.
         assert_eq!(start("192.168.1.31").status, 502);
         assert!(w.lan.paused_s(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn an_account_with_an_at_sign_can_be_removed() {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        shared.start_computers(None);
+        shared.start_sharing(None, None);
+        let w = Window::new(shared, TOKEN.into(), PORT);
+        let ask = |method: &str, url: &str, body: &str| {
+            answer(w.handle(&request(method, url, &[AUTH], body)))
+        };
+        let ana = r#"{"user": "ana@home", "password": "longenough"}"#;
+        assert_eq!(ask("POST", accounts::API, ana).status, 200);
+        // As the page's encodeURIComponent writes it.
+        let removed = ask("DELETE", "/api/v1/accounts/ana%40home", "");
+        assert_eq!(removed.status, 200);
+        assert_eq!(body(&removed)["accounts"], json!([]));
     }
 
     #[test]
