@@ -2043,7 +2043,8 @@ fn run_session(
                 let target = target_for(options, node, &dev, &choices);
                 if target != Target::Here {
                     // Kept here for its grace period: it plays elsewhere now.
-                    if let Some(parked) = lock_grace(&options.grace).take(&dev.address) {
+                    let parked = lock_grace(&options.grace).take(&dev.address);
+                    if let Some(parked) = parked {
                         options
                             .shared
                             .model()
