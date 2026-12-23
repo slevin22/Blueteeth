@@ -214,6 +214,9 @@ pub struct NodeChange {
     pub light_fitted: Option<super::fitted_light::Fitted>,
     /// A fitted light's brightness, % (sent to the node).
     pub light_level: Option<u8>,
+    /// Bluetooth off after this many seconds without a server; 0 never (sent
+    /// to the node).
+    pub rest_after_s: Option<u16>,
     /// Clusters: the server it goes back to (an id), or `null` for any
     /// server (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
@@ -438,6 +441,10 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
             .find(|s| s.key == setting::LIGHT_FITTED)
             .and_then(|s| super::fitted_light::Fitted::from_bytes(&s.value)),
         "light_level": setting_u8(list, setting::LIGHT_LEVEL),
+        "rest_after_s": list
+            .iter()
+            .find(|s| s.key == setting::REST_AFTER)
+            .and_then(|s| Some(u16::from_le_bytes(s.value.as_slice().try_into().ok()?))),
     })
 }
 
@@ -2036,6 +2043,15 @@ impl Shared {
         {
             return Err(refused(400, "Brightness is 5 to 100 %"));
         }
+        if change
+            .rest_after_s
+            .is_some_and(|v| v != 0 && !(5..=3600).contains(&v))
+        {
+            return Err(refused(
+                400,
+                "Bluetooth goes off after 5 to 3600 seconds, or 0 for never",
+            ));
+        }
         if !self.knows_node(serial) {
             return Err(refused(404, "There's no such node"));
         }
@@ -2066,6 +2082,12 @@ impl Shared {
         }
         if let Some(v) = change.light_level {
             send.push(NodeSetting::byte(setting::LIGHT_LEVEL, v));
+        }
+        if let Some(v) = change.rest_after_s {
+            send.push(NodeSetting {
+                key: setting::REST_AFTER,
+                value: v.to_le_bytes().to_vec(),
+            });
         }
         if let Some(Some(home)) = &change.home {
             // A node on USB always stays with the PC it's plugged into
@@ -2537,6 +2559,10 @@ mod tests {
                     value: vec![3, 16, 0xFF, 0xFF, 2],
                 },
                 NodeSetting::byte(setting::LIGHT_LEVEL, 60),
+                NodeSetting {
+                    key: setting::REST_AFTER,
+                    value: vec![0x2C, 0x01],
+                },
             ],
         );
         let json = radio.settings_json("A", None);
@@ -2545,6 +2571,7 @@ mod tests {
             json!({"kind": "ws2812", "pins": [16], "inverted": false, "rgb_order": true})
         );
         assert_eq!(json["light_level"], 60);
+        assert_eq!(json["rest_after_s"], 300);
         radio.refused("A", kind::NODE_SETTINGS);
         assert_eq!(
             radio.settings_json("A", Some([0, 10, 0]))["supported"],

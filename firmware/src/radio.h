@@ -17,7 +17,17 @@ void radio_start(void);
 // Switches Bluetooth on or off and remembers it. Returns whether it changed.
 bool radio_set_enabled(bool enabled);
 
+// The owner's switch: whether this node is to take connections.
 bool radio_enabled(void);
+
+// Turns Bluetooth off once no server has been linked for the time in the
+// node's settings (key 0x11), so its devices connect in another room, and on
+// again when one is. Call every second or so, and as soon as a server is
+// there. Doesn't touch the switch.
+void radio_rest_check(bool served);
+
+// Whether Bluetooth is on now: switched on, and not resting.
+bool radio_running(void);
 
 // Powers Bluetooth off and on again, so a newly stored identity takes
 // effect; every connection drops. Returns false, doing nothing, if Bluetooth

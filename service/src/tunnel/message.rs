@@ -148,6 +148,9 @@ pub mod setting {
     pub const LIGHT_FITTED: u8 = 0x0F;
     /// A fitted light's brightness, % (5 to 100).
     pub const LIGHT_LEVEL: u8 = 0x10;
+    /// Bluetooth off after this long without a server: u16 LE seconds, 5 to
+    /// 3600 (default 30); 0 never (firmware 0.14.0).
+    pub const REST_AFTER: u8 = 0x11;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }

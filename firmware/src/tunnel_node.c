@@ -530,6 +530,10 @@ static void tunnel_node_send_settings(void)
                             &values[i][1], 1);
     }
 #if BLUETEETH_WIFI
+    const uint16_t rest        = node_settings_rest_after();
+    const uint8_t  rest_u16[2] = {(uint8_t)rest, (uint8_t)(rest >> 8)};
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_REST_AFTER, rest_u16, sizeof rest_u16);
     const char *room_name = node_settings_room_name();
     tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
                         TUNNEL_SETTING_ROOM_NAME, (const uint8_t *)room_name, (uint8_t)strlen(room_name));
@@ -581,6 +585,14 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
         case TUNNEL_SETTING_STATUS_LIGHT:
             if (length == 1) {
                 node_settings_set_light(value[0]); // out of range: skipped
+            }
+            break;
+#endif
+#if BLUETEETH_WIFI
+        case TUNNEL_SETTING_REST_AFTER:
+            if (length == 2) {
+                // Out of range: skipped.
+                node_settings_set_rest_after((uint16_t)(value[0] | (value[1] << 8)));
             }
             break;
 #endif
@@ -888,6 +900,9 @@ static void tunnel_node_on_slot_change(const tunnel_frame_t *frame, bool disable
 static void tunnel_node_on_sync(void)
 {
     room_on_sync(); // first come until the service sends ARBITRATION
+#if BLUETEETH_WIFI
+    radio_rest_check(true); // Bluetooth on again if it rested
+#endif
 #if BLUETEETH_OTA
     ota_session_started(); // an update the last session left unfinished
 #endif

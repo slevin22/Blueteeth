@@ -27,6 +27,7 @@
 #include "pico/time.h"
 #include "pico/unique_id.h"
 #include "node_settings.h"
+#include "radio.h"
 #include "rx_buffer.h"
 #include "storage.h"
 #include "tunnel_frame.h"
@@ -1113,6 +1114,7 @@ static void net_on_timer(btstack_timer_source_t *timer)
     } else if (net_configured && wifi_up && !on_usb && (int32_t)(now - net_next_try_ms) >= 0) {
         net_connect();
     }
+    radio_rest_check(on_usb || net_state == NET_READY);
     net_beacon_listen();
     net_store_move();
     btstack_run_loop_set_timer(timer, NET_CHECK_MS);

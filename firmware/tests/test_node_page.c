@@ -89,7 +89,7 @@ bool net_link_configured(void)
 {
     return true;
 }
-bool radio_enabled(void)
+bool radio_running(void)
 {
     return true;
 }

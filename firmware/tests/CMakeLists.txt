@@ -41,6 +41,11 @@ target_include_directories(test_tx_power PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT
 target_compile_options(test_tx_power PRIVATE ${TEST_WARNINGS})
 add_test(NAME tx_power COMMAND test_tx_power)
 
+add_executable(test_radio_rest test_radio_rest.c)
+target_include_directories(test_radio_rest PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_radio_rest PRIVATE ${TEST_WARNINGS})
+add_test(NAME radio_rest COMMAND test_radio_rest)
+
 add_executable(test_name_cut test_name_cut.c)
 target_include_directories(test_name_cut PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_name_cut PRIVATE ${TEST_WARNINGS})

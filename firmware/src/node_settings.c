@@ -16,6 +16,7 @@
 #include "hid_classic.h"
 #include "hid_kind.h"
 #include "hid_le.h"
+#include "radio_rest.h"
 #include "storage.h"
 #include "tunnel_msg.h"
 
@@ -54,6 +55,9 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
     (((uint32_t)'R' << 24) | ((uint32_t)'L' << 16) | ((uint32_t)'T' << 8) | 'F')
 #define NODE_SETTINGS_LEVEL_TAG                                                                    \
     (((uint32_t)'R' << 24) | ((uint32_t)'L' << 16) | ((uint32_t)'T' << 8) | 'L')
+// "Roam Rest After" (§13 key 0x11): u16 LE, present once changed.
+#define NODE_SETTINGS_REST_TAG                                                                     \
+    (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'A' << 8) | 'S')
 // "Roam TX Power" (§13 key 0x03): present once changed.
 #define NODE_SETTINGS_TX_POWER_TAG                                                                 \
     (((uint32_t)'R' << 24) | ((uint32_t)'T' << 16) | ((uint32_t)'X' << 8) | 'P')
@@ -127,6 +131,8 @@ static bool node_settings_apply_room(uint8_t key, uint8_t value)
     }
 }
 
+static uint16_t node_settings_rest_s = RADIO_REST_DEFAULT_S;
+
 // Read on first use (see node_settings.h). Until storage is set up the
 // defaults are reported, and it's tried again next time.
 static void node_settings_load(void)
@@ -173,6 +179,11 @@ static void node_settings_load(void)
     if (storage_get(NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
         node_settings_tx_dbm = tx_power_step((int8_t)value);
     }
+    uint8_t rest[2];
+    if (storage_get(NODE_SETTINGS_REST_TAG, rest, sizeof rest) == (int)sizeof rest &&
+        radio_rest_valid((uint16_t)(rest[0] | (rest[1] << 8)))) {
+        node_settings_rest_s = (uint16_t)(rest[0] | (rest[1] << 8));
+    }
     char room_name[TUNNEL_MAX_ROOM_NAME];
     int  room_length = storage_get(NODE_SETTINGS_ROOM_NAME_TAG, room_name, sizeof room_name);
     if (room_length > 0 && room_length <= TUNNEL_MAX_ROOM_NAME &&
@@ -218,6 +229,27 @@ bool node_settings_set_max_devices(uint8_t count)
         node_settings_devices = count;
         node_settings_store(NODE_SETTINGS_DEVICES_TAG, count);
         printf("[settings] at most %u device(s) at once\n", (unsigned)count);
+    }
+    return true;
+}
+
+uint16_t node_settings_rest_after(void)
+{
+    node_settings_load();
+    return node_settings_rest_s;
+}
+
+bool node_settings_set_rest_after(uint16_t seconds)
+{
+    if (!radio_rest_valid(seconds)) {
+        return false;
+    }
+    node_settings_load();
+    if (seconds != node_settings_rest_s) {
+        node_settings_rest_s  = seconds;
+        const uint8_t bytes[2] = {(uint8_t)seconds, (uint8_t)(seconds >> 8)};
+        storage_set(NODE_SETTINGS_REST_TAG, bytes, sizeof bytes);
+        printf("[settings] Bluetooth off after %u s without a server (0: never)\n", seconds);
     }
     return true;
 }

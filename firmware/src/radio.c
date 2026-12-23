@@ -7,6 +7,8 @@
 
 #include "btstack.h"
 #include "identity.h"
+#include "node_settings.h"
+#include "radio_rest.h"
 #include "storage.h"
 
 // "Roam Radio Off": present (1) while Bluetooth is switched off.
@@ -20,6 +22,22 @@ static int  radio_start_value = -1;
 // runs, and must report the stored setting, not the default.
 static bool radio_loaded;
 static bool radio_started; // radio_start() has run: power changes may go to the chip
+// Off for now because no server is linked (radio_rest_check()). The owner's
+// switch, radio_on, stays as it is and flash isn't written.
+static bool     radio_rests;
+static uint32_t radio_served_ms;
+
+static void radio_power(void)
+{
+    if (!radio_started) {
+        return; // radio_start() will apply it; until then the chip stays as it is
+    }
+    if (radio_on && !radio_rests) {
+        identity_power_on();
+    } else {
+        hci_power_control(HCI_POWER_OFF);
+    }
+}
 
 static void radio_load(void)
 {
@@ -61,15 +79,30 @@ bool radio_set_enabled(bool enabled)
         uint8_t off = 1;
         storage_set(RADIO_OFF_TAG, &off, 1);
     }
-    if (!radio_started) {
-        // radio_start() will apply it; until then the chip stays as it is.
-    } else if (enabled) {
-        identity_power_on();
-    } else {
-        hci_power_control(HCI_POWER_OFF);
+    if (!radio_rests) {
+        radio_power();
     }
     printf("[radio] Bluetooth %s\n", enabled ? "on" : "off");
     return true;
+}
+
+void radio_rest_check(bool served)
+{
+    bool rest = radio_rest_due(served, node_settings_rest_after(), btstack_run_loop_get_time_ms(),
+                               &radio_served_ms);
+    if (rest == radio_rests || !radio_started) {
+        return;
+    }
+    radio_rests = rest;
+    if (radio_on) {
+        radio_power();
+        printf("[radio] Bluetooth %s\n", rest ? "off: no server" : "on again: a server is back");
+    }
+}
+
+bool radio_running(void)
+{
+    return radio_enabled() && !radio_rests;
 }
 
 void radio_start_report(int *read, int *value)
@@ -103,7 +136,7 @@ static void radio_on_restart_timer(btstack_timer_source_t *timer)
         return;
     }
     radio_restarting = false;
-    if (radio_on) {
+    if (radio_on && !radio_rests) {
         identity_power_on();
         printf("[radio] Bluetooth restarted\n");
     }
@@ -126,7 +159,7 @@ static void radio_on_event(uint8_t packet_type, uint16_t channel, uint8_t *packe
 bool radio_restart(void)
 {
     radio_load();
-    if (!radio_started || !radio_on) {
+    if (!radio_started || !radio_on || radio_rests) {
         return false;
     }
     if (!radio_restart_registered) {

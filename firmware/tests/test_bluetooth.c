@@ -67,7 +67,7 @@ void tunnel_node_device_got_report(uint8_t t, uint16_t i, uint8_t s, const uint8
 bool tunnel_node_service_present(void) { return true; }
 void report_log_report(const char *t, uint16_t i, const uint8_t *r, uint16_t n) { (void)t, (void)i, (void)r, (void)n; }
 void report_log_forget(const char *t, uint16_t i) { (void)t, (void)i; }
-bool radio_enabled(void) { return true; }
+bool radio_running(void) { return true; }
 bool identity_import(const bond_identity_t *identity) { (void)identity; return true; }
 // clang-format on
 

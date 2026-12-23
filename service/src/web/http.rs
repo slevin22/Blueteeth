@@ -3740,6 +3740,10 @@ mod tests {
         assert_eq!(status, 400);
         assert!(why.to_string().contains("board"), "{why}");
         assert_eq!(call("POST", url, r#"{"light_level": 101}"#).0, 400);
+        for seconds in ["4", "3601", "-1", "\"x\""] {
+            let body = format!("{{\"rest_after_s\": {seconds}}}");
+            assert_eq!(call("POST", url, &body).0, 400, "{seconds}");
+        }
         assert_eq!(
             call(
                 "POST",

@@ -299,6 +299,9 @@ enum {
     // flags (light_plan.h); and a fitted light's brightness, % (5–100).
     TUNNEL_SETTING_LIGHT_FITTED = 0x0F,
     TUNNEL_SETTING_LIGHT_LEVEL  = 0x10,
+    // Bluetooth off after this long without a server (§13, firmware 0.14.0):
+    // u16 LE seconds, 5-3600; 0 never.
+    TUNNEL_SETTING_REST_AFTER  = 0x11,
     TUNNEL_MAX_ROOM_NAME       = 32,
     TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30

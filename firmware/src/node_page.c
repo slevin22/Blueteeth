@@ -223,7 +223,7 @@ static void page_render_status(web_out_t *out, const wifi_state_t *wifi)
         .wifi_ssid    = wifi->ssid,
         .wifi_rssi    = wifi->rssi,
         .link         = page_link_text(),
-        .bluetooth_on = radio_enabled(),
+        .bluetooth_on = radio_running(),
         .devices      = shown,
         .device_count = count,
     };

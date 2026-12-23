@@ -159,7 +159,7 @@ static uint32_t m1_fitted_light(uint8_t light)
         show = LIGHT_SHOW_PAIRING;
     } else if (light == TUNNEL_LIGHT_OFF) {
         show = LIGHT_SHOW_OFF;
-    } else if (!radio_enabled()) {
+    } else if (!radio_running()) {
         show = LIGHT_SHOW_BT_OFF;
     } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
         show = LIGHT_SHOW_CONNECTED;
@@ -206,7 +206,7 @@ static void m1_on_led(btstack_timer_source_t *timer)
     } else if (light == TUNNEL_LIGHT_OFF) {
         m1_led_on = false;
         next_ms   = M1_LED_CHECK_MS;
-    } else if (!radio_enabled()) {
+    } else if (!radio_running()) {
         next_ms = m1_triple(light == TUNNEL_LIGHT_QUIET);
     } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
         m1_led_on = true; // solid, in Quiet too

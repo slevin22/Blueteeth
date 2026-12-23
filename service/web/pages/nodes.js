@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
-import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes } from '../dom.js';
+import { h, mark, notice, num, group, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -505,6 +505,23 @@ function homeRow(st, n, save) {
       : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached.'));
 }
 
+// Bluetooth off while no server uses the node: a device connected to it would reach nobody.
+const REST_AFTER_KEY = 17;
+function restAfter(n, ns, save) {
+  const id = 'rest-' + n.serial;
+  return h('div', null, h('label', { for: id, class: 'lbl block' }, 'Turn Bluetooth off without a server after'),
+    h('div', { class: 'wrap gap8' },
+      field({ id, mono: true, type: 'number', min: 0, max: 3600, width: 90, value: ns.rest_after_s ?? 30, label: 'Seconds without a server before Bluetooth goes off',
+        onCommit: (v) => {
+          const x = Math.round(Number(v));
+          const good = v.trim() !== '' && (x === 0 || (x >= 5 && x <= 3600));
+          if (!badInput(store.ui.portErr, id, good, 'Use 5 to 3600 seconds, or 0 for never.')) save({ rest_after_s: x }); else emit();
+        } }),
+      h('span', { class: 'sm muted' }, 'seconds')),
+    inputNote(store.ui.portErr, id),
+    h('p', { class: 'note' }, 'When this node can’t reach any server for this long, it lets its devices go so they connect in another room. It turns Bluetooth on again as soon as a server is back. 0: never.'));
+}
+
 // Room name and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
 function settingsSection(st, n, f) {
   const ns = n.settings || { supported: null, keys: [] };
@@ -536,7 +553,8 @@ function settingsSection(st, n, f) {
       homeRow(st, n, save),
       on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
         group({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
-        h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null),
+        h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null,
+      on && has(REST_AFTER_KEY) ? restAfter(n, ns, save) : null),
     h('div', { class: 'colc stackg' },
       nodeNote,
       on && has(2) ? statusLight(ns, save) : null,

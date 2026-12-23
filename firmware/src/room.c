@@ -415,7 +415,7 @@ static void room_connect_next(void)
 // Why this node can't take the device now (a CONNECT_FAILED status), or 0.
 static uint8_t room_connect_refusal(const tunnel_connect_t *device, bool switch2)
 {
-    if (!radio_enabled() || hci_get_state() != HCI_STATE_WORKING) {
+    if (!radio_running() || hci_get_state() != HCI_STATE_WORKING) {
         return TUNNEL_CONNECT_RADIO_OFF;
     }
     if (pairing_busy()) {

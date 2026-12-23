@@ -62,6 +62,11 @@ uint8_t node_settings_max_devices(void);
 // connections are kept.
 bool node_settings_set_max_devices(uint8_t count);
 
+// Bluetooth goes off after this many seconds without a server (radio_rest.h;
+// 0: never). Setting one out of range is refused (false).
+uint16_t node_settings_rest_after(void);
+bool     node_settings_set_rest_after(uint16_t seconds);
+
 // The status light: TUNNEL_LIGHT_ON (the default), _QUIET or _OFF.
 uint8_t node_settings_light(void);
 // False (nothing changed) for another value.
