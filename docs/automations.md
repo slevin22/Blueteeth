@@ -24,11 +24,18 @@ or everything in a room.
 
 ## Rules
 
-- **Once:** one server runs the automations for the cluster, the one that chooses rooms
-  (`Computers::room_chooser`). Another takes over when it is off.
+- **Once:** one server runs the automations for the cluster: the connected one with the lowest id, of those
+  that know automations, 0.9.0 and later (`Computers::automation_runner`). Another takes over when it is offline.
 - **No loops:** what an automation changes starts no other automation, and each waits a moment before it can
-  run again.
-- **People win:** a device moved by hand is left alone by automations until it next goes to sleep.
+  run again. After a node's Bluetooth was turned on or off, that goes for its devices and its room too.
+- **People win:** a device moved by hand is left alone by automations until it next goes to sleep. What an
+  automation moved, on any server, isn't by hand (`played_before` says where it moved it).
+- **Put everything back** goes by what set it off that time: until that program ends, or that room is empty.
+  Turning the automation off or removing it puts everything back too. What was changed by hand meanwhile stays.
+  A PC that can't be reached, or whose tray icon says nothing, is taken to be as it was for 30 seconds; and
+  nothing is put back in the first 30 seconds after the service starts.
+- **Send back** goes to where the device was set to play before the last automation that moved it. While one
+  that puts everything back is active, that's where it was before that one.
 - **Try it** says what an automation would do, and does nothing. Diagnose lists each run, and why one didn't.
 - **Only Blueteeth:** no action runs a program or a command. Home Assistant is told when one runs.
 
@@ -51,7 +58,8 @@ answered anywhere: in the window too, on any PC or phone signed in.
 
 - `service/src/automation.rs` has the rules (no I/O); `service/src/web/automations.rs` runs them once a second
   and on button presses, and keeps the questions and the last runs. Settings: `[automations.<id>]`, shared in
-  the cluster.
+  the cluster. What there is to put back is in `[automations_active.<id>]` and `[played_before.<device>]`,
+  shared too, so it holds across a restart or another server taking over.
 - The tray: `tray/src/programs.rs`, and the questions in `tray/src/main.rs`. Its status has `watch`
   (`programs`, `full_screen`, `list`), `asks` and `tells`; it answers with `POST /api/v1/programs` and
   `POST /api/v1/automations/asks/<id>`.
@@ -61,4 +69,5 @@ answered anywhere: in the window too, on any PC or phone signed in.
 
 - Full-screen programs are seen by the tray, so it has to be running on that PC; on Linux not every desktop
   can tell.
-- Waking a PC needs Wake-on-LAN turned on there, and a server that is on in the same network.
+- Waking a PC needs Wake-on-LAN turned on there, and the server that runs the automations in the same network;
+  it sends to every network it is on, but not through virtual adapters.

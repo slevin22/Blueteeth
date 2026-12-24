@@ -34,6 +34,8 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 .sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 .app{position:relative}
 .main{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:12px}
+.banners{display:flex;flex-direction:column;gap:12px}
+.banners:empty{display:none}
 .main>.grow{flex:1 1 auto}
 .main>.grow2,.col>.grow2{flex:1 1 auto}
 .row{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch}
@@ -70,6 +72,12 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 .nowrap{white-space:nowrap}
 .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wrapany{overflow-wrap:anywhere}
+/* A long name without spaces breaks rather than leaving its box. */
+.h1,.h2,.strong.center,.nodebox>span,.inl>.h2{overflow-wrap:anywhere;min-width:0}
+.ncard>.inl{max-width:100%}
+label.push{max-width:100%}
+label.push>select{min-width:0}
+.listp>.between:first-child{flex-wrap:wrap}
 .muted{color:var(--muted)}
 .text{color:var(--text)}
 .warnt,.changed{color:var(--changed)}
@@ -265,6 +273,10 @@ button.dev{width:100%}
 /* Devices */
 .lrow{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px 10px;border-radius:8px}
 .lrow:hover{background:var(--raised)}
+.lrside{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.batt{display:inline-flex;align-items:center;gap:5px;color:var(--text)}
+.batt.old{color:var(--muted)}
+.batt.low{color:var(--brand)}
 .lrow.sel{background:var(--raised);box-shadow:inset 3px 0 0 var(--text)}
 .detail{display:flex;flex-direction:column;gap:20px}
 .status{margin-top:8px;font-size:14px;font-weight:400;color:var(--muted)}
@@ -455,7 +467,7 @@ button.dev{width:100%}
 .joinsteps{margin:6px 0 4px;padding-left:22px;display:flex;flex-direction:column;gap:10px}
 .joinsteps>li{padding-left:4px}
 .joinsteps .self{display:block}
-.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:8px 0 4px}
+.keyslots{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:8px 0 4px}
 .slotcell{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);min-width:0;overflow-wrap:anywhere}
 .slotcell.in_use{box-shadow:inset 0 0 0 1px var(--ok)}
 .slotcell.disabled{box-shadow:inset 0 0 0 1px var(--failed);color:var(--failed)}
@@ -494,7 +506,7 @@ button.dev{width:100%}
 /* Phones and narrow windows: slim bar becomes a bottom row */
 @media (max-width:640px){
   .app{flex-direction:column-reverse;padding:8px;gap:8px}
-  .main{gap:8px}
+  .main,.banners{gap:8px}
   .row,.col{gap:8px}
   .nav{width:auto;flex-direction:row;overflow-x:auto;border-radius:12px 12px 12px 32px;padding:6px;position:sticky;top:auto;bottom:8px;z-index:5;height:auto;align-self:stretch;overflow-y:visible}
   .logo,.navx,.navver{display:none}
@@ -518,6 +530,8 @@ button.dev{width:100%}
   .panel{padding:14px 14px}
   .row>.grow2,.row>.detail,.row>.col3,.row>.col2,.row>.side,.row>.listp{flex:1 1 100%;max-width:none}
   .slots{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .phead>.grow0{order:1;flex:1 1 100%}
+  .phead>.act{margin-left:auto}
   .set{grid-template-columns:1fr}
   .hint{grid-column:1}
   .snav{max-width:none;flex:1 1 100%;gap:8px}

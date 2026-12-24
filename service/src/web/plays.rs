@@ -63,7 +63,7 @@ fn elsewhere(device: &Value, own_id: &str) -> Option<String> {
         None if device["held_by"].is_object() => &device["held_by"]["name"],
         None => return None,
     };
-    Some(name.as_str().unwrap_or("another computer").to_owned())
+    Some(name.as_str().unwrap_or("another PC").to_owned())
 }
 
 /// The status from the window's `state`, on the computer `own_id`. A device
@@ -223,7 +223,7 @@ impl Shared {
     pub fn give_back(&self, address: &str) -> Result<Value, Refused> {
         let before = self.stolen().remove(address).ok_or_else(|| Refused {
             status: 404,
-            text: "That device wasn't taken from another computer".into(),
+            text: "That device wasn't taken from another PC".into(),
         })?;
         if self.config().device(address).computer != crate::computers::THIS {
             return Err(Refused {

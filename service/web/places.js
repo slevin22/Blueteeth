@@ -3,7 +3,7 @@
 // and puts nodes and PCs in them; dragging one into another room does the same.
 import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode } from './api.js';
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
-import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, realNodes, isJoyCon, savedBadge, notice } from './dom.js';
+import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, realNodes, isJoyCon, savedBadge, notice, nodeOf, playsAt } from './dom.js';
 
 const NODE = 'M7 3h10v18H7zM10 7h4M12 17h.01';
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
@@ -11,8 +11,6 @@ const STATE = { this: 'This PC', connected: 'Connected', connecting: 'Connecting
 const isClient = (st) => st.service?.role === 'client';
 
 export const members = (st) => (st.computers?.cluster?.members || []).filter((m) => m.state !== 'removed');
-// The id of the PC a connected device plays on, or waits for.
-export const playsAt = (st, d) => (!d.connected ? null : d.plays_on || d.held_by?.id || st.computers?.this?.id || null);
 
 // ---------- where a device plays ----------
 // A PC as a device's setting names it.
@@ -23,7 +21,6 @@ export function playOn(st, d, m) {
   for (const a of both) patchDevice(a, { computer: asSetting(m) });
 }
 // ---------- the node it connects through ----------
-const nodeOf = (d) => d.via?.node || d.node;
 const nodeReady = (n) => n.plugged_in && n.bluetooth?.enabled !== false && n.bluetooth?.wanted !== false;
 const waiting = (d) => d.wish?.state === 'waiting';
 // What became of choosing a node, or null.
@@ -44,20 +41,20 @@ function playPicker(st, d) {
   const saved = store.saved['device:' + d.address];
   const nodes = realNodes(st);
   return h('div', { class: 'playpick', role: 'group', 'aria-label': 'Where ' + devLabel(d) + ' plays and connects' },
-    all.length > 1 ? [h('p', { class: 'lbl nomar' }, d.connected ? 'Play on' : 'Play on, when it wakes'),
+    all.length > 1 ? [h('p', { class: 'lbl nomar' }, d.connected ? 'Plays on' : 'Plays on, when it wakes'),
       h('div', { class: 'picklist' }, all.map((m) => {
         const chosen = d.connected ? m.id === at : d.settings?.computer === asSetting(m);
         const off = m.state !== 'this' && m.state !== 'connected';
         return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': chosen, disabled: off,
           onclick: () => { playOn(st, d, m); store.ui.playPick = null; emit(); } },
-        h('span', { class: 'ell' }, m.name), h('span', { class: 'sm muted' }, off ? 'off' : m.this ? 'this PC' : m.room_name || ''));
+        h('span', { class: 'ell', title: m.name }, m.name), h('span', { class: 'sm muted' }, off ? 'offline' : m.this ? 'this PC' : m.room_name || ''));
       }))] : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. Add another PC on the Network page to choose between them.'),
     nodes.length > 1 ? [h('p', { class: 'lbl nomar' }, 'Connect through'),
       h('div', { class: 'picklist' }, nodes.map((n) => {
         const now = d.connected && nodeOf(d) === n.serial;
         return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: now || !nodeReady(n),
           onclick: () => { connectThrough(d.address, n.serial); store.ui.playPick = null; emit(); } },
-        h('span', { class: 'ell' }, n.name || '…' + n.serial.slice(-4)), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
+        h('span', { class: 'ell', title: n.name || null }, n.name || '…' + n.serial.slice(-4)), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
       }))] : null,
     saved?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, saved.msg) : null,
     h('a', { class: 'link nomar', href: '#/devices/' + d.address }, 'All its settings →'));
@@ -94,7 +91,7 @@ function deviceCard(st, d, weakDbm, many) {
   const at = members(st).find((m) => m.id === playsAt(st, d));
   const where = !d.connected ? 'Asleep' : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC')
     : members(st).length > 1 || d.plays_on ? 'Plays on ' + (at ? (at.this ? 'this PC' : at.name) : d.plays_on_name || 'another PC') : 'Connected';
-  const via = many && d.connected ? nodeName(st, d.via?.node || d.node) : null;
+  const via = many && d.connected ? nodeName(st, nodeOf(d)) : null;
   const inside = [
     h('span', { class: 'disc ' + (!d.connected ? 'off' : weak ? 'weak' : slot ? 'on' : 'ring'), 'aria-hidden': 'true' }, slot || ''),
     h('span', { class: 'devbody' },
@@ -144,7 +141,7 @@ function nodeRow(st, n, bluetoothInfo) {
 // ---------- editing ----------
 function roomSelect(st, id, label, value, onPick) {
   return [h('label', { for: id, class: 'wrapany' }, label),
-    h('select', { id, class: 'fld', onchange: (e) => onPick(e.target.value || null) },
+    h('select', { id, class: 'fld', 'data-key': id, onchange: (e) => onPick(e.target.value || null) },
       h('option', { value: '', selected: !value }, 'No room'),
       st.rooms.map((r) => h('option', { value: r.id, selected: r.id === value }, r.name)))];
 }
@@ -155,7 +152,7 @@ function editBox(st, room, nodes, pcs, at) {
   const asking = store.ui.roomAsk === room?.id;
   return h('div', { class: 'stack6' },
     room && pcs.length > 1 ? h('div', { class: 'placeedit' }, h('label', { for: 'rpc-' + room.id }, 'Room’s PC'),
-      h('select', { id: 'rpc-' + room.id, class: 'fld', onchange: (e) => patchRoom(room.id, { pc: e.target.value }) },
+      h('select', { id: 'rpc-' + room.id, class: 'fld', 'data-key': 'rpc-' + room.id, onchange: (e) => patchRoom(room.id, { pc: e.target.value }) },
         h('option', { value: '', selected: !room.pc }, 'None chosen'), pcs.map((m) => h('option', { value: m.id, selected: room.pc === m.id }, m.name)))) : null,
     pcs.length + nodes.length ? h('div', { class: 'placeedit' },
       pcs.map((m) => roomSelect(st, 'rs-' + m.id, m.name, room?.id, (r) => placeServer(m.id, r))),

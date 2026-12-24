@@ -19,9 +19,9 @@ const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
 const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
 const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
-  quick: ['computers', 'Other computers and phones'], buttons: ['players', 'Players'], automations: ['computers', 'Other computers and phones'], diagnose: ['trouble', 'When something’s wrong'],
+  quick: ['computers', 'Other PCs and phones'], buttons: ['players', 'Players'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between nodes'],
-  network: ['computers', 'Other computers and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between nodes'], log: ['trouble', 'When something’s wrong'] };
+  network: ['computers', 'Other PCs and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other PCs and phones'], settings: ['rooms', 'Moving between nodes'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && n[0] !== 'network' ? n[1] : label])));
 // A client (docs/clustering.md, Clients) shows these, and changes nothing but joining and leaving.
 const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
@@ -129,7 +129,7 @@ function message(title, body, ...more) {
 function downPage() {
   const d = store.down;
   return message('Can’t reach the Blueteeth service',
-    LAN ? 'This phone or tablet couldn’t get an answer from Blueteeth on the computer. Check that the computer is on, Blueteeth is running there, and this phone or tablet is on the same network.'
+    LAN ? 'This phone or tablet couldn’t get an answer from Blueteeth on the PC. Check that the PC is on, Blueteeth is running there, and this phone or tablet is on the same network.'
       : 'The window couldn’t get an answer from the Blueteeth service on this PC. It may still be starting, or it has stopped: check the Blueteeth tray icon.',
     h('p', { class: 'sm muted', role: 'status' }, d.busy ? 'Trying again…' : 'Trying again by itself every few seconds.'),
     h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: !!d.busy, onclick: () => retryNow() }, 'Retry')),
@@ -171,14 +171,14 @@ function signInPage() {
   return h('main', { class: 'main msgmain', 'data-key': 'signin' },
     h('section', { class: 'panel c-tl msg' },
       h('h1', { class: 'h1' }, 'Enter a sign-in code'),
-      h('p', { class: 'muted' }, 'In Blueteeth on the computer or another server of its cluster, or in any browser already signed in as an admin, open Network \u2192 Phones \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
+      h('p', { class: 'muted' }, 'In Blueteeth on the PC or another server of its cluster, or in any browser already signed in as an admin, open Network \u2192 Phones \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
       h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
         h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
         h('button', { type: 'submit', class: 'pri', disabled: !!si.busy }, si.busy ? 'Signing in\u2026' : 'Sign in')),
       si.error ? h('p', { class: 'bad sm', role: 'alert' }, si.error) : null,
       accountButtons(),
-      h('p', { class: 'note' }, 'This browser then stays signed in for 30 days, until it signs out or the computer removes it.')));
+      h('p', { class: 'note' }, 'This browser then stays signed in for 30 days, until it signs out or the PC removes it.')));
 }
 
 // "Sign in with …" for each account sign-in the PC has set up (Settings → Access).
@@ -252,22 +252,26 @@ function build() {
     }
     const parts = main.classList.contains('msgmain') ? null : tabs();
     if (parts) main.insertBefore(parts, main.firstChild);
+    // The banners have a place of their own, there even with none: morph() goes by position, so one coming or
+    // going would otherwise rebuild the page below it, and lose what is being typed there.
+    const banners = h('div', { class: 'banners', 'data-key': 'banners' });
+    main.prepend(banners);
     // An unknown device waiting for Allow or Refuse shows on every page.
     const ask = isClient() ? null : askBanner();
-    if (ask) main.insertBefore(ask, main.firstChild);
+    if (ask) banners.prepend(ask);
     const auto = isClient() ? null : automationAsk();
-    if (auto) main.insertBefore(auto, main.firstChild);
+    if (auto) banners.prepend(auto);
     // This PC paused: said on every page, since its changes stay here until it's resumed.
     const paused = pausedStrip();
-    if (paused) main.insertBefore(paused, main.firstChild);
+    if (paused) banners.prepend(paused);
     if (isClient() && clientPage(route.page) && !main.classList.contains('msgmain')) {
-      // Joining and leaving stay (Network); everything else only shows.
-      if (partOf(route.page)[0] !== 'network') holdEdits(main);
-      main.insertBefore(clientStrip(), main.firstChild);
+      // Joining and leaving stay (Network → Servers); everything else only shows.
+      if (route.page !== 'network') holdEdits(main);
+      banners.prepend(clientStrip());
     }
     if (!store.demo && !store.live && store.offlineSince) {
       holdEdits(main);
-      main.insertBefore(offlineStrip(), main.firstChild);
+      banners.prepend(offlineStrip());
     }
   }
   // A message page (signed out, can't start, can't reach the service) has nowhere else to go: no page bar.

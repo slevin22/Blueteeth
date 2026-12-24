@@ -71,7 +71,7 @@ function notificationRows(g, p) {
 
 function lock(rows, said = false) {
   if (!LAN) return rows;
-  return [said ? null : notice(ONLY_HERE + ': change these in Blueteeth on the computer.', 'info'), h('fieldset', { class: 'locked', disabled: true }, rows)];
+  return [said ? null : notice(ONLY_HERE + ': change these in Blueteeth on the PC.', 'info'), h('fieldset', { class: 'locked', disabled: true }, rows)];
 }
 
 // How the last look for a new version went. A failed one is no problem: it's tried again by itself.
@@ -194,7 +194,7 @@ function roleRows(o, p) {
       ? 'Everyone who signs in with an account is an admin. Name admins or operators below, and everyone else who may sign in can only look.'
       : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. Each role applies from the next sign-in.', 'info'),
     list('admins', 'r-adm', 'Admins', 'Full control. Accounts (e-mail or user name) and groups as group:name, separated by commas, as in “Who may sign in”; groups work with OpenID Connect and LDAP.'),
-    list('operators', 'r-op', 'Operators', 'Full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, computers or accounts.'),
+    list('operators', 'r-op', 'Operators', 'Full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, PCs or accounts.'),
   ];
 }
 
@@ -218,7 +218,7 @@ function sectionBody(sec, set) {
     const c = set.controllers, p = P('controllers');
     return [
       row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other controllers already appear as one; keyboards and mice never change. Connected controllers it changes are replugged at once.' }),
-      row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['position', 'By position'], ['label', 'By label']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By position: the right button is always Xbox B. By label: A stays A. Changes at once.' }),
+      row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['label', 'By label'], ['position', 'By position']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By label: A stays A. By position: the right button is always Xbox B. Changes at once.' }),
       row({ label: 'Joy-Con halves', control: group({ label: 'Joy-Con halves', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Together'], ['single', 'On their own']] }), hint: 'For Joy-Cons connecting for the first time. Together: two halves act as one controller. Connected Joy-Cons it changes are replugged at once.' }),
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
       row({ label: 'Rumble strength', forId: 's-rm', control: slider({ id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Of the strength the game asks for. 0 turns rumble off. Not for devices passed through unchanged.' }),

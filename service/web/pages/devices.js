@@ -3,43 +3,44 @@ import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
-import { playPcs, playerOn, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
+import { batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
-  if (!d.connected || !d.held_by || !st.computers?.cluster?.in_cluster) return '';
-  return ' on ' + d.held_by.name;
+  const server = d.via?.server || d.held_by?.name;
+  if (!d.connected || !server || !st.computers?.cluster?.in_cluster) return '';
+  return ' on ' + server;
 }
 
 function listRow(st, d, cur, weakDbm) {
   const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
-  const where = d.connected ? (nodeName(st, d.node) ? 'Connected through ' + nodeName(st, d.node) : 'Connected') + viaServer(st, d) + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
+  const where = d.connected ? (nodeOf(d) ? 'Connected through ' + nodeName(st, nodeOf(d)) : 'Connected') + viaServer(st, d) + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(st, d) : 'Asleep';
   const slot = slotOf(st, d);
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
     h('span', { class: 'grow0 iconrow' }, deviceIcon(d, 20),
       h('span', { class: 'grow0' }, h('span', { class: 'block strong500 wrapany' }, devLabel(d)), h('span', { class: 'block sm muted' }, where))),
-    h('span', { class: 'sm muted nowrap' }, slot ? 'Player ' + slot : ''));
+    h('span', { class: 'sm muted nowrap lrside' }, slot ? h('span', null, 'Player ' + slot) : null, batteryMark(st, d)));
 }
 
-// Where a connected device plays, when it isn't this PC (several Blueteeth computers).
-function playsOn(d) {
-  if (!d.plays_on) return '';
-  const name = d.plays_on_name || 'another computer';
+// Where a connected device plays, when it isn't this PC (several Blueteeth PCs).
+function playsOn(st, d) {
+  const name = playsElsewhere(st, d);
+  if (!name) return '';
   return d.waiting ? ' · waiting for ' + name : ' · plays on ' + name;
 }
 
-// "Plays on": the default, this PC, or one of the computers this one is main for.
+// "Plays on": the default, this PC, or one of the PCs this one is main for.
 function computerBox(st, d, set) {
   const c = st.computers;
   const value = set.computer || 'default';
   const def = store.settings?.computers?.default || 'this';
-  const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed computer');
+  const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed PC');
   // A server that plays no devices is no choice, but shows if an older server chose it.
   const idle = idleServers(st).filter((id) => id !== value);
   const now = !d.connected ? null
-    : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its computer') + ', which is offline: connected, but playing nowhere.'
-      : d.plays_on ? 'Plays on ' + (d.plays_on_name || 'another computer') + ' now.' : 'Plays on this PC now.';
+    : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') + ', which is offline: connected, but playing nowhere.'
+      : 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now.';
   return h('div', { class: 'colc' },
     h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
     h('select', { id: 'pc', class: 'fld', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
@@ -56,18 +57,19 @@ function buttonsBox(st, d, set, pres) {
   const save = (patch) => { for (const a of both) patchDevice(a, patch); };
   const passed = set.presentation === 'passthrough';
   const on = set.buttons_on || {};
-  const pcs = (st.computers?.cluster?.members || []).filter((m) => m.state !== 'removed' && m.plays_devices !== false);
+  const pcs = ownChoicePcs(st, on);
   const pick = (id, label, value, first, onPick) => h('select', { id, class: 'fld', 'aria-label': label, onchange: (e) => onPick(e.target.value) },
     first.map(([v, t]) => h('option', { value: v, selected: v === value }, t)), all.map((p) => h('option', { value: p.id, selected: p.id === value }, p.name)));
-  const now = all.find((p) => p.id === set.buttons);
+  // What counts now: the PC's own choice, else the one for every PC.
+  const now = all.find((p) => p.id === (on[playsAt(st, d) || st.computers?.this?.id] || set.buttons));
   if (pres.kind === 'none') return null;
   return h('div', { class: 'colc' },
     h('label', { for: 'bprof', class: 'lbl block' }, 'Buttons'),
-    all.length ? pick('bprof', 'Button profile', set.buttons || '', [['', 'As pressed']], (v) => save({ buttons: v })) : null,
+    all.length ? pick('bprof', 'Button profile', set.buttons || '', [['', 'None']], (v) => save({ buttons: v })) : null,
     h('p', { class: 'note' }, passed ? 'Passed through unchanged, so a profile does nothing.' : now ? mapText(now.buttons) + '.' : all.length ? 'Every button does its own work.' : 'Every button does its own work. Make a button profile to change that.'),
-    all.length && pcs.length > 1 ? h('details', { class: 'techbox', open: Object.keys(on).length ? '' : null }, h('summary', null, 'Different on a PC'),
+    all.length && pcs.length ? h('details', { class: 'techbox', open: Object.values(on).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
       pcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'bp-' + m.id }, m.name),
-        pick('bp-' + m.id, 'Button profile on ' + m.name, on[m.id] || '', [['', 'The same'], ['none', 'As pressed']], (v) => save({ buttons_on: { [m.id]: v } }))))) : null,
+        pick('bp-' + m.id, 'Button profile on ' + m.name, on[m.id] || '', [['', 'Same as usual'], ['none', 'None']], (v) => save({ buttons_on: { [m.id]: v } }))))) : null,
     h('a', { class: 'link', href: '#/buttons' }, all.length ? 'Button profiles →' : 'Make a button profile →'));
 }
 
@@ -139,7 +141,7 @@ const short = (address) => '…' + String(address).slice(-5);
 function playerNote(st, d, set, kind) {
   if (kind === 'none') return 'Keyboards, mice and other devices that aren’t game controllers get no player number.';
   const slot = slotOf(st, d);
-  const given = playerOn(d, d.plays_on || st.computers?.this?.id);
+  const given = playerOn(d, playsAt(st, d) || st.computers?.this?.id);
   const pin = given !== 'auto';
   const now = slot ? 'Player ' + slot + ' now. '
     : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s asleep. ' : '';
@@ -165,8 +167,8 @@ function partnerBox(st, d, set) {
   const pick = jc.choices.find((c) => c.address === chosen);
   let now;
   if (mate) {
-    const through = mate.node ? nodeName(st, mate.node) : null;
-    now = 'Together with ' + (mate.settings?.name || mate.name) + ' ' + short(mate.address) + (through ? ', connected in ' + through : '') + '.';
+    const through = nodeOf(mate) ? nodeName(st, nodeOf(mate)) : null;
+    now = 'Together with ' + (mate.settings?.name || mate.name) + ' ' + short(mate.address) + (through ? ', connected through ' + through : '') + '.';
   } else if (d.connected && chosen) {
     const who = (pick ? pick.name : 'Joy-Con') + ' ' + short(chosen);
     now = pick && pick.connected
@@ -328,13 +330,14 @@ function detail(st, d, features, weakDbm) {
   const single = joy && set.joycon === 'single';
   const own = d.name;
   const nm = set.name == null ? own : set.name;
-  const nodeN = nodeName(st, d.node);
+  const nodeN = nodeName(st, nodeOf(d));
+  const ownPcs = ownChoicePcs(st, set.player_on);
   const status = d.connected
-    ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(d)
+    ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   const stats = [
-    ['Battery', d.battery == null ? '—' : pct(d.battery)], ['Signal', dbm(d.rssi)],
+    ['Battery', batteryText(st, d)], ['Signal', dbm(d.rssi)],
     ['Reports', num(d.reports_per_s, '/s', 0)], ['Through the tunnel', num(d.latency_ms, 'ms')],
   ];
   // The technical facts, for a bug report or a curious owner: folded away.
@@ -387,10 +390,10 @@ function detail(st, d, features, weakDbm) {
         h('p', { class: 'note' }, pres.note)),
       h('div', { class: 'colc' },
         h('label', { for: 'plno', class: 'lbl block' }, 'Player'),
-        choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Any free number (Auto)'], ...numbers] }),
-        pres.kind !== 'none' && playPcs(st).length > 1 ? h('details', { class: 'techbox', open: Object.keys(set.player_on || {}).length ? '' : null }, h('summary', null, 'Different on a PC'),
-          playPcs(st).map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'pn-' + m.id }, m.name),
-            choose({ id: 'pn-' + m.id, label: 'Player on ' + m.name, value: set.player_on?.[m.id] || '', onPick: (v) => patchDevice(d.address, { player_on: { [m.id]: v } }), options: [['', 'The same'], ['auto', 'Auto'], ...numbers] })))) : null,
+        choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Auto'], ...numbers] }),
+        pres.kind !== 'none' && ownPcs.length ? h('details', { class: 'techbox', open: Object.values(set.player_on || {}).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
+          ownPcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'pn-' + m.id }, m.name),
+            choose({ id: 'pn-' + m.id, label: 'Player on ' + m.name, value: set.player_on?.[m.id] || '', onPick: (v) => patchDevice(d.address, { player_on: { [m.id]: v } }), options: [['', 'Same as usual'], ['auto', 'Auto'], ...numbers] })))) : null,
         h('p', { class: 'note' }, playerNote(st, d, set, pres.kind)))),
     joy ? h('div', { class: 'joybox' },
       h('div', { class: 'grow' },
@@ -508,7 +511,9 @@ export default function devices({ route, chip }) {
   const nConn = all.filter((d) => d.connected).length;
   const flt = store.ui.devFilter;
   const shown = all.filter((d) => flt === 'all' || (flt === 'conn' ? d.connected : !d.connected));
-  const cur = all.find((d) => d.address === route.arg) || (route.arg ? null : all[0]);
+  // The half of a pair that isn't listed opens the pair.
+  const half = st.devices.find((d) => d.address === route.arg);
+  const cur = all.find((d) => d.address === route.arg) || (half && all.find((d) => d.address === half.pair_with)) || (route.arg ? null : all[0]);
 
   const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
     h('div', { class: 'between pad8' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),

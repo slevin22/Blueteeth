@@ -16,8 +16,8 @@ done over SSH with `blueteeth-setup`, which the `.rpm` and `.deb` install.
    ```
 3. Then one of these:
 
-**You already run Blueteeth on another PC.** On that PC, open **Network → Add a server → Show a
-code**. On the new server, with that PC's name or address:
+**You already run Blueteeth on another PC.** On that PC, open **Network → Servers → Add a
+server → Show a code**. On the new server, with that PC's name or address:
 
 ```bash
 blueteeth-setup join KQ7M-2XPA-9RTV-HC4D-W8NB DESK-PC

@@ -604,6 +604,40 @@ impl Computers {
             .find(|id| self.current_member(id).is_some_and(|m| !m.client))
     }
 
+    /// The server that runs the automations for the cluster, if it isn't this
+    /// one: as [`Self::room_chooser`], of those that know automations (0.9.0
+    /// and later). A client is told which one of them all.
+    #[must_use]
+    pub fn automation_runner(&self) -> Option<String> {
+        self.runner_for(crate::role::is_client())
+    }
+
+    fn runner_for(&self, client: bool) -> Option<String> {
+        let (own, mut linked) = {
+            let inner = self.inner();
+            let linked: Vec<String> = inner
+                .joined
+                .iter()
+                .filter(|(_, peer)| peer.state == LinkState::Connected)
+                .map(|(id, _)| id.clone())
+                .collect();
+            (inner.id.clone(), linked)
+        };
+        let paused = self.paused_links();
+        linked.retain(|id| (client || *id < own) && !paused.has(id));
+        linked.sort();
+        // One that hasn't said anything yet will do: two never run them.
+        let knows = |id: &String| {
+            let cluster = lock(&self.cluster);
+            let said = cluster.remote.get(id);
+            said.is_none_or(|(_, status)| status["automations"].is_object())
+        };
+        linked
+            .into_iter()
+            .filter(knows)
+            .find(|id| self.current_member(id).is_some_and(|m| !m.client))
+    }
+
     /// What a client's request to move a quick switch's devices goes to:
     /// the member asking, and the quick switch's id.
     pub fn set_quick(&self, quick: QuickAsked) {
@@ -2970,6 +3004,17 @@ mod tests {
         assert_eq!(hub.room_chooser().as_deref(), Some(OTHER));
         link(NEW, LinkState::Connected);
         assert_eq!(hub.room_chooser().as_deref(), Some(NEW));
+        // Automations: not one from before them.
+        assert_eq!(hub.runner_for(false).as_deref(), Some(NEW));
+        let says = |status: Value| {
+            let said = (Instant::now(), Arc::new(status));
+            lock(&hub.cluster).remote.insert(NEW.into(), said);
+        };
+        says(json!({"nodes": []}));
+        assert_eq!(hub.runner_for(false).as_deref(), Some(OTHER));
+        assert_eq!(hub.room_chooser().as_deref(), Some(NEW));
+        says(json!({"automations": {}}));
+        assert_eq!(hub.runner_for(true).as_deref(), Some(NEW));
         let mut client = hub.members().remove(NEW).unwrap();
         client.client = true;
         hub.publish(&format!("{MEMBERS}{NEW}"), Some(client.to_value()));

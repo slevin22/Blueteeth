@@ -28,8 +28,9 @@ export function createBackend() {
   const fresh = asked.has('new');
   const state = {
     // ?demo&lan shows the window as in a browser signed in over the network;
+    // with &operator as an Operator (else an admin);
     // ?demo&client a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
-    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: [], session: 's1', account: 'ana via Authentik' } } : {}),
+    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: [], session: 's1', account: 'ana via Authentik', role: asked.has('operator') ? 'operator' : 'admin' } } : {}),
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     wifi_quiet: { state: 'off', error: null },
     features: { quiet_wifi: true, scan_clear: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
@@ -87,9 +88,9 @@ export function createBackend() {
           readings: [{ node: A, node_name: 'TV shelf', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
         room_events: [{ kind: 'handoff', node: A, node_name: 'TV shelf', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
       // Pinned to 4 and asleep: its slot is held for it.
-      dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
+      dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, last_battery: { percent: 65, ago_s: 7800 }, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
       dev('00:22:D7:7E:41:AA', 'Wii U Pro Controller', { connected: false, node: null, family: 'Wii U Pro Controller', reports_per_s: 0, latency_ms: null, settings: { name: null, presentation: 'xbox360', player: 'auto', joycon: 'pair' } }),
-      dev('A4:11:62:09:3C:5D', 'DualShock 4', { connected: false, node: null, family: 'DualShock 4', reports_per_s: 0, latency_ms: null }),
+      dev('A4:11:62:09:3C:5D', 'DualShock 4', { connected: false, last_battery: { percent: 10, ago_s: 260000 }, node: null, family: 'DualShock 4', reports_per_s: 0, latency_ms: null }),
       dev('98:B6:E9:3C:11:0F', 'Joy-Con (R)', { connected: false, node: null, family: 'Switch Pro Controller, from Joy-Con', reports_per_s: 0, latency_ms: null }),
     ],
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
@@ -102,7 +103,7 @@ export function createBackend() {
   const otherAdapters = { supported: true, system: 'Linux', adapters: [{ key: 'b1c2d3e4f5a6', description: 'TP-Link UB500 Adapter', ready: true, driver: 'btusb', used: true, stopped: false, node: null, status: 'running', plugged_in: true }], job: null };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
-    controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     quick_popup: { show_on: 'all', computers: [], corner: 'top' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
@@ -372,6 +373,16 @@ export function createBackend() {
   readSignal();
 
   const clone = (x) => JSON.parse(JSON.stringify(x));
+  // The state as the service gives it: a device playing here through another server's node has the link to that server
+  // as its node, and `via` says which node it is (service/src/web/computers.rs merge_remote).
+  function shownState() {
+    const st = clone(state);
+    for (const d of st.devices) {
+      const holder = d.connected && !d.held_by && !d.plays_on && st.nodes.find((n) => n.serial === d.node)?.held_by;
+      if (holder) { d.via = { node: d.node, server: holder.name }; d.node = holder.id; }
+    }
+    return st;
+  }
   const subs = { state: [], log: [] };
   let timer = null;
   state.computers.cluster = clusterView();
@@ -393,7 +404,7 @@ export function createBackend() {
       if (p.state === 'connected') p.round_trip_ms = Math.round((2.8 + (Math.random() - 0.5)) * 10) / 10;
     }
     inRooms();
-    subs.state.forEach((f) => f(clone(state)));
+    subs.state.forEach((f) => f(shownState()));
   }
 
   // ---------- pairing (tunnel §12) ----------
@@ -556,7 +567,7 @@ export function createBackend() {
   // The service's defaults (settings.rs), for Reset settings to defaults.
   const defaults = () => ({
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
-    controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
@@ -634,7 +645,7 @@ export function createBackend() {
     },
     async get(path) {
       const { p, q } = route(path);
-      if (p === '/state') { inRooms(); return clone(state); }
+      if (p === '/state') { inRooms(); return shownState(); }
       if (p === '/accounts') return { accounts: clone(accounts) };
       if (p === '/settings') return clone(settings);
       if (p === '/mqtt') return mqttView();
@@ -680,6 +691,9 @@ export function createBackend() {
     },
     async send(method, path, body) {
       await new Promise((r) => setTimeout(r, 120));
+      // What an Operator may change (service/src/web/lan.rs role_allows).
+      if (state.lan?.role === 'operator' && !(/^\/(devices\/|forgotten\/|quick-switches|rooms|button-profiles)/.test(path) && !/^\/devices\/.*\/buttons$/.test(path))
+        && !/^\/(pair|pair\/input|scan|scan\/results|lan\/sign-out|diagnostics)$/.test(path)) throw err(403, 'Your account changes devices and pairing only. An admin can change the rest.');
       const ad = path.match(/^(?:\/computers\/[^/]+)?\/adapters\/([0-9a-f]{12})\/(use|remove|start|stop|restart)$/);
       if (ad && method === 'POST') {
         const its = path.startsWith('/computers/') ? otherAdapters : adapters;
@@ -736,7 +750,9 @@ export function createBackend() {
             continue;
           }
           if (k === 'handoff' && !['default', 'always', 'never'].includes(v)) throw Object.assign(new Error('handoff: must be one of default, always, never'), { status: 400 });
-          if (!(k in d.settings) && k !== 'handoff') throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
+          // A choice per PC: '' takes that PC's away, the others stay (settings.rs).
+          if (k === 'player_on' || k === 'buttons_on') { d.settings[k] = Object.fromEntries(Object.entries({ ...d.settings[k], ...v }).filter(([, x]) => x)); continue; }
+          if (!(k in d.settings) && !['handoff', 'buttons', 'room'].includes(k)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
           d.settings[k] = v;
         }
         // A player number taken by another device moves to this one (settings.rs).
@@ -806,7 +822,11 @@ export function createBackend() {
       if (rp) {
         const r = state.rooms.find((x) => x.id === rp[1]);
         if (rp[1] === 'order') state.rooms.sort((a, b) => body.rooms.indexOf(a.id) - body.rooms.indexOf(b.id));
-        else if (rp[1] === 'place') { if (body.room) serverRooms[body.server] = body.room; else delete serverRooms[body.server]; }
+        else if (rp[1] === 'place' && body.node) {
+          const nd = state.nodes.find((x) => x.serial === body.node);
+          if (!nd) throw err(404, "There's no such node");
+          nd.room_wanted = body.room;
+        } else if (rp[1] === 'place') { if (body.room) serverRooms[body.server] = body.room; else delete serverRooms[body.server]; }
         else if (!rp[1]) {
           const name = String(body.name || '').trim();
           if (!name) throw err(400, 'A room’s name has 1 to 64 characters');
@@ -854,7 +874,7 @@ export function createBackend() {
         const d = state.devices.find((x) => x.address === dc[1]);
         if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
         if (!d.reconnect_bluetooth) throw Object.assign(new Error('Update the node first: this needs node firmware 0.11.1'), { status: 409 });
-        setTimeout(() => { Object.assign(d, { connected: false, node: null, reports_per_s: 0 }); recompute(); }, 700);
+        setTimeout(() => { Object.assign(d, { connected: false, node: null, reports_per_s: 0, last_battery: d.battery == null ? d.last_battery : { percent: d.battery, ago_s: 0 } }); recompute(); }, 700);
         return { disconnecting: true };
       }
       const cn = path.match(/^\/devices\/([^/]+)\/node$/);
@@ -887,7 +907,7 @@ export function createBackend() {
         if (!d.reconnect_bluetooth) throw Object.assign(new Error('Update the node first: this needs node firmware 0.11.1'), { status: 409 });
         d.bluetooth_reconnect = 'asked';
         const node = d.node;
-        setTimeout(() => { d.bluetooth_reconnect = 'dropped'; Object.assign(d, { connected: false, node: null, reports_per_s: 0 }); recompute(); }, 700);
+        setTimeout(() => { d.bluetooth_reconnect = 'dropped'; Object.assign(d, { connected: false, node: null, reports_per_s: 0, last_battery: d.battery == null ? d.last_battery : { percent: d.battery, ago_s: 0 } }); recompute(); }, 700);
         setTimeout(() => { d.bluetooth_reconnect = 'back'; Object.assign(d, { connected: true, node, reports_per_s: 66 }); recompute(); }, 3500);
         setTimeout(() => { d.bluetooth_reconnect = null; }, 60000);
         return { reconnecting: true };

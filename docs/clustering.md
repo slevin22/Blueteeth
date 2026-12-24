@@ -577,7 +577,8 @@ A client is a PC that plays devices and can hold nodes, without managing anythin
 - **The window** (`?demo&client` shows it): Home, Devices, Test, Signal, Network, Log and
   Guide, under a note that the PC is a client; controls are greyed except joining and leaving
   on Network. The service refuses every other change from the window (`client_may_ask`:
-  looking, joining, leaving and signing out), from this PC or another device.
+  looking, joining, leaving, signing out, identifying a device, and what its tray sends for
+  automations: the programs running and the answers to questions), from this PC or another device.
 - **Home Assistant:** a client connects to the broker only while no server is online.
 - **Upgrading Blueteeth on it** is asked for from a server's window ("Upgrading every server"): its
   own window has no button and refuses the request, as every change. It stays a client.

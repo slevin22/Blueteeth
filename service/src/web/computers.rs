@@ -554,6 +554,7 @@ impl Shared {
             "upgrade": self.upgrades().status_json(),
             "automations": automations,
             "players": state["players"],
+            "batteries": self.batteries_status(),
         })
     }
 

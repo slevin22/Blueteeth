@@ -3673,6 +3673,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     shared.take_quick_requests();
     shared.take_popups();
     Shared::start_automations(&shared);
+    Shared::start_batteries(&shared);
 
     options.attach.clear_leftovers();
     info!("Blueteeth service running; waiting for nodes");

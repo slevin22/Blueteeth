@@ -117,7 +117,7 @@ Joy-Con pairs are never held, and the 5 seconds can be changed in the settings.
 
 - **One pairing, every room.** Every node shares one Bluetooth address and a copy of every
   pairing. Wake a controller anywhere and it connects there. The strongest room wins, or you can
-  prefer the room it used last or nodes plugged into a computer.
+  prefer the room it used last or nodes plugged into a PC.
 - **Your controllers, as games expect them.** Xbox, PlayStation (DualShock 4, DualSense, Edge),
   Switch Pro, Joy-Con (as a pair or one each), Switch 2 and GameCube, Steam and Wii U Pro
   controllers, generic gamepads, keyboards and mice. Each shows up as its matching wired controller,

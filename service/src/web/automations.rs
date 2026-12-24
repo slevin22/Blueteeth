@@ -14,7 +14,8 @@
 //! **One server runs them** ([`Shared::runs_automations`]), another when it's
 //! off. Each PC says in its status, which goes round the cluster, what its
 //! tray reports; the one that runs them says there what it asks, tells and
-//! did, so every tray and window sees it.
+//! did, so every tray and window sees it. What is to be put back is in the
+//! settings (`Config::automations_active`), so it outlasts a restart.
 //!
 //! **Programs are private:** the tray is told what to look for, and says
 //! nothing of others, but while the window's list is open.
@@ -37,7 +38,7 @@ use super::time::rfc3339;
 use super::Shared;
 use super::{plays, settings::Config};
 use crate::automation::{
-    same_program, Automation, Device, Do, Event, Pc, PlayedBefore, Programs, Room, TimeOut,
+    same_program, Automation, Back, Device, Do, Event, Pc, PlayedBefore, Programs, Room, TimeOut,
     Tracker, World,
 };
 use crate::local_time::LocalClock;
@@ -121,6 +122,8 @@ struct Order {
     name: String,
     why: String,
     todo: Vec<Do>,
+    /// What set it off.
+    event: Event,
     undoing: bool,
 }
 
@@ -134,15 +137,16 @@ struct Runner {
     runs: VecDeque<Value>,
     /// When each last ran, with what set it off.
     ran: HashMap<(String, String), Instant>,
-    /// What each did that can be put back, and isn't told from the settings.
-    did: HashMap<String, Vec<Do>>,
     /// Since when what set one off has been over.
     over: HashMap<String, Instant>,
     /// Where each device is set to play, as last seen: another place since
-    /// was chosen by hand.
+    /// was chosen by hand, but for what these two say.
     set_to: BTreeMap<String, String>,
+    before: BTreeMap<String, PlayedBefore>,
+    away: BTreeMap<String, BTreeSet<String>>,
     by_hand: BTreeSet<String>,
-    /// PCs and nodes automations changed: what comes of it sets none off.
+    /// PCs, nodes, their devices and rooms (`room:<id>`) automations changed:
+    /// what comes of it sets none off.
     quiet: Vec<(String, Instant)>,
 }
 
@@ -187,6 +191,35 @@ fn strings(value: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+/// The button profiles and player numbers that differ between two settings.
+fn device_changes(before: &Config, after: &Config) -> Vec<Back> {
+    let mut out = Vec::new();
+    let mut differs = |what: &str, about: &str, pc: &str, was: &str, set: &str| {
+        if was != set {
+            out.push(Back {
+                what: what.to_owned(),
+                about: about.to_owned(),
+                pc: pc.to_owned(),
+                was: was.to_owned(),
+                set: set.to_owned(),
+            });
+        }
+    };
+    for (address, now) in &after.devices {
+        let was = before.device(address);
+        differs("buttons", address, "", &was.buttons_now, &now.buttons_now);
+        differs("player", address, "", &was.player, &now.player);
+        let pcs: BTreeSet<&String> = was.player_on.keys().chain(now.player_on.keys()).collect();
+        for pc in pcs {
+            let on = |d: &super::settings::DeviceSettings| {
+                d.player_on.get(pc).cloned().unwrap_or_default()
+            };
+            differs("player", address, pc, &on(&was), &on(now));
+        }
+    }
+    out
+}
+
 impl Runner {
     /// Notes what became of an automation, for Diagnose and the log.
     fn note(&mut self, id: &str, name: &str, why: &str, outcome: &str, text: &str) {
@@ -198,16 +231,39 @@ impl Runner {
         self.runs.truncate(MAX_RUNS);
     }
 
-    /// Devices set to play elsewhere since the last look were moved by hand.
+    /// Devices set to play elsewhere since the last look were moved by hand,
+    /// unless the settings changed with it say an automation did, on any
+    /// server, or a PC that plays no devices any more, or does again.
     fn see_hands(&mut self, world: &World) -> Vec<String> {
         let mut moved = Vec::new();
+        let left = |away: &BTreeMap<String, BTreeSet<String>>, address: &String| {
+            away.values().any(|devices| devices.contains(address))
+        };
         for (address, device) in &world.devices {
-            let before = self.set_to.insert(address.clone(), device.set_to.clone());
-            if before.is_some_and(|b| b != device.set_to) {
+            let set_to = &device.set_to;
+            let last = self.set_to.insert(address.clone(), set_to.clone());
+            if last.is_none_or(|l| l == *set_to) {
+                continue;
+            }
+            let by_one = match (world.before.get(address), self.before.get(address)) {
+                (Some(now), _) => now.to == *set_to,
+                (None, Some(was)) => was.computer == *set_to,
+                (None, None) => false,
+            };
+            let from = |away: &BTreeMap<String, BTreeSet<String>>| {
+                away.get(set_to).is_some_and(|d| d.contains(address))
+            };
+            let by_pc = (set_to == crate::computers::DEFAULT
+                && left(&world.away, address)
+                && !left(&self.away, address))
+                || (from(&self.away) && !from(&world.away));
+            if !by_one && !by_pc {
                 self.by_hand.insert(address.clone());
                 moved.push(address.clone());
             }
         }
+        self.before.clone_from(&world.before);
+        self.away.clone_from(&world.away);
         self.by_hand
             .retain(|a| moved.contains(a) || self.tracker.present(a));
         moved
@@ -239,7 +295,10 @@ impl Runner {
             }
         }
         orders.extend(self.unanswered(all, world, now));
-        orders.extend(self.over(all, world, now));
+        // Until then a PC that isn't heard of may just not be linked yet.
+        if now - since >= SETTLE {
+            orders.extend(self.over(all, world, now));
+        }
         orders
     }
 
@@ -251,11 +310,16 @@ impl Runner {
         world: &World,
         now: Instant,
     ) -> Vec<Order> {
-        let node_or_pc = [&event.pc, &event.device];
+        let device = event.device.as_ref().and_then(|a| world.devices.get(a));
+        let node = device.and_then(|d| d.node.clone());
+        let of_room = event.kind.starts_with("room_");
+        let room = event.room.as_ref().filter(|_| of_room);
+        let room = room.map(|r| format!("room:{r}"));
+        let places = [&event.pc, &event.device, &node, &room];
         let from_us = self
             .quiet
             .iter()
-            .any(|(about, _)| node_or_pc.iter().any(|a| a.as_ref() == Some(about)));
+            .any(|(about, _)| places.iter().any(|a| a.as_ref() == Some(about)));
         if from_us && !matches!(event.kind, "buttons" | "time") && !event.kind.contains("program") {
             return Vec::new();
         }
@@ -303,6 +367,7 @@ impl Runner {
                     name: automation.name.clone(),
                     why,
                     todo,
+                    event: event.clone(),
                     undoing: false,
                 });
             }
@@ -355,7 +420,8 @@ impl Runner {
             let Some(automation) = all.get(&ask.automation).filter(|a| a.on) else {
                 continue; // removed meanwhile
             };
-            if automation.undo && !automation.lasts(world) {
+            let active = ask.event.active(&ask.name).filter(|_| automation.undo);
+            if active.is_some_and(|a| !self.tracker.lasts(&a, now)) {
                 let text = "It was over before anybody answered.";
                 self.note(&ask.automation, &ask.name, &why, "over", text);
             } else if now < ask.until {
@@ -370,7 +436,7 @@ impl Runner {
         orders
     }
 
-    /// What to put back of automations whose trigger is over.
+    /// What to put back of automations that are over, turned off or removed.
     fn over(
         &mut self,
         all: &BTreeMap<String, Automation>,
@@ -378,58 +444,40 @@ impl Runner {
         now: Instant,
     ) -> Vec<Order> {
         let mut orders = Vec::new();
-        for (id, automation) in all {
-            if !automation.undo || automation.lasts(world) {
-                self.over.remove(id);
-                continue;
-            }
-            if now - *self.over.entry(id.clone()).or_insert(now) < OVER_AFTER {
-                continue;
-            }
-            let mut todo = Vec::new();
-            let moved: Vec<String> = world
-                .before
-                .iter()
-                .filter(|(_, b)| b.by == *id)
-                .map(|(a, _)| a.clone())
-                .collect();
-            if !moved.is_empty() {
-                todo.push(Do::SendBack { devices: moved });
-            }
-            for done in self.did.remove(id).unwrap_or_default() {
-                todo.extend(match done {
-                    Do::Plays { pc, on } => Some(Do::Plays { pc, on: !on }),
-                    Do::Bluetooth { node, on } => Some(Do::Bluetooth { node, on: !on }),
-                    _ => None,
-                });
-            }
-            // Told from the devices: it holds across a restart.
-            for action in &automation.actions {
-                if action.kind != "buttons" || action.value.is_empty() {
-                    continue;
+        self.over.retain(|id, _| world.active.contains_key(id));
+        for (id, active) in &world.active {
+            let automation = all.get(id);
+            let why = match automation {
+                None => "It was removed",
+                Some(a) if !a.on => "It was turned off",
+                Some(a) if a.undo => {
+                    if self.tracker.lasts(active, now) {
+                        self.over.remove(id);
+                        continue;
+                    }
+                    if now - *self.over.entry(id.clone()).or_insert(now) < OVER_AFTER {
+                        continue;
+                    }
+                    "It is over"
                 }
-                let devices = world.devices.iter();
-                let devices: Vec<String> = devices
-                    .filter(|(_, d)| d.buttons_now == action.value)
-                    .map(|(a, _)| a.clone())
-                    .collect();
-                if !devices.is_empty() {
-                    let profile = String::new();
-                    todo.push(Do::Buttons { devices, profile });
-                }
-            }
-            if !todo.is_empty() {
-                orders.push(Order {
-                    automation: id.clone(),
-                    name: automation.name.clone(),
-                    why: "It is over".to_owned(),
-                    todo,
-                    undoing: true,
-                });
-            }
+                Some(_) => "It puts nothing back any more",
+            };
+            self.over.remove(id);
+            let undo = automation.is_none_or(|a| a.undo);
+            // Also with nothing to do: it isn't active any more.
+            orders.push(Order {
+                automation: id.clone(),
+                name: automation.map_or(&active.name, |a| &a.name).clone(),
+                why: why.to_owned(),
+                todo: if undo {
+                    active.put_back(id, world)
+                } else {
+                    Vec::new()
+                },
+                event: Event::default(),
+                undoing: true,
+            });
         }
-        self.over.retain(|id, _| all.contains_key(id));
-        self.did.retain(|id, _| all.contains_key(id));
         orders
     }
 }
@@ -441,6 +489,7 @@ impl Ask {
             automation: self.automation,
             name: self.name,
             todo: self.todo,
+            event: self.event,
             undoing: false,
         }
     }
@@ -471,6 +520,44 @@ impl Config {
                 })?;
         self.automations.insert(id.to_owned(), next);
         Ok(())
+    }
+
+    /// Gives devices the player numbers they had: not one that was given
+    /// another since, nor a number another device has now.
+    fn put_numbers_back(&mut self, back: &[Back]) {
+        // The one that was given a number first: the others lost it to that.
+        let (lost, given): (Vec<&Back>, Vec<&Back>) = back.iter().partition(|b| b.set == "auto");
+        for b in given.into_iter().chain(lost) {
+            let there = |d: &super::settings::DeviceSettings| {
+                if b.pc.is_empty() {
+                    d.player.clone()
+                } else {
+                    d.player_on.get(&b.pc).cloned().unwrap_or_default()
+                }
+            };
+            let taken = |(address, d): (&String, &super::settings::DeviceSettings)| {
+                let has = if b.pc.is_empty() {
+                    &d.player
+                } else {
+                    d.player_at(&b.pc)
+                };
+                *address != b.about && has == b.was
+            };
+            let free = matches!(b.was.as_str(), "" | "auto") || !self.devices.iter().any(taken);
+            let Some(device) = self.devices.get_mut(&b.about) else {
+                continue;
+            };
+            if !free || there(device) != b.set {
+                continue;
+            }
+            if b.pc.is_empty() {
+                device.player.clone_from(&b.was);
+            } else if b.was.is_empty() {
+                device.player_on.remove(&b.pc);
+            } else {
+                device.player_on.insert(b.pc.clone(), b.was.clone());
+            }
+        }
     }
 }
 
@@ -546,7 +633,11 @@ impl Shared {
         let Some(automation) = draft.automations.remove("00000000") else {
             return Err(unknown());
         };
-        let world = self.world();
+        let mut world = self.world();
+        world.time = LocalClock::default().now();
+        world
+            .by_hand
+            .clone_from(&lock(&self.automation.runner).by_hand);
         let Some(event) = automation.example("00000000", &world) else {
             return Ok(json!({
                 "why": null, "conditions": [], "do": [],
@@ -709,11 +800,11 @@ impl Shared {
 // =============================================================================
 
 impl Shared {
-    /// Whether this server runs the automations of the cluster: the one that
-    /// chooses rooms.
+    /// Whether this server runs the automations of the cluster: of the servers
+    /// that know them, the connected one with the lowest id.
     #[must_use]
     pub fn runs_automations(&self) -> bool {
-        !crate::role::is_client() && self.computers().room_chooser().is_none()
+        !crate::role::is_client() && self.computers().automation_runner().is_none()
     }
 
     /// Starts the thread that runs them, for the life of the service. A
@@ -742,8 +833,12 @@ impl Shared {
     }
 
     fn automations_tick(&self, clock: &mut LocalClock) {
-        let all = self.config().automations.clone();
-        if all.is_empty() && self.config().played_before.is_empty() {
+        let (all, idle) = {
+            let c = self.config();
+            let idle = c.played_before.is_empty() && c.automations_active.is_empty();
+            (c.automations.clone(), idle)
+        };
+        if all.is_empty() && idle {
             *lock(&self.automation.runner) = Runner::default();
             return;
         }
@@ -781,8 +876,13 @@ impl Shared {
         let remote = self.computers().remote_status();
         let config = self.config().clone();
         let text = |v: &Value| v.as_str().map(str::to_owned);
+        let away = config.moved_away.iter();
         let mut world = World {
             before: config.played_before.clone(),
+            active: config.automations_active.clone(),
+            away: away
+                .map(|(pc, m)| (pc.clone(), m.devices.iter().cloned().collect()))
+                .collect(),
             ..World::default()
         };
         for d in plays::list(&state["devices"]) {
@@ -802,6 +902,7 @@ impl Shared {
                 name: text(&d["label"]).unwrap_or_else(|| address.clone()),
                 connected: d["connected"] == true,
                 room: text(&d["room_id"]),
+                node: text(&d["via"]["node"]).or_else(|| text(&d["node"])),
                 plays,
                 set_to,
                 battery: d["battery"].as_u64().and_then(|b| u8::try_from(b).ok()),
@@ -869,35 +970,37 @@ impl Shared {
     fn run_order(&self, order: &Order, world: &World) {
         let mut failed = Vec::new();
         let mut done = Vec::new();
+        let mut back = Vec::new();
+        if order.undoing {
+            self.edit_settings_anyway(|c| {
+                if let Some(gone) = c.automations_active.remove(&order.automation) {
+                    for other in c.automations_active.values_mut() {
+                        other.without(&gone);
+                    }
+                }
+            });
+            if order.todo.is_empty() {
+                return;
+            }
+        }
         for one in &order.todo {
-            match self.run_one(order, one, world) {
+            match self.run_one(order, one, world, &mut back) {
                 Ok(()) => done.push(one.clone()),
                 Err(why) => failed.push(format!("{}: {}", one.text(world), why.text)),
             }
         }
+        if !order.undoing {
+            let moved = done.iter().any(|d| matches!(d, Do::Play { .. }));
+            self.keep_back(order, back, moved);
+        }
         self.presentation_changed();
         self.state_changed();
-        let own = self.computers().own_id();
-        let config = self.config().clone();
         let mut runner = lock(&self.automation.runner);
-        // What changed now was no hand's doing.
-        for (address, set_to) in &mut runner.set_to {
-            let set = config.device(address).computer;
-            *set_to = if set == crate::computers::THIS {
-                own.clone()
-            } else {
-                set
-            };
-        }
         let mut text = if done.is_empty() {
             String::new()
         } else {
             sentence(&done, world)
         };
-        if !order.undoing {
-            let kept = runner.did.entry(order.automation.clone()).or_default();
-            kept.extend(done);
-        }
         for why in &failed {
             text = format!("{text} {why}.").trim().to_owned();
         }
@@ -909,7 +1012,42 @@ impl Shared {
         runner.note(&order.automation, &order.name, &order.why, outcome, &text);
     }
 
-    fn run_one(&self, order: &Order, one: &Do, world: &World) -> Result<(), Refused> {
+    /// Keeps what `order` changed, to put `back` when it's over, if its
+    /// automation does that. `moved`: it moved devices too.
+    fn keep_back(&self, order: &Order, back: Vec<Back>, moved: bool) {
+        if back.is_empty() && !moved {
+            return;
+        }
+        self.edit_settings_anyway(|c| {
+            // One removed meanwhile puts back what it did.
+            if c.automations
+                .get(&order.automation)
+                .is_some_and(|a| !a.undo)
+            {
+                return;
+            }
+            let id = order.automation.clone();
+            if let Some(mut active) = order.event.active(&order.name) {
+                if let Some(earlier) = c.automations_active.remove(&id) {
+                    active.back = earlier.back;
+                }
+                active.add(back);
+                c.automations_active.insert(id, active);
+            } else if let Some(active) = c.automations_active.get_mut(&id) {
+                active.add(back);
+            }
+        });
+    }
+
+    /// Does `one` thing. What it changed that can be put back is added to
+    /// `back`.
+    fn run_one(
+        &self,
+        order: &Order,
+        one: &Do,
+        world: &World,
+        back: &mut Vec<Back>,
+    ) -> Result<(), Refused> {
         let own = self.computers().own_id();
         // A PC as the settings of this one name it.
         let named = |id: &str| {
@@ -937,15 +1075,17 @@ impl Shared {
                         } else {
                             set
                         };
-                        // Moved twice, it goes back to where it first was.
-                        c.played_before
-                            .entry(address.clone())
-                            .or_insert(PlayedBefore {
-                                computer: set,
-                                by: String::new(),
-                            })
-                            .by
-                            .clone_from(&order.automation);
+                        // Moved twice, it goes back to where it first was,
+                        // but not to before one that puts nothing back.
+                        let first = c.played_before.remove(address).filter(|b| {
+                            b.by == order.automation || c.automations_active.contains_key(&b.by)
+                        });
+                        let before = PlayedBefore {
+                            computer: first.map_or(set, |b| b.computer),
+                            by: order.automation.clone(),
+                            to: pc.clone(),
+                        };
+                        c.played_before.insert(address.clone(), before);
                         c.patch_device(address, &patch)?;
                     }
                     Ok(())
@@ -954,7 +1094,10 @@ impl Shared {
             Do::SendBack { devices } => {
                 self.edit_settings(|c| {
                     for address in devices {
-                        if let Some(before) = c.played_before.remove(address) {
+                        let before = c.played_before.remove(address);
+                        // Not one that was forgotten.
+                        let known = c.devices.contains_key(address);
+                        if let Some(before) = before.filter(|_| known) {
                             let patch = json!({ "computer": named(&before.computer) });
                             c.patch_device(address, &patch)?;
                         }
@@ -969,18 +1112,27 @@ impl Shared {
                     Some(pc) => json!({ "player_on": { pc: number } }),
                     None => json!({ "player": number }),
                 };
-                self.edit_settings(|c| c.patch_device(device, &patch))?;
+                let edited = self.edit_settings(|c| c.patch_device(device, &patch))?;
+                back.extend(device_changes(&edited.before, &edited.after));
+            }
+            Do::Numbers { back } => {
+                self.edit_settings(|c| {
+                    c.put_numbers_back(back);
+                    Ok(())
+                })?;
             }
             Do::Buttons { devices, profile } => {
                 let patch = json!({ "buttons_now": profile });
-                self.edit_settings(|c| {
+                let edited = self.edit_settings(|c| {
                     devices
                         .iter()
                         .try_for_each(|a| c.patch_device(a, &patch).map(|_| ()))
                 })?;
+                back.extend(device_changes(&edited.before, &edited.after));
             }
             Do::Plays { pc, on } => {
                 self.set_server_plays(pc, *on)?;
+                back.push(Back::plays(pc, *on));
                 if *on && self.config().moved_away.contains_key(pc) {
                     self.bring_back(pc, true)?;
                 }
@@ -993,6 +1145,12 @@ impl Shared {
             }
             Do::Bluetooth { node, on } => {
                 let state = self.recent_state();
+                quiet(node, QUIET);
+                let nodes = plays::list(&state["nodes"]).iter();
+                let mut nodes = nodes.filter(|n| n["serial"] == node.as_str());
+                if let Some(room) = nodes.next().and_then(|n| n["room_id"].as_str()) {
+                    quiet(&format!("room:{room}"), QUIET);
+                }
                 for d in plays::list(&state["devices"]) {
                     let through = d["via"]["node"].as_str().or(d["node"].as_str());
                     if let Some(address) = d["address"].as_str().filter(|_| through == Some(node)) {
@@ -1004,6 +1162,7 @@ impl Shared {
                     .find(|n| n["serial"] == node.as_str())
                     .and_then(|n| n["held_by"]["id"].as_str());
                 self.set_node_bluetooth(node, *on)?;
+                back.push(Back::bluetooth(node, *on));
                 if let Some(holder) = holder {
                     let path = format!("/api/v1/nodes/{node}/bluetooth");
                     self.ask_server(holder, "POST", &path, &json!({ "enabled": on }))?;
@@ -1120,14 +1279,12 @@ impl Shared {
     /// `address`, here or on `from`: runs it, or passes it on to the server
     /// that does.
     pub fn automation_pressed(&self, id: &str, address: &str) {
-        if crate::role::is_client() {
-            if !self.computers().ask_quick(id, address) {
-                warn!("{id}: no server is connected to run it");
-            }
+        if let Some(server) = self.computers().automation_runner() {
+            self.computers().ask_quick_of(&server, id, address);
             return;
         }
-        if let Some(server) = self.computers().room_chooser() {
-            self.computers().ask_quick_of(&server, id, address);
+        if crate::role::is_client() {
+            warn!("{id}: no server is connected to run it");
             return;
         }
         let Some(id) = id.strip_prefix(MARK) else {
@@ -1191,6 +1348,7 @@ mod tests {
             name: "Pad".into(),
             connected: true,
             room: None,
+            node: None,
             plays: Some(DESK.into()),
             set_to: "default".into(),
             battery: None,
@@ -1288,12 +1446,15 @@ mod tests {
         let mut world = world();
         let (mut runner, now) = settled(&all, &mut world);
         game(true, &mut world);
-        runner.step(&all, &mut world, now, true);
+        let orders = runner.step(&all, &mut world, now, true);
         let before = PlayedBefore {
             computer: "default".into(),
             by: "0000000a".into(),
+            to: TV.into(),
         };
         world.before.insert(PAD.into(), before);
+        let active = orders[0].event.active("Follow the game").unwrap();
+        world.active.insert("0000000a".into(), active);
         assert_eq!(runner.step(&all, &mut world, now, true), []);
         game(false, &mut world);
         assert_eq!(runner.step(&all, &mut world, now, true), []);
@@ -1301,6 +1462,129 @@ mod tests {
         let devices = vec![PAD.to_owned()];
         assert_eq!(orders[0].todo, [Do::SendBack { devices }]);
         assert!(orders[0].undoing);
+
+        // The game goes on: put back when it's turned off or removed, but
+        // not in the first moments after a start.
+        game(true, &mut world);
+        let off = follow(&json!({"on": false}));
+        for (all, why) in [(off, "turned off"), (BTreeMap::new(), "removed")] {
+            let mut runner = Runner::default();
+            assert_eq!(runner.step(&all, &mut world, now, true), []);
+            let orders = runner.step(&all, &mut world, now + SETTLE, true);
+            assert!(orders[0].why.contains(why) && orders[0].todo.len() == 1);
+        }
+    }
+
+    #[test]
+    fn what_automations_and_pcs_move_isnt_moved_by_hand() {
+        let mut world = world();
+        let mut runner = Runner::default();
+        runner.see_hands(&world);
+        // Another server's automation moves it, and it goes back.
+        let before = PlayedBefore {
+            computer: "default".into(),
+            by: "0000000a".into(),
+            to: TV.into(),
+        };
+        world.before.insert(PAD.into(), before);
+        world.devices.get_mut(PAD).unwrap().set_to = TV.into();
+        assert!(runner.see_hands(&world).is_empty());
+        world.before.clear();
+        world.devices.get_mut(PAD).unwrap().set_to = "default".into();
+        assert!(runner.see_hands(&world).is_empty());
+        // Its PC plays no devices, and does again.
+        world.devices.get_mut(PAD).unwrap().set_to = TV.into();
+        assert_eq!(runner.see_hands(&world), [PAD]);
+        world.away.insert(TV.into(), BTreeSet::from([PAD.into()]));
+        world.devices.get_mut(PAD).unwrap().set_to = "default".into();
+        assert!(runner.see_hands(&world).is_empty());
+        world.away.clear();
+        world.devices.get_mut(PAD).unwrap().set_to = TV.into();
+        assert!(runner.see_hands(&world).is_empty());
+    }
+
+    #[test]
+    fn what_a_nodes_bluetooth_brings_about_sets_none_off() {
+        let body = json!({"name": "Empty", "ask": false, "when": [{"kind": "room_empty"}],
+                          "do": [{"kind": "notify", "value": "Empty"}]});
+        let mut config = Config::default();
+        config.patch_automation("0000000a", &body).unwrap();
+        let (world, now) = (world(), Instant::now());
+        let event = Event {
+            kind: "room_empty",
+            room: Some("0000000d".into()),
+            ..Event::default()
+        };
+        let mut runner = Runner::default();
+        runner.quiet.push(("room:0000000d".into(), now + QUIET));
+        let mut happened = || {
+            runner
+                .happened(&config.automations, &event, &world, now)
+                .len()
+        };
+        assert_eq!(happened(), 0);
+        runner.quiet.clear();
+        assert_eq!(
+            runner
+                .happened(&config.automations, &event, &world, now)
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn numbers_and_profiles_are_kept_in_the_settings_and_put_back() {
+        const OTHER: &str = "28:CD:C1:00:00:A2";
+        let shared = Shared::new(Config::default(), None, Arc::default());
+        let body = json!({"name": "Swap", "buttons": {"A": "B"}});
+        let swap = shared.add_button_profile(&body).unwrap()["id"].clone();
+        let swap = swap.as_str().unwrap();
+        shared.edit_settings_anyway(|c| {
+            c.automations = follow(&json!({}));
+            c.patch_device(PAD, &json!({"player": "2"})).unwrap();
+            c.patch_device(OTHER, &json!({"player": "1"})).unwrap();
+        });
+        let start = shared.config().clone();
+        let mut world = world();
+        let devices = vec![PAD.to_owned()];
+        let mut order = Order {
+            automation: "0000000a".into(),
+            name: "Follow".into(),
+            why: "Test".into(),
+            todo: vec![
+                Do::Player {
+                    device: PAD.into(),
+                    number: "1".into(),
+                },
+                Do::Buttons {
+                    devices,
+                    profile: swap.into(),
+                },
+            ],
+            event: Event {
+                kind: "program_starts",
+                pc: Some(TV.into()),
+                program: Some("game.exe".into()),
+                ..Event::default()
+            },
+            undoing: false,
+        };
+        shared.run_order(&order, &world);
+        let config = shared.config().clone();
+        assert_eq!(config.device(PAD).player_at(DESK), "1");
+        assert_eq!(config.device(OTHER).player_at(DESK), "auto");
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+
+        let active = &config.automations_active["0000000a"];
+        world.devices.get_mut(PAD).unwrap().buttons_now = swap.into();
+        let mut other = world.devices[PAD].clone();
+        other.buttons_now.clear();
+        world.devices.insert(OTHER.into(), other);
+        order.todo = active.put_back("0000000a", &world);
+        order.undoing = true;
+        shared.run_order(&order, &world);
+        assert_eq!(*shared.config(), start);
     }
 
     #[test]
@@ -1335,16 +1619,28 @@ mod tests {
             name: "Couch".into(),
             why: "Test".into(),
             todo: vec![todo],
+            event: Event::default(),
             undoing: false,
         };
         let devices = vec![PAD.to_owned()];
         let play = Do::Play {
             devices: devices.clone(),
-            pc: own,
+            pc: own.clone(),
         };
         shared.run_order(&order(play), &world);
         assert_eq!(shared.config().device(PAD).computer, "this");
         assert_eq!(shared.config().played_before[PAD].computer, TV);
+        // Another one's, later: from where it plays now.
+        let mut later = order(Do::Play {
+            devices: devices.clone(),
+            pc: DESK.into(),
+        });
+        later.automation = "0000000b".into();
+        shared.run_order(&later, &world);
+        assert_eq!(shared.config().played_before[PAD].computer, own);
+        shared.edit_settings_anyway(|c| {
+            c.played_before.get_mut(PAD).unwrap().computer = TV.into();
+        });
         shared.run_order(&order(Do::SendBack { devices }), &world);
         assert_eq!(shared.config().device(PAD).computer, TV);
         assert!(shared.config().played_before.is_empty());
@@ -1375,5 +1671,10 @@ mod tests {
                            "do": [{"kind": "notify", "value": "Hello"}]});
         let tried = shared.try_automation(&tried).unwrap();
         assert_eq!(tried["do"], json!([]), "no device was ever seen");
+        let tried = json!({"name": "T", "when": [{"kind": "time", "value": "20:00"}],
+                           "only_if": [{"kind": "weekday", "value": "1,2,3,4,5,6,7"}],
+                           "do": [{"kind": "notify", "value": "Hello"}]});
+        let tried = shared.try_automation(&tried).unwrap();
+        assert_eq!(tried["conditions"][0]["holds"], true, "the time is known");
     }
 }

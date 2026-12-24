@@ -170,7 +170,7 @@ function computers(st, set) {
       confirmRow(x)];
     }))));
 
-  const slots = h('div', { class: 'slots', role: 'list', 'aria-label': 'Key slots' }, (cl.slots || []).map((s) => h('div', {
+  const slots = h('div', { class: 'keyslots', role: 'list', 'aria-label': 'Key slots' }, (cl.slots || []).map((s) => h('div', {
     class: 'slotcell ' + s.state, role: 'listitem',
     title: s.fingerprint ? 'Signing key ' + s.fingerprint : null,
   }, h('span', { class: 'mono strong' }, String(s.slot)),
@@ -185,7 +185,7 @@ function computers(st, set) {
     join.locked_s ? notice('Too many wrong codes were typed: joining is locked for ' + Math.ceil(join.locked_s / 60) + ' more minute' + (join.locked_s > 60 ? 's' : '') + '.', 'warn')
       : code ? h('ol', { class: 'joinsteps' },
         h('li', null, 'Here: done. This code works once.'),
-        h('li', null, 'On the new PC: install Blueteeth, open it, go to Network → Join a cluster, and type:',
+        h('li', null, 'On the new PC: install Blueteeth, open it, go to Network → Servers → Join a cluster, and type:',
           h('div', { class: 'wrap gap12 endalign' },
             h('div', null, h('span', { class: 'lbl block' }, 'Join code'), h('span', { class: 'mono strong joincode big' }, code.code)),
             h('div', null, h('span', { class: 'lbl block' }, 'This PC'), h('span', { class: 'mono strong' }, (c.this.host_name || c.this.name) + port),
@@ -194,7 +194,7 @@ function computers(st, set) {
           h('button', { type: 'button', class: 'act self', onclick: () => cancelJoinCode() }, 'Cancel code')))
         : h('ol', { class: 'joinsteps' },
           h('li', null, 'Here: show a code.', h('button', { type: 'button', class: 'pri self topgap', disabled: LAN, title: LAN ? ONLY_HERE : null, onclick: () => openJoinCode() }, 'Show a code')),
-          h('li', { class: 'muted' }, 'On the new PC: Network → Join a cluster, and type the code and this PC’s name (' + (c.this.host_name || c.this.name) + ').')),
+          h('li', { class: 'muted' }, 'On the new PC: Network → Servers → Join a cluster, and type the code and this PC’s name (' + (c.this.host_name || c.this.name) + ').')),
     ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null);
 
   const added = ui.computer;
@@ -202,7 +202,7 @@ function computers(st, set) {
     h('h3', { class: 'h3' }, 'Join a cluster'),
     cl.in_cluster ? h('p', { class: 'sm muted' }, 'This PC is in a cluster. To join another, leave this one first.')
       : [h('ol', { class: 'joinsteps' },
-        h('li', null, 'On a server already in the cluster (or the first Blueteeth PC): Network → Add a server → Show a code.'),
+        h('li', null, 'On a server already in the cluster (or the first Blueteeth PC): Network → Servers → Add a server → Show a code.'),
         h('li', null, 'Here: type that code and that server’s name, or its address if the name isn’t found.')),
       h('form', { class: 'wrap gap12 endalign', onsubmit: (e) => {
         e.preventDefault();
@@ -221,7 +221,7 @@ function computers(st, set) {
     added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Joined the cluster through ' + added.name + '.') : null);
 
   const pick = h('div', { class: 'wrap gap12' },
-    h('div', { class: 'gapabove' }, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on'),
+    h('div', { class: 'gapabove' }, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on by default'),
       h('select', { id: 'cdef', class: 'fld', disabled: !comp, onchange: (e) => patchSettings({ computers: { default: e.target.value } }, 'computers') },
         h('option', { value: 'this', selected: comp?.default === 'this' }, 'This PC (' + c.this.name + ')'),
         others.map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name))),

@@ -95,7 +95,7 @@ export default function home({ chip }) {
         const how = !p ? '' : p.held ? 'held (asleep)' : (p.pinned ? 'pinned' : p.lent_by ? 'auto · borrowing' : 'auto') + (p.connected ? '' : ' · asleep');
         return h('a', { class: 'prow', href: '#/players' },
           h('span', { class: 'disc sm22 ' + (!p ? 'free' : p.connected ? 'on' : 'off'), 'aria-hidden': 'true' }, n),
-          h('span', { class: 'ell' }, h('span', { class: 'sr' }, 'Player ' + n + ': '), name),
+          h('span', { class: 'ell', title: name }, h('span', { class: 'sr' }, 'Player ' + n + ': '), name),
           h('span', { class: 'sm muted' }, how));
       }),
       unnumbered.length ? h('a', { class: 'prow', href: '#/players' },

@@ -44,8 +44,14 @@ function add(el, kids) {
   }
 }
 
+// What a drop-down offers and which choice is saved, as last built.
+const offered = (el) => JSON.stringify([el.id, el.getAttribute('aria-label'), Array.from(el.options, (o) => [o.value, o.text, o.hasAttribute('selected')])]);
+
 // Update `old` in place so it matches `neu`, keeping focus, caret, scroll and open <details>.
 export function morph(old, neu) {
+  // A focused drop-down is left alone while someone moves through it, unless it now offers something else, is
+  // another row's, or another choice was saved: then it would show a choice nobody made.
+  const stale = old.nodeName === 'SELECT' && neu.nodeName === 'SELECT' && offered(old) !== offered(neu);
   syncAttrs(old, neu);
   const ok = Array.from(old.childNodes);
   const nk = Array.from(neu.childNodes);
@@ -64,7 +70,7 @@ export function morph(old, neu) {
   }
   const tag = old.nodeName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
-    if (old !== document.activeElement && !old.hasAttribute('data-keep')) {
+    if ((old !== document.activeElement || stale) && !old.hasAttribute('data-keep')) {
       if (old.value !== neu.value) old.value = neu.value;
       if (old.checked !== neu.checked) old.checked = neu.checked;
     }
@@ -96,6 +102,45 @@ export function checkIcon() {
 export function triIcon(size = 12) {
   return s('svg', { width: size, height: size, viewBox: '0 0 12 12', 'aria-hidden': 'true' }, s('path', { d: 'M6 1l5 10H1z', fill: 'currentColor' }));
 }
+// A device's battery: what it says now, else the last level any PC read (service: web/batteries.rs).
+// { percent, old }: old says how long ago, null while it's current. null: never read.
+export function batteryOf(d) {
+  if (d.connected && d.battery != null) return { percent: Math.round(d.battery), old: null };
+  const last = d.last_battery;
+  if (!last) return null;
+  const m = Math.round(last.ago_s / 60);
+  // Read by the PC it plays on, which says so every few minutes.
+  const old = d.connected && m <= 11 ? null
+    : m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago';
+  return { percent: last.percent, old };
+}
+
+const battSaid = (b) => b.percent + ' %' + (b.old ? ', ' + b.old : '');
+
+// The batteries behind one row: [text, level], both halves of Joy-Cons used together, left first.
+function batteries(st, d) {
+  const mate = d.settings?.joycon === 'pair' && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
+  if (!mate) return [['', batteryOf(d)]].filter(([, b]) => b);
+  const left = d.joycon?.side ? d.joycon.side === 'left' : /\(L\)/.test(d.name || '');
+  return [['Left ', batteryOf(left ? d : mate)], ['Right ', batteryOf(left ? mate : d)]].filter(([, b]) => b);
+}
+
+export const batteryText = (st, d) => batteries(st, d).map(([who, b]) => who + battSaid(b)).join(' · ') || '—';
+
+// Its battery as a small picture and percent (a pair's lower one); dim if it's the last level known.
+export function batteryMark(st, d) {
+  const all = batteries(st, d);
+  if (!all.length) return null;
+  const b = all.map(([, x]) => x).reduce((a, x) => (x.percent < a.percent ? x : a));
+  const say = (b.old ? 'Battery, last known: ' : 'Battery: ') + batteryText(st, d);
+  return h('span', { class: 'batt' + (b.old ? ' old' : '') + (b.percent <= 15 ? ' low' : ''), title: say, role: 'img', 'aria-label': say },
+    s('svg', { width: 18, height: 10, viewBox: '0 0 18 10', 'aria-hidden': 'true' },
+      s('rect', { x: 0.5, y: 0.5, width: 14, height: 9, rx: 2, fill: 'none', stroke: 'currentColor' }),
+      s('path', { d: 'M16.5 3.5v3', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round' }),
+      s('rect', { x: 2, y: 2, width: (11 * Math.max(4, Math.min(100, b.percent)) / 100).toFixed(1), height: 6, rx: 1, fill: 'currentColor' })),
+    h('span', null, b.percent + ' %'));
+}
+
 export function icon(d, size = 22, extra) {
   return s('svg', Object.assign({ width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, extra), s('path', { d }));
 }
@@ -235,6 +280,17 @@ export function nodeName(st, serial) {
   const n = nodeBySerial(st, serial);
   return n ? (n.name || '…' + String(n.serial || '').slice(-4)) : '…' + String(serial).slice(-4);
 }
+// The node a device is connected to. Playing here through another server's node, `node` is the link to that server and
+// `via` says which node it is.
+export const nodeOf = (d) => d?.via?.node || d?.node || null;
+// The id of the PC a connected device plays on, or waits for.
+export const playsAt = (st, d) => (!d.connected ? null : d.plays_on || d.held_by?.id || st.computers?.this?.id || null);
+// That PC's name if it isn't this one, else null.
+export function playsElsewhere(st, d) {
+  const id = playsAt(st, d);
+  if (!id || id === st.computers?.this?.id) return null;
+  return d.plays_on ? d.plays_on_name || 'another PC' : d.held_by.name || 'another PC';
+}
 export function isPad(d) { return !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
 export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }
 // Joy-Con halves merged into one controller show as one row (the L half is hidden).
@@ -268,6 +324,15 @@ export function slotOf(st, d) {
 export const playerOn = (d, pc) => d.settings?.player_on?.[pc] || d.settings?.player || 'auto';
 // The PCs that play devices, this one first.
 export const playPcs = (st) => (st.computers?.cluster?.members || []).filter((m) => m.state !== 'removed' && m.plays_devices !== false).sort((a, b) => !!b.this - !!a.this);
+// The PCs to offer a choice of their own ("Different on a PC"), given the choices made (`on`: by PC id): none with one PC,
+// unless one was made while there were more. It still counts, so it must show.
+export function ownChoicePcs(st, on) {
+  const pcs = playPcs(st);
+  const ids = Object.keys(on || {}).filter((id) => on[id]);
+  if (pcs.length < 2 && !ids.length) return [];
+  const all = st.computers?.cluster?.members || [];
+  return pcs.concat(ids.filter((id) => !pcs.some((m) => m.id === id)).map((id) => ({ id, name: all.find((m) => m.id === id)?.name || 'A removed PC' })));
+}
 // The state as the players of another PC see it.
 export const playersAt = (st, pc) => (!pc || pc === st.computers?.this?.id ? st : { ...st, players: st.players_on?.[pc] || { ...st.players, live: {}, assigned: {}, names: {}, unnumbered: [] } });
 // Who has each slot now, 1..slots: {address, addresses, name, connected, pinned, held, lent_by} or null.

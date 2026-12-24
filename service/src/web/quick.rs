@@ -535,6 +535,13 @@ impl Shared {
     /// before 0.7.0). Taken only if its device plays there.
     pub fn quick_asked(&self, from: &str, id: &str, pressed: &str) {
         if Self::is_automation(id) {
+            // A server may pass on a client's; a client speaks for itself.
+            let members = self.computers().members();
+            let server = members.get(from).is_some_and(|m| !m.client && !m.removed);
+            if !server && self.device_plays_at(pressed).as_deref() != Some(from) {
+                warn!("automation: {from} asked, but its device doesn't play there; ignored");
+                return;
+            }
             self.automation_pressed(id, pressed);
             return;
         }

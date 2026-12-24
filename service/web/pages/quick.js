@@ -258,7 +258,7 @@ function form(st, f) {
         h('p', { class: 'note' }, f.room === 'here' ? 'The room of the node it’s connected through.' : !roomOf(st, f.room) ? null : roomPcs(st, f.room).length ? 'Now: ' + roomPcs(st, f.room).map((m) => m.name).join(', ') + '.' : 'No PC is in that room yet. Put one there on Home.')] : null,
         f.to === 'list' ? pcs.filter((m) => !isIdle(m)).map((m) => check(pcName(st, m.id), f.computers.includes(m.id), () => { f.computers = toggled(f.computers, m.id); emit(); },
           f.computers.includes(m.id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(m.id) + 1)) : null)) : null,
-        h('p', { class: 'note' }, 'PCs that are off' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : '')))),
+        h('p', { class: 'note' }, 'PCs that are offline' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : '')))),
     h('div', null,
       h('label', { for: 'qs-name', class: 'lbl block' }, 'Name'),
       h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),

@@ -1,7 +1,7 @@
 // Diagnose → What happened (docs/rooms.md, Pages): what's wrong now with advice, and one timeline of connections, weak
 // links, moves and stutters, told from the service's log.
 import { store, emit } from '../api.js';
-import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, nodeName, realNodes, visibleDevices } from '../dom.js';
+import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, nodeName, nodeOf, realNodes, visibleDevices } from '../dom.js';
 import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
 import { runList } from './automations.js';
@@ -30,8 +30,8 @@ function findings(st, weakDbm) {
   for (const d of visibleDevices(st)) {
     if (!d.connected) continue;
     const to = '#/devices/' + d.address;
-    if (d.waiting) add(devLabel(d) + ' plays nowhere', 'It waits for ' + (d.plays_on_name || 'its PC') + ', which is off. Choose another PC for it on Home.', '#/', 'Home', { device: d.address });
-    if (typeof d.rssi === 'number' && d.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + dbm(d.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, d.node) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Its page', { device: d.address });
+    if (d.waiting) add(devLabel(d) + ' plays nowhere', 'It waits for ' + (d.plays_on_name || 'its PC') + ', which is offline. Choose another PC for it on Home.', '#/', 'Home', { device: d.address });
+    if (typeof d.rssi === 'number' && d.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + dbm(d.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, nodeOf(d)) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Its page', { device: d.address });
     if (d.battery != null && d.battery <= 10) add(devLabel(d) + '’s battery is at ' + Math.round(d.battery) + ' %', 'A low battery weakens its signal, and it soon switches off.', to, 'Its page', { device: d.address });
   }
   return out;
@@ -60,21 +60,21 @@ export default function diagnose({ chip }) {
   const devs = visibleDevices(st);
   const about = devs.find((d) => d.address === ui.diagDev) || null;
   const mate = about?.pair_with ? st.devices.find((x) => x.address === about.pair_with) : null;
-  const names = about ? [devLabel(about), about.name, about.address, mate?.name, mate?.address, nodeName(st, about.node)].filter(Boolean).map((x) => x.toLowerCase()) : null;
+  const names = about ? [devLabel(about), about.name, about.address, mate?.name, mate?.address, nodeName(st, nodeOf(about))].filter(Boolean).map((x) => x.toLowerCase()) : null;
   const since = span ? Date.now() - span * 60000 : 0;
   const lines = store.log.filter((l) => new Date(l.time).getTime() >= since)
     .map((l) => ({ l, say: told(l) })).filter((x) => x.say)
     .filter(({ l }) => !names || names.some((n) => (l.source + ' ' + l.text).toLowerCase().includes(n))).slice(-100).reverse();
-  const shownFinds = about ? found.filter((f) => f.device === about.address || (f.node && f.node === about.node)) : found;
+  const shownFinds = about ? found.filter((f) => f.device === about.address || (f.node && f.node === nodeOf(about))) : found;
 
-  const pick = h('label', { class: 'inl' }, h('span', { class: 'sm muted' }, 'About'),
+  const pick = h('label', { class: 'inl push' }, h('span', { class: 'sm muted' }, 'About'),
     h('select', { class: 'fld', 'data-view': '', 'aria-label': 'About which device', onchange: (e) => { ui.diagDev = e.target.value || null; emit(); } },
       h('option', { value: '', selected: !about }, 'Everything'), devs.map((d) => h('option', { value: d.address, selected: d === about }, devLabel(d)))));
 
   const runs = about ? [] : (st.automation_runs || []).filter((r) => new Date(r.at).getTime() >= since);
   return h('main', { class: 'main' },
     h('section', { class: 'panel c-tl', 'aria-labelledby': 'dg-h' },
-      h('div', { class: 'phead wrap' }, h('h1', { id: 'dg-h', class: 'h1' }, 'What happened'), chip(), h('span', { class: 'push' }, pick)),
+      h('div', { class: 'phead wrap' }, h('h1', { id: 'dg-h', class: 'h1' }, 'What happened'), chip(), pick),
       shownFinds.length ? h('ul', { class: 'finds', 'aria-label': 'Needs a look now' }, shownFinds.map((f) => h('li', { class: 'find', 'data-key': f.title.replace(/\(.*?\)/, '') }, triIcon(14),
         h('div', null, h('p', { class: 'strong nomar' }, f.title), h('p', { class: 'sm muted nomar' }, f.advice)),
         h('a', { class: 'link nomar', href: f.link[0] }, f.link[1]))))

@@ -105,22 +105,41 @@ fn packet(card: &str) -> Option<Vec<u8>> {
     Some(packet)
 }
 
-/// Wakes the PC with `cards`, on every network this one is on.
+/// Wakes the PC with `cards`, on every network this one is on: a broadcast
+/// leaves by one network only, so one goes from each of its addresses.
 ///
 /// # Errors
 /// If nothing could be sent.
 pub fn wake(cards: &[String]) -> io::Result<()> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.set_broadcast(true)?;
-    let mut result = Err(io::Error::other("none of its network cards is known"));
-    for packet in cards.iter().filter_map(|c| packet(c)) {
-        match socket.send_to(&packet, (Ipv4Addr::BROADCAST, PORT)) {
-            Ok(_) => result = Ok(()),
+    let packets: Vec<Vec<u8>> = cards.iter().filter_map(|c| packet(c)).collect();
+    if packets.is_empty() {
+        return Err(io::Error::other("none of its network cards is known"));
+    }
+    let mut from: Vec<(Ipv4Addr, Ipv4Addr)> = crate::discovery::targets()
+        .into_iter()
+        .map(|t| (t.from, t.to))
+        .collect();
+    if from.is_empty() {
+        from.push((Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST));
+    }
+    let mut result = Err(io::Error::other("this PC is on no network"));
+    for (address, to) in from {
+        match send(address, to, &packets) {
+            Ok(()) => result = Ok(()),
             Err(e) if result.is_err() => result = Err(e),
             Err(_) => {}
         }
     }
     result
+}
+
+fn send(from: Ipv4Addr, to: Ipv4Addr, packets: &[Vec<u8>]) -> io::Result<()> {
+    let socket = UdpSocket::bind((from, 0))?;
+    socket.set_broadcast(true)?;
+    for packet in packets {
+        socket.send_to(packet, (to, PORT))?;
+    }
+    Ok(())
 }
 
 // =============================================================================
@@ -141,5 +160,6 @@ mod tests {
         assert_eq!(packet.len(), 102);
         assert_eq!(&packet[..8], &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0x1A]);
         assert!(wake(&[]).is_err());
+        assert!(send(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, &[packet]).is_ok());
     }
 }

@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode } from '../api.js';
-import { h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
+import { h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -693,7 +693,7 @@ function removeSection(st, n) {
   }
   const usb = n.plugged_in && n.link === 'usb';
   const asking = ui.removeNodeAsk === n.serial;
-  const devices = (st.devices || []).filter((d) => d.connected && d.node === n.serial).map((d) => d.label || d.name || d.address);
+  const devices = (st.devices || []).filter((d) => d.connected && nodeOf(d) === n.serial).map((d) => d.label || d.name || d.address);
   const busy = saved?.state === 'saving';
   const drops = devices.length
     ? 'Devices connected through it disconnect now: ' + devices.join(', ') + '. Their pairings are kept, and they work through your other nodes.'

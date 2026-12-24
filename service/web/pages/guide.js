@@ -9,7 +9,7 @@ export const SECTIONS = [
   ['rooms', 'Moving between nodes'],
   ['players', 'Players'],
   ['nodes', 'Nodes'],
-  ['computers', 'Other computers and phones'],
+  ['computers', 'Other PCs and phones'],
   ['signin', 'Signing in with accounts'],
   ['trouble', 'When something’s wrong'],
 ];
@@ -174,9 +174,9 @@ function body(id) {
         [b('Quick switching'), ': move a device, or a keyboard and mouse together, to your next PC with a button. Open ', go('#/quick', 'Play → Quick switches'), ', press ', b('Add a quick switch'), ', choose the device and press ', b('Set the buttons'), '. With ', b('Any of a kind'), ', the same buttons work on every controller, or on those of one console, model or maker, and each moves itself. The buttons still reach the PC, so pick ones that do nothing there, or a hold.'],
         [b('Automations'), ': on ', go('#/automations', 'Play → Automations'), ', choose when something happens, only if what, and what to do: when a game starts, take your controllers to it; when you carry one to another room, play it on the PC there. ', b('Ask first'), ' shows a pop-up before anything is done, and ', b('Try it'), ' says what would happen without doing it. ', go('#/diagnose', 'Diagnose'), ' lists what ran, and why something didn’t.'],
         [b('A server nobody sits at'), ': ', b('Network → Servers → ⋯ → Play no devices'), ' keeps devices from playing on it, and quick switches skip it. Its nodes work as usual.'],
-        [b('Upgrade Blueteeth'), ': open ', go('#/settings', 'Settings → General'), ' and press ', b('Check now and upgrade'), ', or ', b('Check now and upgrade all servers'), ' to do the whole cluster, its clients too: the other servers one at a time, then the clients, and this server last. Controllers drop for a moment while a server restarts. It stops at the first that fails, and names any it skipped because they were off or too old. A client has no such button of its own.'],
+        [b('Upgrade Blueteeth'), ': open ', go('#/settings', 'Settings → General'), ' and press ', b('Check now and upgrade'), ', or ', b('Check now and upgrade all servers'), ' to do the whole cluster, its clients too: the other servers one at a time, then the clients, and this server last. Controllers drop for a moment while a server restarts. It stops at the first that fails, and names any it skipped because they were offline or too old. A client has no such button of its own.'],
         [b('Upgrade several PCs by hand'), ': pause one first, under ', b('Network → Servers → ⋯ → Pause'), '. It then shares nothing with the others until you resume it, so different versions don’t mix.'],
-        [b('Use a phone or tablet'), ': turn on ', b('Open this window from phones and tablets'), ' under ', go('#/phones', 'Network → Phones'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Show a sign-in code'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days. A computer’s browser signs in the same way, and any browser signed in as an admin can show a code for the next one.'],
+        [b('Use a phone or tablet'), ': turn on ', b('Open this window from phones and tablets'), ' under ', go('#/phones', 'Network → Phones'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Show a sign-in code'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days. A PC’s browser signs in the same way, and any browser signed in as an admin can show a code for the next one.'],
         [b('A server without a screen'), ': on Linux, run ', b('blueteeth-setup join'), ' with the code and this PC\u2019s name in its terminal. ', b('blueteeth-setup'), ' alone lists what else it does.'],
         [b('Home Assistant'), ': to see Blueteeth in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
     ];
@@ -197,7 +197,7 @@ function body(id) {
       h('h3', { class: 'h3' }, 'Roles'),
       ul(
         [b('Admins'), ': full control.'],
-        [b('Operators'), ': full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, computers or accounts.'],
+        [b('Operators'), ': full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, PCs or accounts.'],
         [b('Read only'), ': can look, not change anything.']),
       p('Name admins and operators under ', b('Settings → Sign-in → Roles'), ', by account or group:<name> (OpenID Connect groups, or LDAP groups by their common name). Everyone else who may sign in is read only. While both lists are empty, everyone is an admin. A device signed in with the code shown on a PC is always an admin, and so is the window on the PC itself. A role is set at sign-in: to change one at once, remove that device on the ', go('#/phones', 'Network → Phones'), ' page so it signs in again.'),
     ];

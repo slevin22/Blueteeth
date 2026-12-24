@@ -104,10 +104,10 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **pair** | Bluetooth pairing only: Pair page, "Pair a device", "Paired". | "pair" for Joy-Con |
 | **together** / **on its own** | Joy-Con halves used as one controller, or each alone. "Joy-Con: Together / On its own"; "Together with: <name>"; global "Joy-Con halves: Together / On their own"; Home "L 60% · R 55%". | "pair mode", "single mode", "Pair with" |
 | **asleep** | A paired device that isn't connected. Players: "held for DualSense (asleep)". | "away", "not connected" |
-| **offline: <reason>** | A node (or computer) that can't be reached: "Offline: not plugged in", "Offline: can't reach it over Wi-Fi" (from the node's last link, which a node known only from the cluster has too). | "unreachable", "not reachable", a bare "Not plugged in" |
+| **offline: <reason>** | A node (or PC) that can't be reached: "Offline: not plugged in", "Offline: can't reach it over Wi-Fi" (from the node's last link, which a node known only from the cluster has too). | "unreachable", "not reachable", a bare "Not plugged in" |
 | **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
 | **phones and tablets** | What opens the window over the network: panel "Phone access", setting "Open this window from phones and tablets", list "Signed-in phones and tablets". | "other devices" |
-| **computer** | Another PC running Blueteeth: "Plays on", "Add a computer". **This PC** is this computer's name. | "PC", "machine" for another one |
+| **PC** | Another PC running Blueteeth: "Plays on", "a removed PC". **This PC** is this one's name. | "computer", "machine" for another one |
 | **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**. | "identity" |
 | **On / Off** | Every two-way setting. | "Yes / No" |
 
@@ -209,6 +209,10 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
 - Per Joy-Con setting **Joy-Con**: **Together** (with the other half, default; stored `pair`) or
   **On its own** (sideways; stored `single`). The global default for new Joy-Cons is **Joy-Con
   halves: Together / On their own**. Home shows each half's battery, "L 60% · R 55%".
+
+- **Battery on the Devices page (owner, 2026-12-24).** Each device's level in the list and its details; asleep, the
+  last one known, dimmed, with its age. The service keeps it in `device-batteries.toml` and the servers tell one
+  another (`service/src/web/batteries.rs`; the state's `last_battery`).
 - The two halves of a pair can be connected through **different nodes** (built 2026-12-16):
   classic Joy-Cons page the shared Bluetooth address and the first node to answer wins, so the
   halves of a set often land on different nodes, and a half can drop and come back through
@@ -297,7 +301,7 @@ Applies: now, conn (next connect), restart (node restart).
 | Player slot | D | auto · 1-8 pinned | auto | now |
 | Joy-Con (Together · On its own) | D | pair · single | pair | now |
 | Together with (Joy-Con partner) | D | automatic · a Joy-Con of the other side (address) | automatic | now |
-| Face button layout (Nintendo → Xbox) | G | by position · by label | by position | now (built 2026-12-16; one setting for all) |
+| Face button layout (Nintendo → Xbox) | G | by position · by label | by label (owner, 2026-12-24; by position until 0.8.0) | now (built 2026-12-16; one setting for all) |
 | Stick dead zone | D* | 0-30 % | 0 (the host's own) | now (built 2026-12-16) |
 | Trigger as button threshold | D | 0-100 % | 50 % | now |
 | Rumble strength | D* | 0-100 % | 100 % | now (built 2026-12-16) |
@@ -333,8 +337,9 @@ override the defaults; face buttons are only global.
   Xbox report's motors, DS4/DualSense motor bytes, each Switch HD rumble frame (both bands'
   amplitudes, frequencies kept), Steam's motor speeds; Wii U's on/off motor is off at 0 %.
   Identify ignores it.
-- **Face buttons:** Switch and Wii U pads shown as Xbox 360 only. By position (the default, as
-  before): the right button (Nintendo A) is Xbox B. By label: A↔B and X↔Y are swapped back.
+- **Face buttons:** Switch and Wii U pads shown as Xbox 360 only. By label (the default since
+  0.9.0; settings saved before keep theirs): A↔B and X↔Y are swapped, so A is A. By position: the
+  right button (Nintendo A) is Xbox B.
 - **Disconnect after idle:** only devices whose controls Blueteeth reads (converted gamepads);
   keyboards, mice and passthrough never. A control counts when a button changes, a stick moves
   more than 1/16 of its travel or a trigger 16/255; repeated reports and battery don't. After
@@ -754,7 +759,7 @@ The Network page and node "Connection" setting above are its UI.
 - **Several Blueteeth computers (2026-12-16, done).** Built as designed in `docs/multi-computer.md`
   (its "As built" section lists the changes; wire format `protocol/tunnel.md` §19): the joined
   PC shows a join code (Network → "Let another Blueteeth computer use this PC"), main adds it
-  (Network → Add a computer), then connects to it as a node and plays the devices routed there.
+  (Network → Servers → Add a server), then connects to it as a node and plays the devices routed there.
   Devices → "Plays on" picks the computer per device, Network sets the default and what happens
   when a computer is away; Home shows where each device plays. The questions it answered:
   - How a second instance finds and joins: pairing between services, and trust (each node's

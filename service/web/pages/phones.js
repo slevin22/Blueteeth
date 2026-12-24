@@ -59,11 +59,11 @@ function lanPanel(st) {
   const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Sign in and devices');
   if (!l.on) {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d in this page\u2019s Settings to use Blueteeth from a phone or tablet on your network.'));
+      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d under Network window on this page to use Blueteeth from a phone or tablet on your network.'));
   }
   const where = l.running
     ? h('div', { class: 'stack6' },
-      h('p', { class: 'sm' }, 'On a phone, tablet or computer on the same network, open this in a browser:'),
+      h('p', { class: 'sm' }, 'On a phone, tablet or PC on the same network, open this in a browser:'),
       h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => {
         const qr = lanQrImage(u);
         return h('div', { class: 'urlrow' },

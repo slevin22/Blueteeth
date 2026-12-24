@@ -1,4 +1,6 @@
 // Data layer: talks to /api/v1 (or the demo backend), keeps the store, applies theme.
+import { nodeOf } from './dom.js';
+
 export const store = {
   state: null,
   settings: null,
@@ -207,7 +209,7 @@ function applyState(st) {
   for (const d of st.devices || []) {
     if (typeof d.rssi === 'number') {
       const a = (store.history[d.address] ||= []);
-      a.push({ t: now, v: d.rssi, node: d.node });
+      a.push({ t: now, v: d.rssi, node: nodeOf(d) });
       if (a.length > 700) a.splice(0, a.length - 700);
     }
   }
@@ -321,6 +323,8 @@ export async function patchDevice(address, partial) {
   const key = 'device:' + address;
   const before = { ...d.settings };
   Object.assign(d.settings, partial);
+  // These have a choice per PC: the other PCs' stay.
+  for (const k of ['player_on', 'buttons_on']) if (partial[k]) d.settings[k] = { ...before[k], ...partial[k] };
   pending++;
   setSaved(key, { state: 'saving' });
   try {
@@ -453,7 +457,7 @@ export const removeRoom = (id) => roomEdit('DELETE', '/rooms/' + id);
 export const orderRooms = (ids) => roomEdit('POST', '/rooms/order', { rooms: ids });
 // Puts a server or client (its id), or a node (its serial), in a room; null: in none.
 export const placeServer = (server, room) => roomEdit('POST', '/rooms/place', { server, room });
-export const placeNode = (serial, room) => roomEdit('POST', '/nodes/' + encodeURIComponent(serial) + '/settings', { room });
+export const placeNode = (serial, room) => roomEdit('POST', '/rooms/place', { node: serial, room });
 
 // ---------- quick switching (docs/quick-switching.md) ----------
 export async function saveQuick(id, body) {
@@ -491,7 +495,7 @@ export async function tryAutomation(body) {
 }
 export async function answerAutomation(id, yes) {
   store.ui.autoBusy = id; store.ui.autoError = null; emit();
-  try { await backend.send('POST', '/automations/asks/' + id, { yes }); await refreshState(); } catch (e) { store.ui.autoError = failed(e); }
+  try { await backend.send('POST', '/automations/asks/' + id, { yes }); await refreshState(); } catch (e) { store.ui.autoError = { id, text: failed(e) }; }
   store.ui.autoBusy = null; emit();
 }
 // The programs open on a PC, for the part `part` of the form: its tray needs a moment to list them.
@@ -539,7 +543,7 @@ export function listenQuick(address, onPressed) {
     try { r = await backend.send('POST', '/devices/' + address + '/buttons', start ? { start: true } : {}); }
     catch (e) { if (store.ui.quickListen === me) { me.error = failed(e); emit(); } return; }
     if (store.ui.quickListen !== me) return;
-    if (!location.hash.startsWith('#/devices/quick')) { stopQuick(); return; }
+    if (!/^#\/(quick|automations)\b/.test(location.hash)) { stopQuick(); return; }
     me.held = r.held;
     if (r.listening) listenTimer = setTimeout(ask, 200);
     else if (r.pressed.length) { stopQuick(); onPressed(r.pressed); }

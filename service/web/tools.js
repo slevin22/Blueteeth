@@ -84,7 +84,7 @@ function exportForm() {
   const name = 'Blueteeth pairings ' + new Date().toISOString().slice(0, 10) + '.blueteeth';
   return h('form', { class: 'toolbox', 'aria-label': 'Export pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doExport(); } },
     h('p', { class: 'sm nomar' }, 'Saves every pairing and the shared Bluetooth address to ', h('b', null, name),
-      ' in your Documents folder, encrypted with a passphrase. Import it on another computer running Blueteeth, or here after a reinstall.'),
+      ' in your Documents folder, encrypted with a passphrase. Import it on another PC running Blueteeth, or here after a reinstall.'),
     h('div', { class: 'wrap gap12' },
       passField('tp-1', 'Passphrase', 'pass1', 'new-password'),
       passField('tp-2', 'Passphrase again', 'pass2', 'new-password')),
@@ -118,7 +118,7 @@ function message(m) {
 const lanOnly = (label, hint) => row({ label, control: h('div', { class: 'toolcol' }, h('button', { type: 'button', class: 'act', disabled: true }, ONLY_HERE)), hint });
 
 export function pairingsRow() {
-  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Blueteeth on the computer.');
+  if (LAN) return lanOnly('Pairings', ONLY_HERE + ': export and import pairings files from Blueteeth on the PC.');
   const open = (which) => () => { ui.pair = which; ui.pass1 = ''; ui.pass2 = ''; ui.file = null; ui.pairMsg = null; emit(); };
   const control = h('div', { class: 'toolcol' },
     ui.pair ? (ui.pair === 'export' ? exportForm() : importForm())
@@ -126,7 +126,7 @@ export function pairingsRow() {
         h('button', { type: 'button', class: 'act', onclick: open('export') }, 'Export…'),
         h('button', { type: 'button', class: 'act', onclick: open('import') }, 'Import…')),
     message(ui.pairMsg));
-  return row({ label: 'Pairings', control, hint: ui.pair ? null : 'A file encrypted with a passphrase, to move your pairings to another computer or keep a backup.' });
+  return row({ label: 'Pairings', control, hint: ui.pair ? null : 'A file encrypted with a passphrase, to move your pairings to another PC or keep a backup.' });
 }
 
 // ---------- diagnostics ----------
@@ -162,7 +162,7 @@ async function doReset() {
 }
 
 export function resetRow() {
-  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Blueteeth on the computer.');
+  if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Blueteeth on the PC.');
   const control = h('div', { class: 'toolcol' },
     ui.resetAsk
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Reset all settings to defaults?', 'aria-describedby': 'rs-why' },

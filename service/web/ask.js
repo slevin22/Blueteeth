@@ -40,11 +40,15 @@ export function automationAsk() {
   if (!a) return null;
   const pc = (st.computers?.cluster?.members || []).find((m) => m.id === a.pc);
   const busy = store.ui.autoBusy === a.id;
+  const failed = store.ui.autoError?.id === a.id ? store.ui.autoError.text : null;
+  // Over the network, only an admin's answer is taken. On the PC itself there's no role.
+  const role = st.lan?.role;
+  const mayAnswer = !role || role === 'admin';
   return h('div', { class: 'notice ask info', 'data-key': 'auto-ask-' + a.id },
     h('span', { class: 'askbody' }, h('span', { role: 'alert' }, h('b', null, a.title + '? '), a.text),
       h('span', { class: 'muted' }, ' ' + a.left_s + ' s left, then ' + (a.does_it ? 'it’s done anyway' : 'nothing happens') + '.' + (pc && !pc.this ? ' Also asked on ' + pc.name + '.' : '')),
-      store.ui.autoError ? h('span', { class: 'sm block bad', role: 'alert' }, store.ui.autoError) : null),
-    h('span', { class: 'askbtns' },
+      failed ? h('span', { class: 'sm block bad', role: 'alert' }, failed) : null),
+    !mayAnswer ? h('span', { class: 'sm muted' }, 'An admin can answer this.') : h('span', { class: 'askbtns' },
       h('button', { type: 'button', class: 'pri', disabled: busy, onclick: () => answerAutomation(a.id, true) }, 'Yes'),
       h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => answerAutomation(a.id, false) }, 'No')));
 }

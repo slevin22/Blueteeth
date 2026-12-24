@@ -417,7 +417,9 @@ pub const CLIENT_ONLY_SHOWS: &str =
 
 /// What a client's window may do besides looking (`crate::role`): join a
 /// cluster, leave it, sign out, and identify a device (a short rumble,
-/// passed on to the server whose node holds it). Node actions other servers pass on
+/// passed on to the server whose node holds it). Its tray says which programs
+/// run there, and answers automations' questions (passed on to the server
+/// that asks). Node actions other servers pass on
 /// don't come this way (they come through `forwarded`).
 #[must_use]
 pub fn client_may_ask(method: &str, path: &str) -> bool {
@@ -426,9 +428,18 @@ pub fn client_may_ask(method: &str, path: &str) -> bool {
         || (method == "POST"
             && matches!(
                 path,
-                "/api/v1/computers" | "/api/v1/computers/leave" | "/api/v1/lan/sign-out"
+                "/api/v1/computers"
+                    | "/api/v1/computers/leave"
+                    | "/api/v1/lan/sign-out"
+                    | "/api/v1/programs"
             ))
-        || (method == "POST" && is_identify_device(path))
+        || (method == "POST" && (is_identify_device(path) || is_answer(path)))
+}
+
+/// `/api/v1/automations/asks/<id>`.
+fn is_answer(path: &str) -> bool {
+    path.strip_prefix("/api/v1/automations/asks/")
+        .is_some_and(quick::valid_id)
 }
 
 /// `/api/v1/devices/<address>/identify`.
@@ -2561,6 +2572,8 @@ mod tests {
             ("POST", "/api/v1/computers/leave"),
             ("POST", "/api/v1/lan/sign-out"),
             ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/identify"),
+            ("POST", "/api/v1/programs"),
+            ("POST", "/api/v1/automations/asks/0000000a"),
         ] {
             assert!(client_may_ask(method, path), "{method} {path}");
         }
@@ -2575,6 +2588,8 @@ mod tests {
             ("POST", "/api/v1/lan/code"),
             ("POST", "/api/v1/devices/AA:BB:CC:DD:EE:FF/forget"),
             ("POST", "/api/v1/devices/nope/identify"),
+            ("POST", "/api/v1/automations"),
+            ("PATCH", "/api/v1/automations/0000000a"),
         ] {
             assert!(!client_may_ask(method, path), "{method} {path}");
         }

@@ -1,5 +1,5 @@
 import { store, emit, LAN, readControls, deviceAction } from '../api.js';
-import { h, s, mark, choose, dbm, pct, num, devLabel, visibleDevices, nodeBySerial, nodeName, isPlayer, weakPct } from '../dom.js';
+import { h, s, mark, choose, dbm, pct, num, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
 
@@ -48,7 +48,7 @@ function match(gp, list) {
 const EVERY = 60;        // ms between readings
 const ORDER = ['A', 'B', 'X', 'Y', 'LB', 'RB', null, null, 'Back', 'Start', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Guide'];
 let live = null;         // {address, pad, error, facts}
-let reading = null;      // the address being read
+let reading = null;      // {address}: the loop reading now; another one, or null, ends it
 
 // The service's reading in the shape a browser gives a standard gamepad.
 function asPad(address, c) {
@@ -59,10 +59,10 @@ function asPad(address, c) {
 }
 const shown = () => !document.hidden && location.hash.startsWith('#/test');
 async function readLive(address) {
-  if (reading === address) return;
-  reading = address;
+  if (reading?.address === address) return;
+  const me = reading = { address };
   if (live?.address !== address) live = { address, pad: null, error: null, facts: null };
-  while (reading === address && shown()) {
+  while (reading === me && shown()) {
     const before = live.pad ? 'pad' + !!live.motion : live.error;
     let next;
     try {
@@ -74,13 +74,13 @@ async function readLive(address) {
     } catch (e) {
       next = { address, pad: null, facts: null, error: e && e.status === 404 ? 'It isn’t connected now. Wake it.' : 'Its buttons couldn’t be read: ' + (e && e.message ? e.message : e) };
     }
-    if (reading !== address) return;
+    if (reading !== me) return;
     live = next;
     if ((live.pad ? 'pad' + !!live.motion : live.error) !== before) emit(); // another view
     else if (live.pad) { const root = document.getElementById('pad-live'); if (root && root.getAttribute('data-sig') === sigOf(live.pad)) paint(root, live.pad); if (root) paintExtra(root); }
     await new Promise((done) => setTimeout(done, live.pad ? EVERY : 1000));
   }
-  if (reading === address) reading = null;
+  if (reading === me) reading = null;
 }
 
 // ---------- how it's connected ----------
@@ -88,8 +88,7 @@ function connection(st, d) {
   const set = store.settings?.roaming?.weak_dbm;
   const weakAt = set < 0 ? set : -80;
   const weak = typeof d.rssi === 'number' && d.rssi <= weakAt;
-  // Playing here through another server's node: `via` says which.
-  const node = d.via?.node || d.node;
+  const node = nodeOf(d);
   const n = nodeBySerial(st, node);
   const cluster = !!st.computers?.cluster?.in_cluster;
   const holder = d.via?.server || d.held_by?.name || n?.held_by?.name || null;

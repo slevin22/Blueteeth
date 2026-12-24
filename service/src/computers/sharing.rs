@@ -119,21 +119,29 @@ const ENTRIES: &[&str] = &[
     "button_profiles",
     "automations",
     "played_before",
+    "automations_active",
     "server_cards",
 ];
-/// Whether `key` (a [`SETTINGS`] item) is about rooms, which a settings file
-/// from before them can't have.
-fn about_rooms(key: &str) -> bool {
+/// Whether `key` (a [`SETTINGS`] item) is new in 0.9.0, so that a settings
+/// file from before can't have it.
+fn since_rooms(key: &str) -> bool {
     let Some(field) = key.strip_prefix(SETTINGS) else {
         return false;
     };
-    field == "rooms_made"
-        || field.starts_with("rooms/")
-        || field.starts_with("server_rooms/")
-        || (field.ends_with("/room")
-            && ["nodes/", "devices/", "forgotten/"]
-                .iter()
-                .any(|section| field.starts_with(section)))
+    let mut parts = field.split('/');
+    let section = parts.next().unwrap_or_default();
+    match section {
+        "rooms" | "server_rooms" | "rooms_made" | "moved_away" | "button_profiles"
+        | "automations" | "played_before" | "automations_active" | "server_cards"
+        | "quick_popup" => true,
+        // `<section>/<id>/<field>`
+        "nodes" | "quick_switches" => parts.nth(1) == Some("room"),
+        "devices" | "forgotten" => matches!(
+            parts.nth(1),
+            Some("room" | "buttons" | "buttons_on" | "buttons_now" | "player_on")
+        ),
+        _ => false,
+    }
 }
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
@@ -1100,8 +1108,11 @@ impl Sharing {
     /// The first look at this computer's data since the service started: the
     /// table as it was left is what was last seen, so an edit made meanwhile
     /// (in the settings file) counts. What couldn't be read is taken from the
-    /// table instead, if the table has it.
-    fn first_look(state: &mut State, here: &Local, unread: Unread, effects: &mut Effects) {
+    /// table instead, if the table has it. Returns whether the settings lack
+    /// some that the table has, for an update's sake: to take from it once
+    /// this computer's edits are in it.
+    fn first_look(state: &mut State, here: &Local, unread: Unread, effects: &mut Effects) -> bool {
+        let mut updated = false;
         let mut seen = Seen::of(here, &state.own_id);
         let table = &state.table;
         let has = |prefix: &str| table.live_under(prefix).next().is_some();
@@ -1114,11 +1125,18 @@ impl Sharing {
             // Only what the table has: a field it lacks is shared now.
             seen.settings = share::flatten(SETTINGS, &to_shared(&config, &state.own_id));
             seen.settings.retain(|key, _| table.get(key).is_some());
-            if !here.config.rooms_made && seen.settings.keys().any(|key| about_rooms(key)) {
-                // Just updated from a version without rooms: they are missing
-                // from the file, not removed. Taken from the table.
-                seen.settings.retain(|key, _| !about_rooms(key));
-                Self::write_settings(state, &here.config, effects);
+            if !here.config.rooms_made && seen.settings.keys().any(|key| since_rooms(key)) {
+                // Just updated from a version without them: they are missing
+                // from the file, not removed. No edit, so taken from the table.
+                updated = true;
+                let own = share::flatten(SETTINGS, &to_shared(&here.config, &state.own_id));
+                seen.settings.retain(|key, value| {
+                    !since_rooms(key)
+                        || own.get(key).is_some_and(|mine| {
+                            value.clone_from(mine);
+                            true
+                        })
+                });
             }
             seen.per_server = per_server_fields(&here.config)
                 .into_iter()
@@ -1157,6 +1175,7 @@ impl Sharing {
             seen.mqtt.id_key = id_key;
         }
         state.seen = Some(seen);
+        updated
     }
 
     /// Stamps what changed here (settings, pairings, MQTT secrets) since last
@@ -1172,9 +1191,7 @@ impl Sharing {
         if state.adopting.is_some() {
             return Vec::new();
         }
-        if state.seen.is_none() {
-            Self::first_look(state, here, unread, effects);
-        }
+        let updated = state.seen.is_none() && Self::first_look(state, here, unread, effects);
         let seen = state.seen.take().unwrap_or_default();
         let mut now = Seen::of(here, &state.own_id);
         if here.mqtt.password_unread {
@@ -1200,6 +1217,9 @@ impl Sharing {
         state.seen = Some(seen);
         changes.extend(Self::stamp_per_server(state, &here.config, now_ms, false));
         state.seen = Some(now);
+        if updated {
+            Self::write_settings(state, &here.config, effects);
+        }
         changes
     }
 
@@ -2540,6 +2560,51 @@ mod tests {
         // Removed by the owner from now on: removed everywhere.
         kept.edit(|k| k.config.rooms.clear());
         assert!(!a.tick(share::now_ms()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_from_0_8_0_takes_what_its_file_cant_have() {
+        let dir = temporary_dir("from-0-8");
+        let kept = Kept::default();
+        let automation = json!({"name": "Night", "when": [{"kind": "time", "value": "22:00"}],
+                                "do": [{"kind": "notify", "value": "Bed"}]});
+        kept.edit(|k| {
+            let c = &mut k.config;
+            c.patch_button_profile("0000000b", &json!({"name": "Swap", "buttons": {"A": "B"}}))
+                .unwrap();
+            c.patch_automation("0000000c", &automation).unwrap();
+            c.devices.insert(PAD.into(), device("pad", "this"));
+            let pad = json!({"buttons": "0000000b", "player_on": {A: "2"}});
+            c.patch_device(PAD, &pad).unwrap();
+            c.settings.quick_popup.corner = "bottom".into();
+        });
+        let whole = kept.read();
+        let a = server(A, &kept, Some(&dir), None);
+        a.tick(share::now_ms());
+        let shared = a.changes();
+        // As 0.8.0 writes it, with a setting changed while it was off.
+        kept.edit(|k| {
+            k.config = Config::default();
+            k.config.devices.insert(PAD.into(), device("pad", "this"));
+            k.config.settings.controllers.rumble = 40;
+        });
+        let a = server(A, &kept, Some(&dir), None);
+        assert_eq!(a.tick(share::now_ms()).len(), 1, "the rumble alone");
+        let mut wanted = whole;
+        wanted.settings.controllers.rumble = 40;
+        assert_eq!(kept.read(), wanted);
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(a.changes().len(), shared.len());
+
+        // Once updated, what goes is removed everywhere, also while it's off.
+        kept.edit(|k| k.config.rooms_made = true);
+        a.tick(share::now_ms());
+        kept.edit(|k| k.config.automations.clear());
+        let a = server(A, &kept, Some(&dir), None);
+        assert!(!a.tick(share::now_ms()).is_empty());
+        assert!(a.under(&format!("{SETTINGS}automations/")).is_empty());
+        assert!(!a.under(&format!("{SETTINGS}button_profiles/")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

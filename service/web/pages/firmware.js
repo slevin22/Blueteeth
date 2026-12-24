@@ -78,7 +78,7 @@ function flashArea(st) {
     out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { flashBoard(b.drive, as); } },
       busy && local?.drive === b.drive ? 'Starting…' : (b.error ? 'Flash Blueteeth again' : ready.length > 1 ? 'Flash Blueteeth onto ' + driveText(b.drive) : 'Flash Blueteeth')));
     // Over the network (docs/lan-window.md), flashing a board stays on this PC.
-    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Blueteeth on the computer it is plugged into.'));
+    if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Blueteeth on the PC it is plugged into.'));
   }
   if (!ready.length && !busy) {
     if (!job || job.state === 'failed') out.push(h('button', { type: 'button', class: 'pri topgap12', disabled: true, title: 'Waiting for a board in boot mode' }, 'Flash Blueteeth'));
@@ -166,7 +166,7 @@ function serialArea(st) {
       busy && local?.port === p.port ? 'Starting…' : p.node ? 'Reflash ' + who : 'Flash Blueteeth onto ' + p.port));
   }
   if (!ports.length && !busy) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for an ESP32 board on a USB-serial port…'));
-  if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Blueteeth on the computer it is plugged into.'));
+  if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Blueteeth on the PC it is plugged into.'));
   if (local && local.state === 'error') out.push(h('span', { class: 'block sm bad topgap12', role: 'alert' }, sentence(local.msg)));
   return h('span', { class: 'block', 'aria-live': 'polite' }, out);
 }

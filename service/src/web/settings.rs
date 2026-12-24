@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::automation::{Automation, PlayedBefore};
+use crate::automation::{Active, Automation, PlayedBefore};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
 use crate::traits::{Rule, Traits};
@@ -682,6 +682,9 @@ pub struct Config {
     /// Where devices were set to play before an automation moved them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub played_before: BTreeMap<String, PlayedBefore>,
+    /// What automations have to put back when they are over, by their ids.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub automations_active: BTreeMap<String, Active>,
     /// The network cards of servers and clients, by id, once an automation
     /// wakes one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -781,7 +784,7 @@ impl Default for Controllers {
     fn default() -> Self {
         Self {
             presentation: "native".into(),
-            nintendo_layout: "position".into(),
+            nintendo_layout: "label".into(),
             joycon: "pair".into(),
             deadzone: 0,
             rumble: 100,
@@ -1145,6 +1148,7 @@ impl Config {
         own_name: Option<&str>,
     ) -> bool {
         let settings = self.devices.remove(address);
+        self.played_before.remove(address);
         if completely {
             return settings.is_some() | self.forgotten.remove(address).is_some();
         }
@@ -1432,6 +1436,9 @@ impl Config {
         changed |= self.moved_away.remove(id).is_some();
         changed |= self.server_cards.remove(id).is_some();
         self.played_before.retain(|_, b| b.computer != id);
+        for active in self.automations_active.values_mut() {
+            active.back.retain(|b| b.about != id && b.pc != id);
+        }
         for automation in self.automations.values_mut() {
             changed |= automation.forget_pc(id);
         }
@@ -2291,13 +2298,13 @@ mod tests {
             Tuning {
                 deadzone: 0,
                 rumble: 100,
-                by_label: false,
+                by_label: true,
                 idle_minutes: 15,
                 ..Tuning::default()
             }
         );
         config
-            .patch_settings(&json!({"controllers": {"deadzone": 8, "nintendo_layout": "label"}}))
+            .patch_settings(&json!({"controllers": {"deadzone": 8, "nintendo_layout": "position"}}))
             .unwrap();
         config
             .patch_device(me, &json!({"rumble": 40, "idle_minutes": 0}))
@@ -2307,7 +2314,7 @@ mod tests {
             Tuning {
                 deadzone: 8,
                 rumble: 40,
-                by_label: true,
+                by_label: false,
                 idle_minutes: 0,
                 ..Tuning::default()
             }

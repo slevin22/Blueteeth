@@ -86,8 +86,8 @@ const DO: &[&str] = &[
     "bluetooth",
     "notify",
 ];
-/// Those that are over at some time, so what was done can be undone.
-const LASTING: &[&str] = &["program_starts", "full_screen", "room_first"];
+/// Those that are over at some time, so what was done can be put back.
+pub const LASTING: &[&str] = &["program_starts", "full_screen", "room_first"];
 
 // =============================================================================
 // Types: what the settings keep
@@ -184,6 +184,46 @@ pub struct PlayedBefore {
     pub computer: String,
     /// The automation that moved it.
     pub by: String,
+    /// The PC it moved it to, by id: a device set to play elsewhere since was
+    /// moved by hand.
+    pub to: String,
+}
+
+/// Something an automation changed, to put back when it's over.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Back {
+    /// `plays`, `bluetooth`, `buttons` or `player`, as in [`DO`].
+    pub what: String,
+    /// The PC, node or device.
+    pub about: String,
+    /// For `player`: the PC it's for; empty: every one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pc: String,
+    /// What it was.
+    pub was: String,
+    /// What the automation made it: anything else now was chosen since, and
+    /// stays.
+    pub set: String,
+}
+
+/// An automation that puts back what it did: what set it off, until that is
+/// over. Kept in the settings, so another server or a restart knows.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Active {
+    /// The automation's name.
+    pub name: String,
+    /// What set it off, one of [`LASTING`].
+    pub kind: String,
+    /// The PC where, by id.
+    pub pc: String,
+    /// The room, by id.
+    pub room: String,
+    /// The program.
+    pub program: String,
+    /// What to put back. Devices it moved are in [`PlayedBefore`].
+    pub back: Vec<Back>,
 }
 
 // =============================================================================
@@ -199,6 +239,8 @@ pub struct Device {
     pub connected: bool,
     /// The room it's in, connected or by its home room.
     pub room: Option<String>,
+    /// The node it's connected through, by serial.
+    pub node: Option<String>,
     /// The PC it plays on, while connected.
     pub plays: Option<String>,
     /// The PC it is set to play on, by id, or `default`.
@@ -265,6 +307,10 @@ pub struct World {
     pub time: Option<(u16, u8)>,
     /// Devices automations moved, and from where.
     pub before: BTreeMap<String, PlayedBefore>,
+    /// The automations that have something to put back, by id.
+    pub active: BTreeMap<String, Active>,
+    /// Devices that left a PC when it was set to play none, by its id.
+    pub away: BTreeMap<String, BTreeSet<String>>,
     /// Devices moved by hand since they connected.
     pub by_hand: BTreeSet<String>,
 }
@@ -319,6 +365,11 @@ pub enum Do {
         /// The profile's id, `none`, or empty for its usual one.
         profile: String,
     },
+    /// Devices get back the player numbers they had.
+    Numbers {
+        /// What was changed.
+        back: Vec<Back>,
+    },
     /// A PC plays devices, or none.
     Plays {
         /// The PC, by id.
@@ -364,6 +415,8 @@ struct SeenPc {
     on: bool,
     gone: Option<Instant>,
     programs: Option<Programs>,
+    /// When its tray last said so.
+    heard: Option<Instant>,
 }
 
 /// What was so at the last look.
@@ -392,6 +445,14 @@ pub fn same_program(asked: &str, running: &str) -> bool {
     let (asked, running) = (asked.trim().to_lowercase(), running.trim().to_lowercase());
     bare(&asked) == bare(&running)
         || (running.len() == SHORT_NAME && asked.len() > SHORT_NAME && asked.starts_with(&running))
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
 }
 
 fn any_program<'a>(wanted: &str, mut all: impl Iterator<Item = &'a String>) -> bool {
@@ -509,6 +570,16 @@ impl World {
         })
     }
 
+    /// The same for the device at `address` that something happened to: it may
+    /// be asleep by now.
+    fn is_about(&self, selectors: &[String], address: &str, event: &Event) -> bool {
+        let kind = |s: &String| {
+            let device = self.devices.get(address);
+            device.is_some_and(|d| s.parse::<Rule>().is_ok_and(|r| r.matches(&d.traits)))
+        };
+        selectors.iter().any(kind) || self.means(selectors, address, event)
+    }
+
     /// The devices `selectors` mean, pairs whole.
     fn chosen(&self, selectors: &[String], event: &Event) -> Vec<String> {
         self.devices
@@ -524,14 +595,6 @@ impl World {
             .filter(|d| d.connected)
             .filter_map(|d| d.room.clone())
             .collect()
-    }
-
-    /// The PC-wide [`Programs`] that `pick` takes, on `pc` or any (`""`).
-    fn programs<'a>(&'a self, pc: Option<&'a str>) -> impl Iterator<Item = &'a Programs> {
-        self.pcs
-            .iter()
-            .filter(move |(id, p)| p.on && pc.is_none_or(|pc| pc == id.as_str()))
-            .filter_map(|(_, p)| p.programs.as_ref())
     }
 }
 
@@ -648,6 +711,10 @@ impl Tracker {
                 ..Event::default()
             };
             let mut programs = pc.programs.clone();
+            let mut off = false;
+            if programs.is_some() {
+                seen.heard = Some(now);
+            }
             if pc.on {
                 seen.gone = None;
                 if !seen.on {
@@ -656,6 +723,7 @@ impl Tracker {
                 }
             } else if seen.on && now - *seen.gone.get_or_insert(now) >= OFF_AFTER {
                 seen.on = false;
+                off = true;
                 events.push(event("pc_off"));
                 programs = Some(Programs::default()); // they ended with it
             }
@@ -673,7 +741,7 @@ impl Tracker {
                     ..event(kind)
                 }));
             }
-            if !pc.on {
+            if off {
                 seen.programs = None;
             }
         }
@@ -699,6 +767,23 @@ impl Tracker {
     #[must_use]
     pub fn present(&self, address: &str) -> bool {
         self.devices.get(address).is_some_and(|d| d.present)
+    }
+
+    /// Whether what set `active` off is still so. A PC that isn't heard of
+    /// for a moment (its link was cut, its tray started again) is as it was.
+    #[must_use]
+    pub fn lasts(&self, active: &Active, now: Instant) -> bool {
+        let programs = || {
+            let seen = self.pcs.get(&active.pc)?;
+            let lately = seen.heard.is_some_and(|at| now - at < OFF_AFTER);
+            seen.programs.as_ref().filter(|_| lately)
+        };
+        match active.kind.as_str() {
+            "program_starts" => programs().is_some_and(|p| p.running.contains(&active.program)),
+            "full_screen" => programs().is_some_and(|p| p.full_screen.contains(&active.program)),
+            "room_first" => self.occupied.contains(&active.room),
+            _ => false,
+        }
     }
 }
 
@@ -737,7 +822,7 @@ impl Part {
             || event
                 .device
                 .as_ref()
-                .is_some_and(|a| world.means(&self.devices, a, event));
+                .is_some_and(|a| world.is_about(&self.devices, a, event));
         let at = match self.kind.as_str() {
             "time" => minutes(&self.value) == event.at,
             "battery_low" => {
@@ -756,34 +841,6 @@ impl Part {
             same(&self.pc, &event.pc)
         };
         pc && same(&self.room, &event.room) && program && device && at
-    }
-
-    /// Whether what set it off is still so.
-    fn lasts(&self, world: &World) -> bool {
-        let event = Event::default();
-        match self.kind.as_str() {
-            "program_starts" | "full_screen" => {
-                let pc = world.pc(&self.pc, &event);
-                if pc.is_none() && !self.pc.is_empty() {
-                    return false;
-                }
-                let runs = |p: &Programs| {
-                    let all = if self.kind == "full_screen" {
-                        &p.full_screen
-                    } else {
-                        &p.running
-                    };
-                    any_program(&self.program, all.iter())
-                };
-                let mut all = world.programs(pc.as_deref());
-                all.any(runs)
-            }
-            "room_first" => {
-                let occupied = world.occupied();
-                occupied.contains(&self.room) || (self.room.is_empty() && !occupied.is_empty())
-            }
-            _ => false,
-        }
     }
 
     /// Whether the condition holds; one that can't be told doesn't, either
@@ -848,7 +905,7 @@ impl Part {
         match self.kind.as_str() {
             "room_has_devices" if self.not => format!("no device is in {}", room()),
             "room_has_devices" => format!("a device is in {}", room()),
-            "pc_on" => format!("{} is {}", pc(), if self.not { "off" } else { "on" }),
+            "pc_on" => format!("{} is {}", pc(), if self.not { "offline" } else { "on" }),
             "program_runs" => format!("{} is {not}running {}", pc(), program_name(&self.program)),
             "device_in_room" => format!("the device is {not}in {}", room()),
             "device_plays_on" => {
@@ -986,7 +1043,6 @@ impl Do {
     /// What it does, as a sentence without its full stop.
     #[must_use]
     pub fn text(&self, world: &World) -> String {
-        let switch = |on: bool| if on { "on" } else { "off" };
         match self {
             Self::Play { devices, pc } => format!(
                 "Play {} on {}",
@@ -1012,13 +1068,14 @@ impl Do {
                 world.profiles.get(profile).map_or("", String::as_str),
                 world.device_names(devices)
             ),
+            Self::Numbers { .. } => "Give back the player numbers".to_owned(),
             Self::Plays { pc, on: true } => format!("Play devices on {} again", world.pc_name(pc)),
             Self::Plays { pc, on: false } => format!("Play no devices on {}", world.pc_name(pc)),
             Self::Wake { pc } => format!("Wake {}", world.pc_name(pc)),
             Self::Bluetooth { node, on } => format!(
                 "Turn the Bluetooth of {} {}",
                 world.nodes.get(node).map_or("a node", |(n, _)| n),
-                switch(*on)
+                on_off(*on)
             ),
             Self::Notify { text, .. } => format!("Say \u{201c}{text}\u{201d}"),
         }
@@ -1035,6 +1092,19 @@ impl Do {
 }
 
 impl Event {
+    /// This as what set the automation `name` off, if it's over at some time.
+    #[must_use]
+    pub fn active(&self, name: &str) -> Option<Active> {
+        LASTING.contains(&self.kind).then(|| Active {
+            name: name.to_owned(),
+            kind: self.kind.to_owned(),
+            pc: self.pc.clone().unwrap_or_default(),
+            room: self.room.clone().unwrap_or_default(),
+            program: self.program.clone().unwrap_or_default(),
+            back: Vec::new(),
+        })
+    }
+
     /// What happened, as a sentence without its full stop.
     #[must_use]
     pub fn text(&self, world: &World) -> String {
@@ -1061,7 +1131,7 @@ impl Event {
             "room_first" => format!("{} is the first device in {}", device(), room()),
             "room_empty" => format!("The last device left {}", room()),
             "pc_on" => format!("{} came on", pc()),
-            "pc_off" => format!("{} went off", pc()),
+            "pc_off" => format!("{} went offline", pc()),
             "buttons" => format!("Its buttons were pressed on {}", device()),
             "battery_low" => format!(
                 "The battery of {} is at {}%",
@@ -1077,20 +1147,105 @@ impl Event {
     }
 }
 
+impl Back {
+    /// PC `pc` played devices, or didn't, until it was turned `on` or off.
+    #[must_use]
+    pub fn plays(pc: &str, on: bool) -> Self {
+        Self::switch("plays", pc, on)
+    }
+
+    /// The same for the Bluetooth of `node`.
+    #[must_use]
+    pub fn bluetooth(node: &str, on: bool) -> Self {
+        Self::switch("bluetooth", node, on)
+    }
+
+    fn switch(what: &str, about: &str, on: bool) -> Self {
+        Self {
+            what: what.to_owned(),
+            about: about.to_owned(),
+            pc: String::new(),
+            was: on_off(!on).to_owned(),
+            set: on_off(on).to_owned(),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        (&self.what, &self.about, &self.pc) == (&other.what, &other.about, &other.pc)
+    }
+}
+
+impl Active {
+    /// More was changed: what was so first is what comes back.
+    pub fn add(&mut self, more: Vec<Back>) {
+        for new in more {
+            if let Some(old) = self.back.iter_mut().find(|b| b.same(&new)) {
+                old.set = new.set;
+            } else {
+                self.back.push(new);
+            }
+        }
+        self.back.retain(|b| b.was != b.set);
+    }
+
+    /// `gone` is over: what it had made so isn't what this one goes back to.
+    pub fn without(&mut self, gone: &Self) {
+        for back in &mut self.back {
+            let theirs = gone.back.iter().find(|b| b.same(back) && b.set == back.was);
+            if let Some(theirs) = theirs {
+                back.was.clone_from(&theirs.was);
+            }
+        }
+    }
+
+    /// What there is to put back in `world`, of what is still as automation
+    /// `id` made it.
+    #[must_use]
+    pub fn put_back(&self, id: &str, world: &World) -> Vec<Do> {
+        let mut out = Vec::new();
+        let moved = world.before.iter().filter(|(_, b)| b.by == id);
+        let devices: Vec<String> = moved.map(|(a, _)| a.clone()).collect();
+        if !devices.is_empty() {
+            out.push(Do::SendBack { devices });
+        }
+        let mut buttons: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut numbers = Vec::new();
+        for back in &self.back {
+            let (about, on) = (back.about.clone(), back.was == "on");
+            match back.what.as_str() {
+                "plays" if world.pcs.get(&about).is_some_and(|p| p.plays != on) => {
+                    out.push(Do::Plays { pc: about, on });
+                }
+                "bluetooth" if world.nodes.get(&about).is_some_and(|(_, now)| *now != on) => {
+                    out.push(Do::Bluetooth { node: about, on });
+                }
+                "buttons" => {
+                    let now = world.devices.get(&about).map(|d| &d.buttons_now);
+                    if now == Some(&back.set) {
+                        let there = back.was == "none" || world.profiles.contains_key(&back.was);
+                        let profile = if there { back.was.as_str() } else { "" };
+                        buttons.entry(profile.to_owned()).or_default().push(about);
+                    }
+                }
+                "player" if world.devices.contains_key(&about) => numbers.push(back.clone()),
+                _ => {}
+            }
+        }
+        for (profile, devices) in buttons {
+            out.push(Do::Buttons { devices, profile });
+        }
+        if !numbers.is_empty() {
+            out.push(Do::Numbers { back: numbers });
+        }
+        out
+    }
+}
+
 impl Automation {
     /// Whether `event` sets it, `id`, off.
     #[must_use]
     pub fn fires(&self, id: &str, event: &Event, world: &World) -> bool {
         self.when.iter().any(|w| w.is(event, id, world))
-    }
-
-    /// Whether what set it off is still so. Always, for one that is over at
-    /// once.
-    #[must_use]
-    pub fn lasts(&self, world: &World) -> bool {
-        self.when
-            .iter()
-            .any(|w| !LASTING.contains(&w.kind.as_str()) || w.lasts(world))
     }
 
     /// Each condition in words, and whether it holds.
@@ -1137,7 +1292,7 @@ impl Automation {
             || matches!(*kind, "buttons" | "battery_low" | "room_first");
         if about_device {
             let fits = |(address, d): &(&String, &Device)| {
-                (when.devices.is_empty() || world.means(&when.devices, address, &event))
+                (when.devices.is_empty() || world.is_about(&when.devices, address, &event))
                     && (event.room.is_none() || d.room == event.room || !d.connected)
             };
             // One that's connected first.
@@ -1370,6 +1525,7 @@ mod tests {
             name: name.into(),
             connected: true,
             room: Some(room.into()),
+            node: None,
             plays: Some(plays.into()),
             set_to: "default".into(),
             battery: None,
@@ -1450,7 +1606,9 @@ mod tests {
         let events = tracker.look(&world, now);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].text(&world), "Game started on TV-PC");
-        assert!(automation.fires("a", &events[0], &world) && automation.lasts(&world));
+        assert!(automation.fires("a", &events[0], &world));
+        let active = events[0].active("Follow").unwrap();
+        assert!(tracker.lasts(&active, now));
         let (plan, why_not) = automation.plan(&events[0], &world);
         assert_eq!(why_not, [""; 0]);
         let wanted = Do::Play {
@@ -1471,7 +1629,76 @@ mod tests {
 
         running(&mut world, false);
         assert_eq!(tracker.look(&world, now)[0].kind, "program_ends");
-        assert!(!automation.lasts(&world));
+        assert!(!tracker.lasts(&active, now));
+    }
+
+    #[test]
+    fn a_game_goes_on_while_its_pc_isnt_heard_of_for_a_moment() {
+        let (mut world, mut tracker) = (world(), Tracker::default());
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        tracker.look(&world, now);
+        let game = Programs {
+            running: BTreeSet::from(["game.exe".to_owned()]),
+            ..Programs::default()
+        };
+        world.pcs.get_mut(TV).unwrap().programs = Some(game.clone());
+        let active = tracker.look(&world, now)[0].active("Follow").unwrap();
+        // The link is cut: the last status is still there, then it isn't.
+        world.pcs.get_mut(TV).unwrap().on = false;
+        assert_eq!(tracker.look(&world, at(2)), []);
+        world.pcs.get_mut(TV).unwrap().programs = None;
+        assert_eq!(tracker.look(&world, at(20)), []);
+        assert!(tracker.lasts(&active, at(20)));
+        let tv = world.pcs.get_mut(TV).unwrap();
+        (tv.on, tv.programs) = (true, Some(game));
+        assert_eq!(tracker.look(&world, at(25)), [], "it didn't start again");
+        world.pcs.get_mut(TV).unwrap().on = false;
+        world.pcs.get_mut(TV).unwrap().programs = None;
+        tracker.look(&world, at(26));
+        tracker.look(&world, at(57));
+        assert!(!tracker.lasts(&active, at(57)), "it's really off");
+    }
+
+    #[test]
+    fn a_kind_of_device_goes_to_sleep() {
+        let mut world = world();
+        world.devices.get_mut(PAD).unwrap().connected = false;
+        let slept = Event {
+            kind: "device_sleeps",
+            device: Some(PAD.into()),
+            ..Event::default()
+        };
+        let when = |kind: &str| Part {
+            devices: vec![kind.into()],
+            ..part("device_sleeps")
+        };
+        assert!(when("type:controller").is(&slept, "a", &world));
+        assert!(!when("type:keyboard").is(&slept, "a", &world));
+        assert!(world.chosen(&["type:controller".into()], &slept).is_empty());
+    }
+
+    #[test]
+    fn what_one_made_so_isnt_what_another_goes_back_to() {
+        let back = |was: &str, set: &str| Back {
+            what: "buttons".into(),
+            about: PAD.into(),
+            was: was.into(),
+            set: set.into(),
+            ..Back::default()
+        };
+        let (mut one, mut two) = (Active::default(), Active::default());
+        one.add(vec![back("", "0000000a")]);
+        two.add(vec![back("0000000a", "0000000b")]);
+        let mut world = world();
+        world.devices.get_mut(PAD).unwrap().buttons_now = "0000000b".into();
+        assert_eq!(one.put_back("1", &world), [], "it's the other's now");
+        two.without(&one);
+        let usual = Do::Buttons {
+            devices: vec![PAD.into()],
+            profile: String::new(),
+        };
+        assert_eq!(two.put_back("2", &world), [usual]);
     }
 
     #[test]

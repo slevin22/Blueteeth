@@ -20,7 +20,7 @@ const WHEN = {
   room_first: ['A room gets its first device', 'roomAny'],
   room_empty: ['The last device leaves a room', 'roomAny'],
   pc_on: ['A PC comes on', 'pcAny'],
-  pc_off: ['A PC goes off', 'pcAny'],
+  pc_off: ['A PC goes offline', 'pcAny'],
   buttons: ['Buttons are pressed', 'devicesAny', 'press'],
   battery_low: ['A battery runs low', 'devicesAny', 'percent'],
   time: ['At a set time', 'time'],
@@ -90,12 +90,12 @@ function partText(st, what, p) {
     case 'when room_first': return (p.room ? roomName(st, p.room) : 'any room') + ' gets its first device';
     case 'when room_empty': return 'the last device leaves ' + (p.room ? roomName(st, p.room) : 'any room');
     case 'when pc_on': return (p.pc ? pcText(st, p.pc) : 'any PC') + ' comes on';
-    case 'when pc_off': return (p.pc ? pcText(st, p.pc) : 'any PC') + ' goes off';
+    case 'when pc_off': return (p.pc ? pcText(st, p.pc) : 'any PC') + ' goes offline';
     case 'when buttons': return (p.buttons?.length ? combo(p.buttons, mouseOnly(p)) : 'buttons') + (p.hold_ms ? ' held ' + p.hold_ms / 1000 + ' s' : ' pressed') + ' on ' + some(st, p);
     case 'when battery_low': return 'the battery of ' + some(st, p) + ' is at ' + p.value + ' % or less';
     case 'when time': return 'it is ' + p.value;
     case 'only_if room_has_devices': return (p.not ? 'no device is in ' : 'a device is in ') + roomText(st, p.room);
-    case 'only_if pc_on': return pcText(st, p.pc) + ' is ' + (p.not ? 'off' : 'on');
+    case 'only_if pc_on': return pcText(st, p.pc) + ' is ' + (p.not ? 'offline' : 'on');
     case 'only_if program_runs': return programText(p) + ' is ' + not + 'running on ' + pcText(st, p.pc);
     case 'only_if device_in_room': return devicesText(st, p, 'a device') + ' is ' + not + 'in ' + roomText(st, p.room);
     case 'only_if device_plays_on': return devicesText(st, p, 'a device') + (p.not ? ' doesn’t play on ' : ' plays on ') + pcText(st, p.pc);
@@ -103,7 +103,7 @@ function partText(st, what, p) {
     case 'only_if weekday': return 'it’s ' + not + (p.value === '1,2,3,4,5' ? 'a weekday' : p.value === '6,7' ? 'the weekend' : p.value.split(',').map((d) => DAYS[d - 1]).join(' or '));
     case 'do play_on': return 'play ' + devicesText(st, p, 'devices') + ' on ' + pcText(st, p.pc);
     case 'do send_back': return 'send ' + devicesText(st, p, 'devices') + ' back to where they played before';
-    case 'do player': return p.value === 'auto' ? 'let ' + devicesText(st, p, 'a device') + ' take any player number' : 'make ' + devicesText(st, p, 'a device') + ' player ' + p.value;
+    case 'do player': return p.value === 'auto' ? 'set the player number of ' + devicesText(st, p, 'a device') + ' to Auto' : 'make ' + devicesText(st, p, 'a device') + ' player ' + p.value;
     case 'do buttons': return 'use ' + profileText(st, p.value) + ' on ' + devicesText(st, p, 'devices');
     case 'do plays': return (p.value === 'on' ? 'play devices on ' : 'play no devices on ') + pcText(st, p.pc) + (p.value === 'on' ? ' again' : '');
     case 'do wake': return 'wake ' + pcText(st, p.pc);
@@ -221,8 +221,8 @@ function field(st, f, what, p, need, id) {
           if (next.length) set('value', next.join(',')); else emit();
         } }), h('span', null, d.slice(0, 3)))));
     }
-    case 'number': return sel('Player', p.value, [['auto', 'Any free number'], ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), 'Player ' + n])], (v) => set('value', v));
-    case 'profile': return h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, 'Profile'), choose({ label: 'Profile', value: p.value || '', options: [['', 'Its usual one'], ['none', 'None'], ...profiles(st).map((x) => [x.id, x.name])], onPick: (v) => set('value', v) }));
+    case 'number': return sel('Player', p.value, [['auto', 'Auto'], ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), 'Player ' + n])], (v) => set('value', v));
+    case 'profile': return h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, 'Profile'), choose({ label: 'Profile', value: p.value || '', options: [['', 'Same as usual'], ['none', 'None'], ...profiles(st).map((x) => [x.id, x.name])], onPick: (v) => set('value', v) }));
     case 'plays': return sel('Then it', p.value, [['on', 'plays devices again'], ['off', 'plays no devices']], (v) => set('value', v));
     case 'onoff': return sel('Bluetooth', p.value, [['on', 'On'], ['off', 'Off']], (v) => set('value', v));
     case 'node': return sel('Node', p.node, [...(p.node ? [] : [['', 'Choose a node']]), ...realNodes(st).map((n) => [n.serial, n.name || n.serial.slice(-4)])], (v) => set('node', v));

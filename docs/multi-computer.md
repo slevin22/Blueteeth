@@ -34,7 +34,7 @@ No new crates: the existing link already authenticates by a shared 32-byte key p
 1. On the **joined** computer's window: Network → "Join another Blueteeth computer" shows a
    **join code**: 20 base32 characters (100 bits) plus its address, e.g.
    `KQ7M-2XPA-9RTV-HC4D-W8NB @ 192.168.1.50`, valid 10 minutes, one use.
-2. On the **main** computer's window: Network → "Add a computer", type the code (and the
+2. On the **main** computer's window: Network → "Add a server", type the code (and the
    address if discovery is off).
 3. Main connects to the joined computer's 47130 with a `PEER_JOIN` exchange sealed by a key
    HMAC-SHA256(join code, "blueteeth join" ‖ nonces): main sends its 32-byte random link key and

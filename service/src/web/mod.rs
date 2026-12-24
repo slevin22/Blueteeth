@@ -55,6 +55,7 @@ pub mod adapters;
 pub mod assets;
 pub mod automations;
 pub mod backup;
+pub mod batteries;
 pub mod boards;
 mod buttons;
 pub mod cluster_pairing;
@@ -238,6 +239,8 @@ pub struct Shared {
     /// The devices listened to for a quick switch's buttons.
     popups: popup::Popups,
     quick: quick::QuickTools,
+    /// The battery level each device last said.
+    batteries: batteries::Batteries,
     /// The devices on a Test page now.
     testing: testing::Testing,
     /// Running the automations, and the programs this PC's tray sees.
@@ -327,6 +330,7 @@ impl Shared {
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             popups: popup::Popups::default(),
             quick: quick::QuickTools::default(),
+            batteries: batteries::Batteries::default(),
             testing: testing::Testing::default(),
             automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),

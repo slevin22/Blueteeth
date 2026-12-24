@@ -1,5 +1,5 @@
 import { store, patchSettings, emit, fetchSignal } from '../api.js';
-import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad, weakPct } from '../dom.js';
+import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, isPad, weakPct } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 
@@ -134,7 +134,7 @@ export default function signal({ chip }) {
   const weak = r?.weak_dbm < 0 ? r.weak_dbm : -80;
   const dis = !set;
   if (f.signal) follow(d && d.address);
-  const nd = d && d.node ? nodeBySerial(st, d.node) : null;
+  const nd = nodeOf(d) ? nodeBySerial(st, nodeOf(d)) : null;
   const oldFw = !!(nd && nd.firmware && isOlder(nd.firmware, SIGNAL_FIRMWARE));
   let fwNote = null;
   if (f.signal && oldFw) {
@@ -188,7 +188,7 @@ export default function signal({ chip }) {
           fmt: (v) => '−' + Math.abs(v) + ' dBm', onCommit: (v) => P({ [dbmKey]: v }), disabled: dis })) : null);
   };
   const wired = h('div', null,
-    h('p', { class: 'lbl' }, 'Prefer nodes plugged into a computer'),
+    h('p', { class: 'lbl' }, 'Prefer nodes plugged into a PC'),
     h('p', { class: 'note tight' }, 'Over Wi-Fi nodes, even ones that hear the device better, for these kinds of device. A plugged-in node has to hear it at least this well; if none does, the strongest wins as usual. Bluetooth LE devices only: Classic ones choose their node themselves.'),
     [['controllers', 'Controllers'], ['mice', 'Mice'], ['keyboards', 'Keyboards'], ['other', 'Other devices']].map(wiredRow));
 
