@@ -8,7 +8,7 @@
 //! - `POST /api/v1/rooms/place` `{"server": id, "room": id or null}` puts a
 //!   server or client in a room. A node's room is among its settings
 //!   (`super::pairing::NodeChange`), a device's home room among its own.
-//! - The state has `rooms`, and `room` and `room_name` on every node, device
+//! - The state has `rooms`, and `room_id` and `room_name` on every node, device
 //!   and member ([`add_rooms`]).
 
 // =============================================================================
@@ -200,7 +200,7 @@ pub fn add_rooms(state: &mut Value, config: &Config) {
         })
         .collect();
     let put = |entry: &mut Value, room: Option<&str>| {
-        entry["room"] = json!(room);
+        entry["room_id"] = json!(room);
         entry["room_name"] = json!(room.and_then(|id| config.rooms.get(id)).map(|r| &r.name));
     };
     let each = |list: &mut Value, room_of: &dyn Fn(&Value) -> Option<String>| {
@@ -224,7 +224,7 @@ pub fn add_rooms(state: &mut Value, config: &Config) {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|n| Some((n["serial"].as_str()?.into(), n["room"].as_str()?.into())))
+        .filter_map(|n| Some((n["serial"].as_str()?.into(), n["room_id"].as_str()?.into())))
         .collect();
     each(&mut state["devices"], &|d| {
         if d["connected"] == true {
@@ -465,9 +465,13 @@ mod tests {
         assert_eq!(state["nodes"][0]["room_name"], "Living room");
         assert_eq!(state["nodes"][2]["room_name"], "Den", "the PC's room");
         assert_eq!(state["devices"][0]["room_name"], "Den", "asleep: home");
-        assert_eq!(state["devices"][1]["room"], Value::Null, "a removed room");
+        assert_eq!(
+            state["devices"][1]["room_id"],
+            Value::Null,
+            "a removed room"
+        );
         assert_eq!(state["devices"][2]["room_name"], "Living room");
-        assert_eq!(state["computers"]["cluster"]["members"][0]["room"], den);
+        assert_eq!(state["computers"]["cluster"]["members"][0]["room_id"], den);
         assert_eq!(state["rooms"][1]["pc"], DESK);
     }
 }

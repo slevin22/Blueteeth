@@ -531,7 +531,7 @@ function restAfter(n, ns, save) {
     h('p', { class: 'note' }, 'When this node can’t reach any server for this long, it lets its devices go so they connect in another room. It turns Bluetooth on again as soon as a server is back. 0: never.'));
 }
 
-// Room name and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
+// Name, room and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
 function settingsSection(st, n, f) {
   const ns = n.settings || { supported: null, keys: [] };
   const has = (k) => (ns.keys || []).includes(k);
@@ -550,9 +550,13 @@ function settingsSection(st, n, f) {
   const drops = n.devices > 0 ? ' Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds.' : '';
   return h('div', { class: 'cols' },
     h('div', { class: 'colc stackg' },
-      h('div', null, h('label', { for: 'room', class: 'lbl block' }, 'Room name'),
-        field({ id: 'room', value: n.name || '', label: 'Room name', width: 260, placeholder: 'Such as Living room',
+      h('div', null, h('label', { for: 'nname', class: 'lbl block' }, 'Name'),
+        field({ id: 'nname', value: n.name || '', label: 'Name', width: 260, placeholder: 'Such as TV shelf',
           onCommit: (v) => { const t = v.trim(); if (t !== (n.name || '')) save({ name: t || null }); } })),
+      st.rooms ? h('div', null, h('label', { for: 'nroom', class: 'lbl block' }, 'Room'),
+        h('select', { id: 'nroom', class: 'fld', onchange: (e) => save({ room: e.target.value || null }) },
+          h('option', { value: '', selected: !n.room_id }, 'No room'), st.rooms.map((r) => h('option', { value: r.id, selected: r.id === n.room_id }, r.name))),
+        h('p', { class: 'note' }, 'A room can hold several nodes. Add rooms on Home, under Edit rooms.')) : null,
       f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
         h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),
       h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'),

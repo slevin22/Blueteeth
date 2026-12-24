@@ -3,30 +3,32 @@ import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
 import { pausedStrip } from './paused.js';
 
+// The bar's pages (docs/rooms.md, Pages). One with several parts shows them as tabs; each part keeps its own address,
+// so links from before the tabs still open the right one.
 const NAV = [
-  ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z'],
-  ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01'],
-  ['players', 'Players', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6'],
-  ['test', 'Test', '#/test', 'M5 8h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2zM8 11v4M6 13h4M15 12h.01M17.5 14h.01M8 5h8'],
-  ['pair', 'Pair', '#/pair', 'M12 5v14M5 12h14'],
-  ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6'],
-  ['firmware', 'Firmware', '#/firmware', 'M12 3v12M7 10l5 5 5-5M5 19h14'],
-  ['signal', 'Signal', '#/signal', 'M4 20v-3M9 20v-7M14 20V9M19 20V5'],
-  ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01'],
-  ['settings', 'Settings', '#/settings', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4'],
-  ['log', 'Log', '#/log', 'M5 5h14M5 10h14M5 15h10M5 20h7'],
-  ['guide', 'Guide', '#/guide', 'M5 4h9a5 5 0 0 1 5 5v11H10a5 5 0 0 1-5-5zM9 9h6M9 13h6'],
+  ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', [['home', 'Home']]],
+  ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01', [['devices', 'All devices'], ['pair', 'Pair']]],
+  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['quick', 'Quick switches']]],
+  ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6', [['nodes', 'Nodes'], ['firmware', 'Firmware']]],
+  ['diagnose', 'Diagnose', '#/diagnose', 'M3 12h4l3-8 4 16 3-8h4', [['diagnose', 'What happened'], ['test', 'Test'], ['signal', 'Signal'], ['log', 'Log']]],
+  ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Network']]],
+  ['settings', 'Settings', '#/settings', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', [['settings', 'Settings']]],
+  ['guide', 'Guide', '#/guide', 'M5 4h9a5 5 0 0 1 5 5v11H10a5 5 0 0 1-5-5zM9 9h6M9 13h6', [['guide', 'Guide']]],
 ];
+const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
+const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
 const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
+  quick: ['computers', 'Other computers and phones'], diagnose: ['trouble', 'When something’s wrong'],
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between rooms'],
   network: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between rooms'], log: ['trouble', 'When something’s wrong'] };
-const TITLES = Object.fromEntries(NAV.map((n) => [n[0], n[1]]));
-// A client (docs/clustering.md, Clients) shows these pages, and changes nothing but joining and leaving.
-const CLIENT_PAGES = ['home', 'devices', 'test', 'signal', 'network', 'log', 'guide'];
+const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] ? n[1] : label])));
+// A client (docs/clustering.md, Clients) shows these, and changes nothing but joining and leaving.
+const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
+const clientPage = (page) => page !== 'pair' && CLIENT_NAV.includes(partOf(page)[0]);
 const isClient = () => store.state?.service?.role === 'client';
-const navPages = () => (isClient() ? NAV.filter((n) => CLIENT_PAGES.includes(n[0])) : NAV);
-const loaders = Object.fromEntries(NAV.map((n) => [n[0], () => import('./pages/' + n[0] + '.js')]));
+const navPages = () => (isClient() ? NAV.filter((n) => CLIENT_NAV.includes(n[0])) : NAV);
+const loaders = Object.fromEntries(PAGES.map((p) => [p, () => import('./pages/' + p + '.js')]));
 const modules = {};
 
 function parseRoute() {
@@ -50,7 +52,7 @@ function logo() {
 const SIGN_OUT = 'M14 4H6v16h8M10 12h11M17 8l4 4-4 4';
 
 // On a phone the bar holds these four and More, which lists the rest.
-const PRIMARY = ['home', 'devices', 'players', 'pair'];
+const PRIMARY = ['home', 'devices', 'play', 'diagnose'];
 let moreOpen = false;
 
 function closeMore(refocus) {
@@ -73,28 +75,30 @@ function moreKeys(e) {
 }
 
 function nav() {
-  const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === route.page ? 'page' : null }, icon(d), h('span', null, label));
+  const here = partOf(route.page)[0];
+  const hereName = partOf(route.page)[1];
+  const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === here ? 'page' : null }, icon(d), h('span', null, label));
   const pages = navPages();
   const rest = pages.filter((n) => !PRIMARY.includes(n[0]));
   // Only a browser signed in over the network has something to sign out of.
   const away = store.state?.lan?.here === 'lan';
   const account = away ? store.state.lan.account : null; // such as "ana via Authentik"
   const who = account ? account.split(' via ')[0] : null;
-  const inMore = rest.some((n) => n[0] === route.page);
+  const inMore = rest.some((n) => n[0] === here);
   return h('nav', { class: 'nav', 'aria-label': 'Blueteeth', 'data-key': 'nav', 'data-view': '' },
     h('a', { class: 'logo', href: '#/', 'aria-label': 'Blueteeth home' }, logo()),
     pages.map(link),
     h('button', { type: 'button', id: 'morebtn', class: 'navi navmore' + (inMore ? ' cur' : ''), 'aria-expanded': moreOpen ? 'true' : 'false', 'aria-controls': 'moremenu',
-      'aria-label': inMore ? 'More pages, now on ' + TITLES[route.page] : 'More pages',
+      'aria-label': inMore ? 'More pages, now on ' + hereName : 'More pages',
       onkeydown: (e) => { if (e.key === 'Escape') closeMore(true); },
       onclick: () => {
         moreOpen = !moreOpen;
         render();
         if (moreOpen) { const cur = document.querySelector('#moremenu [aria-current="page"]') || document.querySelector('#moremenu a'); if (cur) cur.focus(); }
       },
-    }, icon('M5 12h.01M12 12h.01M19 12h.01', 22, { 'stroke-width': 3 }), h('span', null, inMore ? TITLES[route.page] : 'More')),
+    }, icon('M5 12h.01M12 12h.01M19 12h.01', 22, { 'stroke-width': 3 }), h('span', null, inMore ? hereName : 'More')),
     moreOpen ? h('div', { id: 'moremenu', class: 'moremenu', role: 'group', 'aria-label': 'More pages', onkeydown: moreKeys },
-      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === route.page ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label)),
+      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === here ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label)),
       away ? h('button', { type: 'button', onclick: () => signOut() }, icon(SIGN_OUT, 18), h('span', null, 'Sign out' + (who ? ' ' + who : ''))) : null) : null,
     away ? h('button', { type: 'button', class: 'navi navx navout', title: account ? 'Signed in as ' + account : 'Sign out this browser', 'aria-label': 'Sign out' + (who ? ' ' + who : ' this browser'), onclick: () => signOut() }, icon(SIGN_OUT), h('span', null, 'Sign out')) : null,
     store.state?.service?.version ? h('span', { class: 'navver', title: 'Blueteeth version ' + store.state.service.version }, 'v' + store.state.service.version) : null);
@@ -103,6 +107,14 @@ function nav() {
 // Clicking or tabbing anywhere outside More closes it.
 document.addEventListener('click', (e) => { if (moreOpen && !e.target.closest('#moremenu, #morebtn')) closeMore(false); });
 document.addEventListener('focusin', (e) => { if (moreOpen && !e.target.closest('#moremenu, #morebtn')) closeMore(false); });
+
+// The parts of a page with several, above it.
+function tabs() {
+  const parts = partOf(route.page)[4].filter(([id]) => !isClient() || clientPage(id));
+  if (parts.length < 2) return null;
+  return h('nav', { class: 'tabs', 'aria-label': partOf(route.page)[1], 'data-key': 'tabs', 'data-view': '' },
+    parts.map(([id, label]) => h('a', { href: '#/' + id, 'aria-current': id === route.page ? 'page' : null }, label)));
+}
 
 function chip() {
   return store.demo ? h('span', { class: 'chip demo', title: 'Opened with ?demo: this is made-up data, not the Blueteeth service' }, 'Demo data') : null;
@@ -229,7 +241,7 @@ function build() {
   else if (store.loading || !store.state) main = message('Loading…', 'Asking the Blueteeth service for its state.');
   else {
     const mod = modules[route.page];
-    if (isClient() && !CLIENT_PAGES.includes(route.page)) {
+    if (isClient() && !clientPage(route.page)) {
       main = message('Not on a client', 'This PC is a Blueteeth client. Open this page on one of the cluster’s servers.', h('a', { class: 'btn', href: '#/' }, 'Home'));
       main.classList.remove('msgmain');
     }
@@ -238,13 +250,15 @@ function build() {
       try { main = mod.default({ route, chip }); main.setAttribute('data-key', route.page); helpLink(main); }
       catch (e) { console.error(e); main = message('This page hit a problem', String(e.message || e)); }
     }
+    const parts = main.classList.contains('msgmain') ? null : tabs();
+    if (parts) main.insertBefore(parts, main.firstChild);
     // An unknown device waiting for Allow or Refuse shows on every page.
     const ask = isClient() ? null : askBanner();
     if (ask) main.insertBefore(ask, main.firstChild);
     // This PC paused: said on every page, since its changes stay here until it's resumed.
     const paused = pausedStrip();
     if (paused) main.insertBefore(paused, main.firstChild);
-    if (isClient() && CLIENT_PAGES.includes(route.page) && !main.classList.contains('msgmain')) {
+    if (isClient() && clientPage(route.page) && !main.classList.contains('msgmain')) {
       // Joining and leaving stay (Network); everything else only shows.
       if (route.page !== 'network') holdEdits(main);
       main.insertBefore(clientStrip(), main.firstChild);
@@ -328,11 +342,11 @@ function render() {
   keepFocus(before);
 }
 
-// Old links: #/add became #/pair.
+// Old links: #/add became #/pair, and quick switching left the Devices page.
 function redirect() {
-  const m = location.hash.match(/^#\/?add(\/.*)?$/);
+  const m = location.hash.match(/^#\/?(?:add(\/.*)?|(devices\/quick)|(play))$/);
   if (!m) return false;
-  location.replace('#/pair' + (m[1] || ''));
+  location.replace(m[2] ? '#/quick' : m[3] ? '#/players' : '#/pair' + (m[1] || ''));
   return true;
 }
 

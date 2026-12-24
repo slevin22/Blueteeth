@@ -1,0 +1,86 @@
+// Diagnose → What happened (docs/rooms.md, Pages): what's wrong now with advice, and one timeline of connections, weak
+// links, moves and stutters, told from the service's log.
+import { store, emit } from '../api.js';
+import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, nodeName, realNodes, visibleDevices } from '../dom.js';
+import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
+import { bluetoothInfo } from './nodes.js';
+
+const SPANS = [[10, '10 min'], [60, '1 hour'], [0, 'Everything']];
+
+// ---------- what's wrong now ----------
+// -> [{ title, advice, link: [href, text], devices: [addresses], node }], the likeliest cause of trouble first.
+function findings(st, weakDbm) {
+  const out = [];
+  const add = (title, advice, href, text, about = {}) => out.push({ title, advice, link: [href, text], ...about });
+  const nodes = realNodes(st);
+  if (st.service?.usbip === false) add('The USB/IP driver isn’t installed', 'Without it, no controller reaches this PC.', '#/', 'Setup steps');
+  for (const m of st.computers?.cluster?.members || []) {
+    if (m.paused || m.unfit) add(m.name + ' is paused', m.unfit ? 'Its version doesn’t fit this PC’s. Update the older one.' : 'It plays and sends no devices until it’s resumed.', '#/network', 'Network');
+  }
+  for (const n of nodes) {
+    const name = n.name || '…' + n.serial.slice(-4);
+    const to = '#/nodes/' + encodeURIComponent(n.serial);
+    if (!n.plugged_in) { add(name + ' is offline', offlineText(n).replace(/^Offline: /, 'Likely reason: ') + '. Devices connect through your other nodes meanwhile.', to, 'Its page', { node: n.serial }); continue; }
+    if (st.features?.node_bluetooth && bluetoothInfo(n).off) add(name + ' has Bluetooth off', 'Nothing connects through it until it’s on again.', to, 'Turn it on', { node: n.serial });
+    if (recentStutter(n, 600)) { const [what, why] = stutterParagraphs(n); add('Input stuttered through ' + name, what + ' ' + why, to, 'Its page', { node: n.serial }); }
+    else if (n.latency_warning) add(name + ' is slow', 'Inputs take about ' + Math.round(typicalMs(n)) + ' ms to arrive. ' + (n.link === 'wifi' ? 'Its Wi-Fi is weak or busy: move it nearer the router, or plug it into a PC by USB.' : 'Try another USB port.'), to, 'Its page', { node: n.serial });
+    if (n.link === 'wifi' && n.wifi?.rssi != null && n.wifi.rssi <= -75) add(name + '’s Wi-Fi is weak (' + dbm(n.wifi.rssi) + ')', 'Input through it can lag or stutter. Move the node or the access point nearer.', to, 'Its page', { node: n.serial });
+  }
+  for (const d of visibleDevices(st)) {
+    if (!d.connected) continue;
+    const to = '#/devices/' + d.address;
+    if (d.waiting) add(devLabel(d) + ' plays nowhere', 'It waits for ' + (d.plays_on_name || 'its PC') + ', which is off. Choose another PC for it on Home.', '#/', 'Home', { device: d.address });
+    if (typeof d.rssi === 'number' && d.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + dbm(d.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, d.node) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Its page', { device: d.address });
+    if (d.battery != null && d.battery <= 10) add(devLabel(d) + '’s battery is at ' + Math.round(d.battery) + ' %', 'A low battery weakens its signal, and it soon switches off.', to, 'Its page', { device: d.address });
+  }
+  return out;
+}
+
+// ---------- the timeline ----------
+// What a log line tells a person: the mark, and advice where there is some. null: not about devices.
+function told(l) {
+  const t = l.text;
+  if (/input stuttered/i.test(t)) {
+    return { kind: 'weak', advice: /cause: .*scan/i.test(t) ? 'The PC was looking for Wi-Fi networks. A network cable avoids it, or Network → “Hold off Wi-Fi scans while playing”.' : 'A busy or weak Wi-Fi link is the usual cause. Try the node on USB.' };
+  }
+  if (/let go|weak|handed off|refus/i.test(t)) return { kind: 'weak', advice: /handed off|let go|weak/i.test(t) ? 'Its signal was weak there, so another node could take it.' : null };
+  if (/disconnect|unplugged|lost|dropped|timed out|offline/i.test(t)) return { kind: 'asleep', advice: null };
+  if (l.level === 'error' || l.level === 'warn') return { kind: 'weak', advice: null };
+  if (/connected|^rooms:|\bplays? on\b|moved to|ready/i.test(t)) return { kind: 'live', advice: null };
+  return null;
+}
+
+export default function diagnose({ chip }) {
+  const st = store.state;
+  const weakSet = store.settings?.roaming?.weak_dbm;
+  const found = findings(st, weakSet < 0 ? weakSet : -80);
+  const ui = store.ui;
+  const span = ui.diagSpan ?? 60;
+  const devs = visibleDevices(st);
+  const about = devs.find((d) => d.address === ui.diagDev) || null;
+  const mate = about?.pair_with ? st.devices.find((x) => x.address === about.pair_with) : null;
+  const names = about ? [devLabel(about), about.name, about.address, mate?.name, mate?.address, nodeName(st, about.node)].filter(Boolean).map((x) => x.toLowerCase()) : null;
+  const since = span ? Date.now() - span * 60000 : 0;
+  const lines = store.log.filter((l) => new Date(l.time).getTime() >= since)
+    .map((l) => ({ l, say: told(l) })).filter((x) => x.say)
+    .filter(({ l }) => !names || names.some((n) => (l.source + ' ' + l.text).toLowerCase().includes(n))).slice(-100).reverse();
+  const shownFinds = about ? found.filter((f) => f.device === about.address || (f.node && f.node === about.node)) : found;
+
+  const pick = h('label', { class: 'inl' }, h('span', { class: 'sm muted' }, 'About'),
+    h('select', { class: 'fld', 'data-view': '', 'aria-label': 'About which device', onchange: (e) => { ui.diagDev = e.target.value || null; emit(); } },
+      h('option', { value: '', selected: !about }, 'Everything'), devs.map((d) => h('option', { value: d.address, selected: d === about }, devLabel(d)))));
+
+  return h('main', { class: 'main' },
+    h('section', { class: 'panel c-tl', 'aria-labelledby': 'dg-h' },
+      h('div', { class: 'phead wrap' }, h('h1', { id: 'dg-h', class: 'h1' }, 'What happened'), chip(), h('span', { class: 'push' }, pick)),
+      shownFinds.length ? h('ul', { class: 'finds', 'aria-label': 'Needs a look now' }, shownFinds.map((f) => h('li', { class: 'find', 'data-key': f.title.replace(/\(.*?\)/, '') }, triIcon(14),
+        h('div', null, h('p', { class: 'strong nomar' }, f.title), h('p', { class: 'sm muted nomar' }, f.advice)),
+        h('a', { class: 'link nomar', href: f.link[0] }, f.link[1]))))
+        : h('p', { class: 'inl nomar' }, checkIcon(), about ? 'Nothing wrong with ' + devLabel(about) + ' right now.' : 'Nothing wrong right now.')),
+    h('section', { class: 'panel c-br grow2', 'aria-labelledby': 'tl-h' },
+      h('div', { class: 'phead wrap' }, h('h2', { id: 'tl-h', class: 'h2' }, 'Timeline'), group({ label: 'How far back', view: true, value: span, options: SPANS, onPick: (v) => { ui.diagSpan = v; emit(); } })),
+      lines.length ? h('ol', { class: 'tl' }, lines.map(({ l, say }) => h('li', { 'data-key': 'l' + l.seq },
+        h('span', { class: 'mono sm muted' }, hhmmss(l.time)), mark(say.kind),
+        h('div', null, h('p', { class: 'nomar wrapany' }, l.text), say.advice ? h('p', { class: 'sm muted nomar' }, say.advice) : null))))
+        : h('p', { class: 'sm muted' }, 'Nothing about ' + (about ? devLabel(about) : 'devices or nodes') + ' in this time.')));
+}

@@ -2,18 +2,17 @@ import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDia
 import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
 import { roomLine, roomEvents } from './signal.js';
 import { KIND, ROOM } from '../rooms.js';
-import { quickPanel, quickRow } from './quick.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
   if (!d.connected || !d.held_by || !st.computers?.cluster?.in_cluster) return '';
-  return ' through ' + d.held_by.name;
+  return ' on ' + d.held_by.name;
 }
 
 function listRow(st, d, cur, weakDbm) {
   const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
-  const where = d.connected ? (nodeName(st, d.node) ? 'Connected in ' + nodeName(st, d.node) : 'Connected') + viaServer(st, d) + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
+  const where = d.connected ? (nodeName(st, d.node) ? 'Connected through ' + nodeName(st, d.node) : 'Connected') + viaServer(st, d) + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(d) : 'Asleep';
   const slot = slotOf(st, d);
   return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
     mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
@@ -306,7 +305,7 @@ function detail(st, d, features, weakDbm) {
   const nm = set.name == null ? own : set.name;
   const nodeN = nodeName(st, d.node);
   const status = d.connected
-    ? 'Connected in ' + (nodeN || 'a room') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(d)
+    ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   const stats = [
@@ -378,7 +377,11 @@ function detail(st, d, features, weakDbm) {
       joyPic(single)) : null,
     h('div', { class: 'cols' },
       moveBox(d, set),
-      features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null),
+      features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null,
+      (st.rooms || []).length ? h('div', { class: 'colc' }, h('label', { for: 'hroom', class: 'lbl block' }, 'Home room'),
+        h('select', { id: 'hroom', class: 'fld', onchange: (e) => patchDevice(d.address, { room: e.target.value || null }) },
+          h('option', { value: '', selected: !set.room }, 'None'), st.rooms.map((r) => h('option', { value: r.id, selected: r.id === set.room }, r.name))),
+        h('p', { class: 'note' }, 'Where Home shows it while it’s asleep. Connected, it’s in the room of the node it’s connected to.')) : null),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),
@@ -477,7 +480,6 @@ export default function devices({ route, chip }) {
   const nConn = all.filter((d) => d.connected).length;
   const flt = store.ui.devFilter;
   const shown = all.filter((d) => flt === 'all' || (flt === 'conn' ? d.connected : !d.connected));
-  const quick = route.arg === 'quick' && 'quick_switches' in st;
   const cur = all.find((d) => d.address === route.arg) || (route.arg ? null : all[0]);
 
   const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
@@ -486,12 +488,10 @@ export default function devices({ route, chip }) {
     h('div', { class: 'pad8' }, group({ label: 'Show', view: true, value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
       options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
     shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'),
-    quickRow(st, quick),
     forgottenBox(st));
 
   let right;
-  if (quick) right = quickPanel(st, backLink());
-  else if (cur) right = detail(st, cur, st.features || {}, weakDbm);
+  if (cur) right = detail(st, cur, st.features || {}, weakDbm);
   else right = h('section', { class: 'panel c-tr detail' }, backLink(), route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Pair to pair one.', 'info'));
 
   return h('main', { class: 'main split' + (route.arg ? ' picked' : '') }, h('div', { class: 'row grow' }, list, right));

@@ -434,6 +434,27 @@ export function stopDiagnose() {
   store.ui.diagnose = null;
 }
 
+// ---------- rooms (docs/rooms.md) ----------
+async function roomEdit(method, path, body) {
+  setSaved('rooms', { state: 'saving' });
+  try {
+    const r = await backend.send(method, path, body);
+    await refreshState();
+    setSaved('rooms', { state: 'saved', applies: 'now' });
+    return r || {};
+  } catch (e) {
+    setSaved('rooms', { state: 'error', msg: failed(e) });
+    return null;
+  }
+}
+export const addRoom = (name) => roomEdit('POST', '/rooms', { name });
+export const patchRoom = (id, body) => roomEdit('PATCH', '/rooms/' + id, body);
+export const removeRoom = (id) => roomEdit('DELETE', '/rooms/' + id);
+export const orderRooms = (ids) => roomEdit('POST', '/rooms/order', { rooms: ids });
+// Puts a server or client (its id), or a node (its serial), in a room; null: in none.
+export const placeServer = (server, room) => roomEdit('POST', '/rooms/place', { server, room });
+export const placeNode = (serial, room) => roomEdit('POST', '/nodes/' + encodeURIComponent(serial) + '/settings', { room });
+
 // ---------- quick switching (docs/quick-switching.md) ----------
 export async function saveQuick(id, body) {
   setSaved('quick', { state: 'saving' });

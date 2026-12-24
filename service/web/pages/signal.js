@@ -28,7 +28,7 @@ const STYLES = [['var(--live)', ''], ['var(--brand)', '7 4'], ['var(--ok)', '2 4
 const X0 = 40, X1 = 636, WINDOW = 10 * 60 * 1000;
 const y = (v) => 20 + (-40 - v) * 3;
 
-function chart(st, d, weak) {
+function chart(st, d, weak, note) {
   const hist = d ? (store.history[d.address] || []) : [];
   const now = Date.now();
   const pts = hist.filter((p) => now - p.t <= WINDOW);
@@ -41,7 +41,7 @@ function chart(st, d, weak) {
       fill: 'none', stroke: col, 'stroke-width': 2.5, 'stroke-dasharray': dash || null });
   });
   const label = d ? (pts.length ? devLabel(d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n)).join(' and ') : devLabel(d) + ': no signal readings') : 'No device chosen';
-  const chartEl = s('svg', { viewBox: '0 0 640 260', width: '100%', role: 'img', 'aria-label': label, class: 'chart' },
+  const chartEl = s('svg', { viewBox: '0 0 640 260', role: 'img', 'aria-label': label, class: 'chart' },
     s('g', { 'font-size': 11, fill: 'var(--muted)' },
       [[-40, 24], [-60, 84], [-80, 144], [-100, 204]].map(([t, yy]) => s('text', { x: 0, y: yy }, '−' + Math.abs(t))),
       s('text', { x: 0, y: 10 }, 'dBm'),
@@ -50,7 +50,9 @@ function chart(st, d, weak) {
     s('rect', { x: 40, y: y(weak), width: 596, height: 200 - y(weak), fill: 'var(--failed)', opacity: 0.08 }),
     s('path', { d: 'M40 ' + y(weak) + 'H636', stroke: 'var(--failed)', 'stroke-width': 1.5, 'stroke-dasharray': '6 4', fill: 'none' }),
     s('text', { x: 632, y: y(weak) + 16, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--failed)' }, 'weak-link limit −' + Math.abs(weak) + ' dBm'),
-    lines);
+    lines,
+    // Said inside the chart, so the page doesn't move when readings start or stop.
+    note ? s('text', { x: 338, y: 115, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--muted)' }, note) : null);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
     s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
     h('span', null, 'Only the room a device is connected in hears a Classic Bluetooth device.'));
@@ -110,15 +112,15 @@ export default function signal({ chip }) {
   }
   const hist = d ? (store.history[d.address] || []) : [];
   const waiting = f.signal && d && !oldFw && !hist.some((p) => Date.now() - p.t <= WINDOW)
-    ? h('p', { class: 'sm muted' }, 'No readings for ' + devLabel(d) + ' yet. They arrive once a second from the node it’s connected to.') : null;
+    ? 'No readings yet: they come once a second while it’s used' : null;
   const P = (o) => patchSettings({ roaming: o }, 'roaming');
 
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
       list.length ? group({ label: 'Device', view: true, value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
     !f.signal ? notice('This Blueteeth service doesn’t record signal readings. Update Blueteeth on this PC.') : null,
-    fwNote, waiting,
-    chart(st, d, weak));
+    fwNote,
+    chart(st, d, weak, !d ? 'No device connected' : waiting));
 
   const room = d && roomLine(d);
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },

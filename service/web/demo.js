@@ -44,6 +44,7 @@ export function createBackend() {
       join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
     },
     // A keyboard and mouse that move together (docs/quick-switching.md).
+    rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
       { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],
     // Upgrading Blueteeth from the window: ?demo&upgradefails shows it failing.
@@ -56,9 +57,9 @@ export function createBackend() {
     firmware_available: '0.11.18',
     pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, name: 'Living room', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
-      { serial: B, name: 'Bedroom', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
-      { serial: C, name: 'Office', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
+      { serial: A, name: 'TV shelf', room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
+      { serial: B, name: 'Bedroom', room_wanted: '0a0a0a02', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
+      { serial: C, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
       { serial: E, name: 'Garage', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
     devices: [
@@ -241,6 +242,19 @@ export function createBackend() {
     c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
   }
   const versions = {}; // by server id, once upgraded
+  // Which room everything is in, as service/src/web/places.rs tells it.
+  const serverRooms = { RC5D0E7A21C49B3F: '0a0a0a01', [COUCH]: '0a0a0a02' };
+  function inRooms() {
+    const real = (id) => state.rooms.find((r) => r.id === id) || null;
+    const put = (x, id) => { const r = real(id); x.room_id = r ? r.id : null; x.room_name = r ? r.name : null; };
+    for (const m of state.computers.cluster?.members || []) put(m, serverRooms[m.id]);
+    for (const n of state.nodes) put(n, n.room_wanted);
+    for (const d of state.devices) put(d, d.connected ? state.nodes.find((n) => n.serial === d.node)?.room_id : d.settings.room);
+    for (const r of state.rooms) {
+      const there = Object.keys(serverRooms).filter((id) => serverRooms[id] === r.id);
+      r.pc = there.includes(r.pc_chosen) ? r.pc_chosen : there.length === 1 ? there[0] : null;
+    }
+  }
   // The cluster as the service shows it (service/src/computers/cluster.rs cluster_json).
   function clusterView() {
     const c = state.computers;
@@ -353,6 +367,7 @@ export function createBackend() {
       if (p.state === 'connecting' && p.since_s >= 2) { p.state = 'connected'; p.since_s = 0; recompute(); }
       if (p.state === 'connected') p.round_trip_ms = Math.round((2.8 + (Math.random() - 0.5)) * 10) / 10;
     }
+    inRooms();
     subs.state.forEach((f) => f(clone(state)));
   }
 
@@ -478,7 +493,8 @@ export function createBackend() {
   function nodeSettings(nd, body) {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
-    const known = ['name', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s'];
+    if ('room' in body) { nd.room_wanted = body.room; inRooms(); if (keys.length === 1) return { applies: 'now' }; }
+    const known = ['name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
@@ -593,7 +609,7 @@ export function createBackend() {
     },
     async get(path) {
       const { p, q } = route(path);
-      if (p === '/state') return clone(state);
+      if (p === '/state') { inRooms(); return clone(state); }
       if (p === '/accounts') return { accounts: clone(accounts) };
       if (p === '/settings') return clone(settings);
       if (p === '/mqtt') return mqttView();
@@ -722,6 +738,22 @@ export function createBackend() {
         if (body && body.start) listening[qb[1]] = Date.now();
         const t = Date.now() - (listening[qb[1]] || 0);
         return { listening: t < 3200, held: t < 1600 || t > 3000 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed, pressed: t < 1600 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed };
+      }
+      const rp = path.match(/^\/rooms(?:\/(order|place|[0-9a-f]{8}))?$/);
+      if (rp) {
+        const r = state.rooms.find((x) => x.id === rp[1]);
+        if (rp[1] === 'order') state.rooms.sort((a, b) => body.rooms.indexOf(a.id) - body.rooms.indexOf(b.id));
+        else if (rp[1] === 'place') { if (body.room) serverRooms[body.server] = body.room; else delete serverRooms[body.server]; }
+        else if (!rp[1]) {
+          const name = String(body.name || '').trim();
+          if (!name) throw err(400, 'A room’s name has 1 to 64 characters');
+          if (state.rooms.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw err(409, 'There’s already a room called ' + name);
+          state.rooms.push({ id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), name, pc: null, pc_chosen: '' });
+        } else if (!r) throw err(404, "There's no such room");
+        else if (method === 'DELETE') state.rooms = state.rooms.filter((x) => x !== r);
+        else { if (body.name) r.name = body.name; if ('pc' in body) r.pc_chosen = body.pc; }
+        inRooms();
+        return {};
       }
       const qr = path.match(/^\/quick-switches(?:\/([0-9a-f]{8})(\/run)?)?$/);
       if (qr) {

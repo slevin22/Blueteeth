@@ -1,5 +1,5 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
-// Shown in the Devices page's right side at #/devices/quick (pages/devices.js).
+// The Play page's Quick switches tab.
 import { store, emit, saveQuick, removeQuick, runQuick, listenQuick, stopQuick } from '../api.js';
 import { h, group, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
 
@@ -284,27 +284,17 @@ function card(st, q) {
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + q.name, onclick: () => { store.ui.confirmQuick = q.id; emit(); } }, 'Remove…')));
 }
 
-// The Devices list's way in, under the devices.
-export function quickRow(st, here) {
-  if (!('quick_switches' in st)) return null; // an older service
-  const n = list(st).length;
-  return h('a', { class: 'lrow qsrow' + (here ? ' sel' : ''), href: '#/devices/quick', 'aria-current': here ? 'true' : null },
-    h('span', { class: 'mark tri', 'aria-hidden': 'true' }),
-    h('span', { class: 'grow0' }, h('span', { class: 'block strong500' }, 'Quick switching'), h('span', { class: 'block sm muted' }, 'Move devices to another PC with a button')),
-    h('span', { class: 'sm muted nowrap' }, n ? String(n) : ''));
-}
-
-export function quickPanel(st, back) {
+export default function quick({ chip }) {
+  const st = store.state;
   const all = list(st);
   const f = store.ui.quick;
   const alone = members(st).length < 2;
-  return h('section', { class: 'panel c-tr detail', 'aria-labelledby': 'qs-h' },
-    back,
-    h('div', { class: 'between wrap gap12' }, h('h2', { id: 'qs-h', class: 'h2', 'data-focus': f ? null : '' }, 'Quick switching'), savedBadge(store, 'quick')),
+  return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'qs-h' },
+    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'qs-h', class: 'h1' }, 'Quick switches'), chip(), h('span', { class: 'push' }, savedBadge(store, 'quick'))),
     h('p', { class: 'nomar' }, 'Press buttons on a controller, keyboard or mouse to move it, or a group of devices, to your next PC. The same buttons can work on every device of a kind. Press again to go on to the one after.'),
     alone ? notice('It needs a second PC running Blueteeth. Add one on the Network page, under Servers.', 'info') : null,
     all.length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),
     f ? form(st, f)
       : h('div', null, h('button', { type: 'button', class: 'pri', disabled: all.length >= MAX, onclick: () => edit(null) }, 'Add a quick switch'),
-        all.length >= MAX ? h('p', { class: 'note' }, 'There can be ' + MAX + '. Remove one first.') : null));
+        all.length >= MAX ? h('p', { class: 'note' }, 'There can be ' + MAX + '. Remove one first.') : null)));
 }
