@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, signInAccount, retryNow, reopenFromTray, emit, upgradeRestarts } from './api.js';
+import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
 import { pausedStrip } from './paused.js';
@@ -47,6 +47,8 @@ function logo() {
     s('path', { fill: 'none', stroke: 'var(--brand)', 'stroke-width': 1.5, 'stroke-linecap': 'round', d: 'M19.6 5.4 22.4 2.6' }));
 }
 
+const SIGN_OUT = 'M14 4H6v16h8M10 12h11M17 8l4 4-4 4';
+
 // On a phone the bar holds these four and More, which lists the rest.
 const PRIMARY = ['home', 'devices', 'players', 'pair'];
 let moreOpen = false;
@@ -59,7 +61,7 @@ function closeMore(refocus) {
 }
 
 function moreKeys(e) {
-  const items = Array.from(document.querySelectorAll('#moremenu a'));
+  const items = Array.from(document.querySelectorAll('#moremenu a, #moremenu button'));
   const i = items.indexOf(document.activeElement);
   if (e.key === 'Escape') { e.preventDefault(); closeMore(true); }
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -74,6 +76,10 @@ function nav() {
   const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === route.page ? 'page' : null }, icon(d), h('span', null, label));
   const pages = navPages();
   const rest = pages.filter((n) => !PRIMARY.includes(n[0]));
+  // Only a browser signed in over the network has something to sign out of.
+  const away = store.state?.lan?.here === 'lan';
+  const account = away ? store.state.lan.account : null; // such as "ana via Authentik"
+  const who = account ? account.split(' via ')[0] : null;
   const inMore = rest.some((n) => n[0] === route.page);
   return h('nav', { class: 'nav', 'aria-label': 'Blueteeth', 'data-key': 'nav', 'data-view': '' },
     h('a', { class: 'logo', href: '#/', 'aria-label': 'Blueteeth home' }, logo()),
@@ -88,7 +94,9 @@ function nav() {
       },
     }, icon('M5 12h.01M12 12h.01M19 12h.01', 22, { 'stroke-width': 3 }), h('span', null, inMore ? TITLES[route.page] : 'More')),
     moreOpen ? h('div', { id: 'moremenu', class: 'moremenu', role: 'group', 'aria-label': 'More pages', onkeydown: moreKeys },
-      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === route.page ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label))) : null,
+      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === route.page ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label)),
+      away ? h('button', { type: 'button', onclick: () => signOut() }, icon(SIGN_OUT, 18), h('span', null, 'Sign out' + (who ? ' ' + who : ''))) : null) : null,
+    away ? h('button', { type: 'button', class: 'navi navx navout', title: account ? 'Signed in as ' + account : 'Sign out this browser', 'aria-label': 'Sign out' + (who ? ' ' + who : ' this browser'), onclick: () => signOut() }, icon(SIGN_OUT), h('span', null, 'Sign out')) : null,
     store.state?.service?.version ? h('span', { class: 'navver', title: 'Blueteeth version ' + store.state.service.version }, 'v' + store.state.service.version) : null);
 }
 

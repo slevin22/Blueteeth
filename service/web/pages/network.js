@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
@@ -137,10 +137,9 @@ function lanPanel(st) {
 
   // Another device's browser: an admin's shows codes and the signed-in devices as this PC's window does.
   const away = l.here === 'lan';
-  const out = away ? h('button', { type: 'button', class: 'act self', onclick: () => signOut() }, 'Sign out this browser') : null;
   if (away && !l.sessions) {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm' }, 'This browser is signed in. Only an admin can sign others in and see which are.'), out);
+      h('p', { class: 'sm' }, 'This browser is signed in. Only an admin can sign others in and see which are.'));
   }
 
   const code = ui.lanCode && l.code_open_s ? ui.lanCode : null;
@@ -187,7 +186,6 @@ function lanPanel(st) {
     h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan')),
     where,
     l.running ? signin : null,
-    out,
     h('h3', { class: 'h3 topgap12' }, 'Signed-in devices'),
     list);
 }

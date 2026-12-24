@@ -3048,6 +3048,9 @@ mod tests {
             let phone = w.recent_state_for(&Asker::Lan(id.clone()));
             assert_eq!(phone["lan"]["here"], "lan");
             assert_eq!(phone["lan"]["session"], id.as_str());
+            // Its own account only.
+            assert!(phone["lan"]["account"].is_string());
+            assert_eq!(phone["lan"]["account"], pc["lan"]["sessions"][0]["account"]);
             for hidden in ["sessions", "code_open_s", "paused_s"] {
                 assert!(phone["lan"].get(hidden).is_none(), "{hidden}");
             }

@@ -27,7 +27,9 @@ export function createBackend() {
   const asked = new URLSearchParams(location.search);
   const fresh = asked.has('new');
   const state = {
-    // ?demo&client shows a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
+    // ?demo&lan shows the window as in a browser signed in over the network;
+    // ?demo&client a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
+    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: [], session: 's1', account: 'ana via Authentik' } } : {}),
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     wifi_quiet: { state: 'off', error: null },
     features: { quiet_wifi: true, scan_clear: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },

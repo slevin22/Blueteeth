@@ -38,7 +38,8 @@ the server the code was typed at. A right code (`POST /api/v1/lan/sign-in`) sets
 (`Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age` 30 days). Only its SHA-256 is kept, in
 `secrets\lan-sessions.json`, with a summary of the browser ("Safari on iPhone"; never the full
 user agent), its address and last-seen time (written at most every 5 minutes). Sessions end 30
-days after sign-in (not renewed), on "Sign out this device", or on Remove under Network →
+days after sign-in (not renewed), on "Sign out" in the bar beside the pages (under More on a phone;
+only browsers signed in over the network have it), or on Remove under Network →
 "Signed-in devices" (its live page is cut off within a second). The tray shows "A device signed
 in to Blueteeth" when a new session appears, unless its notifications are off.
 

@@ -17,14 +17,17 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 
 /* Page frame: main fills at least the window; the nav is the window's height (below). */
 .app{min-height:100vh;padding:12px;display:flex;gap:12px;align-items:stretch}
-.nav{flex:none;width:72px;background:var(--panel);color:var(--muted);border-radius:32px 12px 12px 12px;padding:14px 6px;display:flex;flex-direction:column;gap:4px}
+.nav{flex:none;width:72px;background:var(--panel);color:var(--muted);border-radius:32px 12px 12px 12px;padding:14px 6px;display:flex;flex-direction:column;gap:2px}
 /* Wide windows: the bar stays put while a long page scrolls, the window's height less the frame. */
-.nav{position:sticky;top:12px;align-self:flex-start;height:calc(100vh - 24px);height:calc(100dvh - 24px);overflow-y:auto}
+.nav{position:sticky;top:12px;align-self:flex-start;height:calc(100vh - 24px);height:calc(100dvh - 24px);overflow-y:auto;scrollbar-width:thin}
 .logo{display:grid;place-items:center;height:56px;margin-bottom:6px}
 .navi{height:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;border-radius:10px;color:var(--muted)}
 .navi:hover{background:var(--raised)}
 .navi[aria-current="page"],.navmore.cur{background:var(--text);color:var(--page);font-weight:600}
 .navmore,.moremenu,.back{display:none}
+.navout{width:100%;margin-top:auto;white-space:nowrap}
+.navi>svg{flex:none}
+.navout+.navver{margin-top:0}
 .navver{margin-top:auto;padding:8px 0 2px;text-align:center;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .skip{position:absolute;left:12px;top:-60px;z-index:20;height:36px;padding:0 14px;border-radius:8px;background:var(--text);color:var(--page);font-weight:600}
 .skip:focus{top:12px}
@@ -403,8 +406,10 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .navi>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .navmore{display:flex;width:auto}
   .moremenu{display:flex;flex-direction:column;gap:2px;position:absolute;right:6px;bottom:calc(100% + 6px);min-width:200px;padding:6px;border-radius:12px;background:var(--panel);border:1px solid var(--edge);box-shadow:0 8px 24px rgba(0,0,0,.35)}
-  .moremenu a{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border-radius:8px;color:var(--text)}
-  .moremenu a:hover{background:var(--raised)}
+  .moremenu a,.moremenu button{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border-radius:8px;color:var(--text)}
+  .moremenu button{border-top:1px solid var(--line);border-radius:0 0 8px 8px}
+  .moremenu button>span{min-width:0;overflow-wrap:anywhere}
+  .moremenu a:hover,.moremenu button:hover{background:var(--raised)}
   .moremenu a[aria-current="page"]{background:var(--text);color:var(--page);font-weight:600}
   /* Devices and Nodes: the list, or one item with a way back */
   .split.picked .listp,.split.picked>.cards,.split.picked>.adpanel,.split.picked>.head{display:none}
