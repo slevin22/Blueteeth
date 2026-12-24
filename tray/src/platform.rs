@@ -53,6 +53,23 @@ const OLD_RUN_VALUES: [&str; 2] = ["Roam BT tray", "Roamba tray"];
 #[cfg(target_os = "windows")]
 const APP_ID: &str = "Blueteeth.Tray";
 
+/// Asks a question above the other windows; the title and text come in the
+/// environment, never as script text.
+#[cfg(target_os = "windows")]
+const ASK_SCRIPT: &str = r"
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$top = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+$said = [System.Windows.Forms.MessageBox]::Show($top, $env:BLUETEETH_ASK_TEXT, $env:BLUETEETH_ASK_TITLE, 'YesNo', 'Question')
+if ($said -eq 'Yes') { exit 10 } else { exit 11 }
+";
+
+/// [`ASK_SCRIPT`]'s answers: exit codes PowerShell has no use for itself.
+#[cfg(target_os = "windows")]
+const ASKED_YES: i32 = 10;
+#[cfg(target_os = "windows")]
+const ASKED_NO: i32 = 11;
+
 /// Where [`APP_ID`] is described to Windows.
 #[cfg(target_os = "windows")]
 const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray";
@@ -586,6 +603,97 @@ fn register_app_id() -> bool {
     })
 }
 
+/// Asks a yes-or-no question in a pop-up, and waits for the answer. Where it
+/// can be closed without one, that is a no.
+///
+/// # Errors
+///
+/// If it couldn't be shown.
+pub fn ask(title: &str, question: &str) -> io::Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        let status = powershell(ASK_SCRIPT)
+            .env("BLUETEETH_ASK_TITLE", title)
+            .env("BLUETEETH_ASK_TEXT", question)
+            .status()?;
+        match status.code() {
+            Some(ASKED_YES) => Ok(true),
+            Some(ASKED_NO) => Ok(false),
+            _ => Err(io::Error::other(format!("the pop-up ended with {status}"))),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // The desktop's own dialog: GNOME's, then KDE's.
+        let title_arg = format!("--title={title}");
+        let text_arg = format!("--text={question}");
+        let dialogs: [(&str, Vec<&str>); 2] = [
+            (
+                "zenity",
+                vec!["--question", "--no-markup", &title_arg, &text_arg],
+            ),
+            ("kdialog", vec!["--title", title, "--yesno", question]),
+        ];
+        for (program, args) in dialogs {
+            match Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                Ok(status) => return Ok(status.success()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Neither: a notification with a button.
+        let output = Command::new("notify-send")
+            .args([
+                "--app-name=Blueteeth",
+                "--icon=blueteeth",
+                "--wait",
+                "--action=yes=Yes",
+                "--",
+                title,
+                question,
+            ])
+            .stdin(Stdio::null())
+            .output()?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim() == "yes")
+        } else {
+            Err(io::Error::other("no program here can show a question"))
+        }
+    }
+}
+
+/// Windows' own PowerShell, about to run `script` without a window.
+#[cfg(target_os = "windows")]
+fn powershell(script: &str) -> Command {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let program = PathBuf::from(windows)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let mut command = Command::new(program);
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 /// Shows a notification with a title and a line of text. Returns once it
 /// has been handed on; it appears a moment later.
 ///
@@ -598,28 +706,10 @@ pub fn show_notification(title: &str, body: &str) -> io::Result<()> {
         if !register_app_id() {
             return Err(io::Error::other("couldn't register the notification name"));
         }
-        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        let powershell = PathBuf::from(windows)
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
         launch(
-            Command::new(powershell)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    &TOAST_SCRIPT.replace("{APP_ID}", APP_ID),
-                ])
+            powershell(&TOAST_SCRIPT.replace("{APP_ID}", APP_ID))
                 .env("BLUETEETH_TOAST_TITLE", title)
-                .env("BLUETEETH_TOAST_BODY", body)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW),
+                .env("BLUETEETH_TOAST_BODY", body),
         )
     }
     #[cfg(not(target_os = "windows"))]

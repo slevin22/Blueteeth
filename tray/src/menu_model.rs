@@ -18,8 +18,8 @@
 //! Quit tray icon                          the service keeps running
 //! ```
 //!
-//! A device that plays on another computer opens a list of its own, with
-//! "Steal device" and, in one more list, the click that confirms it.
+//! A click on a device that plays on another computer asks, in a pop-up,
+//! whether to play it here instead ([`steal_question`]).
 //!
 //! Devices and nodes keep the service's order, so nothing moves around
 //! between refreshes. When the service isn't answering, the same items stay
@@ -149,32 +149,15 @@ fn device_entries(status: &Status) -> Vec<Entry> {
             }
             let label = format!("{}: {place}", device.name);
             match &device.plays_on {
-                Some(computer) if device.can_steal => Entry::Submenu {
-                    label,
+                Some(_) if device.can_steal => Entry::Item {
+                    action: Action::Steal(device.address.clone()),
+                    label: format!("{label}…"),
                     enabled: true,
-                    entries: vec![steal_entry(&device.address, computer)],
                 },
                 _ => Entry::Info(label),
             }
         })
         .collect()
-}
-
-/// "Steal device" for the device at `address`, which plays on `computer`:
-/// a further list, so that one stray click takes nothing from anybody.
-fn steal_entry(address: &str, computer: &str) -> Entry {
-    Entry::Submenu {
-        label: "Steal device".to_owned(),
-        enabled: true,
-        entries: vec![
-            Entry::Info(format!("Take it from {computer}?")),
-            Entry::Item {
-                action: Action::Steal(address.to_owned()),
-                label: "Yes, play it on this computer".to_owned(),
-                enabled: true,
-            },
-        ],
-    }
 }
 
 fn node_entries(status: &Status) -> Vec<Entry> {
@@ -226,6 +209,18 @@ impl Action {
             .find(|(_, known)| *known == id)
             .map(|(action, _)| action.clone())
     }
+}
+
+/// What to ask before the device at `address` is taken from the computer it
+/// plays on; `None` if it can't be (any more).
+#[must_use]
+pub fn steal_question(status: &Status, address: &str) -> Option<String> {
+    let device = status.devices.iter().find(|d| d.address == address)?;
+    let computer = device.plays_on.as_ref().filter(|_| device.can_steal)?;
+    Some(format!(
+        "Play {} on this PC?\n\nIt plays on {computer} now.",
+        device.name
+    ))
 }
 
 /// One line saying how things stand: the menu's first line and the icon's
@@ -403,19 +398,26 @@ mod tests {
     }
 
     #[test]
-    fn stealing_takes_a_second_click_and_is_offered_only_where_it_works() {
+    fn a_click_steals_after_a_question_and_only_where_it_works() {
         let mut status = Status::demo();
         let menu = build(&ServiceState::Running(status.clone()), false, false, false);
-        let pad = submenu(
-            submenu(&menu, "Devices"),
-            "Xbox Wireless Controller: connected through Node A, plays on DESK-PC",
+        let pad = "28:CD:C1:00:00:A1";
+        assert_eq!(
+            submenu(&menu, "Devices")[0],
+            Entry::Item {
+                action: Action::Steal(pad.to_owned()),
+                label: "Xbox Wireless Controller: connected through Node A, plays on DESK-PC…"
+                    .to_owned(),
+                enabled: true,
+            }
         );
-        assert_eq!(pad.len(), 1, "nothing to click before the question");
-        let ask = submenu(pad, "Steal device");
-        assert_eq!(info(ask), ["Take it from DESK-PC?"]);
-        assert!(enabled(ask, Action::Steal("28:CD:C1:00:00:A1".to_owned())));
+        assert_eq!(
+            steal_question(&status, pad).as_deref(),
+            Some("Play Xbox Wireless Controller on this PC?\n\nIt plays on DESK-PC now.")
+        );
         // On a client, only where it plays.
         status.devices[0].can_steal = false;
+        assert_eq!(steal_question(&status, pad), None);
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(
             info(submenu(&menu, "Devices"))[0],

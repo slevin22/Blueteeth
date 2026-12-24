@@ -18,6 +18,7 @@
 
 use std::error::Error;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -101,6 +102,8 @@ struct App {
     service: bool,
     /// Whether to end and start the new version of this program.
     renewed: bool,
+    /// Whether a question is on the screen.
+    asking: Arc<AtomicBool>,
 }
 
 // =============================================================================
@@ -405,9 +408,29 @@ impl App {
             Action::Open => self.open_page(None),
             Action::AddDevice => self.open_page(Some(ADD_DEVICE_ROUTE)),
             Action::Steal(address) => {
-                let client = Arc::clone(&self.client);
-                // Off this thread: the request can wait for a few seconds.
+                let ServiceState::Running(status) = &self.state else {
+                    return;
+                };
+                let Some(question) = menu_model::steal_question(status, &address) else {
+                    return;
+                };
+                if self.asking.swap(true, Ordering::AcqRel) {
+                    return; // one question at a time
+                }
+                let (client, asking) = (Arc::clone(&self.client), Arc::clone(&self.asking));
+                // Off this thread: the answer can take any time, and the
+                // request a few seconds.
                 thread::spawn(move || {
+                    let answer = platform::ask("Steal device", &question);
+                    asking.store(false, Ordering::Release);
+                    match answer {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(e) => {
+                            error!("couldn't ask before stealing a device: {e}");
+                            return;
+                        }
+                    }
                     let (title, body) = match client.steal(&address) {
                         Ok(stolen) => (
                             format!("{} plays here now", stolen.name),
@@ -589,6 +612,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         start_handled,
         service,
         renewed: false,
+        asking: Arc::new(AtomicBool::new(false)),
     };
     let exe = std::env::current_exe();
     event_loop.run_app(&mut app)?;

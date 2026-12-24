@@ -43,7 +43,7 @@ same as the menu's "Open Blueteeth":
 ```text
 Blueteeth: 2 devices connected
 ──────────
-Devices  ▸   Xbox Wireless Controller: connected through Node A, plays on DESK-PC  ▸
+Devices  ▸   Xbox Wireless Controller: connected through Node A, plays on DESK-PC…
              TH80 keyboard: not connected
 Nodes    ▸   Node A: plugged in, 2 devices
              Node B: not plugged in
@@ -59,10 +59,11 @@ Quit tray icon
 When the service isn't answering, the same items stay in the same places, greyed out,
 with the reason: "Open Blueteeth (service not running)".
 
-**Steal device.** In a cluster, a device that plays on another computer opens a list of its own:
-**Steal device → Yes, play it on this computer** sets its "Plays on" to this computer, until
-somebody changes it. A notification says it moved, or why it didn't. On a client the item isn't
-there: clients change nothing. For a button that does this without the menu, see
+**Steal device.** In a cluster, a click on a device that plays on another computer asks, in a pop-up,
+whether to play it on this one. **Yes** sets its "Plays on" to this computer, until somebody changes
+it. A notification says it moved, or why it didn't. On a client it can't be clicked: clients change
+nothing. On Linux the pop-up is `zenity`'s or `kdialog`'s, or else a notification with a button. For a
+button that does this without the menu, see
 [quick switching](../docs/quick-switching.md).
 
 **One icon.** On Linux only one tray runs per signed-in user. Opening Blueteeth from the app
