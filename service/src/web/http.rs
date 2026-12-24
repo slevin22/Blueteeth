@@ -245,6 +245,8 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`super::plays`]).
     PlayHere(String),
+    /// `POST /api/v1/devices/<address>/give-back`: undoes that.
+    GiveBack(String),
     /// `POST /api/v1/devices/<address>/reconnect-bluetooth`: have its node
     /// drop the Bluetooth link so it connects again.
     ReconnectBluetooth(String),
@@ -319,6 +321,16 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
 /// Marks a request passed on from another server (clusters), so it's never
 /// passed on again.
 const FORWARDED: &str = "X-Blueteeth-Forwarded";
+
+/// What an account that isn't among those who may sign in is told.
+fn not_let_in(account: &str, allowed: &[String]) -> String {
+    let why = if allowed.is_empty() {
+        "Nobody can yet: \"Who may sign in\" is empty. Its owner can add this account"
+    } else {
+        "Its owner can let this account in"
+    };
+    format!("{account} can't open Blueteeth. {why} under Settings → Sign-in on the PC.")
+}
 
 /// A small page for the end of an account sign-in (the browser arrives
 /// here from the provider): `text`, and with `session` its cookie and a
@@ -869,14 +881,8 @@ impl Window {
             let bind = settings.bind_name(&user);
             if !ldap::allowed(&settings.allowed, &user, &bind, &groups) {
                 warn!("window: {user} signed in with {name} but isn't let in (Settings → Sign-in)");
-                self.lan.account_refused(now);
-                return error(
-                    403,
-                    &format!(
-                        "{user} can't open Blueteeth. Its owner can let this account in under \
-                         Settings → Sign-in on the PC."
-                    ),
-                );
+                self.lan.account_not_let_in("ldap", &user, now);
+                return error(403, &not_let_in(&user, &settings.allowed));
             }
             let role = access
                 .roles
@@ -1090,15 +1096,8 @@ impl Window {
                 "window: {account} signed in with {} but isn't let in (Settings → Sign-in)",
                 settings.name
             );
-            self.lan.account_refused(now);
-            return sign_in_page(
-                403,
-                &format!(
-                    "{account} can't open Blueteeth. Its owner can let this account in under \
-                     Settings → Sign-in on the PC."
-                ),
-                None,
-            );
+            self.lan.account_not_let_in("oidc", &account, now);
+            return sign_in_page(403, &not_let_in(&account, &settings.allowed), None);
         }
         let label = format!("{account} via {}", settings.name.trim());
         let role = self
@@ -1397,6 +1396,7 @@ impl Window {
             Route::RemoveQuickSwitch(id) => refusable(self.shared.remove_quick_switch(&id), 200),
             Route::RunQuickSwitch(id) => refusable(self.shared.run_quick_switch(&id), 200),
             Route::PlayHere(address) => refusable(self.shared.play_here(&address), 200),
+            Route::GiveBack(address) => refusable(self.shared.give_back(&address), 200),
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
             }
@@ -2072,6 +2072,10 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["devices", address, "play-here"] => match parse_address(address) {
                 Some(address) => only("POST", Route::PlayHere(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "give-back"] => match parse_address(address) {
+                Some(address) => only("POST", Route::GiveBack(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "reconnect-bluetooth"] => match parse_address(address) {

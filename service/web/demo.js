@@ -111,7 +111,7 @@ export function createBackend() {
     [3, 'info', 'Service', 'usbip-win2 found. Listening on 127.0.0.1:3240 and :47800.'],
     [2, 'info', 'Living room', 'DualSense connected. Presented as DualSense, player 1 (pinned).'],
     [2, 'info', 'Living room', 'TH80 keyboard connected.'],
-    [2, 'info', 'Bedroom', 'MX Master 3S connected (the room it used last; Living room within 6 dB).'],
+    [2, 'info', 'Bedroom', 'MX Master 3S connected (the node it used last; TV shelf within 6 dB).'],
     [1, 'error', 'Office', 'Node unplugged. Its devices: none connected.'],
     [1, 'info', 'Living room', 'DualSense battery 20 %, charging.'],
     [1, 'info', 'Living room', 'Joy-Con (L) connected.'],
@@ -242,6 +242,7 @@ export function createBackend() {
     c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
   }
   const versions = {}; // by server id, once upgraded
+  const away = {}; // what moved off a server that plays no devices, by its id
   // Which room everything is in, as service/src/web/places.rs tells it.
   const serverRooms = { RC5D0E7A21C49B3F: '0a0a0a01', [COUCH]: '0a0a0a02' };
   function inRooms() {
@@ -259,8 +260,8 @@ export function createBackend() {
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
-    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, role: 'server', slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: versions[c.this.id] || '0.7.0', paused: !!c.this.paused, plays_devices: !c.this.idle, unfit: false }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, role: p.client ? 'client' : 'server', slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? versions[p.id] || '0.7.0' : null, paused: !!p.paused, plays_devices: !p.idle, unfit: false })));
+    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, role: 'server', slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: versions[c.this.id] || '0.7.0', paused: !!c.this.paused, plays_devices: !c.this.idle, unfit: false, moved_away: c.this.moved_away }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, role: p.client ? 'client' : 'server', slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? versions[p.id] || '0.7.0' : null, paused: !!p.paused, plays_devices: !p.idle, unfit: false, moved_away: p.moved_away })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
       const state = servers.length || (n === 7 && c.joined.length) ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
@@ -1085,6 +1086,15 @@ export function createBackend() {
         upgradeAll();
         return { started: true };
       }
+      const back = path.match(/^\/computers\/([^/]+)\/bring-back$/);
+      if (back && method === 'POST') {
+        const c = state.computers, who = [c.this, ...c.joined].find((p) => p.id === decodeURIComponent(back[1]));
+        for (const d of state.devices) if (body.yes && (away[who.id] || []).includes(d.address)) d.settings.computer = who === c.this ? 'this' : who.id;
+        delete away[who.id]; delete who.moved_away;
+        recompute();
+        state.computers.cluster = clusterView();
+        return {};
+      }
       const plays = path.match(/^\/computers\/([^/]+)\/plays$/);
       if (plays && method === 'POST') {
         const c = state.computers, id = decodeURIComponent(plays[1]);
@@ -1093,9 +1103,12 @@ export function createBackend() {
         const other = all.find((p) => p !== who && !p.idle);
         if (!body.on && !other) throw err(409, 'No other server plays devices, so this one has to');
         who.idle = !body.on;
+        if (body.on && away[who.id]) who.moved_away = away[who.id].map((a) => state.devices.find((d) => d.address === a)?.label || a);
         if (!body.on) {
           const name = (p) => (p === c.this ? 'this' : p.id);
           if (settings.computers.default === name(who)) settings.computers.default = name(other);
+          away[who.id] = state.devices.filter((d) => d.settings.computer === name(who)).map((d) => d.address);
+          if (!away[who.id].length) delete away[who.id];
           for (const d of state.devices) if (d.settings.computer === name(who)) d.settings.computer = 'default';
         }
         recompute();

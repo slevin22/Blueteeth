@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
@@ -261,6 +261,12 @@ function computers(st, set) {
   };
   const confirmRow = (x) => {
     const kind = asking(x);
+    if (!kind && x.moved_away && !LAN) {
+      return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'group', 'aria-label': 'Bring devices back to ' + x.name },
+        h('span', null, h('b', null, 'Play these on ' + x.name + ' again? '), x.moved_away.join(', ') + ' played there before it was set to play no devices.'),
+        h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, true) }, 'Bring them back'),
+        h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, false) }, 'Leave them'))));
+    }
     if (!kind) return addressRow(x) || nameRow(x);
     const [title, text, yes, go] = CONFIRM[kind](x);
     return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },

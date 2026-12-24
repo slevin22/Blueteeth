@@ -232,6 +232,8 @@ pub struct Shared {
     device_tools: Mutex<devtools::DeviceTools>,
     /// The devices listened to for a quick switch's buttons.
     quick: quick::QuickTools,
+    /// What "Steal device" took, to give back.
+    stolen: Mutex<plays::Stolen>,
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
@@ -314,6 +316,7 @@ impl Shared {
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             quick: quick::QuickTools::default(),
+            stolen: Mutex::default(),
             presentation_epoch: AtomicU64::new(0),
             live: Mutex::new(live::Live::default()),
             state_changes: AtomicU64::new(0),

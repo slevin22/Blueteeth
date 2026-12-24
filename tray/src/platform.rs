@@ -70,6 +70,42 @@ const ASKED_YES: i32 = 10;
 #[cfg(target_os = "windows")]
 const ASKED_NO: i32 = 11;
 
+/// Asks in a small window at the bottom right, above the other windows, that
+/// never takes the keyboard (a game in full screen keeps going), and closes
+/// by itself when its time is up. Everything it says comes in the
+/// environment, never as script text.
+#[cfg(target_os = "windows")]
+const OFFER_SCRIPT: &str = r"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework
+$global:said = 12
+$global:left = [int]$env:BLUETEETH_ASK_SECONDS
+$w = New-Object System.Windows.Window -Property @{ Title = $env:BLUETEETH_ASK_TITLE; Topmost = $true; ShowActivated = $false; Width = 380; SizeToContent = 'Height'; ResizeMode = 'NoResize'; WindowStartupLocation = 'Manual'; Left = -9999 }
+$all = New-Object System.Windows.Controls.StackPanel -Property @{ Margin = '16' }
+$text = New-Object System.Windows.Controls.TextBlock -Property @{ Text = $env:BLUETEETH_ASK_TEXT; TextWrapping = 'Wrap'; FontSize = 14 }
+$count = New-Object System.Windows.Controls.TextBlock -Property @{ TextWrapping = 'Wrap'; Margin = '0,8,0,0'; Opacity = 0.7 }
+$row = New-Object System.Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; HorizontalAlignment = 'Right'; Margin = '0,14,0,0' }
+$yes = New-Object System.Windows.Controls.Button -Property @{ Content = (New-Object System.Windows.Controls.TextBlock -Property @{ Text = $env:BLUETEETH_ASK_YES }); Padding = '14,5'; Margin = '0,0,8,0' }
+$no = New-Object System.Windows.Controls.Button -Property @{ Content = (New-Object System.Windows.Controls.TextBlock -Property @{ Text = $env:BLUETEETH_ASK_NO }); Padding = '14,5' }
+$yes.Add_Click({ $global:said = 10; $w.Close() })
+$no.Add_Click({ $global:said = 11; $w.Close() })
+[void]$row.Children.Add($yes); [void]$row.Children.Add($no)
+[void]$all.Children.Add($text); [void]$all.Children.Add($count); [void]$all.Children.Add($row)
+$w.Content = $all
+$say = { $count.Text = $env:BLUETEETH_ASK_AFTER.Replace('{s}', [string]$global:left) }
+& $say
+$w.Add_ContentRendered({ $a = [System.Windows.SystemParameters]::WorkArea; $w.Left = $a.Right - $w.ActualWidth - 16; $w.Top = $a.Bottom - $w.ActualHeight - 16 })
+$t = New-Object System.Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(1) }
+$t.Add_Tick({ $global:left--; if ($global:left -le 0) { $w.Close() } else { & $say } })
+$t.Start()
+[void]$w.ShowDialog()
+exit $global:said
+";
+
+/// [`OFFER_SCRIPT`]'s answer when its time was up.
+#[cfg(target_os = "windows")]
+const ASKED_TIME_UP: i32 = 12;
+
 /// Where [`APP_ID`] is described to Windows.
 #[cfg(target_os = "windows")]
 const APP_ID_KEY: &str = r"HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray";
@@ -121,6 +157,34 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
 // =============================================================================
 // Types
 // =============================================================================
+
+/// A question that closes by itself ([`offer`]).
+#[derive(Debug, Clone)]
+pub struct Offer<'a> {
+    /// The window's title.
+    pub title: &'a str,
+    /// What it says.
+    pub text: &'a str,
+    /// The first button.
+    pub yes: &'a str,
+    /// The second button.
+    pub no: &'a str,
+    /// What happens without an answer; `{s}` stands for the seconds left.
+    pub after: &'a str,
+    /// How long it stays, in seconds.
+    pub seconds: u32,
+}
+
+/// How an [`Offer`] was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// The first button.
+    Yes,
+    /// The second button.
+    No,
+    /// Nothing, until its time was up or it was closed.
+    Nothing,
+}
 
 /// The right to show the tray icon, for as long as it's kept.
 #[derive(Debug)]
@@ -665,6 +729,107 @@ pub fn ask(title: &str, question: &str) -> io::Result<bool> {
         } else {
             Err(io::Error::other("no program here can show a question"))
         }
+    }
+}
+
+/// Asks a question that closes by itself, and waits for the answer.
+///
+/// # Errors
+///
+/// If it couldn't be shown.
+pub fn offer(offer: &Offer<'_>) -> io::Result<Said> {
+    #[cfg(target_os = "windows")]
+    {
+        let status = powershell(OFFER_SCRIPT)
+            .env("BLUETEETH_ASK_TITLE", offer.title)
+            .env("BLUETEETH_ASK_TEXT", offer.text)
+            .env("BLUETEETH_ASK_YES", offer.yes)
+            .env("BLUETEETH_ASK_NO", offer.no)
+            .env("BLUETEETH_ASK_AFTER", offer.after)
+            .env("BLUETEETH_ASK_SECONDS", offer.seconds.to_string())
+            .status()?;
+        match status.code() {
+            Some(ASKED_YES) => Ok(Said::Yes),
+            Some(ASKED_NO) => Ok(Said::No),
+            Some(ASKED_TIME_UP) => Ok(Said::Nothing),
+            _ => Err(io::Error::other(format!("the pop-up ended with {status}"))),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let after = offer.after.replace("{s}", &offer.seconds.to_string());
+        let text = format!("{}\n\n{after}", offer.text);
+        let until =
+            std::time::Instant::now() + std::time::Duration::from_secs(offer.seconds.into());
+        // A notification with buttons first: it doesn't take the keyboard.
+        let args = [
+            "--app-name=Blueteeth".to_owned(),
+            "--icon=blueteeth".to_owned(),
+            "--urgency=critical".to_owned(), // stays until it is answered
+            "--wait".to_owned(),
+            format!("--action=yes={}", offer.yes),
+            format!("--action=no={}", offer.no),
+            "--".to_owned(),
+            offer.title.to_owned(),
+            text.clone(),
+        ];
+        match wait_until("notify-send", &args, until)? {
+            Some(Some((true, said))) if said == "yes" => return Ok(Said::Yes),
+            Some(Some((true, said))) if said == "no" => return Ok(Said::No),
+            Some(Some((true, _)) | None) => return Ok(Said::Nothing),
+            Some(Some((false, _))) | None => {} // too old for buttons, or missing
+        }
+        let args = [
+            "--question".to_owned(),
+            "--no-markup".to_owned(),
+            format!("--title={}", offer.title),
+            format!("--text={text}"),
+            format!("--ok-label={}", offer.yes),
+            format!("--cancel-label={}", offer.no),
+        ];
+        match wait_until("zenity", &args, until)? {
+            Some(Some((yes, _))) => Ok(if yes { Said::Yes } else { Said::No }),
+            Some(None) => Ok(Said::Nothing),
+            None => Err(io::Error::other("no program here can show a question")),
+        }
+    }
+}
+
+/// Runs `program` until `until` at the latest: whether it succeeded and what
+/// it said; `Some(None)` if its time was up, `None` if it isn't installed.
+#[cfg(not(target_os = "windows"))]
+#[allow(clippy::option_option)] // three outcomes, used only above
+fn wait_until(
+    program: &str,
+    args: &[String],
+    until: std::time::Instant,
+) -> io::Result<Option<Option<(bool, String)>>> {
+    use std::io::Read;
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let mut said = String::new();
+            if let Some(mut out) = child.stdout.take() {
+                out.read_to_string(&mut said)?;
+            }
+            return Ok(Some(Some((status.success(), said.trim().to_owned()))));
+        }
+        if std::time::Instant::now() >= until {
+            child.kill()?;
+            child.wait()?;
+            return Ok(Some(None));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 

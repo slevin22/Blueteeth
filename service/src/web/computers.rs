@@ -62,6 +62,16 @@ use crate::tunnel::message::{BondRecord, SharedIdentity};
 // Helpers
 // =============================================================================
 
+/// The id of the server devices without a computer of their own play on.
+fn default_id(config: &super::settings::Config, own_id: &str) -> String {
+    let set = &config.settings.computers.default;
+    if set == computers::THIS {
+        own_id.to_owned()
+    } else {
+        set.clone()
+    }
+}
+
 fn refused(status: u16, text: impl Into<String>) -> Refused {
     Refused {
         status,
@@ -179,6 +189,14 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
                 .and_then(|v| v.get("on").and_then(Value::as_bool))
                 .ok_or_else(|| refused(400, "expected {\"on\": true}"))
                 .and_then(|on| shared.set_server_plays(id, on))
+        }
+        ("POST", action) if action_on(action, "/bring-back").is_some() => {
+            let id = action_on(action, "/bring-back").unwrap_or_default();
+            serde_json::from_slice::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("yes").and_then(Value::as_bool))
+                .ok_or_else(|| refused(400, "expected {\"yes\": true}"))
+                .and_then(|yes| shared.bring_back(id, yes))
         }
         ("POST", action) if action_on(action, "/address").is_some() => {
             let id = action_on(action, "/address").unwrap_or_default();
@@ -655,17 +673,119 @@ impl Shared {
             .computers
             .set_plays_devices(id, on)
             .map_err(|why| refused(409, why))?;
+        let own_id = self.computers.own_id();
         if !on {
-            let here = id == self.computers.own_id();
-            let named = if here { computers::THIS } else { id };
+            let named = if id == own_id { computers::THIS } else { id };
             self.edit_settings(|c| {
-                c.stop_playing_on(named, &instead);
+                let mut moved = c.stop_playing_on(named, &instead);
+                if moved.default_to == computers::THIS {
+                    moved.default_to.clone_from(&own_id);
+                }
+                // Asked for twice: the first time's stays.
+                if moved != super::settings::MovedAway::default() {
+                    c.moved_away.insert(id.to_owned(), moved);
+                }
                 Ok(())
             })?;
         }
         self.presentation_changed();
         self.state_changed();
-        Ok(json!({ "plays_devices": on }))
+        let moved = if on { self.moved_from(id) } else { Vec::new() };
+        Ok(json!({ "plays_devices": on, "moved": moved }))
+    }
+
+    /// The names of what would play on server `id` again
+    /// ([`Self::bring_back`]).
+    fn moved_from(&self, id: &str) -> Vec<String> {
+        let config = self.config();
+        let Some(moved) = config.moved_away.get(id) else {
+            return Vec::new();
+        };
+        let away: Vec<&String> = moved
+            .devices
+            .iter()
+            .filter(|a| config.still_away(a))
+            .collect();
+        let default = !moved.default_to.is_empty()
+            && moved.default_to == default_id(&config, &self.computers.own_id());
+        // The state's names, so not while the settings are locked.
+        let away: Vec<String> = away.into_iter().cloned().collect();
+        drop(config);
+        let state = self.recent_state();
+        let mut names: Vec<String> = away
+            .iter()
+            .map(|address| {
+                super::plays::list(&state["devices"])
+                    .iter()
+                    .find(|d| d["address"] == address.as_str())
+                    .and_then(|d| d["label"].as_str())
+                    .unwrap_or(address)
+                    .to_owned()
+            })
+            .collect();
+        if default {
+            names.push("every device without a PC of its own".into());
+        }
+        names
+    }
+
+    /// Has what played on server `id` before it was set to play no devices
+    /// play there again (`yes`), or stay where it is. Either way it isn't
+    /// offered any more.
+    ///
+    /// # Errors
+    /// [`Refused`]: 409 if it plays no devices, or why the settings can't be
+    /// changed.
+    pub fn bring_back(&self, id: &str, yes: bool) -> Result<Value, Refused> {
+        if yes {
+            self.check_plays(id)?;
+        }
+        let own_id = self.computers.own_id();
+        self.edit_settings(|c| {
+            if let Some(moved) = c.moved_away.remove(id).filter(|_| yes) {
+                let named = if id == own_id { computers::THIS } else { id };
+                let default_now = default_id(c, &own_id);
+                c.play_again_on(named, &moved, &default_now);
+            }
+            Ok(())
+        })?;
+        self.presentation_changed();
+        self.state_changed();
+        Ok(json!({}))
+    }
+
+    /// Adds `moved_away` to each of the state's cluster members that plays
+    /// devices again: the names of what it could have back.
+    pub(super) fn add_moved_away(&self, state: &mut Value) {
+        let config = self.config();
+        if config.moved_away.is_empty() {
+            return;
+        }
+        let default_now = default_id(&config, &self.computers.own_id());
+        let names: Vec<(String, String)> = super::plays::list(&state["devices"])
+            .iter()
+            .filter_map(|d| Some((d["address"].as_str()?.into(), d["label"].as_str()?.into())))
+            .collect();
+        let members = state["computers"]["cluster"]["members"].as_array_mut();
+        for member in members.into_iter().flatten() {
+            let moved = member["id"]
+                .as_str()
+                .and_then(|id| config.moved_away.get(id));
+            let Some(moved) = moved.filter(|_| member["plays_devices"] != false) else {
+                continue;
+            };
+            let mut back: Vec<&str> = names
+                .iter()
+                .filter(|(a, _)| moved.devices.contains(a) && config.still_away(a))
+                .map(|(_, name)| name.as_str())
+                .collect();
+            if !moved.default_to.is_empty() && moved.default_to == default_now {
+                back.push("every device without a PC of its own");
+            }
+            if !back.is_empty() {
+                member["moved_away"] = json!(back);
+            }
+        }
     }
 
     /// Adds `computers` to the state, names main computers' links (and

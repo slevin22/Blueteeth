@@ -963,6 +963,7 @@ export async function setServerName(id, name) {
 export const pauseServer = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/pause', { on });
 // Whether devices can play on a server (docs/clustering.md): off for one nobody sits at.
 export const setServerPlays = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/plays', { on });
+export const bringBack = (id, yes) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/bring-back', { yes });
 export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys');
 // Clusters: a setting that can differ per server: the cluster default (server 'default') or one server's own value
 // (value null: back to the default). The server applies it if it changes its own value.

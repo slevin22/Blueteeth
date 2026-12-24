@@ -64,6 +64,15 @@ pub struct Playing {
     pub fixed: Option<String>,
 }
 
+/// A quick switch: it moves its devices to the next computer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Quick {
+    /// Its id.
+    pub id: String,
+    /// The owner's name for it.
+    pub name: String,
+}
+
 /// The service's status reply.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Status {
@@ -74,6 +83,10 @@ pub struct Status {
     /// Whether devices play here (none from a service up to 0.8.0).
     #[serde(default)]
     pub playing: Option<Playing>,
+    /// The quick switches that can be run from here (none from a service up
+    /// to 0.8.0).
+    #[serde(default)]
+    pub quick: Vec<Quick>,
 }
 
 /// What the tray knows about the service.
@@ -152,6 +165,7 @@ impl Status {
                 device("MX Master 3", Some("2307530000006681"), None),
                 device("TH80 keyboard", None, None),
             ],
+            quick: Vec::new(),
             playing: Some(Playing {
                 server: "RC00000000000000".to_owned(),
                 disabled: false,

@@ -6,6 +6,8 @@
 //! ```text
 //! Blueteeth: 2 devices connected            status line (not clickable)
 //! ──────────
+//! Desk to sofa                            the quick switches, if there are any
+//! ──────────
 //! Devices  ▸                              each device and where it's connected
 //! Nodes    ▸                              each node and what it carries
 //! ──────────
@@ -45,6 +47,8 @@ pub enum Action {
     /// Have the device at this Bluetooth address, which plays on another
     /// computer, play on this one.
     Steal(String),
+    /// Run the quick switch with this id.
+    Quick(String),
     /// Start the Windows service.
     StartService,
     /// Stop the Windows service.
@@ -114,6 +118,12 @@ const ACTIONS: [(Action, &str); 8] = [
 
 /// Before the address in the menu ID of [`Action::Steal`].
 const STEAL_ID: &str = "steal:";
+
+/// Before the id in the menu ID of [`Action::Quick`].
+const QUICK_ID: &str = "quick:";
+
+/// More quick switches than this go in a menu of their own.
+const QUICK_IN_MENU: usize = 4;
 
 const DEMO_SUFFIX: &str = " (demo data)";
 
@@ -192,6 +202,9 @@ impl Action {
         if let Self::Steal(address) = self {
             return format!("{STEAL_ID}{address}");
         }
+        if let Self::Quick(id) = self {
+            return format!("{QUICK_ID}{id}");
+        }
         ACTIONS
             .iter()
             .find(|(action, _)| action == self)
@@ -203,6 +216,9 @@ impl Action {
     pub fn from_id(id: &str) -> Option<Self> {
         if let Some(address) = id.strip_prefix(STEAL_ID) {
             return Some(Self::Steal(address.to_owned()));
+        }
+        if let Some(id) = id.strip_prefix(QUICK_ID) {
+            return Some(Self::Quick(id.to_owned()));
         }
         ACTIONS
             .iter()
@@ -282,6 +298,31 @@ fn playing_entry(running: Option<&Status>, why_not: &str) -> Entry {
     }
 }
 
+/// The quick switches and the line below them, or nothing without any.
+fn quick_entries(status: &Status) -> Vec<Entry> {
+    let mut items: Vec<Entry> = status
+        .quick
+        .iter()
+        .map(|quick| Entry::Item {
+            action: Action::Quick(quick.id.clone()),
+            label: quick.name.clone(),
+            enabled: true,
+        })
+        .collect();
+    if items.is_empty() {
+        return items;
+    }
+    if items.len() > QUICK_IN_MENU {
+        items = vec![Entry::Submenu {
+            label: "Quick switches".to_owned(),
+            enabled: true,
+            entries: items,
+        }];
+    }
+    items.push(Entry::Separator);
+    items
+}
+
 /// Every line of the menu, top to bottom; with `service`, the Windows
 /// service's Start, Stop and Restart.
 #[must_use]
@@ -303,9 +344,9 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -
         enabled: running.is_some(),
     };
 
-    let mut entries = vec![
-        Entry::Info(summary(state, demo)),
-        Entry::Separator,
+    let mut entries = vec![Entry::Info(summary(state, demo)), Entry::Separator];
+    entries.extend(running.map(quick_entries).unwrap_or_default());
+    entries.extend([
         Entry::Submenu {
             label: "Devices".to_owned(),
             enabled: running.is_some(),
@@ -319,7 +360,7 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -
         Entry::Separator,
         item(Action::Open, "Open Blueteeth"),
         item(Action::AddDevice, "Add device…"),
-    ];
+    ]);
     if service {
         entries.push(Entry::Submenu {
             label: "Service".to_owned(),
@@ -353,7 +394,7 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
 mod tests {
     use super::*;
-    use crate::status::{Device, Node};
+    use crate::status::{Device, Node, Quick};
 
     fn submenu<'a>(entries: &'a [Entry], name: &str) -> &'a [Entry] {
         entries
@@ -395,6 +436,29 @@ mod tests {
         assert_eq!(Action::from_id("nonsense"), None);
         let steal = Action::Steal("28:CD:C1:00:00:A1".to_owned());
         assert_eq!(Action::from_id(&steal.id()), Some(steal));
+        let quick = Action::Quick("0000000a".to_owned());
+        assert_eq!(Action::from_id(&quick.id()), Some(quick));
+    }
+
+    #[test]
+    fn quick_switches_come_before_the_devices() {
+        let mut status = Status::demo();
+        let quick = |n: usize| Quick {
+            id: format!("0000000{n}"),
+            name: format!("Switch {n}"),
+        };
+        status.quick = vec![quick(1), quick(2)];
+        let menu = build(&ServiceState::Running(status.clone()), false, false, false);
+        let item = |n: usize| Entry::Item {
+            action: Action::Quick(format!("0000000{n}")),
+            label: format!("Switch {n}"),
+            enabled: true,
+        };
+        assert_eq!(menu[2..5], [item(1), item(2), Entry::Separator]);
+        assert!(matches!(&menu[5], Entry::Submenu { label, .. } if label == "Devices"));
+        status.quick = (1..=5).map(quick).collect();
+        let menu = build(&ServiceState::Running(status), false, false, false);
+        assert_eq!(submenu(&menu, "Quick switches").len(), 5);
     }
 
     #[test]
@@ -482,6 +546,7 @@ mod tests {
             }],
             devices: vec![],
             playing: None,
+            quick: Vec::new(),
         };
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(info(submenu(&menu, "Devices")), ["No devices paired yet"]);
@@ -503,6 +568,7 @@ mod tests {
                 can_steal: false,
             }],
             playing: None,
+            quick: Vec::new(),
         };
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(

@@ -275,6 +275,9 @@ struct Inner {
     seen_saved: Option<Instant>,
     status: Status,
     tls: Option<Arc<ServerConfig>>,
+    /// The account last turned away because "Who may sign in" lacks it, and
+    /// how it signed in (`oidc` or `ldap`): the window offers to add it.
+    not_let_in: Option<(&'static str, String)>,
 }
 
 // =============================================================================
@@ -547,6 +550,14 @@ impl Lan {
         let _ = failed(&mut inner, now, SignInError::NoCode);
     }
 
+    /// `account` signed in with `kind` (`oidc` or `ldap`), and isn't among
+    /// those who may: as [`Self::account_refused`], and kept so the owner
+    /// can add it with a click.
+    pub fn account_not_let_in(&self, kind: &'static str, account: &str, now: Instant) {
+        self.inner().not_let_in = Some((kind, account.to_owned()));
+        self.account_refused(now);
+    }
+
     // ---------- sessions ----------
 
     /// The session a request's `Cookie` header(s) hold, if it is current:
@@ -658,6 +669,11 @@ impl Lan {
         if local || admin {
             out["code_open_s"] = json!(self.code_open_s(now));
             out["paused_s"] = json!(self.paused_s(now));
+            out["not_let_in"] = json!(self
+                .inner()
+                .not_let_in
+                .as_ref()
+                .map(|(kind, account)| json!({ "with": kind, "account": account })));
             let sessions: Vec<Value> = self
                 .sessions(wall)
                 .iter()
@@ -795,6 +811,7 @@ pub fn local_only(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     PREFIXES.iter().any(|p| lower.starts_with(p))
         || lower.ends_with("/play-here") // "here" is this PC, not the phone
+        || lower.ends_with("/give-back")
         || lower.contains("signing")
         || lower.contains("key")
 }

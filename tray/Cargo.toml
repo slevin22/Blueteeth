@@ -19,10 +19,11 @@ path = "src/main.rs"
 # tray-icon: the notification-area icon and its menu (Tauri project; menus via muda).
 # winit: runs the Windows message loop the icon needs, with no unsafe code here.
 # ureq (no TLS; localhost only) + serde/serde_json: reads the service's status API.
-# log/env_logger: as in the service. (serde_json is for tests; ureq uses it too.)
+# log/env_logger: as in the service. (serde_json: small request bodies; ureq uses it too.)
 env_logger = { version = "0.11.13", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 # On Linux the StatusNotifierItem backend (`ksni`, D-Bus, pure Rust) rather than
 # GTK + libappindicator: no GTK to build against or ship (docs/packaging.md).
 # Agreed with the owner 2026-12-16 (packaging).
@@ -33,6 +34,3 @@ winit = "0.30.13"
 [profile.release]
 opt-level = 3
 lto = true
-
-[dev-dependencies]
-serde_json = "1.0.157"

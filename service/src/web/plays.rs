@@ -12,12 +12,21 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{MutexGuard, PoisonError};
 
 use serde_json::{json, Value};
 
 use super::pairing::Refused;
 use super::Shared;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// Per stolen device: it and the other half of its pair, each with the
+/// computer it was set to play on before.
+pub(super) type Stolen = HashMap<String, Vec<(String, String)>>;
 
 // =============================================================================
 // Helpers
@@ -121,6 +130,21 @@ impl Shared {
             None
         };
         status["playing"] = json!({ "server": own, "disabled": !plays, "fixed": fixed });
+        // Those that move the same devices whatever they're pressed on.
+        if !client {
+            status["quick"] = self
+                .config()
+                .quick_switches
+                .iter()
+                .filter(|(_, q)| q.complete())
+                .filter(|(_, q)| {
+                    q.device_match.is_empty()
+                        || !q.devices.is_empty()
+                        || !q.devices_match.is_empty()
+                })
+                .map(|(id, q)| json!({"id": id, "name": q.name}))
+                .collect();
+        }
         status
     }
 
@@ -170,11 +194,51 @@ impl Shared {
             text: format!("{name} plays on this computer already"),
         })?;
         self.check_plays(crate::computers::THIS)?;
+        let from_id = plays_at(device, &own_id).unwrap_or_default();
         let here = json!({"computer": crate::computers::THIS});
+        let mut before = Vec::new();
         for one in self.with_joycon_mate(address, &state) {
+            let set = self.config().device(&one).computer;
+            // Set to play here all along, and played there for want of this
+            // computer: back means there.
+            let set = if set == crate::computers::THIS {
+                from_id.clone()
+            } else {
+                set
+            };
             self.patch_device(&one, &here, "steal device")?;
+            before.push((one, set));
         }
+        self.stolen().insert(address.to_owned(), before);
         Ok(json!({"name": name, "from": from}))
+    }
+
+    /// Undoes [`Self::play_here`]: the device at `address` plays where it
+    /// did before, unless it was set to play elsewhere since.
+    ///
+    /// # Errors
+    /// [`Refused`]: 404 if it wasn't stolen, 409 if it was moved since, or
+    /// why the settings can't be changed.
+    pub fn give_back(&self, address: &str) -> Result<Value, Refused> {
+        let before = self.stolen().remove(address).ok_or_else(|| Refused {
+            status: 404,
+            text: "That device wasn't taken from another computer".into(),
+        })?;
+        if self.config().device(address).computer != crate::computers::THIS {
+            return Err(Refused {
+                status: 409,
+                text: "It was moved again since".into(),
+            });
+        }
+        for (one, computer) in before {
+            self.check_plays(&computer)?;
+            self.patch_device(&one, &json!({ "computer": computer }), "give back")?;
+        }
+        Ok(json!({}))
+    }
+
+    fn stolen(&self) -> MutexGuard<'_, Stolen> {
+        self.stolen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `address`, and the other half when it's in a Joy-Con pair, here or on

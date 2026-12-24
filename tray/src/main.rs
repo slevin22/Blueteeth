@@ -22,11 +22,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blueteeth_tray::client::Client;
+use blueteeth_tray::client::{Client, Stolen};
 use blueteeth_tray::icon::{self, ICON_SIZE, IconKind};
 use blueteeth_tray::menu_model::{self, Action, Entry};
 use blueteeth_tray::notify::{Notifier, Poll, Rules};
-use blueteeth_tray::platform;
+use blueteeth_tray::platform::{self, Said};
 use blueteeth_tray::renewal::{RENEWED_VAR, Renewal};
 use blueteeth_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
 use blueteeth_tray::status::{DEFAULT_PORT, ServiceState, Status};
@@ -48,6 +48,9 @@ const USAGE: &str = "usage: blueteeth-tray [--demo] [--port N] [--open]";
 
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long a stolen device can be given back from the pop-up, in seconds.
+const GIVE_BACK_FOR: u32 = 12;
 /// How long a change made from the tray menu outranks the window's old
 /// choice while it reaches the service (a few polls).
 const TRAY_CHANGE_GRACE: Duration = Duration::from_secs(6);
@@ -207,6 +210,59 @@ fn show(notices: Vec<blueteeth_tray::notify::Notice>) {
         if let Err(e) = platform::show_notification(&notice.title, &notice.body) {
             warn!("couldn't show a notification: {e}");
         }
+    }
+}
+
+/// Shows one notification; a failure is logged.
+fn say(title: &str, body: &str) {
+    info!("notification: {title}");
+    if let Err(e) = platform::show_notification(title, body) {
+        warn!("couldn't show a notification: {e}");
+    }
+}
+
+/// Says that the device at `address` was stolen, with a button that gives it
+/// back.
+fn offer_back(client: &Client, address: &str, stolen: &Stolen) {
+    let title = format!("{} plays here now", stolen.name);
+    let text = format!("It played on {} before.", stolen.from);
+    let said = platform::offer(&platform::Offer {
+        title: &title,
+        text: &format!("{title}. {text}"),
+        yes: "Give back",
+        no: "Keep here",
+        after: "It stays here unless you give it back ({s} s).",
+        seconds: GIVE_BACK_FOR,
+    });
+    match said {
+        Ok(Said::Yes) => match client.give_back(address) {
+            Ok(()) => info!("gave {address} back"),
+            Err(why) => say(&format!("{} wasn't given back", stolen.name), &why),
+        },
+        Ok(Said::No | Said::Nothing) => {}
+        Err(e) => {
+            warn!("couldn't offer to give a device back: {e}");
+            say(&title, &text);
+        }
+    }
+}
+
+/// Devices play on this PC (`server`) again: asks whether what `moved` away
+/// should come back.
+fn offer_return(client: &Client, server: &str, moved: &[String]) {
+    let text = format!(
+        "These played here before it was turned off:\n\n{}\n\nPlay them here again?",
+        moved.join("\n")
+    );
+    let yes = match platform::ask("Play here again", &text) {
+        Ok(yes) => yes,
+        Err(e) => {
+            warn!("couldn't ask about the devices that moved away: {e}");
+            return; // the Network page still offers it
+        }
+    };
+    if let Err(why) = client.bring_back(server, yes) {
+        say("The devices weren't moved back", &why);
     }
 }
 
@@ -431,17 +487,20 @@ impl App {
                             return;
                         }
                     }
-                    let (title, body) = match client.steal(&address) {
-                        Ok(stolen) => (
-                            format!("{} plays here now", stolen.name),
-                            format!("It played on {} before.", stolen.from),
-                        ),
-                        Err(why) => ("The device wasn't stolen".to_owned(), why),
-                    };
-                    info!("steal device {address}: {title}");
-                    if let Err(e) = platform::show_notification(&title, &body) {
-                        warn!("couldn't show a notification: {e}");
+                    match client.steal(&address) {
+                        Ok(stolen) => {
+                            info!("steal device {address}: plays here now");
+                            offer_back(&client, &address, &stolen);
+                        }
+                        Err(why) => say("The device wasn't stolen", &why),
                     }
+                });
+            }
+            Action::Quick(id) => {
+                let client = Arc::clone(&self.client);
+                thread::spawn(move || match client.run_quick(&id) {
+                    Ok(to) => info!("quick switch {id}: to {to}"),
+                    Err(why) => say("The devices weren't moved", &why),
                 });
             }
             Action::TogglePlaying => {
@@ -460,16 +519,16 @@ impl App {
                 thread::spawn(move || {
                     let what = if playing.disabled { "on" } else { "off" };
                     match client.set_plays(&playing.server, playing.disabled) {
-                        Ok(()) => {
+                        Ok(moved) => {
                             info!("playing on this PC: {what}");
                             let _ = proxy.send_event(UserEvent::State(client.fetch()));
+                            if playing.disabled && !moved.is_empty() {
+                                offer_return(&client, &playing.server, &moved);
+                            }
                         }
                         Err(why) => {
                             warn!("couldn't turn playing on this PC {what}: {why}");
-                            let title = format!("Playing on this PC wasn't turned {what}");
-                            if let Err(e) = platform::show_notification(&title, &why) {
-                                warn!("couldn't show a notification: {e}");
-                            }
+                            say(&format!("Playing on this PC wasn't turned {what}"), &why);
                         }
                     }
                 });

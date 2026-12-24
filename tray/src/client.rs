@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use log::debug;
+use serde_json::{Value, json};
 
 use crate::notify::{Detail, STATE_PATH};
 use crate::settings::TraySettings;
@@ -47,9 +48,16 @@ struct AutostartGeneral {
     autostart: bool,
 }
 
-#[derive(Debug, serde::Serialize)]
-struct PlaysBody {
-    on: bool,
+#[derive(Debug, serde::Deserialize)]
+struct PlaysReply {
+    /// From a service since 0.9.0.
+    #[serde(default)]
+    moved: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct QuickReply {
+    to: String,
 }
 
 // =============================================================================
@@ -212,17 +220,52 @@ impl Client {
             .map_err(|e| e.to_string())
     }
 
-    /// Has devices play on `server` (this PC, by its id), or not.
+    /// Has devices play on `server` (this PC, by its id), or not. Answers
+    /// the names of what could play there again.
     ///
     /// # Errors
     /// Why not, in the service's words where it gave any.
-    pub fn set_plays(&self, server: &str, on: bool) -> Result<(), String> {
+    pub fn set_plays(&self, server: &str, on: bool) -> Result<Vec<String>, String> {
         let path = format!("/api/v1/computers/{server}/plays");
-        self.post(&path, Some(&PlaysBody { on })).map(|_| ())
+        self.post(&path, Some(&json!({ "on": on })))?
+            .read_json::<PlaysReply>()
+            .map(|r| r.moved)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Has what moved away from `server` play there again, or stay (`yes`
+    /// false: it isn't offered any more).
+    ///
+    /// # Errors
+    /// Why not, in the service's words where it gave any.
+    pub fn bring_back(&self, server: &str, yes: bool) -> Result<(), String> {
+        let path = format!("/api/v1/computers/{server}/bring-back");
+        self.post(&path, Some(&json!({ "yes": yes }))).map(|_| ())
+    }
+
+    /// Undoes [`Self::steal`].
+    ///
+    /// # Errors
+    /// Why not, in the service's words where it gave any.
+    pub fn give_back(&self, address: &str) -> Result<(), String> {
+        self.post(&format!("/api/v1/devices/{address}/give-back"), None)
+            .map(|_| ())
+    }
+
+    /// Runs the quick switch `id`; the name of the computer it moved its
+    /// devices to.
+    ///
+    /// # Errors
+    /// Why not, in the service's words where it gave any.
+    pub fn run_quick(&self, id: &str) -> Result<String, String> {
+        self.post(&format!("/api/v1/quick-switches/{id}/run"), None)?
+            .read_json::<QuickReply>()
+            .map(|r| r.to)
+            .map_err(|e| e.to_string())
     }
 
     /// Posts `body` to `path`, and answers the reply's body.
-    fn post(&self, path: &str, body: Option<&PlaysBody>) -> Result<ureq::Body, String> {
+    fn post(&self, path: &str, body: Option<&Value>) -> Result<ureq::Body, String> {
         let gone = || "The Blueteeth service isn't answering".to_owned();
         let (url, token) = self.url(path).ok_or_else(gone)?;
         let request = self

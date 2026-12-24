@@ -123,6 +123,18 @@ function localRows(o, p) {
   ];
 }
 
+// Under "Who may sign in": an empty list lets nobody in, and the account last turned away can be added.
+function whoNote(kind, o, p) {
+  const last = store.state?.lan?.not_let_in;
+  const account = last && last.with === kind && !(o.allowed || []).some((a) => a.toLowerCase() === last.account.toLowerCase()) ? last.account : null;
+  const empty = o.on && !(o.allowed || []).length;
+  if (!empty && !account) return null;
+  return h('div', { class: 'stack6' },
+    empty ? notice('Nobody can sign in this way yet, because this list is empty.' + (account ? '' : ' Try to sign in once: your account can then be added here with a click.'), 'warn') : null,
+    account ? h('p', { class: 'sm nomar' }, account + ' tried to sign in and was turned away. ',
+      h('button', { type: 'button', class: 'act', onclick: () => p({ allowed: (o.allowed || []).concat(account) }) }, 'Add ' + account)) : null);
+}
+
 function accessRows(o, p) {
   const url = (store.state?.lan?.urls || [])[0];
   const back = url ? url.replace(/\/+$/, '') + '/api/v1/lan/oidc/back' : 'https://<this PC’s name>:47801/api/v1/lan/oidc/back';
@@ -137,7 +149,7 @@ function accessRows(o, p) {
     text('issuer', 'o-iss', 'Issuer', 'From the provider, an https:// address such as https://auth.example.com/application/o/blueteeth/.', (x) => x === '' || /^https:\/\/\S+$/.test(x), 'Start with https://.'),
     text('client_id', 'o-cid', 'Client id', 'From the provider.', (x) => x.length <= 200, 'Too long.'),
     row({ label: 'Who may sign in', forId: 'o-allow', hint: 'Accounts (e-mail or user name) and groups as group:name, separated by commas. Nobody else gets in; empty lets nobody in.',
-      control: field({ id: 'o-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }) }),
+      control: h('div', { class: 'stack6' }, field({ id: 'o-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }), whoNote('oidc', o, p)) }),
   ];
 }
 
@@ -167,7 +179,7 @@ function ldapRows(o, p) {
     text('search_base', 'l-base', 'Where users are', 'Only for {user}@domain with groups below: where to look the user up, such as dc=example,dc=com.', () => true, ''),
     text('ca_file', 'l-ca', 'CA file', 'A PEM file of the CA that signed the directory’s certificate, on each server. Empty: the system’s trusted certificates.', () => true, ''),
     row({ label: 'Who may sign in', forId: 'l-allow', hint: 'User names and groups as group:name (its common name or its whole DN, read from memberOf), separated by commas. Nobody else gets in; empty lets nobody in.',
-      control: field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: splitNames(v) }) }) }),
+      control: h('div', { class: 'stack6' }, field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: splitNames(v) }) }), whoNote('ldap', o, p)) }),
   ];
 }
 

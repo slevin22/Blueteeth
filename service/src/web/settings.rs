@@ -627,6 +627,21 @@ pub struct Config {
     /// Rooms were made from the nodes' names (`super::places`): never again.
     #[serde(skip_serializing_if = "is_false")]
     pub rooms_made: bool,
+    /// What played on a server when it was set to play no devices, by its
+    /// id: offered back when it plays devices again.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved_away: BTreeMap<String, MovedAway>,
+}
+
+/// What stopped playing on a server that plays no devices any more.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MovedAway {
+    /// The devices set to play there, by address.
+    pub devices: Vec<String>,
+    /// Where devices without a computer of their own play instead (a
+    /// server's id), if they played there; else empty.
+    pub default_to: String,
 }
 
 /// When a change takes effect, as the window says it.
@@ -1240,6 +1255,7 @@ impl Config {
             changed |= switch.computers.len() != before;
         }
         changed |= self.server_rooms.remove(id).is_some();
+        changed |= self.moved_away.remove(id).is_some();
         for room in self.rooms.values_mut().filter(|r| r.pc == id) {
             room.pc.clear();
             changed = true;
@@ -1252,14 +1268,44 @@ impl Config {
     /// `computer` plays no devices from now on: those set to play there
     /// follow the default, and a default that was it is `instead`. Both as
     /// settings name them.
-    pub fn stop_playing_on(&mut self, computer: &str, instead: &str) {
+    /// What it changed: [`Self::play_again_on`] undoes it.
+    pub fn stop_playing_on(&mut self, computer: &str, instead: &str) -> MovedAway {
+        let mut moved = MovedAway::default();
         if self.settings.computers.default == computer {
             instead.clone_into(&mut self.settings.computers.default);
+            instead.clone_into(&mut moved.default_to);
         }
-        for settings in self.devices.values_mut() {
+        for (address, settings) in &mut self.devices {
             if settings.computer == computer {
                 settings.computer = crate::computers::DEFAULT.into();
+                moved.devices.push(address.clone());
             }
+        }
+        moved
+    }
+
+    /// Whether the device at `address` still follows the default, where
+    /// [`Self::stop_playing_on`] left it.
+    #[must_use]
+    pub fn still_away(&self, address: &str) -> bool {
+        self.devices
+            .get(address)
+            .is_some_and(|d| d.computer == crate::computers::DEFAULT)
+    }
+
+    /// Has what `moved` away from `computer` play there again, but for
+    /// what was set otherwise since. `default_now`: the server's id the
+    /// default stands for.
+    pub fn play_again_on(&mut self, computer: &str, moved: &MovedAway, default_now: &str) {
+        for address in &moved.devices {
+            if self.still_away(address) {
+                if let Some(settings) = self.devices.get_mut(address) {
+                    computer.clone_into(&mut settings.computer);
+                }
+            }
+        }
+        if !moved.default_to.is_empty() && moved.default_to == default_now {
+            computer.clone_into(&mut self.settings.computers.default);
         }
     }
 }
@@ -2402,5 +2448,37 @@ mod tests {
             "handoff and one device's: {text}"
         );
         assert_eq!(Config::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn what_moved_away_comes_back_unless_it_was_set_otherwise_since() {
+        const DESK: &str = "RC00000000000002";
+        const HERE: &str = "RC00000000000001";
+        let mut config = Config::default();
+        let at = |computer: &str| DeviceSettings {
+            computer: computer.into(),
+            ..DeviceSettings::default()
+        };
+        config.settings.computers.default = DESK.into();
+        config.devices.insert("A".into(), at(DESK));
+        config.devices.insert("B".into(), at(DESK));
+        config.devices.insert("C".into(), at("this"));
+        let moved = config.stop_playing_on(DESK, "this");
+        assert_eq!(moved.devices, ["A", "B"]);
+        assert_eq!(moved.default_to, "this");
+        // B was set by hand meanwhile.
+        config.devices.insert("B".into(), at(HERE));
+        let moved = MovedAway {
+            default_to: HERE.into(),
+            ..moved
+        };
+        let mut other_default = config.clone();
+        config.play_again_on(DESK, &moved, HERE);
+        assert_eq!(config.settings.computers.default, DESK);
+        assert_eq!(config.devices["A"].computer, DESK);
+        assert_eq!(config.devices["B"].computer, HERE);
+        assert_eq!(config.devices["C"].computer, "this");
+        other_default.play_again_on(DESK, &moved, "RC00000000000003");
+        assert_eq!(other_default.settings.computers.default, "this");
     }
 }
