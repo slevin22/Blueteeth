@@ -395,6 +395,13 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   every other member (asks the new server for a join code per member and hands it over), so
   every pair links with its own key. A server introduced this way keeps its settings (it
   already has the cluster's).
+- **Missing links:** a member that was off or out of reach just then has no link with the new one:
+  each shows the other as not linked, and not the nodes it holds. From 0.6.4 every server's status
+  says whom it links with (`links`: id → whether the link is up), and a server connected to both of
+  such a pair introduces them again (`service/src/computers/mend.rs`): after a minute, then twice as
+  long after each try, up to 30 minutes. Of several that could, the first by id does it, and the two
+  take turns at connecting to the other, in case a firewall lets only one through. One of the pair
+  and the one introducing them need 0.6.4. A join code you opened is never replaced by this.
 - **Removing** marks the member removed and disables its slot; every member drops its links and
   keys when it sees that. **New keys** (from any member's window): the server makes a new slot
   signing key and moves to a free slot (an empty one, else a disabled one; or refills its own);

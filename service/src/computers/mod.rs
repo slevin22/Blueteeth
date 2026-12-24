@@ -50,6 +50,7 @@ use crate::web::settings::Config;
 pub mod cluster;
 pub mod join;
 pub mod last_seen;
+mod mend;
 pub mod names;
 pub mod pause;
 pub mod peer;

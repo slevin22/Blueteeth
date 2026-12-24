@@ -69,6 +69,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::last_seen::{self, Last, Via};
+use super::mend::{self, Mending};
 use super::pause::{self, Pauses};
 use super::shared_slot::{self, SharedSlot, SHARED_SLOT};
 use super::{is_computer_id, lock, Computers, JoinCode, LinkState, Out};
@@ -439,6 +440,12 @@ pub(crate) struct State {
     /// Introductions waiting for a join code: by the new member it's asked
     /// of and the member it's for.
     codes: HashMap<(String, String), mpsc::Sender<(String, u16)>>,
+    /// Pairs of other servers without a link, whether one is being
+    /// introduced now, and how long a new one waits (`None`:
+    /// [`mend::MEND_AFTER`]).
+    mending: Mending,
+    introducing: bool,
+    mend_after: Option<Duration>,
     /// Fills asked for: (node, slot, what it reported) and when.
     asked: HashMap<(String, u8, [u8; 8], [u8; 8]), Instant>,
     /// The nodes that reported their slots since the service started, and
@@ -745,6 +752,16 @@ impl Computers {
         status["version"] = json!(pause::VERSION);
         status["oldest"] = json!(pause::OLDEST);
         status["paused"] = self.pauses().say();
+        status["links"] = {
+            let inner = self.inner();
+            let up = |peer: &super::Peer| json!(peer.state == LinkState::Connected);
+            inner
+                .joined
+                .iter()
+                .map(|(id, peer)| (id.clone(), up(peer)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
         let parts = request(&status);
         for id in ids {
             self.send_to(&id, parts.clone());
@@ -1036,6 +1053,7 @@ impl Computers {
                 self.remove(&member.id);
             }
         }
+        self.mend_links();
         let own = all.get(&own_id);
         if own.is_some_and(|m| m.removed) {
             let mut cluster = lock(&self.cluster);
@@ -1783,53 +1801,110 @@ impl Computers {
             .filter(|m| !m.removed && m.id != own_id && m.id != new_id)
             .map(|m| m.id)
             .collect();
-        if !others.is_empty() && !self.wait_connected(new_id) {
-            warn!("cluster: {new_name} didn't connect; introduce it to the others by hand");
-            return;
-        }
         for other in others {
-            if !self.wait_connected(&other) {
-                warn!("cluster: {other} isn't connected; introduce {new_name} to it by hand");
-                continue;
+            self.introduce_to(new_id, new_name, address, &other);
+        }
+    }
+
+    /// Introduces member `new_id`, at `address`, to `other`, which then
+    /// connects to it. What fails is tried again later
+    /// ([`Computers::mend_links`]).
+    fn introduce_to(&self, new_id: &str, new_name: &str, address: SocketAddr, other: &str) {
+        for id in [new_id, other] {
+            if !self.wait_connected(id) {
+                warn!("cluster: {id} isn't connected; introducing {new_name} to {other} later");
+                return;
             }
-            let mut code = None;
-            let waiting = (new_id.to_owned(), other.clone());
-            for _ in 0..10 {
-                let (tx, rx) = mpsc::channel();
-                lock(&self.cluster).codes.insert(waiting.clone(), tx);
-                if !self.send_to(new_id, request(&json!({"t": "code_for", "for": other}))) {
+        }
+        let mut code = None;
+        let waiting = (new_id.to_owned(), other.to_owned());
+        for _ in 0..10 {
+            let (tx, rx) = mpsc::channel();
+            lock(&self.cluster).codes.insert(waiting.clone(), tx);
+            if !self.send_to(new_id, request(&json!({"t": "code_for", "for": other}))) {
+                break;
+            }
+            match rx.recv_timeout(CODE_WAIT) {
+                Ok(answer) if !answer.0.is_empty() => {
+                    code = Some(answer);
                     break;
                 }
-                match rx.recv_timeout(CODE_WAIT) {
-                    Ok(answer) if !answer.0.is_empty() => {
-                        code = Some(answer);
-                        break;
-                    }
-                    // Busy with another member's code: try again soon.
-                    Ok(_) => thread::sleep(Duration::from_secs(2)),
-                    Err(_) => break,
-                }
-            }
-            lock(&self.cluster).codes.remove(&waiting);
-            let Some((code, port)) = code else {
-                warn!("cluster: couldn't introduce {new_name} to {other}; join them by hand");
-                continue;
-            };
-            let address =
-                SocketAddr::new(address.ip(), if port == 0 { address.port() } else { port });
-            let sent = self.send_to(
-                &other,
-                request(&json!({
-                    "t": "introduce", "id": new_id, "name": new_name,
-                    "address": address.to_string(), "code": code,
-                })),
-            );
-            if sent {
-                info!("cluster: introducing {new_name} to {other}");
-                // The code is used once; let it be used before the next.
-                thread::sleep(Duration::from_secs(3));
+                // Busy with another member's code: try again soon.
+                Ok(_) => thread::sleep(Duration::from_secs(2)),
+                Err(_) => break,
             }
         }
+        lock(&self.cluster).codes.remove(&waiting);
+        let Some((code, port)) = code else {
+            warn!("cluster: {new_name} gave no code to introduce it to {other} with; later");
+            return;
+        };
+        let address = SocketAddr::new(address.ip(), if port == 0 { address.port() } else { port });
+        let sent = self.send_to(
+            other,
+            request(&json!({
+                "t": "introduce", "id": new_id, "name": new_name,
+                "address": address.to_string(), "code": code,
+            })),
+        );
+        if sent {
+            info!("cluster: introducing {new_name} to {other}");
+            // The code is used once; let it be used before the next.
+            thread::sleep(Duration::from_secs(3));
+        }
+    }
+
+    /// Introduces two other servers that have no link with each other, if a
+    /// try is due ([`mend`]): one at a time, in the background.
+    fn mend_links(self: &Arc<Self>) {
+        let own_id = self.own_id();
+        let connected: BTreeMap<String, (String, SocketAddr)> = self
+            .inner()
+            .joined
+            .iter()
+            .filter(|(_, peer)| peer.state == LinkState::Connected)
+            .map(|(id, peer)| (id.clone(), (peer.name.clone(), peer.address)))
+            .collect();
+        let servers: BTreeMap<String, mend::Links> = self
+            .fresh_status()
+            .into_iter()
+            .filter(|(id, _)| connected.contains_key(id) && self.current_member(id).is_some())
+            .map(|(id, status)| (id, mend::links_in(&status)))
+            .collect();
+        let pairs = mend::unlinked(&own_id, &servers);
+        let (pair, number) = {
+            let mut cluster = lock(&self.cluster);
+            if cluster.introducing {
+                return;
+            }
+            let after = cluster.mend_after.unwrap_or(mend::MEND_AFTER);
+            let Some(due) = cluster.mending.next(&pairs, after, Instant::now()) else {
+                return;
+            };
+            cluster.introducing = true;
+            due
+        };
+        let (told, new_id) = pair.turn(number);
+        let (told, new_id) = (told.to_owned(), new_id.to_owned());
+        let (name, address) = connected[&new_id].clone();
+        info!("cluster: {told} has no link with {name} ({new_id}); introducing them again");
+        let hub = self.clone();
+        let spawned = thread::Builder::new()
+            .name("introductions".into())
+            .spawn(move || {
+                hub.introduce_to(&new_id, &name, address, &told);
+                lock(&hub.cluster).introducing = false;
+            });
+        if let Err(e) = spawned {
+            lock(&self.cluster).introducing = false;
+            warn!("cluster: can't start introductions: {e}");
+        }
+    }
+
+    /// How long two servers are seen without a link before they are
+    /// introduced again (for tests).
+    pub fn set_mend_after(&self, after: Duration) {
+        lock(&self.cluster).mend_after = Some(after);
     }
 
     /// A node this computer holds reported its slots: what to send it now
@@ -2088,7 +2163,11 @@ impl Computers {
                     warn!("cluster: {from} asked for a code for {for_id}, which isn't a member; refused");
                     return Vec::new();
                 }
-                let busy = !known || lock(&self.desk).open_for(Instant::now()).is_some();
+                // A code left from an introduction of the same member that
+                // failed doesn't hold up the next; any other does.
+                let open = lock(&self.desk).open_for(Instant::now()).is_some();
+                let left = lock(&self.intro_for).as_deref() == Some(for_id);
+                let busy = !known || (open && !left);
                 let answer = if busy {
                     json!({"t": "busy", "for": text("for")})
                 } else {

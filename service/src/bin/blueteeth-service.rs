@@ -5183,6 +5183,45 @@ mod tests {
     }
 
     #[test]
+    fn servers_that_missed_their_introduction_are_linked_later() {
+        let main = Computer::new("mend-main", false);
+        let desk = Computer::new("mend-desk", false);
+        let den = Computer::new("mend-den", false);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        for joining in [&desk, &den] {
+            let (code, _) = hub(&main).open_code().unwrap();
+            hub(joining)
+                .join(main.listener.local_addr(), &code)
+                .unwrap();
+        }
+        let ((desk_id, _), (den_id, _)) = (hub(&desk).this(), hub(&den).this());
+        let linked = || {
+            desk.keys.computer_key(&den_id).unwrap().is_some()
+                && den.keys.computer_key(&desk_id).unwrap().is_some()
+        };
+        let member = |on: &Computer, id: &str| {
+            hub(on)
+                .members()
+                .get(id)
+                .is_some_and(|m| !m.removed && m.slot.is_some())
+        };
+        wait_until("all three linked", || {
+            linked() && member(&desk, &den_id) && member(&den, &desk_id)
+        });
+
+        // As if that introduction had failed: both are members, without a link.
+        hub(&desk).remove(&den_id);
+        hub(&den).remove(&desk_id);
+        assert!(!linked());
+        hub(&main).set_mend_after(Duration::from_millis(500));
+        wait_until("linked again, through main", linked);
+        assert!(member(&desk, &den_id) && member(&den, &desk_id));
+        for c in [main, desk, den] {
+            c.close();
+        }
+    }
+
+    #[test]
     fn a_cluster_claims_slots_introduces_members_and_keeps_node_slots() {
         use blueteeth::computers::cluster::{fingerprint, SlotUse};
         use blueteeth::tunnel::message::{SlotInfo, SLOT_COUNT};
