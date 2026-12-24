@@ -32,6 +32,8 @@ enum {
     // given up and started again: the driver can sit in "joining" for ever,
     // seen after an update restart (0.11.1), and only failures were retried.
     WIFI_JOIN_TIMEOUT_MS = 30000,
+    // Looking for the strongest access point usually takes 2 or 3 s.
+    WIFI_FIND_TIMEOUT_MS = 8000,
     // Wi-Fi setup from the BOOTSEL button is offered once the stored network
     // hasn't been joined for this long (or there's none).
     WIFI_SETUP_AFTER_MS = 3 * 60 * 1000,
@@ -65,6 +67,13 @@ static int  wifi_auth_first; // the mode that last worked (index)
 static bool wifi_auth_loaded;
 static btstack_timer_source_t wifi_timer;
 static bool                   wifi_scanning;
+// Before joining, a scan finds the strongest access point of the network: the
+// radio joins any of them, given only the name.
+static bool                   wifi_finding;
+static bool                   wifi_by_name; // the last try with an access point failed: once without
+static uint8_t                wifi_ap[6];   // the strongest one found
+static int8_t                 wifi_ap_rssi; // 0: none found
+static uint8_t                wifi_ap_channel;
 static bool                   wifi_paused;  // the setup access point is on (node_page.c)
 static uint32_t               wifi_up_ms;   // when the link was last seen up (0: since boot)
 static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
@@ -132,8 +141,11 @@ static const char *wifi_status_text(int status)
     }
 }
 
-// Starts joining the stored network. The password is wiped from RAM after.
-static void wifi_join(void)
+static int wifi_on_scan_result(void *env, const cyw43_ev_scan_result_t *result);
+
+// Starts joining the stored network, at the access point found if there is
+// one. The password is wiped from RAM after.
+static void wifi_join_now(void)
 {
     wifi_network_t network;
     if (!wifi_store_load(&network)) {
@@ -152,15 +164,56 @@ static void wifi_join(void)
 
     memcpy(wifi_ssid, ssid, sizeof ssid);
     wifi_configured = true;
-    int result      = cyw43_arch_wifi_connect_async(ssid, network.password_length > 0 ? password : NULL, auth);
+    int result = cyw43_arch_wifi_connect_bssid_async(
+        ssid, wifi_ap_rssi != 0 ? wifi_ap : NULL, network.password_length > 0 ? password : NULL, auth);
     memset(password, 0, sizeof password);
     memset(&network, 0, sizeof network);
     wifi_join_started_ms = btstack_run_loop_get_time_ms();
     if (result != 0) {
         printf("[wifi] can't start joining \"%s\" (error %d)\n", wifi_ssid, result);
     } else {
-        printf("[wifi] joining \"%s\" (%s)\n", wifi_ssid, secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open");
+        printf("[wifi] joining \"%s\" (%s)", wifi_ssid,
+               secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open");
+        if (wifi_ap_rssi != 0) {
+            printf(", channel %u, %d dBm", wifi_ap_channel, wifi_ap_rssi);
+        }
+        printf("\n");
     }
+}
+
+// Joins the stored network: looks for its strongest access point first, or
+// joins at once if a scan can't start or the last access point refused.
+static void wifi_join(void)
+{
+    wifi_network_t network;
+    if (!wifi_store_load(&network)) {
+        wifi_configured = false;
+        return;
+    }
+    memcpy(wifi_ssid, network.ssid, network.ssid_length);
+    wifi_ssid[network.ssid_length] = '\0';
+    memset(&network, 0, sizeof network);
+    wifi_configured = true;
+    if (wifi_auth_try > 0) {
+        wifi_join_now(); // the next security mode, at the same access point
+        return;
+    }
+    wifi_ap_rssi    = 0;
+    wifi_ap_channel = 0;
+    bool find       = !wifi_by_name && !cyw43_wifi_scan_active(&cyw43_state);
+    wifi_by_name    = false;
+    if (find) {
+        cyw43_wifi_scan_options_t options;
+        memset(&options, 0, sizeof options);
+        wifi_seen_count = 0;
+        find            = cyw43_wifi_scan(&cyw43_state, &options, NULL, wifi_on_scan_result) == 0;
+    }
+    if (!find) {
+        wifi_join_now();
+        return;
+    }
+    wifi_finding         = true;
+    wifi_join_started_ms = btstack_run_loop_get_time_ms();
 }
 
 // Sorts the scan results, strongest first (few entries: insertion sort).
@@ -193,6 +246,13 @@ static int wifi_on_scan_result(void *env, const cyw43_ev_scan_result_t *result)
     // Some results carry no reading (0 or above): kept as 0, "unknown",
     // and replaced by any real (negative) reading for the same name.
     int8_t rssi = (int8_t)(result->rssi < -128 ? -128 : result->rssi >= 0 ? 0 : result->rssi);
+    if (wifi_finding && rssi != 0 && (wifi_ap_rssi == 0 || rssi > wifi_ap_rssi) &&
+        strlen(wifi_ssid) == result->ssid_len &&
+        memcmp(wifi_ssid, result->ssid, result->ssid_len) == 0) {
+        memcpy(wifi_ap, result->bssid, sizeof wifi_ap);
+        wifi_ap_rssi    = rssi;
+        wifi_ap_channel = (uint8_t)result->channel;
+    }
     for (int i = 0; i < wifi_seen_count; i++) {
         if (strlen(wifi_seen[i].ssid) == result->ssid_len &&
             memcmp(wifi_seen[i].ssid, result->ssid, result->ssid_len) == 0) {
@@ -225,7 +285,13 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         node_page_scan_done(true);
         wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // resume joining
     }
-    if (wifi_configured && !wifi_scanning && !wifi_paused) {
+    if (wifi_finding &&
+        (!cyw43_wifi_scan_active(&cyw43_state) ||
+         btstack_run_loop_get_time_ms() - wifi_join_started_ms >= WIFI_FIND_TIMEOUT_MS)) {
+        wifi_finding = false;
+        wifi_join_now();
+    }
+    if (wifi_configured && !wifi_scanning && !wifi_paused && !wifi_finding) {
         int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
         if (status == CYW43_LINK_UP) {
             wifi_up_ms = btstack_run_loop_get_time_ms();
@@ -245,6 +311,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             }
             if (status < 0) {
                 wifi_auth_try = 0; // after a pause, start over from the remembered mode
+                wifi_by_name  = wifi_ap_rssi != 0;
             }
             if (status == CYW43_LINK_UP) {
                 wifi_mode_store(wifi_auth_index(wifi_auth_try));
@@ -274,6 +341,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                    status == CYW43_LINK_JOIN ? "joining" : "waiting for an address",
                    WIFI_JOIN_TIMEOUT_MS / 1000);
             cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+            wifi_by_name = wifi_ap_rssi != 0;
             wifi_join(); // restarts the clock
         }
     rejoin:;
@@ -311,6 +379,8 @@ bool wifi_set(const char *ssid, const char *password)
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_auth_try    = 0;
+    wifi_finding     = false;
+    wifi_by_name     = false;
     wifi_mode_forget(); // a new network: start from WPA2 again
     wifi_join();
     tunnel_node_wifi_changed();
@@ -343,6 +413,7 @@ void wifi_forget(void)
     wifi_mode_forget();
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_configured  = false;
+    wifi_finding     = false;
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_ssid[0]     = '\0';
     tunnel_node_wifi_changed();
@@ -352,6 +423,11 @@ bool wifi_scan_start(void)
 {
     if (wifi_scanning) {
         return true; // already running; its results will come
+    }
+    if (wifi_finding && cyw43_wifi_scan_active(&cyw43_state)) {
+        wifi_finding  = false; // the same scan; joining starts again after it
+        wifi_scanning = true;
+        return true;
     }
     // A join that keeps failing would hold the radio; scanning needs it.
     if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
@@ -376,6 +452,7 @@ void wifi_pause(bool paused)
     }
     wifi_paused = paused;
     if (paused) {
+        wifi_finding = false;
         cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
         printf("[wifi] paused for Wi-Fi setup\n");
     } else {
@@ -417,9 +494,10 @@ void wifi_get_state(wifi_state_t *state)
         return;
     }
     int status         = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
-    state->link_status = (int8_t)status;
+    state->link_status = (int8_t)(wifi_finding ? CYW43_LINK_JOIN : status);
     memcpy(state->ssid, wifi_ssid, sizeof state->ssid);
     if (status == CYW43_LINK_UP) {
+        state->channel = wifi_ap_channel;
         int32_t rssi = 0;
         cyw43_wifi_get_rssi(&cyw43_state, &rssi);
         state->rssi = (int8_t)(rssi < -128 ? -128 : rssi > 0 ? 0 : rssi);

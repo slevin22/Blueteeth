@@ -83,3 +83,12 @@ second, and for 5 s after. The cost: another **LE** device waking near that node
 2, LE mice and keyboards) is noticed later, within a few seconds if it keeps calling. Classic devices
 (PlayStation, Switch) connect by paging and aren't affected. Looking for a device or pairing one uses
 the normal scan.
+
+## 6. Which access point a node joins
+
+Given only the network's name, both radios join any access point that has it, however weak. The same
+Pimoroni in one evening came back from a restart at -73 dBm rather than -50, and went from 3 to 6 gaps
+over 40 ms a second. So a node looks for the strongest access point first and joins that one: an ESP32
+from firmware 0.14.1, a Pico board from 0.14.7. That takes a Pico 2 or 3 s more. If the access point
+refuses it, a Pico tries once by name. A node chooses only when it joins: after moving one, unplug it
+and plug it back in. The Network page shows the channel, which tells most access points apart.

@@ -326,7 +326,7 @@ pub struct WifiStatus {
     /// The stored network's name.
     pub ssid: String,
     /// The access point's channel; 0 when unknown (firmware before 0.14.1,
-    /// and Pico boards).
+    /// Pico boards before 0.14.7, and a Pico that joined by name only).
     pub channel: u8,
 }
 
