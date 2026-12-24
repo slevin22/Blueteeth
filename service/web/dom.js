@@ -235,25 +235,31 @@ export function row({ label, forId, control, hint }) {
     hint ? h('span', { class: 'hint' }, hint) : null);
 }
 
+// For what is said a while after something was done: then hidden, but it keeps its room, so nothing moves.
+export const spent = (at) => (Date.now() - at < 8000 ? '' : ' spent');
+
+function savedText(st) {
+  if (st.applies === 'stored') return 'Saved · not used yet';
+  if (st.applies === 'service_restart') return 'Saved · applies on restart';
+  const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
+  return 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
+}
+
 // Nothing until something is changed (an "All saved" before any edit says nothing); idleText for a page
 // that needs to say something else, such as "Not available yet".
 export function savedBadge(store, key, idleText) {
   const st = store.saved[key];
   const idle = idleText ?? '';
-  let kind = 'ok', text = idle, mark = idle ? checkIcon() : null;
+  let kind = 'ok', text = idle, mark = idle ? checkIcon() : null, space = null;
   if (st && st.state === 'saving') { kind = 'busy'; text = 'Saving…'; mark = h('span', { class: 'spin', 'aria-hidden': 'true' }); }
   else if (st && st.state === 'error') { kind = 'bad'; text = "Couldn't save: " + st.msg; mark = triIcon(14); }
   else if (st && st.state === 'saved' && Date.now() - st.at < 8000) {
     mark = checkIcon();
-    if (st.applies === 'stored') text = 'Saved · not used yet';
-    else if (st.applies === 'service_restart') text = 'Saved · applies on restart';
-    else {
-      const when = { now: 'now', conn: 'next connect', restart: 'node restart' }[st.applies] || st.applies || 'now';
-      text = 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
-    }
+    text = savedText(st);
   }
-  else if (st && st.state === 'saved') { text = 'All saved'; mark = checkIcon(); }
-  return h('span', { class: 'saved ' + kind, role: 'status', 'aria-live': 'polite' }, mark, text);
+  else if (st && st.state === 'saved') { text = 'All saved'; mark = checkIcon(); space = savedText(st); }
+  // The shorter text comes by itself: it keeps the room of the longer one, so nothing around it moves.
+  return h('span', { class: 'saved ' + kind + (space ? ' settled' : ''), role: 'status', 'aria-live': 'polite', 'data-space': space }, h('span', { class: 'inl' }, mark, text));
 }
 
 export function mark(kind) { return h('span', { class: 'mark ' + kind, 'aria-hidden': 'true' }); }

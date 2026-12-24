@@ -1,7 +1,7 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // The Play page's Quick switches tab.
 import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick } from '../api.js';
-import { h, group, choose, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
+import { spent, h, group, choose, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
 
 const MAX = 16;
 export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
@@ -283,7 +283,7 @@ function card(st, q) {
         ? [h('p', { class: 'sm nomar' }, h('b', null, combo(q.buttons, mouse)), hold + ', on ' + pressedOn(st, q)),
           h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to the next of ' + toText(st, q) + '.')]
         : h('p', { class: 'sm bad nomar' }, 'Not complete, so it does nothing. Change it or remove it.'),
-      run?.state === 'saved' && Date.now() - run.at < 8000 ? h('p', { class: 'sm nomar', role: 'status' }, 'Moving to ' + run.to + '.') : null,
+      run?.state === 'saved' ? h('p', { class: 'sm nomar' + spent(run.at), role: 'status' }, 'Moving to ' + run.to + '.') : null,
       run?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, run.msg) : null),
     asking
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + q.name + '?' },

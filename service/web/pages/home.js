@@ -69,7 +69,7 @@ export default function home({ chip }) {
     h('ul', { class: 'facts' },
       store.live
         ? h('li', { class: 'muted' }, s('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, s('circle', { cx: 6, cy: 6, r: 5, fill: 'var(--live)' })), 'Service running')
-        : h('li', { class: 'warnt' }, triIcon(12), 'Not connected to the service'),
+        : h('li', { class: 'warnt' }, triIcon(12), 'Service offline'),
       h('li', { class: 'muted' }, plugged + ' of ' + boards.length + ' nodes'),
       btOff ? h('li', null, h('a', { class: 'offfact', href: '#/nodes' }, triIcon(12), btOff + (btOff === 1 ? ' node has' : ' nodes have') + ' Bluetooth off')) : null,
       paused ? h('li', null, h('a', { class: 'offfact', href: '#/network' }, triIcon(12), paused + (paused === 1 ? ' server is' : ' servers are') + ' paused')) : null,

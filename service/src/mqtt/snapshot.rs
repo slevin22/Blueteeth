@@ -261,9 +261,7 @@ impl Snapshot {
                     .unwrap_or_else(|| "Device".into());
                 let plays_on = connected.then(|| match d["plays_on"].as_str() {
                     None => computer.clone(),
-                    Some(_) => {
-                        text(&d["plays_on_name"]).unwrap_or_else(|| "another computer".into())
-                    }
+                    Some(_) => text(&d["plays_on_name"]).unwrap_or_else(|| "another PC".into()),
                 });
                 let settings = &d["settings"];
                 let player_choice = match settings["player"].as_str() {

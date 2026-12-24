@@ -256,11 +256,14 @@ function build() {
     // going would otherwise rebuild the page below it, and lose what is being typed there.
     const banners = h('div', { class: 'banners', 'data-key': 'banners' });
     main.prepend(banners);
+    // What comes and goes by itself shows over the page, so nobody loses their place while reading.
+    const over = h('div', { class: 'over', 'data-key': 'over' });
+    main.append(over);
     // An unknown device waiting for Allow or Refuse shows on every page.
     const ask = isClient() ? null : askBanner();
-    if (ask) banners.prepend(ask);
+    if (ask) over.prepend(ask);
     const auto = isClient() ? null : automationAsk();
-    if (auto) banners.prepend(auto);
+    if (auto) over.prepend(auto);
     // This PC paused: said on every page, since its changes stay here until it's resumed.
     const paused = pausedStrip();
     if (paused) banners.prepend(paused);
@@ -271,7 +274,7 @@ function build() {
     }
     if (!store.demo && !store.live && store.offlineSince) {
       holdEdits(main);
-      banners.prepend(offlineStrip());
+      over.prepend(offlineStrip());
     }
   }
   // A message page (signed out, can't start, can't reach the service) has nowhere else to go: no page bar.

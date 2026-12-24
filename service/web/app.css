@@ -36,6 +36,15 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 .main{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:12px}
 .banners{display:flex;flex-direction:column;gap:12px}
 .banners:empty{display:none}
+/* Over the page: what comes and goes by itself never moves what someone is reading. */
+.over{position:fixed;right:24px;bottom:24px;z-index:6;width:min(480px,calc(100vw - 48px));display:flex;flex-direction:column;gap:8px}
+.over:empty{display:none}
+.over>.notice{margin:0;border:1px solid var(--edge);box-shadow:0 8px 24px rgba(0,0,0,.35)}
+html{scrollbar-gutter:stable}
+body:has(.over:not(:empty)){padding-bottom:120px}
+/* What was said about something done a while ago: gone, but its room stays. */
+.spent{visibility:hidden}
+@media (max-width:640px){.over{right:12px;bottom:84px;width:calc(100vw - 24px)}}
 .main>.grow{flex:1 1 auto}
 .main>.grow2,.col>.grow2{flex:1 1 auto}
 .row{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch}
@@ -133,6 +142,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .check{display:flex;align-items:center;gap:10px}
 .saved{display:inline-flex;align-items:center;gap:6px;font-size:12px}
 .saved.ok{color:var(--ok)}.saved.busy{color:var(--muted)}.saved.bad{color:var(--failed)}
+.saved.settled{display:inline-grid;align-items:center}
+.saved.settled>.inl,.saved.settled::after{grid-area:1/1}
+.saved.settled::after{content:attr(data-space);padding-left:20px;visibility:hidden}
 .spin{width:10px;height:10px;border-radius:50%;border:2px solid var(--edge);border-top-color:var(--live);display:inline-block}
 .notice{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:10px;background:var(--raised);font-size:13px;margin:6px 0 12px}
 .notice.warn svg{color:var(--changed);flex:none;margin-top:3px}

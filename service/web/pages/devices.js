@@ -3,7 +3,7 @@ import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
-import { batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
+import { spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -307,14 +307,14 @@ const BT_PHASE = {
 function reconnectStatus(d) {
   const rc = store.saved['reconnect:' + d.address];
   const rb = store.saved['reconnect-bluetooth:' + d.address];
-  const line = (text, bad) => h('p', { class: 'sm nomar ' + (bad ? 'bad' : 'muted'), role: bad ? 'alert' : 'status' }, text);
+  const line = (text, bad, at) => h('p', { class: 'sm nomar ' + (bad ? 'bad' : 'muted') + (at ? spent(at) : ''), role: bad ? 'alert' : 'status' }, text);
   const out = [];
   const db = store.saved['disconnect-bluetooth:' + d.address];
   if (db && db.state === 'error') out.push(line("Couldn't disconnect: " + db.msg, true));
-  else if (db && db.state === 'saved' && Date.now() - db.at < 8000) out.push(line('Disconnected. Wake it to connect again.'));
+  else if (db && db.state === 'saved') out.push(line('Disconnected. Wake it to connect again.', false, db.at));
   if (rc && rc.state === 'saving') out.push(line('Replugging…'));
   else if (rc && rc.state === 'error') out.push(line("Couldn't replug: " + rc.msg, true));
-  else if (rc && rc.state === 'saved' && Date.now() - rc.at < 8000) out.push(line('Plugged back in.'));
+  else if (rc && rc.state === 'saved') out.push(line('Plugged back in.', false, rc.at));
   if (rb && rb.state === 'saving') out.push(line('Reconnecting…'));
   else if (rb && rb.state === 'error') out.push(line("Couldn't reconnect Bluetooth: " + rb.msg, true));
   else if (BT_PHASE[d.bluetooth_reconnect]) out.push(line(BT_PHASE[d.bluetooth_reconnect], d.bluetooth_reconnect === 'away'));

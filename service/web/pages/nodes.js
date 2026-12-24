@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode } from '../api.js';
-import { h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote } from '../dom.js';
+import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -546,7 +546,7 @@ function settingsSection(st, n, f) {
   const askRestart = ui.restartAsk === n.serial;
   let actMsg = null;
   if (act && act.state === 'error') actMsg = h('p', { class: 'sm bad', role: 'alert' }, act.msg);
-  else if (act && act.state === 'saved' && Date.now() - act.at < 8000) actMsg = h('p', { class: 'sm muted', role: 'status' }, act.what === 'restart' ? 'Restarting… Its devices drop for a few seconds.' : 'Blinking for 10 seconds.');
+  else if (act && act.state === 'saved') actMsg = h('p', { class: 'sm muted' + spent(act.at), role: 'status' }, act.what === 'restart' ? 'Restarting… Its devices drop for a few seconds.' : 'Blinking for 10 seconds.');
   const drops = n.devices > 0 ? ' Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds.' : '';
   return h('div', { class: 'cols' },
     h('div', { class: 'colc stackg' },
