@@ -38,3 +38,21 @@ showing node names.
 Home; Devices (with Pair); Play (Players, Quick switches, Automations); Nodes (Nodes, Firmware); Diagnose (What
 happened, Test, Signal, Log); Network; Settings; Guide. A client has Home, Devices, Diagnose, Network and Guide.
 Old links open the matching tab.
+
+## Connecting through a chosen node
+
+On Home, drag a device onto a node, or click the device and pick one under **Connect through**. A device that's
+connected is dropped from the node it's on, and the controller stays plugged in for games meanwhile (the
+grace period). If it switches off instead of coming back, press its home button, or a key. A sleeping one
+connects there the next time it's woken, within 90 seconds.
+
+- **Bluetooth LE** devices (Xbox controllers, most keyboards and mice) are connected by the node Blueteeth
+  picks, so they go straight to it once it hears them. If only other nodes hear one for 4 seconds, it connects
+  through one of those, and Home says it didn't reach the node.
+- **Classic** devices (PlayStation and Switch controllers) call every node at once and the first to answer
+  gets them. When that's the wrong one, it's dropped again, at most twice.
+- It holds for this once. Later, the usual rules decide ([room-choosing.md](room-choosing.md)), and the node
+  it used last has an advantage there.
+- It needs node firmware 0.11.1 or later on the node it leaves.
+
+`POST /api/v1/devices/<address>/node` `{"node": serial}` (`service/src/web/through.rs`).

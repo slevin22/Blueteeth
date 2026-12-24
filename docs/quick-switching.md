@@ -6,7 +6,7 @@ two or more PCs in a [cluster](clustering.md).
 
 ## Set one up
 
-1. In the window of any server, open **Devices → Quick switching → Add a quick switch**.
+1. In the window of any server, open **Play → Quick switches → Add a quick switch**.
 2. **Pressed on**: the device with the buttons, or **Any of a kind**: every controller, keyboard or mouse, a
    console's controllers, one model, or one maker's devices. Untick the ones to leave out.
 3. **Set the buttons**: press up to 4 together on it, then let go.
@@ -15,9 +15,22 @@ two or more PCs in a [cluster](clustering.md).
    kind**, every device of a type, console, model or maker goes, less those you untick. With **Any of a kind**
    above, the usual choice is **The one pressed on**: the same buttons work on each device, and each moves
    only itself.
-6. **To the next of**: every PC, by name, or the ones you tick, in that order.
+6. **To the next of**: every PC, by name; the **PCs in a room**, by name: the room the device is in (its
+   node's), or one you choose; or the ones you tick, in that order.
 
 **Switch now** does what the buttons do, to try it.
+
+## The pop-up
+
+A quick switch shows a small list of the PCs it goes through, with the one the devices went to lit, for two
+seconds. Press again while it shows and the next one lights up. Under **Play → Quick switches → Pop-up**
+choose where it shows: every PC that plays devices (the default), the PC they leave and the one they go to,
+only one of those, only PCs you choose, or none. Also choose the corner.
+
+It's drawn by the tray icon, so only on PCs where that runs. It takes no focus, clicks go through it, and it
+never appears in the taskbar, so it doesn't pull a game out of full screen. A game in **exclusive** full
+screen draws over it: you don't see it, and the game isn't disturbed. On Linux with Wayland and no X11, it's
+an ordinary notification.
 
 ## Good to know
 
@@ -55,7 +68,8 @@ Anyone who may change devices in the window can do this, including a phone signe
 ## How it works
 
 - **Settings** (`config.toml` `[quick_switches.<id>]`, shared in the cluster one field at a time):
-  `name`, `devices`, `device`, `buttons`, `hold_ms` (0–5000), `computers` (ids; empty: all). At most 16,
+  `name`, `devices`, `device`, `buttons`, `hold_ms` (0–5000), `computers` (ids; empty: all), or `room` in
+  place of `computers` (a room's id, or `here`; servers before 0.9.0 take it for all). At most 16,
   each with up to 8 devices, 4 buttons and 16 PCs. In place of `device`, `device_match` says a kind, and
   `device_except` which devices not; `devices_match` and `devices_except` do the same for `devices`. With
   neither `devices` nor `devices_match`, the device pressed on moves. A kind (`service/src/traits.rs`) is
@@ -72,5 +86,8 @@ Anyone who may change devices in the window can do this, including a phone signe
   for a quick switch there is, and only if its device plays on the PC that asks.
 - **Letting go:** before a device is unplugged, its virtual device sends its neutral report. A keyboard
   or mouse passed through as it is gets all zeros, for each report with only keys, buttons and movement.
+- **The pop-up** (`service/src/web/popup.rs`, `tray/src/popup.rs`): the server that moved the devices tells the
+  others at once, and each tray waits on `GET /api/v1/popup?after=<n>`, which answers as soon as there is
+  one. Settings: `quick_popup` (`show_on`, `computers`, `corner`).
 - **API:** `POST /api/v1/quick-switches`, `PATCH` and `DELETE /api/v1/quick-switches/<id>`, `POST …/<id>/run`,
   and `POST /api/v1/devices/<address>/buttons` to listen. The state lists them as `quick_switches`.

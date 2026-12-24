@@ -2171,6 +2171,12 @@ fn run_session(
                     });
                     continue;
                 }
+                if !computer && options.shared.wished_elsewhere(node, &dev.address) {
+                    let _ = outputs.send(Message::DevDrop {
+                        address: dev.address,
+                    });
+                    continue;
+                }
                 lock_joycons(&options.joycons).connected(dev.address);
                 requests.forget(dev.dev);
                 if !computer {

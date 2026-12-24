@@ -857,6 +857,22 @@ export function createBackend() {
         setTimeout(() => { Object.assign(d, { connected: false, node: null, reports_per_s: 0 }); recompute(); }, 700);
         return { disconnecting: true };
       }
+      const cn = path.match(/^\/devices\/([^/]+)\/node$/);
+      if (cn && method === 'POST') {
+        const d = state.devices.find((x) => x.address === cn[1]);
+        const n = state.nodes.find((x) => x.serial === body.node);
+        if (!d || !n) throw err(404, "There's no such device or node");
+        const both = [d].concat(state.devices.filter((x) => x.address === d.pair_with && x.pair_with));
+        const wish = { node: n.serial, node_name: n.name, state: 'waiting' };
+        const awake = d.connected;
+        for (const x of both) x.wish = wish;
+        // Asleep, it waits for a press of its home button, which a demo has none of.
+        if (awake) {
+          setTimeout(() => { for (const x of both) Object.assign(x, { connected: false, node: null, reports_per_s: 0 }); recompute(); }, 700);
+          setTimeout(() => { for (const x of both) Object.assign(x, { connected: true, node: n.serial, wish: null, reports_per_s: 66 }); recompute(); }, 3500);
+        } else setTimeout(() => { for (const x of both) x.wish = { ...wish, state: 'missed' }; recompute(); }, 12000);
+        return { through: n.name, dropped: awake };
+      }
       const rc = path.match(/^\/devices\/([^/]+)\/(reconnect|reconnect-bluetooth)$/);
       if (rc && method === 'POST') {
         const d = state.devices.find((x) => x.address === rc[1]);

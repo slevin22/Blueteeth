@@ -50,6 +50,7 @@ use serde_json::{json, Value};
 
 use super::model::{address_text, Link};
 use super::settings::Roaming;
+use super::through::Wish;
 use super::Shared;
 use crate::hid_kind::{self, Choice as MoveChoice, Kind};
 use crate::tunnel::bonds::Address;
@@ -197,6 +198,8 @@ pub enum Why {
     },
     /// The first choice failed; this was next.
     Next,
+    /// The owner chose it for this once (`super::through`).
+    Asked,
 }
 
 /// The outcome of [`choose`].
@@ -280,6 +283,8 @@ struct DeviceRoom {
     choice: Option<Choice>,
     events: VecDeque<RoomEvent>,
     handoff_at: Option<Instant>,
+    /// The node it's to connect through next.
+    wish: Option<Wish>,
 }
 
 /// One node's room state.
@@ -597,16 +602,31 @@ impl Rooms {
             {
                 gave_up.push((*address, pending.node));
             }
-            let due = device.burst.as_ref().is_some_and(|b| {
-                now.saturating_duration_since(b.started) >= rules.window
-                    || views.iter().all(|(node, view)| {
-                        b.readings.contains_key(node)
-                            || view.bluetooth_off
-                            || view.full
-                            || !nodes.get(node).is_some_and(|n| n.capable)
-                            || device.refused.get(node).is_some_and(|until| *until > now)
-                    })
-            });
+            // A node wished for takes it as soon as it hears it.
+            let wished = device
+                .wish
+                .as_ref()
+                .filter(|w| w.waiting(now) && !device.refused.contains_key(&w.node))
+                .filter(|w| {
+                    let can = |v: &NodeView| !v.bluetooth_off && !v.full;
+                    views.get(&w.node).is_some_and(can)
+                        && device
+                            .burst
+                            .as_ref()
+                            .is_some_and(|b| b.readings.contains_key(&w.node))
+                })
+                .map(|w| w.node.clone());
+            let due = wished.is_some()
+                || device.burst.as_ref().is_some_and(|b| {
+                    now.saturating_duration_since(b.started) >= rules.window
+                        || views.iter().all(|(node, view)| {
+                            b.readings.contains_key(node)
+                                || view.bluetooth_off
+                                || view.full
+                                || !nodes.get(node).is_some_and(|n| n.capable)
+                                || device.refused.get(node).is_some_and(|until| *until > now)
+                        })
+                });
             if !due {
                 continue;
             }
@@ -614,6 +634,12 @@ impl Rooms {
                 continue;
             };
             device.refused.retain(|_, until| *until > now);
+            if wished.is_none() {
+                let wish = device.wish.as_mut().filter(|w| w.waiting(now));
+                if wish.is_some_and(|w| w.only_others(now)) {
+                    continue; // the wished node may hear its next adverts
+                }
+            }
             let heard: Vec<Heard> = burst
                 .readings
                 .iter()
@@ -639,12 +665,19 @@ impl Rooms {
                 })
                 .collect();
             let kind = rules.kinds.get(address).copied().unwrap_or(Kind::Unknown);
-            let decision = choose_preferring(
-                &heard,
-                device.last_node.as_deref(),
-                rules,
-                rules.wired.for_kind(kind),
-            );
+            let decision = match wished {
+                Some(node) => Decision {
+                    ranked: vec![node.clone()],
+                    node: Some(node),
+                    why: Why::Asked,
+                },
+                None => choose_preferring(
+                    &heard,
+                    device.last_node.as_deref(),
+                    rules,
+                    rules.wired.for_kind(kind),
+                ),
+            };
             if let Some(node) = &decision.node {
                 let unheard = views
                     .iter()
@@ -820,6 +853,31 @@ impl Rooms {
         }) {
             device.choice = None; // it came another way (Classic, or first come)
         }
+    }
+
+    /// The device is to connect through `node` next; `""`: no longer.
+    pub fn wish(&mut self, address: Address, node: &str, now: Instant) {
+        let device = self.devices.entry(address).or_default();
+        if node.is_empty() {
+            device.wish = None;
+            return;
+        }
+        device.refused.remove(node);
+        device.timeouts.remove(node);
+        device.burst = None;
+        device.wish = Some(Wish::new(node, now));
+    }
+
+    /// The device connected through `node`: whether it's to be dropped
+    /// again for another it was wished on; `None` without a wish.
+    pub fn wish_connected(&mut self, node: &str, address: &Address, now: Instant) -> Option<bool> {
+        let device = self.devices.get_mut(address)?;
+        let wish = device.wish.as_mut()?;
+        if wish.node == node {
+            device.wish = None;
+            return Some(false);
+        }
+        wish.waiting(now).then(|| wish.drop_again(now))
     }
 
     /// Whether the device was handed off in the last few seconds.
@@ -1058,6 +1116,7 @@ fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
             name(best)
         ),
         Why::Next => "the first choice failed; next best".into(),
+        Why::Asked => "you chose it".into(),
     }
 }
 
@@ -1260,6 +1319,9 @@ impl Shared {
                 }
             }
             "connected" => self.rooms().connected(&node, address, now),
+            // To every server: the owner chose a node for the device.
+            "wish" if node.is_empty() => self.rooms().wish(address, "", now),
+            "wish" => self.wish_made(&address_text(&address), &node),
             "weak" => self.rooms().link_weak(
                 &node,
                 address,
@@ -1740,6 +1802,11 @@ impl Shared {
                 let (room, events) = rooms.json(&address, now, &name);
                 device["room"] = room;
                 device["room_events"] = events;
+                let wish = rooms.devices.get(&address).and_then(|d| d.wish.as_ref());
+                let wish = wish.and_then(|w| Some((w, w.state(now)?)));
+                device["wish"] = wish.map_or(Value::Null, |(w, state)| {
+                    json!({"node": w.node, "node_name": name(&w.node), "state": state})
+                });
                 let kind = Kind::from_word(device["kind"].as_str().unwrap_or_default());
                 let choice = device["settings"]["handoff"]
                     .as_str()
@@ -2023,6 +2090,44 @@ mod tests {
         assert_eq!(room["unheard"].as_array().map(Vec::len), Some(1));
         assert_eq!(room["unheard"][0]["node"], "E");
         assert!(room["unheard"][0]["why"].is_string());
+    }
+
+    #[test]
+    fn a_node_chosen_by_hand_wins_and_others_wait_only_a_while() {
+        let mut rooms = Rooms::default();
+        for node in ["A", "B"] {
+            rooms.node_hello(node, [0, 11, 0]);
+        }
+        let views = views(&[("A", view(0)), ("B", view(0))]);
+        let rules = rules();
+        let t0 = Instant::now();
+        rooms.wish(PAD, "B", t0);
+        // A alone hears it: it's kept waiting.
+        assert!(rooms.advert("A", 0, PAD, -40, false, t0));
+        assert!(rooms.tick(t0 + rules.window, &rules, &views).is_empty());
+        // B hears it, far weaker, and takes it at once.
+        let t1 = t0 + Duration::from_secs(1);
+        rooms.advert("A", 0, PAD, -40, false, t1);
+        rooms.advert("B", 0, PAD, -80, false, t1);
+        let taken = rooms.tick(t1, &rules, &views);
+        assert_eq!(
+            (taken[0].node.as_deref(), &taken[0].why),
+            (Some("B"), &Why::Asked)
+        );
+        // It came through A all the same: dropped again, until that's enough.
+        assert_eq!(rooms.wish_connected("A", &PAD, t1), Some(true));
+        assert_eq!(rooms.wish_connected("B", &PAD, t1), Some(false));
+        assert_eq!(rooms.wish_connected("A", &PAD, t1), None, "met");
+
+        // Never heard by the wished node: through A after a while.
+        rooms.connected("B", PAD, t1);
+        rooms.wish(PAD, "B", t1);
+        rooms.advert("A", 0, PAD, -40, false, t1);
+        assert!(rooms.tick(t1 + rules.window, &rules, &views).is_empty());
+        let t2 = t1 + rules.window + crate::web::through::WISH_ELSEWHERE;
+        rooms.advert("A", 0, PAD, -40, false, t2);
+        let taken = rooms.tick(t2 + rules.window, &rules, &views);
+        assert_eq!(taken[0].node.as_deref(), Some("A"));
     }
 
     #[test]

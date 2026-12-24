@@ -269,6 +269,9 @@ pub enum Route {
     PlayHere(String),
     /// `POST /api/v1/devices/<address>/give-back`: undoes that.
     GiveBack(String),
+    /// `POST /api/v1/devices/<address>/node` `{"node"}`: connect it through
+    /// that node (`super::through`).
+    ConnectThrough(String),
     /// `POST /api/v1/devices/<address>/reconnect-bluetooth`: have its node
     /// drop the Bluetooth link so it connects again.
     ReconnectBluetooth(String),
@@ -1441,6 +1444,9 @@ impl Window {
             Route::RunQuickSwitch(id) => refusable(self.shared.run_quick_switch(&id), 200),
             Route::PlayHere(address) => refusable(self.shared.play_here(&address), 200),
             Route::GiveBack(address) => refusable(self.shared.give_back(&address), 200),
+            Route::ConnectThrough(address) => self.quick_edit(&request.body, |shared, body| {
+                shared.connect_through(&address, body)
+            }),
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
             }
@@ -2153,6 +2159,10 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["devices", address, "give-back"] => match parse_address(address) {
                 Some(address) => only("POST", Route::GiveBack(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "node"] => match parse_address(address) {
+                Some(address) => only("POST", Route::ConnectThrough(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "reconnect-bluetooth"] => match parse_address(address) {

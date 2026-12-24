@@ -87,6 +87,7 @@ pub mod rooms;
 pub mod serial_flash;
 pub mod settings;
 pub mod signal;
+pub mod through;
 pub mod time;
 pub mod token;
 pub mod tools;

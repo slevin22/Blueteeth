@@ -839,6 +839,16 @@ export async function dropForgotten(address) {
 }
 
 // ---------- device actions ----------
+// Connects a device through a node: drops it from the one it's on, and that one takes it next (service/src/web/through.rs).
+export async function connectThrough(address, node) {
+  const key = 'through:' + address;
+  setSaved(key, { state: 'saving' });
+  try {
+    await backend.send('POST', '/devices/' + address + '/node', { node });
+    setSaved(key, { state: 'saved', applies: 'now' });
+    await refreshState();
+  } catch (e) { setSaved(key, { state: 'error', msg: failed(e) }); }
+}
 // action: 'reconnect' (unplug and plug in again, in Windows) | 'disconnect-bluetooth' (the node drops the link and
 // nothing waits for it) | 'reconnect-bluetooth' (the node drops the link, tunnel
 // §16). The service answers 202 at once; a Bluetooth reconnect's progress is the device's `bluetooth_reconnect`.

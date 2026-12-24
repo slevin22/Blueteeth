@@ -1,7 +1,7 @@
 // Rooms on Home (docs/rooms.md): each holds its nodes, its PCs and the devices connected there. A device's card opens the
-// choice of the PC it plays on; it can also be dragged onto a PC. "Edit rooms" adds, renames, orders and removes rooms
+// choice of the PC it plays on and the node it connects through; it can also be dragged onto either. "Edit rooms" adds, renames, orders and removes rooms
 // and puts nodes and PCs in them; dragging one into another room does the same.
-import { store, emit, patchDevice, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode } from './api.js';
+import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode } from './api.js';
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
 import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, realNodes, isJoyCon, savedBadge, notice } from './dom.js';
 
@@ -22,6 +22,19 @@ export function playOn(st, d, m) {
   const both = d.settings?.joycon === 'pair' && d.pair_with ? [d.address, d.pair_with] : [d.address];
   for (const a of both) patchDevice(a, { computer: asSetting(m) });
 }
+// ---------- the node it connects through ----------
+const nodeOf = (d) => d.via?.node || d.node;
+const nodeReady = (n) => n.plugged_in && n.bluetooth?.enabled !== false && n.bluetooth?.wanted !== false;
+const waiting = (d) => d.wish?.state === 'waiting';
+// What became of choosing a node, or null.
+function wishText(d) {
+  const asked = store.saved['through:' + d.address];
+  if (asked?.state === 'error') return { bad: true, text: asked.msg };
+  if (waiting(d)) return { text: 'Connecting through ' + d.wish.node_name + '… If it doesn’t come, press its home button, or a key.' };
+  return d.wish ? { bad: true, text: 'It didn’t reach ' + d.wish.node_name + '.' + (d.connected ? '' : ' Wake it closer to that node.') } : null;
+}
+const wishLine = (d) => { const w = wishText(d); return w ? h('p', { class: 'sm nomar ' + (w.bad ? 'warnv' : 'muted'), role: 'status' }, w.text) : null; };
+
 // The PCs a device can play on: those that play devices, and are there to play them.
 const choices = (st) => members(st).filter((m) => m.plays_devices !== false);
 
@@ -29,7 +42,8 @@ function playPicker(st, d) {
   const all = choices(st);
   const at = playsAt(st, d);
   const saved = store.saved['device:' + d.address];
-  return h('div', { class: 'playpick', role: 'group', 'aria-label': 'Where ' + devLabel(d) + ' plays' },
+  const nodes = realNodes(st);
+  return h('div', { class: 'playpick', role: 'group', 'aria-label': 'Where ' + devLabel(d) + ' plays and connects' },
     all.length > 1 ? [h('p', { class: 'lbl nomar' }, d.connected ? 'Play on' : 'Play on, when it wakes'),
       h('div', { class: 'picklist' }, all.map((m) => {
         const chosen = d.connected ? m.id === at : d.settings?.computer === asSetting(m);
@@ -38,6 +52,13 @@ function playPicker(st, d) {
           onclick: () => { playOn(st, d, m); store.ui.playPick = null; emit(); } },
         h('span', { class: 'ell' }, m.name), h('span', { class: 'sm muted' }, off ? 'off' : m.this ? 'this PC' : m.room_name || ''));
       }))] : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. Add another PC on the Network page to choose between them.'),
+    nodes.length > 1 ? [h('p', { class: 'lbl nomar' }, 'Connect through'),
+      h('div', { class: 'picklist' }, nodes.map((n) => {
+        const now = d.connected && nodeOf(d) === n.serial;
+        return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: now || !nodeReady(n),
+          onclick: () => { connectThrough(d.address, n.serial); store.ui.playPick = null; emit(); } },
+        h('span', { class: 'ell' }, n.name || '…' + n.serial.slice(-4)), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
+      }))] : null,
     saved?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, saved.msg) : null,
     h('a', { class: 'link nomar', href: '#/devices/' + d.address }, 'All its settings →'));
 }
@@ -81,11 +102,11 @@ function deviceCard(st, d, weakDbm, many) {
       d.connected ? h('span', { class: 'bar' },
         d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
         h('span', { class: 'tick', style: { left: weakPct(weakDbm) + '%' } })) : null,
-      h('span', { class: 'between sm muted' }, h('span', null, where + (via ? ' · through ' + via : '')), h('span', null, (weak ? ['weak signal'] : []).concat(extra).join(' · '))))];
+      h('span', { class: 'between sm muted' }, h('span', null, where + (via ? ' · through ' + via : '')), h('span', null, (weak ? ['weak signal'] : []).concat(extra).join(' · '))), wishLine(d))];
   // A client changes nothing: its cards open the device's page.
   if (isClient(st)) return h('a', { class: 'dev', href: '#/devices/' + d.address }, inside);
   return h('div', { class: 'stack2', 'data-key': 'dev-' + d.address },
-    h('button', { type: 'button', class: 'dev' + (open ? ' open' : ''), 'aria-expanded': open ? 'true' : 'false', title: members(st).length > 1 ? 'Choose where it plays, or drag it onto a PC' : null,
+    h('button', { type: 'button', class: 'dev' + (open ? ' open' : ''), 'aria-expanded': open ? 'true' : 'false', title: 'Choose where it plays and connects, or drag it onto a PC or a node',
       ...drag('device', d.address), onclick: () => { store.ui.playPick = open ? null : d.address; emit(); } }, inside),
     open ? playPicker(st, d) : null);
 }
@@ -108,7 +129,9 @@ function pcRow(st, m, room) {
 
 function nodeRow(st, n, bluetoothInfo) {
   const can = !isClient(st);
-  return h('a', { class: 'pcrow', href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(can ? drag('node', n.serial) : {}) },
+  const key = 'node-' + n.serial;
+  const takes = (x) => { const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id); return !!d && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial); };
+  return h('a', { class: 'pcrow' + (over === key ? ' over' : ''), ...(can ? target(key, takes, (x) => connectThrough(x.id, n.serial)) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(can ? drag('node', n.serial) : {}) },
     icon(NODE, 20, { class: 'kindicon' }),
     h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, n.name || '…' + n.serial.slice(-4)),
       h('div', { class: 'sm muted' }, n.plugged_in ? 'Node · ' + linkName(n) + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
@@ -171,14 +194,16 @@ function placeCard(st, room, at, has, weakDbm, bluetoothInfo) {
 export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
   const rooms = st.rooms || [];
   const boards = realNodes(st);
+  // One on its way to a node shows there already.
+  const roomFor = (d) => (waiting(d) ? boards.find((n) => n.serial === d.wish.node)?.room_id : d.room_id) || null;
   const inRoom = (id) => ({
     nodes: boards.filter((n) => (n.room_id || null) === id),
     pcs: members(st).filter((m) => (m.room_id || null) === id),
     // Awake first; asleep ones without a home room are listed below the rooms.
-    devs: devs.filter((d) => (d.room_id || null) === id && (d.connected || id)).sort((a, b) => b.connected - a.connected),
+    devs: devs.filter((d) => roomFor(d) === id && (d.connected || id || waiting(d))).sort((a, b) => b.connected - a.connected),
   });
   const none = inRoom(null);
-  const asleep = devs.filter((d) => !d.connected && !d.room_id);
+  const asleep = devs.filter((d) => !d.connected && !d.room_id && !waiting(d));
   const editing = store.ui.editRooms;
   const add = async (e) => {
     e.preventDefault();
@@ -188,7 +213,7 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
   return h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),
       h('span', { class: 'sm muted grow0' }, isClient(st) ? 'What is in each room, and the devices connected there now.'
-        : choices(st).length > 1 ? 'Click a device to choose where it plays, or drag it onto a PC.' : 'What is in each room, and the devices connected there now.'),
+        : choices(st).length > 1 || boards.length > 1 ? 'Click a device to choose where it plays and connects, or drag it onto a PC or a node.' : 'What is in each room, and the devices connected there now.'),
       savedBadge(store, 'rooms'),
       isClient(st) ? null : h('button', { type: 'button', class: 'act', 'aria-pressed': editing ? 'true' : 'false', onclick: () => { store.ui.editRooms = !editing; store.ui.roomAsk = null; emit(); } }, editing ? 'Done' : 'Edit rooms')),
     !boards.length ? notice('No nodes yet. Plug a node in by USB: the Firmware page shows how to set up a new board.', 'info') : null,
@@ -199,5 +224,5 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
       rooms.map((r, i) => placeCard(st, r, i, inRoom(r.id), weakDbm, bluetoothInfo)),
       none.nodes.length + none.pcs.length + none.devs.length ? placeCard(st, null, 0, none, weakDbm, bluetoothInfo) : null),
     h('div', { class: 'sleepers' }, h('span', { class: 'sm muted' }, asleep.length ? 'Paired, asleep:' : 'No other sleeping devices.'),
-      asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address }, mark('asleep'), devLabel(d)))));
+      asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address, ...(isClient(st) ? {} : drag('device', d.address)), title: wishText(d)?.text || null }, mark('asleep'), devLabel(d), wishText(d)?.bad ? h('span', { class: 'warnv' }, ' · ' + wishText(d).text) : null))));
 }
