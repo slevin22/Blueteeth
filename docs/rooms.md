@@ -48,11 +48,18 @@ connects there the next time it's woken, within 90 seconds.
 
 - **Bluetooth LE** devices (Xbox controllers, most keyboards and mice) are connected by the node Blueteeth
   picks, so they go straight to it once it hears them. If only other nodes hear one for 4 seconds, it connects
-  through one of those, and Home says it didn't reach the node.
+  through one of those, and Home says it didn't reach the node. From then on no server drops it.
 - **Classic** devices (PlayStation and Switch controllers) call every node at once and the first to answer
-  gets them. When that's the wrong one, it's dropped again, at most twice.
+  gets them. When that's the wrong one, it's dropped again, at most twice, whichever servers' nodes those are.
+  A node that can't drop a device (firmware before 0.11.1) keeps it.
 - It holds for this once. Later, the usual rules decide ([room-choosing.md](room-choosing.md)), and the node
   it used last has an advantage there.
-- It needs node firmware 0.11.1 or later on the node it leaves.
+- It needs node firmware 0.11.1 or later on the node it leaves, and Blueteeth 0.9.0 or later on the server
+  holding that node. The window says which to update.
 
-`POST /api/v1/devices/<address>/node` `{"node": serial}` (`service/src/web/through.rs`).
+`POST /api/v1/devices/<address>/node` `{"node": serial}` (`service/src/web/through.rs`). Between servers, the "room"
+messages `wish`, `wish_drop` (dropped again) and `wish_missed` (given up, sent before the device is connected
+elsewhere) keep them in step.
+
+`POST /api/v1/rooms/place` `{"node": serial, "room": id or null}` puts a node in a room, and changes nothing else; with
+`server` in place of `node`, a PC.

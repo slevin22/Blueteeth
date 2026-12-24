@@ -55,6 +55,11 @@ in to Blueteeth" when a new session appears, unless its notifications are off.
 export and import, reset, flashing boards (Pico and ESP32), the `advanced` and `mqtt` settings
 (they name the firmware file this PC signs, and where the MQTT password goes), join codes and adding or removing computers, signing
 keys (any API path with "signing" or "key" in it), and adapters.
+
+**What each account may do:** `lan.role` in the state is `admin`, `operator` or `read_only` for a browser on the
+network, and isn't there on the PC itself. The keys held on a keyboard (the Test page) are an admin's only. That holds
+across servers: one asks another for them at `…/diagnose/keys`, for an admin only, and gets `…/diagnose` without them.
+
 API paths the module doesn't know are refused on the network too, so a route added later stays
 local until it is listed (`lan::lan_allowed`).
 

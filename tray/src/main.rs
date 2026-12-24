@@ -260,6 +260,7 @@ fn offer_back(client: &Client, address: &str, stolen: &Stolen) {
             no: "Keep here",
             after: "It stays here unless you give it back ({s} s).",
             seconds: GIVE_BACK_FOR,
+            dialog: true,
         },
         &|| true,
     );
@@ -407,17 +408,17 @@ impl Automations {
     }
 
     /// Takes the automations' part out of a new status and acts on it: the
-    /// rest is what the menu goes by.
+    /// rest is what the menu goes by. Without an answer from the service,
+    /// what is open and what was told stay as they were: one slow answer
+    /// mustn't ask or tell anything twice.
     fn follow(&mut self, state: &mut ServiceState, client: &Arc<Client>) {
-        let (watch, asks, tells) = match state {
-            ServiceState::Running(status) => (
-                status.watch.take(),
-                std::mem::take(&mut status.asks),
-                std::mem::take(&mut status.tells),
-            ),
-            _ => (None, Vec::new(), Vec::new()),
+        let ServiceState::Running(status) = state else {
+            *lock(&self.watch) = None;
+            return;
         };
-        *lock(&self.watch) = watch;
+        *lock(&self.watch) = status.watch.take();
+        let asks = std::mem::take(&mut status.asks);
+        let tells = std::mem::take(&mut status.tells);
         let now: BTreeSet<String> = asks.iter().map(|a| a.id.clone()).collect();
         let before = std::mem::replace(&mut *lock(&self.open), now);
         for ask in asks.into_iter().filter(|a| !before.contains(&a.id)) {
@@ -450,6 +451,7 @@ fn put_question(client: &Client, ask: &Ask, open: &Mutex<BTreeSet<String>>) {
         no: "No",
         after,
         seconds: ask.left_s.max(1),
+        dialog: false,
     };
     let yes = match platform::offer(&offer, &|| lock(open).contains(&ask.id)) {
         Ok(Said::Yes) => true,
@@ -1042,7 +1044,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         screens: Arc::default(),
     };
     let exe = std::env::current_exe();
-    event_loop.run_app(&mut app)?;
+    let ran = event_loop.run_app(&mut app);
+    platform::end_offers();
+    ran?;
     if app.renewed {
         let port = app.options.port;
         // This icon goes first, and on Linux the name only one tray has.
@@ -1055,4 +1059,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         platform::start_renewed_tray(&exe?, &args)?;
     }
     Ok(())
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_poll_that_fails_forgets_nothing_open_or_told() {
+        let known: BTreeSet<String> = ["0000000a".to_owned()].into();
+        let mut automations = Automations {
+            watch: Arc::new(Mutex::new(Some(Watch::default()))),
+            open: Arc::new(Mutex::new(known.clone())),
+            told: known.clone(),
+        };
+        let client = Arc::new(Client::new(DEFAULT_PORT));
+        automations.follow(&mut ServiceState::Unreachable, &client);
+        assert_eq!(*lock(&automations.open), known);
+        assert_eq!(automations.told, known);
+        assert_eq!(*lock(&automations.watch), None, "nothing to look for");
+        // Answered elsewhere, and no longer listed.
+        automations.follow(&mut ServiceState::Running(Status::default()), &client);
+        assert!(lock(&automations.open).is_empty() && automations.told.is_empty());
+    }
 }

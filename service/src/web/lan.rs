@@ -660,12 +660,14 @@ impl Lan {
         });
         if !local {
             out["session"] = json!(session);
-            // Whom this browser is signed in as, if with an account.
-            out["account"] = json!(self
+            let own = self
                 .sessions(wall)
                 .into_iter()
-                .find(|s| Some(s.id.as_str()) == session)
-                .and_then(|s| s.account));
+                .find(|s| Some(s.id.as_str()) == session);
+            // What this browser may do: `admin`, `operator` or `read_only`.
+            out["role"] = json!(own.as_ref().map_or(Role::ReadOnly, |s| s.role));
+            // Whom it is signed in as, if with an account.
+            out["account"] = json!(own.and_then(|s| s.account));
         }
         if local || admin {
             out["code_open_s"] = json!(self.code_open_s(now));

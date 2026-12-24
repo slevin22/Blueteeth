@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(target_os = "windows")]
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // =============================================================================
 // Constants
@@ -122,6 +123,13 @@ const OLD_APP_ID_KEYS: [&str; 2] = [
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// How many questions are open, and whether they're to close: the tray ends.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// How long the tray waits for its questions to close as it ends.
+const CLOSING: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How often an open question is looked at.
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -176,6 +184,26 @@ pub struct Offer<'a> {
     pub after: &'a str,
     /// How long it stays, in seconds.
     pub seconds: u32,
+    /// Whether it may be a dialog, which can take the keyboard, where a
+    /// notification can't have buttons (Linux): only just after a click in
+    /// the tray's menu.
+    pub dialog: bool,
+}
+
+/// Counts an open [`Offer`], for [`end_offers`].
+struct Open;
+
+impl Open {
+    fn new() -> Self {
+        OPEN.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// How an [`Offer`] was answered.
@@ -735,13 +763,26 @@ pub fn ask(title: &str, question: &str) -> io::Result<bool> {
     }
 }
 
+/// Closes the open questions, as the tray ends: nobody would hear an answer.
+pub fn end_offers() {
+    ENDING.store(true, Ordering::Release);
+    let until = std::time::Instant::now() + CLOSING;
+    while OPEN.load(Ordering::Acquire) > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(LOOK_AGAIN / 4);
+    }
+}
+
 /// Asks a question that closes by itself, and waits for the answer. It
-/// closes early once `still` says it's no longer asked.
+/// closes early once `still` says it's no longer asked. Where it can't have
+/// buttons, a plain notification says to answer in the window, unless it may
+/// be a dialog.
 ///
 /// # Errors
 ///
 /// If it couldn't be shown.
 pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
+    let _open = Open::new();
+    let still = &|| !ENDING.load(Ordering::Acquire) && still();
     #[cfg(target_os = "windows")]
     {
         let mut child = powershell(OFFER_SCRIPT)
@@ -782,6 +823,7 @@ pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
             "--icon=blueteeth".to_owned(),
             "--urgency=critical".to_owned(), // stays until it is answered
             "--wait".to_owned(),
+            "--print-id".to_owned(), // to close it
             format!("--action=yes={}", offer.yes),
             format!("--action=no={}", offer.no),
             "--".to_owned(),
@@ -789,10 +831,20 @@ pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
             text.clone(),
         ];
         match wait_until("notify-send", &args, until, still)? {
-            Some(Some((true, said))) if said == "yes" => return Ok(Said::Yes),
-            Some(Some((true, said))) if said == "no" => return Ok(Said::No),
-            Some(Some((true, _)) | None) => return Ok(Said::Nothing),
+            Some(Some((true, said))) => {
+                return Ok(match said_in(&said).1 {
+                    Some("yes") => Said::Yes,
+                    Some("no") => Said::No,
+                    _ => Said::Nothing,
+                });
+            }
+            Some(None) => return Ok(Said::Nothing),
             Some(Some((false, _))) | None => {} // too old for buttons, or missing
+        }
+        if !offer.dialog {
+            let text = format!("{}\n\nAnswer it in the Blueteeth window.", offer.text);
+            show_notification(offer.title, &text)?;
+            return Ok(Said::Nothing);
         }
         let args = [
             "--question".to_owned(),
@@ -810,8 +862,62 @@ pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
     }
 }
 
+/// What `notify-send --print-id --wait` printed: the notification's id, and
+/// the button pressed.
+#[cfg(any(test, not(target_os = "windows")))]
+fn said_in(printed: &str) -> (Option<u32>, Option<&str>) {
+    let mut lines = printed.lines().map(str::trim).filter(|l| !l.is_empty());
+    (lines.next().and_then(|l| l.parse().ok()), lines.next())
+}
+
+/// Closes notification `id`: it's the desktop's, so it stays when the program
+/// that asked for it ends. With GNOME's tool or systemd's, whichever is there.
+#[cfg(not(target_os = "windows"))]
+fn close_notification(id: u32) {
+    const NAME: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    let id = id.to_string();
+    let method = format!("{NAME}.CloseNotification");
+    let gdbus = [
+        "call",
+        "--session",
+        "--timeout=1",
+        "--dest",
+        NAME,
+        "--object-path",
+        PATH,
+        "--method",
+        &method,
+        &id,
+    ];
+    let busctl = [
+        "--user",
+        "--timeout=1",
+        "call",
+        NAME,
+        PATH,
+        NAME,
+        "CloseNotification",
+        "u",
+        &id,
+    ];
+    let ran = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !ran("gdbus", &gdbus) && !ran("busctl", &busctl) {
+        log::debug!("couldn't close notification {id}");
+    }
+}
+
 /// Runs `program` until `until` at the latest: whether it succeeded and what
 /// it said; `Some(None)` if its time was up, `None` if it isn't installed.
+/// The notification it shows, if it printed one's id, is closed with it.
 #[cfg(not(target_os = "windows"))]
 #[allow(clippy::option_option)] // three outcomes, used only above
 fn wait_until(
@@ -820,7 +926,7 @@ fn wait_until(
     until: std::time::Instant,
     still: &dyn Fn() -> bool,
 ) -> io::Result<Option<Option<(bool, String)>>> {
-    use std::io::Read;
+    use std::io::BufRead;
     let mut child = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -832,15 +938,26 @@ fn wait_until(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    // Read as it comes: the id is needed while it runs.
+    let (send, lines) = std::sync::mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in io::BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = send.send(line + "\n");
+            }
+        });
+    }
+    let mut said = String::new();
     loop {
         if let Some(status) = child.try_wait()? {
-            let mut said = String::new();
-            if let Some(mut out) = child.stdout.take() {
-                out.read_to_string(&mut said)?;
-            }
+            said.extend(lines.iter()); // until its output ends
             return Ok(Some(Some((status.success(), said.trim().to_owned()))));
         }
+        said.extend(lines.try_iter());
         if std::time::Instant::now() >= until || !still() {
+            if let (Some(id), _) = said_in(&said) {
+                close_notification(id);
+            }
             child.kill()?;
             child.wait()?;
             return Ok(Some(None));
@@ -1023,6 +1140,13 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notifications_id_and_answer_are_read() {
+        assert_eq!(said_in("42\nyes\n"), (Some(42), Some("yes")));
+        assert_eq!(said_in("42\n"), (Some(42), None), "not answered");
+        assert_eq!(said_in(""), (None, None));
+    }
 
     #[test]
     fn sc_query_state_is_read() {

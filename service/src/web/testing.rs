@@ -129,10 +129,35 @@ impl Shared {
     }
 }
 
+/// `facts` for somebody who may see what is typed, or not.
+pub(super) fn shown(mut facts: Value, may_see: bool) -> Value {
+    if !may_see {
+        without_keys(&mut facts);
+    }
+    facts
+}
+
+/// `facts` of a device with what the server it plays on says of its controls.
+pub(super) fn with_controls(mut facts: Value, theirs: &Value) -> Value {
+    for field in ["controls", "last_input_s"] {
+        facts[field] = theirs[field].clone();
+    }
+    for field in ["motion", "touches", "held", "moved", "keys_hidden"] {
+        // Only what they sent: one that isn't there means something too.
+        match theirs.get(field).filter(|v| !v.is_null()) {
+            Some(value) => facts[field] = value.clone(),
+            None => {
+                facts.as_object_mut().map(|f| f.remove(field));
+            }
+        }
+    }
+    facts
+}
+
 /// Takes out of a device's facts what is typed on it, for who may not see.
 pub(super) fn without_keys(facts: &mut Value) {
     if let Some(facts) = facts.as_object_mut() {
-        if facts.remove("held").is_some() {
+        if facts.remove("held").is_some_and(|held| !held.is_null()) {
             facts.insert("keys_hidden".into(), json!(true));
         }
         facts.remove("moved");
@@ -174,6 +199,18 @@ mod tests {
         without_keys(&mut facts);
         assert_eq!(facts["held"], Value::Null);
         assert_eq!(facts["keys_hidden"], true);
+        let mut pad = json!({"held": null, "controls": null});
+        without_keys(&mut pad);
+        assert_eq!(pad["keys_hidden"], Value::Null, "it has no keys");
+        let here = json!({"link": "usb", "held": [], "controls": null});
+        let pad = with_controls(here.clone(), &json!({"controls": {"a": 1}}));
+        assert_eq!(
+            shown(pad, false),
+            json!({"link": "usb", "controls": {"a": 1}, "last_input_s": null})
+        );
+        let keys = with_controls(here, &json!({"held": ["key:04"]}));
+        assert_eq!(shown(keys.clone(), true)["held"], json!(["key:04"]));
+        assert_eq!(shown(keys, false)["held"], Value::Null);
 
         shared.testing.devices().get_mut(KEYS).unwrap().until = Instant::now();
         assert!(
