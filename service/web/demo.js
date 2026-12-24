@@ -70,13 +70,13 @@ export function createBackend() {
       // Plays on the desk PC (several Blueteeth computers).
       dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', kind: 'keyboard', identify: false, transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: DESK, handoff: 'never' } }),
       dev('7C:BB:8A:44:90:13', 'Xbox Wireless Controller', { node: B, held_by: { id: DESK, name: 'DESK-PC' }, family: 'Xbox controller', transport: 'le', rssi: -77, battery: 45, reports_per_s: 125, latency_ms: 1.1, busid: '2-1', settings: { name: null, presentation: 'native', player: '3', joycon: 'pair' },
-        room: { node: B, node_name: 'Bedroom', why: 'the room it used last; Living room wasn\'t better by the margin', ago_s: 340,
-          readings: [{ node: A, node_name: 'Living room', dbm: -74, corrected: -74, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -77, corrected: -77, skipped: null }, { node: E, node_name: 'Garage', dbm: -90, corrected: -90, skipped: 'full' }] },
+        room: { node: B, node_name: 'Bedroom', why: 'the node it used last; TV shelf wasn\'t better by the margin', ago_s: 340, last: B, margin_db: 6, unheard: [],
+          readings: [{ node: A, node_name: 'TV shelf', dbm: -74, corrected: -74, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -77, corrected: -77, skipped: null }, { node: E, node_name: 'Garage', dbm: -90, corrected: -90, skipped: 'full' }] },
         room_events: [{ kind: 'connect_failed', node: E, node_name: 'Garage', rssi: null, seconds: null, status: 'the node is full', ago_s: 900 }] }),
       dev('D3:55:6E:0A:C2:77', 'MX Master 3S', { node: B, family: 'Mouse', kind: 'mouse', identify: false, transport: 'le', rssi: -61, reports_per_s: 90,
-        room: { node: B, node_name: 'Bedroom', why: 'strongest signal', ago_s: 120,
-          readings: [{ node: A, node_name: 'Living room', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
-        room_events: [{ kind: 'handoff', node: A, node_name: 'Living room', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
+        room: { node: B, node_name: 'Bedroom', why: 'strongest signal', ago_s: 120, last: A, margin_db: 6, unheard: [{ node: E, node_name: 'Garage', why: "didn't hear it" }],
+          readings: [{ node: A, node_name: 'TV shelf', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
+        room_events: [{ kind: 'handoff', node: A, node_name: 'TV shelf', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
       // Pinned to 4 and asleep: its slot is held for it.
       dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
       dev('00:22:D7:7E:41:AA', 'Wii U Pro Controller', { connected: false, node: null, family: 'Wii U Pro Controller', reports_per_s: 0, latency_ms: null, settings: { name: null, presentation: 'xbox360', player: 'auto', joycon: 'pair' } }),

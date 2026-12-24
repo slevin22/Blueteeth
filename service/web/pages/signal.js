@@ -1,5 +1,5 @@
 import { store, patchSettings, emit, fetchSignal } from '../api.js';
-import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad } from '../dom.js';
+import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad, weakPct } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 
@@ -55,7 +55,7 @@ function chart(st, d, weak, note) {
     note ? s('text', { x: 338, y: 115, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--muted)' }, note) : null);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
     s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
-    h('span', null, 'Only the room a device is connected in hears a Classic Bluetooth device.'));
+    h('span', null, 'A Classic Bluetooth device is heard only by the node it’s connected to.'));
   return [chartEl, legend];
 }
 
@@ -68,6 +68,37 @@ export function roomLine(d) {
   const mine = (c.readings || []).find((x) => x.node === c.node);
   const inside = [mine ? dbmText(mine.dbm) + ' dBm' : null, others.join(', ') || null].filter(Boolean).join('; ');
   return (d.connected ? 'Connected through ' : 'Last chose ') + c.node_name + (inside ? ' (' + inside + ')' : '') + ': ' + c.why + '.';
+}
+
+// Every node's signal when the device's node was last chosen, the strongest first, and what spoke for or against each.
+function choiceTable(st, d) {
+  const c = d.room;
+  const all = (c.readings || []).slice().sort((a, b) => b.corrected - a.corrected);
+  const mine = all.find((x) => x.node === c.node);
+  const name = (x) => { const n = nodeBySerial(st, x.node); return x.node_name + (n && n.room_name && n.room_name !== x.node_name ? ' (' + n.room_name + ')' : ''); };
+  const note = (x) => {
+    const out = [];
+    if (x === mine) out.push('chosen');
+    if (x.node === c.last) out.push('used before');
+    if (x.skipped) out.push('skipped: ' + x.skipped);
+    else if (mine && x !== mine) {
+      const by = x.corrected - mine.corrected;
+      out.push(by === 0 ? 'as strong' : Math.abs(by) + ' dB ' + (by > 0 ? 'stronger' : 'weaker'));
+    }
+    if (x.usb) out.push('on USB');
+    return out.join(', ');
+  };
+  const row = (x) => h('tr', { class: x === mine ? 'strong500' : null },
+    h('td', { class: 'wrapany' }, name(x)),
+    h('td', { class: 'mono' }, dbmText(x.dbm) + ' dBm', x.corrected !== x.dbm ? h('span', { class: 'block sm muted' }, dbmText(x.corrected) + ' corrected') : null),
+    h('td', { class: 'sigbar' }, h('span', { class: 'bar', 'aria-hidden': 'true' }, h('span', { class: 'fill' + (x === mine ? '' : ' other'), style: { width: weakPct(x.corrected) + '%' } }))),
+    h('td', null, note(x)));
+  const when = new Date(Date.now() - c.ago_s * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  return h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
+    h('caption', { class: 'sm muted capleft' }, 'Signal at each node when it was chosen, ' + when + (c.margin_db != null && c.last ? '. Another node had to be ' + c.margin_db + ' dB stronger than the one used before' : '') + '.'),
+    h('thead', null, h('tr', null, ['Node', 'Signal', '', 'Why'].map((t) => h('th', { scope: 'col' }, t || h('span', { class: 'sr' }, 'Strength'))))),
+    h('tbody', null, all.map(row),
+      (c.unheard || []).map((x) => h('tr', { class: 'muted' }, h('td', { class: 'wrapany' }, name(x)), h('td', null, '—'), h('td', null), h('td', null, x.why))))));
 }
 
 // Recent handoffs, weak-link drops and failed connects, newest first.
@@ -125,7 +156,10 @@ export default function signal({ chip }) {
   const room = d && roomLine(d);
   const why = h('section', { class: 'panel grow2', 'aria-labelledby': 'dec-h' },
     h('h2', { id: 'dec-h', class: 'h2' }, 'Why it connected where it did'),
-    room ? h('p', null, room) : h('p', { class: 'sm muted' }, 'Room choices need node firmware 0.11 on every node, and Bluetooth LE devices. Each one is in the log.'),
+    room ? [h('p', { class: 'nomar' }, (d.connected ? 'Connected through ' : 'Last chose ') + d.room.node_name + ': ' + d.room.why + '.'), choiceTable(st, d)]
+      : h('p', { class: 'sm muted' }, !d ? 'Connect a device to see which node was chosen for it, and why.'
+        : d.transport === 'classic' ? devLabel(d) + ' uses Classic Bluetooth: it picks its node itself, and only that node hears it. There are no signals from the other nodes to compare.'
+          : 'No choice recorded yet. It’s made when a Bluetooth LE device connects while its nodes have firmware 0.11.'),
     d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
     d ? decisions(st, d) : null,
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));

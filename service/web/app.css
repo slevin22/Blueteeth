@@ -352,6 +352,10 @@ button.dev{width:100%}
 .tbl{width:100%;border-collapse:collapse;font-size:13px}
 .tbl th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:4px 8px}
 .tbl td{padding:6px 8px;border-top:1px solid var(--line)}
+.tbl .capleft{text-align:left;padding:0 8px 6px}
+.sigbar{width:22%;min-width:60px}
+.sigbar .bar{display:block}
+.bar .fill.other{background:var(--muted)}
 /* Servers (Network): each column as wide as its contents, the actions on one line, their right edges lined up. */
 .srvtbl th,.srvtbl td{white-space:nowrap}
 .srvtbl td:last-child{width:100%}

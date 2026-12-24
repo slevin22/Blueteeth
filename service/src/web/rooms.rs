@@ -210,11 +210,24 @@ pub struct Decision {
     pub ranked: Vec<String>,
 }
 
+/// What else a decision depended on, kept for the device's detail.
+#[derive(Debug, Clone, Default)]
+struct Setting {
+    /// The connected nodes that had no reading, each with why.
+    unheard: Vec<(String, &'static str)>,
+    /// The node the device used before.
+    last: Option<String>,
+    /// How much better another had to be than that one, dB; `None` if it
+    /// isn't preferred.
+    margin_db: Option<i16>,
+}
+
 /// A decision as kept for the device's detail.
 #[derive(Debug, Clone)]
 struct Choice {
     node: String,
     heard: Vec<Heard>,
+    setting: Setting,
     why: Why,
     at: Instant,
 }
@@ -249,6 +262,7 @@ struct Pending {
     rest: Vec<String>,
     /// The readings it was chosen from.
     heard: Vec<Heard>,
+    setting: Setting,
 }
 
 /// One device's room state.
@@ -632,16 +646,41 @@ impl Rooms {
                 rules.wired.for_kind(kind),
             );
             if let Some(node) = &decision.node {
+                let unheard = views
+                    .iter()
+                    .filter(|(node, _)| !burst.readings.contains_key(*node))
+                    .map(|(node, view)| {
+                        let why = if view.bluetooth_off {
+                            "Bluetooth off"
+                        } else if !nodes.get(node).is_some_and(|n| n.capable) {
+                            "needs firmware 0.11"
+                        } else if view.full {
+                            "full"
+                        } else if device.refused.contains_key(node) {
+                            "refused it"
+                        } else {
+                            "didn't hear it"
+                        };
+                        (node.clone(), why)
+                    })
+                    .collect();
+                let setting = Setting {
+                    unheard,
+                    last: device.last_node.clone(),
+                    margin_db: rules.prefer_last.then_some(rules.margin_db),
+                };
                 device.pending = Some(Pending {
                     node: node.clone(),
                     address_type: burst.address_type,
                     sent: now,
                     rest: decision.ranked.iter().skip(1).cloned().collect(),
                     heard: heard.clone(),
+                    setting: setting.clone(),
                 });
                 device.choice = Some(Choice {
                     node: node.clone(),
                     heard: heard.clone(),
+                    setting,
                     why: decision.why.clone(),
                     at: now,
                 });
@@ -702,6 +741,7 @@ impl Rooms {
         device.choice = Some(Choice {
             node: next.clone(),
             heard: pending.heard.clone(),
+            setting: pending.setting.clone(),
             why: Why::Next,
             at: now,
         });
@@ -867,7 +907,15 @@ impl Rooms {
                     "dbm": h.average,
                     "corrected": h.corrected,
                     "skipped": h.skip,
+                    "usb": h.usb,
                 })).collect::<Vec<_>>(),
+                "unheard": c.setting.unheard.iter().map(|(node, why)| json!({
+                    "node": node,
+                    "node_name": name(node),
+                    "why": why,
+                })).collect::<Vec<_>>(),
+                "last": c.setting.last,
+                "margin_db": c.setting.margin_db,
                 "ago_s": now.saturating_duration_since(c.at).as_secs(),
             })
         });
@@ -1002,7 +1050,7 @@ fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
         Why::Only => "the only node that could take it".into(),
         Why::Strongest => "strongest signal".into(),
         Why::KeptLast { best } => format!(
-            "the room it used last; {} wasn't better by the margin",
+            "the node it used last; {} wasn't better by the margin",
             name(best)
         ),
         Why::Wired { best } => format!(
@@ -1971,6 +2019,10 @@ mod tests {
         let (room, _) = rooms.json(&PAD, t0 + r.window, &|n| n.to_owned());
         assert_eq!(room["node"], "B");
         assert_eq!(room["readings"][0]["dbm"], -66);
+        // The node that never reported it is listed too, with why.
+        assert_eq!(room["unheard"].as_array().map(Vec::len), Some(1));
+        assert_eq!(room["unheard"][0]["node"], "E");
+        assert!(room["unheard"][0]["why"].is_string());
     }
 
     #[test]
