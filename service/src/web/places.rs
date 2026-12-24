@@ -22,6 +22,7 @@ use log::info;
 use serde_json::{json, Value};
 
 use super::pairing::Refused;
+use super::plays;
 use super::settings::{Config, Room};
 use super::Shared;
 
@@ -362,13 +363,16 @@ impl Shared {
         Ok(json!({}))
     }
 
-    /// `POST /api/v1/rooms/place`: puts a server or client in a room, or in
-    /// none.
+    /// `POST /api/v1/rooms/place`: puts a server or client (`server`) or a
+    /// node (`node`) in a room, or in none.
     ///
     /// # Errors
-    /// [`Refused`]: 404 if there's no such server or room, or 500 if it
-    /// can't be saved.
+    /// [`Refused`]: 404 if there's no such server, node or room, or 500 if
+    /// it can't be saved.
     pub fn place_in_room(&self, body: &Value) -> Result<Value, Refused> {
+        if let Some(node) = body["node"].as_str() {
+            return self.place_node(node, body);
+        }
         let server = body["server"].as_str().unwrap_or_default();
         let room = body["room"].as_str();
         let known = server == self.computers().own_id()
@@ -393,6 +397,32 @@ impl Shared {
         self.presentation_changed();
         Ok(json!({}))
     }
+
+    /// Puts node `serial` in the room `body` says. The cluster shares the
+    /// setting, so it doesn't matter which server holds the node.
+    fn place_node(&self, serial: &str, body: &Value) -> Result<Value, Refused> {
+        let room = match body.get("room") {
+            Some(Value::Null) => None,
+            Some(Value::String(room)) => Some(room.as_str()),
+            _ => return Err(refused(400, "room must be a room's id, or null")),
+        };
+        // One held by another server, or known only from the cluster, too.
+        let known = plays::list(&self.state_now()["nodes"])
+            .iter()
+            .any(|n| n["serial"] == serial);
+        if !known || crate::computers::is_computer_id(serial) {
+            return Err(refused(404, "There's no such node"));
+        }
+        if room.is_some_and(|r| !self.config().rooms.contains_key(r)) {
+            return Err(unknown());
+        }
+        self.edit_settings(|c| {
+            c.set_node_room(serial, room);
+            Ok(())
+        })?;
+        self.presentation_changed();
+        Ok(json!({}))
+    }
 }
 
 // =============================================================================
@@ -400,6 +430,7 @@ impl Shared {
 // =============================================================================
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
 
@@ -425,6 +456,28 @@ mod tests {
         assert_eq!(c.node_room("N4"), None, "a PC's own adapter");
         assert_eq!(c.node_name("N1").as_deref(), Some("Living room"), "kept");
         assert_eq!(c, config());
+    }
+
+    #[test]
+    fn placing_a_node_changes_its_room_and_nothing_else() {
+        use crate::web::{logs::LogRing, model::Link};
+        let shared = Shared::new(config(), None, std::sync::Arc::new(LogRing::default()));
+        shared.model().node_found("N1", Link::Usb);
+        let den = shared.config().node_room("N3").unwrap().to_owned();
+        let before = shared.config().nodes["N1"].clone();
+        let place = |node: &str, room: Value| {
+            shared.place_in_room(&json!({"node": node, "room": room, "name": "Hall"}))
+        };
+        place("N1", json!(den)).unwrap();
+        let mut after = shared.config().nodes["N1"].clone();
+        assert_eq!(after.room.as_deref(), Some(den.as_str()));
+        after.room.clone_from(&before.room);
+        assert_eq!(after, before);
+        place("N1", Value::Null).unwrap();
+        assert_eq!(shared.config().node_room("N1"), None);
+        assert_eq!(place("GONE", Value::Null).unwrap_err().status, 404);
+        assert_eq!(place("N1", json!("0000beef")).unwrap_err().status, 404);
+        assert_eq!(place("N1", json!(5)).unwrap_err().status, 400);
     }
 
     #[test]

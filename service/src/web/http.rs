@@ -284,6 +284,10 @@ pub enum Route {
     IdentifyDevice(String),
     /// `GET /api/v1/devices/<address>/diagnose`: its live facts.
     DiagnoseDevice(String),
+    /// `GET …/diagnose/keys`: the same with the keys held, asked by another
+    /// server for an admin. A path of its own, which servers before 0.9.0
+    /// never pass on: a query they would, from anybody.
+    DiagnoseKeys(String),
     /// `POST /api/v1/scan`: look for devices to pair.
     StartScan,
     /// `DELETE /api/v1/scan`: stop looking.
@@ -336,10 +340,9 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::RestartNode(s)
         | Route::NodeIdentity(s)
         | Route::ForgetNode(s) => Some(About::Node(s)),
-        Route::ReconnectBluetooth(a)
-        | Route::DisconnectBluetooth(a)
-        | Route::IdentifyDevice(a)
-        | Route::DiagnoseDevice(a) => Some(About::Device(a)),
+        Route::ReconnectBluetooth(a) | Route::DisconnectBluetooth(a) | Route::IdentifyDevice(a) => {
+            Some(About::Device(a))
+        }
         _ => None,
     }
 }
@@ -644,6 +647,7 @@ impl Window {
             route(method, path),
             Route::DeviceButtons(_)
                 | Route::DiagnoseDevice(_)
+                | Route::DiagnoseKeys(_)
                 | Route::AnswerAutomation(_)
                 | Route::ListPrograms(_)
         );
@@ -1466,7 +1470,15 @@ impl Window {
                 refusable(self.shared.disconnect_bluetooth(&address), 202)
             }
             Route::IdentifyDevice(address) => refusable(self.shared.identify_device(&address), 202),
-            Route::DiagnoseDevice(address) => self.diagnose_device(&address, passed_on, asker),
+            Route::DiagnoseDevice(address) if passed_on => {
+                let facts = self.shared.diagnose(&address);
+                refusable(facts.map(|f| testing::shown(f, false)), 200)
+            }
+            Route::DiagnoseDevice(address) => self.diagnose_device(&address, asker),
+            Route::DiagnoseKeys(address) if passed_on => {
+                refusable(self.shared.diagnose(&address), 200)
+            }
+            Route::DiagnoseKeys(_) => error(404, "not found"),
             Route::StartScan => self.start_scan(&request.body, passed_on),
             Route::StopScan => self.stop_scan(passed_on),
             Route::ClearScan => self.clear_scan(passed_on),
@@ -1751,55 +1763,55 @@ impl Window {
         refusable(self.shared.ask_server(&at, "POST", &path, &request), 200)
     }
 
-    /// A device's live facts, with its controls from the computer it plays
-    /// on: only that one reads them. `controls_error` says why it couldn't
-    /// be asked.
-    fn diagnose_device(&self, address: &str, passed_on: bool, asker: &Asker) -> Answer {
-        let own = self.shared.diagnose(address);
-        if passed_on {
-            return refusable(own, 200);
-        }
-        // Read many times a second: the state others keep fresh will do.
-        let own_id = self.shared.computers().own_id();
-        let at = self.shared.device_played_lately_at(address);
+    /// A device's live facts: how it's connected from the server holding its
+    /// node, and its controls from the computer it plays on, as only that one
+    /// reads them. `controls_error` says why it couldn't be asked.
+    fn diagnose_device(&self, address: &str, asker: &Asker) -> Answer {
         // What is typed on a keyboard is for an admin.
         let may_see = match asker {
             Asker::Pc => true,
             Asker::Lan(id) => self.lan.role_of(id, SystemTime::now()) == lan::Role::Admin,
         };
-        let shown = |mut facts: Value| {
-            if !may_see {
-                testing::without_keys(&mut facts);
-            }
-            facts
+        let own = self.shared.diagnose(address);
+        // Read many times a second: the state others keep fresh will do.
+        let own_id = self.shared.computers().own_id();
+        let plays_at = self.shared.device_played_lately_at(address);
+        let plays_at = plays_at.unwrap_or_else(|| own_id.clone());
+        let holder = self.shared.device_elsewhere(address);
+        let ask = |server: &str| self.ask_diagnose(server, address, may_see);
+        let base = match &holder {
+            Some(holder) => ask(holder).or_else(|why| own.clone().map_err(|_| why)),
+            None => own.clone(),
         };
-        let Some(at) = at.filter(|at| *at != own_id) else {
-            return refusable(own.map(shown), 200);
-        };
-        let path = format!("/api/v1/devices/{address}/diagnose");
-        let theirs = self.shared.ask_server(&at, "GET", &path, &Value::Null);
-        let answer = match (own, theirs) {
-            // Its node is here: how it's connected is known here.
-            (Ok(mut own), Ok(theirs)) => {
-                for field in [
-                    "controls",
-                    "last_input_s",
-                    "motion",
-                    "touches",
-                    "held",
-                    "moved",
-                ] {
-                    own[field] = theirs[field].clone();
+        let answer = if holder.as_ref().unwrap_or(&own_id) == &plays_at {
+            base
+        } else {
+            let controls = if plays_at == own_id {
+                own
+            } else {
+                ask(&plays_at)
+            };
+            match (base, controls) {
+                (Ok(facts), Ok(controls)) => Ok(testing::with_controls(facts, &controls)),
+                (Err(_), controls) => controls,
+                (Ok(mut facts), Err(refused)) => {
+                    facts["controls_error"] = json!(refused.text);
+                    Ok(facts)
                 }
-                Ok(own)
-            }
-            (Err(_), theirs) => theirs,
-            (Ok(mut own), Err(refused)) => {
-                own["controls_error"] = json!(refused.text);
-                Ok(own)
             }
         };
-        refusable(answer.map(shown), 200)
+        refusable(answer.map(|f| testing::shown(f, may_see)), 200)
+    }
+
+    /// The facts another server has of a device; with the keys held if the
+    /// asker may see them and that server reads them (since 0.9.0).
+    fn ask_diagnose(&self, server: &str, address: &str, keys: bool) -> Result<Value, Refused> {
+        let keys = keys && self.shared.knows_wishes(server);
+        let path = format!(
+            "/api/v1/devices/{address}/diagnose{}",
+            if keys { "/keys" } else { "" }
+        );
+        self.shared.ask_server(server, "GET", &path, &Value::Null)
     }
 
     fn patch_device(&self, address: &str, body: &[u8]) -> Answer {
@@ -2205,6 +2217,10 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["devices", address, "identify"] => match parse_address(address) {
                 Some(address) => only("POST", Route::IdentifyDevice(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "diagnose", "keys"] => match parse_address(address) {
+                Some(address) => only("GET", Route::DiagnoseKeys(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "diagnose"] => match parse_address(address) {
@@ -2719,7 +2735,7 @@ mod tests {
             405
         );
         let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
-        assert_eq!(body(&status), json!({"nodes": [], "devices": []}));
+        assert_eq!(body(&status)["devices"], json!([]));
     }
 
     #[test]
@@ -2859,7 +2875,7 @@ mod tests {
             assert_eq!(old.status, 200);
         }
         let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
-        assert_eq!(body(&status), json!({"nodes": [], "devices": []}));
+        assert_eq!(body(&status)["devices"], json!([]));
         // A cookie is no way in: every server on 127.0.0.1 would be sent it.
         let cookie = format!("blueteeth_session={TOKEN}");
         let by_cookie = answer(w.handle(&request(
@@ -3198,6 +3214,9 @@ mod tests {
             assert_eq!(phone["lan"]["session"], id.as_str());
             // Its own account only.
             assert!(phone["lan"]["account"].is_string());
+            let role = w.lan.role_of(&id, SystemTime::now());
+            assert_eq!(phone["lan"]["role"], json!(role));
+            assert_eq!(pc["lan"]["role"], Value::Null);
             assert_eq!(phone["lan"]["account"], pc["lan"]["sessions"][0]["account"]);
             for hidden in ["sessions", "code_open_s", "paused_s"] {
                 assert!(phone["lan"].get(hidden).is_none(), "{hidden}");
@@ -5369,6 +5388,9 @@ mod tests {
             route("GET", "/api/v1/devices/28:cd:c1:00:00:a1/diagnose"),
             Route::DiagnoseDevice(pad.into())
         );
+        let keys = "/api/v1/devices/28:cd:c1:00:00:a1/diagnose/keys";
+        assert_eq!(route("GET", keys), Route::DiagnoseKeys(pad.into()));
+        assert!(!lan::lan_allowed("GET", keys), "between servers only");
         assert_eq!(
             route("GET", "/api/v1/devices/28:cd:c1:00:00:a1/identify"),
             Route::WrongMethod
@@ -5405,6 +5427,36 @@ mod tests {
         assert_eq!(diagnose.status, 200);
         assert_eq!(body(&diagnose)["link"], "usb");
         assert_eq!(body(&diagnose)["controls"], Value::Null);
+        assert_eq!(call("GET", "diagnose/keys").status, 404);
+
+        // Passed on by another server: what is typed only if it asks for it,
+        // which it does for an admin.
+        let keyboard = DevConnected {
+            dev: 3,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA2],
+            vendor_id: 0x046D,
+            // Generic desktop, keyboard.
+            descriptor: vec![0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0],
+            ..dev.clone()
+        };
+        let presented = Presented {
+            dev: &keyboard,
+            family: "Keyboard",
+            busid: "1-2",
+        };
+        shared.model().device_connected("N2", &presented);
+        let passed_on = |path: &str| {
+            let path = format!("/api/v1/devices/28:CD:C1:00:00:A2/{path}");
+            let (status, answer) = w.forwarded("GET", &path, Vec::new());
+            assert_eq!(status, 200);
+            serde_json::from_slice::<Value>(&answer).unwrap()
+        };
+        for path in ["diagnose", "diagnose?keys=1"] {
+            let hidden = passed_on(path);
+            assert_eq!(hidden["held"], Value::Null, "{path}");
+            assert_eq!(hidden["keys_hidden"], true, "{path}");
+        }
+        assert_eq!(passed_on("diagnose/keys")["held"], json!([]));
     }
 
     #[test]

@@ -50,7 +50,7 @@ use serde_json::{json, Value};
 
 use super::model::{address_text, Link};
 use super::settings::Roaming;
-use super::through::Wish;
+use super::through::{Came, Wish};
 use super::Shared;
 use crate::hid_kind::{self, Choice as MoveChoice, Kind};
 use crate::tunnel::bonds::Address;
@@ -310,6 +310,8 @@ pub struct Rooms {
     remote: BTreeMap<String, (String, NodeView, Instant)>,
     /// `CONNECT`s given up on since the last look: device and node.
     gave_up: Vec<(Address, String)>,
+    /// Wishes given up since the last look, for the other servers.
+    missed: Vec<(Address, String)>,
     /// Whether another server's node could take a device handed off here,
     /// and when that was looked at.
     elsewhere: bool,
@@ -593,6 +595,7 @@ impl Rooms {
             devices,
             nodes,
             gave_up,
+            missed,
             ..
         } = self;
         for (address, device) in devices {
@@ -616,6 +619,11 @@ impl Rooms {
                             .is_some_and(|b| b.readings.contains_key(&w.node))
                 })
                 .map(|w| w.node.clone());
+            if let Some(wish) = device.wish.as_mut() {
+                if wish.ran_out(now) {
+                    missed.push((*address, wish.node.clone()));
+                }
+            }
             let due = wished.is_some()
                 || device.burst.as_ref().is_some_and(|b| {
                     now.saturating_duration_since(b.started) >= rules.window
@@ -635,9 +643,11 @@ impl Rooms {
             };
             device.refused.retain(|_, until| *until > now);
             if wished.is_none() {
-                let wish = device.wish.as_mut().filter(|w| w.waiting(now));
-                if wish.is_some_and(|w| w.only_others(now)) {
-                    continue; // the wished node may hear its next adverts
+                if let Some(wish) = device.wish.as_mut().filter(|w| w.waiting(now)) {
+                    if wish.only_others(now) {
+                        continue; // the wished node may hear its next adverts
+                    }
+                    missed.push((*address, wish.node.clone()));
                 }
             }
             let heard: Vec<Heard> = burst
@@ -817,6 +827,13 @@ impl Rooms {
         std::mem::take(&mut self.gave_up)
     }
 
+    /// The wishes given up since the last call: device and node. The other
+    /// servers must know before the device is connected elsewhere, or they
+    /// drop it.
+    pub fn take_missed(&mut self) -> Vec<(Address, String)> {
+        std::mem::take(&mut self.missed)
+    }
+
     /// Another server's node reported (this server chooses for the
     /// cluster): it counts as a capable node while it keeps reporting.
     pub fn remote_node(&mut self, node: &str, server: &str, view: NodeView, now: Instant) {
@@ -848,6 +865,8 @@ impl Rooms {
         device.timeouts.clear();
         device.pending = None;
         device.burst = None;
+        // Met on the node of a server too old to say so.
+        device.wish.take_if(|w| w.node == node);
         if device.choice.as_ref().is_some_and(|c| {
             c.node != node || now.saturating_duration_since(c.at) > CONNECT_GIVE_UP
         }) {
@@ -868,16 +887,66 @@ impl Rooms {
         device.wish = Some(Wish::new(node, now));
     }
 
-    /// The device connected through `node`: whether it's to be dropped
-    /// again for another it was wished on; `None` without a wish.
-    pub fn wish_connected(&mut self, node: &str, address: &Address, now: Instant) -> Option<bool> {
+    /// The device connected through `node`, which can drop it again or not
+    /// (`can_drop`): what its wish says of that; `None` without one.
+    pub fn wish_connected(
+        &mut self,
+        node: &str,
+        address: &Address,
+        can_drop: bool,
+        now: Instant,
+    ) -> Option<Came> {
         let device = self.devices.get_mut(address)?;
         let wish = device.wish.as_mut()?;
         if wish.node == node {
             device.wish = None;
-            return Some(false);
+            return Some(Came::Met);
         }
-        wish.waiting(now).then(|| wish.drop_again(now))
+        if !wish.waiting(now) {
+            return None;
+        }
+        let wished = wish.node.clone();
+        if can_drop && wish.drop_again(now) {
+            // Its next adverts count at once.
+            device.pending = None;
+            device.burst = None;
+            return Some(Came::Drop(wished));
+        }
+        wish.miss(now);
+        Some(Came::Missed(wished))
+    }
+
+    /// Another server dropped the device again, for its wish for `node`.
+    pub fn wish_dropped(&mut self, address: &Address, node: &str) {
+        let Some(device) = self.devices.get_mut(address) else {
+            return;
+        };
+        if let Some(wish) = device.wish.as_mut().filter(|w| w.node == node) {
+            wish.dropped();
+        }
+        device.pending = None;
+        device.burst = None;
+    }
+
+    /// Another server gave up the device's wish for `node`.
+    pub fn wish_missed(&mut self, address: &Address, node: &str, now: Instant) {
+        let wish = self.devices.get_mut(address).and_then(|d| d.wish.as_mut());
+        if let Some(wish) = wish.filter(|w| w.node == node) {
+            wish.miss(now);
+        }
+    }
+
+    /// The wishes the window shows, but the newest: device and node.
+    #[must_use]
+    pub fn wishes(&self, now: Instant) -> Vec<(Address, String)> {
+        let wishes = self
+            .devices
+            .iter()
+            .filter_map(|(a, d)| Some((a, d.wish.as_ref()?)));
+        wishes
+            .filter(|(_, w)| w.settled(now) && w.state(now).is_some())
+            .map(|(a, w)| (*a, w.node.clone()))
+            .collect()
     }
 
     /// Whether the device was handed off in the last few seconds.
@@ -1190,13 +1259,19 @@ impl Shared {
         self.identity_tick(now);
         self.pairing_tick(now);
         self.look_elsewhere(now);
+        self.wishes_met(now);
         let rules = self.room_rules();
         let views = self.node_views();
-        let (decided, gave_up, next) = {
+        let (decided, gave_up, missed, next) = {
             let mut rooms = self.rooms();
             let decided = rooms.tick(now, &rules, &views);
-            (decided, rooms.take_gave_up(), rooms.next_due(&rules))
+            let (gave_up, missed) = (rooms.take_gave_up(), rooms.take_missed());
+            (decided, gave_up, missed, rooms.next_due(&rules))
         };
+        // Before the CONNECTs, so that no server drops what they connect.
+        for (address, node) in missed {
+            self.tell_wish_missed(&address, &node);
+        }
         for (address, node) in gave_up {
             let name = views
                 .get(&node)
@@ -1322,6 +1397,8 @@ impl Shared {
             // To every server: the owner chose a node for the device.
             "wish" if node.is_empty() => self.rooms().wish(address, "", now),
             "wish" => self.wish_made(&address_text(&address), &node),
+            "wish_drop" => self.rooms().wish_dropped(&address, &node),
+            "wish_missed" => self.rooms().wish_missed(&address, &node, now),
             "weak" => self.rooms().link_weak(
                 &node,
                 address,
@@ -2115,9 +2192,20 @@ mod tests {
             (Some("B"), &Why::Asked)
         );
         // It came through A all the same: dropped again, until that's enough.
-        assert_eq!(rooms.wish_connected("A", &PAD, t1), Some(true));
-        assert_eq!(rooms.wish_connected("B", &PAD, t1), Some(false));
-        assert_eq!(rooms.wish_connected("A", &PAD, t1), None, "met");
+        assert!(
+            !rooms.advert("A", 0, PAD, -40, false, t1),
+            "a CONNECT is out"
+        );
+        let came = rooms.wish_connected("A", &PAD, true, t1);
+        assert_eq!(came, Some(Came::Drop("B".into())));
+        assert!(rooms.advert("A", 0, PAD, -40, false, t1), "heard at once");
+        let came = rooms.wish_connected("B", &PAD, true, t1);
+        assert_eq!(came, Some(Came::Met));
+        assert_eq!(rooms.wish_connected("A", &PAD, true, t1), None, "met");
+        // On another server's node, which only says it's connected.
+        rooms.wish(PAD, "B", t1);
+        rooms.connected("B", PAD, t1);
+        assert_eq!(rooms.wish_connected("A", &PAD, true, t1), None, "met there");
 
         // Never heard by the wished node: through A after a while.
         rooms.connected("B", PAD, t1);
@@ -2126,8 +2214,22 @@ mod tests {
         assert!(rooms.tick(t1 + rules.window, &rules, &views).is_empty());
         let t2 = t1 + rules.window + crate::web::through::WISH_ELSEWHERE;
         rooms.advert("A", 0, PAD, -40, false, t2);
-        let taken = rooms.tick(t2 + rules.window, &rules, &views);
+        let t2 = t2 + rules.window;
+        let taken = rooms.tick(t2, &rules, &views);
         assert_eq!(taken[0].node.as_deref(), Some("A"));
+        // Said, so that A's server doesn't drop it: it had its own wish.
+        assert_eq!(rooms.take_missed(), vec![(PAD, "B".to_owned())]);
+        assert_eq!(rooms.wish_connected("A", &PAD, true, t2), None);
+        let mut theirs = Rooms::default();
+        theirs.wish(PAD, "B", t1);
+        theirs.wish_missed(&PAD, "C", t2);
+        theirs.wish_dropped(&PAD, "B");
+        theirs.wish_dropped(&PAD, "B");
+        let came = theirs.wish_connected("A", &PAD, true, t2);
+        assert_eq!(came, Some(Came::Missed("B".into())), "dropped twice there");
+        theirs.wish(PAD, "B", t1);
+        theirs.wish_missed(&PAD, "B", t2);
+        assert_eq!(theirs.wish_connected("A", &PAD, true, t2), None);
     }
 
     #[test]

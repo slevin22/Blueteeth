@@ -13,6 +13,10 @@
 //!   isn't the wished node drops it again, at most [`WISH_DROPS`] times, so
 //!   a node out of its reach can't keep it out.
 //!
+//! The servers keep one another in step with `"wish_drop"` (it was dropped
+//! again), `"wish_missed"` (given up: nobody drops it any more) and a wish
+//! without a node (met). Servers before 0.9.0 ignore them all.
+//!
 //! The state's devices have `wish`: `{"node", "node_name", "state"}`, with
 //! `waiting`, or `missed` for [`MISSED_SHOWN`] after it was given up.
 
@@ -28,6 +32,7 @@ use serde_json::{json, Value};
 use super::model::address_text;
 use super::pairing::Refused;
 use super::plays;
+use super::reconnect::can_drop;
 use super::Shared;
 use crate::tunnel::bonds::Address;
 
@@ -45,6 +50,9 @@ pub const WISH_ELSEWHERE: Duration = Duration::from_secs(4);
 /// How often a device that connected through another node is dropped again.
 pub const WISH_DROPS: u8 = 2;
 
+/// How far behind another server's status can be.
+const STATUS_BEHIND: Duration = Duration::from_secs(5);
+
 /// How long the window says that a wish wasn't met.
 pub const MISSED_SHOWN: Duration = Duration::from_secs(60);
 
@@ -61,8 +69,21 @@ pub struct Wish {
     until: Instant,
     /// When only other nodes first heard the device.
     elsewhere: Option<Instant>,
-    /// How often it was dropped again.
+    /// How often it was dropped again, by any server.
     drops: u8,
+    /// Whether the other servers know, or are being told, that it's over.
+    told: bool,
+}
+
+/// What a wish says of a device that has just connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Came {
+    /// Through the node wished for.
+    Met,
+    /// Through another: it's dropped again, for this wished node.
+    Drop(String),
+    /// Through another, where it stays: this wish is given up.
+    Missed(String),
 }
 
 impl Wish {
@@ -74,7 +95,15 @@ impl Wish {
             until: now + WISH_FOR,
             elsewhere: None,
             drops: 0,
+            told: false,
         }
+    }
+
+    /// Whether it was made long enough ago for the other servers' status to
+    /// be from after it.
+    #[must_use]
+    pub fn settled(&self, now: Instant) -> bool {
+        now + WISH_FOR >= self.until + STATUS_BEHIND
     }
 
     /// Whether it still counts.
@@ -83,9 +112,20 @@ impl Wish {
         now < self.until
     }
 
-    /// Gives it up.
+    /// Gives it up. The caller tells the other servers.
     pub fn miss(&mut self, now: Instant) {
         self.until = self.until.min(now);
+        self.told = true;
+    }
+
+    /// Whether its time is up and the other servers are to be told: once.
+    pub fn ran_out(&mut self, now: Instant) -> bool {
+        !self.waiting(now) && !std::mem::replace(&mut self.told, true)
+    }
+
+    /// Another server dropped the device again.
+    pub fn dropped(&mut self) {
+        self.drops = self.drops.saturating_add(1);
     }
 
     /// Only other nodes hear the device: whether to keep waiting for the
@@ -200,6 +240,20 @@ fn check(
     }
 }
 
+/// Whether the server that sent `status` knows of wishes: since 0.9.0, as it
+/// knows of automations.
+fn knows_wishes(status: &Value) -> bool {
+    status["automations"].is_object()
+}
+
+/// Whether `status`, another server's, has the device connected through
+/// `node`.
+fn is_through(status: &Value, address: &str, node: &str) -> bool {
+    plays::list(&status["devices"])
+        .iter()
+        .any(|d| d["address"] == address && d["connected"] == true && d["node"] == node)
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -209,7 +263,8 @@ impl Shared {
     ///
     /// # Errors
     /// [`Refused`]: 400 without a node, 404 for a device or node there
-    /// isn't, 409 when the node can't take it or it's there already.
+    /// isn't, 409 when the node can't take it, it's there already, or an
+    /// older server holds the node it's on.
     pub fn connect_through(&self, address: &str, body: &Value) -> Result<Value, Refused> {
         let node = body["node"]
             .as_str()
@@ -217,6 +272,11 @@ impl Shared {
         let state = self.state_now();
         let addresses: Vec<String> = self.with_joycon_mate(address, &state).into_iter().collect();
         let (name, drop) = check(&state, &addresses, node)?;
+        for address in &drop {
+            if let Some(why) = self.kept_by_older(address) {
+                return Err(refused(409, why));
+            }
+        }
         info!("window: {address} is to connect through {name}");
         for address in &addresses {
             let body = json!({"k": "wish", "address": address, "node": node});
@@ -251,16 +311,67 @@ impl Shared {
     /// must be dropped again, since another was wished for.
     #[must_use]
     pub fn wished_elsewhere(&self, node: &str, address: &Address) -> bool {
-        let again = self.rooms().wish_connected(node, address, Instant::now());
-        let Some(again) = again else { return false };
+        let firmware = {
+            let model = self.model();
+            let found = model.nodes.iter().find(|n| n.serial == node);
+            found.and_then(|n| n.firmware)
+        };
+        let can = can_drop(firmware);
+        let came = self
+            .rooms()
+            .wish_connected(node, address, can, Instant::now());
         let text = address_text(address);
+        let (kind, wished) = match came {
+            None => return false,
+            Some(Came::Met) => ("wish", String::new()),
+            Some(Came::Drop(wished)) => ("wish_drop", wished),
+            Some(Came::Missed(wished)) => ("wish_missed", wished),
+        };
+        self.tell_servers(&json!({"k": kind, "address": text, "node": wished}));
+        let again = kind == "wish_drop";
         if again {
             info!("rooms: {text} came through {node}, not the node chosen for it; dropped again");
-            return true;
         }
-        // Met or given up: the others forget it.
-        self.tell_servers(&json!({"k": "wish", "address": text, "node": ""}));
-        false
+        again
+    }
+
+    /// The wish for `node` is given up: no server drops the device any more.
+    pub(super) fn tell_wish_missed(&self, address: &Address, node: &str) {
+        let address = address_text(address);
+        self.tell_servers(&json!({"k": "wish_missed", "address": address, "node": node}));
+    }
+
+    /// Forgets the wishes that were met on another server's node: one before
+    /// 0.9.0 doesn't say so.
+    pub(super) fn wishes_met(&self, now: Instant) {
+        let wishes = self.rooms().wishes(now);
+        if wishes.is_empty() {
+            return;
+        }
+        let servers = self.computers().remote_status();
+        for (address, node) in wishes {
+            let text = address_text(&address);
+            if servers.iter().any(|(_, _, s)| is_through(s, &text, &node)) {
+                self.rooms().wish(address, "", now);
+            }
+        }
+    }
+
+    /// Whether server `id` is connected and 0.9.0 or later.
+    pub(super) fn knows_wishes(&self, id: &str) -> bool {
+        let servers = self.computers().remote_status();
+        servers.iter().any(|(s, _, t)| s == id && knows_wishes(t))
+    }
+
+    /// Why the connected device at `address` can't be let go: a server before
+    /// 0.9.0 holds its node.
+    fn kept_by_older(&self, address: &str) -> Option<String> {
+        let holder = self.device_elsewhere(address)?;
+        let servers = self.computers().remote_status();
+        let (_, name, status) = servers.iter().find(|(id, ..)| *id == holder)?;
+        (!knows_wishes(status)).then(|| {
+            format!("{name} holds the node it's on, and can't let it go before Blueteeth 0.9.0. Update {name} first.")
+        })
     }
 
     /// Sends a "room" message to every server connected now.
@@ -295,6 +406,45 @@ mod tests {
         assert_eq!(wish.state(now + MISSED_SHOWN), None);
         let late = Wish::new("A", now);
         assert!(!late.waiting(now + WISH_FOR));
+    }
+
+    #[test]
+    fn a_wish_that_ran_out_is_told_once_and_an_older_server_is_known() {
+        let now = Instant::now();
+        let mut wish = Wish::new("A", now);
+        assert!(!wish.ran_out(now) && !wish.settled(now));
+        let late = now + WISH_FOR;
+        assert!(wish.settled(late) && wish.ran_out(late) && !wish.ran_out(late));
+        let mut given_up = Wish::new("A", now);
+        given_up.miss(now);
+        assert!(!given_up.ran_out(late), "told when it was given up");
+
+        let old = json!({"devices": [{"address": PAD, "connected": true, "node": "A"}]});
+        assert!(!knows_wishes(&old) && knows_wishes(&json!({"automations": {}})));
+        assert!(is_through(&old, PAD, "A") && !is_through(&old, PAD, "B"));
+    }
+
+    #[test]
+    fn a_node_that_cant_drop_a_device_keeps_it() {
+        use crate::web::logs::LogRing;
+        use crate::web::model::Link;
+        use crate::web::settings::Config;
+        let shared = Shared::new(
+            Config::default(),
+            None,
+            std::sync::Arc::new(LogRing::default()),
+        );
+        let pad = crate::hex::address(PAD).unwrap();
+        for (node, firmware) in [("NEW", [0, 11, 1]), ("OLD", [0, 11, 0])] {
+            shared.model().node_found(node, Link::Usb);
+            let mut model = shared.model();
+            let found = model.nodes.iter_mut().find(|n| n.serial == node);
+            found.unwrap().firmware = Some(firmware);
+        }
+        shared.wish_made(PAD, "DEN");
+        assert!(shared.wished_elsewhere("NEW", &pad));
+        assert!(!shared.wished_elsewhere("OLD", &pad), "it can't let go");
+        assert!(!shared.wished_elsewhere("NEW", &pad), "given up");
     }
 
     #[test]

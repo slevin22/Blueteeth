@@ -52,7 +52,10 @@ in the window.
   seen for X11 windows, which most games use under Wayland too.
 
 Questions open in a corner without taking the keyboard or the focus from a game, and close when they're
-answered anywhere: in the window too, on any PC or phone signed in.
+answered anywhere: in the window too, on any PC or phone signed in. They also close when their time is up or the
+tray icon ends. On Linux they're notifications with buttons, closed with `gdbus` or `busctl`; without either, one
+can stay until it's dismissed. Where `notify-send` is too old for buttons (before 0.8), a plain notification says to
+answer in the Blueteeth window.
 
 ## How it works
 
