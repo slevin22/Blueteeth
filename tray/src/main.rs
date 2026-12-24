@@ -16,11 +16,12 @@
 // Imports
 // =============================================================================
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,9 +31,10 @@ use blueteeth_tray::menu_model::{self, Action, Entry};
 use blueteeth_tray::notify::{Notifier, Poll, Rules};
 use blueteeth_tray::platform::{self, Said};
 use blueteeth_tray::popup::Popup;
+use blueteeth_tray::programs::{self, Area, Looker, Seen, Watch};
 use blueteeth_tray::renewal::{RENEWED_VAR, Renewal};
 use blueteeth_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
-use blueteeth_tray::status::{DEFAULT_PORT, ServiceState, Status};
+use blueteeth_tray::status::{Ask, DEFAULT_PORT, ServiceState, Status};
 use log::{debug, error, info, warn};
 use softbuffer::{Context, Surface};
 use tray_icon::menu::{
@@ -112,6 +114,8 @@ struct App {
     /// Until then, the window's choice is ignored: a change made from the
     /// tray menu is still on its way to the service.
     tray_change_until: Option<Instant>,
+    /// The screens, for what fills one.
+    screens: Arc<Mutex<Vec<Area>>>,
     /// Whether the window's setting has been brought in line with what
     /// Windows has. Until then Windows wins: the setting's default (on)
     /// must not quietly add the tray to startup.
@@ -248,14 +252,17 @@ fn say(title: &str, body: &str) {
 fn offer_back(client: &Client, address: &str, stolen: &Stolen) {
     let title = format!("{} plays here now", stolen.name);
     let text = format!("It played on {} before.", stolen.from);
-    let said = platform::offer(&platform::Offer {
-        title: &title,
-        text: &format!("{title}. {text}"),
-        yes: "Give back",
-        no: "Keep here",
-        after: "It stays here unless you give it back ({s} s).",
-        seconds: GIVE_BACK_FOR,
-    });
+    let said = platform::offer(
+        &platform::Offer {
+            title: &title,
+            text: &format!("{title}. {text}"),
+            yes: "Give back",
+            no: "Keep here",
+            after: "It stays here unless you give it back ({s} s).",
+            seconds: GIVE_BACK_FOR,
+        },
+        &|| true,
+    );
     match said {
         Ok(Said::Yes) => match client.give_back(address) {
             Ok(()) => info!("gave {address} back"),
@@ -317,7 +324,12 @@ fn start_service_if_down(client: &Client) {
 /// loop has gone, with the window's settings while it answers; the full
 /// state too while notifications are on. In demo mode, sends the demo
 /// status once instead.
-fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<UserEvent>) {
+fn start_polling(
+    options: &Options,
+    client: Arc<Client>,
+    proxy: EventLoopProxy<UserEvent>,
+    screens: Arc<Mutex<Vec<Area>>>,
+) {
     if options.demo {
         let _ = proxy.send_event(UserEvent::State(ServiceState::Running(Status::demo())));
         return;
@@ -327,6 +339,7 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
         let mut renewal = Renewal::of_this_program();
         start_service_if_down(&client);
         let mut notifier = Notifier::new();
+        let mut automations = Automations::new(&client, screens);
         // The service's defaults, until its settings are read.
         let mut rules = Rules {
             level: Level::default(),
@@ -337,8 +350,9 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
                 let _ = proxy.send_event(UserEvent::Renewed);
                 return;
             }
-            let state = client.fetch();
+            let mut state = client.fetch();
             let running = matches!(state, ServiceState::Running(_));
+            automations.follow(&mut state, &client);
             if proxy.send_event(UserEvent::State(state)).is_err() {
                 return; // the event loop has ended
             }
@@ -366,6 +380,123 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
             thread::sleep(POLL_INTERVAL);
         }
     });
+}
+
+/// The automations' part on this PC: their questions and notifications, and
+/// the programs they go by. Those are looked at in a thread of their own.
+struct Automations {
+    /// What to look for; `None`: the service doesn't ask.
+    watch: Arc<Mutex<Option<Watch>>>,
+    /// The questions open now. One that was answered elsewhere, or whose
+    /// time is up, leaves, and its pop-up closes.
+    open: Arc<Mutex<BTreeSet<String>>>,
+    /// The notifications shown, as long as the service lists them.
+    told: BTreeSet<String>,
+}
+
+impl Automations {
+    fn new(client: &Arc<Client>, screens: Arc<Mutex<Vec<Area>>>) -> Self {
+        let watch = Arc::new(Mutex::new(None));
+        let (client, looked_for) = (client.clone(), watch.clone());
+        thread::spawn(move || watch_programs(&client, &looked_for, &screens));
+        Self {
+            watch,
+            open: Arc::default(),
+            told: BTreeSet::new(),
+        }
+    }
+
+    /// Takes the automations' part out of a new status and acts on it: the
+    /// rest is what the menu goes by.
+    fn follow(&mut self, state: &mut ServiceState, client: &Arc<Client>) {
+        let (watch, asks, tells) = match state {
+            ServiceState::Running(status) => (
+                status.watch.take(),
+                std::mem::take(&mut status.asks),
+                std::mem::take(&mut status.tells),
+            ),
+            _ => (None, Vec::new(), Vec::new()),
+        };
+        *lock(&self.watch) = watch;
+        let now: BTreeSet<String> = asks.iter().map(|a| a.id.clone()).collect();
+        let before = std::mem::replace(&mut *lock(&self.open), now);
+        for ask in asks.into_iter().filter(|a| !before.contains(&a.id)) {
+            let (client, open) = (client.clone(), self.open.clone());
+            thread::spawn(move || put_question(&client, &ask, &open));
+        }
+        for tell in tells.iter().filter(|t| !self.told.contains(&t.id)) {
+            say(&tell.title, &tell.text);
+        }
+        self.told = tells.into_iter().map(|t| t.id).collect();
+    }
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Shows an automation's question, and passes the answer on. Without one, or
+/// if it can't be shown, the service goes by the automation's "On time out".
+fn put_question(client: &Client, ask: &Ask, open: &Mutex<BTreeSet<String>>) {
+    let after = if ask.does_it {
+        "It goes ahead in {s} s unless you say no."
+    } else {
+        "Nothing happens unless you say yes ({s} s)."
+    };
+    let offer = platform::Offer {
+        title: &ask.title,
+        text: &ask.text,
+        yes: "Yes",
+        no: "No",
+        after,
+        seconds: ask.left_s.max(1),
+    };
+    let yes = match platform::offer(&offer, &|| lock(open).contains(&ask.id)) {
+        Ok(Said::Yes) => true,
+        Ok(Said::No) => false,
+        Ok(Said::Nothing) => return,
+        Err(e) => {
+            warn!("couldn't ask what an automation asks: {e}");
+            return;
+        }
+    };
+    if let Err(why) = client.answer(&ask.id, yes) {
+        if yes {
+            say(&ask.title, &why);
+        }
+    }
+}
+
+/// Looks at the programs while an automation goes by them, for as long as the
+/// tray runs. Without any, the service only hears that this tray could.
+fn watch_programs(client: &Client, watch: &Mutex<Option<Watch>>, screens: &Mutex<Vec<Area>>) {
+    let mut looker = Looker::default();
+    let mut warned = false;
+    loop {
+        thread::sleep(POLL_INTERVAL);
+        let Some(watch) = lock(watch).clone() else {
+            looker.rest();
+            continue;
+        };
+        let seen = if watch.is_empty() {
+            looker.rest();
+            Seen::default()
+        } else {
+            let screens = lock(screens).clone();
+            match looker.look(watch.windows(), &screens) {
+                Ok(seen) => seen,
+                Err(e) => {
+                    if !std::mem::replace(&mut warned, true) {
+                        warn!("couldn't look at the programs for the automations: {e}");
+                    }
+                    continue;
+                }
+            }
+        };
+        if let Err(e) = client.report_programs(&programs::report(&watch, &seen)) {
+            debug!("couldn't report the programs: {e}");
+        }
+    }
 }
 
 /// Waits for the pop-ups of quick switches, until the event loop has gone.
@@ -518,7 +649,12 @@ impl App {
             .with_menu_on_left_click(false)
             .build()?;
         self.tray = Some(tray);
-        start_polling(&self.options, Arc::clone(&self.client), self.proxy.clone());
+        start_polling(
+            &self.options,
+            Arc::clone(&self.client),
+            self.proxy.clone(),
+            Arc::clone(&self.screens),
+        );
         if self.options.demo {
             let _ = self.proxy.send_event(UserEvent::Popup(Popup::demo()));
         } else {
@@ -819,6 +955,16 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
             }
             UserEvent::State(state) => {
+                let screens = event_loop.available_monitors().map(|m| {
+                    let whole = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+                    Area {
+                        x: m.position().x,
+                        y: m.position().y,
+                        w: whole(m.size().width),
+                        h: whole(m.size().height),
+                    }
+                });
+                *lock(&self.screens) = screens.collect();
                 if state != self.state {
                     self.state = state;
                     if let Err(e) = self.refresh() {
@@ -893,6 +1039,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         renewed: false,
         asking: Arc::new(AtomicBool::new(false)),
         popup: None,
+        screens: Arc::default(),
     };
     let exe = std::env::current_exe();
     event_loop.run_app(&mut app)?;

@@ -122,6 +122,9 @@ const OLD_APP_ID_KEYS: [&str; 2] = [
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// How often an open question is looked at.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The XDG autostart entry's file name, the same in the package's system
 /// folder and the user's.
 pub const AUTOSTART_FILE: &str = "blueteeth-tray.desktop";
@@ -732,22 +735,34 @@ pub fn ask(title: &str, question: &str) -> io::Result<bool> {
     }
 }
 
-/// Asks a question that closes by itself, and waits for the answer.
+/// Asks a question that closes by itself, and waits for the answer. It
+/// closes early once `still` says it's no longer asked.
 ///
 /// # Errors
 ///
 /// If it couldn't be shown.
-pub fn offer(offer: &Offer<'_>) -> io::Result<Said> {
+pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
     #[cfg(target_os = "windows")]
     {
-        let status = powershell(OFFER_SCRIPT)
+        let mut child = powershell(OFFER_SCRIPT)
             .env("BLUETEETH_ASK_TITLE", offer.title)
             .env("BLUETEETH_ASK_TEXT", offer.text)
             .env("BLUETEETH_ASK_YES", offer.yes)
             .env("BLUETEETH_ASK_NO", offer.no)
             .env("BLUETEETH_ASK_AFTER", offer.after)
             .env("BLUETEETH_ASK_SECONDS", offer.seconds.to_string())
-            .status()?;
+            .spawn()?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if !still() {
+                child.kill()?;
+                child.wait()?;
+                return Ok(Said::Nothing);
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        };
         match status.code() {
             Some(ASKED_YES) => Ok(Said::Yes),
             Some(ASKED_NO) => Ok(Said::No),
@@ -773,7 +788,7 @@ pub fn offer(offer: &Offer<'_>) -> io::Result<Said> {
             offer.title.to_owned(),
             text.clone(),
         ];
-        match wait_until("notify-send", &args, until)? {
+        match wait_until("notify-send", &args, until, still)? {
             Some(Some((true, said))) if said == "yes" => return Ok(Said::Yes),
             Some(Some((true, said))) if said == "no" => return Ok(Said::No),
             Some(Some((true, _)) | None) => return Ok(Said::Nothing),
@@ -787,7 +802,7 @@ pub fn offer(offer: &Offer<'_>) -> io::Result<Said> {
             format!("--ok-label={}", offer.yes),
             format!("--cancel-label={}", offer.no),
         ];
-        match wait_until("zenity", &args, until)? {
+        match wait_until("zenity", &args, until, still)? {
             Some(Some((yes, _))) => Ok(if yes { Said::Yes } else { Said::No }),
             Some(None) => Ok(Said::Nothing),
             None => Err(io::Error::other("no program here can show a question")),
@@ -803,6 +818,7 @@ fn wait_until(
     program: &str,
     args: &[String],
     until: std::time::Instant,
+    still: &dyn Fn() -> bool,
 ) -> io::Result<Option<Option<(bool, String)>>> {
     use std::io::Read;
     let mut child = match Command::new(program)
@@ -824,18 +840,18 @@ fn wait_until(
             }
             return Ok(Some(Some((status.success(), said.trim().to_owned()))));
         }
-        if std::time::Instant::now() >= until {
+        if std::time::Instant::now() >= until || !still() {
             child.kill()?;
             child.wait()?;
             return Ok(Some(None));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(LOOK_AGAIN);
     }
 }
 
 /// Windows' own PowerShell, about to run `script` without a window.
 #[cfg(target_os = "windows")]
-fn powershell(script: &str) -> Command {
+pub(crate) fn powershell(script: &str) -> Command {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let program = PathBuf::from(windows)
         .join("System32")

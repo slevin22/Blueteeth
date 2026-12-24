@@ -9,6 +9,8 @@
 
 use serde::Deserialize;
 
+use crate::programs::Watch;
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -73,8 +75,35 @@ pub struct Quick {
     pub name: String,
 }
 
-/// The service's status reply.
+/// A question an automation asks on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Ask {
+    /// Its id, for the answer.
+    pub id: String,
+    /// The automation's name.
+    pub title: String,
+    /// What happened, and what it would do.
+    pub text: String,
+    /// How many seconds are left to answer.
+    pub left_s: u32,
+    /// Whether it's done when nobody answers.
+    #[serde(default)]
+    pub does_it: bool,
+}
+
+/// Something an automation tells on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Tell {
+    /// Its id: shown once.
+    pub id: String,
+    /// The first line.
+    pub title: String,
+    /// The second.
+    pub text: String,
+}
+
+/// The service's status reply.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Status {
     /// Every node the service knows, in the service's order.
     pub nodes: Vec<Node>,
@@ -87,10 +116,21 @@ pub struct Status {
     /// to 0.8.0).
     #[serde(default)]
     pub quick: Vec<Quick>,
+    /// What to look for among the programs here (none from a service up to
+    /// 0.8.0).
+    #[serde(default)]
+    pub watch: Option<Watch>,
+    /// The automations' questions for this PC now.
+    #[serde(default)]
+    pub asks: Vec<Ask>,
+    /// What they tell on this PC now.
+    #[serde(default)]
+    pub tells: Vec<Tell>,
 }
 
 /// What the tray knows about the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // there is only ever one
 pub enum ServiceState {
     /// Not asked yet (the first moments after the tray starts).
     Checking,
@@ -166,6 +206,9 @@ impl Status {
                 device("TH80 keyboard", None, None),
             ],
             quick: Vec::new(),
+            watch: None,
+            asks: Vec::new(),
+            tells: Vec::new(),
             playing: Some(Playing {
                 server: "RC00000000000000".to_owned(),
                 disabled: false,

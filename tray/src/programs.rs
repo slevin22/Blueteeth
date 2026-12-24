@@ -1,0 +1,519 @@
+//! Which programs run on this PC and which are in full screen, for the
+//! automations (docs/automations.md "Programs").
+//!
+//! The service says what to look for ([`Watch`], in its status); only then is
+//! anything looked at, and only the programs asked about are told, with those
+//! in full screen when an automation goes by that. The programs with a window
+//! are listed only while the owner picks one in Blueteeth's window.
+//!
+//! - **Windows:** Windows' own PowerShell stays open while there is something
+//!   to look for, and answers a line at a time ([`Looker`]).
+//! - **Linux:** `/proc` for the programs; `xprop` for the windows, so full
+//!   screen isn't seen in a Wayland session's own windows.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// Windows that cover the screen and are no program's of the owner's: the
+/// desktop, parts of Windows and overlays.
+const NOT_PROGRAMS: &[&str] = &[
+    "explorer.exe",
+    "textinputhost.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "lockapp.exe",
+    "nvidia overlay.exe",
+    "blueteeth-tray.exe",
+];
+
+/// How far a window in full screen may be off the screen's edges. One that
+/// is only maximized reaches past them by more.
+const EDGE: i32 = 2;
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// What the service wants to know, from its status.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Watch {
+    /// Programs by name, in small letters.
+    #[serde(default)]
+    pub programs: Vec<String>,
+    /// Whether to look for programs in full screen.
+    #[serde(default)]
+    pub full_screen: bool,
+    /// Whether to list the programs with a window.
+    #[serde(default)]
+    pub list: bool,
+}
+
+/// A screen, or where a window is, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    /// Its left edge.
+    pub x: i32,
+    /// Its top edge.
+    pub y: i32,
+    /// Its width.
+    pub w: i32,
+    /// Its height.
+    pub h: i32,
+}
+
+/// A program's window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// The program's name.
+    pub name: String,
+    /// The window's title.
+    pub title: String,
+    /// Whether it's in full screen.
+    pub full: bool,
+}
+
+/// What was seen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// Every program running, by name.
+    pub names: BTreeSet<String>,
+    /// Their windows, if those were asked for.
+    pub windows: Vec<Window>,
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+impl Watch {
+    /// Whether there is nothing to look for.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.programs.is_empty() && !self.windows()
+    }
+
+    /// Whether windows matter, not only which programs run.
+    #[must_use]
+    pub fn windows(&self) -> bool {
+        self.full_screen || self.list
+    }
+}
+
+/// Whether a window at `at` fills one of `screens` exactly.
+#[must_use]
+pub fn fills(at: Area, screens: &[Area]) -> bool {
+    let near = |a: i32, b: i32| a.saturating_sub(b).abs() <= EDGE;
+    screens
+        .iter()
+        .any(|s| near(at.x, s.x) && near(at.y, s.y) && near(at.w, s.w) && near(at.h, s.h))
+}
+
+/// Whether `wanted`, as an automation names a program, is `name`: also
+/// without its `.exe`.
+fn is_named(wanted: &str, name: &str) -> bool {
+    let bare = |n: &str| n.strip_suffix(".exe").unwrap_or(n).to_owned();
+    bare(&wanted.to_lowercase()) == bare(&name.to_lowercase())
+}
+
+/// What the service is told: only what it asked about.
+#[must_use]
+pub fn report(watch: &Watch, seen: &Seen) -> Value {
+    let running: Vec<&String> = watch
+        .programs
+        .iter()
+        .filter(|p| seen.names.iter().any(|n| is_named(p, n)))
+        .collect();
+    let mine = |w: &&Window| !NOT_PROGRAMS.contains(&w.name.to_lowercase().as_str());
+    let mut full = BTreeSet::new();
+    if watch.full_screen {
+        for window in seen.windows.iter().filter(mine).filter(|w| w.full) {
+            // As the automation names it, where one does.
+            let named = watch.programs.iter().find(|p| is_named(p, &window.name));
+            full.insert(named.cloned().unwrap_or_else(|| window.name.to_lowercase()));
+        }
+    }
+    let mut listed = BTreeMap::new();
+    if watch.list {
+        for window in seen.windows.iter().filter(mine) {
+            if !window.title.is_empty() {
+                listed
+                    .entry(window.name.to_lowercase())
+                    .or_insert_with(|| json!({ "name": window.name, "title": window.title }));
+            }
+        }
+    }
+    let listed: Vec<Value> = listed.into_values().collect();
+    json!({ "running": running, "full_screen": full, "windows": listed })
+}
+
+// =============================================================================
+// Windows
+// =============================================================================
+
+/// Answers each line it is sent: `N`, a tab and a name for every program,
+/// and for the line `windows` also `W`, name, x, y, width, height and title
+/// for every window, then a dot. Ends with its input, so with the tray.
+#[cfg(target_os = "windows")]
+const LOOK_SCRIPT: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$out = New-Object IO.StreamWriter([Console]::OpenStandardOutput(), (New-Object Text.UTF8Encoding $false))
+$in = New-Object IO.StreamReader([Console]::OpenStandardInput())
+$ready = $false
+while ($null -ne ($ask = $in.ReadLine())) {
+  $all = [Diagnostics.Process]::GetProcesses()
+  foreach ($n in ($all | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)) { $out.WriteLine("N`t$n.exe") }
+  if ($ask -eq 'windows') {
+    if (-not $ready) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $ready = $true }
+    foreach ($p in $all) {
+      if ($p.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+      try {
+        $r = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle).Current.BoundingRectangle
+        if ($r.IsEmpty) { continue }
+        $title = $p.MainWindowTitle -replace '[\x00-\x1f]', ' '
+        $out.WriteLine((@('W', ($p.ProcessName + '.exe'), [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $title) -join "`t"))
+      } catch { }
+    }
+  }
+  foreach ($p in $all) { $p.Dispose() }
+  $out.WriteLine('.')
+  $out.Flush()
+}
+"#;
+
+/// Reads [`LOOK_SCRIPT`]'s answer.
+#[must_use]
+pub fn parse<'a>(lines: impl IntoIterator<Item = &'a str>, screens: &[Area]) -> Seen {
+    let mut seen = Seen::default();
+    for line in lines {
+        let mut parts = line.splitn(7, '\t');
+        match parts.next() {
+            Some("N") => seen.names.extend(parts.next().map(str::to_owned)),
+            Some("W") => {
+                let Some(name) = parts.next() else { continue };
+                let mut number = || parts.next().and_then(|p| p.parse().ok());
+                let (Some(x), Some(y), Some(w), Some(h)) = (number(), number(), number(), number())
+                else {
+                    continue;
+                };
+                seen.windows.push(Window {
+                    name: name.to_owned(),
+                    title: parts.next().unwrap_or_default().trim().to_owned(),
+                    full: fills(Area { x, y, w, h }, screens),
+                });
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// Looks at the programs. On Windows it keeps its helper open between looks;
+/// dropping it ends that.
+#[cfg(target_os = "windows")]
+#[derive(Debug, Default)]
+pub struct Looker {
+    helper: Option<Helper>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+struct Helper {
+    child: std::process::Child,
+    asks: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Helper {
+    fn start() -> io::Result<Self> {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let mut child = crate::platform::powershell(LOOK_SCRIPT)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let piped = || io::Error::other("the helper has no pipes");
+        let asks = child.stdin.take().ok_or_else(piped)?;
+        let answers = child.stdout.take().ok_or_else(piped)?;
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in io::BufReader::new(answers).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Self { child, asks, lines })
+    }
+
+    fn look(&mut self, windows: bool) -> io::Result<Vec<String>> {
+        use std::io::Write;
+        self.asks
+            .write_all(if windows { b"windows\n" } else { b"names\n" })?;
+        self.asks.flush()?;
+        // A program that hangs can keep it waiting.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut lines = Vec::new();
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) if line == "." => return Ok(lines),
+                Ok(line) => lines.push(line),
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Looker {
+    /// Looks once. `windows`: also at the windows.
+    ///
+    /// # Errors
+    /// If the helper can't be started or doesn't answer; the next look
+    /// starts another.
+    pub fn look(&mut self, windows: bool, screens: &[Area]) -> io::Result<Seen> {
+        let mut helper = match self.helper.take() {
+            Some(helper) => helper,
+            None => Helper::start()?,
+        };
+        let lines = helper.look(windows)?;
+        self.helper = Some(helper);
+        Ok(parse(lines.iter().map(String::as_str), screens))
+    }
+
+    /// Nothing to look for now: ends the helper.
+    pub fn rest(&mut self) {
+        self.helper = None;
+    }
+}
+
+// =============================================================================
+// Linux
+// =============================================================================
+
+/// A program's names from its `/proc` files: what it calls itself, and its
+/// command's, which for a Windows game under Proton is the game's `.exe`.
+#[must_use]
+pub fn names_of(comm: &str, cmdline: &[u8]) -> Vec<String> {
+    let first = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+    let command = String::from_utf8_lossy(first);
+    let command = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let mut names = vec![command, comm.trim().to_owned()];
+    names.retain(|n| !n.is_empty());
+    names.dedup();
+    names
+}
+
+/// What `xprop` says of one window: its program's ID, its title and whether
+/// it's in full screen.
+#[must_use]
+pub fn parse_xprop(text: &str) -> (Option<u32>, String, bool) {
+    let value = |key: &str| {
+        text.lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_once(['=', ':']))
+            .map(|(_, v)| v.trim())
+    };
+    let title = text
+        .lines()
+        .find(|l| l.starts_with("_NET_WM_NAME"))
+        .and_then(|l| l.split_once(" = "))
+        .map_or("", |(_, v)| v.trim().trim_matches('"'));
+    (
+        value("_NET_WM_PID").and_then(|v| v.parse().ok()),
+        title.to_owned(),
+        text.contains("_NET_WM_STATE_FULLSCREEN"),
+    )
+}
+
+/// Looks at the programs. Nothing is kept between looks here.
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Default)]
+pub struct Looker;
+
+#[cfg(not(target_os = "windows"))]
+impl Looker {
+    /// Looks once. `windows`: also at the windows, if `xprop` is there.
+    ///
+    /// # Errors
+    /// If `/proc` can't be read.
+    pub fn look(&mut self, windows: bool, _screens: &[Area]) -> io::Result<Seen> {
+        let mut seen = Seen::default();
+        for entry in std::fs::read_dir("/proc")?.flatten() {
+            let folder = entry.path();
+            let is_process = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+            if is_process {
+                seen.names.extend(names_at(&folder));
+            }
+        }
+        if windows {
+            seen.windows = windows_now();
+        }
+        Ok(seen)
+    }
+
+    /// Nothing to look for now.
+    pub fn rest(&mut self) {}
+}
+
+#[cfg(not(target_os = "windows"))]
+fn names_at(folder: &std::path::Path) -> Vec<String> {
+    let comm = std::fs::read_to_string(folder.join("comm")).unwrap_or_default();
+    let cmdline = std::fs::read(folder.join("cmdline")).unwrap_or_default();
+    names_of(&comm, &cmdline)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_now() -> Vec<Window> {
+    let xprop = |args: &[&str]| -> Option<String> {
+        let output = std::process::Command::new("xprop")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let Some(all) = xprop(&["-root", "_NET_CLIENT_LIST"]) else {
+        return Vec::new();
+    };
+    all.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|id| id.starts_with("0x"))
+        .take(60)
+        .filter_map(|id| xprop(&["-id", id, "_NET_WM_PID", "_NET_WM_NAME", "_NET_WM_STATE"]))
+        .filter_map(|text| {
+            let (pid, title, full) = parse_xprop(&text);
+            let folder = std::path::PathBuf::from("/proc").join(pid?.to_string());
+            let name = names_at(&folder).into_iter().next()?;
+            Some(Window { name, title, full })
+        })
+        .collect()
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
+mod tests {
+    use super::*;
+
+    const SCREENS: [Area; 2] = [
+        Area {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1600,
+        },
+        Area {
+            x: 2560,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        },
+    ];
+
+    #[test]
+    fn full_screen_is_a_whole_screen_and_not_only_maximized() {
+        let at = |x, y, w, h| fills(Area { x, y, w, h }, &SCREENS);
+        assert!(at(0, 0, 2560, 1600));
+        assert!(at(2560, 0, 1920, 1080), "on the second screen");
+        assert!(!at(-11, -11, 2582, 1622), "maximized, no taskbar");
+        assert!(!at(-11, -11, 2582, 1550), "maximized");
+        assert!(!at(-32000, -32000, 160, 28), "minimized");
+        assert!(!fills(SCREENS[0], &[]));
+    }
+
+    #[test]
+    fn only_what_was_asked_about_is_told() {
+        let text = "N\tGame.exe\nN\tsecret.exe\n\
+                    W\tGame.exe\t0\t0\t2560\t1600\tThe\tGame\n\
+                    W\texplorer.exe\t0\t0\t2560\t1600\t\n\
+                    W\tsecret.exe\t10\t10\t300\t300\tDiary\nW\tbroken.exe\tx";
+        let seen = parse(text.lines(), &SCREENS);
+        assert_eq!(seen.windows.len(), 3);
+        assert_eq!(seen.windows[0].title, "The\tGame");
+        let mut watch = Watch {
+            programs: vec!["game".into(), "other.exe".into()],
+            ..Watch::default()
+        };
+        assert!(!watch.windows());
+        assert_eq!(
+            report(&watch, &seen),
+            json!({"running": ["game"], "full_screen": [], "windows": []})
+        );
+        watch.full_screen = true;
+        assert_eq!(report(&watch, &seen)["full_screen"], json!(["game"]));
+        watch.list = true;
+        let listed = report(&watch, &seen)["windows"].clone();
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert_eq!(listed[1], json!({"name": "secret.exe", "title": "Diary"}));
+        assert!(Watch::default().is_empty());
+    }
+
+    #[test]
+    fn linux_names_and_windows_are_read() {
+        assert_eq!(
+            names_of("Game.exe\n", b"Z:\\games\\Game.exe\0-window\0"),
+            ["Game.exe"]
+        );
+        assert_eq!(
+            names_of("GameThread\n", b"/usr/bin/supertux\0"),
+            ["supertux", "GameThread"]
+        );
+        let text = "_NET_WM_PID(CARDINAL) = 4242\n\
+                    _NET_WM_NAME(UTF8_STRING) = \"Tux = fun\"\n\
+                    _NET_WM_STATE(ATOM) = _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_FOCUSED\n";
+        assert_eq!(parse_xprop(text), (Some(4242), "Tux = fun".into(), true));
+    }
+
+    /// By hand: `cargo test looks_at_this_pc -- --ignored --nocapture`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "looks at the real programs"]
+    fn looks_at_this_pc() {
+        let mut looker = Looker::default();
+        for windows in [false, true, true] {
+            let at = std::time::Instant::now();
+            let seen = looker.look(windows, &SCREENS).unwrap();
+            println!(
+                "windows {windows}: {} names, {} windows, {} full in {:?}",
+                seen.names.len(),
+                seen.windows.len(),
+                seen.windows.iter().filter(|w| w.full).count(),
+                at.elapsed()
+            );
+            assert!(seen.names.iter().any(|n| n == "explorer.exe"));
+        }
+    }
+}

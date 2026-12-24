@@ -547,6 +547,7 @@ mod tests {
             devices: vec![],
             playing: None,
             quick: Vec::new(),
+            ..Status::default()
         };
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(info(submenu(&menu, "Devices")), ["No devices paired yet"]);
@@ -569,6 +570,7 @@ mod tests {
             }],
             playing: None,
             quick: Vec::new(),
+            ..Status::default()
         };
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(

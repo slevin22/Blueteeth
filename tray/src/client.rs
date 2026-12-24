@@ -293,6 +293,24 @@ impl Client {
         }
     }
 
+    /// Answers an automation's question.
+    ///
+    /// # Errors
+    /// Why not, in the service's words: its time was up, say.
+    pub fn answer(&self, id: &str, yes: bool) -> Result<(), String> {
+        let path = format!("/api/v1/automations/asks/{id}");
+        self.post(&path, Some(&json!({ "yes": yes }))).map(|_| ())
+    }
+
+    /// Tells the service which of the programs it asked about run here
+    /// (`crate::programs::report`).
+    ///
+    /// # Errors
+    /// Why not.
+    pub fn report_programs(&self, report: &Value) -> Result<(), String> {
+        self.post("/api/v1/programs", Some(report)).map(|_| ())
+    }
+
     /// Posts `body` to `path`, and answers the reply's body.
     fn post(&self, path: &str, body: Option<&Value>) -> Result<ureq::Body, String> {
         let gone = || "The Blueteeth service isn't answering".to_owned();
