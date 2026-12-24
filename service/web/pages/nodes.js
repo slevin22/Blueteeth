@@ -724,7 +724,7 @@ function stutterSection(st, n) {
     h('p', { class: 'sm nomar' }, text[1],
       // This PC's own scans can be held off (wifi_quiet.rs); another server's are its own window's to say.
       n.stutter?.cause === 'wifi_scan' && !n.held_by && st.features?.quiet_wifi && st.wifi_quiet?.state === 'off'
-        ? [' Or turn on ', h('a', { class: 'link', href: '#/wifi' }, 'Network → Wi-Fi → “Hold off Wi-Fi scans while playing”'), '.'] : null));
+        ? [' Or turn on ', h('a', { class: 'link', href: '#/network' }, 'Network → Servers → “Hold off Wi-Fi scans while playing”'), '.'] : null));
 }
 
 export default function nodes({ route, chip }) {

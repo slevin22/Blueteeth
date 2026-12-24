@@ -1,12 +1,42 @@
 // Network → Servers: the cluster (docs/clustering.md).
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE } from '../api.js';
-import { h, mark, group, savedBadge, notice, num } from '../dom.js';
+import { scopePicker, scoped } from '../scope.js';
+import { h, mark, group, field, badInput, inputNote, savedBadge, notice, num } from '../dom.js';
 
 export default function network({ chip }) {
   const st = store.state;
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Servers'), chip(),
     h('span', { class: 'muted' }, 'The PCs that share your nodes and controllers.'));
-  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null);
+  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null,
+    netSettings(st, store.settings));
+}
+
+// How a server listens for nodes and the other servers. Per server where the cluster has a value for each (scope.js).
+function netSettings(st, set) {
+  const n = set?.network;
+  const dis = !set;
+  const S = (key) => scoped('network/' + key, n?.[key], (v) => patchSettings({ network: { [key]: v } }, 'network'));
+  const wifiNodes = S('wifi_nodes'), discovery = S('discovery'), port = S('port'), quietWifi = S('quiet_wifi');
+  return h('section', { class: 'panel', 'aria-labelledby': 'net-h' },
+    h('div', { class: 'between' }, h('h2', { id: 'net-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
+    h('p', { class: 'sm' }, 'How a server listens for nodes and for the other servers.'),
+    scopePicker('network'),
+    h('div', { class: 'cols gapabove' },
+      h('div', { class: 'colc stackg' },
+        h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: wifiNodes.value, onPick: wifiNodes.onPick, options: [[false, 'Off'], [true, 'On']] }), wifiNodes.tag, h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
+        h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: port.value, label: 'Port nodes and servers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, 'port', v.trim() !== '' && x >= 1024 && x <= 65535, 'Use a number from 1024 to 65535.')) port.onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'port'), port.tag)),
+      h('div', { class: 'colc stackg' },
+        h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
+        st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: !set, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
+          h('p', { class: 'note' }, 'For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
+          quietNote(st.wifi_quiet)) : null)));
+}
+
+// What holding off this PC's Wi-Fi scans is doing now (service: wifi_quiet.rs); nothing while it's off.
+function quietNote(q) {
+  const text = { waiting: 'This PC: ready. Nobody is playing over the network now.', holding: 'This PC: scans are held off now.', no_wifi: 'This PC isn’t on Wi-Fi, so there’s nothing to hold off.' }[q?.state];
+  if (q?.state === 'failed') return notice('This PC couldn’t hold off its Wi-Fi scans: ' + (q.error || 'no reason given') + '.', 'warn');
+  return text ? h('p', { class: 'note', role: 'status' }, text) : null;
 }
 
 // ---------- servers in a cluster (docs/clustering.md) ----------

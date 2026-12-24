@@ -60,7 +60,7 @@ length, stall count, worst hold-up and cause.
 
 ## 4. What to do about a scan stutter
 
-A PC on a network cable isn't held up by scans. Otherwise turn on Network → "Hold off Wi-Fi scans while
+A PC on a network cable isn't held up by scans. Otherwise turn on Network → Servers → "Hold off Wi-Fi scans while
 playing" (docs/wifi-quiet.md, also what Moonlight does), and keep the desktop's list of networks closed
 while playing: opening it scans.
 Blueteeth does not smooth or predict input: the held inputs are delivered as they arrive.

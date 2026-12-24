@@ -1,6 +1,6 @@
 # Holding off Wi-Fi scans while playing
 
-Built 2026-12-23. **Network → "Hold off Wi-Fi scans while playing"** (`network.quiet_wifi`, off by
+Built 2026-12-23. **Network → Servers → "Hold off Wi-Fi scans while playing"** (`network.quiet_wifi`, off by
 default, per server). Code: `service/src/wifi_quiet.rs`, `service/platform/src/wlan.rs`,
 `packaging/linux/blueteeth-wifi-quiet*`.
 
