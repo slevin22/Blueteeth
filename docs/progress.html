@@ -243,6 +243,15 @@ const tasks=[
 ['done','Sign out in the nav bar, in browsers signed in over the network (next version)'],
 ['done','“Disable playing on this PC” in the tray icon\'s menu, with a tick (next version)'],
 ['done','A click on a device in the tray menu asks, then plays it here: no more “Steal device” lists (next version)'],
+['done','Rooms that hold nodes, PCs and devices; eight pages with tabs; Diagnose (0.9.0)'],
+['done','Button profiles, bringing devices back, quick switches in the tray menu (0.9.0)'],
+['done','Automations: when, only if, do; asks first unless told not to; sees games through the tray (0.9.0)'],
+['done','A pop-up for quick switches, and quick switches through the PCs in a room (0.9.0)'],
+['done','Drag a device to a PC to play it there, or to a node to connect it there (0.9.0)'],
+['done','Player numbers for each PC (0.9.0)'],
+['done','Test screens for each kind of controller, with gyro and touchpad, and for keyboards and mice (0.9.0)'],
+['now','0.9.0: check for bugs, build, release'],
+['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
 ['Sign-in code on another server','With 0.6.3 on both servers: show a code on one (Network → Sign in another device), type it at the other\'s address'],
@@ -284,6 +293,11 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['8875b7b','Player numbers per PC; movement, touch and keys on the Test page'],
+['62d1d59','The tray sees programs for the automations, and asks their questions'],
+['896df3b','Drag a device onto a node to connect it there'],
+['8d6c325','A pop-up shows where a quick switch goes'],
+['690c009','Rooms hold nodes, PCs and devices'],
 ['fe30c13','Windows programs say what they are; the release build scans with Defender'],
 ['c886abf','Upgrading from the window, one server or all with their clients (0.8.0)'],
 ['640be8f','Servers that play no devices, quick switches for a kind of device, Test on any server (0.7.0)'],
