@@ -479,15 +479,28 @@ $manifest = [ordered]@{
     service_sha256   = (Get-FileHash -Algorithm SHA256 (Join-Path $Stage 'blueteeth-service.exe')).Hash.ToLower()
     firmware_version = $FirmwareVersion
 }
-$manifest | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $OutDir 'release-manifest.json')
+# The installers get a signature of their own, so that servers can upgrade
+# themselves (docs/releases.md). The Linux packages are added when signing.
+if ($Setup) {
+    $manifest.installers = [ordered]@{
+        windows_x64 = [ordered]@{
+            file   = Split-Path -Leaf $Setup
+            size   = (Get-Item $Setup).Length
+            sha256 = (Get-FileHash -Algorithm SHA256 $Setup).Hash.ToLower()
+        }
+    }
+}
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $OutDir 'release-manifest.json')
 
 # --- Summary ----------------------------------------------------------------------------
 Write-Host ''
 Write-Host "Blueteeth $Version, firmware $FirmwareVersion"
 foreach ($key in $Results.Keys) { Write-Host ('  {0,-18} {1}' -f $key, $Results[$key]) }
 Write-Host "  output             $OutDir"
-Write-Host '  next               fill in notes_url in release-manifest.json and sign it (docs/releases.md);'
-Write-Host '                     Linux packages: packaging/test-release.sh --firmware <output>/firmware (in WSL)'
+Write-Host '  next               Linux packages: packaging/test-release.sh --firmware <output>/firmware (in WSL);'
+Write-Host '                     fill in notes_url in release-manifest.json, then sign it with THIS build''s program,'
+Write-Host '                     naming every installer (docs/releases.md):'
+Write-Host "                     & '$(Join-Path $Stage 'blueteeth-service.exe')' --sign-release-manifest '$(Join-Path $OutDir 'release-manifest.json')' '$(if ($Setup) { $Setup } else { '<setup.exe>' })' <.rpm> <.deb>"
 $failed = $Results.Values | Where-Object { $_ -like 'FAILED*' }
 if ($MissingBoards -contains 'pimoroni') {
     Write-Host 'The Pimoroni firmware must build for a release.' -ForegroundColor Red
