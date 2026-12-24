@@ -55,6 +55,7 @@ use super::logs::line_json;
 use super::oidc;
 use super::pairing::{NodeChange, Refused};
 use super::quick;
+use super::testing;
 use super::time::rfc3339;
 use super::token;
 use super::tools;
@@ -1454,7 +1455,7 @@ impl Window {
                 refusable(self.shared.disconnect_bluetooth(&address), 202)
             }
             Route::IdentifyDevice(address) => refusable(self.shared.identify_device(&address), 202),
-            Route::DiagnoseDevice(address) => self.diagnose_device(&address, passed_on),
+            Route::DiagnoseDevice(address) => self.diagnose_device(&address, passed_on, asker),
             Route::StartScan => self.start_scan(&request.body, passed_on),
             Route::StopScan => self.stop_scan(passed_on),
             Route::ClearScan => self.clear_scan(passed_on),
@@ -1742,7 +1743,7 @@ impl Window {
     /// A device's live facts, with its controls from the computer it plays
     /// on: only that one reads them. `controls_error` says why it couldn't
     /// be asked.
-    fn diagnose_device(&self, address: &str, passed_on: bool) -> Answer {
+    fn diagnose_device(&self, address: &str, passed_on: bool, asker: &Asker) -> Answer {
         let own = self.shared.diagnose(address);
         if passed_on {
             return refusable(own, 200);
@@ -1750,15 +1751,33 @@ impl Window {
         // Read many times a second: the state others keep fresh will do.
         let own_id = self.shared.computers().own_id();
         let at = self.shared.device_played_lately_at(address);
+        // What is typed on a keyboard is for an admin.
+        let may_see = match asker {
+            Asker::Pc => true,
+            Asker::Lan(id) => self.lan.role_of(id, SystemTime::now()) == lan::Role::Admin,
+        };
+        let shown = |mut facts: Value| {
+            if !may_see {
+                testing::without_keys(&mut facts);
+            }
+            facts
+        };
         let Some(at) = at.filter(|at| *at != own_id) else {
-            return refusable(own, 200);
+            return refusable(own.map(shown), 200);
         };
         let path = format!("/api/v1/devices/{address}/diagnose");
         let theirs = self.shared.ask_server(&at, "GET", &path, &Value::Null);
         let answer = match (own, theirs) {
             // Its node is here: how it's connected is known here.
             (Ok(mut own), Ok(theirs)) => {
-                for field in ["controls", "last_input_s"] {
+                for field in [
+                    "controls",
+                    "last_input_s",
+                    "motion",
+                    "touches",
+                    "held",
+                    "moved",
+                ] {
                     own[field] = theirs[field].clone();
                 }
                 Ok(own)
@@ -1769,7 +1788,7 @@ impl Window {
                 Ok(own)
             }
         };
-        refusable(answer, 200)
+        refusable(answer.map(shown), 200)
     }
 
     fn patch_device(&self, address: &str, body: &[u8]) -> Answer {

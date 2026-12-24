@@ -90,6 +90,7 @@ use std::time::{Duration, Instant, SystemTime};
 use blueteeth::computers::{self, Route, Target};
 use blueteeth::grace::{self, GraceBook, Relay};
 use blueteeth::hex::{address_text as address, encode as hex};
+use blueteeth::hid_kind::{self, Kind};
 use blueteeth::hid_report::InputMap;
 use blueteeth::latency::{ClockSync, LatencyStats, Summary};
 use blueteeth::linux_attach;
@@ -99,11 +100,12 @@ use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::tuning::Activity;
 use blueteeth::profile::{self, Choices, Converter};
-use blueteeth::quick_switch::{pad_held, release_reports, Held as HeldButtons, Watch};
+use blueteeth::quick_switch::{pad_held, release_reports, Held as HeldButtons, Keys, Watch};
 use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing::{self, SLOTS_FIRMWARE};
 use blueteeth::stall::{self, Cause};
+use blueteeth::test_data::{self, Mover};
 use blueteeth::traits::Traits;
 use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::child;
@@ -1083,6 +1085,44 @@ impl Quick {
     }
 }
 
+/// Reads the keyboards and mice on a Test page (`blueteeth::web::testing`),
+/// by address, from when it's opened until it's closed.
+#[derive(Debug, Default)]
+struct Testers(HashMap<String, (Keys, Mover)>);
+
+impl Testers {
+    /// The device `announced`, if it's on a Test page now.
+    fn device<'a>(
+        &mut self,
+        options: &Options,
+        announced: Option<&'a (DevConnected, Choices)>,
+    ) -> Option<(String, &'a DevConnected)> {
+        if !options.shared.tests_any() {
+            self.0.clear();
+            return None;
+        }
+        let (dev, _) = announced?;
+        let address = address(&dev.address);
+        options.shared.tests(&address).then_some((address, dev))
+    }
+
+    /// A report of it: tells what is held, for a keyboard or mouse.
+    fn keys(&mut self, options: &Options, address: &str, dev: &DevConnected, report: &[u8]) {
+        let kind = hid_kind::classify(&dev.descriptor, dev.id_source, dev.vendor_id);
+        if !matches!(kind, Kind::Keyboard | Kind::Mouse) {
+            return;
+        }
+        let (keys, mover) = self
+            .0
+            .entry(address.to_owned())
+            .or_insert_with(|| (Keys::new(&dev.descriptor), Mover::new(&dev.descriptor)));
+        let held = keys.input(report);
+        options
+            .shared
+            .test_keys(address, &held, mover.moved(report));
+    }
+}
+
 /// What [`show_players`] last saw of each presented device, by tunnel
 /// device number.
 #[derive(Debug, Default)]
@@ -1738,6 +1778,7 @@ fn run_session(
     let mut idle = Idle::default();
     let mut identifying: HashMap<u8, Instant> = HashMap::new();
     let mut quick = Quick::default();
+    let mut testers = Testers::default();
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
@@ -2282,10 +2323,20 @@ fn run_session(
                         .unwrap_or_default();
                     let mut controls = None;
                     let pressed = quick.watch.raw(dev, &report);
+                    let testing = testers.device(options, presenting.announced.get(&dev));
+                    if let Some((address, announced)) = &testing {
+                        testers.keys(options, address, announced, &report);
+                    }
                     if let Some((endpoint, mut report)) = converter.input(report, tuning) {
                         // As pressed: quick switches and idle go by those.
                         controls = converter.controls(&report);
                         converter.remap(&mut report, &tuning);
+                        if let Some((address, announced)) = &testing {
+                            let (motion, touches) = test_data::of_report(announced, &report);
+                            if motion.is_some() || touches.is_some() {
+                                options.shared.test_motion(address, motion, touches);
+                            }
+                        }
                         if let Err(e) = handle.send_input(endpoint, report) {
                             error!("node {node} dev {dev}: {e}");
                         }

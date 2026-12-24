@@ -69,7 +69,7 @@ async function readLive(address) {
       const r = await readControls(address);
       const keys = r.held ? { live: true, index: address, id: address, mapping: 'keys', buttons: [], axes: [], held: r.held, moved: r.moved } : null;
       next = { address, facts: r, pad: keys || (r.controls ? asPad(address, r.controls) : null), motion: r.motion || null, touches: r.touches || null,
-        error: keys || r.controls ? null : r.controls_error ? 'Its buttons couldn’t be read: ' + r.controls_error
+        error: keys || r.controls ? null : r.keys_hidden ? 'What is typed on it is shown to an admin only.' : r.controls_error ? 'Its buttons couldn’t be read: ' + r.controls_error
           : !r.last_input_s && r.last_input_s !== 0 ? 'Press a button on it.' : 'It is passed through unchanged, so Blueteeth doesn’t read its buttons. Open this page on the PC it plays on to test it.' };
     } catch (e) {
       next = { address, pad: null, facts: null, error: e && e.status === 404 ? 'It isn’t connected now. Wake it.' : 'Its buttons couldn’t be read: ' + (e && e.message ? e.message : e) };

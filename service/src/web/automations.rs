@@ -795,16 +795,19 @@ impl Shared {
             } else {
                 settings.computer
             };
+            let plays = plays::plays_at(d, &own);
+            let at = plays.as_deref().unwrap_or_default();
+            let player = config.device(&address).player_at(at).to_owned();
             let device = Device {
                 name: text(&d["label"]).unwrap_or_else(|| address.clone()),
                 connected: d["connected"] == true,
                 room: text(&d["room_id"]),
-                plays: plays::plays_at(d, &own),
+                plays,
                 set_to,
                 battery: d["battery"].as_u64().and_then(|b| u8::try_from(b).ok()),
                 mate: text(&d["pair_with"]),
                 traits: Traits::of_state(d),
-                player: settings.player,
+                player,
                 buttons_now: settings.buttons_now,
             };
             world.devices.insert(address, device);
@@ -960,7 +963,13 @@ impl Shared {
                 })?;
             }
             Do::Player { device, number } => {
-                self.edit_settings(|c| c.patch_device(device, &json!({ "player": number })))?;
+                // With more PCs, only on the one it plays on.
+                let at = world.devices.get(device).and_then(|d| d.plays.clone());
+                let patch = match at.filter(|_| world.pcs.len() > 1) {
+                    Some(pc) => json!({ "player_on": { pc: number } }),
+                    None => json!({ "player": number }),
+                };
+                self.edit_settings(|c| c.patch_device(device, &patch))?;
             }
             Do::Buttons { devices, profile } => {
                 let patch = json!({ "buttons_now": profile });

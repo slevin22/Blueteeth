@@ -284,6 +284,9 @@ impl Shared {
         self.computers
             .set_listen_port(self.config().settings.network.port);
         self.computers.start(keys);
+        // Player numbers can be chosen for one computer: this one is known now.
+        let rules = self.config().player_rules(&self.computers.own_id());
+        self.model().set_player_rules(rules);
     }
 
     /// Starts sharing the settings with the other computers of the
@@ -550,6 +553,7 @@ impl Shared {
             "pairing": state["pairing"],
             "upgrade": self.upgrades().status_json(),
             "automations": automations,
+            "players": state["players"],
         })
     }
 
@@ -557,7 +561,11 @@ impl Shared {
     /// each with `held_by`; this server's own entry wins while it holds
     /// the node or has the device connected.
     fn merge_remote(&self, state: &mut Value) {
+        state["players_on"] = json!({});
         for (id, name, status) in self.computers.remote_status() {
+            if status["players"].is_object() {
+                state["players_on"][&id] = status["players"].clone();
+            }
             let held_by = json!({ "id": id, "name": name });
             for (list, key, live) in [
                 ("nodes", "serial", "plugged_in"),

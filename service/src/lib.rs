@@ -82,6 +82,7 @@ pub mod setup;
 pub mod share;
 pub mod signing;
 pub mod stall;
+pub mod test_data;
 pub mod tls_client;
 pub mod traits;
 pub mod tunnel;

@@ -9,7 +9,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -434,6 +434,10 @@ pub struct DeviceSettings {
     pub presentation: String,
     /// `auto` or a player number, `1` to `8`.
     pub player: String,
+    /// The same on a certain computer, by that one's id, instead of
+    /// `player`. Only written when set.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub player_on: BTreeMap<String, String>,
     /// For a Joy-Con: `pair` or `single`.
     pub joycon: String,
     /// For a Joy-Con in pair mode: the address of the other Joy-Con it
@@ -896,6 +900,7 @@ impl Default for DeviceSettings {
             name: None,
             presentation: "native".into(),
             player: "auto".into(),
+            player_on: BTreeMap::new(),
             joycon: "pair".into(),
             joycon_partner: String::new(),
             deadzone: None,
@@ -1037,6 +1042,7 @@ impl Config {
         }
         next.color = next.color.to_ascii_lowercase();
         next.buttons_on.retain(|_, profile| !profile.is_empty());
+        next.player_on.retain(|_, player| !player.is_empty());
         if patch.get("buttons").is_some() || patch.get("buttons_on").is_some() {
             next.buttons_now.clear(); // chosen by hand
         }
@@ -1054,6 +1060,16 @@ impl Config {
             for (other, settings) in &mut self.devices {
                 if other != address && settings.player == next.player {
                     settings.player = "auto".into();
+                }
+            }
+        }
+        for (computer, player) in &next.player_on {
+            if player == "auto" || current.player_on.get(computer) == Some(player) {
+                continue;
+            }
+            for (other, settings) in &mut self.devices {
+                if other != address && settings.player_at(computer) == player {
+                    settings.player_on.insert(computer.clone(), "auto".into());
                 }
             }
         }
@@ -1158,6 +1174,10 @@ impl Config {
         if settings.player != "auto" && self.devices.values().any(|d| d.player == settings.player) {
             settings.player = "auto".into();
         }
+        settings.player_on.retain(|computer, player| {
+            let taken = |d: &DeviceSettings| d.player_at(computer) == player;
+            player == "auto" || !self.devices.values().any(taken)
+        });
         self.devices.insert(address.to_owned(), settings);
         true
     }
@@ -1176,15 +1196,25 @@ impl Config {
     /// The rules player slots are given by (`crate::players`): the
     /// `players` settings and each device's pinned slot.
     #[must_use]
-    pub fn player_rules(&self) -> crate::players::Rules {
+    pub fn player_rules(&self, own_id: &str) -> crate::players::Rules {
         let p = &self.settings.players;
+        // A number chosen for this computer comes before one for them all.
+        let chosen: BTreeSet<&str> = self
+            .devices
+            .values()
+            .filter_map(|d| d.player_on.get(own_id))
+            .map(String::as_str)
+            .collect();
         crate::players::Rules::from_settings(
             p.slots,
             &p.on_leave,
             &p.pinned_away,
             self.devices
                 .iter()
-                .map(|(address, s)| (address.as_str(), s.player.as_str())),
+                .filter(|(_, s)| {
+                    s.player_on.contains_key(own_id) || !chosen.contains(s.player.as_str())
+                })
+                .map(|(address, s)| (address.as_str(), s.player_at(own_id))),
         )
     }
 
@@ -1387,6 +1417,7 @@ impl Config {
                 changed = true;
             }
             changed |= settings.buttons_on.remove(id).is_some();
+            changed |= settings.player_on.remove(id).is_some();
         }
         for switch in self.quick_switches.values_mut() {
             let before = switch.computers.len();
@@ -1744,6 +1775,10 @@ impl DeviceSettings {
         for computer in self.buttons_on.keys() {
             computer_choice("buttons_on", computer, "")?;
         }
+        for (computer, player) in &self.player_on {
+            computer_choice("player_on", computer, "")?;
+            one_of("player_on", player, PLAYERS)?;
+        }
         if self.icon != "auto" && device_icon_mdi(&self.icon).is_none() {
             return Err(SettingsError::Value {
                 field: "icon".into(),
@@ -1774,6 +1809,14 @@ impl DeviceSettings {
             });
         }
         Ok(())
+    }
+}
+
+impl DeviceSettings {
+    /// The player number it has on `computer`: `auto`, or `1` to `8`.
+    #[must_use]
+    pub fn player_at(&self, computer: &str) -> &str {
+        self.player_on.get(computer).unwrap_or(&self.player)
     }
 }
 
@@ -2400,6 +2443,41 @@ mod tests {
         assert_eq!(device_icon_mdi("cat"), Some("mdi:cat"));
         let written = serde_json::to_value(DeviceSettings::default()).unwrap();
         assert!(written.get("icon").is_none() && written.get("color").is_none());
+    }
+
+    #[test]
+    fn player_numbers_can_differ_on_a_computer() {
+        const DEN: &str = "RC00000000000001";
+        const DESK: &str = "RC00000000000002";
+        let mut config = Config::default();
+        config.patch_device("A", &json!({"player": "1"})).unwrap();
+        config.patch_device("B", &json!({"player": "2"})).unwrap();
+        // B is player 1 in the den only: A loses the number there.
+        config
+            .patch_device("B", &json!({"player_on": {DEN: "1"}}))
+            .unwrap();
+        let pins = |config: &Config, on: &str| config.player_rules(on).pins;
+        assert_eq!(pins(&config, DEN), [("B".to_owned(), 1)].into());
+        assert_eq!(
+            pins(&config, DESK),
+            [("A".to_owned(), 1), ("B".to_owned(), 2)].into()
+        );
+        // A number for every computer gives way to one chosen for this one.
+        config.patch_device("C", &json!({"player": "1"})).unwrap();
+        assert_eq!(pins(&config, DEN), [("B".to_owned(), 1)].into());
+        assert_eq!(pins(&config, DESK)["C"], 1);
+        config
+            .patch_device("B", &json!({"player_on": {DEN: ""}}))
+            .unwrap();
+        assert!(
+            config.device("B").player_on.is_empty(),
+            "as elsewhere again"
+        );
+        assert!(config
+            .patch_device("B", &json!({"player_on": {DEN: "9"}}))
+            .is_err());
+        assert!(config.forget_computer(DEN));
+        assert!(config.device("A").player_on.is_empty());
     }
 
     #[test]

@@ -1627,11 +1627,9 @@ impl Model {
         let away = self.players.away_pins();
         for slot in 1..=slots {
             let key = slot.to_string();
-            let address = config
-                .devices
-                .iter()
-                .find(|(_, s)| s.player == key)
-                .map(|(address, _)| address.clone());
+            let pins = &self.players.rules().pins;
+            let address = pins.iter().find(|(_, n)| **n == slot);
+            let address = address.map(|(address, _)| address.clone());
             if let Some(address) = &address {
                 names.insert(
                     key.clone(),
@@ -2304,6 +2302,7 @@ mod tests {
         assert!(model.remember_name("AA:00:00:00:00:02", "DualSense"));
         assert!(!model.remember_name("AA:00:00:00:00:02", "DualSense"));
         assert!(model.remember_name("AA:00:00:00:00:02", "DualSense Edge"));
+        model.set_player_rules(config.player_rules(""));
         let players = model.players_json(&config);
         assert_eq!(players["names"]["1"], "Dad's pad");
         assert_eq!(players["names"]["2"], "DualSense Edge");
@@ -2327,7 +2326,9 @@ mod tests {
         config
             .patch_device("AA:00:00:00:00:02", &json!({"player": "7"}))
             .unwrap();
-        let players = Model::default().players_json(&config);
+        let mut model = Model::default();
+        model.set_player_rules(config.player_rules(""));
+        let players = model.players_json(&config);
         assert_eq!(players["slots"], 4);
         assert_eq!(players["assigned"]["1"], Value::Null);
         assert_eq!(players["assigned"]["2"], "AA:00:00:00:00:01");
@@ -2346,7 +2347,7 @@ mod tests {
             .patch_device(pinned, &json!({"player": "4", "name": "Gran's pad"}))
             .unwrap();
         let mut model = Model::default();
-        model.set_player_rules(config.player_rules());
+        model.set_player_rules(config.player_rules(""));
         model.node_found("N1", Link::Usb);
         let epoch = |m: &Model| m.players_epoch.load(Ordering::Relaxed);
         let start = epoch(&model);
@@ -2417,7 +2418,7 @@ mod tests {
         config
             .patch_settings(&json!({"players": {"pinned_away": "lend"}}))
             .unwrap();
-        model.set_player_rules(config.player_rules());
+        model.set_player_rules(config.player_rules(""));
         for dev in [5, 6, 7] {
             connect(
                 &mut model,

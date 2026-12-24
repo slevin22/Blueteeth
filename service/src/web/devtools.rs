@@ -151,9 +151,10 @@ impl Shared {
     /// 404 if it isn't connected.
     pub fn diagnose(&self, address: &str) -> Result<Value, Refused> {
         let config = self.config();
-        self.model()
-            .diagnose_json(address, &config, Instant::now())
-            .ok_or_else(not_connected)
+        let facts = self.model().diagnose_json(address, &config, Instant::now());
+        let mut facts = facts.ok_or_else(not_connected)?;
+        self.add_test_data(address, &mut facts);
+        Ok(facts)
     }
 }
 

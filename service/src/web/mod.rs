@@ -87,6 +87,7 @@ pub mod rooms;
 pub mod serial_flash;
 pub mod settings;
 pub mod signal;
+pub mod testing;
 pub mod through;
 pub mod time;
 pub mod token;
@@ -237,6 +238,8 @@ pub struct Shared {
     /// The devices listened to for a quick switch's buttons.
     popups: popup::Popups,
     quick: quick::QuickTools,
+    /// The devices on a Test page now.
+    testing: testing::Testing,
     /// Running the automations, and the programs this PC's tray sees.
     automation: automations::AutomationTools,
     /// What "Steal device" took, to give back.
@@ -300,7 +303,7 @@ impl Shared {
                 .unwrap_or_default(),
             ..Model::default()
         };
-        model.set_player_rules(config.player_rules());
+        model.set_player_rules(config.player_rules(""));
         let players_epoch = model.players_epoch.clone();
         let shared = Self {
             model: Mutex::new(model),
@@ -324,6 +327,7 @@ impl Shared {
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             popups: popup::Popups::default(),
             quick: quick::QuickTools::default(),
+            testing: testing::Testing::default(),
             automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),
             presentation_epoch: AtomicU64::new(0),
@@ -736,7 +740,8 @@ impl Shared {
     /// log detail and log files ([`Self::live_settings_changed`]). Takes the
     /// settings already locked, as the caller has them.
     pub fn player_rules_changed(&self, config: &Config) {
-        self.model().set_player_rules(config.player_rules());
+        let rules = config.player_rules(&self.computers().own_id());
+        self.model().set_player_rules(rules);
         self.live_settings_changed(config);
     }
 
