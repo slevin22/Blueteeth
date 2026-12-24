@@ -10,6 +10,20 @@ So far one board is built: the **M5Stack ATOM U**. Other ESP32 boards need a sma
 each (see Other boards). How the port came about, and the radio measurements, are in
 `docs/research/esp32-test.md`.
 
+## What it's good for
+
+**An ESP32 node isn't ideal for controllers. For those, we strongly suggest a Pico board,
+specifically the Pimoroni Pico Plus 2 W** (RP2350, `docs/boards.md`): it's the board used and
+tested every day.
+
+- **Mice and keyboards:** decent. A short hold-up matters far less there than in a game. (Not
+  measured on their own.)
+- **Controllers over Wi-Fi:** playable, with small stutters. On an ATOM U with good Wi-Fi (-50 dBm,
+  firmware 0.14.4) an Xbox controller's input typically took 10 ms, but about twice a second there
+  was a gap of over 40 ms, and the longest hold-up was 185 ms. The chip's one radio has to do both
+  jobs, so this can't be tuned away entirely. A weaker signal makes it much worse.
+- **Controllers over USB:** much better, about 7 ms, since the Wi-Fi radio is then off.
+
 ## What's been checked (2026-12-17, firmware 0.11.29, ATOM U)
 
 | | |
@@ -58,8 +72,9 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
 - **Wi-Fi** for a board elsewhere, close to where the controllers are used and with a good
   network. The ESP32 shares one radio between Wi-Fi and Bluetooth, so weak signals hurt twice:
   with Wi-Fi at -75 dBm and the controller at -69 to -80 dBm, the delay was 28-58 ms and the link
-  dropped twice in two minutes. Not yet measured with strong signals. From firmware 0.14.1 a
-  short gap in the Wi-Fi no longer grows into seconds without input (`protocol/tunnel.md` §22).
+  dropped twice in two minutes. With strong Wi-Fi it's much better ("What it's good for"). From
+  firmware 0.14.1 a short gap in the Wi-Fi no longer grows into seconds without input
+  (`protocol/tunnel.md` §22).
 - **A Pico** suits a room with weak Wi-Fi better: it has far more memory to spare.
 
 ## Limits compared with a Pico node

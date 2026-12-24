@@ -150,11 +150,15 @@ installer brings it.
 
 | Board | Status | Firmware updates |
 |---|---|---|
-| [Pimoroni Pico Plus 2 W](https://shop.pimoroni.com/products/pimoroni-pico-plus-2-w) | Used and tested every day | From the window, signed, with automatic rollback |
+| [Pimoroni Pico Plus 2 W](https://shop.pimoroni.com/products/pimoroni-pico-plus-2-w) | **Recommended**: used and tested every day | From the window, signed, with automatic rollback |
 | Raspberry Pi Pico 2 W | Builds; not yet tested on hardware | From the window |
 | Raspberry Pi Pico W | Builds; not yet tested on hardware | USB drive (BOOTSEL) only |
-| M5Stack ATOM U (ESP32) | Parked for now; personal, non-commercial use only | Over USB |
+| M5Stack ATOM U (ESP32) | Works; fine for mice and keyboards, not ideal for controllers; personal, non-commercial use only | From the window |
 | A PC's spare USB Bluetooth adapter with a Realtek RTL8761B chip ([which ones](docs/software-node.md)) | Works on Windows; new on Linux, not yet tried with a real adapter | With Blueteeth |
+
+**For controllers, get the Pimoroni Pico Plus 2 W** (an RP2350 board). An ESP32 on Wi-Fi shares one
+radio between Wi-Fi and Bluetooth in a way that still holds input up now and then: a mouse or
+keyboard copes, a game shows it ([why](docs/esp32.md#what-its-good-for)).
 
 Each node needs a USB cable to a PC (an extender reaches other rooms), or power and your 2.4 GHz
 Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),

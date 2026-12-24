@@ -6,6 +6,10 @@ tested; the other two are built for releases (`packaging/build-release.ps1` buil
 All three have the CYW43439 radio (Wi-Fi, Bluetooth Classic and LE) and the same firmware
 features: the Bluetooth host, the USB and Wi-Fi tunnel, the node page and Wi-Fi setup.
 
+**Which to get:** the **Pimoroni Pico Plus 2 W**, above all for controllers. An ESP32 board does
+decently for mice and keyboards, but isn't ideal for controllers: on Wi-Fi it still holds their
+input up now and then (`docs/esp32.md`, "What it's good for").
+
 | | Pimoroni Pico Plus 2 W | Raspberry Pi Pico 2 W | Raspberry Pi Pico W |
 |---|---|---|---|
 | SDK board (`PICO_BOARD`) | `pimoroni_pico_plus2_w_rp2350` | `pico2_w` | `pico_w` |
