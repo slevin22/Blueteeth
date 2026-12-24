@@ -14,6 +14,7 @@ pub mod icon;
 pub mod menu_model;
 pub mod notify;
 pub mod platform;
+pub mod popup;
 pub mod rename;
 pub mod renewal;
 pub mod settings;

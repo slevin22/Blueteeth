@@ -238,6 +238,8 @@ pub enum Route {
     AnswerAutomation(String),
     /// `POST /api/v1/programs`, from this PC's tray.
     ReportPrograms,
+    /// `GET /api/v1/popup[?after=<n>]` ([`super::popup`]).
+    Popup(Option<u64>),
     /// `POST /api/v1/programs/<PC>`.
     ListPrograms(String),
     /// `POST /api/v1/button-profiles` ([`super::buttons`]).
@@ -1420,6 +1422,7 @@ impl Window {
             Route::ReportPrograms => {
                 self.quick_edit(&request.body, |s, b| Ok(s.programs_reported(b)))
             }
+            Route::Popup(after) => ok(&self.shared.popup_after(after)),
             Route::ListPrograms(id) => self.list_programs(&id, passed_on),
             Route::AddButtons => self.quick_edit(&request.body, |s, b| s.add_button_profile(b)),
             Route::PatchButtons(id) => {
@@ -2114,6 +2117,10 @@ pub fn route(method: &str, url: &str) -> Route {
                 _ => Route::WrongMethod,
             },
             ["programs"] => only("POST", Route::ReportPrograms),
+            ["popup"] => {
+                let after = query_param(query, "after").and_then(|a| a.parse().ok());
+                only("GET", Route::Popup(after))
+            }
             ["programs", id] if crate::computers::is_computer_id(id) => {
                 only("POST", Route::ListPrograms((*id).to_owned()))
             }

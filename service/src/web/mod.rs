@@ -79,6 +79,7 @@ pub mod pairing;
 pub mod pbkdf2;
 pub mod places;
 pub mod plays;
+pub mod popup;
 pub mod quick;
 pub mod reconnect;
 pub mod reset;
@@ -233,6 +234,7 @@ pub struct Shared {
     /// Each device's tuning cell, and Identify requests.
     device_tools: Mutex<devtools::DeviceTools>,
     /// The devices listened to for a quick switch's buttons.
+    popups: popup::Popups,
     quick: quick::QuickTools,
     /// Running the automations, and the programs this PC's tray sees.
     automation: automations::AutomationTools,
@@ -319,6 +321,7 @@ impl Shared {
             upgrades: Arc::default(),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
+            popups: popup::Popups::default(),
             quick: quick::QuickTools::default(),
             automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),

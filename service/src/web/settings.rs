@@ -309,12 +309,37 @@ pub struct Settings {
     pub network: Network,
     /// Several Blueteeth computers.
     pub computers: Computers,
+    /// The pop-up of a quick switch (`super::popup`).
+    pub quick_popup: PopupSettings,
     /// Advanced.
     pub advanced: Advanced,
     /// MQTT control and Home Assistant discovery (`crate::mqtt`).
     pub mqtt: crate::mqtt::MqttSettings,
     /// Signing in other devices with an account (`docs/sign-in.md`).
     pub access: Access,
+}
+
+/// The pop-up of a quick switch (`super::popup`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PopupSettings {
+    /// The computers that show it: `all`, `ends` (the one the devices leave
+    /// and the one they go to), `from`, `to`, `list` or `off`.
+    pub show_on: String,
+    /// For `list`: their ids.
+    pub computers: Vec<String>,
+    /// Where on the screen.
+    pub corner: String,
+}
+
+impl Default for PopupSettings {
+    fn default() -> Self {
+        Self {
+            show_on: "all".into(),
+            computers: Vec::new(),
+            corner: "top".into(),
+        }
+    }
 }
 
 /// `access.local`: local sign-in accounts.
@@ -1361,6 +1386,10 @@ impl Config {
             switch.computers.retain(|c| c != id);
             changed |= switch.computers.len() != before;
         }
+        let listed = &mut self.settings.quick_popup.computers;
+        let before = listed.len();
+        listed.retain(|c| c != id);
+        changed |= listed.len() != before;
         changed |= self.server_rooms.remove(id).is_some();
         changed |= self.moved_away.remove(id).is_some();
         changed |= self.server_cards.remove(id).is_some();
@@ -1535,6 +1564,31 @@ impl Settings {
         within("controllers.rumble", c.rumble, 0, 100)?;
         within("controllers.battery_warning", c.battery_warning, 0, 50)?;
         within("controllers.idle_minutes", c.idle_minutes, 0, 120)?;
+        let popup = &self.quick_popup;
+        one_of(
+            "quick_popup.show_on",
+            &popup.show_on,
+            &["all", "ends", "from", "to", "list", "off"],
+        )?;
+        one_of(
+            "quick_popup.corner",
+            &popup.corner,
+            &[
+                "top",
+                "bottom",
+                "top_left",
+                "top_right",
+                "bottom_left",
+                "bottom_right",
+            ],
+        )?;
+        let known = |id: &String| crate::computers::is_computer_id(id);
+        if popup.computers.len() > MAX_SWITCH_COMPUTERS || !popup.computers.iter().all(known) {
+            return Err(SettingsError::Value {
+                field: "quick_popup.computers".into(),
+                problem: "must be computers of the cluster".into(),
+            });
+        }
         let p = &self.players;
         within("players.slots", p.slots, 1, 8)?;
         one_of("players.on_leave", &p.on_leave, &["keep", "close"])?;
@@ -1914,7 +1968,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")
                     | ("players", "slots" | "on_leave" | "pinned_away")
-                    | ("pairing", _)
+                    | ("pairing" | "quick_popup", _)
                     | ("computers", "default" | "when_away") => {}
                     ("advanced", "read_reports") => used_at_connect = true,
                     ("advanced", "usbip_port" | "window_port") => at_restart = true,

@@ -17,6 +17,8 @@
 // =============================================================================
 
 use std::error::Error;
+use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -27,18 +29,21 @@ use blueteeth_tray::icon::{self, ICON_SIZE, IconKind};
 use blueteeth_tray::menu_model::{self, Action, Entry};
 use blueteeth_tray::notify::{Notifier, Poll, Rules};
 use blueteeth_tray::platform::{self, Said};
+use blueteeth_tray::popup::Popup;
 use blueteeth_tray::renewal::{RENEWED_VAR, Renewal};
 use blueteeth_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
 use blueteeth_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use log::{debug, error, info, warn};
+use softbuffer::{Context, Surface};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::WindowId;
+use winit::window::{Window, WindowId, WindowLevel};
 
 // =============================================================================
 // Constants
@@ -54,6 +59,12 @@ const GIVE_BACK_FOR: u32 = 12;
 /// How long a change made from the tray menu outranks the window's old
 /// choice while it reaches the service (a few polls).
 const TRAY_CHANGE_GRACE: Duration = Duration::from_secs(6);
+
+/// How long the pop-up of a quick switch stays.
+const POPUP_FOR: Duration = Duration::from_secs(2);
+/// How long to wait before asking for pop-ups again when the service doesn't
+/// answer, or is too old to know them.
+const POPUP_RETRY: Duration = Duration::from_secs(5);
 
 /// The web page's route for the pairing screen (after the `#`).
 const ADD_DEVICE_ROUTE: &str = "/add";
@@ -77,8 +88,18 @@ enum UserEvent {
     State(ServiceState),
     /// The window's settings, read with the status while it answers.
     Settings(TraySettings),
+    /// A quick switch moved devices.
+    Popup(Popup),
     /// This program's file was replaced by a new version's.
     Renewed,
+}
+
+/// The quick switch pop-up on the screen.
+struct PopupWindow {
+    popup: Popup,
+    window: Rc<Window>,
+    surface: Surface<Rc<Window>, Rc<Window>>,
+    until: Instant,
 }
 
 struct App {
@@ -107,6 +128,7 @@ struct App {
     renewed: bool,
     /// Whether a question is on the screen.
     asking: Arc<AtomicBool>,
+    popup: Option<PopupWindow>,
 }
 
 // =============================================================================
@@ -346,6 +368,139 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
     });
 }
 
+/// Waits for the pop-ups of quick switches, until the event loop has gone.
+fn wait_for_popups(client: Arc<Client>, proxy: EventLoopProxy<UserEvent>) {
+    thread::spawn(move || {
+        let mut last = None;
+        loop {
+            let Some(answer) = client.next_popup(last) else {
+                last = None;
+                thread::sleep(POPUP_RETRY);
+                continue;
+            };
+            last = Some(answer.n);
+            if let Some(popup) = answer.popup {
+                if proxy.send_event(UserEvent::Popup(popup)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// A window that takes no focus: it opens inactive, and is never clicked.
+fn quiet_window(
+    size: PhysicalSize<u32>,
+    at: PhysicalPosition<i32>,
+) -> winit::window::WindowAttributes {
+    let window = Window::default_attributes()
+        .with_title("Blueteeth")
+        .with_inner_size(size)
+        .with_position(at)
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_active(false)
+        .with_window_level(WindowLevel::AlwaysOnTop);
+    #[cfg(target_os = "windows")]
+    let window = {
+        use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+        window
+            .with_skip_taskbar(true)
+            .with_corner_preference(CornerPreference::Round)
+    };
+    #[cfg(target_os = "linux")]
+    let window = {
+        // Not the window manager's: it can't give it the keyboard.
+        use winit::platform::x11::WindowAttributesExtX11;
+        window.with_override_redirect(true)
+    };
+    window
+}
+
+/// Whether a window can be put above the others here: not by a Wayland
+/// program without an X server.
+fn can_show_popup() -> bool {
+    !cfg!(target_os = "linux") || std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+impl PopupWindow {
+    fn open(event_loop: &ActiveEventLoop, popup: Popup) -> Result<Self, Box<dyn Error>> {
+        let (size, at) = Self::spot(event_loop, &popup);
+        let window = Rc::new(event_loop.create_window(quiet_window(size, at))?);
+        // Clicks go to what is under it.
+        window.set_cursor_hittest(false)?;
+        let context = Context::new(Rc::clone(&window)).map_err(|e| e.to_string())?;
+        let surface = Surface::new(&context, Rc::clone(&window)).map_err(|e| e.to_string())?;
+        let mut shown = Self {
+            popup,
+            window,
+            surface,
+            until: Instant::now() + POPUP_FOR,
+        };
+        shown.draw()?;
+        Ok(shown)
+    }
+
+    /// How large it is and where it goes, on the main screen.
+    fn spot(
+        event_loop: &ActiveEventLoop,
+        popup: &Popup,
+    ) -> (PhysicalSize<u32>, PhysicalPosition<i32>) {
+        let screen = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next());
+        let (at, room, scale) = screen.map_or(((0, 0), (1920, 1080), 1.0), |s| {
+            (
+                s.position().into(),
+                s.size().into(),
+                scale_of(s.scale_factor()),
+            )
+        });
+        let (width, height) = popup.size(scale);
+        let (x, y) = popup.place(at, room, scale);
+        (
+            PhysicalSize::new(width, height),
+            PhysicalPosition::new(x, y),
+        )
+    }
+
+    /// Shows `popup` in its place, for as long again.
+    fn change(&mut self, event_loop: &ActiveEventLoop, popup: Popup) -> Result<(), Box<dyn Error>> {
+        let (size, at) = Self::spot(event_loop, &popup);
+        if size != self.window.inner_size() {
+            let _ = self.window.request_inner_size(size);
+        }
+        self.window.set_outer_position(at);
+        self.popup = popup;
+        self.until = Instant::now() + POPUP_FOR;
+        self.draw()
+    }
+
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let size = self.window.inner_size();
+        let (Some(width), Some(height)) =
+            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        else {
+            return Ok(());
+        };
+        let scale = scale_of(self.window.scale_factor());
+        self.surface
+            .resize(width, height)
+            .map_err(|e| e.to_string())?;
+        let mut pixels = self.surface.buffer_mut().map_err(|e| e.to_string())?;
+        self.popup
+            .draw(&mut pixels, (size.width, size.height), scale);
+        pixels.present().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// A screen's scale: 1 to about 5.
+#[allow(clippy::cast_possible_truncation)]
+fn scale_of(factor: f64) -> f32 {
+    factor as f32
+}
+
 // =============================================================================
 // Event handling
 // =============================================================================
@@ -364,7 +519,49 @@ impl App {
             .build()?;
         self.tray = Some(tray);
         start_polling(&self.options, Arc::clone(&self.client), self.proxy.clone());
+        if self.options.demo {
+            let _ = self.proxy.send_event(UserEvent::Popup(Popup::demo()));
+        } else {
+            wait_for_popups(Arc::clone(&self.client), self.proxy.clone());
+        }
         Ok(())
+    }
+
+    /// Shows the pop-up of a quick switch, in the window that is open if
+    /// there is one.
+    fn show_popup(&mut self, event_loop: &ActiveEventLoop, popup: Popup) {
+        if !can_show_popup() {
+            if let Some(words) = popup.in_words() {
+                say(&popup.title, &words);
+            }
+            return;
+        }
+        let shown = if let Some(open) = &mut self.popup {
+            open.change(event_loop, popup)
+        } else {
+            PopupWindow::open(event_loop, popup).map(|open| self.popup = Some(open))
+        };
+        if let Err(e) = shown {
+            warn!("couldn't show the quick switch pop-up: {e}");
+            self.popup = None;
+        }
+        self.time_popup(event_loop);
+    }
+
+    /// Closes the pop-up once its time is up, and wakes for that.
+    fn time_popup(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|p| Instant::now() >= p.until)
+        {
+            self.popup = None;
+        }
+        event_loop.set_control_flow(
+            self.popup
+                .as_ref()
+                .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.until)),
+        );
     }
 
     /// Redraws icon, tooltip and menu from the current state.
@@ -575,11 +772,25 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
             }
         }
+        if self.popup.is_some() {
+            self.time_popup(event_loop);
+        }
     }
 
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // The pop-up is the only window there is.
+        let redraw = matches!(
+            event,
+            WindowEvent::RedrawRequested | WindowEvent::Resized(_)
+        );
+        if let Some(open) = self.popup.as_mut().filter(|_| redraw) {
+            if let Err(e) = open.draw() {
+                warn!("couldn't draw the quick switch pop-up: {e}");
+            }
+        }
+    }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
@@ -601,6 +812,7 @@ impl ApplicationHandler<UserEvent> for App {
                 None => warn!("unknown menu item {:?}", event.id.0),
             },
             UserEvent::Settings(settings) => self.follow_settings(settings),
+            UserEvent::Popup(popup) => self.show_popup(event_loop, popup),
             UserEvent::Renewed => {
                 info!("Blueteeth was upgraded; going on as the new version");
                 self.renewed = true;
@@ -644,7 +856,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         error!("couldn't open the Blueteeth window: {e}");
     }
 
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
+    if can_show_popup() {
+        // Through X, also in a Wayland session: only there can the pop-up of
+        // a quick switch be put above a game.
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
+    let event_loop = builder.build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
@@ -672,6 +892,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         service,
         renewed: false,
         asking: Arc::new(AtomicBool::new(false)),
+        popup: None,
     };
     let exe = std::env::current_exe();
     event_loop.run_app(&mut app)?;

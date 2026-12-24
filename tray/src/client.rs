@@ -12,6 +12,7 @@ use log::debug;
 use serde_json::{Value, json};
 
 use crate::notify::{Detail, STATE_PATH};
+use crate::popup::Answer;
 use crate::settings::TraySettings;
 use crate::status::{DEFAULT_PORT, STATUS_PATH, ServiceState, Status};
 use crate::token;
@@ -29,6 +30,9 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 /// Stealing a device, and playing none here, save the settings and share
 /// them, which can take longer than reading.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The service holds the question for the next pop-up for 20 seconds.
+const POPUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The window's settings: the tray reads those it acts on, and writes
 /// "Start with Windows".
@@ -262,6 +266,31 @@ impl Client {
             .read_json::<QuickReply>()
             .map(|r| r.to)
             .map_err(|e| e.to_string())
+    }
+
+    /// Waits for the pop-up after number `after`, or asks which was the last.
+    /// `None` when the service doesn't answer, or is one up to 0.8.0.
+    #[must_use]
+    pub fn next_popup(&self, after: Option<u64>) -> Option<Answer> {
+        let after = after.map_or_else(String::new, |n| format!("?after={n}"));
+        let (url, token) = self.url(&format!("/api/v1/popup{after}"))?;
+        let answer = self
+            .agent
+            .get(&url)
+            .config()
+            .timeout_global(Some(POPUP_TIMEOUT))
+            .build()
+            .header(TOKEN_HEADER, &token)
+            .call()
+            .and_then(|mut r| r.body_mut().read_json::<Answer>());
+        match answer {
+            Ok(answer) => Some(answer),
+            Err(e) => {
+                debug!("waiting for a pop-up failed: {e}");
+                self.forget_token();
+                None
+            }
+        }
     }
 
     /// Posts `body` to `path`, and answers the reply's body.

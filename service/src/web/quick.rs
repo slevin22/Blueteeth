@@ -406,6 +406,7 @@ impl Shared {
             "quick switch {id}: {} device(s) play on {name} now",
             devices.len()
         );
+        self.show_popup(&switch, members, &order, from, &to);
         self.presentation_changed();
         self.state_changed();
         Ok(json!({ "to": name }))

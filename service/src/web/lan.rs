@@ -809,6 +809,7 @@ pub fn local_only(path: &str) -> bool {
         "/api/v1/accounts",
         "/api/v1/adapters",
         "/api/v1/programs",
+        "/api/v1/popup",
     ];
     let lower = path.to_ascii_lowercase();
     PREFIXES.iter().any(|p| lower.starts_with(p))

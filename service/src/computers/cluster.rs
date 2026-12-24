@@ -395,6 +395,10 @@ pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + 
 /// quick switch's id (`crate::web::quick`).
 pub type QuickAsked = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
+/// Where the pop-ups other servers send for this computer's tray go
+/// (`crate::web::popup`).
+pub type PopupShown = Arc<dyn Fn(&Value) + Send + Sync>;
+
 /// Where "room" messages from other servers go (choosing a room across the
 /// cluster, `crate::web::rooms`): the sender's id and the message.
 pub type RoomHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
@@ -473,6 +477,7 @@ pub(crate) struct State {
     status_out: Option<StatusOut>,
     forward: Option<Forwarded>,
     quick: Option<QuickAsked>,
+    popup: Option<PopupShown>,
     room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came.
     pub(super) remote: HashMap<String, (Instant, Arc<Value>)>,
@@ -603,6 +608,17 @@ impl Computers {
     /// the member asking, and the quick switch's id.
     pub fn set_quick(&self, quick: QuickAsked) {
         lock(&self.cluster).quick = Some(quick);
+    }
+
+    /// What a pop-up another server sends goes to.
+    pub fn set_popup(&self, popup: PopupShown) {
+        lock(&self.cluster).popup = Some(popup);
+    }
+
+    /// Has computer `id` show `popup` (`crate::web::popup`); one before
+    /// 0.9.0 ignores it.
+    pub fn tell_popup(&self, id: &str, popup: &Value) {
+        self.send_to(id, request(&json!({"t": "popup", "popup": popup})));
     }
 
     /// Asks a server connected now to move quick switch `id`'s devices, as
@@ -2156,7 +2172,7 @@ impl Computers {
             return Vec::new();
         }
         // Management goes on; what makes the servers one is paused.
-        if matches!(kind, "check" | "fill" | "room" | "quick") && self.link_paused(from) {
+        if matches!(kind, "check" | "fill" | "room" | "quick" | "popup") && self.link_paused(from) {
             return Vec::new();
         }
         match kind {
@@ -2243,6 +2259,15 @@ impl Computers {
                 // Asked of a server only: a client changes nothing.
                 if let Some(handler) = handler.filter(|_| !crate::role::is_client()) {
                     handler(from, text("id"), text("device"));
+                }
+                Vec::new()
+            }
+            "popup" => {
+                // Only servers move devices.
+                let handler = lock(&self.cluster).popup.clone();
+                let server = self.current_member(from).is_some_and(|m| !m.client);
+                if let Some(handler) = handler.filter(|_| server) {
+                    handler(&body["popup"]);
                 }
                 Vec::new()
             }

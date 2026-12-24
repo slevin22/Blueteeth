@@ -3614,6 +3614,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     thread::spawn(move || run_unplugger(&unplugging.0, &unplugging.1));
     Shared::start_rooms(&shared);
     shared.take_quick_requests();
+    shared.take_popups();
     Shared::start_automations(&shared);
 
     options.attach.clear_leftovers();
