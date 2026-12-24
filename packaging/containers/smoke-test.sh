@@ -60,7 +60,8 @@ for path in /usr/bin/blueteeth-service /usr/bin/blueteeth-setup /usr/bin/bluetee
     /usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules /usr/lib/modules-load.d/blueteeth.conf \
     /usr/lib/udev/rules.d/70-blueteeth.rules /usr/share/applications/blueteeth.desktop \
     /usr/libexec/blueteeth/blueteeth-wifi-quiet /usr/lib/systemd/system/blueteeth-wifi-quiet@.service \
-    /usr/share/polkit-1/rules.d/50-blueteeth-wifi-quiet.rules /etc/xdg/autostart/blueteeth-tray.desktop /usr/share/icons/hicolor/scalable/apps/blueteeth.svg \
+    /usr/share/polkit-1/rules.d/50-blueteeth-wifi-quiet.rules \
+    /usr/lib/systemd/system/blueteeth-upgrade.service /usr/share/polkit-1/rules.d/50-blueteeth-upgrade.rules /etc/xdg/autostart/blueteeth-tray.desktop /usr/share/icons/hicolor/scalable/apps/blueteeth.svg \
     /usr/share/licenses/blueteeth/LICENSE.txt /usr/share/licenses/blueteeth/LICENSE-EXCEPTION.txt /usr/share/licenses/blueteeth/THIRD-PARTY-LICENSES.txt; do
     check "installed: $path" test -s "$path"
 done
@@ -101,6 +102,10 @@ check "attach unit parses (systemd-analyze verify, instance 3240-1-1)" \
 cp /usr/lib/systemd/system/blueteeth-wifi-quiet@.service '/tmp/units/blueteeth-wifi-quiet@wlan0.service'
 check "Wi-Fi quiet unit parses (systemd-analyze verify, instance wlan0)" \
     systemd-analyze verify --man=no '/tmp/units/blueteeth-wifi-quiet@wlan0.service'
+check "upgrade unit parses (systemd-analyze verify)" \
+    systemd-analyze verify --man=no /usr/lib/systemd/system/blueteeth-upgrade.service
+check "upgrade polkit rule only names its unit, for the service's user" \
+    bash -c 'f=/usr/share/polkit-1/rules.d/50-blueteeth-upgrade.rules; grep -q "=== \"blueteeth-upgrade.service\"" $f && grep -q "subject.user === \"blueteeth\"" $f'
 check "Wi-Fi quiet helper refuses a bad interface name" bash -c '/usr/libexec/blueteeth/blueteeth-wifi-quiet "wlan0;id"; [ $? -eq 2 ]'
 check "Wi-Fi quiet helper refuses one that isn't Wi-Fi" bash -c '/usr/libexec/blueteeth/blueteeth-wifi-quiet lo; [ $? -eq 2 ]'
 check "Wi-Fi quiet polkit rule only names its unit" \

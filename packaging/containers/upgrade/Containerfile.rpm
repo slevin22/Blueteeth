@@ -1,0 +1,16 @@
+# One Fedora computer for the upgrade test (test.sh): the older .rpm installed,
+# with systemd and polkit running as on a real one, since upgrading goes
+# through both. The test's own CA is trusted, as an update address needs, and
+# the test's release key is the administrator's extra one (docs/releases.md).
+FROM registry.fedoraproject.org/fedora:latest
+COPY old/ /tmp/old/
+COPY ca.pem /etc/pki/ca-trust/source/anchors/blueteeth-test.pem
+COPY release-key.pub /etc/blueteeth/release-key.pub
+RUN dnf -y install --setopt=install_weak_deps=False /tmp/old/*.rpm \
+        systemd polkit curl jq procps-ng util-linux iproute python3 \
+    && dnf clean all && rm -r /tmp/old && update-ca-trust \
+    && chmod 0755 /etc/blueteeth && chmod 0644 /etc/blueteeth/release-key.pub
+COPY rapi /usr/local/bin/rapi
+RUN chmod 0755 /usr/local/bin/rapi
+ENV BLUETEETH_WINDOW_DIR=/run/blueteeth-window
+CMD ["/sbin/init"]

@@ -1,0 +1,14 @@
+# As Containerfile.rpm, on Debian or Ubuntu with the older .deb.
+ARG BASE=docker.io/library/debian:stable
+FROM ${BASE}
+COPY old/ /tmp/old/
+COPY ca.pem /usr/local/share/ca-certificates/blueteeth-test.crt
+COPY release-key.pub /etc/blueteeth/release-key.pub
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        /tmp/old/*.deb systemd systemd-sysv dbus polkitd ca-certificates curl jq procps util-linux iproute2 \
+    && rm -rf /var/lib/apt/lists/* /tmp/old && update-ca-certificates \
+    && chmod 0755 /etc/blueteeth && chmod 0644 /etc/blueteeth/release-key.pub
+COPY rapi /usr/local/bin/rapi
+RUN chmod 0755 /usr/local/bin/rapi
+ENV BLUETEETH_WINDOW_DIR=/run/blueteeth-window
+CMD ["/sbin/init"]

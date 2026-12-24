@@ -3,11 +3,11 @@
 # (docs/packaging.md, "Container tests"). Release work only: nothing that
 # runs day to day calls this.
 #
-#   packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi]
+#   packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi,upgrade]
 #                             [--firmware DIR] [--out DIR]
 #
 #   --engine    podman (preferred when both are there) or docker.
-#   --only      which tests to run (default: all four).
+#   --only      which tests to run (default: all).
 #   --firmware  a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to bundle,
 #               as packaging/build-release.ps1 leaves in its output's firmware/.
 #   --out       where the packages and logs go
@@ -19,6 +19,9 @@
 #   ubuntu  the same .deb in a clean Ubuntu LTS
 #   multi   three services in containers on one network (built from the .rpm):
 #           join, routing, outputs and removal (containers/multi-computer/)
+#   upgrade three servers and a client under systemd (Fedora, Debian, Ubuntu)
+#           upgrade themselves to a package built one version higher, and refuse
+#           what isn't signed or isn't newer (containers/upgrade/)
 #
 # Cargo's downloads and build output are kept in volumes (blueteeth-cargo-*,
 # blueteeth-target-*) so a second run is quick. Exits 1 if any test failed.
@@ -26,7 +29,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 engine=""
-only="fedora,debian,ubuntu,multi"
+only="fedora,debian,ubuntu,multi,upgrade"
 firmware=""
 out=${BLUETEETH_DIST:-$HOME/.cache/blueteeth/dist/linux}
 
@@ -36,7 +39,7 @@ while (($#)); do
     --only) only=$2; shift 2 ;;
     --firmware) firmware=$(cd "$2" && pwd); shift 2 ;;
     --out) out=$2; shift 2 ;;
-    -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -98,19 +101,19 @@ if [[ -n $firmware ]]; then
     fw_arg=(/firmware)
 fi
 
-# build_package deb|rpm: builds the builder image and the package in it.
+# build_package deb|rpm [SOURCE OUT_DIR]: builds the builder image and the package in it.
 build_package() {
-    local format=$1
+    local format=$1 source=${2:-$src} to=${3:-$out/$1}
     $engine build -t "blueteeth-build-$format" -f "$containers/Containerfile.build-$format" \
         --build-arg RUST_VERSION="$rust_version" "$containers" &&
-        rm -f "$out/$format"/blueteeth* &&
+        mkdir -p "$to" && rm -f "$to"/blueteeth* &&
         $engine run --rm "${run_opts[@]}" \
-            -v "$src:/src:ro" \
+            -v "$source:/src:ro" \
             -v blueteeth-cargo-registry:/usr/local/cargo/registry \
             -v blueteeth-cargo-git:/usr/local/cargo/git \
             -v blueteeth-sources:/sources -e BLUETEETH_SOURCES=/sources \
             -v "blueteeth-target-$format:/target" -e CARGO_TARGET_DIR=/target \
-            -v "$out/$format:/out" "${fw_mount[@]}" \
+            -v "$to:/out" "${fw_mount[@]}" \
             "blueteeth-build-$format" /src/packaging/linux/build-packages.sh "$format" /out "${fw_arg[@]}"
 }
 
@@ -130,11 +133,21 @@ smoke() {
 
 newest() { ls -t "$@" 2>/dev/null | head -1 || true; }
 
-if wants fedora || wants multi; then
+# The same source as one version higher, for the upgrade test only.
+newer_source() {
+    local version next
+    version=$(tr -d '\r' < "$src/service/Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)
+    next=${version%.*}.$((${version##*.} + 1))
+    cp -a "$src" "$work/newer"
+    sed -i "0,/^version = \"$version\"/s//version = \"$next\"/" "$work"/newer/{service,tray}/Cargo.toml
+    sed -i "/^name = \"blueteeth-\(service\|tray\)\"/{n;s/\"$version\"/\"$next\"/}" "$work"/newer/{service,tray}/Cargo.lock
+}
+
+if wants fedora || wants multi || wants upgrade; then
     step "building the .rpm (Fedora)"
     record build-rpm build_package rpm
 fi
-if wants debian || wants ubuntu; then
+if wants debian || wants ubuntu || wants upgrade; then
     step "building the .deb (Ubuntu LTS)"
     record build-deb build_package deb
 fi
@@ -179,11 +192,28 @@ if wants multi; then
     fi
 fi
 
+if wants upgrade; then
+    step "test: upgrading from the window"
+    up="$work/up"
+    mkdir -p "$up/old" "$up/new"
+    newer_source
+    record build-rpm-newer build_package rpm "$work/newer" "$out/newer/rpm"
+    record build-deb-newer build_package deb "$work/newer" "$out/newer/deb"
+    if [[ -n $rpm_file && -n $deb_file ]] && ls "$out"/newer/rpm/*.rpm "$out"/newer/deb/*.deb >/dev/null; then
+        cp "$src"/packaging/containers/upgrade/* "$src/packaging/containers/multi-computer/rapi" "$up/"
+        cp "$rpm_file" "$deb_file" "$up/old/"
+        cp "$out"/newer/rpm/*.rpm "$out"/newer/deb/*.deb "$up/new/"
+        record upgrade env ENGINE="$engine" bash "$up/test.sh" "$up"
+    else
+        result[upgrade]="FAIL (not every package was built)"
+    fi
+fi
+
 step "results (logs in $out/logs)"
 failed=0
-for name in build-rpm build-deb fedora debian ubuntu multi; do
+for name in build-rpm build-deb fedora debian ubuntu multi build-rpm-newer build-deb-newer upgrade; do
     [[ -n ${result[$name]:-} ]] || continue
-    printf '  %-10s %s\n' "$name" "${result[$name]}"
+    printf '  %-16s %s\n' "$name" "${result[$name]}"
     [[ ${result[$name]} == PASS ]] || failed=1
 done
 [[ -n $rpm_file ]] && echo "  rpm: $rpm_file"
