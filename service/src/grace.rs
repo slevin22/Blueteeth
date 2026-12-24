@@ -1,8 +1,8 @@
 //! Keeping a device's virtual USB device through a short gap
 //! (docs/room-choosing.md, "Weak-link handoff"): when a device is handed off,
-//! or drops unexpectedly, its virtual device stays attached for the grace
-//! period (`roaming.grace_s`, default 5 s), sending a neutral report so
-//! nothing stays held. If the same device connects again on any node within
+//! or drops unexpectedly (its node's Wi-Fi link lost included), its virtual
+//! device stays attached for the grace period (`roaming.grace_s`, default
+//! 5 s), sending a neutral report so nothing stays held. If the same device connects again on any node within
 //! it, the service carries on with the same virtual device: Windows and
 //! games see a pause, not an unplug. Otherwise it's unplugged as before.
 //!

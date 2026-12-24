@@ -102,7 +102,7 @@ hears it advertise.
   the minimum time between two handoffs of one device).
 - **Message:** `0x45` `HANDOFF` (`protocol/tunnel.md` §14).
 - **Service:** on `HANDOFF`, keep the device's virtual USB device attached for a grace
-  period (default 5 s; also used for any unexpected drop) so Windows and games see a pause,
+  period (default 5 s; also used for any unexpected drop, and when a node's Wi-Fi link is lost) so Windows and games see a pause,
   not an unplug; if the device reconnects on any node within it, carry on with the same
   virtual device. Pick the node as above; the handing-off node is a candidate like any
   other (a device whose old node is still best goes back). Log each handoff with readings.

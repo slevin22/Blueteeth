@@ -882,15 +882,16 @@ impl Presenting {
         }
     }
 
-    /// Releases every device: the node is gone. A main computer's link
-    /// (protocol/tunnel.md §19) ending is a link lost, not each device
-    /// leaving: its devices leave as on a lost link (`0x08`), so they're
-    /// kept for the grace period and taken back when main sends them again.
-    fn release_all(&mut self, server: &Server, options: &Options, node: &str) {
+    /// Releases every device: the node is gone. A link over the network
+    /// that is `lost`, or a main computer's (protocol/tunnel.md §19) ending,
+    /// isn't each device leaving: its devices leave as on a lost Bluetooth
+    /// link (`0x08`), so they're kept for the grace period and taken back
+    /// when the node has connected again. A node unplugged from USB is gone.
+    fn release_all(&mut self, server: &Server, options: &Options, node: &str, lost: bool) {
         let devs: Vec<u8> = self.devices.keys().copied().collect();
-        let computer = options.shared.is_computer_link(node);
+        let keep = lost || options.shared.is_computer_link(node);
         for dev in devs {
-            if computer {
+            if keep {
                 self.disconnected(server, options, node, dev, LINK_LOST);
             } else {
                 self.release(server, options, node, dev);
@@ -2435,7 +2436,7 @@ fn run_session(
         }
     };
 
-    presenting.release_all(server, options, node);
+    presenting.release_all(server, options, node, wifi && result.is_err());
     routing.release_all(options);
     result
 }
@@ -6040,7 +6041,10 @@ mod tests {
             .add(desk.listener.local_addr(), &code)
             .unwrap();
         let (main_id, _) = main.shared().computers().this();
-        assert!(desk.shared().is_computer_link(&main_id));
+        // The desk may hear of it a moment after `add` returns.
+        wait_until("the desk to know main", || {
+            desk.shared().is_computer_link(&main_id)
+        });
 
         // On the desk, main is a node: its link ends with a device on it.
         let (server, options) = (Server::new(), &desk.options);
@@ -6048,7 +6052,7 @@ mod tests {
         let mut presenting = Presenting::default();
         let dev = ds4();
         connect_on(&mut presenting, &server, options, &main_id, &dev, &outputs);
-        presenting.release_all(&server, options, &main_id);
+        presenting.release_all(&server, options, &main_id, false);
         assert!(presenting.devices.is_empty());
         assert_eq!(
             lock_grace(&options.grace).len(),
@@ -6056,12 +6060,19 @@ mod tests {
             "kept, to be taken back"
         );
 
+        // So are a Wi-Fi node's when its link is lost.
+        let mut presenting = Presenting::default();
+        let xbox = pad(4, 0x09CC, "Wireless Controller");
+        connect(&mut presenting, &server, options, &xbox, &outputs);
+        presenting.release_all(&server, options, NODE, true);
+        assert_eq!(lock_grace(&options.grace).len(), 2, "kept, to be resumed");
+
         // A real node's devices still go at once when it's gone.
         let mut presenting = Presenting::default();
         let other = pad(3, 0x09CC, "Wireless Controller");
         connect(&mut presenting, &server, options, &other, &outputs);
-        presenting.release_all(&server, options, NODE);
-        assert_eq!(lock_grace(&options.grace).len(), 1, "not kept");
+        presenting.release_all(&server, options, NODE, false);
+        assert_eq!(lock_grace(&options.grace).len(), 2, "not kept");
         main.close();
         desk.close();
     }
