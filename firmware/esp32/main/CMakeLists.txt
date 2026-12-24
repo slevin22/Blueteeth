@@ -21,7 +21,7 @@ idf_component_register(
     INCLUDE_DIRS include . "${BLUETEETH_SRC}" "${CMAKE_BINARY_DIR}/generated"
     REQUIRES btstack bt nvs_flash esp_wifi esp_netif esp_event esp_timer lwip
              esp_driver_uart esp_driver_rmt esp_driver_gpio app_update esp_partition
-             esp_app_format mbedtls log efuse)
+             esp_app_format esp_coex mbedtls log efuse)
 
 string(TOUPPER "${BLUETEETH_ESP32_BOARD}" BLUETEETH_BOARD_UPPER)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE

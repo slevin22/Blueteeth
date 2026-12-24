@@ -71,6 +71,12 @@ bool wifi_ap_start(const char *ssid);
 void wifi_ap_stop(void);
 struct netif *wifi_ap_netif(void);
 
+#if BLUETEETH_ESP32
+// Whether ESP-IDF splits every 100 ms of the radio between Wi-Fi and
+// Bluetooth. Off, each takes it as it needs it (docs/esp32.md).
+void wifi_timed_sharing(bool on);
+#endif
+
 // Whether the station interface is up with an address.
 bool wifi_sta_link_up(void);
 

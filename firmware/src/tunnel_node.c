@@ -292,7 +292,11 @@ static void tunnel_node_share_antenna(void)
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         any = any || tunnel_node_devices[i].used;
     }
-    hid_le_scan_lightly(any && net_link_ready());
+    bool playing = any && net_link_ready();
+    hid_le_scan_lightly(playing);
+#if BLUETEETH_ESP32
+    wifi_timed_sharing(!playing);
+#endif
 }
 #endif
 

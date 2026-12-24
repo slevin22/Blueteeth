@@ -91,6 +91,14 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
   of its devices plays over Wi-Fi, it scans 20 ms of every 130 ms (firmware 0.14.1; a Pico then
   scans 30 of every 100). Room choice still sees another controller's adverts when it wakes, a
   little more slowly; with a weak signal it may take a second press.
+- **Timed radio sharing.** With an LE device connected, ESP-IDF gives Bluetooth about half of every
+  100 ms and Wi-Fi the rest. Measured on an ATOM U on good Wi-Fi (-49 dBm), pings then stopped for
+  about 50 ms ten times a second, and an Xbox controller's reports to the node had gaps too. From
+  firmware 0.14.4 the node turns it off (`coex_disable`) while one of its devices is connected and
+  its link to the PC is up over Wi-Fi, and on again after. In a test of 5.6 s each way with that
+  controller, 497 inputs reached the PC rather than 261, with 9 gaps over 40 ms rather than 47.
+  Not tried with Classic controllers (PlayStation, Switch) or several devices at once.
+  `esp_coex_preference_set` does nothing in ESP-IDF 5.5.
 - **Choosing an access point.** From firmware 0.14.1 the ESP32 looks on every channel and joins
   the strongest access point of its network. Before, it joined the first one it found, however
   weak. It chooses when it joins: after moving a node, unplug it and plug it back in. The Network

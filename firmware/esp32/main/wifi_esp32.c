@@ -25,6 +25,7 @@
 #include "lwip/netif.h"
 #include "node_page.h"
 #include "pico/cyw43_arch.h"
+#include "private/esp_coexist_internal.h" // coex_enable: no public call does this
 #include "tunnel_node.h"
 #include "wifi_store.h"
 
@@ -496,6 +497,21 @@ void wifi_ap_stop(void)
 struct netif *wifi_ap_netif(void)
 {
     return esp_netif_get_netif_impl(wifi_ap);
+}
+
+void wifi_timed_sharing(bool on)
+{
+    static bool off; // on when Bluetooth starts
+    if (on != off) {
+        return;
+    }
+    off = !on;
+    if (on) {
+        coex_enable();
+    } else {
+        coex_disable();
+    }
+    printf("[wifi] timed radio sharing with Bluetooth %s\n", on ? "on" : "off");
 }
 
 bool wifi_sta_link_up(void)
