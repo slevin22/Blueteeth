@@ -266,7 +266,7 @@ pub fn parse(
 pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &str) -> Outcome {
     let node = |serial: &str| {
         snap.node(serial)
-            .map(|n| n.room.clone())
+            .map(|n| n.name.clone())
             .ok_or_else(|| format!("No node {serial}"))
     };
     let device = |id: &str| {
@@ -307,7 +307,7 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
                 if result.is_ok() {
                     auto_pair = Some(Some(serial.clone()));
                 }
-                (format!("pair a device in the {room} room"), result)
+                (format!("pair a device on the {room} node"), result)
             }
             Err(e) => (format!("pair a device on node {serial}"), Err(e)),
         },

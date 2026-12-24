@@ -108,7 +108,28 @@ const FROM_CLUSTER: &[&str] = &["network/wifi_nodes"];
 /// Sections of the settings with one entry per device or node: an entry or a
 /// field the table lacks was removed. Any other field is always there, so one
 /// the table lacks is a server's that doesn't know it, and stays as it is.
-const ENTRIES: &[&str] = &["devices", "nodes", "forgotten", "quick_switches"];
+const ENTRIES: &[&str] = &[
+    "devices",
+    "nodes",
+    "forgotten",
+    "quick_switches",
+    "rooms",
+    "server_rooms",
+];
+/// Whether `key` (a [`SETTINGS`] item) is about rooms, which a settings file
+/// from before them can't have.
+fn about_rooms(key: &str) -> bool {
+    let Some(field) = key.strip_prefix(SETTINGS) else {
+        return false;
+    };
+    field == "rooms_made"
+        || field.starts_with("rooms/")
+        || field.starts_with("server_rooms/")
+        || (field.ends_with("/room")
+            && ["nodes/", "devices/", "forgotten/"]
+                .iter()
+                .any(|section| field.starts_with(section)))
+}
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
 const LOOK_EVERY_MS: u64 = 60 * 1000;
@@ -1088,6 +1109,12 @@ impl Sharing {
             // Only what the table has: a field it lacks is shared now.
             seen.settings = share::flatten(SETTINGS, &to_shared(&config, &state.own_id));
             seen.settings.retain(|key, _| table.get(key).is_some());
+            if !here.config.rooms_made && seen.settings.keys().any(|key| about_rooms(key)) {
+                // Just updated from a version without rooms: they are missing
+                // from the file, not removed. Taken from the table.
+                seen.settings.retain(|key, _| !about_rooms(key));
+                Self::write_settings(state, &here.config, effects);
+            }
             seen.per_server = per_server_fields(&here.config)
                 .into_iter()
                 .filter_map(|(path, _)| {
@@ -2475,6 +2502,38 @@ mod tests {
         lost.edit(|k| {
             k.bonds.remove(PAD);
         });
+        assert!(!a.tick(share::now_ms()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rooms_missing_from_an_older_versions_file_are_taken_not_removed() {
+        let dir = temporary_dir("rooms");
+        let kept = Kept::default();
+        kept.edit(|k| {
+            k.config.rooms_made = true;
+            let den = json!({"0000000a": {"name": "Den"}});
+            k.config.rooms = serde_json::from_value(den).unwrap();
+            k.config.set_node_name("N1", Some("Shelf"));
+            k.config.set_node_room("N1", Some("0000000a"));
+            k.config.server_rooms.insert(A.into(), "0000000a".into());
+        });
+        let with_rooms = kept.read();
+        let a = server(A, &kept, Some(&dir), None);
+        a.tick(share::now_ms());
+        let shared = a.changes();
+        // The file as a version without rooms writes it.
+        kept.edit(|k| {
+            k.config = Config::default();
+            k.config.set_node_name("N1", Some("Shelf"));
+        });
+        let a = server(A, &kept, Some(&dir), None);
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(kept.read(), with_rooms);
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(a.changes(), shared);
+        // Removed by the owner from now on: removed everywhere.
+        kept.edit(|k| k.config.rooms.clear());
         assert!(!a.tick(share::now_ms()).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

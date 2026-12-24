@@ -196,7 +196,7 @@ pub fn node(topics: &Topics, hub_id: &str, node: &NodeView) -> Vec<(String, Valu
     let object = node_object(&node.serial);
     let mut device = json!({
         "identifiers": [object],
-        "name": format!("{} node", node.room),
+        "name": format!("{} node", node.name),
         "manufacturer": "Blueteeth",
         "model": "Blueteeth node",
         "serial_number": node.serial,

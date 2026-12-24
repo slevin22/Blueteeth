@@ -3618,10 +3618,13 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     wire_node_stopper(&shared, &active);
     let mut listening = WifiListening::default();
     start_adapter_nodes(&server, &options, &active);
+    let started = Instant::now();
+    let mut rooms_made = blueteeth::role::is_client(); // the servers' to make
     while !blueteeth::winservice::stopping() {
         update_wifi_listener(&mut listening, &server, &options, &active);
         start_new_nodes(&server, &options, &active);
         start_serial_nodes(&server, &options, &active);
+        rooms_made = rooms_made || shared.make_rooms(started.elapsed());
         thread::sleep(NODE_SCAN_INTERVAL);
     }
     info!("Blueteeth service stopping");

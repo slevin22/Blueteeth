@@ -224,6 +224,16 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/buttons`: listen to it for a quick
     /// switch's buttons ([`super::quick`]).
     DeviceButtons(String),
+    /// `POST /api/v1/rooms` ([`super::places`]).
+    AddRoom,
+    /// `POST /api/v1/rooms/order`.
+    OrderRooms,
+    /// `POST /api/v1/rooms/place`.
+    PlaceInRoom,
+    /// `PATCH /api/v1/rooms/<id>`.
+    PatchRoom(String),
+    /// `DELETE /api/v1/rooms/<id>`.
+    RemoveRoom(String),
     /// `POST /api/v1/quick-switches`.
     AddQuickSwitch,
     /// `PATCH /api/v1/quick-switches/<id>`.
@@ -1375,6 +1385,11 @@ impl Window {
             Route::DeviceButtons(address) => {
                 self.device_buttons(&address, &request.body, passed_on)
             }
+            Route::AddRoom => self.quick_edit(&request.body, |s, b| s.add_room(b)),
+            Route::OrderRooms => self.quick_edit(&request.body, |s, b| s.order_rooms(b)),
+            Route::PlaceInRoom => self.quick_edit(&request.body, |s, b| s.place_in_room(b)),
+            Route::PatchRoom(id) => self.quick_edit(&request.body, |s, b| s.patch_room(&id, b)),
+            Route::RemoveRoom(id) => refusable(self.shared.remove_room(&id), 200),
             Route::AddQuickSwitch => self.quick_edit(&request.body, |s, b| s.add_quick_switch(b)),
             Route::PatchQuickSwitch(id) => {
                 self.quick_edit(&request.body, |s, b| s.patch_quick_switch(&id, b))
@@ -2037,6 +2052,14 @@ pub fn route(method: &str, url: &str) -> Route {
             ["devices", address, "buttons"] => match parse_address(address) {
                 Some(address) => only("POST", Route::DeviceButtons(address)),
                 None => Route::NotFound,
+            },
+            ["rooms"] => only("POST", Route::AddRoom),
+            ["rooms", "order"] => only("POST", Route::OrderRooms),
+            ["rooms", "place"] => only("POST", Route::PlaceInRoom),
+            ["rooms", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchRoom((*id).to_owned()),
+                "DELETE" => Route::RemoveRoom((*id).to_owned()),
+                _ => Route::WrongMethod,
             },
             ["quick-switches"] => only("POST", Route::AddQuickSwitch),
             ["quick-switches", id] if quick::valid_id(id) => match method {

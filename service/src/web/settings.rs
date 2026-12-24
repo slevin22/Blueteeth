@@ -436,6 +436,10 @@ pub struct DeviceSettings {
     /// not `default`.
     #[serde(skip_serializing_if = "is_default_choice")]
     pub handoff: String,
+    /// Its home room (an id in [`Config::rooms`]): where it shows while it's
+    /// asleep. Only written when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     /// Its icon in the window and Home Assistant: `auto` (by what it is)
     /// or an id from [`DEVICE_ICONS`]. Only written when not `auto`.
     #[serde(skip_serializing_if = "is_auto")]
@@ -525,6 +529,25 @@ pub struct NodeSettings {
     /// a node lives").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The room it is in (an id in [`Config::rooms`]); `None`: no room.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+}
+
+/// A room: a place that holds nodes, servers, clients and devices
+/// (docs/rooms.md). What is in it says so itself ([`NodeSettings::room`],
+/// [`DeviceSettings::room`], [`Config::server_rooms`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    /// What it's called.
+    pub name: String,
+    /// Where it is in lists: lowest first, then by name.
+    pub order: u16,
+    /// The room's PC: the id of a server or client in it, or empty for the
+    /// only one there.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pc: String,
 }
 
 /// The most quick switches.
@@ -595,6 +618,15 @@ pub struct Config {
     /// Quick switches, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub quick_switches: BTreeMap<String, QuickSwitch>,
+    /// Rooms, by id. Only written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rooms: BTreeMap<String, Room>,
+    /// The room each server or client is in, by its id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_rooms: BTreeMap<String, String>,
+    /// Rooms were made from the nodes' names (`super::places`): never again.
+    #[serde(skip_serializing_if = "is_false")]
+    pub rooms_made: bool,
 }
 
 /// When a change takes effect, as the window says it.
@@ -763,6 +795,7 @@ impl Default for NodeSettings {
             bluetooth: true,
             signal_offset_db: 0,
             home: None,
+            room: None,
         }
     }
 }
@@ -780,6 +813,7 @@ impl Default for DeviceSettings {
             idle_minutes: None,
             computer: crate::computers::DEFAULT.into(),
             handoff: "default".into(),
+            room: None,
             icon: "auto".into(),
             color: String::new(),
         }
@@ -1059,6 +1093,12 @@ impl Config {
         self.drop_default_node(serial);
     }
 
+    /// Puts node `serial` in `room` (an id), or in none.
+    pub fn set_node_room(&mut self, serial: &str, room: Option<&str>) {
+        self.nodes.entry(serial.to_owned()).or_default().room = room.map(str::to_owned);
+        self.drop_default_node(serial);
+    }
+
     fn drop_default_node(&mut self, serial: &str) {
         if self.nodes.get(serial) == Some(&NodeSettings::default()) {
             self.nodes.remove(serial);
@@ -1109,6 +1149,11 @@ fn merged<T: Serialize + for<'de> Deserialize<'de>>(
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if takes a reference
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
 fn is_true(value: &bool) -> bool {
     *value
 }
@@ -1193,6 +1238,11 @@ impl Config {
             let before = switch.computers.len();
             switch.computers.retain(|c| c != id);
             changed |= switch.computers.len() != before;
+        }
+        changed |= self.server_rooms.remove(id).is_some();
+        for room in self.rooms.values_mut().filter(|r| r.pc == id) {
+            room.pc.clear();
+            changed = true;
         }
         changed
     }
@@ -1740,6 +1790,7 @@ mod tests {
                 bluetooth: true,
                 signal_offset_db: -6,
                 home: Some("RC0000000000000B".into()),
+                room: Some("0000000a".into()),
             },
         );
         config.nodes.insert(
@@ -1749,6 +1800,7 @@ mod tests {
                 bluetooth: false,
                 signal_offset_db: 0,
                 home: None,
+                room: None,
             },
         );
         let text = toml::to_string_pretty(&config).unwrap();

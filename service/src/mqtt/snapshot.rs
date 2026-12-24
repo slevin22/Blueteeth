@@ -45,7 +45,9 @@ const PAIRABLE: &[&str] = &["gamepad", "keyboard", "mouse"];
 pub struct NodeView {
     /// Its serial number: its id in topics.
     pub serial: String,
-    /// Its room: the node's name.
+    /// The node's name.
+    pub name: String,
+    /// The room it is in, or its name if it's in none.
     pub room: String,
     /// Reachable now.
     pub online: bool,
@@ -221,15 +223,17 @@ impl Snapshot {
             all_nodes
                 .iter()
                 .find(|n| n["serial"] == serial)
-                .and_then(|n| text(&n["name"]))
+                .and_then(|n| text(&n["room_name"]).or_else(|| text(&n["name"])))
         };
         let nodes = all_nodes
             .iter()
             .filter(|n| !n["computer"].as_bool().unwrap_or(false))
             .filter_map(|n| {
                 let serial = text(&n["serial"])?;
+                let name = text(&n["name"]).unwrap_or_else(|| serial.clone());
                 Some(NodeView {
-                    room: text(&n["name"]).unwrap_or_else(|| serial.clone()),
+                    room: text(&n["room_name"]).unwrap_or_else(|| name.clone()),
+                    name,
                     online: n["plugged_in"].as_bool().unwrap_or(false),
                     link: text(&n["link"]).unwrap_or_else(|| "usb".into()),
                     firmware: text(&n["firmware"]),

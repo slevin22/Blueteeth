@@ -227,6 +227,10 @@ pub struct NodeChange {
     /// server (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
     pub home: Option<Option<String>>,
+    /// The room it is in (an id), or `null` for none (kept by the service,
+    /// shared).
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    pub room: Option<Option<String>>,
 }
 
 /// A status light value from the window.
@@ -2155,6 +2159,11 @@ impl Shared {
                 return Err(refused(409, "That server isn't in the cluster"));
             }
         }
+        if let Some(Some(room)) = &change.room {
+            if !self.config().rooms.contains_key(room) {
+                return Err(refused(404, "There's no such room"));
+            }
+        }
         let restart = change.tx_power_dbm.is_some();
         if !send.is_empty() {
             self.node_can_take(serial, &send)?;
@@ -2162,7 +2171,11 @@ impl Shared {
                 return Err(refused(409, "The node has just gone"));
             }
         }
-        if change.name.is_some() || change.signal_offset_db.is_some() || change.home.is_some() {
+        if change.name.is_some()
+            || change.signal_offset_db.is_some()
+            || change.home.is_some()
+            || change.room.is_some()
+        {
             self.edit_settings(|c| {
                 if let Some(name) = &change.name {
                     c.set_node_name(serial, name.as_deref());
@@ -2172,6 +2185,9 @@ impl Shared {
                 }
                 if let Some(home) = &change.home {
                     c.set_node_home(serial, home.as_deref());
+                }
+                if let Some(room) = &change.room {
+                    c.set_node_room(serial, room.as_deref());
                 }
                 Ok(())
             })?;

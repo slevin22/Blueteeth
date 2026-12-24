@@ -130,7 +130,7 @@ fn unknown() -> Refused {
 }
 
 /// A new quick switch's id: 8 hex digits.
-fn new_id() -> Result<String, Refused> {
+pub(super) fn new_id() -> Result<String, Refused> {
     let mut bytes = [0; 4];
     getrandom::fill(&mut bytes).map_err(|_| refused(500, "No random numbers for an id"))?;
     Ok(crate::hex::encode(&bytes))

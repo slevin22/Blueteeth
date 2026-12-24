@@ -75,6 +75,7 @@ pub mod node_removal;
 pub mod oidc;
 pub mod pairing;
 pub mod pbkdf2;
+pub mod places;
 pub mod plays;
 pub mod quick;
 pub mod reconnect;
