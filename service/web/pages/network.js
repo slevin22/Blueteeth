@@ -124,9 +124,9 @@ function lanPanel(st) {
   }
   const where = l.running
     ? h('div', { class: 'stack6' },
-      h('p', { class: 'sm' }, 'On a phone or tablet on the same network, open:'),
+      h('p', { class: 'sm' }, 'On a phone, tablet or computer on the same network, open this in a browser:'),
       h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => {
-        const qr = l.here === 'pc' ? lanQrImage(u) : null;
+        const qr = lanQrImage(u);
         return h('div', { class: 'urlrow' },
           h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i),
           qr ? h('img', { src: qr, width: 120, height: 120, alt: 'QR code for ' + u + ': point the phone\u2019s camera at it to open this address', style: { background: '#fff', borderRadius: '4px', flex: 'none' } }) : null);
@@ -135,20 +135,22 @@ function lanPanel(st) {
       h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
     : notice(l.error ? 'Can\u2019t open to phones and tablets: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
 
-  if (l.here === 'lan') {
+  // Another device's browser: an admin's shows codes and the signed-in devices as this PC's window does.
+  const away = l.here === 'lan';
+  const out = away ? h('button', { type: 'button', class: 'act self', onclick: () => signOut() }, 'Sign out this browser') : null;
+  if (away && !l.sessions) {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm' }, 'This phone or tablet is signed in. Signing others in, and seeing which are, is ' + ONLY_HERE.toLowerCase() + '.'),
-      h('button', { type: 'button', class: 'act self', onclick: () => signOut() }, 'Sign out this device'));
+      h('p', { class: 'sm' }, 'This browser is signed in. Only an admin can sign others in and see which are.'), out);
   }
 
   const code = ui.lanCode && l.code_open_s ? ui.lanCode : null;
   if (ui.lanCode && !l.code_open_s) ui.lanCode = null; // used, expired or void
   const paused = l.paused_s ? Math.ceil(l.paused_s / 60) : 0;
   const signin = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Sign in a phone or tablet'),
+    h('h3', { class: 'h3' }, 'Sign in another device'),
     paused ? notice('Too many wrong codes were typed on the network, so signing in is paused. New codes can be shown again in ' + paused + ' minute' + (paused === 1 ? '' : 's') + '.', 'warn')
     : code ? h('div', { class: 'stack6' },
-      h('p', { class: 'sm' }, 'On the phone or tablet, open the address above and type:'),
+      h('p', { class: 'sm' }, 'On the other device, open the address above in a browser and type:'),
       h('span', { class: 'mono strong joincode' }, code.code),
       h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmssL(l.code_open_s) + '. Five wrong tries and it stops working.'),
       h('button', { type: 'button', class: 'act self', onclick: () => cancelLanCode() }, 'Cancel code'))
@@ -173,7 +175,7 @@ function lanPanel(st) {
   const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
     h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, sessions.map((x) => h('tr', null,
-      h('td', { class: 'strong' }, x.agent, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role].filter(Boolean).join(' · ')) : null),
+      h('td', { class: 'strong' }, x.agent, x.id === l.session ? ' (this browser)' : null, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role].filter(Boolean).join(' · ')) : null),
       h('td', { class: 'mono' }, x.ip),
       h('td', { class: 'muted' }, when(x.signed_in)),
       h('td', { class: 'muted' }, when(x.last_seen)),
@@ -184,7 +186,8 @@ function lanPanel(st) {
     h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan')),
     where,
     l.running ? signin : null,
-    h('h3', { class: 'h3 topgap12' }, 'Signed-in phones and tablets'),
+    out,
+    h('h3', { class: 'h3 topgap12' }, 'Signed-in devices'),
     list);
 }
 

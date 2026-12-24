@@ -1,8 +1,8 @@
 //! Opening the window from other devices (docs/lan-window.md, option a):
 //! the sign-in, the sessions it gives, and what they may do.
 //!
-//! - **Sign-in code.** The PC's window asks for one (`POST /api/v1/lan/code`,
-//!   this PC only): 6 random digits, valid [`CODE_VALID`], void after
+//! - **Sign-in code.** The PC's window or an admin's browser asks for one
+//!   (`POST /api/v1/lan/code`): 6 random digits, valid [`CODE_VALID`], void after
 //!   [`CODE_TRIES`] wrong tries or one right one. Only that answer holds
 //!   it; the state says only that one is open.
 //! - **Throttle.** Each address may try [`IP_TRIES`] codes per
@@ -583,14 +583,16 @@ impl Lan {
         self.sessions_mut(&mut inner, wall_s).clone()
     }
 
-    /// The `lan` part of the state. `local`: for this PC's window, with
-    /// the sessions and whether a code is open; another device gets only
-    /// what it needs to show the page. `session`: the asking device's.
+    /// The `lan` part of the state. `local`: for this PC's window. That and
+    /// an `admin`'s browser get the sessions and whether a code is open;
+    /// others only what they need to show the page. `session`: the asking
+    /// device's.
     #[must_use]
     pub fn json(
         &self,
         on: bool,
         local: bool,
+        admin: bool,
         session: Option<&str>,
         now: Instant,
         wall: SystemTime,
@@ -606,7 +608,10 @@ impl Lan {
             "urls": urls,
             "here": if local { "pc" } else { "lan" },
         });
-        if local {
+        if !local {
+            out["session"] = json!(session);
+        }
+        if local || admin {
             out["code_open_s"] = json!(self.code_open_s(now));
             out["paused_s"] = json!(self.paused_s(now));
             let sessions: Vec<Value> = self
@@ -625,8 +630,6 @@ impl Lan {
                 })
                 .collect();
             out["sessions"] = json!(sessions);
-        } else {
-            out["session"] = json!(session);
         }
         out
     }
@@ -742,9 +745,6 @@ pub fn local_only(path: &str) -> bool {
         "/api/v1/boards/",
         "/api/v1/serial/",
         "/api/v1/computers",
-        "/api/v1/lan/code",
-        "/api/v1/lan/sessions",
-        "/api/v1/lan/qr",
         "/api/v1/accounts",
         "/api/v1/adapters",
     ];
@@ -753,6 +753,13 @@ pub fn local_only(path: &str) -> bool {
         || lower.ends_with("/play-here") // "here" is this PC, not the phone
         || lower.contains("signing")
         || lower.contains("key")
+}
+
+/// Whether `path` signs other devices in, or shows or ends their sessions:
+/// for an admin on another device too ([`role_allows`]).
+fn signs_others_in(path: &str) -> bool {
+    matches!(path, "/api/v1/lan/code" | "/api/v1/lan/qr.svg")
+        || path.starts_with("/api/v1/lan/sessions/")
 }
 
 /// The settings sections only this PC changes: `advanced` names the firmware
@@ -777,7 +784,7 @@ pub fn lan_allowed(method: &str, path: &str) -> bool {
     if local_only(path) {
         return false;
     }
-    if matches!(path, "/api/v1/diagnostics" | "/api/v1/lan/sign-out") {
+    if matches!(path, "/api/v1/diagnostics" | "/api/v1/lan/sign-out") || signs_others_in(path) {
         return true;
     }
     !matches!(route(method, path), Route::NotFound)
@@ -1151,10 +1158,10 @@ mod tests {
             Err(SignInError::Paused(_))
         ));
         // The PC's window is told; another device isn't.
-        let shown = lan.json(true, true, None, now, wall);
+        let shown = lan.json(true, true, true, None, now, wall);
         assert_eq!(shown["paused_s"], json!(PAUSE.as_secs()));
         assert!(lan
-            .json(true, false, None, now, wall)
+            .json(true, false, false, None, now, wall)
             .get("paused_s")
             .is_none());
         // After the pause, codes work again.
@@ -1284,14 +1291,22 @@ mod tests {
             "/api/v1/serial/flash",
             "/api/v1/computers",
             "/api/v1/computers/join-code",
-            "/api/v1/lan/code",
-            "/api/v1/lan/sessions/0123456789abcdef",
-            "/api/v1/lan/qr.svg",
             "/api/v1/firmware/signing-key",
             "/api/v1/keys",
         ] {
             assert!(local_only(path), "{path}");
             assert!(!lan_allowed("POST", path), "{path}");
+        }
+        // Signing others in: for admins only.
+        for (method, path) in [
+            ("POST", "/api/v1/lan/code"),
+            ("DELETE", "/api/v1/lan/code"),
+            ("DELETE", "/api/v1/lan/sessions/0123456789abcdef"),
+        ] {
+            assert!(lan_allowed(method, path), "{method} {path}");
+            assert!(role_allows(Role::Admin, method, path));
+            assert!(!role_allows(Role::Operator, method, path));
+            assert!(!role_allows(Role::ReadOnly, method, path));
         }
         assert!(lan_allowed("GET", "/api/v1/state"));
         assert!(lan_allowed("PATCH", "/api/v1/settings"));

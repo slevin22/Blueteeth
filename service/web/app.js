@@ -146,15 +146,15 @@ function signInPage() {
   };
   return h('main', { class: 'main msgmain', 'data-key': 'signin' },
     h('section', { class: 'panel c-tl msg' },
-      h('h1', { class: 'h1' }, 'Enter the code shown on the computer'),
-      h('p', { class: 'muted' }, 'On the computer, open Blueteeth, then Network \u2192 \u201cSign in a phone or tablet\u201d. Type the 6-digit code it shows; it works for 2 minutes.'),
+      h('h1', { class: 'h1' }, 'Enter a sign-in code'),
+      h('p', { class: 'muted' }, 'In Blueteeth on the computer, or in any browser already signed in as an admin, open Network \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
       h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
         h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
         h('button', { type: 'submit', class: 'pri', disabled: !!si.busy }, si.busy ? 'Signing in\u2026' : 'Sign in')),
       si.error ? h('p', { class: 'bad sm', role: 'alert' }, si.error) : null,
       accountButtons(),
-      h('p', { class: 'note' }, 'This phone or tablet then stays signed in for 30 days, until it signs out or the computer removes it.')));
+      h('p', { class: 'note' }, 'This browser then stays signed in for 30 days, until it signs out or the computer removes it.')));
 }
 
 // "Sign in with …" for each account sign-in the PC has set up (Settings → Access).

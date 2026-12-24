@@ -506,7 +506,10 @@ mod tests {
              GET /api/v1/settings HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"));
         assert_eq!(both.matches("HTTP/1.1 200 OK").count(), 2, "{both}");
         assert!(both.contains("\"here\":\"lan\""));
-        assert!(!both.contains("\"sessions\""));
+        assert!(
+            both.contains("\"sessions\""),
+            "signed in with a code: an admin"
+        );
 
         // What only this PC may do is refused, before the body.
         let reset = tls_request(port, &cert, &format!(

@@ -1,6 +1,6 @@
 [package]
 name = "blueteeth-service"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 rust-version = "1.85"
 description = "Blueteeth host service: presents Bluetooth devices tunnelled from the nodes as virtual devices (USB/IP on Windows, uhid on Linux)"

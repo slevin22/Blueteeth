@@ -27,8 +27,9 @@ certificate is within 30 days of its end), a new one is made, and phones warn ag
 Network page shows its SHA-256 fingerprint to compare with the phone's warning page.
 
 **Sign-in** (`service/src/web/lan.rs`). A browser on the network without a session sees "Enter
-the code shown on the PC". On the PC, Network → "Sign in a phone or tablet" shows a 6-digit code
-(`POST /api/v1/lan/code`, this PC only; only that answer holds it): valid 2 minutes, single use,
+the code shown on the PC". On the PC, or in a browser already signed in as an admin (from 0.6.2),
+Network → "Sign in another device" shows a 6-digit code
+(`POST /api/v1/lan/code`; only that answer holds it): valid 2 minutes, single use,
 void after 5 wrong tries. Each address may try 10 codes per 10 minutes (right or wrong), then
 gets 429. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-blueteeth` = a random 256-bit id
 (`Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age` 30 days). Only its SHA-256 is kept, in
@@ -49,7 +50,7 @@ in to Blueteeth" when a new session appears, unless its notifications are off.
 **Only on this PC** (403 "Only on this PC", and disabled with that hint in the page): pairings
 export and import, reset, flashing boards (Pico and ESP32), the `advanced` and `mqtt` settings
 (they name the firmware file this PC signs, and where the MQTT password goes), join codes and adding or removing computers, signing
-keys (any API path with "signing" or "key" in it), and the sign-in code and signed-in devices.
+keys (any API path with "signing" or "key" in it), and adapters.
 API paths the module doesn't know are refused on the network too, so a route added later stays
 local until it is listed (`lan::lan_allowed`).
 
@@ -73,7 +74,8 @@ then `blueteeth-setup sign-in-code` ([headless.md](headless.md)).
 - The first visit trusts whatever certificate the phone is shown; comparing the fingerprint is
   the only protection against someone on the network intercepting that first visit.
 - A phone that is signed in can do everything except the local-only actions above, for 30
-  days: losing the phone means removing it on the PC.
+  days: losing the phone means removing it, on the PC or in another admin's browser. As an admin's
+  phone can sign others in too, look at the whole list then, not only at the phone.
 - A 6-digit code: with 5 tries per code and 10 tries per address per 10 minutes, guessing is
   1 in 200,000 per code, and only while the owner has one open.
 - Session cookies are sent only over HTTPS to this host, so they can't be read off the network,

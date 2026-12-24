@@ -1317,8 +1317,8 @@ impl Window {
         self.state_json_for(&Asker::Pc)
     }
 
-    /// `GET /api/v1/state` for `asker`: another device isn't shown the
-    /// signed-in devices or whether a sign-in code is open.
+    /// `GET /api/v1/state` for `asker`: only this PC and an admin's browser
+    /// are shown the signed-in devices and whether a sign-in code is open.
     #[must_use]
     pub fn state_json_for(&self, asker: &Asker) -> Value {
         self.for_asker(&self.shared.state_now(), asker)
@@ -1331,8 +1331,8 @@ impl Window {
     }
 
     /// The state everyone shares, with what depends on this window or on who
-    /// asks. Only here does it get the sign-ins, which another device never
-    /// sees.
+    /// asks. Only here does it get the sign-ins, which another device sees
+    /// only as an admin.
     fn for_asker(&self, common: &Value, asker: &Asker) -> Value {
         let mut state = common.clone();
         state["service"] = json!({
@@ -1353,30 +1353,40 @@ impl Window {
             Asker::Pc => None,
             Asker::Lan(id) => Some(id.as_str()),
         };
+        let wall = SystemTime::now();
+        let admin = session.is_none_or(|id| self.lan.role_of(id, wall) == lan::Role::Admin);
         state["lan"] = self.lan.json(
             on,
             *asker == Asker::Pc,
+            admin,
             session,
             Instant::now(),
-            SystemTime::now(),
+            wall,
         );
         state
     }
 
     /// `/api/v1/lan/…` other than signing in: the code, the signed-in
-    /// devices and the addresses' QR codes (this PC), signing out (another
-    /// device). `None` for other paths.
+    /// devices and the addresses' QR codes (this PC, and an admin on another
+    /// device), signing out (another device). `None` for other paths.
     fn lan_answer(&self, method: &str, url: &str, asker: &Asker) -> Option<Answer> {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let rest = path.strip_prefix("/api/v1/lan/")?;
         let now = Instant::now();
         let wall = SystemTime::now();
+        if let Asker::Lan(id) = asker {
+            // Checked before the body was read too (`screen_lan`).
+            let role = self.lan.role_of(id, wall);
+            if rest != "sign-out" && role != lan::Role::Admin {
+                return Some(error(403, lan::role_refusal(role)));
+            }
+        }
         Some(match (asker, method, rest) {
-            (Asker::Pc, "POST", "code") => match self.lan.open_code(now) {
+            (_, "POST", "code") => match self.lan.open_code(now) {
                 Ok((code, expires_s)) => ok(&json!({ "code": code, "expires_s": expires_s })),
                 Err(refused) => error(refused.status, &refused.text),
             },
-            (Asker::Pc, "GET", "qr.svg") => {
+            (_, "GET", "qr.svg") => {
                 let svg = query_param(query, "u")
                     .and_then(percent_decode)
                     .and_then(|u| self.lan.qr_svg(&u));
@@ -1390,12 +1400,12 @@ impl Window {
                     None => error(404, "not one of the addresses phones and tablets use"),
                 }
             }
-            (Asker::Pc, _, "qr.svg") => error(405, "method not allowed"),
-            (Asker::Pc, "DELETE", "code") => {
+            (_, _, "qr.svg") => error(405, "method not allowed"),
+            (_, "DELETE", "code") => {
                 self.lan.cancel_code();
                 ok(&json!({}))
             }
-            (Asker::Pc, "DELETE", id) => match id.strip_prefix("sessions/") {
+            (_, "DELETE", id) => match id.strip_prefix("sessions/") {
                 Some(id) if self.lan.remove(id, now, wall) => ok(&json!({})),
                 _ => error(404, "not found"),
             },
@@ -1405,10 +1415,7 @@ impl Window {
                 answer.headers.push(("Set-Cookie", lan::cleared_cookie()));
                 answer
             }
-            (Asker::Pc, _, "code") | (Asker::Lan(_), _, "sign-out") => {
-                error(405, "method not allowed")
-            }
-            (Asker::Lan(_), _, _) => error(403, lan::ONLY_HERE),
+            (_, _, "code") | (Asker::Lan(_), _, "sign-out") => error(405, "method not allowed"),
             _ => error(404, "not found"),
         })
     }
@@ -1468,7 +1475,7 @@ impl Window {
             }
             Err(SignInError::NoCode) => error(
                 403,
-                "No code is open. On the PC, open Blueteeth, then Network \u{2192} \u{201c}Sign in a phone or tablet\u{201d}.",
+                "No code is open. On the PC, open Blueteeth, then Network \u{2192} \u{201c}Sign in another device\u{201d}.",
             ),
             Err(SignInError::Wrong(0)) => error(
                 403,
@@ -2613,8 +2620,25 @@ mod tests {
         cookie.split(';').next().unwrap().to_owned()
     }
 
+    /// Signs a phone in with an account of `role`; its `Cookie` header.
+    fn signed_in_as(w: &Window, role: lan::Role) -> String {
+        let secret = w
+            .lan
+            .add_session(
+                PHONE.parse().unwrap(),
+                None,
+                Some("ana".into()),
+                role,
+                Instant::now(),
+                SystemTime::now(),
+            )
+            .unwrap();
+        let cookie = lan::session_cookie(&secret);
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
     #[test]
-    fn the_phone_address_has_a_qr_code_on_this_pc_only() {
+    fn the_phone_address_has_a_qr_code_for_admins() {
         let w = lan_window();
         let url = "/api/v1/lan/qr.svg?u=https%3A%2F%2F192.168.1.20%3A47801";
         // The token is needed, like the rest of the API.
@@ -2640,13 +2664,16 @@ mod tests {
             answer(w.handle(&request("POST", url, &[AUTH], ""))).status,
             405
         );
-        // A signed-in phone is refused.
-        let cookie = signed_in(&w);
-        let phone = answer(w.handle_lan(
-            &lan_request("GET", url, &[("Cookie", &cookie)], ""),
-            PHONE.parse().unwrap(),
-        ));
-        assert_eq!(phone.status, 403);
+        // An admin's browser gets it too, an operator's doesn't, nor does
+        // one that isn't signed in.
+        let phone = |headers: &[(&str, &str)]| {
+            let asked = lan_request("GET", url, headers, "");
+            answer(w.handle_lan(&asked, PHONE.parse().unwrap())).status
+        };
+        let (admin, operator) = (signed_in(&w), signed_in_as(&w, lan::Role::Operator));
+        assert_eq!(phone(&[("Cookie", &admin)]), 200);
+        assert_eq!(phone(&[("Cookie", &operator)]), 403);
+        assert_eq!(phone(&[]), 401);
         // Images from this server are allowed by the page's rules.
         let csp = SECURITY_HEADERS[0].1;
         assert!(csp.contains("img-src 'self' data:"), "{csp}");
@@ -2836,9 +2863,9 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_state_never_shows_another_device_the_sign_ins() {
+    fn a_shared_state_shows_the_sign_ins_to_admins_only() {
         let w = lan_window();
-        let cookie = signed_in(&w);
+        let cookie = signed_in_as(&w, lan::Role::Operator);
         let id = {
             let cookies = [cookie.as_str()];
             let phone = PHONE.parse().unwrap();
@@ -2859,6 +2886,24 @@ mod tests {
                 assert!(phone["lan"].get(hidden).is_none(), "{hidden}");
             }
         }
+        // An admin's gets them, and an operator's still doesn't after it.
+        let admin = signed_in(&w);
+        let admin = w
+            .lan
+            .session(
+                &[admin.as_str()],
+                PHONE.parse().unwrap(),
+                Instant::now(),
+                SystemTime::now(),
+            )
+            .unwrap();
+        let shown = w.recent_state_for(&Asker::Lan(admin));
+        assert_eq!(shown["lan"]["sessions"].as_array().unwrap().len(), 2);
+        let phone = w.recent_state_for(&Asker::Lan(id.clone()));
+        assert!(phone["lan"].get("sessions").is_none());
+        // One whose session has ended is no admin.
+        let gone = w.recent_state_for(&Asker::Lan("gone".into()));
+        assert!(gone["lan"].get("sessions").is_none());
         for own in ["lan", "update"] {
             assert!(w.shared.recent_state().get(own).is_none(), "{own}");
         }
@@ -2912,11 +2957,7 @@ mod tests {
         assert_eq!(state.status, 200);
         let lan = &body(&state)["lan"];
         assert_eq!(lan["here"], "lan");
-        assert!(
-            lan.get("sessions").is_none(),
-            "other devices aren't listed to a phone"
-        );
-        assert!(lan.get("code_open_s").is_none());
+        assert_eq!(lan["sessions"][0]["id"], lan["session"], "an admin's");
         // Changes need the HTTPS origin.
         assert_eq!(with("PATCH", "/api/v1/settings", &[], "{}").status, 403);
         // What this PC signs and where a password goes: only on this PC.
@@ -2989,8 +3030,6 @@ mod tests {
             ("POST", "/api/v1/computers"),
             ("POST", "/api/v1/computers/join-code"),
             ("DELETE", "/api/v1/computers/0123456789abcdef"),
-            ("POST", "/api/v1/lan/code"),
-            ("DELETE", "/api/v1/lan/sessions/0123456789abcdef"),
             ("POST", "/api/v1/somewhere-new"),
         ] {
             let reply = answer(w.handle_lan(
@@ -3006,6 +3045,66 @@ mod tests {
             peer,
         ));
         assert_eq!(reply.status, 403);
+    }
+
+    #[test]
+    fn an_admin_on_another_device_signs_others_in() {
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let sign_in = |digits: &str| {
+            answer(w.handle_lan(
+                &lan_request(
+                    "POST",
+                    "/api/v1/lan/sign-in",
+                    &[LAN_ORIGIN],
+                    &format!("{{\"code\":\"{digits}\"}}"),
+                ),
+                peer,
+            ))
+        };
+        let cookie_of = |reply: &Answer| {
+            let (_, set) = reply
+                .headers
+                .iter()
+                .find(|(n, _)| *n == "Set-Cookie")
+                .unwrap();
+            set.split(';').next().unwrap().to_owned()
+        };
+        let code = answer(w.handle(&request("POST", "/api/v1/lan/code", &[AUTH], "")));
+        let first = cookie_of(&sign_in(body(&code)["code"].as_str().unwrap()));
+        let ask = |method: &str, url: &str, headers: &[(&str, &str)]| {
+            answer(w.handle_lan(&lan_request(method, url, headers, ""), peer))
+        };
+
+        // That browser shows a code, which signs in another.
+        let signed_in = [("Cookie", first.as_str()), LAN_ORIGIN];
+        let code = ask("POST", "/api/v1/lan/code", &signed_in);
+        assert_eq!(code.status, 200);
+        assert_eq!(sign_in(body(&code)["code"].as_str().unwrap()).status, 200);
+        let lan = body(&ask("GET", "/api/v1/state", &signed_in))["lan"].clone();
+        assert_eq!(lan["here"], "lan");
+        assert_eq!(lan["sessions"].as_array().unwrap().len(), 2);
+
+        // And signs it out again.
+        let other = lan["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] != lan["session"])
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let url = format!("/api/v1/lan/sessions/{other}");
+        assert_eq!(ask("DELETE", &url, &signed_in).status, 200);
+
+        // Not without a session, nor from another site.
+        assert_eq!(ask("POST", "/api/v1/lan/code", &[LAN_ORIGIN]).status, 401);
+        let elsewhere = [
+            ("Cookie", first.as_str()),
+            ("Origin", "https://evil.example"),
+        ];
+        assert_eq!(ask("POST", "/api/v1/lan/code", &elsewhere).status, 403);
     }
 
     #[test]

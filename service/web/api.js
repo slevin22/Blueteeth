@@ -1056,7 +1056,7 @@ export async function removeLanSession(id) {
 // the network (only this PC shows it). Values: a data: URL, 'loading', or 'failed'.
 const lanQr = {};
 export function lanQrImage(url) {
-  if (DEMO || LAN) return null;
+  if (DEMO) return null;
   const have = lanQr[url];
   if (have) return have === 'loading' || have === 'failed' ? null : have;
   lanQr[url] = 'loading';
