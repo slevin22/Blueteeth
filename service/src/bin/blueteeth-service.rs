@@ -2276,8 +2276,10 @@ fn run_session(
                         .unwrap_or_default();
                     let mut controls = None;
                     let pressed = quick.watch.raw(dev, &report);
-                    if let Some((endpoint, report)) = converter.input(report, tuning) {
+                    if let Some((endpoint, mut report)) = converter.input(report, tuning) {
+                        // As pressed: quick switches and idle go by those.
                         controls = converter.controls(&report);
+                        converter.remap(&mut report, &tuning);
                         if let Err(e) = handle.send_input(endpoint, report) {
                             error!("node {node} dev {dev}: {e}");
                         }
@@ -2306,7 +2308,8 @@ fn run_session(
                             .entry(dev)
                             .or_insert_with(|| Activity::new(now))
                             .input(&controls, now);
-                        model.device_controls(node, dev, controls, changed, now);
+                        let shown = tuning.buttons.state(&controls);
+                        model.device_controls(node, dev, shown, changed, now);
                     }
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),

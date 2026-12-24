@@ -468,6 +468,22 @@ export async function saveQuick(id, body) {
     return false;
   } finally { emit(); }
 }
+// ---------- button profiles (docs/button-profiles.md) ----------
+async function listEdit(key, method, path, body) {
+  setSaved(key, { state: 'saving' });
+  try {
+    const r = await backend.send(method, path, body);
+    await refreshState();
+    setSaved(key, { state: 'saved', applies: 'now' });
+    return r || {};
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return null;
+  }
+}
+export const saveButtons = (id, body) => listEdit('buttons', id ? 'PATCH' : 'POST', '/button-profiles' + (id ? '/' + id : ''), body);
+export const removeButtons = (id) => listEdit('buttons', 'DELETE', '/button-profiles/' + id);
+
 export async function removeQuick(id) {
   setSaved('quick', { state: 'saving' });
   try {
@@ -1084,7 +1100,7 @@ export async function removeAccount(user) {
   store.ui.accountsErr = null;
   try {
     await backend.send('DELETE', '/accounts/' + encodeURIComponent(user));
-    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed on the Network page.';
+    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed under Network → Phones.';
   } catch (e) {
     store.ui.accountsErr = failed(e);
   }

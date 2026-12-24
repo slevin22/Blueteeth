@@ -226,6 +226,12 @@ pub enum Route {
     DeviceButtons(String),
     /// `POST /api/v1/rooms` ([`super::places`]).
     AddRoom,
+    /// `POST /api/v1/button-profiles` ([`super::buttons`]).
+    AddButtons,
+    /// `PATCH /api/v1/button-profiles/<id>`.
+    PatchButtons(String),
+    /// `DELETE /api/v1/button-profiles/<id>`.
+    RemoveButtons(String),
     /// `POST /api/v1/rooms/order`.
     OrderRooms,
     /// `POST /api/v1/rooms/place`.
@@ -1385,6 +1391,11 @@ impl Window {
                 self.device_buttons(&address, &request.body, passed_on)
             }
             Route::AddRoom => self.quick_edit(&request.body, |s, b| s.add_room(b)),
+            Route::AddButtons => self.quick_edit(&request.body, |s, b| s.add_button_profile(b)),
+            Route::PatchButtons(id) => {
+                self.quick_edit(&request.body, |s, b| s.patch_button_profile(&id, b))
+            }
+            Route::RemoveButtons(id) => refusable(self.shared.remove_button_profile(&id), 200),
             Route::OrderRooms => self.quick_edit(&request.body, |s, b| s.order_rooms(b)),
             Route::PlaceInRoom => self.quick_edit(&request.body, |s, b| s.place_in_room(b)),
             Route::PatchRoom(id) => self.quick_edit(&request.body, |s, b| s.patch_room(&id, b)),
@@ -2052,6 +2063,12 @@ pub fn route(method: &str, url: &str) -> Route {
             ["devices", address, "buttons"] => match parse_address(address) {
                 Some(address) => only("POST", Route::DeviceButtons(address)),
                 None => Route::NotFound,
+            },
+            ["button-profiles"] => only("POST", Route::AddButtons),
+            ["button-profiles", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchButtons((*id).to_owned()),
+                "DELETE" => Route::RemoveButtons((*id).to_owned()),
+                _ => Route::WrongMethod,
             },
             ["rooms"] => only("POST", Route::AddRoom),
             ["rooms", "order"] => only("POST", Route::OrderRooms),

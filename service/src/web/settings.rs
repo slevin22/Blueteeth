@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
 use crate::traits::{Rule, Traits};
 
@@ -440,6 +441,14 @@ pub struct DeviceSettings {
     /// asleep. Only written when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
+    /// Its button profile (an id in [`Config::button_profiles`]); empty:
+    /// each button does its own work. Only written when set.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub buttons: String,
+    /// Its button profile on a certain computer, by that one's id, instead
+    /// of `buttons`: a profile's id, or `none`. Only written when set.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub buttons_on: BTreeMap<String, String>,
     /// Its icon in the window and Home Assistant: `auto` (by what it is)
     /// or an id from [`DEVICE_ICONS`]. Only written when not `auto`.
     #[serde(skip_serializing_if = "is_auto")]
@@ -448,6 +457,9 @@ pub struct DeviceSettings {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub color: String,
 }
+
+/// In [`DeviceSettings::buttons_on`]: no button profile there.
+pub const NO_PROFILE: &str = "none";
 
 /// The icons a device can have: its id, and the Material Design icon Home
 /// Assistant shows for it. The window draws its own (`web/icons.js`).
@@ -618,6 +630,9 @@ pub struct Config {
     /// Quick switches, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub quick_switches: BTreeMap<String, QuickSwitch>,
+    /// Button profiles, by id. Only written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub button_profiles: BTreeMap<String, ButtonProfile>,
     /// Rooms, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rooms: BTreeMap<String, Room>,
@@ -631,6 +646,17 @@ pub struct Config {
     /// id: offered back when it plays devices again.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub moved_away: BTreeMap<String, MovedAway>,
+}
+
+/// What a controller's buttons do (docs/button-profiles.md), keyed by its id.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ButtonProfile {
+    /// The owner's name for it.
+    pub name: String,
+    /// For each button that does something else (`crate::profile::remap`):
+    /// the button whose work it does, or `none`.
+    pub buttons: BTreeMap<String, String>,
 }
 
 /// What stopped playing on a server that plays no devices any more.
@@ -829,6 +855,8 @@ impl Default for DeviceSettings {
             computer: crate::computers::DEFAULT.into(),
             handoff: "default".into(),
             room: None,
+            buttons: String::new(),
+            buttons_on: BTreeMap::new(),
             icon: "auto".into(),
             color: String::new(),
         }
@@ -860,9 +888,10 @@ pub fn default_path() -> Option<PathBuf> {
 impl Config {
     /// The controller tuning for the device at `address`: its own dead
     /// zone, rumble and idle time where it has them, else the defaults
-    /// (`controllers.*`); face buttons are always the default's.
+    /// (`controllers.*`); face buttons are always the default's. Its button
+    /// profile is the one for this computer, `own_id`.
     #[must_use]
-    pub fn tuning(&self, address: &str) -> Tuning {
+    pub fn tuning(&self, address: &str, own_id: &str) -> Tuning {
         let c = &self.settings.controllers;
         let own = self.devices.get(address);
         let idle = own.and_then(|d| d.idle_minutes).unwrap_or(c.idle_minutes);
@@ -871,6 +900,11 @@ impl Config {
             rumble: own.and_then(|d| d.rumble).unwrap_or(c.rumble),
             by_label: c.nintendo_layout == "label",
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
+            buttons: own
+                .map(|d| d.buttons_on.get(own_id).unwrap_or(&d.buttons))
+                .and_then(|id| self.button_profiles.get(id))
+                .map(|p| ButtonMap::new(&p.buttons))
+                .unwrap_or_default(),
         }
     }
 
@@ -949,6 +983,15 @@ impl Config {
             next.joycon_partner = partner; // in capitals, as addresses are kept
         }
         next.color = next.color.to_ascii_lowercase();
+        next.buttons_on.retain(|_, profile| !profile.is_empty());
+        let known = |id: &String| id.is_empty() || self.button_profiles.contains_key(id);
+        let on = |id: &String| id == NO_PROFILE || self.button_profiles.contains_key(id);
+        if !known(&next.buttons) || !next.buttons_on.values().all(on) {
+            return Err(SettingsError::Value {
+                field: "buttons".into(),
+                problem: "there's no such button profile".into(),
+            });
+        }
         next.check(address)?;
         if next.player != "auto" && next.player != current.player {
             for (other, settings) in &mut self.devices {
@@ -967,6 +1010,41 @@ impl Config {
         let applies = Applies::Now;
         self.devices.insert(address.to_owned(), next.clone());
         Ok((next, applies))
+    }
+
+    /// Applies a patch to a button profile, or adds one. `buttons` in it
+    /// replaces all of them.
+    ///
+    /// # Errors
+    /// [`SettingsError`] if it's invalid; nothing changes then.
+    pub fn patch_button_profile(&mut self, id: &str, patch: &Value) -> Result<(), SettingsError> {
+        let mut current = self.button_profiles.get(id).cloned().unwrap_or_default();
+        if patch.get("buttons").is_some() {
+            current.buttons.clear();
+        }
+        let next: ButtonProfile = merged(&current, patch)?;
+        let next = next.checked()?;
+        let same = |p: &ButtonProfile| p.name.to_lowercase() == next.name.to_lowercase();
+        if self.button_profiles.iter().any(|(i, p)| i != id && same(p)) {
+            return Err(SettingsError::Value {
+                field: "name".into(),
+                problem: "another button profile has that name".into(),
+            });
+        }
+        self.button_profiles.insert(id.to_owned(), next);
+        Ok(())
+    }
+
+    /// Removes a button profile; devices that used it have every button do
+    /// its own work again. Returns whether there was one.
+    pub fn remove_button_profile(&mut self, id: &str) -> bool {
+        for device in self.devices.values_mut().chain(self.forgotten.values_mut()) {
+            if device.buttons == id {
+                device.buttons.clear();
+            }
+            device.buttons_on.retain(|_, profile| profile != id);
+        }
+        self.button_profiles.remove(id).is_some()
     }
 
     /// Applies a patch to a quick switch, or adds one.
@@ -1248,6 +1326,7 @@ impl Config {
                 settings.computer = crate::computers::DEFAULT.into();
                 changed = true;
             }
+            changed |= settings.buttons_on.remove(id).is_some();
         }
         for switch in self.quick_switches.values_mut() {
             let before = switch.computers.len();
@@ -1518,6 +1597,29 @@ impl Settings {
     }
 }
 
+impl ButtonProfile {
+    /// Itself, if it's valid, without the buttons that do their own work.
+    fn checked(mut self) -> Result<Self, SettingsError> {
+        let bad = |field: &str, problem: &str| SettingsError::Value {
+            field: field.into(),
+            problem: problem.into(),
+        };
+        self.name = self.name.trim().to_owned();
+        if self.name.is_empty()
+            || self.name.chars().count() > 64
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(bad("name", "must be 1 to 64 characters"));
+        }
+        let known = |(from, to): (&String, &String)| remap::is_button(from) && remap::is_target(to);
+        if !self.buttons.iter().all(known) {
+            return Err(bad("buttons", "must be buttons such as A, LB or Up"));
+        }
+        self.buttons.retain(|from, to| from != to);
+        Ok(self)
+    }
+}
+
 impl DeviceSettings {
     /// Checks the settings of the device at `address`.
     fn check(&self, address: &str) -> Result<(), SettingsError> {
@@ -1545,6 +1647,9 @@ impl DeviceSettings {
             computer_choice("computer", &self.computer, crate::computers::DEFAULT)?;
         }
         one_of("handoff", &self.handoff, &["default", "always", "never"])?;
+        for computer in self.buttons_on.keys() {
+            computer_choice("buttons_on", computer, "")?;
+        }
         if self.icon != "auto" && device_icon_mdi(&self.icon).is_none() {
             return Err(SettingsError::Value {
                 field: "icon".into(),
@@ -2039,12 +2144,13 @@ mod tests {
         let mut config = Config::default();
         let me = "AA:BB:CC:DD:EE:FF";
         assert_eq!(
-            config.tuning(me),
+            config.tuning(me, ""),
             Tuning {
                 deadzone: 0,
                 rumble: 100,
                 by_label: false,
-                idle_minutes: 15
+                idle_minutes: 15,
+                ..Tuning::default()
             }
         );
         config
@@ -2054,15 +2160,16 @@ mod tests {
             .patch_device(me, &json!({"rumble": 40, "idle_minutes": 0}))
             .unwrap();
         assert_eq!(
-            config.tuning(me),
+            config.tuning(me, ""),
             Tuning {
                 deadzone: 8,
                 rumble: 40,
                 by_label: true,
-                idle_minutes: 0
+                idle_minutes: 0,
+                ..Tuning::default()
             }
         );
-        assert_eq!(config.tuning("11:22:33:44:55:66").rumble, 100);
+        assert_eq!(config.tuning("11:22:33:44:55:66", "").rumble, 100);
     }
 
     #[test]

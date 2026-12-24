@@ -15,6 +15,7 @@
 //! - **Face buttons** ([`swap_face_buttons`]): Switch and Wii U pads shown
 //!   as an Xbox 360 controller go by position (Switch A, on the right, is
 //!   Xbox B), or by label (A is A).
+//! - **Buttons** ([`super::remap`]): what each one does.
 //! - **Idle** ([`Activity`]): only real control changes count: a button,
 //!   a trigger or a stick moving past a small threshold.
 
@@ -22,10 +23,11 @@
 // Imports
 // =============================================================================
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::remap::ButtonMap;
 use crate::xbox360::{button, State};
 
 // =============================================================================
@@ -54,11 +56,21 @@ pub struct Tuning {
     /// Minutes without input before the controller is disconnected (0:
     /// never).
     pub idle_minutes: u8,
+    /// What each button does ([`super::remap`]).
+    pub buttons: ButtonMap,
 }
 
 /// A device's [`Tuning`], shared between threads and changed in place.
 #[derive(Debug, Clone)]
-pub struct TuningCell(Arc<AtomicU32>);
+pub struct TuningCell(Arc<Packed>);
+
+/// A [`Tuning`] as numbers: read for every report, so without a lock. One
+/// read while it changes may mix the old with the new, for that report.
+#[derive(Debug)]
+struct Packed {
+    rest: AtomicU32,
+    buttons: [AtomicU64; 2],
+}
 
 /// When a device's controls last changed, for disconnecting it when idle.
 #[derive(Debug, Clone)]
@@ -78,6 +90,7 @@ impl Default for Tuning {
             rumble: 100,
             by_label: false,
             idle_minutes: 0,
+            buttons: ButtonMap::default(),
         }
     }
 }
@@ -90,13 +103,14 @@ impl Tuning {
             | u32::from(self.idle_minutes) << 24
     }
 
-    fn unpack(bits: u32) -> Self {
+    fn unpack(bits: u32, buttons: ButtonMap) -> Self {
         let byte = |shift: u32| u8::try_from((bits >> shift) & 0xFF).unwrap_or(0);
         Self {
             deadzone: byte(0),
             rumble: byte(8),
             by_label: byte(16) & 1 != 0,
             idle_minutes: byte(24),
+            buttons,
         }
     }
 
@@ -117,18 +131,27 @@ impl TuningCell {
     /// A cell holding `tuning`.
     #[must_use]
     pub fn new(tuning: Tuning) -> Self {
-        Self(Arc::new(AtomicU32::new(tuning.pack())))
+        Self(Arc::new(Packed {
+            rest: AtomicU32::new(tuning.pack()),
+            buttons: tuning.buttons.pack().map(AtomicU64::new),
+        }))
     }
 
     /// The tuning now.
     #[must_use]
     pub fn get(&self) -> Tuning {
-        Tuning::unpack(self.0.load(Ordering::Relaxed))
+        let [one, two] = &self.0.buttons;
+        let halves = [one.load(Ordering::Relaxed), two.load(Ordering::Relaxed)];
+        let rest = self.0.rest.load(Ordering::Relaxed);
+        Tuning::unpack(rest, ButtonMap::unpack(halves))
     }
 
     /// Changes it for everything sharing the cell.
     pub fn set(&self, tuning: Tuning) {
-        self.0.store(tuning.pack(), Ordering::Relaxed);
+        self.0.rest.store(tuning.pack(), Ordering::Relaxed);
+        for (cell, half) in self.0.buttons.iter().zip(tuning.buttons.pack()) {
+            cell.store(half, Ordering::Relaxed);
+        }
     }
 }
 
@@ -276,6 +299,7 @@ mod tests {
             rumble: 0,
             by_label: true,
             idle_minutes: 120,
+            buttons: ButtonMap::new(&[("A".to_owned(), "RT".to_owned())].into()),
         };
         other.set(tuning);
         assert_eq!(cell.get(), tuning);

@@ -1,6 +1,7 @@
 import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, LAN } from '../api.js';
 import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
 import { roomLine, roomEvents } from './signal.js';
+import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
@@ -46,6 +47,28 @@ function computerBox(st, d, set) {
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
     h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Computers are added on the Network page.'));
+}
+
+// What its buttons do: a button profile, and another one on certain PCs. Joy-Cons used together share theirs.
+function buttonsBox(st, d, set, pres) {
+  const all = profiles(st);
+  const both = set.joycon === 'pair' && d.pair_with ? [d.address, d.pair_with] : [d.address];
+  const save = (patch) => { for (const a of both) patchDevice(a, patch); };
+  const passed = set.presentation === 'passthrough';
+  const on = set.buttons_on || {};
+  const pcs = (st.computers?.cluster?.members || []).filter((m) => m.state !== 'removed' && m.plays_devices !== false);
+  const pick = (id, label, value, first, onPick) => h('select', { id, class: 'fld', 'aria-label': label, onchange: (e) => onPick(e.target.value) },
+    first.map(([v, t]) => h('option', { value: v, selected: v === value }, t)), all.map((p) => h('option', { value: p.id, selected: p.id === value }, p.name)));
+  const now = all.find((p) => p.id === set.buttons);
+  if (pres.kind === 'none') return null;
+  return h('div', { class: 'colc' },
+    h('label', { for: 'bprof', class: 'lbl block' }, 'Buttons'),
+    all.length ? pick('bprof', 'Button profile', set.buttons || '', [['', 'As pressed']], (v) => save({ buttons: v })) : null,
+    h('p', { class: 'note' }, passed ? 'Passed through unchanged, so a profile does nothing.' : now ? mapText(now.buttons) + '.' : all.length ? 'Every button does its own work.' : 'Every button does its own work. Make a button profile to change that.'),
+    all.length && pcs.length > 1 ? h('details', { class: 'techbox', open: Object.keys(on).length ? '' : null }, h('summary', null, 'Different on a PC'),
+      pcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'bp-' + m.id }, m.name),
+        pick('bp-' + m.id, 'Button profile on ' + m.name, on[m.id] || '', [['', 'The same'], ['none', 'As pressed']], (v) => save({ buttons_on: { [m.id]: v } }))))) : null,
+    h('a', { class: 'link', href: '#/buttons' }, all.length ? 'Button profiles →' : 'Make a button profile →'));
 }
 
 function spark(st, d, weakDbm) {
@@ -385,7 +408,8 @@ function detail(st, d, features, weakDbm) {
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),
-        tuningBox(d, set, pres)),
+        tuningBox(d, set, pres),
+        buttonsBox(st, d, set, pres)),
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Right now'),
         h('div', { class: 'sparkbox' },

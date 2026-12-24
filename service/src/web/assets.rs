@@ -52,6 +52,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("scope.js", JS),
     asset!("tools.js", JS),
     asset!("wifi.js", JS),
+    asset!("pages/buttons.js", JS),
     asset!("pages/devices.js", JS),
     asset!("pages/diagnose.js", JS),
     asset!("pages/firmware.js", JS),
@@ -60,6 +61,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("pages/log.js", JS),
     asset!("pages/mqtt.js", JS),
     asset!("pages/network.js", JS),
+    asset!("pages/phones.js", JS),
     asset!("pages/nodes.js", JS),
     asset!("pages/pair.js", JS),
     asset!("pages/players.js", JS),
@@ -67,6 +69,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("pages/settings.js", JS),
     asset!("pages/signal.js", JS),
     asset!("pages/test.js", JS),
+    asset!("pages/wifi.js", JS),
     asset!("pages/upgrade.js", JS),
 ];
 

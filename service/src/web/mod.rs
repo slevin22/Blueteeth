@@ -55,6 +55,7 @@ pub mod adapters;
 pub mod assets;
 pub mod backup;
 pub mod boards;
+mod buttons;
 pub mod cluster_pairing;
 pub mod computers;
 pub mod devtools;

@@ -44,6 +44,7 @@ export function createBackend() {
       join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
     },
     // A keyboard and mouse that move together (docs/quick-switching.md).
+    button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
       { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],
@@ -739,6 +740,17 @@ export function createBackend() {
         if (body && body.start) listening[qb[1]] = Date.now();
         const t = Date.now() - (listening[qb[1]] || 0);
         return { listening: t < 3200, held: t < 1600 || t > 3000 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed, pressed: t < 1600 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed };
+      }
+      const bp = path.match(/^\/button-profiles(?:\/([0-9a-f]{8}))?$/);
+      if (bp) {
+        const all = state.button_profiles, p = all.find((x) => x.id === bp[1]);
+        if (body && all.some((x) => x !== p && x.name.toLowerCase() === String(body.name).toLowerCase())) throw err(400, 'name: another button profile has that name');
+        if (!bp[1]) all.push({ id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), ...body });
+        else if (method === 'DELETE') {
+          state.button_profiles = all.filter((x) => x !== p);
+          for (const d of state.devices) { if (d.settings.buttons === p.id) d.settings.buttons = ''; for (const k of Object.keys(d.settings.buttons_on || {})) if (d.settings.buttons_on[k] === p.id) delete d.settings.buttons_on[k]; }
+        } else Object.assign(p, body);
+        return {};
       }
       const rp = path.match(/^\/rooms(?:\/(order|place|[0-9a-f]{8}))?$/);
       if (rp) {

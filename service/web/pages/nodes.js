@@ -558,7 +558,7 @@ function settingsSection(st, n, f) {
           h('option', { value: '', selected: !n.room_id }, 'No room'), st.rooms.map((r) => h('option', { value: r.id, selected: r.id === n.room_id }, r.name))),
         h('p', { class: 'note' }, 'A room can hold several nodes. Add rooms on Home, under Edit rooms.')) : null,
       f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
-        h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/network' }, 'Wi-Fi…'))),
+        h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/wifi' }, 'Wi-Fi…'))),
       h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'),
         slider({ id: 'corr-' + n.serial, label: 'Signal correction in dB', min: -20, max: 20, value: n.signal_offset_db || 0,
           fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
@@ -724,7 +724,7 @@ function stutterSection(st, n) {
     h('p', { class: 'sm nomar' }, text[1],
       // This PC's own scans can be held off (wifi_quiet.rs); another server's are its own window's to say.
       n.stutter?.cause === 'wifi_scan' && !n.held_by && st.features?.quiet_wifi && st.wifi_quiet?.state === 'off'
-        ? [' Or turn on ', h('a', { class: 'link', href: '#/network' }, 'Network → “Hold off Wi-Fi scans while playing”'), '.'] : null));
+        ? [' Or turn on ', h('a', { class: 'link', href: '#/wifi' }, 'Network → Wi-Fi → “Hold off Wi-Fi scans while playing”'), '.'] : null));
 }
 
 export default function nodes({ route, chip }) {

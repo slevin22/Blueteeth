@@ -292,7 +292,7 @@ export default function quick({ chip }) {
   return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'qs-h' },
     h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'qs-h', class: 'h1' }, 'Quick switches'), chip(), h('span', { class: 'push' }, savedBadge(store, 'quick'))),
     h('p', { class: 'nomar' }, 'Press buttons on a controller, keyboard or mouse to move it, or a group of devices, to your next PC. The same buttons can work on every device of a kind. Press again to go on to the one after.'),
-    alone ? notice('It needs a second PC running Blueteeth. Add one on the Network page, under Servers.', 'info') : null,
+    alone ? notice('It needs a second PC running Blueteeth. Add one under Network → Servers.', 'info') : null,
     all.length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),
     f ? form(st, f)
       : h('div', null, h('button', { type: 'button', class: 'pri', disabled: all.length >= MAX, onclick: () => edit(null) }, 'Add a quick switch'),

@@ -54,6 +54,7 @@ use super::{
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
+use crate::profile::remap::PlayStationLayout;
 use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 use crate::xbox360::{self, Output};
@@ -545,6 +546,12 @@ fn full_to_usb(bt: &[u8]) -> Vec<u8> {
 /// A neutral Bluetooth reduced report (DS4 order): sticks centred, hat
 /// released, no buttons, triggers up.
 const NEUTRAL_BT: [u8; 10] = [0x01, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0];
+
+/// Where the wired report has its buttons and triggers.
+pub(crate) const LAYOUT: PlayStationLayout = PlayStationLayout {
+    buttons: 8,
+    triggers: 5,
+};
 
 /// The Xbox 360 controls in a USB 0x01 report (sticks, L2, R2, counter,
 /// then three button bytes).

@@ -67,7 +67,7 @@ impl Shared {
     /// cell every time, so a converter keeps following the settings.
     #[must_use]
     pub fn tuning_cell(&self, address: &str, config: &Config) -> TuningCell {
-        let tuning = config.tuning(address);
+        let tuning = config.tuning(address, &self.computers().own_id());
         let mut tools = self.device_tools();
         let cell = tools.tunings.entry(address.to_owned()).or_default();
         cell.set(tuning);
@@ -77,8 +77,9 @@ impl Shared {
     /// The settings changed: every device's tuning, the log detail and the
     /// log files follow at once.
     pub fn live_settings_changed(&self, config: &Config) {
+        let own_id = self.computers().own_id();
         for (address, cell) in &self.device_tools().tunings {
-            cell.set(config.tuning(address));
+            cell.set(config.tuning(address, &own_id));
         }
         self.apply_log_settings(config);
         self.computers()

@@ -395,7 +395,7 @@ impl Pad {
     }
 
     /// The presented controls as an Xbox 360 controller's, with the dead
-    /// zone: what the window's Diagnose shows, and what idle is told from.
+    /// zone, every button as itself: what idle is told from.
     pub fn controls(&self) -> xbox360::State {
         let mut state = self.xbox_state();
         tuning::deadzone_state(&mut state, self.tuning().deadzone);
@@ -876,10 +876,12 @@ impl Pad {
     }
 
     /// Report bytes 2-12: power, buttons, sticks, vibrator byte, with the
-    /// dead zone.
+    /// dead zone, and each button doing what it was set to.
     fn state(&self) -> [u8; 11] {
         let mut state = self.raw_state();
-        let percent = self.tuning().deadzone;
+        let tuning = self.tuning();
+        tuning.buttons.switch_pro(&mut state[1..4]);
+        let percent = tuning.deadzone;
         if percent == 0 {
             return state;
         }

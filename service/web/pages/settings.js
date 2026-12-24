@@ -108,7 +108,7 @@ function localRows(o, p) {
     h('h3', { class: 'h3' }, 'Blueteeth accounts'),
     row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
       hint: 'Adds a user name and password form under the code, for the accounts below. Only a salted hash of each password is kept, the same on every server of the cluster. Wrong passwords count like wrong codes.' }),
-    row({ label: 'Accounts', hint: list.length ? 'Removing an account doesn’t sign out devices already signed in with it: remove those on the Network page.' : 'None yet.',
+    row({ label: 'Accounts', hint: list.length ? 'Removing an account doesn’t sign out devices already signed in with it: remove those under Network → Phones.' : 'None yet.',
       control: h('div', { class: 'stack6' },
         list.length ? h('ul', { class: 'plain stack6' }, list.map(item)) : null,
         h('form', { class: 'wrap gap12 endalign', onsubmit: add, 'aria-label': 'Add an account or change its password' },
@@ -252,7 +252,7 @@ function sectionBody(sec, set) {
     make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
   const top = [
     port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Blueteeth restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
-    port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from phones and tablets” on (Network), phones and tablets use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
+    port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from phones and tablets” on (Network → Phones), phones and tablets use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
     row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated. Same as --passthrough today.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),

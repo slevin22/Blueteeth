@@ -33,6 +33,7 @@
 pub mod generic;
 mod pad;
 pub mod playstation;
+pub mod remap;
 pub mod steam;
 pub mod switch;
 pub mod tuning;
@@ -165,6 +166,29 @@ impl Converter {
         Some((endpoint, out))
     }
 
+    /// Has each button do what `tuning` says ([`remap`]), in a report
+    /// [`Self::input`] made. A Switch controller as itself does so already
+    /// in [`switch::pro`], for its answers to the host too.
+    pub fn remap(&self, report: &mut Vec<u8>, tuning: &Tuning) {
+        if tuning.buttons.is_plain() {
+            return;
+        }
+        let layout = match self {
+            _ if self.presents_xbox360() => {
+                if let Some(state) = xbox360::State::parse(report) {
+                    *report = tuning.buttons.state(&state).report().to_vec();
+                }
+                return;
+            }
+            Self::Ds4(_) => playstation::ds4::LAYOUT,
+            Self::DualSense(_) => playstation::dualsense::LAYOUT,
+            _ => return,
+        };
+        if let Some(state) = self.controls(report) {
+            tuning.buttons.playstation(report, layout, &state);
+        }
+    }
+
     /// Whether the presented device is an Xbox 360 controller.
     pub fn presents_xbox360(&self) -> bool {
         match self {
@@ -177,7 +201,8 @@ impl Converter {
     }
 
     /// The controls in a report [`Self::input`] made, as an Xbox 360
-    /// controller's (for idle and the window's Diagnose); `None` for
+    /// controller's, before [`Self::remap`] (for idle, quick switches and,
+    /// remapped, the window's Diagnose); `None` for
     /// passthrough, whose reports aren't read.
     pub fn controls(&self, report: &[u8]) -> Option<xbox360::State> {
         match self {

@@ -1,193 +1,12 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
-import { scopePicker, scoped } from '../scope.js';
-import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
-import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
+// Network → Servers: the cluster (docs/clustering.md).
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE } from '../api.js';
+import { h, mark, group, savedBadge, notice, num } from '../dom.js';
 
 export default function network({ chip }) {
-  const st = { ...store.state, nodes: realNodes(store.state) }; // main computers' links are in Computers below
-  const set = store.settings;
-  const n = set?.network;
-  const dis = !set;
-  const P = (o) => patchSettings({ network: o }, 'network');
-  // Per-server settings follow "Change settings for" (scope.js): { value, onPick, tag }.
-  const S = (key) => scoped('network/' + key, n?.[key], (v) => P({ [key]: v }));
-  const wifiNodes = S('wifi_nodes'), discovery = S('discovery'), port = S('port'), lanWindow = S('lan_window'), quietWifi = S('quiet_wifi');
-
-  const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Network'), chip(),
-    h('span', { class: 'muted' }, 'Nodes can join Wi-Fi instead of a USB cable to this PC. They still need power from any USB charger.'));
-
-  const wifiOn = (nd) => nd.link === 'wifi';
-  // Over the latency warning (network.latency_warn_ms): the service says so for each node.
-  const rt = (nd) => h('span', { class: nd.latency_warning ? 'warnv' : null, title: nd.latency_warning ? 'Over the latency warning (' + (n?.latency_warn_ms ?? '—') + ' ms)' : null },
-    num(typicalMs(nd), 'ms'), nd.latency_warning ? ', slow' : '');
-  const links = h('div', { class: 'links' }, st.nodes.map((nd) => [
-    h('span', { class: 'pcbox' }, nd.held_by ? nd.held_by.name : 'This PC'),
-    h('span', { class: 'wirecell' }, h('span', { class: 'wire ' + (!nd.plugged_in ? 'off' : wifiOn(nd) ? 'wifi' : 'usb'), 'aria-hidden': 'true' }),
-      h('span', { class: 'wirelbl' }, !nd.plugged_in ? offlineText(nd) : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
-    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), nd.delay ? ' typical delay' : ' round trip'] : 'offline'))),
-  ]));
-
-  const table = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, ['Node', 'By', 'Wi-Fi network', 'Wi-Fi state', 'Wi-Fi signal', 'Typical delay'].map((t) => h('th', { scope: 'col' }, t)))),
-    h('tbody', null, st.nodes.map((nd) => {
-      const info = wifiInfo(nd);
-      return h('tr', null, h('td', null, nd.name || '…' + nd.serial.slice(-4)), h('td', null, linkName(nd)),
-        h('td', { class: nd.wifi && nd.wifi.ssid ? '' : 'muted' }, nd.wifi && nd.wifi.ssid ? nd.wifi.ssid : '—'),
-        h('td', { class: info.kind === 'bad' ? 'bad' : 'muted' }, info.short),
-        h('td', { class: nd.wifi && nd.wifi.rssi != null ? 'mono' : 'muted' }, nd.wifi && nd.wifi.rssi != null ? dbm(nd.wifi.rssi) + (nd.wifi.channel ? ', channel ' + nd.wifi.channel : '') : '—'),
-        h('td', { class: nd.plugged_in ? 'mono' : 'muted' }, nd.plugged_in ? rt(nd) : offlineText(nd)));
-    }))));
-
-  // Every Blueteeth service with this window sets up Wi-Fi from the Nodes page (features.wifi_setup).
-  const move = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Move a node to Wi-Fi'),
-    h('p', { class: 'sm muted' }, 'Do this while it\'s still plugged in by USB: the network name and password go over the cable to the node.'),
-    h('a', { class: 'pri self', href: '#/nodes' }, 'Set up on the Nodes page'));
-
-  const left = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
-    h('h2', { id: 'map-h', class: 'h2 indent' }, store.state?.computers?.cluster?.in_cluster ? 'How each node reaches its server' : 'How each node reaches this PC'),
-    folderNotice(store.state),
-    notice(n?.wifi_nodes ? 'Each node shows how it reaches this PC. A node set up for Wi-Fi connects over it once you unplug it from USB.'
-      : 'Each node shows how it reaches this PC. Turn on "Allow nodes over Wi-Fi" so a node can connect over Wi-Fi once you unplug it from USB.', 'info'),
-    links, table, move);
-
-  const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
-    h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
-    scopePicker('network'),
-    h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: wifiNodes.value, onPick: wifiNodes.onPick, options: [[false, 'Off'], [true, 'On']] }), wifiNodes.tag, h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
-    h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
-    h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: port.value, label: 'Port nodes and servers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, 'port', v.trim() !== '' && x >= 1024 && x <= 65535, 'Use a number from 1024 to 65535.')) port.onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'port'), port.tag),
-    h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
-      h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a room → \u201cKeep a dropped controller for\u201d'))),
-    h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')),
-    st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: !set, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
-      h('p', { class: 'note' }, 'For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
-      quietNote(st.wifi_quiet)) : null,
-    h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
-      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
-
-  const comp = st.features?.computers && st.computers ? computers(st, set) : null;
-  return h('main', { class: 'main' }, head, comp, h('div', { class: 'row grow' }, left, right), lanPanel(st));
-}
-
-// What holding off this PC's Wi-Fi scans is doing now (service: wifi_quiet.rs); nothing while it's off.
-function quietNote(q) {
-  const text = { waiting: 'This PC: ready. Nobody is playing over the network now.', holding: 'This PC: scans are held off now.', no_wifi: 'This PC isn’t on Wi-Fi, so there’s nothing to hold off.' }[q?.state];
-  if (q?.state === 'failed') return notice('This PC couldn’t hold off its Wi-Fi scans: ' + (q.error || 'no reason given') + '.', 'warn');
-  return text ? h('p', { class: 'note', role: 'status' }, text) : null;
-}
-
-// ---------- other devices on the network (docs/lan-window.md) ----------
-const mmssL = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
-const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
-
-// Copies an address for pasting into a message to the phone. Without clipboard access (an unfocused window,
-// say) it tries the older copy command, and failing that selects the address so Ctrl+C copies it.
-const copied = {};
-function copyOld(text) {
-  const t = document.createElement('textarea');
-  t.value = text;
-  t.setAttribute('readonly', '');
-  t.className = 'sr';
-  document.body.appendChild(t);
-  t.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-  t.remove();
-  return ok;
-}
-function copyButton(text, id) {
-  const st = copied[text];
-  const done = (v) => {
-    copied[text] = v;
-    emit();
-    if (v === 'sel') requestAnimationFrame(() => requestAnimationFrame(() => { const el = document.getElementById(id); if (el) window.getSelection().selectAllChildren(el); }));
-    setTimeout(() => { if (copied[text] === v) { copied[text] = null; emit(); } }, 4000);
-  };
-  const fallback = () => done(copyOld(text) ? 'ok' : 'sel');
-  return h('span', { class: 'wrap gap8' },
-    h('button', { type: 'button', class: 'act', 'data-view': '', 'aria-label': 'Copy ' + text, onclick: () => {
-      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done('ok'), fallback);
-      else fallback();
-    } }, 'Copy'),
-    st ? h('span', { class: 'sm ' + (st === 'ok' ? 'okline' : 'muted'), role: 'status' }, st === 'ok' ? 'Copied' : 'Selected: press Ctrl+C to copy it') : null);
-}
-
-function lanPanel(st) {
-  const l = st.lan;
-  if (!l || (!l.on && !l.running && LAN)) return null;
-  const ui = store.ui;
-  const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Phone access');
-  if (!l.on) {
-    return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d in this page\u2019s Settings to use Blueteeth from a phone or tablet on your network.'));
-  }
-  const where = l.running
-    ? h('div', { class: 'stack6' },
-      h('p', { class: 'sm' }, 'On a phone, tablet or computer on the same network, open this in a browser:'),
-      h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => {
-        const qr = lanQrImage(u);
-        return h('div', { class: 'urlrow' },
-          h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i),
-          qr ? h('img', { src: qr, width: 120, height: 120, alt: 'QR code for ' + u + ': point the phone\u2019s camera at it to open this address', style: { background: '#fff', borderRadius: '4px', flex: 'none' } }) : null);
-      })),
-      h('p', { class: 'note' }, 'The first time, the browser warns that the connection isn\u2019t private: the certificate is made by this PC, not by a company browsers know. Check that the fingerprint the warning page shows (under the certificate\u2019s details) is the one below, then choose to go on. It asks again only if this PC\u2019s address changes.'),
-      h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
-    : notice(l.error ? 'Can\u2019t open to phones and tablets: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
-
-  // Another device's browser: an admin's shows codes and the signed-in devices as this PC's window does.
-  const away = l.here === 'lan';
-  if (away && !l.sessions) {
-    return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm' }, 'This browser is signed in. Only an admin can sign others in and see which are.'));
-  }
-
-  const code = ui.lanCode && l.code_open_s ? ui.lanCode : null;
-  if (ui.lanCode && !l.code_open_s) ui.lanCode = null; // used, expired or void
-  const paused = l.paused_s ? Math.ceil(l.paused_s / 60) : 0;
-  const cluster = !!store.state?.computers?.cluster?.in_cluster;
-  const signin = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Sign in another device'),
-    paused ? notice('Too many wrong codes were typed on the network, so signing in is paused. New codes can be shown again in ' + paused + ' minute' + (paused === 1 ? '' : 's') + '.', 'warn')
-    : code ? h('div', { class: 'stack6' },
-      h('p', { class: 'sm' }, cluster ? 'On the other device, open the address of any server of the cluster in a browser and type:' : 'On the other device, open the address above in a browser and type:'),
-      h('span', { class: 'mono strong joincode' }, code.code),
-      h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmssL(l.code_open_s) + '. Five wrong tries and it stops working.'),
-      h('button', { type: 'button', class: 'act self', onclick: () => cancelLanCode() }, 'Cancel code'))
-      : h('div', { class: 'stack6' },
-        h('p', { class: 'sm muted' }, 'Shows a 6-digit code for 2 minutes. Typing it on the other device signs that browser in for 30 days.'),
-        h('button', { type: 'button', class: 'pri self', disabled: !l.running, onclick: () => openLanCode() }, 'Show a sign-in code')),
-    ui.lanError ? h('p', { class: 'bad sm', role: 'alert' }, ui.lanError) : null);
-
-  const sessions = l.sessions || [];
-  const remove = (x) => {
-    const key = 'lan:' + x.id;
-    const err = store.saved[key]?.state === 'error' ? h('span', { class: 'bad sm' }, store.saved[key].msg) : null;
-    if (ui.confirmLan === x.id) {
-      return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + x.agent + '?' },
-        h('span', null, h('b', null, 'Remove ' + x.agent + '? '), 'It is signed out at once and needs to sign in again to come back.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => removeLanSession(x.id) }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmLan = null; emit(); } }, 'Keep'));
-    }
-    return h('span', { class: 'wrap gap8' }, err, h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + x.agent + ' at ' + x.ip,
-      disabled: store.saved[key]?.state === 'saving', onclick: () => { ui.confirmLan = x.id; emit(); } }, 'Remove\u2026'));
-  };
-  const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
-    h('tbody', null, sessions.map((x) => h('tr', null,
-      h('td', { class: 'strong' }, x.agent, x.id === l.session ? ' (this browser)' : null, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role].filter(Boolean).join(' · ')) : null),
-      h('td', { class: 'mono' }, x.ip),
-      h('td', { class: 'muted' }, when(x.signed_in)),
-      h('td', { class: 'muted' }, when(x.last_seen)),
-      h('td', null, remove(x)))))))
-    : h('p', { class: 'sm muted' }, 'No devices are signed in.');
-
-  return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' },
-    h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan')),
-    where,
-    l.running ? signin : null,
-    h('h3', { class: 'h3 topgap12' }, 'Signed-in devices'),
-    list);
+  const st = store.state;
+  const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Servers'), chip(),
+    h('span', { class: 'muted' }, 'The PCs that share your nodes and controllers.'));
+  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null);
 }
 
 // ---------- servers in a cluster (docs/clustering.md) ----------
@@ -384,7 +203,7 @@ function computers(st, set) {
 
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'pc-h' },
     h('div', { class: 'between wrap gap12' },
-      h('h2', { id: 'pc-h', class: 'h2' }, 'Servers'),
+      h('h2', { id: 'pc-h', class: 'h2' }, 'Servers in the cluster'),
       savedBadge(store, 'computers')),
     cl.removed ? notice('Another server removed this PC from the cluster. Leave the cluster to go on alone, then join again if you want it back.', 'warn') : null,
     pausedNote(members, cl),

@@ -171,6 +171,12 @@ button.dev{width:100%}
 .placeedit .fld{width:100%}
 .newroom{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
+/* Button profiles */
+.btnmap{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:6px 20px}
+.btnrow{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:10px;align-items:center;min-height:44px;padding:4px 8px;border-radius:8px}
+.btnrow.changed{background:var(--raised)}
+.btnrow .fld{width:100%}
+
 /* Diagnose: what's wrong now, and the timeline */
 .finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .find{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:start;padding:12px 14px;border-radius:10px;background:var(--raised)}

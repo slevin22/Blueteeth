@@ -45,6 +45,7 @@ use super::{
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
+use crate::profile::remap::PlayStationLayout;
 use crate::profile::tuning::TuningCell;
 use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
 use crate::xbox360::{self, Output};
@@ -537,6 +538,12 @@ fn reduced_to_usb(bt: &[u8], status: u8) -> Vec<u8> {
     }
     usb
 }
+
+/// Where the wired report has its buttons and triggers.
+pub(crate) const LAYOUT: PlayStationLayout = PlayStationLayout {
+    buttons: 5,
+    triggers: 8,
+};
 
 /// The Xbox 360 controls in a USB 0x01 report (sticks, three button bytes,
 /// then L2 and R2).
