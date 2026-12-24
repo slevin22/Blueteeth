@@ -1290,6 +1290,7 @@ mod tests {
         let mut snap = Snapshot {
             looking: true,
             paired_candidates: vec!["OLD".into()],
+            last_automation: None,
             ..Snapshot::default()
         };
         assert_eq!(asked(&snap, Duration::from_secs(1)), None);

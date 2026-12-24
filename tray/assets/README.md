@@ -11,4 +11,5 @@ letter's pixels, one byte each (0 clear, 255 solid), row by row.
 
 Inter: Copyright 2016 The Inter Project Authors
 (https://github.com/rsms/inter), SIL Open Font License 1.1
-(https://openfontlicense.org).
+(https://openfontlicense.org), in `Inter-OFL.txt` and in every package's
+third-party licences.

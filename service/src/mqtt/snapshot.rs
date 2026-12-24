@@ -131,6 +131,8 @@ pub struct Snapshot {
     /// The same, of those paired already: paired again if nothing new turns
     /// up.
     pub paired_candidates: Vec<String>,
+    /// The automation that ran last: its name, and what became of it.
+    pub last_automation: Option<(String, String)>,
 }
 
 // =============================================================================
@@ -342,6 +344,12 @@ impl Snapshot {
             pairing,
             candidates: found(false),
             paired_candidates: found(true),
+            last_automation: state["automation_runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| matches!(r["outcome"].as_str(), Some("done" | "undone" | "failed")))
+                .and_then(|r| Some((text(&r["name"])?, text(&r["text"]).unwrap_or_default()))),
         }
     }
 
@@ -563,6 +571,16 @@ pub(crate) mod tests {
         assert!(snap.looking && !snap.pairing);
         assert_eq!(snap.candidates, vec!["11:22:33:44:55:66".to_owned()]);
         assert_eq!(snap.paired_candidates, vec!["11:22:33:44:55:88".to_owned()]);
+        assert_eq!(snap.last_automation, None);
+        let mut ran = state();
+        ran["automation_runs"] = json!([
+            {"name": "Couch mode", "outcome": "no_answer", "text": "Nothing."},
+            {"name": "Follow the game", "outcome": "done", "text": "Pad plays on DESK."},
+        ]);
+        assert_eq!(
+            Snapshot::from_state(&ran, &key()).last_automation,
+            Some(("Follow the game".into(), "Pad plays on DESK.".into()))
+        );
     }
 
     #[test]

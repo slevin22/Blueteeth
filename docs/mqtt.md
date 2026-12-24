@@ -86,7 +86,7 @@ All entities are available while `<base>/status` is `online`.
 
 | Device | Entities |
 |---|---|
-| Blueteeth (one name whichever server is connected) | Looking for devices (binary sensor); Connected through (sensor: the server connected to the broker); Pair a device, Stop pairing (buttons) |
+| Blueteeth (one name whichever server is connected) | Looking for devices (binary sensor); Connected through (sensor: the server connected to the broker); Last automation (sensor: its name, with what it did in the attribute `did`); Pair a device, Stop pairing (buttons) |
 | <room> node (in the area of its room) | Online (connectivity); Status, Room, Link, Firmware, Devices connected, Server (sensors: Server is the one holding it); Bluetooth (switch); Restart, Identify, Pair a device here (buttons) |
 | each device, by the name the window shows | Connected (connectivity); State, Room, Signal (dBm), Battery (%), Player now, Playing on now, Server (sensors: Server is the one it connects through); Player and Plays on (selects: its settings, changed from Home Assistant as in the window; Plays on lists every computer of the cluster by name); Replug in Windows, Reconnect Bluetooth, Disconnect Bluetooth, Identify, Forget (buttons); Colour (sensor: `#rrggbb` or empty). State has the icon chosen on the device's page, else one of what it is (Xbox, PlayStation, Switch, Steam, keyboard, mouse, Bluetooth or gamepad, by USB vendor, else its name), and the attributes `icon` and `color` for cards that colour by them |
 

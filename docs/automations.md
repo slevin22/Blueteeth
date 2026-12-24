@@ -1,6 +1,6 @@
 # Automations
 
-Status: designed 2026-12-24 with the owner; not built yet.
+Status: built 2026-12-24 (0.9.0). In the window: **Play → Automations**.
 
 **When** something happens, **only if** conditions hold, **do** one or more things.
 
@@ -8,7 +8,7 @@ Status: designed 2026-12-24 with the owner; not built yet.
 |---|---|---|
 | A game or program starts, ends or goes full screen on a PC | A room has devices connected, or none | Play devices on a PC, or on the room's PC |
 | A device connects, goes to sleep or changes rooms | A PC is on, off or running a program | Send devices back to where they played before |
-| A room gets its first device, or its last leaves | A device is in a room, or plays on a PC | Set the player order, or a button profile |
+| A room gets its first device, or its last leaves | A device is in a room, or plays on a PC | Set the player number on the PC a device plays on, or a button profile |
 | A PC comes on or goes off | Time of day, day of the week | Turn "Disable playing on this PC" on or off |
 | Buttons are pressed; a battery is low; a set time | | Wake a PC; a node's Bluetooth on or off; a notification |
 
@@ -31,6 +31,31 @@ or everything in a room.
 - **People win:** a device moved by hand is left alone by automations until it next goes to sleep.
 - **Try it** says what an automation would do, and does nothing. Diagnose lists each run, and why one didn't.
 - **Only Blueteeth:** no action runs a program or a command. Home Assistant is told when one runs.
+
+## Programs
+
+The PC's tray icon looks at the programs, since a service can't see the desktop. It looks every 2 seconds, and
+only while an automation goes by a program or full screen; it tells the service only which of the programs
+asked for run, and which are in full screen. The programs with a window are listed only while you choose one
+in the window.
+
+- **Windows:** its own PowerShell stays open meanwhile (about 100 MB of memory). A window counts as full
+  screen when it fills a whole screen exactly, with or without a border; a maximized one doesn't.
+- **Linux:** `/proc` gives the programs, also Windows games under Proton. Full screen needs `xprop`, and is
+  seen for X11 windows, which most games use under Wayland too.
+
+Questions open in a corner without taking the keyboard or the focus from a game, and close when they're
+answered anywhere: in the window too, on any PC or phone signed in.
+
+## How it works
+
+- `service/src/automation.rs` has the rules (no I/O); `service/src/web/automations.rs` runs them once a second
+  and on button presses, and keeps the questions and the last runs. Settings: `[automations.<id>]`, shared in
+  the cluster.
+- The tray: `tray/src/programs.rs`, and the questions in `tray/src/main.rs`. Its status has `watch`
+  (`programs`, `full_screen`, `list`), `asks` and `tells`; it answers with `POST /api/v1/programs` and
+  `POST /api/v1/automations/asks/<id>`.
+- Home Assistant has a **Last automation** sensor, with what it did in the attribute `did`.
 
 ## Limits
 

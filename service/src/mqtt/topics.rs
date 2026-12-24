@@ -208,6 +208,8 @@ pub fn hub_json(snap: &Snapshot) -> Value {
         "computer": snap.computer,
         "looking": snap.looking,
         "pairing": snap.pairing,
+        "last_automation": snap.last_automation.as_ref().map(|(name, _)| name),
+        "last_automation_did": snap.last_automation.as_ref().map(|(_, did)| did),
         "nodes": snap.nodes.len(),
         "nodes_online": snap.nodes.iter().filter(|n| n.online).count(),
         "devices_connected": snap.devices.iter().filter(|d| d.connected).count(),

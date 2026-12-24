@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes THIRD-PARTY-LICENSES.txt for a Blueteeth release (docs/packaging.md):
 every crate compiled into the given programs for the given target, with its
-licence expression and the licence files the crate ships.
+licence expression and the licence files the crate ships; then what else is
+built in: the font of the tray's pop-up.
 
     third-party-licenses.py --target TRIPLE --out FILE MANIFEST...
 
@@ -81,6 +82,12 @@ def main():
                 with open(path, encoding="utf-8", errors="replace") as text:
                     out.write(text.read().rstrip() + "\n")
             out.write("\n")
+        # tray/assets/README.md: letters of the pop-up.
+        font = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "tray", "assets", "Inter-OFL.txt")
+        out.write("=" * 78 + "\nInter (typeface, in the tray's pop-up)\nLicence: OFL-1.1\n")
+        with open(font, encoding="utf-8") as text:
+            out.write("-" * 78 + "\n" + text.read().rstrip() + "\n")
     print(f"{args.out}: {len(all_crates)} crates", file=sys.stderr)
 
 

@@ -48,6 +48,7 @@ fn on_off(field: &str) -> String {
 pub const HUB_ENTITIES: &[(&str, &str)] = &[
     ("binary_sensor", "looking"),
     ("sensor", "connected_through"),
+    ("sensor", "last_automation"),
     ("button", "pair"),
     ("button", "stop_pairing"),
 ];
@@ -164,6 +165,19 @@ pub fn hub(topics: &Topics, hub_id: &str) -> Vec<(String, Value)> {
                 "state_topic": state,
                 "value_template": "{{ value_json.computer }}",
                 "icon": "mdi:server-network",
+            }),
+        ),
+        (
+            "sensor",
+            "last_automation",
+            json!({
+                "name": "Last automation",
+                "state_topic": state,
+                "value_template": "{{ value_json.last_automation }}",
+                "json_attributes_topic": state,
+                "json_attributes_template":
+                    "{{ {'did': value_json.last_automation_did} | tojson }}",
+                "icon": "mdi:robot",
             }),
         ),
         (
