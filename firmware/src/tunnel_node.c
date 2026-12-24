@@ -339,7 +339,8 @@ static void tunnel_node_send_wifi_status(void)
     p[7]                     = net_link_state();
     p[8]                     = (uint8_t)ssid_length;
     memcpy(&p[9], state.ssid, ssid_length);
-    tunnel_node_send(TUNNEL_TYPE_WIFI_STATUS, 9 + ssid_length, time_us_32());
+    p[9 + ssid_length] = state.channel;
+    tunnel_node_send(TUNNEL_TYPE_WIFI_STATUS, 10 + ssid_length, time_us_32());
 }
 
 // WIFI_SETUP: ssid_len, ssid, pass_len, password; ssid_len 0 forgets.

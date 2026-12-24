@@ -30,6 +30,7 @@ typedef struct {
     bool    configured;
     int8_t  link_status; // CYW43_LINK_*
     int8_t  rssi;        // dBm, 0 if unknown
+    uint8_t channel;     // the access point's, 0 if unknown (Pico boards don't say)
     uint8_t ip[4];
     char    ssid[33];
 } wifi_state_t;

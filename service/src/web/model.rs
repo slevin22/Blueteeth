@@ -1371,6 +1371,7 @@ pub fn wifi_json(status: &WifiStatus) -> Value {
         "ssid": (status.configured && !status.ssid.is_empty()).then_some(&status.ssid),
         "ip": (!status.ipv4.is_unspecified()).then(|| status.ipv4.to_string()),
         "rssi": (status.rssi != 0).then_some(status.rssi),
+        "channel": (status.channel != 0).then_some(status.channel),
         "net": net,
     })
 }
@@ -2517,13 +2518,14 @@ mod tests {
                 ipv4: std::net::Ipv4Addr::new(192, 168, 1, 40),
                 net: 3,
                 ssid: "Home".into(),
+                channel: 11,
             },
         );
         let state = model.state_json(&config, &service(), Instant::now());
         assert_eq!(
             state["nodes"][0]["wifi"],
             json!({"configured": true, "state": "connected", "ssid": "Home",
-                   "ip": "192.168.1.40", "rssi": -61, "net": "connected"})
+                   "ip": "192.168.1.40", "rssi": -61, "channel": 11, "net": "connected"})
         );
 
         let unset = WifiStatus {
@@ -2533,11 +2535,12 @@ mod tests {
             ipv4: std::net::Ipv4Addr::UNSPECIFIED,
             net: 0,
             ssid: String::new(),
+            channel: 0,
         };
         assert_eq!(
             wifi_json(&unset),
             json!({"configured": false, "state": "not_set", "ssid": null,
-                   "ip": null, "rssi": null, "net": "idle"})
+                   "ip": null, "rssi": null, "channel": null, "net": "idle"})
         );
         for (code, state) in [
             (-3, "wrong_password"),

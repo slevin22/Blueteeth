@@ -58,7 +58,8 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
 - **Wi-Fi** for a board elsewhere, close to where the controllers are used and with a good
   network. The ESP32 shares one radio between Wi-Fi and Bluetooth, so weak signals hurt twice:
   with Wi-Fi at -75 dBm and the controller at -69 to -80 dBm, the delay was 28-58 ms and the link
-  dropped twice in two minutes. Not yet measured with strong signals.
+  dropped twice in two minutes. Not yet measured with strong signals. From firmware 0.14.1 a
+  short gap in the Wi-Fi no longer grows into seconds without input (`protocol/tunnel.md` §22).
 - **A Pico** suits a room with weak Wi-Fi better: it has far more memory to spare.
 
 ## Limits compared with a Pico node
@@ -86,8 +87,14 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
   old address, the whole node restarts once.
 - **Scanning while connected.** A node keeps scanning for Bluetooth devices while it has
   some connected, to measure signal for choosing rooms. A Pico scans continuously; the ESP32
-  scans 30 ms of every 100 ms, which leaves its radio more time for connected devices. Room
-  choice still sees a controller's adverts when it wakes, a little more slowly.
+  scans 30 ms of every 100 ms, which leaves its radio more time for connected devices. While one
+  of its devices plays over Wi-Fi, it scans 20 ms of every 130 ms (firmware 0.14.1; a Pico then
+  scans 30 of every 100). Room choice still sees another controller's adverts when it wakes, a
+  little more slowly; with a weak signal it may take a second press.
+- **Choosing an access point.** From firmware 0.14.1 the ESP32 looks on every channel and joins
+  the strongest access point of its network. Before, it joined the first one it found, however
+  weak. It chooses when it joins: after moving a node, unplug it and plug it back in. The Network
+  page shows the channel it's on, which tells most access points apart.
 - **Receive buffers.** The radio must be told it may send the node packets of up to 1024 bytes
   (`HCI_HOST_ACL_PACKET_LEN`, `firmware/esp32/config/btstack_config.h`). With 259, set to save
   memory up to 0.11.32, no data from a controller ever arrived and every link timed out. There

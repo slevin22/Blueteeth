@@ -137,6 +137,10 @@ static void wifi_join(void)
     config.sta.threshold.authmode = network.password_length > 0 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     config.sta.pmf_cfg.capable    = true;
     config.sta.sae_pwe_h2e        = WPA3_SAE_PWE_BOTH;
+    // The strongest access point of the name. By default ESP-IDF joins the
+    // first one it finds, lowest channel first, however weak.
+    config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     memcpy(wifi_ssid, network.ssid, network.ssid_length);
     wifi_ssid[network.ssid_length] = '\0';
     bool secured                   = network.password_length > 0;
@@ -451,7 +455,8 @@ void wifi_get_state(wifi_state_t *state)
     if (status == CYW43_LINK_UP) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            state->rssi = ap.rssi > 0 ? 0 : ap.rssi;
+            state->rssi    = ap.rssi > 0 ? 0 : ap.rssi;
+            state->channel = ap.primary;
         }
         uint32_t ip = wifi_event_ip;
         memcpy(state->ip, &ip, 4); // network order: a.b.c.d
@@ -508,8 +513,8 @@ void wifi_print_status(void)
     }
     printf("[wifi] \"%s\": %s", state.ssid, wifi_status_text(state.link_status));
     if (state.link_status == CYW43_LINK_UP) {
-        printf(", %u.%u.%u.%u, %d dBm", state.ip[0], state.ip[1], state.ip[2], state.ip[3],
-               state.rssi);
+        printf(", %u.%u.%u.%u, %d dBm, channel %u", state.ip[0], state.ip[1], state.ip[2],
+               state.ip[3], state.rssi, state.channel);
     }
     printf("%s\n", wifi_paused ? " (paused for setup)" : "");
 }

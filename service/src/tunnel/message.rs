@@ -325,6 +325,9 @@ pub struct WifiStatus {
     pub net: u8,
     /// The stored network's name.
     pub ssid: String,
+    /// The access point's channel; 0 when unknown (firmware before 0.14.1,
+    /// and Pico boards).
+    pub channel: u8,
 }
 
 /// One network in a `WIFI_SCAN_RESULT` (firmware 0.8.3).
@@ -1577,6 +1580,7 @@ impl Message {
                     ipv4,
                     net,
                     ssid,
+                    channel: c.u8().unwrap_or(0),
                 })
             }
             kind::WIFI_SCAN => Self::WifiScan,
@@ -2080,6 +2084,7 @@ impl Message {
                 out.push(status.net);
                 out.push(ssid_length);
                 out.extend_from_slice(status.ssid.as_bytes());
+                out.push(status.channel);
             }
             Self::WifiScan => {}
             Self::WifiScanResult { status, networks } => {
@@ -2434,16 +2439,22 @@ mod tests {
             ipv4: Ipv4Addr::UNSPECIFIED,
             net: 1,
             ssid: "Home".into(),
+            channel: 11,
         });
         let payload = status.encode().unwrap();
         assert_eq!(
             payload,
-            [1, 0xFD, 0xBA, 0, 0, 0, 0, 1, 4, b'H', b'o', b'm', b'e']
+            [1, 0xFD, 0xBA, 0, 0, 0, 0, 1, 4, b'H', b'o', b'm', b'e', 11]
         );
         assert_eq!(
             Message::decode(kind::WIFI_STATUS, &payload).unwrap(),
             status
         );
+        // Firmware before 0.14.1 ends at the name.
+        assert!(matches!(
+            Message::decode(kind::WIFI_STATUS, &payload[..13]).unwrap(),
+            Message::WifiStatus(WifiStatus { channel: 0, .. })
+        ));
         assert!(Message::decode(kind::WIFI_STATUS, &payload[..8]).is_err());
 
         let join = Message::WifiSetup {

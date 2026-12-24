@@ -436,6 +436,7 @@ mod tests {
                     ipv4: Ipv4Addr::new(192, 168, 1, 41),
                     net: 3,
                     ssid: "HomeNet".into(),
+                    channel: 11,
                 },
             );
             model.node_round_trip("AB12", 1200);

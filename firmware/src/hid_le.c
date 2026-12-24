@@ -47,8 +47,16 @@ enum {
     HID_LE_SCAN_INTERVAL = 48,
 #endif
     HID_LE_SCAN_WINDOW = 48,
-    // As the ESP32 does, on any node while a device on it plays over Wi-Fi.
+    // While a device on the node plays over Wi-Fi: 30 ms of every 100 ms. On
+    // the ESP32, where scanning takes time from both links, 20 of every 130:
+    // much less, and a controller that calls for under half a second is missed.
+#if BLUETEETH_ESP32
+    HID_LE_SCAN_INTERVAL_LIGHT = 208,
+    HID_LE_SCAN_WINDOW_LIGHT   = 32,
+#else
     HID_LE_SCAN_INTERVAL_LIGHT = 160,
+    HID_LE_SCAN_WINDOW_LIGHT   = HID_LE_SCAN_WINDOW,
+#endif
     HID_LE_SCAN_ACTIVE = 1, // active, so scans also get names from scan responses
     HID_LE_SCAN_FILTER = 0, // accept all advertisements
 
@@ -218,7 +226,8 @@ static void hid_le_set_scan(void)
 {
     gap_set_scan_params(HID_LE_SCAN_ACTIVE,
                         hid_le_scan_light ? HID_LE_SCAN_INTERVAL_LIGHT : HID_LE_SCAN_INTERVAL,
-                        HID_LE_SCAN_WINDOW, HID_LE_SCAN_FILTER);
+                        hid_le_scan_light ? HID_LE_SCAN_WINDOW_LIGHT : HID_LE_SCAN_WINDOW,
+                        HID_LE_SCAN_FILTER);
 }
 
 static void hid_le_start_scan(void)

@@ -427,7 +427,8 @@ nonces, every time.
   network-link state changes: configured u8 (0/1), link_status i8 (0 down, 1 joining, 2 joined
   without an address, 3 up, -1 failed, -2 network not found, -3 wrong password), rssi i8 (dBm,
   0 if unknown), IPv4 [4], net u8 (0 idle, 1 connecting, 2 handshake, 3 connected), ssid_len
-  u8, ssid.
+  u8, ssid, then from firmware 0.14.1 channel u8 (the access point's, 0 if unknown; only ESP32
+  nodes fill it in).
 
 ### 8.1 Test vectors
 
