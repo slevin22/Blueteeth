@@ -492,6 +492,28 @@ if ($Setup) {
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $OutDir 'release-manifest.json')
 
+# --- Microsoft Defender -----------------------------------------------------------------
+# It takes unsigned programs it doesn't know for malware now and then, and
+# removes them from the PCs they are installed on: better found here. It only
+# looks: nothing is removed or changed.
+$mpcmd = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue |
+    Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName) +
+    @("$env:ProgramFiles\Windows Defender\MpCmdRun.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($mpcmd) {
+    Write-Host 'scanning with Microsoft Defender...'
+    $flagged = @()
+    $unscanned = @()
+    foreach ($file in @((Join-Path $Stage 'blueteeth-service.exe'), (Join-Path $Stage 'blueteeth-tray.exe'), $Setup) | Where-Object { $_ }) {
+        $said = (& $mpcmd -Scan -ScanType 3 -File $file -DisableRemediation) -join ' '
+        if ($said -match 'found no threats') { continue }
+        if ($said -match 'found \d+ threats') { $flagged += Split-Path -Leaf $file } else { $unscanned += Split-Path -Leaf $file }
+    }
+    $Results['Defender'] = if ($flagged) { "FAILED: it takes $($flagged -join ', ') for malware (docs/packaging.md)" }
+        elseif ($unscanned) { "not scanned: $($unscanned -join ', ')" } else { 'ok: no threats found' }
+} else {
+    $Results['Defender'] = 'not here, not scanned'
+}
+
 # --- Summary ----------------------------------------------------------------------------
 Write-Host ''
 Write-Host "Blueteeth $Version, firmware $FirmwareVersion"

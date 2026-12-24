@@ -52,6 +52,10 @@ AppPublisherURL=https://github.com/slevin22/Blueteeth
 AppSupportURL=https://github.com/slevin22/Blueteeth
 AppUpdatesURL=https://github.com/slevin22/Blueteeth/releases
 VersionInfoVersion={#AppVersion}
+VersionInfoCompany=Blueteeth
+VersionInfoDescription=Blueteeth setup
+VersionInfoProductName=Blueteeth
+VersionInfoProductVersion={#AppVersion}
 ; For the whole PC: Program Files, and the Blueteeth Windows service (registered
 ; by blueteeth-service.exe --install-service). Until 2026-12-17 it installed per
 ; user in %LOCALAPPDATA%\Programs\Blueteeth; that copy is removed on upgrade.

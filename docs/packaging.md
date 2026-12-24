@@ -382,3 +382,17 @@ packaging/test-release.sh'`.
 
 What containers can't test: SELinux during an upgrade, the Windows setup, attaching (`vhci-hcd`), polkit for a signed-in user, udev at run time, the tray's icon,
 real nodes. Those are hardware tests.
+
+## Microsoft Defender
+
+The Windows programs aren't signed with a certificate Windows knows, so Defender judges them by what
+they look like and do. On 2026-12-24 it took the first build of 0.8.0 for `Trojan:Win32/Bearfoos.A!ml`
+(`!ml`: a guess by machine learning) and removed the service from the PC. That program had no name,
+version or publisher in it at all.
+
+- **Every program says what it is**: name, version, publisher and licence, under Properties → Details
+  (`packaging/windows/version_info.rs`, included by the two `build.rs`).
+- **`build-release.ps1` scans** the service, the tray and the setup, changing nothing. If Defender
+  flags one, the build fails: don't release it. Report it as a wrong detection at
+  <https://www.microsoft.com/en-us/wdsi/filesubmission>, and never tell people to turn Defender off.
+- A clean scan isn't a promise: Defender also judges a program while it runs, and its rules change.
