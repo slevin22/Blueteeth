@@ -266,6 +266,31 @@ pub fn start_service() -> io::Result<bool> {
     }
 }
 
+/// Starts the tray at `exe` with `args`, to take over from this one, and
+/// leaves it running.
+///
+/// # Errors
+///
+/// If it can't be started.
+pub fn start_renewed_tray(exe: &Path, args: &[String]) -> io::Result<()> {
+    Command::new(exe)
+        .args(args)
+        .env(crate::renewal::RENEWED_VAR, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// Gives up the right to show the tray icon, for the tray that takes over.
+pub fn give_up(claim: Option<TrayClaim>) {
+    #[cfg(target_os = "linux")]
+    drop(claim);
+    #[cfg(not(target_os = "linux"))]
+    let _ = claim;
+}
+
 /// The Windows service's name (the installer registers it; see the
 /// service's `winservice` module).
 pub const SERVICE_NAME: &str = "Blueteeth";

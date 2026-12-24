@@ -26,6 +26,7 @@ use blueteeth_tray::icon::{self, ICON_SIZE, IconKind};
 use blueteeth_tray::menu_model::{self, Action, Entry};
 use blueteeth_tray::notify::{Notifier, Poll, Rules};
 use blueteeth_tray::platform;
+use blueteeth_tray::renewal::{RENEWED_VAR, Renewal};
 use blueteeth_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
 use blueteeth_tray::status::{DEFAULT_PORT, ServiceState, Status};
 use log::{debug, error, info, warn};
@@ -72,6 +73,8 @@ enum UserEvent {
     State(ServiceState),
     /// The window's settings, read with the status while it answers.
     Settings(TraySettings),
+    /// This program's file was replaced by a new version's.
+    Renewed,
 }
 
 struct App {
@@ -96,6 +99,8 @@ struct App {
     /// Whether the Windows service is installed: the menu then has its
     /// Start, Stop and Restart.
     service: bool,
+    /// Whether to end and start the new version of this program.
+    renewed: bool,
 }
 
 // =============================================================================
@@ -236,6 +241,8 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
         return;
     }
     thread::spawn(move || {
+        // Before anything else: this is the file that is running.
+        let mut renewal = Renewal::of_this_program();
         start_service_if_down(&client);
         let mut notifier = Notifier::new();
         // The service's defaults, until its settings are read.
@@ -244,6 +251,10 @@ fn start_polling(options: &Options, client: Arc<Client>, proxy: EventLoopProxy<U
             battery_warning: 20,
         };
         loop {
+            if renewal.as_mut().is_some_and(Renewal::due) {
+                let _ = proxy.send_event(UserEvent::Renewed);
+                return;
+            }
             let state = client.fetch();
             let running = matches!(state, ServiceState::Running(_));
             if proxy.send_event(UserEvent::State(state)).is_err() {
@@ -477,6 +488,11 @@ impl ApplicationHandler<UserEvent> for App {
                 None => warn!("unknown menu item {:?}", event.id.0),
             },
             UserEvent::Settings(settings) => self.follow_settings(settings),
+            UserEvent::Renewed => {
+                info!("Blueteeth was upgraded; going on as the new version");
+                self.renewed = true;
+                event_loop.exit();
+            }
             UserEvent::State(state) => {
                 if state != self.state {
                     self.state = state;
@@ -505,8 +521,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // The window is open already: "Open the window when it starts" has
     // nothing to add.
-    let start_handled = matches!(opened, Some(Ok(())));
-    if start_handled {
+    let window_opened = matches!(opened, Some(Ok(())));
+    // Nor does a tray that takes over from the one before an upgrade.
+    let start_handled = window_opened || std::env::var_os(RENEWED_VAR).is_some();
+    if window_opened {
         note_first_start();
     }
     if let Some(Err(e)) = opened {
@@ -539,7 +557,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         window: WindowMode::default(),
         start_handled,
         service,
+        renewed: false,
     };
+    let exe = std::env::current_exe();
     event_loop.run_app(&mut app)?;
+    if app.renewed {
+        let port = app.options.port;
+        // This icon goes first, and on Linux the name only one tray has.
+        drop(app);
+        platform::give_up(claim);
+        let mut args = Vec::new();
+        if port != DEFAULT_PORT {
+            args = vec!["--port".to_owned(), port.to_string()];
+        }
+        platform::start_renewed_tray(&exe?, &args)?;
+    }
     Ok(())
 }
