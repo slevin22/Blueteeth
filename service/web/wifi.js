@@ -93,12 +93,6 @@ export function wifiInfo(n) {
 // The delay a node's inputs usually take, ms: the median of the last minute, else the round trip of older data.
 export function typicalMs(n) { return n.delay ? n.delay.typical_ms : n.round_trip_ms; }
 
-// "8 ms typical, 41 ms worst"; without the new fields, the round trip as before.
-export function delayText(n) {
-  if (n.delay) return num(n.delay.typical_ms, 'ms') + ' typical, ' + num(n.delay.worst_ms, 'ms') + ' worst';
-  return num(n.round_trip_ms, 'ms');
-}
-
 // Where the figures come from, for a title: nothing came in lately, so pings were timed instead.
 export function delayTitle(n) {
   if (!n.delay) return 'Round trip of the quickest recent check';

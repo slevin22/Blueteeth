@@ -1,7 +1,7 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode } from '../api.js';
 import { h, mark, notice, num, triIcon, group, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
-import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, delayText, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
+import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -80,9 +80,11 @@ function card(st, n, sel) {
   const kv = [
     ['Firmware', n.firmware ? (old ? n.firmware + ' ▲ older' : n.firmware) : '—', old ? 'changed' : ''],
     // The delay of the last minute; a node an older server holds has no such figures, and shows its round trip as before.
-    n.delay !== undefined
-      ? ['Delay', n.plugged_in ? delayText(n) : '—', 'wrapany', delayTitle(n)]
-      : [n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—'],
+    // Two rows of one figure each: on one row it wrapped at times, and moved everything below.
+    ...(n.delay !== undefined
+      ? [['Delay', n.plugged_in ? num(typicalMs(n), 'ms') : '—', '', delayTitle(n)],
+        ['Worst', n.plugged_in && n.delay ? num(n.delay.worst_ms, 'ms') : '—', '', delayTitle(n)]]
+      : [[n.link === 'wifi' ? 'Wi-Fi round trip' : 'USB round trip', n.plugged_in ? num(n.round_trip_ms, 'ms') : '—']]),
   ];
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push([id.shared === false ? 'Own address' : 'Bluetooth', id.address, id.shared === false ? 'changed' : '']);
@@ -100,7 +102,9 @@ function card(st, n, sel) {
     seenShort(n) ? h('span', { class: 'sm muted wrapany' }, seenShort(n)) : null,
     st.features?.wifi_setup && !isSoftware(n) ? h('span', { class: 'sm ' + (wifiInfo(n).kind === 'bad' ? 'bad' : 'muted') }, wifiInfo(n).text) : null,
     h('span', { class: 'kvs' }, kv.map(([k, v, c, t]) => [h('span', { class: 'muted' }, k), h('span', { class: 'mono ' + (c || ''), title: t || null }, v)])),
-    recentStutter(n, 600) ? h('span', { class: 'sm warnv inl' }, triIcon(12), stutterShort(n.stutter)) : null,
+    // The line is there on every Wi-Fi node, so a stutter doesn't move what is below.
+    recentStutter(n, 600) ? h('span', { class: 'sm warnv inl' }, triIcon(12), stutterShort(n.stutter))
+      : n.link === 'wifi' && n.delay !== undefined ? h('span', { class: 'sm', 'aria-hidden': 'true' }, '\u00a0') : null,
     st.features?.ota ? cardUpdate(st, n) : null,
     id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own address: not the shared Bluetooth address') : null);
 }
@@ -682,16 +686,17 @@ function removeSection(st, n) {
     saved?.state === 'error' ? h('p', { class: 'sm bad', role: 'alert' }, saved.msg) : null);
 }
 
-// A Wi-Fi node's last stutter, said in full, with its cause only when it is known (state `stutter`; nothing without one).
+// A Wi-Fi node's last stutter, said in full, with its cause only when it is known (state `stutter`). It is there
+// without one too, and keeps room for the longest account, so the settings below stay where they are.
 function stutterSection(st, n) {
-  const text = stutterParagraphs(n);
+  const text = stutterParagraphs(n) || (n.link === 'wifi' && n.plugged_in && n.delay !== undefined ? ['No stutters seen yet.', '\u00a0'] : null);
   if (!text) return null;
-  return h('div', { class: 'wifibox', 'data-key': 'stutter-' + n.serial, 'aria-labelledby': 'stutter-h' },
+  return h('div', { class: 'wifibox stutbox', 'data-key': 'stutter-' + n.serial, 'aria-labelledby': 'stutter-h' },
     h('h3', { id: 'stutter-h', class: 'h3' }, 'Input delay'),
     notice(text[0], recentStutter(n, 600) ? 'warn' : 'info'),
     h('p', { class: 'sm nomar' }, text[1],
       // This PC's own scans can be held off (wifi_quiet.rs); another server's are its own window's to say.
-      n.stutter.cause === 'wifi_scan' && !n.held_by && st.features?.quiet_wifi && st.wifi_quiet?.state === 'off'
+      n.stutter?.cause === 'wifi_scan' && !n.held_by && st.features?.quiet_wifi && st.wifi_quiet?.state === 'off'
         ? [' Or turn on ', h('a', { class: 'link', href: '#/network' }, 'Network → “Hold off Wi-Fi scans while playing”'), '.'] : null));
 }
 

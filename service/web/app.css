@@ -462,6 +462,10 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .wifibox{display:flex;flex-direction:column;gap:12px;margin-top:20px;padding:16px 18px;border-radius:12px;background:var(--raised)}
 .wifibox .notice{background:var(--panel);margin:0}
 .notice.info{align-items:center}
+/* A stutter's account changes length as its figures do: room for the longest, so nothing below it moves. */
+.stutbox .notice{min-height:calc(2lh + 20px);align-items:flex-start}
+@media (max-width:900px){.stutbox .notice{min-height:calc(3lh + 20px)}}
+@media (max-width:640px){.stutbox .notice{min-height:calc(5lh + 20px)}}
 .notice.info .act{margin-left:auto;flex:none}
 .wifist{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .wifiform{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
