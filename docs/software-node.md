@@ -35,7 +35,8 @@ The ones marked "Not yet" are those Linux's own driver lists for this chip, so t
 ## Set it up
 
 1. Plug the adapter into the PC that runs Blueteeth.
-2. In the window on that PC, open **Nodes**. The adapter is listed under **Adapters on this PC**.
+2. In the window on that PC, open **Nodes**. The adapter is listed at the bottom, under **Bluetooth
+   adapters**. In a cluster, any server's window lists it, beside that PC's name (0.6.1 or later on both).
 3. Press **Use as a node**, then **Use it**.
 
 It then appears on the Nodes page like a node on USB, takes the shared address, and pairs and plays

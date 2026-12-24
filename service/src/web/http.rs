@@ -547,8 +547,8 @@ impl Window {
     /// Runs a request another server passed on (clusters): already checked
     /// there; never passed on again.
     fn forwarded(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
-        // Only the node and device actions a window passes on: another
-        // server can't use this to change anything else here.
+        // Only the node, device and adapter actions a window passes on:
+        // another server can't use this to change anything else here.
         let pairing = matches!(
             route(method, path),
             Route::StartScan
@@ -560,7 +560,16 @@ impl Window {
         );
         // Listening is for the computer the device plays on, not its node's.
         let buttons = matches!(route(method, path), Route::DeviceButtons(_));
-        if passed_on_about(&route(method, path)).is_none() && !pairing && !buttons {
+        // This PC's own adapters, for the cluster's servers only
+        // (`computers::cluster`, run_forwarded).
+        let adapters = matches!(
+            route(method, path),
+            Route::Adapters
+                | Route::UseAdapter(_)
+                | Route::RemoveAdapter(_)
+                | Route::AdapterAction(..)
+        );
+        if passed_on_about(&route(method, path)).is_none() && !pairing && !buttons && !adapters {
             warn!(
                 "window: refused {method} {path} passed on from another server: not a node action"
             );
@@ -3353,7 +3362,7 @@ mod tests {
     }
 
     #[test]
-    fn another_server_may_pass_on_node_and_pairing_actions_only() {
+    fn another_server_may_pass_on_node_pairing_and_adapter_actions_only() {
         let w = window();
         // Pairing actions run here (and say why they can't: no node).
         let (status, _) = w.forwarded("POST", "/api/v1/scan", b"{\"nodes\": [\"N1\"]}".to_vec());
@@ -3364,6 +3373,11 @@ mod tests {
         }
         let (status, _) = w.forwarded("DELETE", "/api/v1/pair", Vec::new());
         assert_ne!(status, 403);
+        // This PC's adapters (one that isn't there can't be restarted).
+        let (status, _) = w.forwarded("GET", "/api/v1/adapters", Vec::new());
+        assert_eq!(status, 200);
+        let (status, _) = w.forwarded("POST", "/api/v1/adapters/0123456789ab/restart", Vec::new());
+        assert_eq!(status, 409);
         // Nothing else.
         let (status, _) = w.forwarded("PATCH", "/api/v1/settings", b"{}".to_vec());
         assert_eq!(status, 403);

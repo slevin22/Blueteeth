@@ -48,6 +48,10 @@ blueteeth-setup sign-in-code
 The first shows the addresses and the certificate's fingerprint, which should match the one in the
 browser's warning. A code lasts 2 minutes; the browser then stays signed in for 30 days.
 
+**A Bluetooth adapter plugged into the server** can be a node too ([software node](software-node.md)). In
+a cluster, set it up from another server's window: **Nodes → Bluetooth adapters**, beside the server's
+name.
+
 ## The commands
 
 | Command | Does |

@@ -2257,6 +2257,19 @@ impl Computers {
         };
         let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
         let (method, path, request_body) = (text("method"), text("path"), text("body"));
+        // Changing this PC's adapters can install a driver: for the
+        // cluster's servers, not for a client linked to it.
+        if path.to_ascii_lowercase().contains("adapters")
+            && self.current_member(from).is_none_or(|m| m.client)
+        {
+            warn!("window: refused {method} {path} from {from}: not a server of the cluster");
+            self.send_to(
+                from,
+                request(&json!({"t": "http_answer", "n": number, "status": 403,
+                    "body": "{\"error\":\"only a server of the cluster may do this\"}"})),
+            );
+            return;
+        }
         {
             let mut cluster = lock(&self.cluster);
             if cluster.running >= MAX_FORWARDED {

@@ -136,6 +136,9 @@ fn server_name(shared: &Shared, id: &str, body: &[u8]) -> Result<Value, Refused>
 #[must_use]
 pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<Answer> {
     let rest = path.strip_prefix("/api/v1/computers")?;
+    if let Some((id, tail)) = adapters_of(rest) {
+        return Some(other_adapters(shared, id, method, tail, body));
+    }
     let result = match (method, rest) {
         ("POST", "") => shared.add_computer(body),
         ("POST", "/leave") => {
@@ -203,6 +206,42 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
         _ => Err(refused(404, "not found")),
     };
     Some(refusable(result, 200))
+}
+
+/// `/<id>/adapters` and what follows, from what is after `/computers`.
+fn adapters_of(rest: &str) -> Option<(&str, &str)> {
+    let (id, tail) = rest.strip_prefix('/')?.split_once('/')?;
+    let tail = tail.strip_prefix("adapters")?;
+    (computers::is_computer_id(id) && (tail.is_empty() || tail.starts_with('/')))
+        .then_some((id, tail))
+}
+
+/// `GET /api/v1/computers/<id>/adapters`, and `POST .../adapters/<key>/use`,
+/// `/remove`, `/start`, `/stop` and `/restart`: another server's own
+/// adapters. It is asked, and answers as `/api/v1/adapters` does there.
+fn other_adapters(shared: &Shared, id: &str, method: &str, tail: &str, body: &[u8]) -> Answer {
+    let hub = shared.computers();
+    let path = format!("/api/v1/adapters{tail}");
+    match hub.forward_request(id, method, &path, body) {
+        // Before 0.6.1 a server passes on nothing about adapters.
+        Ok((403, said)) if String::from_utf8_lossy(&said).contains("only node actions") => {
+            let name = hub.name_of(id).unwrap_or_else(|| id.to_owned());
+            refusable(
+                Err(refused(
+                    409,
+                    format!("{name} needs Blueteeth 0.6.1 or later for this"),
+                )),
+                200,
+            )
+        }
+        Ok((status, body)) => Answer {
+            status,
+            content_type: Some("application/json"),
+            headers: Vec::new(),
+            body,
+        },
+        Err(why) => refusable(Err(refused(502, why)), 200),
+    }
 }
 
 impl Shared {

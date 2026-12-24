@@ -92,6 +92,7 @@ code,.mono{font-family:ui-monospace,Consolas,monospace}
 .nomar{margin:0}
 
 .link{display:inline-block;margin-top:8px;font-size:12px;color:var(--live);text-decoration:underline}
+.linkbtn{padding:6px 0;border:0;background:none;color:var(--live);text-decoration:underline;cursor:pointer}
 .chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:6px;font-size:12px;border:1px solid var(--changed);color:var(--changed)}
 
 /* Buttons and fields */
@@ -267,9 +268,15 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .offfact{display:inline-flex;align-items:center;gap:6px;color:var(--failed);font-weight:700;text-decoration:none}
 .offfact:hover{text-decoration:underline}
 .dashedcard{border:2px dashed var(--edge);background:none;justify-content:center;gap:8px}
-/* Adapters on this PC (Nodes page): one block per adapter. */
-.adapter{display:flex;flex-direction:column;gap:2px;padding-top:8px;border-top:1px solid var(--edge)}
-.adbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+/* Bluetooth adapters (Nodes page): one block per adapter. */
+.adapter{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--edge)}
+.adrow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between}
+.adwhat{flex:1 1 260px;min-width:0}
+.adbtns{display:flex;flex-wrap:wrap;gap:8px}
+/* A section apart from the nodes: outlined rather than filled, a box for each server. */
+.adpanel{display:flex;flex-direction:column;gap:12px;margin-top:12px;background:none;box-shadow:inset 0 0 0 1px var(--edge)}
+.adserver{display:flex;flex-direction:column;gap:12px;padding:16px 18px;border-radius:12px;background:var(--panel)}
+.adhead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .slotbar{display:flex;gap:4px;margin:8px 0 2px}
 .slotbar span{flex:1;height:10px;border-radius:3px;background:var(--line)}
 .slotbar span.u{background:var(--live)}
@@ -400,7 +407,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
   .moremenu a:hover{background:var(--raised)}
   .moremenu a[aria-current="page"]{background:var(--text);color:var(--page);font-weight:600}
   /* Devices and Nodes: the list, or one item with a way back */
-  .split.picked .listp,.split.picked>.cards,.split.picked>.head{display:none}
+  .split.picked .listp,.split.picked>.cards,.split.picked>.adpanel,.split.picked>.head{display:none}
   .split:not(.picked) .detail,.split:not(.picked)>.nset{display:none}
   .back{display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--live);font-weight:500}
   .c-tl{border-top-left-radius:44px;padding-left:20px}

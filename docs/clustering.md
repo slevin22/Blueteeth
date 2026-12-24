@@ -563,8 +563,10 @@ A read of the whole (links, slots, sharing, joining, passed-on requests). Fixed:
   holder sends its status just before asking).
 - A disabled slot's rule works out the signing fingerprint from `signing` itself; stamps more
   than a day ahead of the local clock are refused; the clock can't overflow.
-- Passed-on requests: only the node and device actions a window passes on (403 otherwise), at
-  most 4 at once. `rotate` from another server at most once per 10 minutes.
+- Passed-on requests: only the node, device and adapter actions a window passes on (403 otherwise), at
+  most 4 at once. Those about a server's own adapters (`/api/v1/adapters`, asked for as
+  `/api/v1/computers/<id>/adapters`, from 0.6.1) only from a server of the cluster, never a client:
+  using one can install a driver. Phones can't ask for them on any server. `rotate` from another server at most once per 10 minutes.
 - Never shared: `advanced/firmware_file` and `mqtt/ca_file` (paths another server could
   point at its own image or certificate authority). A node's home must be a current member.
 

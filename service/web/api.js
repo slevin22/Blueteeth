@@ -576,48 +576,50 @@ export async function setNodeBluetooth(serial, enabled) {
   }
 }
 
+// ---------- a server's own Bluetooth adapters (the software node; never from a phone) ----------
+// store.ui.adapters[server] is GET /adapters ('' for this PC), or GET /computers/<id>/adapters for another server of
+// the cluster, which is asked: { supported, why?, system, adapters: [{ key, description, ready, driver, used, stopped,
+// node, status, plugged_in }], job: { key, doing, done, ok, message } | null, at (when it came) }.
+const adaptersLoading = new Set();
+const adaptersPath = (server) => (server ? '/computers/' + encodeURIComponent(server) : '') + '/adapters';
+export async function loadAdapters(server = '') {
+  if (LAN || adaptersLoading.has(server)) return;
+  adaptersLoading.add(server);
+  let page;
+  try {
+    page = await backend.get(adaptersPath(server));
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    page = { supported: false, why: failed(e) };
+  }
+  adaptersLoading.delete(server);
+  store.ui.adapters = { ...store.ui.adapters, [server]: { ...page, at: Date.now() } };
+  emit();
+  if (page.job && !page.job.done) setTimeout(() => loadAdapters(server), 1500);
+}
+
+async function adapterAction(server, key, action, body) {
+  store.ui.adapterErrors = { ...store.ui.adapterErrors, [server]: null };
+  try {
+    await backend.send('POST', adaptersPath(server) + '/' + encodeURIComponent(key) + '/' + action, body);
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.adapterErrors = { ...store.ui.adapterErrors, [server]: failed(e) };
+  }
+  await loadAdapters(server);
+}
+export function useAdapter(server, key) { return adapterAction(server, key, 'use'); }
+export function removeAdapter(server, key, giveBack) { return adapterAction(server, key, 'remove', { give_back: !!giveBack }); }
+// Its node's program, kept set up: start, stop or restart (restart works on a stuck node too).
+export async function adapterRun(server, key, action) {
+  await adapterAction(server, key, action);
+  // The service acts within a couple of seconds; the program takes a few more to come up.
+  for (const ms of [2500, 6000, 12000]) setTimeout(() => loadAdapters(server), ms);
+}
+
 // ---------- flashing a new board ----------
 // Asks the service to install Blueteeth on a board in boot mode, as `board` (an SDK name from its `boards`; null:
 // the default for its chip); progress arrives in `boot_boards` in the state.
-// ---------- this PC's own Bluetooth adapters (the software node; only on this PC) ----------
-// store.ui.adapters is GET /adapters: { supported, why?, system, adapters: [{ key, description, ready, driver, used,
-// stopped, node, status, plugged_in }], job: { key, doing, done, ok, message } | null }.
-let adaptersLoading = false;
-export async function loadAdapters() {
-  if (LAN || adaptersLoading) return;
-  adaptersLoading = true;
-  try {
-    store.ui.adapters = await backend.get('/adapters');
-  } catch (e) {
-    if (e.status === 401) store.unauthorized = true;
-    store.ui.adapters = { supported: false, why: failed(e) };
-  }
-  adaptersLoading = false;
-  store.ui.adaptersAt = Date.now();
-  emit();
-  const job = store.ui.adapters && store.ui.adapters.job;
-  if (job && !job.done) setTimeout(loadAdapters, 1500);
-}
-
-async function adapterAction(key, action, body) {
-  store.ui.adapterError = null;
-  try {
-    await backend.send('POST', '/adapters/' + encodeURIComponent(key) + '/' + action, body);
-  } catch (e) {
-    if (e.status === 401) store.unauthorized = true;
-    store.ui.adapterError = failed(e);
-  }
-  await loadAdapters();
-}
-export function useAdapter(key) { return adapterAction(key, 'use'); }
-export function removeAdapter(key, giveBack) { return adapterAction(key, 'remove', { give_back: !!giveBack }); }
-// Its node's program, kept set up: start, stop or restart (restart works on a stuck node too).
-export async function adapterRun(key, action) {
-  await adapterAction(key, action);
-  // The service acts within a couple of seconds; the program takes a few more to come up.
-  for (const ms of [2500, 6000, 12000]) setTimeout(loadAdapters, ms);
-}
-
 export async function flashBoard(drive, board) {
   store.ui.flash = { state: 'starting', drive };
   emit();

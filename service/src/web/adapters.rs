@@ -11,7 +11,9 @@
 //! Linux's own Bluetooth driver while it runs, and gives it back when it is
 //! no longer used (`blueteeth-pc --give-back`).
 //!
-//! Only on this PC (lan::local_only): it installs a driver.
+//! From this PC's window or, in a cluster, another server's, which passes it on
+//! (`GET /api/v1/computers/<id>/adapters`, `web::computers`). Never from a phone
+//! (lan::local_only): it installs a driver.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;

@@ -591,18 +591,39 @@ function settingsSection(st, n, f) {
           h('span', { class: 'muted' }, 'Protocol'), h('span', { class: 'mono' }, n.protocol != null ? String(n.protocol) : '—')))));
 }
 
-// This PC's own Bluetooth adapters, which can run as software nodes (docs/pc-adapter-plan.md §12). Only on this PC:
+// The servers' own Bluetooth adapters, which can run as software nodes (docs/pc-adapter-plan.md §12). Never from a phone:
 // using one may install a driver (Windows; on Linux its own driver lets go of it while it's used).
-function adaptersCard() {
+// A section of its own, apart from the nodes: every connected server of the cluster has a part, this PC first; '' is
+// this PC. Null with nothing to show (from a phone, or before the first answer).
+function adaptersPanel(st) {
   if (LAN) return null;
-  if (!store.ui.adaptersAt || Date.now() - store.ui.adaptersAt > 10000) setTimeout(loadAdapters, 0);
-  const page = store.ui.adapters;
-  if (!page || !page.supported) return null;
+  const cluster = st.computers?.cluster;
+  const others = st.service?.role !== 'client' && cluster?.in_cluster ? (cluster.members || []).filter((m) => !m.this && m.state === 'connected') : [];
+  const parts = [adaptersOf('', st.computers?.this?.name), ...others.map((m) => adaptersOf(m.id, m.name))].filter(Boolean);
+  if (!parts.length) return null;
+  return h('section', { class: 'panel adpanel', 'aria-labelledby': 'adapters-h' },
+    h('h2', { id: 'adapters-h', class: 'h2' }, 'Bluetooth adapters'),
+    h('p', { class: 'sm muted nomar' }, 'A spare USB Bluetooth adapter plugged into a ' + (others.length ? 'server' : 'PC') + ' can run as a node, without a board. Once it does, it shows up with the nodes above.'),
+    parts);
+}
+
+function adaptersOf(server, name) {
+  const where = server ? name : 'this PC';
+  const part = (system, ...inside) => h('div', { class: 'adserver', role: 'group', 'aria-label': 'Adapters on ' + where, 'data-key': 'adapters-' + (server || 'this') },
+    h('div', { class: 'adhead' }, h('h3', { class: 'h3' }, server ? name : name || 'This PC'), !server && name ? h('span', { class: 'pill' }, 'This PC') : null, system ? h('span', { class: 'sm muted' }, system) : null),
+    inside);
+  const page = store.ui.adapters?.[server];
+  if (!page || Date.now() - page.at > 10000) setTimeout(() => loadAdapters(server), 0);
+  if (!page) return null;
+  if (!page.supported) {
+    return server ? part(null, h('p', { class: 'sm muted nomar' }, (page.why || 'It can’t run adapters as nodes').replace(/\.$/, '') + '.')) : null;
+  }
   const system = page.system || 'Windows';
   const windows = system === 'Windows';
   const list = page.adapters || [];
   const job = page.job;
   const busy = !!(job && !job.done);
+  const id = (key) => server + '/' + key; // the same adapter model can be on two servers
   const askUse = store.ui.adapterAsk;
   const askBack = store.ui.adapterBackAsk;
   const rows = list.map((a) => {
@@ -617,38 +638,40 @@ function adaptersCard() {
       ? h('span', { class: 'block sm ' + (/^(not started|can’t|can't|ended|its node)/.test(a.status) ? 'bad' : 'muted') }, 'The program: ' + a.status + '.') : null;
     const buttons = a.used
       ? [a.stopped
-          ? h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => adapterRun(a.key, 'start') }, 'Start')
-          : h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => adapterRun(a.key, 'stop') }, 'Stop'),
-        a.stopped ? null : h('button', { type: 'button', class: 'act', disabled: busy, title: 'Ends the software node’s program and starts it again, also when it’s stuck', onclick: () => adapterRun(a.key, 'restart') }, 'Restart'),
-        h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => removeAdapter(a.key, false) }, 'Stop using'),
-        a.plugged_in ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => { store.ui.adapterBackAsk = a.key; emit(); } }, 'Give back to ' + system) : null]
+          ? h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => adapterRun(server, a.key, 'start') }, 'Start')
+          : h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => adapterRun(server, a.key, 'stop') }, 'Stop'),
+        a.stopped ? null : h('button', { type: 'button', class: 'act', disabled: busy, title: 'Ends the software node’s program and starts it again, also when it’s stuck', onclick: () => adapterRun(server, a.key, 'restart') }, 'Restart'),
+        h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => removeAdapter(server, a.key, false) }, 'Stop using'),
+        a.plugged_in ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => { store.ui.adapterBackAsk = id(a.key); emit(); } }, 'Give back to ' + system) : null]
       : [h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => {
-        if (a.ready) useAdapter(a.key); else { store.ui.adapterAsk = a.key; emit(); }
+        if (a.ready) useAdapter(server, a.key); else { store.ui.adapterAsk = id(a.key); emit(); }
       } }, 'Use as a node')];
-    const confirmUse = askUse === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use this adapter as a node?', 'aria-describedby': 'ad-why-' + a.key },
-      h('span', { id: 'ad-why-' + a.key }, h('b', null, 'Use this adapter as a node? '),
-        windows ? 'Windows stops using it for its own Bluetooth. Blueteeth gives it Windows’ WinUSB driver, signed with a certificate made for this PC only, whose private key is deleted straight away. You can give it back to Windows later.'
+    const confirmUse = askUse === id(a.key) ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use this adapter as a node?', 'aria-describedby': 'ad-why-' + server + a.key },
+      h('span', { id: 'ad-why-' + server + a.key }, h('b', null, 'Use this adapter as a node? '),
+        server ? 'This is on ' + where + ': make sure nobody there needs it for a keyboard or mouse. ' : null,
+        windows ? 'Windows stops using it for its own Bluetooth. Blueteeth gives it Windows’ WinUSB driver, signed with a certificate made for that PC only, whose private key is deleted straight away. You can give it back to Windows later.'
           : 'Linux stops using it for its own Bluetooth, and devices connected through it now disconnect. Nothing is installed, and you can give it back to Linux later.'),
-      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterAsk = null; useAdapter(a.key); } }, 'Use it'),
+      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterAsk = null; useAdapter(server, a.key); } }, 'Use it'),
       h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterAsk = null; emit(); } }, 'Cancel')) : null;
-    const confirmBack = askBack === a.key ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Give this adapter back to ' + system + '?', 'aria-describedby': 'ad-back-' + a.key },
-      h('span', { id: 'ad-back-' + a.key }, h('b', null, 'Give it back to ' + system + '? '),
+    const confirmBack = askBack === id(a.key) ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Give this adapter back to ' + system + '?', 'aria-describedby': 'ad-back-' + server + a.key },
+      h('span', { id: 'ad-back-' + server + a.key }, h('b', null, 'Give it back to ' + system + '? '),
         'Its software node stops and leaves the Nodes page, and devices connected through it disconnect. ' + (windows ? 'Blueteeth removes its driver and certificate, and Windows' : 'Linux') + ' uses the adapter for its own Bluetooth again.'),
-      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterBackAsk = null; removeAdapter(a.key, true); } }, 'Give back'),
+      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterBackAsk = null; removeAdapter(server, a.key, true); } }, 'Give back'),
       h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterBackAsk = null; emit(); } }, 'Cancel')) : null;
     let result = null;
     if (working) result = h('p', { class: 'sm muted', role: 'status' }, job.doing === 'use' ? 'Setting it up… This can take a minute.' : 'Stopping it…');
     else if (job && job.done && job.key === a.key && !job.ok) result = h('p', { class: 'sm bad', role: 'alert' }, job.message);
-    return h('div', { class: 'adapter', 'data-key': 'ad-' + a.key },
-      h('span', { class: 'strong' }, a.description || 'Bluetooth adapter'),
-      h('span', { class: 'block sm muted' }, 'Realtek RTL8761B. ' + state),
-      runner,
-      h('div', { class: 'adbtns' }, buttons),
+    return h('div', { class: 'adapter', 'data-key': 'ad-' + server + a.key },
+      h('div', { class: 'adrow' },
+        h('div', { class: 'adwhat' }, h('span', { class: 'block strong' }, a.description || 'Bluetooth adapter'),
+          h('span', { class: 'block sm muted' }, 'Realtek RTL8761B. ' + state),
+          runner),
+        h('div', { class: 'adbtns' }, buttons)),
       confirmUse, confirmBack, result);
   });
-  return h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adapters on this PC'),
-    list.length ? rows : h('span', { class: 'sm muted' }, 'Plug in a supported USB Bluetooth adapter (Realtek RTL8761B) to run it as a software node on this PC.'),
-    store.ui.adapterError ? h('p', { class: 'sm bad', role: 'alert' }, store.ui.adapterError) : null);
+  return part(system,
+    list.length ? rows : h('p', { class: 'sm muted nomar' }, 'No supported adapter plugged in. It needs a Realtek RTL8761B chip.'),
+    store.ui.adapterErrors?.[server] ? h('p', { class: 'sm bad', role: 'alert' }, store.ui.adapterErrors[server]) : null);
 }
 
 // "Remove node…": takes the node out of every server's list and settings (docs/clustering.md, "Removing a node").
@@ -662,7 +685,7 @@ function removeSection(st, n) {
   const head = h('h3', { class: 'h3' }, 'Remove this node');
   if (isSoftware(n)) {
     return h('div', { class: 'wifibox removebox', 'data-key': 'remove-' + n.serial },
-      head, h('p', { class: 'sm muted' }, 'This is a Bluetooth adapter run as a software node. To remove it, use Stop using or Give back under Adapters on the Nodes page' + (n.held_by ? ' of ' + n.held_by.name : '') + '.'));
+      head, h('p', { class: 'sm muted' }, 'This is a Bluetooth adapter run as a software node. To remove it, use Stop using or Give back under Bluetooth adapters at the bottom of the Nodes page' + (n.held_by ? ', beside ' + n.held_by.name : '') + '.'));
   }
   const usb = n.plugged_in && n.link === 'usb';
   const asking = ui.removeNodeAsk === n.serial;
@@ -709,12 +732,13 @@ export default function nodes({ route, chip }) {
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
     h('span', { class: 'muted' }, 'Your controllers see all nodes as one Bluetooth adapter.'));
 
+  const adapters = adaptersPanel(st);
   const cards = h('div', { class: 'cards' },
     st.nodes.map((n) => card(st, n, sel && sel.serial)),
     h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
       h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Blueteeth on it from the Firmware page.'),
-      h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page')),
-    adaptersCard());
+      h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page'),
+      adapters ? h('button', { type: 'button', class: 'linkbtn self sm', onclick: () => document.getElementById('adapters-h')?.scrollIntoView({ block: 'start' }) }, 'Or use a Bluetooth adapter') : null));
 
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
     h('a', { class: 'back', href: '#/nodes' }, '← All nodes'),
@@ -731,5 +755,5 @@ export default function nodes({ route, chip }) {
     f.node_forget ? removeSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
   // On a phone the cards and one node's settings take turns (app.css .split).
-  return h('main', { class: 'main split' + (picked ? ' picked' : '') }, head, cards, settings);
+  return h('main', { class: 'main split' + (picked ? ' picked' : '') }, head, cards, settings, adapters);
 }

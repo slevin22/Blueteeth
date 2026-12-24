@@ -5091,6 +5091,17 @@ mod tests {
                 .any(|n| n.serial == NODE_SERIAL && n.plugged_in && n.link == ModelLink::Wifi)
         });
 
+        // Main's own adapters, asked of the desk's window.
+        let (status, text) = ask(
+            &desk_window,
+            "GET",
+            &format!("/api/v1/computers/{main_id}/adapters"),
+        );
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("supported"), "{text}");
+        let stranger = format!("/api/v1/computers/{}/adapters", "0".repeat(main_id.len()));
+        assert_ne!(ask(&desk_window, "GET", &stranger).0, 200);
+
         // Asked of the desk's window: passed on to main, which ends the
         // session first.
         let (status, text) = ask(&desk_window, "POST", &forget);

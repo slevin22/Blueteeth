@@ -76,6 +76,8 @@ export function createBackend() {
   const accounts = [{ user: 'ana', created: 1797000000 }];
   // The software node's adapters page (GET /adapters): one adapter Windows still uses.
   const adapters = { supported: true, system: 'Windows', adapters: [{ key: '0a1b2c3d4e5f', description: 'Bluetooth Radio', ready: false, driver: 'BTHUSB', used: false, plugged_in: true }], job: null };
+  // The other server's (GET /computers/<id>/adapters): one it runs as a node.
+  const otherAdapters = { supported: true, system: 'Linux', adapters: [{ key: 'b1c2d3e4f5a6', description: 'TP-Link UB500 Adapter', ready: true, driver: 'btusb', used: true, stopped: false, node: null, status: 'running', plugged_in: true }], job: null };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
@@ -230,8 +232,8 @@ export function createBackend() {
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
-    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: '0.5.0', paused: !!c.this.paused, unfit: false }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? '0.5.0' : null, paused: !!p.paused, unfit: false })));
+    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: '0.6.1', paused: !!c.this.paused, unfit: false }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? '0.6.1' : null, paused: !!p.paused, unfit: false })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
       const state = servers.length || (n === 7 && c.joined.length) ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
@@ -539,6 +541,7 @@ export function createBackend() {
       if (p === '/settings') return clone(settings);
       if (p === '/mqtt') return mqttView();
       if (p === '/adapters') return clone(adapters);
+      if (/^\/computers\/[^/]+\/adapters$/.test(p)) return clone(otherAdapters);
       if (p === '/signal') {
         const a = sig[(q.get('device') || '').toUpperCase()] || [];
         const nodes = [];
@@ -570,17 +573,18 @@ export function createBackend() {
     },
     async send(method, path, body) {
       await new Promise((r) => setTimeout(r, 120));
-      const ad = path.match(/^\/adapters\/([0-9a-f]{12})\/(use|remove|start|stop|restart)$/);
+      const ad = path.match(/^(?:\/computers\/[^/]+)?\/adapters\/([0-9a-f]{12})\/(use|remove|start|stop|restart)$/);
       if (ad && method === 'POST') {
-        const a = adapters.adapters.find((x) => x.key === ad[1]);
+        const its = path.startsWith('/computers/') ? otherAdapters : adapters;
+        const a = its.adapters.find((x) => x.key === ad[1]);
         if (!a) throw err(409, 'that adapter isn’t plugged in');
         if (ad[2] === 'start' || ad[2] === 'stop') { a.stopped = ad[2] === 'stop'; a.status = a.stopped ? 'stopped' : 'running'; return { working: true }; }
         if (ad[2] === 'restart') { a.status = 'starting'; setTimeout(() => { a.status = 'running'; }, 2500); return { working: true }; }
-        adapters.job = { key: a.key, doing: ad[2], done: false, ok: false, message: '' };
+        its.job = { key: a.key, doing: ad[2], done: false, ok: false, message: '' };
         setTimeout(() => {
-          if (ad[2] === 'use') { a.ready = true; a.driver = 'WinUSB'; a.used = true; a.stopped = false; a.status = 'running'; }
-          else { a.used = false; if (body && body.give_back) { a.ready = false; a.driver = 'BTHUSB'; } }
-          adapters.job = { ...adapters.job, done: true, ok: true, message: 'done' };
+          if (ad[2] === 'use') { a.ready = true; a.driver = its.system === 'Windows' ? 'WinUSB' : 'btusb'; a.used = true; a.stopped = false; a.status = 'running'; }
+          else { a.used = false; if (body && body.give_back) { a.ready = its.system !== 'Windows'; a.driver = its.system === 'Windows' ? 'BTHUSB' : 'btusb'; } }
+          its.job = { ...its.job, done: true, ok: true, message: 'done' };
         }, 2500);
         return { working: true };
       }
