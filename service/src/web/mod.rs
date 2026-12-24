@@ -379,6 +379,9 @@ impl Shared {
         patch: &serde_json::Value,
         who: &str,
     ) -> Result<serde_json::Value, Refused> {
+        if let Some(computer) = patch["computer"].as_str() {
+            self.check_plays(computer)?;
+        }
         let edited = self.edit_settings(|c| c.patch_device(address, patch))?;
         let (_, applies) = edited.value;
         let keys: Vec<&str> = patch

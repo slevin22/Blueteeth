@@ -27,7 +27,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -54,6 +54,7 @@ mod mend;
 pub mod names;
 pub mod pause;
 pub mod peer;
+pub mod players;
 pub mod removal;
 pub mod shared_slot;
 pub mod sharing;
@@ -278,6 +279,8 @@ pub struct Computers {
     code_admits: AtomicBool,
     /// With an introduction code open: the only member it lets in.
     intro_for: Mutex<Option<String>>,
+    /// The servers that played no devices at the last look ([`players`]).
+    idle_seen: Mutex<BTreeSet<String>>,
 }
 
 // =============================================================================
@@ -548,6 +551,7 @@ impl Default for Computers {
             cluster: Mutex::default(),
             code_admits: AtomicBool::new(true),
             intro_for: Mutex::new(None),
+            idle_seen: Mutex::new(BTreeSet::new()),
         }
     }
 }
@@ -922,17 +926,35 @@ impl Computers {
     /// else `computers.default`; a computer that isn't joined (removed)
     /// means here. A joined computer whose link has been down longer than
     /// the grace period is away: then here (`computers.when_away` =
-    /// `fallback`) or nowhere (`wait`).
+    /// `fallback`) or nowhere (`wait`). Never on a server that plays no
+    /// devices ([`players`]): one that would falls to the default or another
+    /// that plays, and here only waits.
     #[must_use]
     pub fn target(&self, config: &Config, owner: &[u8; 6], now: Instant) -> Target {
         let own = config
             .device(&crate::web::model::address_text(owner))
             .computer;
-        let wanted = if own == DEFAULT {
-            config.settings.computers.default.clone()
-        } else {
-            own
-        };
+        let default = &config.settings.computers.default;
+        let mut wanted = if own == DEFAULT { default.clone() } else { own };
+        let idle = self.idle_servers();
+        let own_id = self.own_id();
+        let plays_here = !idle.contains(&own_id);
+        if !idle.is_empty() {
+            let plays = |id: &str| {
+                if id == THIS {
+                    plays_here
+                } else {
+                    !idle.contains(id) && self.is_joined(id)
+                }
+            };
+            // A removed computer means here, if this server plays.
+            if !plays(&wanted) && (!plays_here || idle.contains(&wanted)) {
+                let other = plays(default).then(|| default.clone());
+                wanted = other
+                    .or_else(|| self.other_player(&wanted))
+                    .unwrap_or_else(|| THIS.to_owned());
+            }
+        }
         if wanted == THIS {
             return Target::Here;
         }
@@ -943,7 +965,7 @@ impl Computers {
         };
         if !paused && !peer.away(now, self.grace()) {
             Target::On(wanted)
-        } else if config.settings.computers.when_away == "wait" {
+        } else if config.settings.computers.when_away == "wait" || !plays_here {
             Target::Waiting(wanted)
         } else {
             Target::Here

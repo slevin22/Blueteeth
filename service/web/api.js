@@ -396,13 +396,16 @@ export async function fetchSignal(address) {
   }
 }
 
+// A connected device's live facts and controls, from the server it plays on.
+export const readControls = (address) => backend.get('/devices/' + address + '/diagnose');
+
 // ---------- Diagnose ----------
 // A device's live facts and controls, polled four times a second while its panel is open on the
 // Devices page; stopped when the panel closes or the page shows another device.
 let diagTimer = null;
 export async function fetchDiagnose(address) {
   try {
-    store.diagnose[address] = await backend.get('/devices/' + address + '/diagnose');
+    store.diagnose[address] = await readControls(address);
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     store.diagnose[address] = { error: e.status === 404 ? 'Not connected.' : failed(e) };
@@ -911,6 +914,8 @@ export async function setServerName(id, name) {
   }
 }
 export const pauseServer = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/pause', { on });
+// Whether devices can play on a server (docs/clustering.md): off for one nobody sits at.
+export const setServerPlays = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/plays', { on });
 export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys');
 // Clusters: a setting that can differ per server: the cluster default (server 'default') or one server's own value
 // (value null: back to the default). The server applies it if it changes its own value.

@@ -503,6 +503,9 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .phead2 .phead{margin-bottom:6px}
 .pd-main{display:flex;flex-direction:column;gap:16px}
 .pd-pick{max-width:100%}
+.pd-conn{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:10px;background:var(--raised)}
+.pd-conn .dgrid{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
+.pd-signal{display:flex;flex-direction:column;gap:6px}
 .pd-pick .ell{max-width:340px}
 .pd-svg{width:100%;max-width:380px;display:block;margin:0 auto}
 .pd-body{fill:var(--page);stroke:var(--edge);stroke-width:2}

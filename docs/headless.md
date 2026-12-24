@@ -24,16 +24,21 @@ blueteeth-setup join KQ7M-2XPA-9RTV-HC4D-W8NB DESK-PC
 ```
 
 A node on Wi-Fi reaches the new server by itself once it has been linked to any updated server of the
-cluster. From then on, manage the server from the window of any server in the cluster. Four settings to look
-at there:
+cluster. If nobody plays on the new server, say so, there or in any server's window (**Network → Servers →
+⋯ → Play no devices**):
+
+```bash
+blueteeth-setup play-devices off
+```
+
+No device plays on it then, and quick switches skip it; the nodes it holds work as usual. From then on,
+manage the server from the window of any server in the cluster. Settings to look at there:
 
 - **Network → Allow nodes over Wi-Fi**: the new server has it as the cluster does. If it's off for
   the whole cluster, turn it on there.
 - **Nodes →** a Wi-Fi node **→ Home server**: choose the new server, so the node stays with it.
-- **Devices → Quick switching**: with "Every PC", the headless server is one of the stops. To leave it
-  out, choose **These, in order** and tick only the PCs you play on.
-- **Network → When a server is offline**: **Wait for it** keeps a keyboard from typing on the
-  server while the PC it plays on is off.
+- **Network → When a server is offline**: **Wait for it** keeps a keyboard from typing on another server
+  while the PC it plays on is off. Devices never fall back to a server that plays none.
 
 **This is your only server.** Open its window to your network and sign in from a browser:
 
@@ -61,6 +66,7 @@ name.
 | `add-server` | Shows a code for another server to join this one |
 | `phone-access on\|off` | Opens this server's window to your network, or closes it; other servers keep their own setting |
 | `sign-in-code` | Shows a code to sign in from a browser |
+| `play-devices on\|off` | In a cluster: whether devices can play on this server |
 
 Servers and nodes can be changed afterwards from any server's window, also on a PC that has none of
 its own: Network → Servers → ⋯ has Rename… and Change address…, and a node's page has Remove node…

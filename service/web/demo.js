@@ -7,8 +7,13 @@ const DESK = 'RC8A41F0C2D97E15'; // the other Blueteeth computer
 const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
 function dev(address, name, o) {
+  // As service/src/traits.rs tells them.
+  const vendor = { 0x054c: ['playstation', 'sony', 'Sony'], 0x045e: ['xbox', 'microsoft', 'Microsoft'], 0x057e: ['switch', 'nintendo', 'Nintendo'] }[o?.vendor_id] || [];
+  const type = o?.kind || 'controller';
+  const byName = /xbox/i.test(name) ? 'xbox' : /joy-con|pro controller/i.test(name) ? 'switch' : /dualsense/i.test(name) ? 'playstation' : null;
+  const traits = { type, model: name, console: type === 'controller' ? byName || vendor[0] || null : null, maker: vendor[1] || null, maker_name: vendor[2] || null };
   return Object.assign({
-    address, name, label: name, family: name, connected: true, node: A, transport: 'classic', vendor_id: 0, product_id: 0,
+    traits, address, name, label: name, family: name, connected: true, node: A, transport: 'classic', vendor_id: 0, product_id: 0,
     busid: null, pair_with: null, reports_per_s: 66, latency_ms: 0.6, rssi: null, battery: null, paired: { on: 1, of: 1 },
     reconnect_bluetooth: false, bluetooth_reconnect: null, identify: true,
     settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '', handoff: 'default' },
@@ -35,7 +40,8 @@ export function createBackend() {
       join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
     },
     // A keyboard and mouse that move together (docs/quick-switching.md).
-    quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] }],
+    quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
+      { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],
     shared_identity: SHARED,
     boot_boards: [],
     serial_boards: [{ port: 'COM9', node: null }],
@@ -232,8 +238,8 @@ export function createBackend() {
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
-    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: '0.6.1', paused: !!c.this.paused, unfit: false }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? '0.6.1' : null, paused: !!p.paused, unfit: false })));
+    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: '0.7.0', paused: !!c.this.paused, plays_devices: !c.this.idle, unfit: false }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? '0.7.0' : null, paused: !!p.paused, plays_devices: !p.idle, unfit: false })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
       const state = servers.length || (n === 7 && c.joined.length) ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
@@ -671,13 +677,15 @@ export function createBackend() {
         const q = state.quick_switches.find((x) => x.id === qr[1]);
         if (qr[1] && !q) throw err(404, "There's no such quick switch");
         if (qr[2]) {
-          const all = clusterView().members.filter((m) => m.state === 'this' || m.state === 'connected');
+          const all = clusterView().members.filter((m) => m.plays_devices && (m.state === 'this' || m.state === 'connected'));
           const order = (q.computers.length ? q.computers : all.map((m) => m.id)).filter((x) => all.some((m) => m.id === x));
-          const setting = state.devices.find((x) => x.address === q.device)?.settings.computer || 'default';
+          const moved = q.devices_match ? state.devices.filter((d) => { const [k, v] = q.devices_match.split(':'); return d.traits[k] === v && !q.devices_except.includes(d.address); }).map((d) => d.address) : q.devices;
+          if (!moved.length) throw err(409, 'It moves the device its buttons are pressed on. Press them there.');
+          const setting = state.devices.find((x) => x.address === (q.device || moved[0]))?.settings.computer || 'default';
           const from = setting === 'default' || setting === 'this' ? state.computers.this.id : setting;
           const to = order[(order.indexOf(from) + 1) % order.length];
           if (!to || to === from) throw err(409, 'No other computer it goes to is online');
-          for (const a of q.devices) { const d = state.devices.find((x) => x.address === a); if (d) d.settings.computer = to === state.computers.this.id ? 'this' : to; }
+          for (const a of moved) { const d = state.devices.find((x) => x.address === a); if (d) d.settings.computer = to === state.computers.this.id ? 'this' : to; }
           recompute();
           return { to: all.find((m) => m.id === to).name };
         }
@@ -987,6 +995,23 @@ export function createBackend() {
         state.computers.cluster = clusterView();
         recompute();
         return { set: true };
+      }
+      const plays = path.match(/^\/computers\/([^/]+)\/plays$/);
+      if (plays && method === 'POST') {
+        const c = state.computers, id = decodeURIComponent(plays[1]);
+        const all = [c.this, ...c.joined], who = all.find((p) => p.id === id);
+        if (!who) throw err(409, "That server isn't in the cluster");
+        const other = all.find((p) => p !== who && !p.idle);
+        if (!body.on && !other) throw err(409, 'No other server plays devices, so this one has to');
+        who.idle = !body.on;
+        if (!body.on) {
+          const name = (p) => (p === c.this ? 'this' : p.id);
+          if (settings.computers.default === name(who)) settings.computers.default = name(other);
+          for (const d of state.devices) if (d.settings.computer === name(who)) d.settings.computer = 'default';
+        }
+        recompute();
+        state.computers.cluster = clusterView();
+        return { plays_devices: !!body.on };
       }
       const pause = path.match(/^\/computers\/([^/]+)\/pause$/);
       if (pause && method === 'POST') {

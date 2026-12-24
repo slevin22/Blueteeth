@@ -111,6 +111,8 @@ pub struct Snapshot {
     /// The computers a device can play on, as (setting value, name): this
     /// one first (`this`), then the joined ones (their ids).
     pub computers: Vec<(String, String)>,
+    /// Those of them that play no devices, by setting value: no choice.
+    pub idle: Vec<String>,
     /// The Plays on select's "Default (<name>)" choice.
     pub default_choice: String,
     /// The nodes.
@@ -189,6 +191,20 @@ impl Snapshot {
                 computers.push((id.to_owned(), name.to_owned()));
             }
         }
+        let idle = state["computers"]["cluster"]["members"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|m| m["plays_devices"] == false)
+            .filter_map(|m| {
+                if m["this"] == true {
+                    Some("this".into())
+                } else {
+                    text(&m["id"])
+                }
+            })
+            .collect();
         let name_of = |id: &str| {
             computers
                 .iter()
@@ -314,6 +330,7 @@ impl Snapshot {
         Self {
             computer,
             computers,
+            idle,
             default_choice,
             nodes,
             devices,
@@ -341,7 +358,7 @@ impl Snapshot {
     #[must_use]
     pub fn plays_on_choices(&self) -> Vec<String> {
         let mut choices = vec![self.default_choice.clone()];
-        for (_, name) in &self.computers {
+        for (_, name) in self.computers.iter().filter(|(id, _)| self.plays(id)) {
             if !choices.contains(name) {
                 choices.push(name.clone());
             }
@@ -357,8 +374,12 @@ impl Snapshot {
         }
         self.computers
             .iter()
-            .find(|(_, name)| name == choice)
+            .find(|(id, name)| name == choice && self.plays(id))
             .map(|(id, _)| id.clone())
+    }
+
+    fn plays(&self, computer: &str) -> bool {
+        !self.idle.iter().any(|id| id == computer)
     }
 }
 

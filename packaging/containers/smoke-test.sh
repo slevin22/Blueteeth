@@ -179,6 +179,7 @@ check "setup command turns phone access on, with its address" says "https://.*:4
 check "the window answers over HTTPS" curl -ksS -o /dev/null "https://127.0.0.1:47801/"
 check "setup command shows a sign-in code" says "^  [0-9]{6}$" sign-in-code
 check "setup command turns phone access off" says "is off" phone-access off
+check "a server on its own has to play its devices" says "on its own" play-devices off
 check "settings file is 0600, the blueteeth user's" bash -c "[ \"\$(stat -c '%a %U' $state/.config/blueteeth/config.toml)\" = '600 blueteeth' ]"
 check "settings folder is 0700" mode_is 700 "$state/.config/blueteeth"
 check "the data folder is 0700" mode_is 700 "$state"

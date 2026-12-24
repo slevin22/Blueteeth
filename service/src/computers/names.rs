@@ -212,7 +212,7 @@ impl Computers {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::computers::dial_order;
     use crate::computers::sharing::{SettingsIo, Sharing};
@@ -220,8 +220,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    const ME: &str = "RC000000000000AA";
-    const OTHER: &str = "RC000000000000BB";
+    pub(in crate::computers) const ME: &str = "RC000000000000AA";
+    pub(in crate::computers) const OTHER: &str = "RC000000000000BB";
 
     struct NoStore;
 
@@ -259,7 +259,7 @@ mod tests {
     }
 
     /// `ME`, in a cluster with `OTHER`, joined to it as `DESK-PC` at an address.
-    fn cluster_of_two() -> Arc<Computers> {
+    pub(in crate::computers) fn cluster_of_two() -> Arc<Computers> {
         let hub = hub(ME, "GAMING-PC");
         hub.admit(ME, "GAMING-PC");
         hub.admit(OTHER, "DESK-PC");

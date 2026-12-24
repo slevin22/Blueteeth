@@ -570,8 +570,12 @@ impl Window {
                 | Route::PairInput
                 | Route::DismissPair
         );
-        // Listening is for the computer the device plays on, not its node's.
-        let buttons = matches!(route(method, path), Route::DeviceButtons(_));
+        // Listening, and reading its controls, are for the computer the device
+        // plays on, not its node's.
+        let buttons = matches!(
+            route(method, path),
+            Route::DeviceButtons(_) | Route::DiagnoseDevice(_)
+        );
         // This PC's own adapters, for the cluster's servers only
         // (`computers::cluster`, run_forwarded).
         let adapters = matches!(
@@ -1350,7 +1354,7 @@ impl Window {
                 refusable(self.shared.disconnect_bluetooth(&address), 202)
             }
             Route::IdentifyDevice(address) => refusable(self.shared.identify_device(&address), 202),
-            Route::DiagnoseDevice(address) => refusable(self.shared.diagnose(&address), 200),
+            Route::DiagnoseDevice(address) => self.diagnose_device(&address, passed_on),
             Route::StartScan => self.start_scan(&request.body, passed_on),
             Route::StopScan => self.stop_scan(passed_on),
             Route::ClearScan => self.clear_scan(passed_on),
@@ -1625,6 +1629,39 @@ impl Window {
         refusable(self.shared.ask_server(&at, "POST", &path, &request), 200)
     }
 
+    /// A device's live facts, with its controls from the computer it plays
+    /// on: only that one reads them. `controls_error` says why it couldn't
+    /// be asked.
+    fn diagnose_device(&self, address: &str, passed_on: bool) -> Answer {
+        let own = self.shared.diagnose(address);
+        if passed_on {
+            return refusable(own, 200);
+        }
+        // Read many times a second: the state others keep fresh will do.
+        let own_id = self.shared.computers().own_id();
+        let at = self.shared.device_played_lately_at(address);
+        let Some(at) = at.filter(|at| *at != own_id) else {
+            return refusable(own, 200);
+        };
+        let path = format!("/api/v1/devices/{address}/diagnose");
+        let theirs = self.shared.ask_server(&at, "GET", &path, &Value::Null);
+        let answer = match (own, theirs) {
+            // Its node is here: how it's connected is known here.
+            (Ok(mut own), Ok(theirs)) => {
+                for field in ["controls", "last_input_s"] {
+                    own[field] = theirs[field].clone();
+                }
+                Ok(own)
+            }
+            (Err(_), theirs) => theirs,
+            (Ok(mut own), Err(refused)) => {
+                own["controls_error"] = json!(refused.text);
+                Ok(own)
+            }
+        };
+        refusable(answer, 200)
+    }
+
     fn patch_device(&self, address: &str, body: &[u8]) -> Answer {
         let patch = match parse_body(body) {
             Ok(patch) => patch,
@@ -1640,6 +1677,11 @@ impl Window {
         };
         if matches!(asker, Asker::Lan(_)) && lan::local_settings(&patch) {
             return error(403, lan::ONLY_HERE);
+        }
+        if let Some(computer) = patch["computers"]["default"].as_str() {
+            if let Err(refused) = self.shared.check_plays(computer) {
+                return refusable(Err(refused), 200);
+            }
         }
         let edited = match self.shared.edit_settings(|c| c.patch_settings(&patch)) {
             Ok(edited) => edited,

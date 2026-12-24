@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 use super::serial_flash::esp32_boards;
 use super::Shared;
+use crate::traits::Traits;
 use crate::{firmware, signing};
 
 // =============================================================================
@@ -192,6 +193,9 @@ impl Shared {
         // The settings unlocked first (see decorate_computers).
         self.decorate_computers(&mut state, port, now);
         state["quick_switches"] = self.quick_json();
+        for device in state["devices"].as_array_mut().into_iter().flatten() {
+            device["traits"] = Traits::of_state(device).json();
+        }
         let whole = Arc::new(state);
         live.whole = Some(whole.clone());
         whole

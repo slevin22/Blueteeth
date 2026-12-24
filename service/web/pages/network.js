@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE, signOut, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
 import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
@@ -284,6 +284,10 @@ function computers(st, set) {
     const given = x.host_name && x.name !== x.host_name ? x.name : '';
     const items = [
       cl.in_cluster ? item(x.paused ? 'Resume' : 'Pause', () => pauseServer(x.id, !x.paused), { title: x.paused ? 'Takes part again; what changed meanwhile is shared' : 'For an update: no shared settings, devices or nodes until you resume it' }) : null,
+      !cl.in_cluster || x.plays_devices === undefined ? null
+        : x.plays_devices
+          ? item('Play no devices', () => setServerPlays(x.id, false), { title: 'For a server nobody sits at: devices never play on it, and quick switches skip it. Its nodes keep working' })
+          : item('Play devices', () => setServerPlays(x.id, true), { title: 'Devices can play on it again' }),
       client ? null : item('Rename…', () => { ui.editName = { id: x.id, text: given }; ui.editAddress = null; emit(); }),
       item('New keys', () => newKeys(x.id), { disabled: cantKeys, title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
       x.this
@@ -303,7 +307,7 @@ function computers(st, set) {
       const [m, text] = serverState(x);
       const good = (x.this || x.state === 'connected') && !x.paused && !x.unfit;
       return [h('tr', null,
-        h('td', null, h('span', { class: 'inl srvname' }, mark(m), h('span', { class: 'strong' }, x.name), x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
+        h('td', null, h('span', { class: 'inl srvname' }, mark(m), h('span', { class: 'strong' }, x.name), x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null, x.plays_devices === false ? h('span', { class: 'pill btbadge' }, 'Plays no devices') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
           x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null),
         h('td', { class: 'mono', 'data-l': 'Address' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
         h('td', { class: good ? 'muted' : 'bad' }, text),

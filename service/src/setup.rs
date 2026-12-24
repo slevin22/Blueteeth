@@ -36,6 +36,8 @@ usage: blueteeth-setup COMMAND
   add-server                show a code for another server to join this one
   phone-access on|off       open this server's window to your network (HTTPS)
   sign-in-code              show a code to sign in from a browser
+  play-devices on|off       in a cluster: whether devices can play on this
+                            server; off for one that nobody plays on
 
 join takes the cluster's settings in place of this server's own. If this
 server has paired devices, it asks for --replace first.
@@ -80,6 +82,8 @@ pub enum Command {
     PhoneAccess(bool),
     /// `sign-in-code`.
     SignInCode,
+    /// `play-devices`.
+    PlayDevices(bool),
 }
 
 /// The service, as [`run`] asks it.
@@ -131,6 +135,8 @@ pub fn parse(args: &[String]) -> Option<Command> {
         ["add-server"] => Some(Command::AddServer),
         ["phone-access", "on"] => Some(Command::PhoneAccess(true)),
         ["phone-access", "off"] => Some(Command::PhoneAccess(false)),
+        ["play-devices", "on"] => Some(Command::PlayDevices(true)),
+        ["play-devices", "off"] => Some(Command::PlayDevices(false)),
         ["sign-in-code"] => Some(Command::SignInCode),
         _ => None,
     }
@@ -152,6 +158,7 @@ pub fn run(command: &Command, api: &dyn Api) -> Result<String, String> {
         Command::AddServer => add_server(api),
         Command::PhoneAccess(on) => phone_access(api, *on),
         Command::SignInCode => sign_in_code(api),
+        Command::PlayDevices(on) => play_devices(api, *on),
     }
 }
 
@@ -291,7 +298,12 @@ fn status_text(state: &Value) -> String {
                 "not_linked" => "not linked",
                 other => other,
             };
-            let _ = writeln!(out, "  {}: {link}", text(&member["name"]));
+            let idle = if member["plays_devices"] == false {
+                ", plays no devices"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "  {}: {link}{idle}", text(&member["name"]));
         }
     } else {
         out.push_str("Cluster: none\n");
@@ -386,6 +398,23 @@ fn phone_access(api: &dyn Api, on: bool) -> Result<String, String> {
     }
 }
 
+fn play_devices(api: &dyn Api, on: bool) -> Result<String, String> {
+    let state = state(api)?;
+    if !in_cluster(&state) {
+        return Err("This server is on its own, so its devices play here. \
+                    Join a cluster first: blueteeth-setup join CODE SERVER"
+            .to_owned());
+    }
+    let id = text(&state["computers"]["this"]["id"]);
+    let path = format!("/api/v1/computers/{id}/plays");
+    api.ask("POST", &path, Some(&json!({ "on": on })))?;
+    Ok(if on {
+        "Devices can play on this server.\n".to_owned()
+    } else {
+        "No devices play on this server. Quick switches skip it.\n".to_owned()
+    })
+}
+
 fn sign_in_code(api: &dyn Api) -> Result<String, String> {
     if state(api)?["lan"]["running"] != true {
         return Err("Turn phone access on first: blueteeth-setup phone-access on".to_owned());
@@ -474,6 +503,10 @@ mod tests {
         assert_eq!(command("status"), Some(Command::Status));
         assert_eq!(command("--help"), Some(Command::Help));
         assert_eq!(
+            command("play-devices off"),
+            Some(Command::PlayDevices(false))
+        );
+        assert_eq!(
             command("phone-access off"),
             Some(Command::PhoneAccess(false))
         );
@@ -495,6 +528,7 @@ mod tests {
             "join CODE --force",
             "phone-access",
             "phone-access maybe",
+            "play-devices",
             "status now",
             "leave",
         ] {

@@ -70,18 +70,19 @@ function serverCards(st, devs, weakDbm) {
   if (!list.length) return null;
   const STATE = { connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
   const badge = (m) => (m && (m.paused || m.unfit) ? h('span', { class: 'pill btbadge' }, 'Paused') : null);
+  const idleNote = (m) => (m && m.plays_devices === false ? h('div', { class: 'dashed' }, 'Plays no devices. Its nodes work as usual.') : null);
   return list.map(({ m, n }) => {
     if (m?.this) {
       return h('div', { class: 'room' + (m.paused ? ' pausedroom' : '') },
         h('div', { class: 'roomhead' }, mark(m.paused ? 'weak' : 'nodeok'),
           h('div', { class: 'grow' }, h('div', { class: 'strong' }, m.name), h('div', { class: 'sm muted' }, 'This PC')), badge(m)),
-        m.paused ? h('div', { class: 'dashed' }, 'Shares nothing with the other servers until you resume it.') : null);
+        m.paused ? h('div', { class: 'dashed' }, 'Shares nothing with the other servers until you resume it.') : idleNote(m));
     }
     const id = m ? m.id : n.serial;
     const name = m ? m.name : (n.name || '…' + n.serial.slice(-4));
     const up = m ? m.state === 'connected' : n.plugged_in;
     const mine = devs.filter((d) => d.connected && d.node === id);
-    const status = (m ? STATE[m.state] || 'Connecting' : up ? 'Connected' : 'Offline') + (up ? ' · ' + mine.length + ' playing here' : '');
+    const status = (m ? STATE[m.state] || 'Connecting' : up ? 'Connected' : 'Offline') + (up && m?.plays_devices !== false ? ' · ' + mine.length + ' playing here' : '');
     const paused = !!m && (m.paused || m.unfit);
     return h('div', { class: 'room' + (paused ? ' pausedroom' : '') },
       h('div', { class: 'roomhead' }, mark(!up ? 'nodeoff' : paused ? 'weak' : 'nodeok'),
@@ -90,7 +91,8 @@ function serverCards(st, devs, weakDbm) {
         mine.map((d) => deviceRow(st, d, weakDbm)),
         up && paused ? h('div', { class: 'dashed' }, m.paused ? 'Paused: it plays and sends no devices until it is resumed.' : 'Paused: its version doesn’t fit this PC’s. Update the older one.') : null,
         !up ? h('div', { class: 'dashed' }, 'Offline. It sends the devices it plays here when it is back.') : null,
-        up && !paused && !mine.length ? h('div', { class: 'dashed' }, 'It sends no devices to this PC now.') : null));
+        up && !paused ? idleNote(m) : null,
+        up && !paused && !mine.length && m?.plays_devices !== false ? h('div', { class: 'dashed' }, 'It sends no devices to this PC now.') : null));
   });
 }
 

@@ -382,7 +382,7 @@ pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + 
 
 /// Where a client's quick switch requests go: the member asking, and the
 /// quick switch's id (`crate::web::quick`).
-pub type QuickAsked = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type QuickAsked = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 /// Where "room" messages from other servers go (choosing a room across the
 /// cluster, `crate::web::rooms`): the sender's id and the message.
@@ -595,8 +595,10 @@ impl Computers {
     }
 
     /// Asks a server connected now to move quick switch `id`'s devices, as
-    /// a client can't. Whether one was asked.
-    pub fn ask_quick(&self, id: &str) -> bool {
+    /// a client can't: its buttons were pressed on the device at `address`.
+    /// Whether one was asked.
+    pub fn ask_quick(&self, id: &str, address: &str) -> bool {
+        let ask = json!({"t": "quick", "id": id, "device": address});
         let linked: Vec<String> = {
             let inner = self.inner();
             inner
@@ -609,7 +611,7 @@ impl Computers {
         linked
             .into_iter()
             .filter(|server| self.current_member(server).is_some_and(|m| !m.client))
-            .any(|server| self.send_to(&server, request(&json!({"t": "quick", "id": id}))))
+            .any(|server| self.send_to(&server, request(&ask)))
     }
 
     /// Where window requests passed on from other servers are run (the
@@ -1020,6 +1022,7 @@ impl Computers {
         }
         self.send_status(false);
         self.follow_pauses();
+        self.follow_players();
         if self.sharing.adopting() {
             let alone = {
                 let inner = self.inner();
@@ -1604,6 +1607,7 @@ impl Computers {
         let uses = self.slot_uses();
         let removed_here = all.get(&own_id).is_some_and(|m| m.removed);
         let paused = self.paused_links();
+        let idle = self.idle_servers();
         let statuses = self.fresh_status();
         let version_of = |id: &str| {
             let status = statuses.iter().find(|(from, _)| from == id);
@@ -1642,6 +1646,7 @@ impl Computers {
                     "this": this,
                     "paused": paused.pauses.on(&m.id),
                     "unfit": paused.unfit.contains(&m.id),
+                    "plays_devices": !idle.contains(&m.id),
                     "version": if this { json!(pause::VERSION) } else { version_of(&m.id) },
                     "slot": m.slot,
                     "state": state,
@@ -2219,7 +2224,7 @@ impl Computers {
                 let handler = lock(&self.cluster).quick.clone();
                 // Asked of a server only: a client changes nothing.
                 if let Some(handler) = handler.filter(|_| !crate::role::is_client()) {
-                    handler(from, text("id"));
+                    handler(from, text("id"), text("device"));
                 }
                 Vec::new()
             }
@@ -2382,7 +2387,13 @@ impl Computers {
         let spawned = thread::Builder::new()
             .name("forwarded".into())
             .spawn(move || {
-                info!("window: {method} {path}, passed on from {from}");
+                // Reading is done many times a second.
+                let level = if method == "GET" {
+                    log::Level::Debug
+                } else {
+                    log::Level::Info
+                };
+                log::log!(level, "window: {method} {path}, passed on from {from}");
                 let (status, answer) = forward(&method, &path, request_body.into_bytes());
                 {
                     let mut cluster = lock(&hub.cluster);
@@ -2870,11 +2881,14 @@ mod tests {
         let hub = member_hub();
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
-        hub.set_quick(Arc::new(move |from, id| {
+        hub.set_quick(Arc::new(move |from, id, device| {
+            assert_eq!(device, "28:CD:C1:00:00:A1");
             lock(&kept).push((from.to_owned(), id.to_owned()));
         }));
         // Who asks is who the link is with, whatever the message says.
-        for part in request(&json!({"t": "quick", "id": "0000000a", "from": OTHER})) {
+        for part in request(&json!({"t": "quick", "id": "0000000a", "from": OTHER,
+                                         "device": "28:CD:C1:00:00:A1"}))
+        {
             assert!(hub.cluster_in(NEW, true, &part).is_empty());
         }
         for part in request(&json!({"t": "quick", "id": "0000000b"})) {

@@ -20,6 +20,8 @@
 //! **Clients** change no settings, so one whose device fires asks a server
 //! (`{"t": "quick", "id"}`, `Computers::set_quick`). The server takes it only
 //! for a quick switch there is, from the computer its device plays on.
+//! `device` in it says which was pressed, for a quick switch that holds for
+//! any device of a kind (`crate::traits`); before 0.7.0 there was none.
 
 // =============================================================================
 // Imports
@@ -39,6 +41,7 @@ use super::plays;
 use super::settings::{QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES};
 use super::Shared;
 use crate::quick_switch::{next_computer, Combination, Held};
+use crate::traits::Traits;
 
 // =============================================================================
 // Constants
@@ -133,20 +136,26 @@ fn new_id() -> Result<String, Refused> {
     Ok(crate::hex::encode(&bytes))
 }
 
+/// What the state's `devices` say of the device at `address`.
+fn traits_of(devices: &[Value], address: &str) -> Option<Traits> {
+    let device = devices.iter().find(|d| d["address"] == address)?;
+    Some(Traits::of_state(device))
+}
+
 /// The computers a quick switch goes through and those online, by id, from
-/// the state's cluster `members`. Without its own list: all, by name.
+/// the state's cluster `members`. Without its own list: all, by name. Never
+/// one that plays no devices.
 fn computers(switch: &QuickSwitch, members: &[Value]) -> (Vec<String>, BTreeSet<String>) {
     let id = |m: &Value| m["id"].as_str().map(str::to_owned);
-    let online = members
-        .iter()
+    let members = || members.iter().filter(|m| m["plays_devices"] != false);
+    let online = members()
         .filter(|m| matches!(m["state"].as_str(), Some("this" | "connected")))
         .filter_map(id)
         .collect();
     if !switch.computers.is_empty() {
         return (switch.computers.clone(), online);
     }
-    let mut named: Vec<(String, String)> = members
-        .iter()
+    let mut named: Vec<(String, String)> = members()
         .filter_map(|m| Some((m["name"].as_str()?.to_lowercase(), id(m)?)))
         .collect();
     named.sort();
@@ -220,17 +229,24 @@ impl Shared {
     }
 
     /// `POST /api/v1/quick-switches/<id>/run`: what its buttons do, from the
-    /// computer its device plays on (or would, asleep).
+    /// computer its device plays on (or would, asleep). For one pressed on
+    /// any device of a kind, from where the first it moves plays.
     ///
     /// # Errors
     /// As [`Self::quick_move`].
     pub fn run_quick_switch(&self, id: &str) -> Result<Value, Refused> {
-        let device = self
+        let switch = self
             .config()
             .quick_switches
             .get(id)
-            .map(|q| q.device.clone())
+            .cloned()
             .ok_or_else(unknown)?;
+        let device = if switch.device.is_empty() {
+            let moved = self.quick_moved(&switch, None, &self.state_now())?;
+            moved.into_iter().next().unwrap_or_default()
+        } else {
+            switch.device
+        };
         let own_id = self.computers().own_id();
         let from = self.device_plays_at(&device).unwrap_or_else(|| {
             let config = self.config();
@@ -246,7 +262,7 @@ impl Shared {
                 set
             }
         });
-        self.quick_move(id, &from)
+        self.quick_move(id, &from, None)
     }
 
     /// `POST /api/v1/devices/<address>/buttons`, on the computer it plays
@@ -275,7 +291,15 @@ impl Shared {
     /// The computer the device at `address` plays on, by id; `None` if it
     /// isn't connected.
     pub(crate) fn device_plays_at(&self, address: &str) -> Option<String> {
-        let state = self.state_now();
+        self.plays_at_by(&self.state_now(), address)
+    }
+
+    /// [`Self::device_plays_at`] up to a second ago, for who asks often.
+    pub(crate) fn device_played_lately_at(&self, address: &str) -> Option<String> {
+        self.plays_at_by(&self.recent_state(), address)
+    }
+
+    fn plays_at_by(&self, state: &Value, address: &str) -> Option<String> {
         let own_id = self.computers().own_id();
         plays::list(&state["devices"])
             .iter()
@@ -283,13 +307,66 @@ impl Shared {
             .and_then(|d| plays::plays_at(d, &own_id))
     }
 
+    /// The devices `switch` moves once its buttons were pressed on the
+    /// device at `pressed`, Joy-Con pairs whole: its list, every one of its
+    /// kind, or that device.
+    ///
+    /// # Errors
+    /// [`Refused`], 409: there are none.
+    fn quick_moved(
+        &self,
+        switch: &QuickSwitch,
+        pressed: Option<&str>,
+        state: &Value,
+    ) -> Result<BTreeSet<String>, Refused> {
+        let devices = plays::list(&state["devices"]);
+        let mut moved = BTreeSet::new();
+        if !switch.devices_match.is_empty() {
+            for device in devices {
+                let Some(address) = device["address"].as_str() else {
+                    continue;
+                };
+                if !switch.moves_kind(address, &Traits::of_state(device)) {
+                    continue;
+                }
+                let whole = self.with_joycon_mate(address, state);
+                // One half left out leaves out the pair.
+                if whole.iter().all(|a| !switch.devices_except.contains(a)) {
+                    moved.extend(whole);
+                }
+            }
+            if moved.is_empty() {
+                return Err(refused(409, "There's no such device to move"));
+            }
+        } else if !switch.devices.is_empty() {
+            for address in &switch.devices {
+                moved.extend(self.with_joycon_mate(address, state));
+            }
+        } else {
+            let pressed = pressed.ok_or_else(|| {
+                refused(
+                    409,
+                    "It moves the device its buttons are pressed on. Press them there.",
+                )
+            })?;
+            moved = self.with_joycon_mate(pressed, state);
+        }
+        Ok(moved)
+    }
+
     /// Moves quick switch `id`'s devices from the computer `from` to the
-    /// next one online. Answers `{"to"}`: its name.
+    /// next one online, its buttons `pressed` on the device at that address
+    /// (`None`: from the window). Answers `{"to"}`: its name.
     ///
     /// # Errors
     /// [`Refused`]: 404 for one there isn't, 409 when no other computer is
-    /// online, or why the settings can't be changed.
-    pub fn quick_move(&self, id: &str, from: &str) -> Result<Value, Refused> {
+    /// online or nothing moves, or why the settings can't be changed.
+    pub fn quick_move(
+        &self,
+        id: &str,
+        from: &str,
+        pressed: Option<&str>,
+    ) -> Result<Value, Refused> {
         let switch = self
             .config()
             .quick_switches
@@ -298,14 +375,19 @@ impl Shared {
             .cloned()
             .ok_or_else(unknown)?;
         let state = self.state_now();
+        if let Some(pressed) = pressed.filter(|_| !switch.device_match.is_empty()) {
+            // Watched for by address; the other half of its pair may be the
+            // one left out.
+            let whole = self.with_joycon_mate(pressed, &state);
+            if whole.iter().any(|a| switch.device_except.contains(a)) {
+                return Err(refused(409, "It doesn't hold for that device"));
+            }
+        }
         let members = plays::list(&state["computers"]["cluster"]["members"]);
         let (order, online) = computers(&switch, members);
         let to = next_computer(&order, &online, from)
             .ok_or_else(|| refused(409, "No other computer it goes to is online"))?;
-        let mut devices = BTreeSet::new();
-        for address in &switch.devices {
-            devices.extend(self.with_joycon_mate(address, &state));
-        }
+        let devices = self.quick_moved(&switch, pressed, &state)?;
         let here = to == self.computers().own_id();
         let computer = if here { crate::computers::THIS } else { &to };
         let patch = json!({ "computer": computer });
@@ -340,12 +422,12 @@ impl Shared {
     /// What to watch the device at `address`, which plays here, for;
     /// `None` when there's nothing.
     #[must_use]
-    pub fn quick_wanted(&self, address: &str) -> Option<Vec<Combination>> {
+    pub fn quick_wanted(&self, address: &str, traits: &Traits) -> Option<Vec<Combination>> {
         let wanted: Vec<Combination> = self
             .config()
             .quick_switches
             .iter()
-            .filter(|(_, q)| q.device == address && q.complete())
+            .filter(|(_, q)| q.pressed_on(address, traits) && q.complete())
             .map(|(id, q)| Combination {
                 id: id.clone(),
                 buttons: q.held(),
@@ -375,22 +457,22 @@ impl Shared {
             .is_some_and(|l| l.on(now))
     }
 
-    /// Quick switch `id`'s buttons were pressed on a device that plays
-    /// here: moves its devices, or on a client asks a server to. On a thread
+    /// Quick switch `id`'s buttons were pressed on the device at `address`,
+    /// which plays here: moves its devices, or on a client asks a server to. On a thread
     /// of its own: the caller carries reports, and saving can wait.
-    pub fn quick_pressed(self: &Arc<Self>, id: String) {
+    pub fn quick_pressed(self: &Arc<Self>, id: String, address: String) {
         let shared = self.clone();
         let started = thread::Builder::new()
             .name("quick switch".into())
             .spawn(move || {
                 if crate::role::is_client() {
-                    if !shared.computers().ask_quick(&id) {
+                    if !shared.computers().ask_quick(&id, &address) {
                         warn!("quick switch {id}: no server is connected to move its devices");
                     }
                     return;
                 }
                 let own_id = shared.computers().own_id();
-                if let Err(e) = shared.quick_move(&id, &own_id) {
+                if let Err(e) = shared.quick_move(&id, &own_id, Some(&address)) {
                     info!("quick switch {id}: nothing moved: {}", e.text);
                 }
             });
@@ -400,22 +482,29 @@ impl Shared {
     }
 
     /// Computer `from`, a member of the cluster, says quick switch `id`'s
-    /// buttons were pressed there. Taken only if its device plays there.
-    pub fn quick_asked(&self, from: &str, id: &str) {
-        let device = self
-            .config()
-            .quick_switches
-            .get(id)
-            .map(|q| q.device.clone());
-        let Some(device) = device else {
+    /// buttons were pressed there on the device at `pressed` (empty from one
+    /// before 0.7.0). Taken only if its device plays there.
+    pub fn quick_asked(&self, from: &str, id: &str, pressed: &str) {
+        let Some(switch) = self.config().quick_switches.get(id).cloned() else {
             debug!("quick switch: {from} asked for one there isn't");
             return;
+        };
+        let device = if switch.device_match.is_empty() {
+            switch.device
+        } else {
+            let state = self.state_now();
+            let traits = traits_of(plays::list(&state["devices"]), pressed);
+            if !traits.is_some_and(|t| switch.pressed_on(pressed, &t)) {
+                warn!("quick switch {id}: {from} asked for a device it doesn't hold for; ignored");
+                return;
+            }
+            pressed.to_owned()
         };
         if self.device_plays_at(&device).as_deref() != Some(from) {
             warn!("quick switch {id}: {from} asked, but its device doesn't play there; ignored");
             return;
         }
-        if let Err(e) = self.quick_move(id, from) {
+        if let Err(e) = self.quick_move(id, from, Some(&device)) {
             info!("quick switch {id}: nothing moved: {}", e.text);
         }
     }
@@ -423,14 +512,15 @@ impl Shared {
     /// Takes the requests of the cluster's clients ([`Self::quick_asked`]).
     pub fn take_quick_requests(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        self.computers().set_quick(Arc::new(move |from, id| {
-            let Some(shared) = weak.upgrade() else {
-                return;
-            };
-            let (from, id) = (from.to_owned(), id.to_owned());
-            // Not on the link's thread, which carries reports.
-            thread::spawn(move || shared.quick_asked(&from, &id));
-        }));
+        self.computers()
+            .set_quick(Arc::new(move |from, id, device| {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let (from, id, device) = (from.to_owned(), id.to_owned(), device.to_owned());
+                // Not on the link's thread, which carries reports.
+                thread::spawn(move || shared.quick_asked(&from, &id, &device));
+            }));
     }
 }
 
@@ -451,6 +541,7 @@ pub fn valid_id(id: &str) -> bool {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use crate::hid_kind::Kind;
     use crate::web::logs::LogRing;
     use crate::web::settings::Config;
 
@@ -470,6 +561,10 @@ mod tests {
                "buttons": ["key:E0", "key:39"], "hold_ms": 500})
     }
 
+    fn plain() -> Traits {
+        Traits::new("Device", Kind::Unknown, 0)
+    }
+
     fn held(texts: &[&str]) -> Held {
         texts.iter().map(|t| t.parse().unwrap()).collect()
     }
@@ -486,16 +581,23 @@ mod tests {
         assert_eq!(listed[0]["id"], id.as_str());
         assert_eq!(listed[0]["buttons"], json!(["key:39", "key:E0"]), "sorted");
 
-        let wanted = shared.quick_wanted(KEYS).unwrap();
+        let wanted = shared.quick_wanted(KEYS, &plain()).unwrap();
         assert_eq!(wanted[0].hold, Duration::from_millis(500));
-        assert_eq!(shared.quick_wanted(PAD), None, "it's moved, not pressed on");
+        assert_eq!(
+            shared.quick_wanted(PAD, &plain()),
+            None,
+            "it's moved, not pressed on"
+        );
 
         let epoch = shared.quick_epoch();
         shared
             .patch_quick_switch(&id, &json!({"hold_ms": 0}))
             .unwrap();
         assert_ne!(shared.quick_epoch(), epoch);
-        assert_eq!(shared.quick_wanted(KEYS).unwrap()[0].hold, Duration::ZERO);
+        assert_eq!(
+            shared.quick_wanted(KEYS, &plain()).unwrap()[0].hold,
+            Duration::ZERO
+        );
         assert_eq!(
             shared
                 .patch_quick_switch(&id, &json!({"buttons": []}))
@@ -510,7 +612,7 @@ mod tests {
         shared.remove_quick_switch(&id).unwrap();
         assert_eq!(shared.remove_quick_switch(&id).unwrap_err().status, 404);
         assert_eq!(shared.run_quick_switch(&id).unwrap_err().status, 404);
-        assert_eq!(shared.quick_wanted(KEYS), None);
+        assert_eq!(shared.quick_wanted(KEYS, &plain()), None);
     }
 
     #[test]
@@ -529,8 +631,11 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        shared.quick_asked("RC00000000000002", &id);
-        shared.quick_asked("RC00000000000002", "00000000");
+        shared.quick_asked("RC00000000000002", &id, KEYS);
+        shared.quick_asked("RC00000000000002", "00000000", KEYS);
+        let any = json!({"name": "Any", "device_match": "type:keyboard", "buttons": ["key:39"]});
+        let any = shared.add_quick_switch(&any).unwrap()["id"].clone();
+        shared.quick_asked("RC00000000000002", any.as_str().unwrap(), KEYS);
         assert!(shared.config().devices.is_empty());
     }
 
@@ -553,14 +658,80 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_plays_no_devices_is_no_stop() {
+        let members = [
+            json!({"id": "RC00000000000001", "name": "A", "state": "this", "plays_devices": true}),
+            json!({"id": "RC00000000000002", "name": "B", "state": "connected",
+                   "plays_devices": false}),
+            json!({"id": "RC00000000000003", "name": "C", "state": "connected"}),
+        ];
+        let next = |switch: &QuickSwitch, from: &str| {
+            let (order, online) = computers(switch, &members);
+            next_computer(&order, &online, from)
+        };
+        let mut switch = QuickSwitch::default();
+        assert_eq!(
+            next(&switch, "RC00000000000001").as_deref(),
+            Some("RC00000000000003")
+        );
+        // Also when it's in the owner's own list.
+        switch.computers = vec!["RC00000000000002".into(), "RC00000000000001".into()];
+        assert_eq!(next(&switch, "RC00000000000001"), None);
+    }
+
+    #[test]
+    fn one_for_a_kind_is_watched_on_each_and_moves_the_one_pressed() {
+        let shared = shared();
+        let any = json!({"name": "Any", "device_match": "console:playstation",
+                         "device_except": [KEYS], "buttons": ["pad:LB", "pad:RB"]});
+        let id = shared.add_quick_switch(&any).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sony = Traits::new("DualSense", Kind::Controller, 0x054C);
+        let xbox = Traits::new("Xbox Wireless Controller", Kind::Controller, 0x045E);
+        assert_eq!(shared.quick_wanted(PAD, &sony).unwrap().len(), 1);
+        assert_eq!(shared.quick_wanted(PAD, &xbox), None);
+        assert_eq!(shared.quick_wanted(KEYS, &sony), None, "left out");
+
+        let state = json!({"devices": [
+            {"address": PAD, "name": "DualSense", "kind": "controller", "vendor_id": 0x054C},
+            {"address": KEYS, "name": "DualSense", "kind": "controller", "vendor_id": 0x054C},
+            {"address": "28:CD:C1:00:00:A3", "name": "Joy-Con (L)", "kind": "controller"},
+            {"address": "28:CD:C1:00:00:A4", "name": "Joy-Con (R)", "kind": "controller",
+             "pair_with": "28:CD:C1:00:00:A3"},
+        ]});
+        let moved = |shared: &Shared, pressed: Option<&str>| {
+            let switch = shared.config().quick_switches[&id].clone();
+            shared.quick_moved(&switch, pressed, &state)
+        };
+        assert_eq!(moved(&shared, Some(PAD)).unwrap(), [PAD.to_owned()].into());
+        assert_eq!(moved(&shared, None).unwrap_err().status, 409);
+        assert_eq!(shared.run_quick_switch(&id).unwrap_err().status, 409);
+
+        // Every device of a kind; half a pair left out leaves out both.
+        let kind = json!({"devices_match": "type:controller"});
+        shared.patch_quick_switch(&id, &kind).unwrap();
+        assert_eq!(moved(&shared, Some(PAD)).unwrap().len(), 4);
+        let but = json!({"devices_except": ["28:CD:C1:00:00:A3"]});
+        shared.patch_quick_switch(&id, &but).unwrap();
+        let both = [PAD.to_owned(), KEYS.to_owned()].into();
+        assert_eq!(moved(&shared, None).unwrap(), both);
+    }
+
+    #[test]
     fn listening_hears_one_combination_and_ends_when_its_let_go() {
         let shared = shared();
         assert_eq!(shared.quick_listen(PAD, false)["listening"], false);
-        assert_eq!(shared.quick_wanted(PAD), None);
+        assert_eq!(shared.quick_wanted(PAD, &plain()), None);
         shared.quick_heard(PAD, &held(&["pad:X"]));
 
         assert_eq!(shared.quick_listen(PAD, true)["listening"], true);
-        assert_eq!(shared.quick_wanted(PAD), Some(vec![]), "watched meanwhile");
+        assert_eq!(
+            shared.quick_wanted(PAD, &plain()),
+            Some(vec![]),
+            "watched meanwhile"
+        );
         shared.quick_heard(PAD, &Held::new());
         assert_eq!(shared.quick_listen(PAD, false)["listening"], true);
         shared.quick_heard(PAD, &held(&["pad:LB"]));

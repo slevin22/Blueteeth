@@ -104,6 +104,7 @@ use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing::{self, SLOTS_FIRMWARE};
 use blueteeth::stall::{self, Cause};
+use blueteeth::traits::Traits;
 use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::child;
 use blueteeth::tunnel::identity::IDENTITY_FILE;
@@ -1042,7 +1043,8 @@ impl Quick {
                     continue;
                 };
                 let address = address(&announced.address);
-                let Some(wanted) = shared.quick_wanted(&address) else {
+                let traits = Traits::of_announced(announced);
+                let Some(wanted) = shared.quick_wanted(&address, &traits) else {
                     continue;
                 };
                 let raw = matches!(converter, Converter::Passthrough);
@@ -1061,8 +1063,8 @@ impl Quick {
             let devices = devices.map(|(dev, (handle, _))| (*dev, handle.busid().to_owned()));
             self.seen = Some((epoch, devices.collect()));
         }
-        for id in self.watch.due(now) {
-            shared.quick_pressed(id);
+        for (address, id) in self.watch.due(now) {
+            shared.quick_pressed(id, address);
         }
     }
 
@@ -1075,7 +1077,7 @@ impl Quick {
         options.shared.quick_heard(address, held);
         if !setting_up {
             for id in fired {
-                options.shared.quick_pressed(id);
+                options.shared.quick_pressed(id, address.to_owned());
             }
         }
     }
@@ -4965,6 +4967,36 @@ mod tests {
             !hub(&main).link_paused(&desk_id) && rumble(&desk) == 50 && slots(&main) == 6
         });
         assert_eq!(plays_at(&main, &desk_id), Target::On(desk_id.clone()));
+
+        // The desk plays no devices, said on main: neither sends any there.
+        let pad_text = address(&pad);
+        main.shared()
+            .patch_device(&pad_text, &json!({"computer": desk_id}), "test")
+            .unwrap();
+        main.settings(&json!({"computers": {"default": desk_id}}));
+        main.shared().set_server_plays(&desk_id, false).unwrap();
+        wait_until("the desk knows it plays none", || {
+            !hub(&desk).plays_devices("this")
+                && desk.shared().config().settings.computers.default == main_id
+        });
+        assert_eq!(main.shared().config().settings.computers.default, "this");
+        assert_eq!(main.shared().config().device(&pad_text).computer, "default");
+        assert_eq!(member(&desk, &desk_id)["plays_devices"], false);
+        assert_eq!(plays_at(&main, &desk_id), Target::Here, "an older choice");
+        assert_eq!(plays_at(&desk, "this"), Target::On(main_id.clone()));
+        let refused = main
+            .shared()
+            .patch_device(&pad_text, &json!({"computer": desk_id}), "test")
+            .unwrap_err();
+        assert_eq!(refused.status, 409);
+        assert!(desk.shared().check_plays("this").is_err());
+        let last = main.shared().set_server_plays(&main_id, false);
+        assert_eq!(last.unwrap_err().status, 409, "one has to play");
+        // Allowed again, on the desk.
+        desk.shared().set_server_plays(&desk_id, true).unwrap();
+        wait_until("main knows it plays again", || {
+            plays_at(&main, &desk_id) == Target::On(desk_id.clone())
+        });
         main.close();
         desk.close();
     }
@@ -5809,7 +5841,7 @@ mod tests {
             .unwrap();
         wait_until("the quick switch on main", || {
             main.shared()
-                .quick_wanted(&text)
+                .quick_wanted(&text, &Traits::of_announced(&keyboard))
                 .is_some_and(|w| !w.is_empty())
         });
         thread::sleep(Duration::from_millis(500));
@@ -5972,6 +6004,45 @@ mod tests {
         wait_until("reports counted on the desk", || {
             desk.device(&dev.address)
                 .is_some_and(|d| d.reports.per_s(Instant::now()) > 0.0)
+        });
+
+        // Its controls are read on the desk, and asked for on main (Test).
+        let window =
+            |c: &Computer| http::Window::new(c.options.shared.clone(), "t".repeat(32), 47_800);
+        let (main_window, _desk_window) = (window(&main), window(&desk));
+        let live = http::Incoming {
+            method: "GET".into(),
+            url: format!("/api/v1/devices/{}/diagnose", address(&dev.address)),
+            headers: vec![
+                ("Host".into(), "127.0.0.1:47800".into()),
+                (http::TOKEN_HEADER.into(), "t".repeat(32)),
+            ],
+            body: Vec::new(),
+            body_too_large: false,
+        };
+        let read = || match main_window.handle(&live) {
+            http::Reply::Answer(a) => {
+                serde_json::from_slice::<serde_json::Value>(&a.body).unwrap_or_default()
+            }
+            http::Reply::Events => serde_json::Value::Null,
+        };
+        assert!(
+            desk.shared()
+                .diagnose(&address(&dev.address))
+                .is_ok_and(|d| d["controls"].is_object()),
+            "read on the desk"
+        );
+        wait_until("its controls on main", || {
+            let live = read();
+            live["controls"].is_object() && live["plays_on"] == desk_id.as_str()
+        });
+        assert_eq!(read()["node"], NODE_SERIAL, "connected as main knows it");
+        wait_until("the desk knows which node it's on", || {
+            let state = desk.shared().state_now();
+            let devices = state["devices"].as_array().cloned().unwrap_or_default();
+            devices.iter().any(|d| {
+                d["address"] == address(&dev.address).as_str() && d["via"]["node"] == NODE_SERIAL
+            })
         });
 
         // Plays here now: unplugged on the desk, presented on main.

@@ -31,6 +31,8 @@
 //!   virtual devices in slot order.
 //! - [`quick_switch`]: buttons or keys that move devices to the next
 //!   computer.
+//! - [`traits`]: a device's type, model, console and maker, and rules for
+//!   all devices that share one.
 //! - [`discovery`]: the beacon nodes find the service by when its address
 //!   changes (protocol/tunnel.md §18).
 //! - [`computers`]: several Blueteeth computers: joining one to another, and
@@ -79,6 +81,7 @@ pub mod share;
 pub mod signing;
 pub mod stall;
 pub mod tls_client;
+pub mod traits;
 pub mod tunnel;
 pub mod updates;
 pub mod usbip;

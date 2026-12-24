@@ -3,7 +3,7 @@ import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../
 import { roomLine, roomEvents } from './signal.js';
 import { KIND, ROOM } from '../rooms.js';
 import { quickPanel, quickRow } from './quick.js';
-import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct } from '../dom.js';
+import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -35,6 +35,8 @@ function computerBox(st, d, set) {
   const value = set.computer || 'default';
   const def = store.settings?.computers?.default || 'this';
   const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed computer');
+  // A server that plays no devices is no choice, but shows if an older server chose it.
+  const idle = idleServers(st).filter((id) => id !== value);
   const now = !d.connected ? null
     : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its computer') + ', which is offline: connected, but playing nowhere.'
       : d.plays_on ? 'Plays on ' + (d.plays_on_name || 'another computer') + ' now.' : 'Plays on this PC now.';
@@ -42,8 +44,8 @@ function computerBox(st, d, set) {
     h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
     h('select', { id: 'pc', class: 'fld', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
       h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
-      h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
-      c.joined.map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
+      idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
+      c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
     h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Computers are added on the Network page.'));
 }
 
@@ -233,7 +235,7 @@ function diagnosePanel(d) {
       h('div', { class: 'dtrigs' }, trigger(c.left_trigger, 'LT'), trigger(c.right_trigger, 'RT')),
       h('div', { class: 'dbtns', 'aria-label': 'Buttons held' },
         c.buttons.length ? c.buttons.map((b) => h('span', { class: 'dbtn' }, b)) : h('span', { class: 'sm muted' }, 'No buttons held')))
-      : h('p', { class: 'sm muted nomar' }, 'Passed through unchanged: Blueteeth doesn’t read its controls.'));
+      : h('p', { class: 'sm muted nomar' }, r.controls_error ? 'Its controls couldn’t be read: ' + r.controls_error : 'Passed through unchanged: Blueteeth doesn’t read its controls.'));
 }
 
 // "Move mid-session": its type, its own choice (Default follows its type's switch in Settings), and why it
@@ -391,8 +393,7 @@ function detail(st, d, features, weakDbm) {
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
     lookBox(d, set),
     h('div', { class: 'actions' },
-      // Test shows the controllers of the browser it runs in: on another device, that device's, not the PC's.
-      LAN ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
+      h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
@@ -416,7 +417,6 @@ function detail(st, d, features, weakDbm) {
         reconnectStatus(d),
         !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Replug, the Bluetooth buttons, Identify and Diagnose need it connected. Wake it, and it connects again.') : null,
         !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Blueteeth service.') : null,
-        LAN ? h('p', { class: 'note nomar' }, h('b', null, 'Test: '), 'open Test in Blueteeth on the computer: there it shows what games on the computer see.') : null,
         h('p', { class: 'note nomar' }, h('b', null, 'Replug: '), RECONNECT_HINT + (d.connected && !features.reconnect ? ' ' + rcWhy + '.' : '')),
         h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), canRb || !d.connected ? RECONNECT_BT_HINT : RECONNECT_BT_HINT + ' ' + rbWhy + '.'),
         h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), canRb || !d.connected ? DISCONNECT_BT_HINT : DISCONNECT_BT_HINT + ' ' + rbWhy + '.'),

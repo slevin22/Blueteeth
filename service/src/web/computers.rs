@@ -172,6 +172,14 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
                         .map_err(|why| refused(409, why))
                 })
         }
+        ("POST", action) if action_on(action, "/plays").is_some() => {
+            let id = action_on(action, "/plays").unwrap_or_default();
+            serde_json::from_slice::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("on").and_then(Value::as_bool))
+                .ok_or_else(|| refused(400, "expected {\"on\": true}"))
+                .and_then(|on| shared.set_server_plays(id, on))
+        }
         ("POST", action) if action_on(action, "/address").is_some() => {
             let id = action_on(action, "/address").unwrap_or_default();
             serde_json::from_slice::<Value>(body)
@@ -537,7 +545,8 @@ impl Shared {
                     entry["held_by"] = held_by.clone();
                     match ours.iter_mut().find(|o| o[key] == entry[key]) {
                         // Playing here through a link from the server whose
-                        // node holds it: that server knows if it can rumble.
+                        // node holds it: that server knows if it can rumble,
+                        // and which node that is.
                         Some(o)
                             if o[live] == true
                                 && list == "devices"
@@ -547,6 +556,10 @@ impl Shared {
                         {
                             if entry[live] == true {
                                 o["identify"] = entry["identify"].clone();
+                                o["via"] = json!({ "node": entry["node"], "server": name });
+                                if o["rssi"].is_null() {
+                                    o["rssi"] = entry["rssi"].clone();
+                                }
                             }
                         }
                         Some(o) if o[live] == true => {}
@@ -623,6 +636,31 @@ impl Shared {
             };
             node["last_seen"] = seen;
         }
+    }
+
+    /// Has server `id` play devices or not (`crate::computers::players`).
+    /// Devices set to play on one that no longer does follow the default,
+    /// which goes to another server if it was that one.
+    ///
+    /// # Errors
+    /// [`Refused`]: 409 as [`computers::Computers::set_plays_devices`], or
+    /// why the settings can't be changed.
+    pub fn set_server_plays(&self, id: &str, on: bool) -> Result<Value, Refused> {
+        let instead = self
+            .computers
+            .set_plays_devices(id, on)
+            .map_err(|why| refused(409, why))?;
+        if !on {
+            let here = id == self.computers.own_id();
+            let named = if here { computers::THIS } else { id };
+            self.edit_settings(|c| {
+                c.stop_playing_on(named, &instead);
+                Ok(())
+            })?;
+        }
+        self.presentation_changed();
+        self.state_changed();
+        Ok(json!({ "plays_devices": on }))
     }
 
     /// Adds `computers` to the state, names main computers' links (and

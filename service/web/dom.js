@@ -234,6 +234,10 @@ export function visibleDevices(st) {
     return !(mate && /^Joy-Con (2 )?\(R\)/i.test(mate.name || '') && mate.settings?.joycon === 'pair');
   });
 }
+// The servers that play no devices (Network > Servers), as settings name them: 'this' or an id.
+export function idleServers(st) {
+  return (st.computers?.cluster?.members || []).filter((m) => m.plays_devices === false).map((m) => (m.this ? 'this' : m.id));
+}
 // Whether a device can be a player: it has a gamepad profile (the service says so in xbox360);
 // keyboards and mice never get a number.
 export function isPlayer(d) {

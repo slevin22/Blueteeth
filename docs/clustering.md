@@ -182,6 +182,23 @@ window, for any server. It lasts over restarts and updates, until somebody press
 - It's shown wherever servers are: a red **Paused** on Home and Network, "1 server is paused" at the top
   of Home, and on the paused PC itself a strip on every page.
 
+## A server that plays no devices (owner, 2026-12-24)
+
+**Network → Servers → ⋯ → Play no devices**, or `blueteeth-setup play-devices off` on the server itself, is
+for a headless server: it holds nodes and shares everything as before, but no device ever plays on it.
+**Play devices** turns it back. Any server's window can set it for any server, also one that is off.
+
+- It's no choice in **Plays on**, in Home Assistant's select or for **Steal device**, and the API refuses it
+  (409). Quick switches skip it, also when it's in their list.
+- Devices set to play there follow the default from then on. If the server was the default, the server whose
+  window it was set in takes its place, or else the first other one by name.
+- A device whose PC is off waits rather than fall back to a server that plays none, whatever **When a server is
+  offline** says.
+- One server has to play devices: the last one can't be set. Outside a cluster the setting means nothing.
+- **How it's told:** an item in the shared table, `plays_nothing/<server id>` (`service/src/computers/players.rs`).
+  A server before 0.7.0 keeps it without using it, so if one holds a node, it can still send a device
+  there: update them all.
+
 ## Links between servers
 
 - Every pair of servers keeps the existing server link (§19.2, link version 2,

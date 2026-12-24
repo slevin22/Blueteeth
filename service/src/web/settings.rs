@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::profile::tuning::Tuning;
+use crate::traits::{Rule, Traits};
 
 // =============================================================================
 // Types: global settings
@@ -529,6 +530,8 @@ pub struct NodeSettings {
 pub const MAX_QUICK_SWITCHES: usize = 16;
 /// The most devices one moves.
 const MAX_SWITCHED: usize = 8;
+/// The most devices left out of one's kind.
+const MAX_EXCEPT: usize = 32;
 /// The most buttons held together for one.
 pub const MAX_BUTTONS: usize = 4;
 /// The longest hold, ms.
@@ -546,8 +549,22 @@ pub struct QuickSwitch {
     /// The devices it moves, by address.
     pub devices: Vec<String>,
     /// The device its buttons are pressed on, by address: one it moves or
-    /// another.
+    /// another. Empty with `device_match`.
     pub device: String,
+    /// Instead: on any device of a kind ([`crate::traits::Rule`]'s text,
+    /// such as `console:playstation`), each moving itself unless `devices`
+    /// or `devices_match` says what moves.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device_match: String,
+    /// The devices of that kind it doesn't hold for, by address.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub device_except: Vec<String>,
+    /// Instead of `devices`: every device of a kind moves.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub devices_match: String,
+    /// The devices of that kind that stay, by address.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices_except: Vec<String>,
     /// The buttons that must be down together
     /// (`crate::quick_switch::Button`'s text), sorted.
     pub buttons: Vec<String>,
@@ -1181,6 +1198,22 @@ impl Config {
 }
 
 impl Config {
+    /// `computer` plays no devices from now on: those set to play there
+    /// follow the default, and a default that was it is `instead`. Both as
+    /// settings name them.
+    pub fn stop_playing_on(&mut self, computer: &str, instead: &str) {
+        if self.settings.computers.default == computer {
+            instead.clone_into(&mut self.settings.computers.default);
+        }
+        for settings in self.devices.values_mut() {
+            if settings.computer == computer {
+                settings.computer = crate::computers::DEFAULT.into();
+            }
+        }
+    }
+}
+
+impl Config {
     /// Drops everything kept for node `serial` (a removed node): its
     /// settings entry, and the Pair page's choice of it. Whether anything
     /// was kept.
@@ -1473,13 +1506,42 @@ impl QuickSwitch {
                 "must be 1 to 64 characters, without control characters",
             ));
         }
-        self.device = address("device", &self.device)?;
-        self.devices = self
-            .devices
-            .iter()
-            .map(|d| address("devices", d))
-            .collect::<Result<_, _>>()?;
-        few("devices", &self.devices, 1, MAX_SWITCHED)?;
+        let all = |field: &str, list: &[String]| {
+            list.iter()
+                .map(|d| address(field, d))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let kind = |field: &str, text: &str| match text.parse::<Rule>() {
+            Ok(rule) => Ok(rule.to_string()),
+            Err(()) => Err(problem(
+                field,
+                "must be a type, model, console or maker, such as console:playstation",
+            )),
+        };
+        // Pressed on one device, or on any of a kind.
+        if self.device_match.is_empty() {
+            self.device = address("device", &self.device)?;
+            few("device_except", &self.device_except, 0, 0)?;
+        } else {
+            self.device_match = kind("device_match", &self.device_match)?;
+            self.device_except = all("device_except", &self.device_except)?;
+            few("device_except", &self.device_except, 0, MAX_EXCEPT)?;
+            if !self.device.is_empty() {
+                return Err(problem("device", "must be empty with device_match"));
+            }
+        }
+        // Moves devices of a list, all of a kind, or the one pressed on.
+        self.devices = all("devices", &self.devices)?;
+        if self.devices_match.is_empty() {
+            let least = usize::from(self.device_match.is_empty());
+            few("devices", &self.devices, least, MAX_SWITCHED)?;
+            few("devices_except", &self.devices_except, 0, 0)?;
+        } else {
+            self.devices_match = kind("devices_match", &self.devices_match)?;
+            self.devices_except = all("devices_except", &self.devices_except)?;
+            few("devices_except", &self.devices_except, 0, MAX_EXCEPT)?;
+            few("devices", &self.devices, 0, 0)?;
+        }
         few("buttons", &self.buttons, 1, MAX_BUTTONS)?;
         if self.held().len() != self.buttons.len() {
             return Err(problem("buttons", "has one Blueteeth doesn't know"));
@@ -1504,11 +1566,33 @@ impl QuickSwitch {
         self.clone().checked().is_ok_and(|checked| checked == *self)
     }
 
+    /// Whether its buttons are looked for on the device at `address`.
+    #[must_use]
+    pub fn pressed_on(&self, address: &str, traits: &Traits) -> bool {
+        if self.device_match.is_empty() {
+            return self.device == address;
+        }
+        of_kind(&self.device_match, &self.device_except, address, traits)
+    }
+
+    /// Whether the device at `address` is of the kind it moves.
+    #[must_use]
+    pub fn moves_kind(&self, address: &str, traits: &Traits) -> bool {
+        of_kind(&self.devices_match, &self.devices_except, address, traits)
+    }
+
     /// Its buttons, without any this version doesn't know.
     #[must_use]
     pub fn held(&self) -> crate::quick_switch::Held {
         self.buttons.iter().filter_map(|b| b.parse().ok()).collect()
     }
+}
+
+/// Whether the device at `address` is of the kind `rule` says, and not left
+/// out.
+fn of_kind(rule: &str, except: &[String], address: &str, traits: &Traits) -> bool {
+    let rule = rule.parse::<Rule>();
+    rule.is_ok_and(|rule| rule.matches(traits)) && !except.iter().any(|a| a == address)
 }
 
 fn problem(field: &str, problem: impl Into<String>) -> SettingsError {
@@ -2132,6 +2216,39 @@ mod tests {
             );
             assert_eq!(config, before);
         }
+        // On any device of a kind, moving itself or a kind.
+        let any = json!({"name": "Any", "device_match": "maker:054C",
+                         "device_except": ["28:cd:c1:00:00:a2"], "buttons": ["pad:LB", "pad:RB"]});
+        config.patch_quick_switch("0000000b", &any).unwrap();
+        let kept = &config.quick_switches["0000000b"];
+        assert_eq!(kept.device_match, "maker:sony");
+        assert!(kept.complete());
+        let sony = Traits::new("Pad", crate::hid_kind::Kind::Controller, 0x054C);
+        assert!(kept.pressed_on("28:CD:C1:00:00:A1", &sony));
+        assert!(!kept.pressed_on("28:CD:C1:00:00:A2", &sony), "left out");
+        assert!(!kept.moves_kind("28:CD:C1:00:00:A1", &sony));
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        for wrong in [
+            json!({"device_match": ""}), // then what is it pressed on?
+            json!({"device_match": "type:toaster"}),
+            json!({"device": "28:CD:C1:00:00:A1"}),
+            json!({"device_except": ["pad"]}),
+            json!({"devices_except": ["28:CD:C1:00:00:A1"]}),
+            json!({"devices_match": "type:mouse", "devices": ["28:CD:C1:00:00:A1"]}),
+        ] {
+            let before = config.clone();
+            assert!(
+                config.patch_quick_switch("0000000b", &wrong).is_err(),
+                "{wrong}"
+            );
+            assert_eq!(config, before);
+        }
+        let kind = json!({"devices_match": "type:controller"});
+        config.patch_quick_switch("0000000b", &kind).unwrap();
+        assert!(config.quick_switches["0000000b"].moves_kind("28:CD:C1:00:00:A2", &sony));
+        config.quick_switches.remove("0000000b");
+
         // A computer that left is taken out of the lists.
         assert!(config.forget_computer("RC00000000000002"));
         let left = &config.quick_switches["0000000a"];

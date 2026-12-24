@@ -7,16 +7,24 @@ two or more PCs in a [cluster](clustering.md).
 ## Set one up
 
 1. In the window of any server, open **Devices → Quick switching → Add a quick switch**.
-2. **Pressed on**: the device with the buttons.
+2. **Pressed on**: the device with the buttons, or **Any of a kind**: every controller, keyboard or mouse, a
+   console's controllers, one model, or one maker's devices. Untick the ones to leave out.
 3. **Set the buttons**: press up to 4 together on it, then let go.
 4. **Hold**: at once, or only after they're held for a moment.
-5. **Move these**: the devices that go. The one with the buttons needn't be among them.
+5. **Move these**: the devices that go. The one with the buttons needn't be among them. With **All of a
+   kind**, every device of a type, console, model or maker goes, less those you untick. With **Any of a kind**
+   above, the usual choice is **The one pressed on**: the same buttons work on each device, and each moves
+   only itself.
 6. **To the next of**: every PC, by name, or the ones you tick, in that order.
 
 **Switch now** does what the buttons do, to try it.
 
 ## Good to know
 
+- **Devices of a kind** include ones you pair later. A device that hasn't connected since the service
+  started is known only by its name, which is enough for a model or the consoles' own controllers.
+- **Servers that play no devices** ([Network → Servers](clustering.md#a-server-that-plays-no-devices-owner-2026-12-24))
+  are never a stop, also when they're in a list.
 - **The buttons still reach the PC.** Pick ones that do nothing there (F13 to F24, Pause, a mouse's side
   buttons), a combination, or a hold. The window warns about a single ordinary button without a hold.
 - **PCs that are off are skipped.** If no other is on, nothing moves.
@@ -48,7 +56,11 @@ Anyone who may change devices in the window can do this, including a phone signe
 
 - **Settings** (`config.toml` `[quick_switches.<id>]`, shared in the cluster one field at a time):
   `name`, `devices`, `device`, `buttons`, `hold_ms` (0–5000), `computers` (ids; empty: all). At most 16,
-  each with up to 8 devices, 4 buttons and 16 PCs. A button is `pad:LB`, `key:E0` (a keyboard usage, hex),
+  each with up to 8 devices, 4 buttons and 16 PCs. In place of `device`, `device_match` says a kind, and
+  `device_except` which devices not; `devices_match` and `devices_except` do the same for `devices`. With
+  neither `devices` nor `devices_match`, the device pressed on moves. A kind (`service/src/traits.rs`) is
+  `type:controller`, `console:playstation`, `model:<name>` or `maker:sony` (a vendor ID in hex for a maker
+  without a name). Servers before 0.7.0 ignore these fields and don't act on such a quick switch. A button is `pad:LB`, `key:E0` (a keyboard usage, hex),
   `media:00E9` (a consumer usage, hex) or `button:4`. One left incomplete by changes on two servers at
   once does nothing, and the window says so.
 - **Where it's watched:** on the PC the device plays on, in its node's thread
@@ -56,7 +68,7 @@ Anyone who may change devices in the window can do this, including a phone signe
   reports by its descriptor. A hold fires on time even though a held key sends nothing.
 - **Moving** (`service/src/web/quick.rs`): one settings edit for all the devices. The server holding each
   device's node then moves it.
-- **A client's request** is a cluster message, `{"t": "quick", "id"}`. A server takes it only from a member,
+- **A client's request** is a cluster message, `{"t": "quick", "id", "device"}` (the device pressed on). A server takes it only from a member,
   for a quick switch there is, and only if its device plays on the PC that asks.
 - **Letting go:** before a device is unplugged, its virtual device sends its neutral report. A keyboard
   or mouse passed through as it is gets all zeros, for each report with only keys, buttons and movement.

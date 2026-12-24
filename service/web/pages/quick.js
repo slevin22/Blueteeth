@@ -1,7 +1,7 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // Shown in the Devices page's right side at #/devices/quick (pages/devices.js).
 import { store, emit, saveQuick, removeQuick, runQuick, listenQuick, stopQuick } from '../api.js';
-import { h, group, notice, savedBadge, devLabel, visibleDevices, isPlayer } from '../dom.js';
+import { h, group, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
 
 const MAX = 16;
 const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
@@ -57,11 +57,62 @@ const nameOf = (st, address) => { const d = st.devices.find((x) => x.address ===
 const pcName = (st, id) => { const m = members(st).find((x) => x.id === id); return m ? m.name + (m.this ? ' (this PC)' : '') : 'A removed PC'; };
 const isMouse = (st, address) => st.devices.find((x) => x.address === address)?.kind === 'mouse';
 
+// ---------- devices of a kind ----------
+// A rule as the settings keep it (service/src/traits.rs): 'type:controller', 'console:playstation', 'model:…', 'maker:sony'.
+const TYPES = { controller: 'controllers', keyboard: 'keyboards', mouse: 'mice' };
+const CONSOLES = { playstation: 'PlayStation', xbox: 'Xbox', switch: 'Nintendo Switch', wii: 'Wii', steam: 'Steam' };
+const MAKERS = { '8bitdo': '8BitDo', apple: 'Apple', google: 'Google', keychron: 'Keychron', logitech: 'Logitech', microsoft: 'Microsoft', nintendo: 'Nintendo', razer: 'Razer', sony: 'Sony', valve: 'Valve' };
+const split = (rule) => { const at = rule.indexOf(':'); return [rule.slice(0, at), rule.slice(at + 1)]; };
+const traitOf = (d, what) => d.traits?.[what] ?? null;
+function inRule(d, rule) {
+  if (!rule) return false;
+  const [what, value] = split(rule);
+  const has = traitOf(d, what);
+  return !!has && (what === 'model' ? has.toLowerCase() === value.toLowerCase() : has === value);
+}
+// 'all PlayStation controllers', 'all Logitech devices'…
+function ruleName(rule) {
+  const [what, value] = split(rule);
+  if (what === 'type') return TYPES[value] || value;
+  if (what === 'console') return (CONSOLES[value] || value) + ' controllers';
+  if (what === 'maker') return (MAKERS[value] || 'vendor ' + value) + ' devices';
+  return '“' + value + '” devices';
+}
+// The rules to choose from: every type and console, and the models and makers of the devices there are.
+function ruleChoices(st, now) {
+  const seen = (what) => Array.from(new Set(st.devices.map((d) => traitOf(d, what)).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  const groups = [
+    ['Type', Object.keys(TYPES).map((t) => ['type:' + t, 'All ' + TYPES[t]])],
+    ['Console', Object.keys(CONSOLES).map((c) => ['console:' + c, CONSOLES[c] + ' controllers'])],
+    ['Model', seen('model').map((m) => ['model:' + m, m])],
+    ['Maker', seen('maker').map((m) => ['maker:' + m, st.devices.find((d) => traitOf(d, 'maker') === m).traits.maker_name])],
+  ];
+  if (now && !groups.some(([, list]) => list.some(([v]) => v === now))) groups.push(['Chosen before', [[now, ruleName(now)]]]);
+  return groups.filter(([, list]) => list.length);
+}
+// Left out: a Joy-Con pair goes by either half.
+const leftOut = (d, except) => except.includes(d.address) || (!!d.pair_with && except.includes(d.pair_with));
+const members4 = (st, rule) => visibleDevices(st).filter((d) => inRule(d, rule));
+const holdsFor = (st, rule, except) => members4(st, rule).filter((d) => !leftOut(d, except));
+const pressedOn = (st, q) => (q.device_match ? ruleText(st, q.device_match, q.device_except) : nameOf(st, q.device));
+function ruleText(st, rule, except) {
+  const out = (except || []).map((a) => nameOf(st, a));
+  return 'any of the ' + ruleName(rule) + (out.length ? ' except ' + out.join(', ') : '');
+}
+function movesText(st, q) {
+  if (q.devices_match) return ruleText(st, q.devices_match, q.devices_except).replace('any of the', 'all');
+  if (q.devices.length) return q.devices.map((a) => nameOf(st, a)).join(', ');
+  return 'the one it’s pressed on';
+}
+const mouseLike = (st, q) => (q.device_match ? q.device_match === 'type:mouse' : isMouse(st, q.device));
+
 function edit(q) {
   stopQuick();
   store.ui.quick = q
-    ? { id: q.id, name: q.name, device: q.device, buttons: q.buttons.slice(), hold_ms: q.hold_ms, devices: q.devices.slice(), computers: q.computers.slice(), chosen: q.computers.length > 0 }
-    : { id: null, name: '', device: '', buttons: [], hold_ms: 0, devices: [], computers: [], chosen: false };
+    ? { id: q.id, name: q.name, device: q.device, rule: q.device_match || '', except: (q.device_except || []).slice(), anyOf: !!q.device_match,
+      buttons: q.buttons.slice(), hold_ms: q.hold_ms, devices: q.devices.slice(), moveRule: q.devices_match || '', moveExcept: (q.devices_except || []).slice(),
+      moves: q.devices_match ? 'kind' : q.devices.length ? 'list' : 'pressed', computers: q.computers.slice(), chosen: q.computers.length > 0 }
+    : { id: null, name: '', device: '', rule: '', except: [], anyOf: false, buttons: [], hold_ms: 0, devices: [], moveRule: '', moveExcept: [], moves: 'list', computers: [], chosen: false };
   emit();
 }
 function close() { stopQuick(); store.ui.quick = null; emit(); }
@@ -70,9 +121,10 @@ const toggled = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : arr.
 
 // What's missing before it can be saved, or null.
 function missing(f) {
-  if (!f.device) return 'Choose the device the buttons are on.';
+  if (f.anyOf ? !f.rule : !f.device) return f.anyOf ? 'Choose which devices the buttons are on.' : 'Choose the device the buttons are on.';
   if (!f.buttons.length) return 'Set the buttons.';
-  if (!f.devices.length) return 'Choose at least one device to move.';
+  if (f.moves === 'list' && !f.devices.length) return 'Choose at least one device to move.';
+  if (f.moves === 'kind' && !f.moveRule) return 'Choose which devices to move.';
   if (f.chosen && f.computers.length < 2) return 'Choose at least two PCs, or every PC.';
   return null;
 }
@@ -80,23 +132,40 @@ function missing(f) {
 async function save(st, f) {
   f.error = missing(f);
   if (f.error) { emit(); return; }
-  const mouse = isMouse(st, f.device);
-  const ok = await saveQuick(f.id, {
-    name: f.name.trim() || combo(f.buttons, mouse), device: f.device, buttons: f.buttons, hold_ms: f.hold_ms,
-    devices: f.devices, computers: f.chosen ? f.computers : [],
-  });
+  const body = {
+    name: f.name.trim() || combo(f.buttons, formMouse(st, f)), device: f.anyOf ? '' : f.device, buttons: f.buttons, hold_ms: f.hold_ms,
+    devices: f.moves === 'list' ? f.devices : [], computers: f.chosen ? f.computers : [],
+  };
+  // Left out where nothing uses them, so a service from before them takes the rest.
+  if (rulesKnown(st)) {
+    Object.assign(body, { device_match: f.anyOf ? f.rule : '', device_except: f.anyOf ? f.except : [],
+      devices_match: f.moves === 'kind' ? f.moveRule : '', devices_except: f.moves === 'kind' ? f.moveExcept : [] });
+  }
+  const ok = await saveQuick(f.id, body);
   if (ok) close(); // its error shows in the saved badge
+}
+
+const rulesKnown = (st) => !st.devices.length || st.devices.some((d) => d.traits);
+const formMouse = (st, f) => (f.anyOf ? f.rule === 'type:mouse' : isMouse(st, f.device));
+// The device its buttons are set on: the one, or whichever of its kind is chosen or awake.
+function sampleOf(st, f) {
+  if (!f.anyOf) return st.devices.find((d) => d.address === f.device);
+  const all = holdsFor(st, f.rule, f.except);
+  return all.find((d) => d.address === f.sample && d.connected) || all.find((d) => d.connected) || all[0];
 }
 
 function buttonsBox(st, f) {
   const l = store.ui.quickListen;
-  const on = l && l.address === f.device;
-  const dev = st.devices.find((d) => d.address === f.device);
-  const mouse = isMouse(st, f.device);
+  const dev = sampleOf(st, f);
+  const on = l && !!dev && l.address === dev.address;
+  const awake = f.anyOf ? holdsFor(st, f.rule, f.except).filter((d) => d.connected) : [];
+  const mouse = formMouse(st, f);
   const chips = (all) => inOrder(all).map((b) => h('span', { class: 'dbtn' }, buttonName(b, mouse)));
-  const start = () => { f.error = null; listenQuick(f.device, (pressed) => { f.buttons = pressed; }); };
+  const start = () => { f.error = null; listenQuick(dev.address, (pressed) => { f.buttons = pressed; }); };
   return h('div', { class: 'colc' },
     h('p', { class: 'lbl' }, 'Buttons'),
+    awake.length > 1 ? h('label', { class: 'sm' }, 'Set them on ', h('select', { class: 'fld', onchange: (e) => { stopQuick(); f.sample = e.target.value; emit(); } },
+      awake.map((d) => h('option', { value: d.address, selected: d === dev }, devLabel(d))))) : null,
     h('div', { class: 'wrap gap8 qsbuttons', role: 'status' },
       on && !l.error
         ? [h('span', { class: 'spin', 'aria-hidden': 'true' }), l.held.length ? chips(l.held) : h('span', { class: 'sm' }, 'Press them together on ' + devLabel(dev) + ' now, then let go…')]
@@ -106,7 +175,7 @@ function buttonsBox(st, f) {
         ? h('button', { type: 'button', class: 'act', onclick: () => { stopQuick(); emit(); } }, 'Stop')
         : h('button', { type: 'button', class: 'act', disabled: !dev || !dev.connected, onclick: start }, f.buttons.length ? 'Set again' : 'Set the buttons')),
     on && l.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, l.error) : null,
-    h('p', { class: 'note' }, !dev ? 'Choose the device first.'
+    h('p', { class: 'note' }, !dev ? (f.anyOf ? (f.rule ? 'None of these devices is here now.' : 'Choose the devices first.') : 'Choose the device first.')
       : !dev.connected ? 'Wake ' + devLabel(dev) + ' to set its buttons.'
         : 'Up to 4 together. Blueteeth listens only until you let go, and keeps nothing but these.'));
 }
@@ -124,12 +193,38 @@ function form(st, f) {
     emit();
   };
   const check = (label, checked, onchange, extra) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked, onchange }), h('span', { class: 'wrapany' }, label), extra);
+  // Which devices of a kind, and which of them not.
+  const ruleBox = (id, label, rule, except, pick, out) => {
+    const all = members4(st, rule);
+    const gone = except.filter((a) => !all.some((d) => d.address === a || d.pair_with === a));
+    return [
+      h('label', { for: id, class: 'sr' }, label),
+      h('select', { id, class: 'fld', onchange: (e) => { stopQuick(); pick(e.target.value); emit(); } },
+        h('option', { value: '', selected: !rule }, 'Choose which devices'),
+        ruleChoices(st, rule).map(([name, list]) => h('optgroup', { label: name }, list.map(([v, text]) => h('option', { value: v, selected: v === rule }, text))))),
+      rule ? h('p', { class: 'note' }, all.length ? 'Untick the ones to leave out. Devices you pair later are included.' : 'None here now. Devices you pair later are included.') : null,
+      all.map((d) => check(devLabel(d), !leftOut(d, except), () => { stopQuick(); out(leftOut(d, except) ? except.filter((a) => a !== d.address && a !== d.pair_with) : except.concat(d.address)); emit(); }, h('span', { class: 'sm muted' }, kind(d)))),
+      gone.map((a) => check(nameOf(st, a), false, () => { out(except.filter((x) => x !== a)); emit(); })),
+    ];
+  };
+  const idle = idleServers(st);
+  const isIdle = (m) => idle.includes(m.this ? 'this' : m.id);
+  const rules = rulesKnown(st);
+  const setAny = (v) => {
+    stopQuick();
+    f.anyOf = v; f.buttons = [];
+    if (v && f.moves === 'list' && f.devices.length < 2) f.moves = 'pressed';
+    if (!v && f.moves === 'pressed') { f.moves = 'list'; f.devices = f.device ? [f.device] : []; }
+    emit();
+  };
   return h('form', { class: 'qsform', 'data-key': 'quick-' + (f.id || 'new'), 'aria-label': f.id ? 'Change quick switch' : 'New quick switch', onsubmit: (e) => { e.preventDefault(); save(st, f); } },
     h('h3', { class: 'h3', 'data-focus': '' }, f.id ? 'Change ' + f.name : 'New quick switch'),
     h('div', { class: 'cols' },
-      h('div', { class: 'colc' },
-        h('label', { for: 'qs-dev', class: 'lbl block' }, 'Pressed on'),
-        h('select', { id: 'qs-dev', class: 'fld', onchange: (e) => pickDevice(e.target.value) },
+      h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'Pressed on'),
+        rules ? group({ label: 'Pressed on', value: f.anyOf, options: [[false, 'One device'], [true, 'Any of a kind']], onPick: setAny }) : null,
+        f.anyOf ? ruleBox('qs-rule', 'Devices of a kind', f.rule, f.except, (v) => { f.rule = v; f.except = []; f.buttons = []; }, (v) => { f.except = v; }) : null,
+        f.anyOf ? null : h('label', { for: 'qs-dev', class: 'sr' }, 'Device'),
+        f.anyOf ? null : h('select', { id: 'qs-dev', class: 'fld', onchange: (e) => pickDevice(e.target.value) },
           h('option', { value: '', selected: !f.device }, 'Choose a device'),
           devs.map((d) => h('option', { value: d.address, selected: d.address === f.device }, devLabel(d) + (d.connected ? '' : ' (asleep)')))),
         h('p', { class: 'note' }, 'A controller, keyboard or mouse. Sticks, movement and the wheel don’t count.')),
@@ -138,19 +233,23 @@ function form(st, f) {
       h('p', { class: 'lbl' }, 'Hold'),
       group({ label: 'Hold', value: f.hold_ms, options: HOLDS.concat(HOLDS.some(([v]) => v === f.hold_ms) ? [] : [[f.hold_ms, f.hold_ms / 1000 + ' s']]), onPick: (v) => { f.hold_ms = v; emit(); } }),
       f.hold_ms === 0 && ordinary(f.buttons)
-        ? notice(combo(f.buttons, isMouse(st, f.device)) + ' on its own moves the devices every time you press it, in games and typing too. Add a second button, or a hold.', 'warn') : null,
+        ? notice(combo(f.buttons, formMouse(st, f)) + ' on its own moves the devices every time you press it, in games and typing too. Add a second button, or a hold.', 'warn') : null,
       h('p', { class: 'note' }, 'The buttons still reach the PC: pick ones that do nothing there.')),
     h('div', { class: 'cols' },
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'Move these'),
-        devs.map((d) => check(devLabel(d), f.devices.includes(d.address), () => { f.devices = toggled(f.devices, d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d))))),
+        rules ? group({ label: 'Move these', value: f.moves, onPick: (v) => { f.moves = v; emit(); },
+          options: (f.anyOf ? [['pressed', 'The one pressed on']] : []).concat([['list', 'Chosen devices'], ['kind', 'All of a kind']]) }) : null,
+        f.moves === 'pressed' ? h('p', { class: 'note' }, 'Each device moves only itself.') : null,
+        f.moves === 'kind' ? ruleBox('qs-mrule', 'Devices of a kind to move', f.moveRule, f.moveExcept, (v) => { f.moveRule = v; f.moveExcept = []; }, (v) => { f.moveExcept = v; }) : null,
+        f.moves !== 'list' ? null : devs.map((d) => check(devLabel(d), f.devices.includes(d.address), () => { f.devices = toggled(f.devices, d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d))))),
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'To the next of'),
-        group({ label: 'To the next of', value: f.chosen, options: [[false, 'Every PC'], [true, 'These, in order']], onPick: (v) => { f.chosen = v; if (v && !f.computers.length) f.computers = pcs.map((m) => m.id); emit(); } }),
-        f.chosen ? pcs.map((m) => check(pcName(st, m.id), f.computers.includes(m.id), () => { f.computers = toggled(f.computers, m.id); emit(); },
+        group({ label: 'To the next of', value: f.chosen, options: [[false, 'Every PC'], [true, 'These, in order']], onPick: (v) => { f.chosen = v; if (v && !f.computers.length) f.computers = pcs.filter((m) => !isIdle(m)).map((m) => m.id); emit(); } }),
+        f.chosen ? pcs.filter((m) => !isIdle(m)).map((m) => check(pcName(st, m.id), f.computers.includes(m.id), () => { f.computers = toggled(f.computers, m.id); emit(); },
           f.computers.includes(m.id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(m.id) + 1)) : null)) : null,
-        h('p', { class: 'note' }, 'PCs that are off are skipped, and after the last comes the first again.' + (f.chosen ? ' The order is the one you tick them in.' : '')))),
+        h('p', { class: 'note' }, 'PCs that are off' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.chosen ? ' The order is the one you tick them in.' : '')))),
     h('div', null,
       h('label', { for: 'qs-name', class: 'lbl block' }, 'Name'),
-      h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, isMouse(st, f.device)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),
+      h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),
     f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : null,
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
@@ -161,15 +260,16 @@ function form(st, f) {
 function card(st, q) {
   const asking = store.ui.confirmQuick === q.id;
   const run = store.saved['quick:' + q.id];
-  const mouse = isMouse(st, q.device);
+  const mouse = mouseLike(st, q);
   const hold = q.hold_ms ? ', held ' + (q.hold_ms === 500 ? '½ s' : q.hold_ms / 1000 + ' s') : '';
-  const whole = q.buttons.length && q.devices.length && q.device;
+  const whole = q.buttons.length && (q.device_match || (q.device && (q.devices.length || q.devices_match)));
+  const byItself = q.device_match && !q.devices.length && !q.devices_match;
   return h('li', { class: 'qscard', 'data-key': q.id },
     h('div', { class: 'grow' },
       h('p', { class: 'strong nomar wrapany' }, q.name || 'Unnamed'),
       whole
-        ? [h('p', { class: 'sm nomar' }, h('b', null, combo(q.buttons, mouse)), hold + ', on ' + nameOf(st, q.device)),
-          h('p', { class: 'sm muted nomar' }, 'Moves ' + q.devices.map((a) => nameOf(st, a)).join(', ') + ' to the next of ' + (q.computers.length ? q.computers.map((id) => pcName(st, id)).join(' → ') : 'every PC') + '.')]
+        ? [h('p', { class: 'sm nomar' }, h('b', null, combo(q.buttons, mouse)), hold + ', on ' + pressedOn(st, q)),
+          h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to the next of ' + (q.computers.length ? q.computers.map((id) => pcName(st, id)).join(' → ') : 'every PC') + '.')]
         : h('p', { class: 'sm bad nomar' }, 'Not complete, so it does nothing. Change it or remove it.'),
       run?.state === 'saved' && Date.now() - run.at < 8000 ? h('p', { class: 'sm nomar', role: 'status' }, 'Moving to ' + run.to + '.') : null,
       run?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, run.msg) : null),
@@ -179,7 +279,7 @@ function card(st, q) {
         h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmQuick = null; removeQuick(q.id); } }, 'Remove'),
         h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmQuick = null; emit(); } }, 'Keep'))
       : h('div', { class: 'wrap gap8' },
-        h('button', { type: 'button', class: 'act', disabled: !whole || run?.state === 'saving', 'aria-label': 'Switch now: ' + q.name, onclick: () => runQuick(q.id) }, 'Switch now'),
+        byItself ? null : h('button', { type: 'button', class: 'act', disabled: !whole || run?.state === 'saving', 'aria-label': 'Switch now: ' + q.name, onclick: () => runQuick(q.id) }, 'Switch now'),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + q.name, onclick: () => edit(q) }, 'Change'),
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + q.name, onclick: () => { store.ui.confirmQuick = q.id; emit(); } }, 'Remove…')));
 }
@@ -201,7 +301,7 @@ export function quickPanel(st, back) {
   return h('section', { class: 'panel c-tr detail', 'aria-labelledby': 'qs-h' },
     back,
     h('div', { class: 'between wrap gap12' }, h('h2', { id: 'qs-h', class: 'h2', 'data-focus': f ? null : '' }, 'Quick switching'), savedBadge(store, 'quick')),
-    h('p', { class: 'nomar' }, 'Press buttons on a controller, keyboard or mouse to move it, or a group of devices, to your next PC. Press again to go on to the one after.'),
+    h('p', { class: 'nomar' }, 'Press buttons on a controller, keyboard or mouse to move it, or a group of devices, to your next PC. The same buttons can work on every device of a kind. Press again to go on to the one after.'),
     alone ? notice('It needs a second PC running Blueteeth. Add one on the Network page, under Servers.', 'info') : null,
     all.length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),
     f ? form(st, f)

@@ -426,11 +426,15 @@ impl Watch {
         Some((&watched.address, fired))
     }
 
-    /// The quick switches whose hold is over at `now`.
-    pub fn due(&mut self, now: Instant) -> Vec<String> {
+    /// The quick switches whose hold is over at `now`, each with the
+    /// address of the device it was held on.
+    pub fn due(&mut self, now: Instant) -> Vec<(String, String)> {
         self.devices
             .values_mut()
-            .flat_map(|w| w.detector.due(now))
+            .flat_map(|w| {
+                let fired = w.detector.due(now);
+                fired.into_iter().map(|id| (w.address.clone(), id))
+            })
             .collect()
     }
 

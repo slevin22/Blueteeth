@@ -130,8 +130,8 @@ Joy-Con pairs are never held, and the 5 seconds can be changed in the settings.
   roles control who may change what.
 - **Several PCs.** Join PCs into a cluster that shares settings and pairings. Choose where each
   controller plays, and give rooms to whichever PC is on. A button or key you pick can move a
-  controller, or a keyboard and mouse together, to the next PC
-  ([quick switching](docs/quick-switching.md)).
+  controller, or a keyboard and mouse together, to the next PC, and the same buttons can work on every
+  controller ([quick switching](docs/quick-switching.md)).
 - **Home Assistant.** Nodes and devices appear over MQTT. You can see batteries and signal, and
   set players, where a device plays, and its icon and colour. Buttons identify, reconnect and
   forget devices.

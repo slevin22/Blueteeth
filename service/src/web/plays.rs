@@ -58,9 +58,9 @@ fn elsewhere(device: &Value, own_id: &str) -> Option<String> {
 }
 
 /// The status from the window's `state`, on the computer `own_id`. A device
-/// can be stolen if it plays elsewhere, unless this computer is a `client`,
-/// which changes nothing.
-fn status_of(state: &Value, own_id: &str, client: bool) -> Value {
+/// can be stolen if it plays elsewhere and this computer `may_play` it: it
+/// isn't a client, which changes nothing, nor one that plays no devices.
+fn status_of(state: &Value, own_id: &str, may_play: bool) -> Value {
     let nodes: Vec<Value> = list(&state["nodes"])
         .iter()
         .map(|n| json!({"serial": n["serial"], "name": n["name"], "plugged_in": n["plugged_in"]}))
@@ -73,7 +73,7 @@ fn status_of(state: &Value, own_id: &str, client: bool) -> Value {
                 "address": d["address"],
                 "name": d["label"],
                 "node": d["node"],
-                "can_steal": elsewhere.is_some() && !client,
+                "can_steal": elsewhere.is_some() && may_play,
                 "plays_on": elsewhere,
             })
         })
@@ -107,7 +107,32 @@ impl Shared {
     #[must_use]
     pub fn status_json(&self) -> Value {
         let state = self.recent_state();
-        status_of(&state, &self.computers().own_id(), crate::role::is_client())
+        let may_play =
+            !crate::role::is_client() && self.computers().plays_devices(crate::computers::THIS);
+        status_of(&state, &self.computers().own_id(), may_play)
+    }
+
+    /// Refuses `computer` (a server's id, `this` or `default`) as a place to
+    /// play if it plays no devices.
+    ///
+    /// # Errors
+    /// [`Refused`], 409, with its name.
+    pub fn check_plays(&self, computer: &str) -> Result<(), Refused> {
+        let computers = self.computers();
+        if computer == crate::computers::DEFAULT || computers.plays_devices(computer) {
+            return Ok(());
+        }
+        let own = computers.own_id();
+        let id = if computer == crate::computers::THIS {
+            &own
+        } else {
+            computer
+        };
+        let name = computers.display_name(id).unwrap_or_else(|| id.to_owned());
+        Err(Refused {
+            status: 409,
+            text: format!("{name} is set to play no devices (Network, Servers)"),
+        })
     }
 
     /// "Steal device": the device at `address`, which plays on another
@@ -132,6 +157,7 @@ impl Shared {
             status: 409,
             text: format!("{name} plays on this computer already"),
         })?;
+        self.check_plays(crate::computers::THIS)?;
         let here = json!({"computer": crate::computers::THIS});
         for one in self.with_joycon_mate(address, &state) {
             self.patch_device(&one, &here, "steal device")?;
@@ -206,7 +232,7 @@ mod tests {
                 {"address": LEFT, "label": "Keys", "node": null, "connected": false},
             ],
         });
-        let server = status_of(&state, HERE, false);
+        let server = status_of(&state, HERE, true);
         assert_eq!(
             server["nodes"],
             json!([{"serial": "S1", "name": "Den", "plugged_in": true}])
@@ -217,7 +243,7 @@ mod tests {
                    "plays_on": "DESK-PC", "can_steal": true})
         );
         assert_eq!(server["devices"][1]["can_steal"], false);
-        let client = status_of(&state, HERE, true);
+        let client = status_of(&state, HERE, false);
         assert_eq!(client["devices"][0]["plays_on"], "DESK-PC");
         assert_eq!(client["devices"][0]["can_steal"], false);
     }
