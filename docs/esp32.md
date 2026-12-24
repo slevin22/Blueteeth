@@ -103,8 +103,9 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
 - **Scanning while connected.** A node keeps scanning for Bluetooth devices while it has
   some connected, to measure signal for choosing rooms. A Pico scans continuously; the ESP32
   scans 30 ms of every 100 ms, which leaves its radio more time for connected devices. While one
-  of its devices plays over Wi-Fi, it scans 20 ms of every 130 ms (firmware 0.14.1; a Pico then
-  scans 30 of every 100). Room choice still sees another controller's adverts when it wakes, a
+  of its devices is connected over Wi-Fi, it scans 20 ms of every 130 ms (firmware 0.14.1; a Pico
+  then scans 30 of every 100), and while input flows 20 ms of every second (0.14.6, both boards;
+  `docs/wifi-latency.md` §5). Room choice still sees another controller's adverts when it wakes, a
   little more slowly; with a weak signal it may take a second press.
 - **Timed radio sharing.** With an LE device connected, ESP-IDF gives Bluetooth about half of every
   100 ms and Wi-Fi the rest. Measured on an ATOM U on good Wi-Fi (-49 dBm), pings then stopped for
@@ -114,6 +115,9 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
   controller, 497 inputs reached the PC rather than 261, with 9 gaps over 40 ms rather than 47.
   Not tried with Classic controllers (PlayStation, Switch) or several devices at once.
   `esp_coex_preference_set` does nothing in ESP-IDF 5.5.
+- **Built for speed.** From firmware 0.14.6 Wi-Fi's task runs on the second core, away from Bluetooth
+  and the run loop, the code is optimised for speed, and Wi-Fi's busiest code runs from fast
+  memory (IRAM; about 5 KB of it is left). An Xbox controller's typical delay went from 10 to 4 ms.
 - **Choosing an access point.** From firmware 0.14.1 the ESP32 looks on every channel and joins
   the strongest access point of its network. Before, it joined the first one it found, however
   weak. It chooses when it joins: after moving a node, unplug it and plug it back in. The Network

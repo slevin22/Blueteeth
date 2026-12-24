@@ -17,6 +17,7 @@
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
 #include "hid_kind.h"
+#include "discovery.h"
 #include "hid_le.h"
 #include "identity.h"
 #if BLUETEETH_LIGHT_HW
@@ -284,8 +285,15 @@ static bool tunnel_node_is_state(const tunnel_node_device_t *device, uint8_t rep
            device->ids.vendor_id != VALVE && !answer;
 }
 
-// Lighter Bluetooth scanning while a device here plays over Wi-Fi: the two
-// share an antenna.
+// Input flowing: at least this many reports in a second, and until this many
+// seconds without. A controller at rest sends one or two.
+enum { TUNNEL_NODE_FLOW_REPORTS = 10, TUNNEL_NODE_FLOW_S = 5 };
+static uint32_t tunnel_node_flow_reports; // since the last look
+static uint8_t  tunnel_node_flow_left;    // seconds it still counts as flowing
+
+// Less Bluetooth scanning while a device here is used over Wi-Fi: the two
+// share an antenna. Least while input flows, but not while a device is
+// looked for or paired, which needs the scan.
 static void tunnel_node_share_antenna(void)
 {
     bool any = false;
@@ -293,7 +301,9 @@ static void tunnel_node_share_antenna(void)
         any = any || tunnel_node_devices[i].used;
     }
     bool playing = any && net_link_ready();
-    hid_le_scan_lightly(playing);
+    bool looking = discovery_active() || pairing_busy() || pairing_button_busy();
+    bool rare    = tunnel_node_flow_left > 0 && !looking;
+    hid_le_scan_at(!playing ? HID_LE_SCAN_FULL : rare ? HID_LE_SCAN_RARE : HID_LE_SCAN_LIGHT);
 #if BLUETEETH_ESP32
     wifi_timed_sharing(!playing);
 #endif
@@ -427,6 +437,15 @@ static bool                                  tunnel_node_rssi_started;
 
 static void tunnel_node_rssi_tick(btstack_timer_source_t *timer)
 {
+#if BLUETEETH_WIFI
+    if (tunnel_node_flow_reports >= TUNNEL_NODE_FLOW_REPORTS) {
+        tunnel_node_flow_left = TUNNEL_NODE_FLOW_S;
+    } else if (tunnel_node_flow_left > 0) {
+        tunnel_node_flow_left--;
+    }
+    tunnel_node_flow_reports = 0;
+    tunnel_node_share_antenna();
+#endif
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         tunnel_node_device_t *device = &tunnel_node_devices[i];
         if (!device->used) {
@@ -1152,6 +1171,7 @@ void tunnel_node_device_report(uint8_t transport, uint16_t id, const uint8_t *re
         return;
     }
 #if BLUETEETH_WIFI
+    tunnel_node_flow_reports++;
     const tunnel_node_device_t *device = &tunnel_node_devices[dev];
     if (device->batched && net_link_input((uint8_t)dev, device->generation,
                                           tunnel_node_is_state(device, report[0]), arrived, report,

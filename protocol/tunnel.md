@@ -1476,6 +1476,8 @@ the PC, and an ESP32 node. The CYW43439's driver sends everything at normal prio
 leaves the mark off.
 
 **The antenna.** A Pico node scans for Bluetooth devices all the time, on the antenna it also has Wi-Fi
-on. While a device on it plays over Wi-Fi it scans 30 ms of every 100, as an ESP32 always does.
+on. While a device on it is connected over Wi-Fi it scans 30 ms of every 100, as an ESP32 always does.
+From firmware 0.14.6, while input flows (10 reports a second or more, and 5 s after) both scan only
+20 ms of every second, unless a device is being looked for or paired (`docs/wifi-latency.md` §5).
 
 Vectors: `protocol/input-vectors.txt`, checked by the service's and the firmware's tests.

@@ -64,3 +64,22 @@ A PC on a network cable isn't held up by scans. Otherwise turn on Network → "H
 playing" (docs/wifi-quiet.md, also what Moonlight does), and keep the desktop's list of networks closed
 while playing: opening it scans.
 Blueteeth does not smooth or predict input: the held inputs are delivered as they arrive.
+
+## 5. What the node's own scanning costs
+
+A node keeps scanning for Bluetooth devices that wake, on the antenna its Wi-Fi uses. Measured on a
+Pimoroni Pico Plus 2 W at -50 dBm with an Xbox controller in use (about 110 reports a second, 4.7 s
+each, two runs of each on 2026-12-23):
+
+| Scanning | Gaps over 40 ms at the PC | Worst | Typical ping | Slowest 1% of pings |
+|---|---|---|---|---|
+| 30 ms of every 100 | 3.9 and 2.0 a second | 168 ms | 35 and 20 ms | 344 and 159 ms |
+| 20 ms of every 130 | 2.2 and 1.9 | 109 ms | 15 and 10 ms | 96 and 113 ms |
+| none | 0.7 and 0.7 | 98 ms | 8 and 7 ms | 67 and 69 ms |
+
+The controller's own reports reached the node evenly throughout. So from firmware 0.14.6 a node scans
+20 ms of every second while input flows from one of its devices over Wi-Fi: at least 10 reports in a
+second, and for 5 s after. The cost: another **LE** device waking near that node meanwhile (Xbox, Switch
+2, LE mice and keyboards) is noticed later, within a few seconds if it keeps calling. Classic devices
+(PlayStation, Switch) connect by paging and aren't affected. Looking for a device or pairing one uses
+the normal scan.

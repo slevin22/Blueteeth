@@ -33,10 +33,14 @@ uint8_t hid_le_pair(uint8_t address_type, const uint8_t address[6]);
 // ERROR_CODE_COMMAND_DISALLOWED while another connection is being made.
 uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bool switch2);
 
-// Scans 30 ms of every 100 ms rather than all the time (ESP32: 20 of every
-// 130 rather than 30 of every 100): devices that wake are noticed a moment
-// later, and Wi-Fi has the antenna in between.
-void hid_le_scan_lightly(bool light);
+// How much to scan for devices that wake. The less, the later one is noticed,
+// and the more Wi-Fi has the antenna.
+typedef enum {
+    HID_LE_SCAN_FULL,  // all the time (ESP32: 30 ms of every 100)
+    HID_LE_SCAN_LIGHT, // 30 ms of every 100 (ESP32: 20 of every 130)
+    HID_LE_SCAN_RARE,  // 20 ms of every second
+} hid_le_scan_t;
+void hid_le_scan_at(hid_le_scan_t level);
 
 // Whether a connection is being made (one at a time), or one just cancelled hasn't ended yet.
 bool hid_le_busy(void);

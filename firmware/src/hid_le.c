@@ -57,6 +57,10 @@ enum {
     HID_LE_SCAN_INTERVAL_LIGHT = 160,
     HID_LE_SCAN_WINDOW_LIGHT   = HID_LE_SCAN_WINDOW,
 #endif
+    // While input flows from it: 20 ms of every second. Scanning was most of
+    // what held Wi-Fi up then (docs/wifi-latency.md).
+    HID_LE_SCAN_INTERVAL_RARE = 1600,
+    HID_LE_SCAN_WINDOW_RARE   = 32,
     HID_LE_SCAN_ACTIVE = 1, // active, so scans also get names from scan responses
     HID_LE_SCAN_FILTER = 0, // accept all advertisements
 
@@ -212,7 +216,7 @@ static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_t
     return NULL;
 }
 
-static bool hid_le_scan_light; // see hid_le_scan_lightly()
+static hid_le_scan_t hid_le_scan_level = HID_LE_SCAN_FULL; // see hid_le_scan_at()
 
 static void hid_le_hid_started(hci_con_handle_t handle);
 static void hid_le_on_connect_timeout(btstack_timer_source_t *timer);
@@ -224,10 +228,13 @@ static void hid_le_read_name(hid_le_link_t *link);
 
 static void hid_le_set_scan(void)
 {
-    gap_set_scan_params(HID_LE_SCAN_ACTIVE,
-                        hid_le_scan_light ? HID_LE_SCAN_INTERVAL_LIGHT : HID_LE_SCAN_INTERVAL,
-                        hid_le_scan_light ? HID_LE_SCAN_WINDOW_LIGHT : HID_LE_SCAN_WINDOW,
-                        HID_LE_SCAN_FILTER);
+    static const uint16_t levels[][2] = {
+        [HID_LE_SCAN_FULL]  = {HID_LE_SCAN_INTERVAL, HID_LE_SCAN_WINDOW},
+        [HID_LE_SCAN_LIGHT] = {HID_LE_SCAN_INTERVAL_LIGHT, HID_LE_SCAN_WINDOW_LIGHT},
+        [HID_LE_SCAN_RARE]  = {HID_LE_SCAN_INTERVAL_RARE, HID_LE_SCAN_WINDOW_RARE},
+    };
+    gap_set_scan_params(HID_LE_SCAN_ACTIVE, levels[hid_le_scan_level][0],
+                        levels[hid_le_scan_level][1], HID_LE_SCAN_FILTER);
 }
 
 static void hid_le_start_scan(void)
@@ -1086,10 +1093,10 @@ uint8_t hid_le_connect_device(uint8_t address_type, const uint8_t address[6], bo
                                   : "the service chose us; connecting to");
 }
 
-void hid_le_scan_lightly(bool light)
+void hid_le_scan_at(hid_le_scan_t level)
 {
-    if (light != hid_le_scan_light) {
-        hid_le_scan_light = light;
+    if (level != hid_le_scan_level) {
+        hid_le_scan_level = level;
         hid_le_set_scan(); // BTstack applies it to a scan that is running
     }
 }

@@ -11,6 +11,8 @@ CONFIG_BTDM_CTRL_HCI_MODE_VHCI=y
 CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN=7
 CONFIG_BTDM_CTRL_BLE_MAX_CONN=9
 CONFIG_BTDM_CTRL_PINNED_TO_CORE_0=y
+# Wi-Fi on the other core than Bluetooth and the run loop.
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_1=y
 
 # Wi-Fi and Bluetooth share the radio (software coexistence).
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
@@ -53,10 +55,10 @@ CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED=y
 CONFIG_MBEDTLS_ECDSA_C=y
 CONFIG_MBEDTLS_ECDH_C=y
 
-# Wi-Fi plus Classic and LE overflow the ESP32's IRAM: keep these in flash
-# (the ESP32 test, docs/esp32.md).
-CONFIG_ESP_WIFI_IRAM_OPT=n
-CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+# Wi-Fi's busiest code runs from IRAM. With it about 5 KB is left, and lwIP's or
+# FreeRTOS's overflow it: those stay in flash (docs/esp32.md).
+CONFIG_ESP_WIFI_IRAM_OPT=y
+CONFIG_ESP_WIFI_RX_IRAM_OPT=y
 CONFIG_LWIP_IRAM_OPTIMIZATION=n
 CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
 CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
@@ -70,8 +72,8 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 
 # RAM: ESP-IDF's assertion messages sit in RAM; silent asserts still stop the
-# node (and the watchdog restarts it). Size-optimised code fits IRAM better.
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# node (and the watchdog restarts it).
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
 CONFIG_HAL_ASSERTION_SILENT=y
 
