@@ -150,4 +150,7 @@ On the PC that holds the private key (made by `blueteeth-service --make-signing-
 3. Upload the manifest *and those same files, under those names,* to one folder at the Update address
    (for GitHub: attach them all to the release, the manifest as `release-manifest.json`).
 
+Before signing, compare every installer's size and SHA-256 with the built one: a package copied while
+it was still being written got signed and published once (0.8.0's `.deb`, replaced within minutes).
+
 A manifest edited after signing fails the check, and so does an installer built again; sign again.
