@@ -467,6 +467,27 @@ changes it has seen; deleted markers keep items deleted; unknown items survive a
   answer shown. Still here: pairing (it scans on the local nodes), and flashing over USB (the
   board is on the PC it's plugged into).
 - Updates: any server signs with its own slot's signing key.
+
+### Upgrading every server
+
+**Check now and upgrade all servers** (Settings → General, of any server; built 2026-12-24) upgrades
+Blueteeth itself on every server **and client**, one at a time (`service/src/upgrade/fleet.rs`):
+
+- **Each does its own work.** The server whose window it is only passes on `POST /api/v1/upgrade`,
+  which carries nothing; each checks, downloads and verifies from its own Update address
+  ([releases.md](releases.md)). A server or client takes it only from a server of the cluster it is in,
+  never from a client. Passing on `/api/v1/upgrade/all` is refused.
+- **The order**: the other servers by name, then the clients by name, then the server whose window it
+  is. Servers go first so that clients never run ahead of what manages them; the last one runs the
+  job, and its own restart ends it. Each is waited for until it is back and says it is done
+  (`upgrade` in the status every member sends): at most 10 minutes out of reach and an hour in all.
+- **It stops at the first that fails**, and says which and why. Those after it stay as they are.
+- **Skipped, and named**: one that is offline, one on a version from before this (0.7.0 and older:
+  upgrade it by hand once), and one that can't upgrade itself.
+- An offline one is **not** upgraded later by itself: it would restart, and drop controllers, at a
+  moment nobody chose. Press the button again when it is on.
+- Different versions run side by side for those minutes, as when upgrading by hand.
+- A paused server's links still carry it, so it is upgraded too and stays paused.
 - Player numbers stay per server (each runs its own slot table).
 - **Quick switching** ([quick-switching.md](quick-switching.md)): buttons on a device that move it, or a
   group, to the next PC. Shared like the other settings; a client asks a server to make the change.
@@ -554,6 +575,8 @@ A client is a PC that plays devices and can hold nodes, without managing anythin
   on Network. The service refuses every other change from the window (`client_may_ask`:
   looking, joining, leaving and signing out), from this PC or another device.
 - **Home Assistant:** a client connects to the broker only while no server is online.
+- **Upgrading Blueteeth on it** is asked for from a server's window ("Upgrading every server"): its
+  own window has no button and refuses the request, as every change. It stays a client.
 - **Trust:** the role is the client's own word. It keeps a well-behaved client from changing
   the cluster by mistake; it is no defence against a PC that was let join and then lies (only
   the join code is). A removed client is refused like a removed server.
@@ -587,10 +610,10 @@ A read of the whole (links, slots, sharing, joining, passed-on requests). Fixed:
   holder sends its status just before asking).
 - A disabled slot's rule works out the signing fingerprint from `signing` itself; stamps more
   than a day ahead of the local clock are refused; the clock can't overflow.
-- Passed-on requests: only the node, device and adapter actions a window passes on (403 otherwise), at
+- Passed-on requests: only the node, device and adapter actions a window passes on, and upgrading (403 otherwise), at
   most 4 at once. Those about a server's own adapters (`/api/v1/adapters`, asked for as
   `/api/v1/computers/<id>/adapters`, from 0.6.1) only from a server of the cluster, never a client:
-  using one can install a driver. Phones can't ask for them on any server. `rotate` from another server at most once per 10 minutes.
+  using one can install a driver. `/api/v1/upgrade` likewise, as it replaces the program. Phones can't ask for them on any server. `rotate` from another server at most once per 10 minutes.
 - Never shared: `advanced/firmware_file` and `mqtt/ca_file` (paths another server could
   point at its own image or certificate authority). A node's home must be a current member.
 

@@ -138,6 +138,20 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   tray". The uninstaller stops both programs, removes the `Run` value and the program folder;
   settings and keys in `%ProgramData%\Blueteeth` stay (as with the Linux packages), and the
   uninstaller says where they are. It runs `--uninstall-service` first.
+- **Upgrading from the window** (`docs/releases.md`; `service/src/upgrade/system.rs`): the service,
+  LocalSystem, downloads the setup into `%ProgramData%\Blueteeth\upgrade`, which only it and
+  administrators can enter, keeps the file from being changed while it checks it once more, and
+  starts it with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCANCEL /NORESTARTAPPLICATIONS
+  /SELFUPGRADE=1 /LOG=%ProgramData%\Blueteeth\upgrade-setup.log`. The setup goes on when it stops the
+  service that started it. The folder is emptied ten minutes after the next start.
+  - `/SELFUPGRADE=1` leaves out what needs somebody at the PC, or belongs to them: the start-up task
+    (HKCU would be SYSTEM's), and installing or updating usbip-win2 (USB devices would drop, and it
+    wants Windows restarted). The role comes from the role file, as in any silent setup.
+  - **The tray** isn't ended, as SYSTEM can't start it again in anybody's session. Its running
+    program is renamed to `blueteeth-tray.old-<time>.exe`; within a few seconds the tray sees that a
+    new one took its place, starts it as its own user and ends (`tray/src/renewal.rs`). Later setups
+    and the uninstaller delete the renamed ones. Linux trays do the same after a package upgrade.
+  - If the setup fails after stopping the service, it puts the tray back and starts the service.
 - **Icons**: none yet (Windows' default); a `.ico` from the brand mark is for the branding session.
 - **Signing (later, not now)**: sign `blueteeth-service.exe`, `blueteeth-tray.exe` and the setup with
   `signtool` through Inno Setup's `SignTool=` directive (it signs the uninstaller too), with an
@@ -207,6 +221,7 @@ and the distribution's own tools compute the library dependencies.
 | `blueteeth-usbip@.service`, `blueteeth-usbip` | `/usr/lib/systemd/system/`, `/usr/libexec/blueteeth/` | attaching as root (below) |
 | `50-blueteeth-usbip.rules` | `/usr/share/polkit-1/rules.d/` | lets the `blueteeth` user (and the active local user, for a run of the service as themselves) start/stop that unit only |
 | `blueteeth-wifi-quiet@.service`, `blueteeth-wifi-quiet`, `50-blueteeth-wifi-quiet.rules` | as the attach helper's | holding off Wi-Fi scans while playing (docs/wifi-quiet.md) |
+| `blueteeth-upgrade.service`, `50-blueteeth-upgrade.rules` | `/usr/lib/systemd/system/`, `/usr/share/polkit-1/rules.d/` | installing a new version when asked in the window (below) |
 | `modules-load.conf` | `/usr/lib/modules-load.d/blueteeth.conf` | loads `vhci-hcd` at boot |
 | `70-blueteeth.rules` | `/usr/lib/udev/rules.d/` | the nodes (1209:0002) to the `blueteeth` group, plus `uaccess` on them and on USB-serial ports with an FTDI, CP210x, CH34x or Espressif chip (ESP32 nodes), for a run of the service as the person at the computer; and the supported Bluetooth adapters to the `blueteeth` group |
 | `software-node/` | `/usr/libexec/blueteeth/` | a PC's own adapter as a node (above) |
@@ -278,6 +293,31 @@ template unit plus a polkit rule** (no setuid helper, no sudoers):
 - The service (`blueteeth::linux_attach`) runs `systemctl start --no-ask-password …` on its attach
   thread and `stop` to detach; at start it stops any left from an earlier run.
 
+### Upgrading from the window
+
+The service has no privileges (`NoNewPrivileges`, `ProtectSystem=strict`), and installing a package
+takes root. **As with attaching: a fixed unit that runs as root, and a narrow polkit rule.**
+
+- The service leaves the release's manifest and the package in `/var/lib/blueteeth/upgrade` and runs
+  `systemctl start blueteeth-upgrade.service`. The rule allows exactly that: the `blueteeth` user,
+  that unit, `start`. Not somebody signed in, not `stop`, and nothing can be passed along.
+- The unit runs `blueteeth-service --install-upgrade` as root, which **believes nothing the service
+  says**, as the service may have been broken into:
+  - it reads the two files through a process of the `blueteeth` user, so a link planted there reaches
+    nothing that user couldn't read, and copies them into `/var/cache/blueteeth-upgrade`, which only
+    root can enter. Everything after is about that copy, so it can't be swapped once checked;
+  - both signatures must be by the key built in, or by the administrator's
+    `/etc/blueteeth/release-key.pub` (`docs/releases.md`), never by a key in the service's folder;
+  - the version must be newer than the installed package's and its own; size and SHA-256 must be the
+    signed ones; and the package must say it is `blueteeth`, that version, for this kind of PC;
+  - then it installs: `rpm -U` when nothing else is needed, else `dnf install`; or `apt-get install`
+    (keeping changed configuration files). These check no signature of their own: the packages have
+    none, and the release's covers their bytes.
+- The package's own scripts restart the service (`try-restart`), as by hand. How it went is in
+  `/run/blueteeth-upgrade/result.json`, which only root writes, and in
+  `journalctl -u blueteeth-upgrade`.
+- What a broken service can still do with this: have a genuine, newer, signed Blueteeth installed.
+
 To check on real hardware (not possible in containers): that polkit treats the user service as
 the active session's (polkit falls back to the user's graphical session for processes outside a
 session); otherwise add the user's service to the session or widen the rule to the user's own
@@ -298,16 +338,15 @@ installed (else `xdg-open`), notifications use `notify-send`, start at sign-in i
 2. In WSL (or any Linux with podman or docker): `packaging/test-release.sh --firmware
    <OutDir>/firmware` builds the `.deb` and `.rpm` with that firmware and runs the container tests
    (below). Packages go to `~/.cache/blueteeth/dist/linux` unless `--out` says otherwise.
-3. Sign the manifest (`docs/releases.md`) after setting its `notes_url`, and publish.
+3. Set the manifest's `notes_url`, sign it with the new build's program, naming the setup, the
+   `.rpm` and the `.deb` (`docs/releases.md`; the script prints the command), and publish them together.
 
-The update check (`docs/releases.md`) only says that a version exists; the manifest's
-`service_sha256` is the Windows `blueteeth-service.exe` (the script fills it in). The Linux packages
-are updated by downloading the new package; when the manifest grows per-platform hashes, the
-release script is the place that computes them.
+Servers upgrade themselves to it when asked in the window ([releases.md](releases.md)), so the
+manifest has to name every installer, signed, and be published with those very files.
 
 ## Container tests
 
-`packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi]`, one
+`packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi,upgrade]`, one
 command, under WSL (Fedora with podman) or any Linux. Cargo's downloads and build output are kept
 in volumes (`blueteeth-cargo-*`, `blueteeth-target-*`), so later runs are quick. It builds from a copy of
 the working tree (`service`, `tray`, `packaging`, `protocol`, `firmware/signing`, the brand mark and
@@ -331,5 +370,15 @@ packaging/test-release.sh'`.
   comes back to the fake node as an output report; it moves to den; removing den sends it back to
   main; the pad leaving is seen on main.
 
-What containers can't test: attaching (`vhci-hcd`), polkit and udev at run time, the tray's icon,
+- **upgrade** (`containers/upgrade/`): builds the packages a second time one version higher, and
+  installs the older ones in containers with systemd and polkit running: servers on Fedora and Debian,
+  a client on Ubuntu, and a server that is switched off. An HTTPS server with a CA of its own is the
+  Update address, and a made-up key in `/etc/blueteeth/release-key.pub` signs. On Fedora and Debian:
+  a file with a wrong hash, an edited manifest, another key, a manifest without installers, none at
+  all, the same version, an older one and a mislabelled package are refused, by the service and,
+  started past it as the service's user, by the root part, which also refuses a link to
+  `/etc/shadow` and a signature by the service's own key; and nobody else may start the unit. Then one press on one
+  server upgrades the others, the client and itself in turn, and names the one that was off.
+
+What containers can't test: SELinux during an upgrade, the Windows setup, attaching (`vhci-hcd`), polkit for a signed-in user, udev at run time, the tray's icon,
 real nodes. Those are hardware tests.
