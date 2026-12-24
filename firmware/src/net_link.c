@@ -58,9 +58,10 @@ enum {
     NET_CHECK_MS      = 1000,
     NET_RETRY_MS      = 3000, // wait between connection attempts
     NET_HANDSHAKE_MS  = 5000, // give up on a connection that doesn't finish
-    // A connected link with no record from the service this long is dead
-    // (it PINGs every 200 ms): a half-open TCP connection, the PC asleep or
-    // moved, is closed, so the node reconnects and listens to beacons.
+    // A connected link with nothing from the service this long, confirmations
+    // of input included, is dead (it PINGs every 200 ms): a half-open TCP
+    // connection, the PC asleep or moved, is closed, so the node reconnects
+    // and listens to beacons.
     NET_SILENCE_MS    = 5000,
     // Link version 3 (key slots, firmware 0.12.0; version 2's forward
     // secrecy). Never lower: a node that fell back would let a man in the
@@ -757,6 +758,7 @@ static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
         return;
     }
     net_input->rx_counter = counter + 1;
+    net_record_ms         = net_now_ms(); // the service is there, though the link may wait
     input_road_t before   = net_input->queue.road;
     input_queue_confirmed(&net_input->queue,
                           (uint32_t)number[0] | ((uint32_t)number[1] << 8) |

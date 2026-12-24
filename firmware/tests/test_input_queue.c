@@ -183,7 +183,7 @@ static void test_blocked_udp_is_left_alone_for_longer_and_longer(void)
         }
         CHECK(queue.road == INPUT_ROAD_LINK);
     }
-    CHECK(probes >= 9 && probes <= 21); // 3 at a time: 0, 5, 15, 35, 75, 135, 195 s
+    CHECK(probes >= 9 && probes <= 24); // 3 at a time: 0, 2, 6, 14, 30, 62, 122, 182 s
     CHECK(gap <= 61000);
 }
 
@@ -194,19 +194,88 @@ static void test_udp_going_quiet_moves_everything_to_the_link(void)
     step(true, 100);
     add(0, false, "b", 110);
     step(true, 110);
-    for (uint32_t now = 120; now < 350; now += 10) {
+    for (uint32_t now = 120; now < 1600; now += 10) {
         input_queue_check(&queue, now);
         CHECK(queue.road == INPUT_ROAD_UDP);
         CHECK(step(true, now) != INPUT_SEND_LINK);
     }
-    input_queue_check(&queue, 350);
+    input_queue_check(&queue, 1600);
     CHECK(queue.road == INPUT_ROAD_LINK);
-    CHECK(step(true, 350) == INPUT_SEND_LINK && strcmp(reports(), "a,b") == 0);
+    CHECK(step(true, 1600) == INPUT_SEND_LINK && strcmp(reports(), "a,b") == 0);
     CHECK(queue.used == 0);
     // Quiet with nothing owed is only a device at rest.
-    start_on_udp(1000);
+    start_on_udp(2000);
     input_queue_check(&queue, 900000);
     CHECK(queue.road == INPUT_ROAD_UDP);
+}
+
+static void test_unanswered_datagrams_hold_new_ones_back(void)
+{
+    start_on_udp(0);
+    uint32_t now  = 100;
+    int      sent = 0;
+    for (; now < 1100; now++) { // a report every 8 ms, no answers
+        if (now % 8 == 0) {
+            add(0, true, "state", now);
+        }
+        sent += step(true, now) == INPUT_SEND_UDP;
+    }
+    CHECK(sent >= 15 && sent <= 25); // 6, then every 20, 40 and 80 ms: not 125
+    // An answer, and what waited goes at once.
+    add(0, true, "newest", now);
+    CHECK(step(true, now) == INPUT_SEND_NOTHING);
+    CHECK(input_queue_due(&queue, now) > 0);
+    input_queue_confirmed(&queue, queue.flying[INPUT_FLYING_MOST - 1].last, now);
+    CHECK(input_queue_due(&queue, now) == 0);
+    CHECK(step(true, now) == INPUT_SEND_UDP);
+    CHECK(strstr(reports(), "newest") != NULL);
+}
+
+// A radio that carries 25 bytes a millisecond stops for 400 ms with a
+// controller playing: once it's back, input must catch up soon, rather than
+// each datagram's size keep the queue full, letting go of reports for good.
+static void test_a_slow_radio_catches_up_after_a_stop(void)
+{
+    enum { BYTES_A_MS = 25, WAITING_MOST = 16, STOP = 5000, STOPPED = 400, LENGTH = 10000 };
+    static struct {
+        uint32_t last;
+        size_t   length;
+    } radio[WAITING_MOST];
+    int      waiting = 0, credit = 0;
+    uint32_t answer = 0, answer_at = 0, let_go = 0, full_until = 0;
+    start_on_udp(0);
+    for (uint32_t now = 1; now < LENGTH; now++) {
+        if (now % 8 == 0) {
+            add(0, true, "a controller's state", now);
+        }
+        input_queue_check(&queue, now);
+        CHECK(queue.road == INPUT_ROAD_UDP);
+        while (step(true, now) == INPUT_SEND_UDP) {
+            if (waiting < WAITING_MOST) { // else there's no room: it's lost
+                radio[waiting].last     = u32_at(batch);
+                radio[waiting++].length = batch_length + 60;
+            }
+        }
+        bool stopped = now >= STOP && now < STOP + STOPPED;
+        credit       = stopped || waiting == 0 ? 0 : credit + BYTES_A_MS;
+        if (waiting > 0 && credit >= (int)radio[0].length) {
+            credit -= (int)radio[0].length;
+            answer    = radio[0].last;
+            answer_at = now + 5;
+            waiting--;
+            memmove(&radio[0], &radio[1], (size_t)waiting * sizeof radio[0]);
+        }
+        if (answer_at == now) {
+            input_queue_confirmed(&queue, answer, now);
+        }
+        if (queue.let_go != let_go) {
+            let_go     = queue.let_go;
+            full_until = now;
+        }
+    }
+    printf("  letting go of reports until %d ms after the stop\n",
+           (int)full_until - STOP - STOPPED);
+    CHECK(full_until < STOP + STOPPED + 500);
 }
 
 static void test_a_full_queue_keeps_the_newest_state_and_every_movement(void)
@@ -309,7 +378,7 @@ static void run(network_t net, unsigned seed)
     memset(flying, 0, sizeof flying);
     input_queue_init(&queue, true, 0);
     uint32_t done = 0, link_order = 0, link_next = 0, link_busy = 0;
-    int      made = 0, got = 0, wrong = 0, worst = 0;
+    int      made = 0, got = 0, wrong = 0, missing = 0, worst = 0;
     enum { LENGTH = 30000 };
     static uint32_t made_at[LENGTH];
     for (uint32_t now = 0; now < LENGTH + 5000; now++) {
@@ -360,7 +429,8 @@ static void run(network_t net, unsigned seed)
                 size_t   length = p->bytes[at + 8] | ((size_t)p->bytes[at + 9] << 8);
                 if ((int32_t)(number - done) > 0) {
                     int id = p->bytes[at + 10] | (p->bytes[at + 11] << 8);
-                    wrong += id != got;
+                    wrong += id < got;
+                    missing += id - got;
                     got  = id + 1;
                     done = number;
                     int late = (int)(now - made_at[id]);
@@ -379,12 +449,17 @@ static void run(network_t net, unsigned seed)
             }
         }
     }
-    printf("  loss %d%%, delay to %d ms%s%s: %d of %d, worst %d ms, %lu changes of road\n", net.loss,
+    printf("  loss %d%%, delay to %d ms%s%s: %d of %d, %d missing, worst %d ms, %lu changes of road\n", net.loss,
            net.delay, net.stall > 0 ? ", link stalls" : "", net.blocked ? ", UDP blocked a while" : "",
-           got, made, worst, (unsigned long)queue.moves);
+           got, made, missing, worst, (unsigned long)queue.moves);
     CHECK(got == made);
-    CHECK(wrong == 0); // each once, in order, none missing
-    CHECK(queue.let_go == 0);
+    CHECK(wrong == 0); // each once, in order
+    // One let go of may have arrived, with its confirmation lost.
+    CHECK(missing <= (int)queue.let_go);
+    // None is let go of, except when nothing is confirmed for longer than the
+    // 0.7 s of this mouse there is room for: UDP that worked is blocked (until
+    // that is noticed), or five in six datagrams go without an answer.
+    CHECK(missing <= (net.blocked ? 150 : net.loss >= 60 && net.loss < 100 ? 60 : 0));
 }
 
 static void test_every_report_arrives_once_and_in_order(void)
@@ -413,6 +488,8 @@ int main(void)
     RUN_TEST(test_udp_repeats_what_isnt_confirmed);
     RUN_TEST(test_blocked_udp_is_left_alone_for_longer_and_longer);
     RUN_TEST(test_udp_going_quiet_moves_everything_to_the_link);
+    RUN_TEST(test_unanswered_datagrams_hold_new_ones_back);
+    RUN_TEST(test_a_slow_radio_catches_up_after_a_stop);
     RUN_TEST(test_a_full_queue_keeps_the_newest_state_and_every_movement);
     RUN_TEST(test_a_report_with_another_id_or_length_replaces_nothing);
     RUN_TEST(test_every_report_arrives_once_and_in_order);

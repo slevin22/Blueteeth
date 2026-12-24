@@ -1448,9 +1448,19 @@ The service confirms a batch at once if its last confirmation is 10 ms old, else
 **Which road.** The node starts on the link and sends an empty batch by UDP (`last` is what has been
 confirmed, so it lets go of nothing), three times 100 ms apart. When a confirmation comes back it
 keeps what it sends on the link until that is confirmed, and once everything sent before then is, it
-moves to UDP. If nothing is confirmed for 250 ms while something is owed, it goes back to the link
-with every report that wasn't, and tries UDP again after 5 s, then 10, 20, 40 and every 60. Numbers
-make it safe: a report that comes both ways counts once.
+moves to UDP. If nothing is confirmed for 1.5 s while something is owed, it goes back to the link
+with every report that wasn't, and tries UDP again after 2 s, then 4, 8, 16, 32 and every 60. Numbers
+make it safe: a report that comes both ways counts once. (Firmware 0.14.0 went back after 250 ms and
+waited 5 s at first. A weak network is often quiet for that long, and TCP, whose waits double with
+each loss, then held input up for seconds.)
+
+**When the network can't keep up.** From firmware 0.14.1, with 6 datagrams or 1300 bytes of reports
+on their way and not confirmed, new reports wait for a confirmation or the next sending again (20 ms,
+then 40, then 80). Each datagram holds all that is owed, so sending one for every report would fill a
+slow radio with ever larger datagrams and never catch up.
+
+**Still there.** A confirmation counts as word from the service for the 5 s after which a silent link
+is closed (§8; from firmware 0.14.1), as a datagram does for the service.
 
 **When Wi-Fi stalls.** The node keeps at most 1300 bytes of reports, so all of them fit in one
 datagram. When there's no room, the oldest report that a later one replaces gives way: from the same

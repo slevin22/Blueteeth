@@ -24,11 +24,19 @@ enum {
     AGAIN_FIRST_MS  = 20, // a datagram not confirmed is sent again after this
     AGAIN_MOST_MS   = 80, // ...then after twice as long, up to this
     QUIET_MS        = 250, // nothing confirmed for this long: UDP doesn't get through
+    // ...once it has: longer, since a weak network goes quiet for a moment.
+    // The link would be no better then, and far slower to recover.
+    QUIET_UDP_MS    = 1500,
+    // With more than this on its way, or INPUT_FLYING_MOST datagrams, the
+    // network can't keep up. New reports then wait for an answer or the next
+    // sending again: each datagram carries all that is owed, and more of them
+    // would only fill a slow radio, which would then never catch up.
+    FLYING_BYTES    = INPUT_QUEUE_SIZE,
     PROBE_GAP_MS    = 100,
     PROBES          = 3,
-    RETRY_FIRST_MS  = 5000, // UDP didn't work: try again after this
+    RETRY_FIRST_MS  = 2000, // UDP didn't work: try again after this
     RETRY_MOST_MS   = 60000,
-    SETTLED_MS      = 60000, // UDP that lasted this long works: start afresh
+    SETTLED_MS      = 10000, // UDP that lasted this long works: start afresh
 };
 
 // The queue keeps more of a report than a batch carries, so a whole queue
@@ -119,6 +127,7 @@ static void take_road(input_queue_t *queue, input_road_t road, uint32_t now_ms)
 {
     queue->road    = road;
     queue->road_ms = now_ms;
+    queue->flights = 0;
     queue->moves++;
 }
 
@@ -138,6 +147,24 @@ static void back_to_link(input_queue_t *queue, uint32_t now_ms)
     queue->probes   = PROBES;
     queue->probe_ms = now_ms + queue->retry_ms;
     queue->retry_ms = queue->retry_ms * 2 > RETRY_MOST_MS ? RETRY_MOST_MS : queue->retry_ms * 2;
+}
+
+// Whether a report that hasn't gone by UDP may go at once.
+static bool new_may_go(const input_queue_t *queue)
+{
+    size_t bytes = 0;
+    for (int i = 0; i < queue->flights; i++) {
+        bytes += queue->flying[i].length;
+    }
+    return queue->last != queue->written && queue->flights < INPUT_FLYING_MOST &&
+           (queue->flights == 0 || bytes + queue->used <= FLYING_BYTES);
+}
+
+// Forgets the `count` oldest datagrams on their way.
+static void landed(input_queue_t *queue, int count)
+{
+    queue->flights = (uint8_t)(queue->flights - count);
+    memmove(queue->flying, &queue->flying[count], queue->flights * sizeof queue->flying[0]);
 }
 
 static bool probing(const input_queue_t *queue)
@@ -205,7 +232,7 @@ input_send_t input_queue_next(const input_queue_t *queue, bool link_free, uint32
     input_send_t send = INPUT_SEND_NOTHING;
     if (queue->road == INPUT_ROAD_UDP) {
         bool again = queue->used > 0 && now_ms - queue->sent_ms >= queue->again_ms;
-        send       = queue->last != queue->written || again ? INPUT_SEND_UDP : INPUT_SEND_NOTHING;
+        send       = new_may_go(queue) || again ? INPUT_SEND_UDP : INPUT_SEND_NOTHING;
     } else if (queue->last != queue->written && link_free) {
         send = INPUT_SEND_LINK;
     } else if (probing(queue) && (int32_t)(now_ms - queue->probe_ms) >= 0) {
@@ -253,12 +280,17 @@ void input_queue_sent(input_queue_t *queue, input_send_t send, uint32_t now_ms)
             remove_up_to(queue, queue->written); // TCP sees to them
         }
     } else if (send == INPUT_SEND_UDP && queue->road == INPUT_ROAD_UDP) {
-        if (queue->last == queue->written) { // sent again
+        if (!new_may_go(queue)) { // sent again
             queue->again_ms =
                 queue->again_ms * 2 > AGAIN_MOST_MS ? AGAIN_MOST_MS : queue->again_ms * 2;
         }
         queue->written = queue->last;
         queue->sent_ms = now_ms;
+        if (queue->flights == INPUT_FLYING_MOST) {
+            landed(queue, 1);
+        }
+        queue->flying[queue->flights].last     = queue->last;
+        queue->flying[queue->flights++].length = (uint16_t)queue->used;
     } else if (send == INPUT_SEND_UDP) {
         if (queue->road == INPUT_ROAD_BOTH) {
             queue->probe_ms = now_ms + AGAIN_FIRST_MS;
@@ -278,7 +310,16 @@ void input_queue_confirmed(input_queue_t *queue, uint32_t number, uint32_t now_m
     queue->heard_ms = now_ms;
     if (after(number, queue->confirmed)) {
         queue->confirmed = number;
-        queue->again_ms  = AGAIN_FIRST_MS;
+        int count = 0;
+        while (count < queue->flights && !after(queue->flying[count].last, number)) {
+            count++;
+        }
+        landed(queue, count);
+        // While more is on its way it goes on waiting as long as it did: a
+        // slow radio would else be sent copies faster than it carries them.
+        if (queue->flights == 0) {
+            queue->again_ms = AGAIN_FIRST_MS;
+        }
     }
     if (queue->road == INPUT_ROAD_LINK) {
         if (!probing(queue)) {
@@ -300,9 +341,10 @@ void input_queue_confirmed(input_queue_t *queue, uint32_t number, uint32_t now_m
 
 void input_queue_check(input_queue_t *queue, uint32_t now_ms)
 {
-    bool owed = queue->road == INPUT_ROAD_BOTH ||
-                (queue->road == INPUT_ROAD_UDP && queue->used > 0);
-    if (owed && now_ms - queue->heard_ms >= QUIET_MS) {
+    bool     owed  = queue->road == INPUT_ROAD_BOTH ||
+                     (queue->road == INPUT_ROAD_UDP && queue->used > 0);
+    uint32_t quiet = queue->road == INPUT_ROAD_UDP ? QUIET_UDP_MS : QUIET_MS;
+    if (owed && now_ms - queue->heard_ms >= quiet) {
         back_to_link(queue, now_ms);
     }
 }
@@ -314,7 +356,7 @@ uint32_t input_queue_due(const input_queue_t *queue, uint32_t now_ms)
         if (queue->used == 0) {
             return INPUT_NEVER_MS;
         }
-        at = queue->sent_ms + queue->again_ms;
+        at = new_may_go(queue) ? now_ms : queue->sent_ms + queue->again_ms;
     } else if (probing(queue)) {
         at = queue->probe_ms;
     } else {

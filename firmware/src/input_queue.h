@@ -6,8 +6,8 @@
  * A batch by UDP carries every report the service hasn't confirmed, so the
  * next one makes good a lost one at once. Over the TCP link each report goes
  * once. Reports start on the link and move to UDP once the service has
- * answered there, and go back if it stops answering; none is lost or handed
- * over twice on the way (the service knows their numbers).
+ * answered there, and go back if it stops answering; none is handed over
+ * twice on the way (the service knows their numbers).
  *
  * When Wi-Fi stalls and the queue fills, a controller's older reports give
  * way to its newer ones: its buttons and sticks as they are now matter, not
@@ -37,6 +37,8 @@ enum {
     INPUT_QUEUE_SIZE = 1300,
     INPUT_BATCH_MAX  = INPUT_BATCH_FIXED + INPUT_QUEUE_SIZE,
     INPUT_NEVER_MS   = 0x7FFFFFFF, // input_queue_due(): nothing to wait for
+    // Datagrams on their way at once, not counting what is sent again.
+    INPUT_FLYING_MOST = 6,
 };
 
 // =============================================================================
@@ -74,6 +76,13 @@ typedef struct {
     uint8_t      probes;      // tries left before leaving it
     uint32_t     let_go;      // reports given up for newer ones, in all
     uint32_t     moves;       // changes of road, in all
+    // UDP: the datagrams on their way, as far as is known, oldest first:
+    // the last number in each, and about how long it is.
+    struct {
+        uint32_t last;
+        uint16_t length;
+    } flying[INPUT_FLYING_MOST];
+    uint8_t flights;
 } input_queue_t;
 
 // =============================================================================
