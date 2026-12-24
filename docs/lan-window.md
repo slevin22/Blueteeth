@@ -31,7 +31,10 @@ the code shown on the PC". On the PC, or in a browser already signed in as an ad
 Network → "Sign in another device" shows a 6-digit code
 (`POST /api/v1/lan/code`; only that answer holds it): valid 2 minutes, single use,
 void after 5 wrong tries. Each address may try 10 codes per 10 minutes (right or wrong), then
-gets 429. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-blueteeth` = a random 256-bit id
+gets 429. From 0.6.3 a code works at every server of the cluster: a server that doesn't show the
+typed code asks the others at once (`/api/v1/lan/code-check`, over the servers' own links, never
+from a client), and the one that shows it uses it up, or counts the wrong try. The session is at
+the server the code was typed at. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-blueteeth` = a random 256-bit id
 (`Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age` 30 days). Only its SHA-256 is kept, in
 `secrets\lan-sessions.json`, with a summary of the browser ("Safari on iPhone"; never the full
 user agent), its address and last-seen time (written at most every 5 minutes). Sessions end 30

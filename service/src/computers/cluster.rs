@@ -374,7 +374,7 @@ fn status_fits(status: &Value) -> bool {
 pub type NodeOut = Arc<dyn Fn(&str, Message) + Send + Sync>;
 /// This server's nodes and devices for the others: `{"nodes": [...],
 /// "devices": [...]}`, as its window's state has them.
-pub type StatusOut = Arc<dyn Fn() -> Value + Send + Sync>;
+pub type StatusOut = Arc<dyn Fn(bool) -> Value + Send + Sync>;
 /// Runs a window request passed on from another server: (method, path,
 /// body) → (HTTP status, body).
 pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
@@ -707,7 +707,9 @@ impl Computers {
 
     /// Sends this server's nodes and devices to every connected member,
     /// every [`STATUS_EVERY`].
-    fn send_status(&self) {
+    ///
+    /// `now`: as it is this moment, not as up to a second ago.
+    fn send_status(&self, now: bool) {
         let status_out = {
             let mut cluster = lock(&self.cluster);
             let now = Instant::now();
@@ -725,7 +727,7 @@ impl Computers {
         if all.values().filter(|m| !m.removed).count() < 2 {
             return; // no cluster
         }
-        let mut status = status_out();
+        let mut status = status_out(now);
         self.remember_nodes(&status);
         let ids: Vec<String> = {
             let inner = self.inner();
@@ -931,6 +933,17 @@ impl Computers {
         members(&self.sharing.under(MEMBERS))
     }
 
+    /// The cluster's other servers (not its clients), connected or not.
+    #[must_use]
+    pub fn other_servers(&self) -> Vec<String> {
+        let own = self.own_id();
+        let members = self.members().into_values();
+        members
+            .filter(|m| !m.removed && !m.client && m.id != own)
+            .map(|m| m.id)
+            .collect()
+    }
+
     /// Member `id`, as the shared table says, unless it isn't one or was
     /// removed.
     pub(super) fn current_member(&self, id: &str) -> Option<Member> {
@@ -988,7 +1001,7 @@ impl Computers {
         if !self.sharing.started() {
             return;
         }
-        self.send_status();
+        self.send_status(false);
         self.follow_pauses();
         if self.sharing.adopting() {
             let alone = {
@@ -1251,7 +1264,7 @@ impl Computers {
             self.publish(&format!("{}{id}", pause::PREFIX), Some(change.to_value()));
         }
         lock(&self.cluster).status_sent = None;
-        self.send_status();
+        self.send_status(false);
         self.follow_pauses();
         Ok(())
     }
@@ -1909,11 +1922,12 @@ impl Computers {
                         .find(|m| !m.removed && m.id != own_id && m.slot == Some(slot));
                     if let Some(server) = server {
                         // The slot's server fills only for the node's holder:
-                        // send this server's status first, so it knows.
+                        // send this server's status first, so it knows
+                        // (the node may have come a moment ago).
                         if !status_sent {
                             status_sent = true;
                             lock(&self.cluster).status_sent = None;
-                            self.send_status();
+                            self.send_status(true);
                         }
                         let asked = self.send_to(
                             &server.id,
@@ -2257,9 +2271,11 @@ impl Computers {
         };
         let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
         let (method, path, request_body) = (text("method"), text("path"), text("body"));
-        // Changing this PC's adapters can install a driver: for the
-        // cluster's servers, not for a client linked to it.
-        if path.to_ascii_lowercase().contains("adapters")
+        // Changing this PC's adapters can install a driver, and a sign-in
+        // code makes an admin: for the cluster's servers, not for a client
+        // linked to it.
+        let asked = path.to_ascii_lowercase();
+        if (asked.contains("adapters") || asked.contains("/lan/"))
             && self.current_member(from).is_none_or(|m| m.client)
         {
             warn!("window: refused {method} {path} from {from}: not a server of the cluster");
@@ -2706,7 +2722,7 @@ mod tests {
         hub.set_cluster_io(
             Some(signing_dir),
             Arc::new(|_, _| {}),
-            Arc::new(|| json!({})),
+            Arc::new(|_| json!({})),
         );
         let own_id = hub.own_id();
         hub.sharing.start(&own_id, None, Box::new(NoStore), None);

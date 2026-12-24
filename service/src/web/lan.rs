@@ -216,6 +216,17 @@ pub enum SignInError {
     Wrong(u8),
 }
 
+/// What another server's code check found ([`Lan::check_for_another`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeCheck {
+    /// The open code: used now.
+    Right,
+    /// Not the open code; this many tries are left for it.
+    Wrong(u8),
+    /// No code is open here (or signing in is paused).
+    NoneOpen,
+}
+
 /// The listener's status, for the Network page.
 #[derive(Debug, Clone, Default)]
 pub struct Status {
@@ -423,24 +434,50 @@ impl Lan {
     ) -> Result<String, SignInError> {
         let mut inner = self.inner();
         count_try(&mut inner, ip, now)?;
-
-        let Some(code) = inner.code.as_mut().filter(|c| c.until > now) else {
-            inner.code = None;
-            return Err(failed(&mut inner, now, SignInError::NoCode));
-        };
-        let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
-        if !same(typed.as_bytes(), code.digits.as_bytes()) {
-            code.wrong += 1;
-            let left = CODE_TRIES.saturating_sub(code.wrong);
-            if left == 0 {
-                inner.code = None;
-                warn!("window: a sign-in code was void after {CODE_TRIES} wrong tries");
+        match check_code(&mut inner, typed, now) {
+            CodeCheck::Right => {}
+            CodeCheck::NoneOpen => return Err(failed(&mut inner, now, SignInError::NoCode)),
+            CodeCheck::Wrong(left) => {
+                return Err(failed(&mut inner, now, SignInError::Wrong(left)))
             }
-            return Err(failed(&mut inner, now, SignInError::Wrong(left)));
         }
-        inner.code = None;
         drop(inner);
         // The code is shown on the PC: whoever reads it there is an admin.
+        self.add_session(ip, agent, None, Role::Admin, now, wall)
+            .ok_or(SignInError::NoCode)
+    }
+
+    /// Another server of the cluster asks whether `typed`, typed at its own
+    /// sign-in page, is the code open here. The right one is used by this; a
+    /// wrong one counts as if typed here. With no code open nothing counts:
+    /// the server it was typed at has counted it.
+    #[must_use]
+    pub fn check_for_another(&self, typed: &str, now: Instant) -> CodeCheck {
+        let mut inner = self.inner();
+        if paused_s(&inner, now).is_some() {
+            return CodeCheck::NoneOpen;
+        }
+        let found = check_code(&mut inner, typed, now);
+        if let CodeCheck::Wrong(left) = found {
+            let _ = failed(&mut inner, now, SignInError::Wrong(left));
+        }
+        found
+    }
+
+    /// Signs in a device at `ip` whose code [`Lan::sign_in`] refused just
+    /// now, but which another server of the cluster took as its own: that
+    /// refusal no longer counts towards the pause.
+    ///
+    /// # Errors
+    /// [`SignInError::NoCode`] only without random numbers.
+    pub fn sign_in_with_anothers(
+        &self,
+        ip: IpAddr,
+        agent: Option<&str>,
+        now: Instant,
+        wall: SystemTime,
+    ) -> Result<String, SignInError> {
+        self.inner().failed.pop_back();
         self.add_session(ip, agent, None, Role::Admin, now, wall)
             .ok_or(SignInError::NoCode)
     }
@@ -873,6 +910,27 @@ fn count_try(inner: &mut Inner, ip: IpAddr, now: Instant) -> Result<(), SignInEr
     Ok(())
 }
 
+/// Whether `typed` is the open code. The right one is used by this; a wrong
+/// one takes a try, and the last try voids the code.
+fn check_code(inner: &mut Inner, typed: &str, now: Instant) -> CodeCheck {
+    let Some(code) = inner.code.as_mut().filter(|c| c.until > now) else {
+        inner.code = None;
+        return CodeCheck::NoneOpen;
+    };
+    let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
+    if same(typed.as_bytes(), code.digits.as_bytes()) {
+        inner.code = None;
+        return CodeCheck::Right;
+    }
+    code.wrong += 1;
+    let left = CODE_TRIES.saturating_sub(code.wrong);
+    if left == 0 {
+        inner.code = None;
+        warn!("window: a sign-in code was void after {CODE_TRIES} wrong tries");
+    }
+    CodeCheck::Wrong(left)
+}
+
 /// Seconds left of the pause, if sign-in is paused at `now`.
 fn paused_s(inner: &Inner, now: Instant) -> Option<u64> {
     let left = inner.paused_until?.saturating_duration_since(now);
@@ -1092,6 +1150,55 @@ mod tests {
             lan.sign_in(ip("10.0.0.99"), &code, None, now, wall),
             Err(SignInError::NoCode)
         );
+    }
+
+    #[test]
+    fn another_servers_check_uses_the_code_and_counts_wrong_ones() {
+        let lan = running();
+        let now = Instant::now();
+        // Nothing open: nothing counts, however often it's asked.
+        for _ in 0..2 * ALL_WRONG {
+            assert_eq!(lan.check_for_another("123456", now), CodeCheck::NoneOpen);
+        }
+        assert_eq!(lan.paused_s(now), None);
+        // The right one, once.
+        let (code, _) = lan.open_code(now).unwrap();
+        assert_eq!(lan.check_for_another(&code, now), CodeCheck::Right);
+        assert_eq!(lan.check_for_another(&code, now), CodeCheck::NoneOpen);
+        assert_eq!(lan.code_open_s(now), None);
+        // Wrong ones void it, as typed here.
+        let (code, _) = lan.open_code(now).unwrap();
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        for left in (0..CODE_TRIES).rev() {
+            assert_eq!(lan.check_for_another(wrong, now), CodeCheck::Wrong(left));
+        }
+        assert_eq!(lan.check_for_another(&code, now), CodeCheck::NoneOpen);
+        // And count towards the pause.
+        for _ in usize::from(CODE_TRIES)..ALL_WRONG {
+            if lan.code_open_s(now).is_none() {
+                lan.open_code(now).unwrap();
+            }
+            let open = lan.inner().code.as_ref().unwrap().digits.clone();
+            let wrong = if open == "000000" { "000001" } else { "000000" };
+            let _ = lan.check_for_another(wrong, now);
+        }
+        assert!(lan.paused_s(now).is_some());
+    }
+
+    #[test]
+    fn a_code_another_server_took_doesnt_count_as_a_failure() {
+        let lan = running();
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        for n in 0..2 * ALL_WRONG {
+            let from = ip(&format!("10.0.1.{n}"));
+            assert_eq!(
+                lan.sign_in(from, "123456", None, now, wall),
+                Err(SignInError::NoCode)
+            );
+            lan.sign_in_with_anothers(from, None, now, wall).unwrap();
+        }
+        assert_eq!(lan.paused_s(now), None);
     }
 
     #[test]

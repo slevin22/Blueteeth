@@ -146,11 +146,12 @@ function lanPanel(st) {
   const code = ui.lanCode && l.code_open_s ? ui.lanCode : null;
   if (ui.lanCode && !l.code_open_s) ui.lanCode = null; // used, expired or void
   const paused = l.paused_s ? Math.ceil(l.paused_s / 60) : 0;
+  const cluster = !!store.state?.computers?.cluster?.in_cluster;
   const signin = h('div', { class: 'raisedbox' },
     h('h3', { class: 'h3' }, 'Sign in another device'),
     paused ? notice('Too many wrong codes were typed on the network, so signing in is paused. New codes can be shown again in ' + paused + ' minute' + (paused === 1 ? '' : 's') + '.', 'warn')
     : code ? h('div', { class: 'stack6' },
-      h('p', { class: 'sm' }, 'On the other device, open the address above in a browser and type:'),
+      h('p', { class: 'sm' }, cluster ? 'On the other device, open the address of any server of the cluster in a browser and type:' : 'On the other device, open the address above in a browser and type:'),
       h('span', { class: 'mono strong joincode' }, code.code),
       h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmssL(l.code_open_s) + '. Five wrong tries and it stops working.'),
       h('button', { type: 'button', class: 'act self', onclick: () => cancelLanCode() }, 'Cancel code'))

@@ -49,7 +49,7 @@ use super::assets;
 use super::boards;
 use super::computers;
 use super::front::{self, Conn, Limits, Side};
-use super::lan::{self, Lan, SignInError};
+use super::lan::{self, CodeCheck, Lan, SignInError};
 use super::ldap;
 use super::logs::line_json;
 use super::oidc;
@@ -73,6 +73,13 @@ pub const DEFAULT_PORT: u16 = 47_800;
 
 /// Largest request body read.
 pub const MAX_BODY: usize = 64 * 1024;
+
+/// Asked of another server of the cluster, never by a window: is this the
+/// sign-in code you show?
+const CODE_CHECK: &str = "/api/v1/lan/code-check";
+
+/// Longest sign-in code looked at (6 digits, and spaces).
+const MAX_CODE: usize = 16;
 
 /// The header the tray and the page send the token in.
 pub const TOKEN_HEADER: &str = "X-Blueteeth-Token";
@@ -547,6 +554,11 @@ impl Window {
     /// Runs a request another server passed on (clusters): already checked
     /// there; never passed on again.
     fn forwarded(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
+        // A sign-in code typed at that server: only servers may ask
+        // (`computers::cluster`, run_forwarded), and no window can.
+        if (method, path) == ("POST", CODE_CHECK) {
+            return self.code_check(&body);
+        }
         // Only the node, device and adapter actions a window passes on:
         // another server can't use this to change anything else here.
         let pairing = matches!(
@@ -589,6 +601,66 @@ impl Window {
             Reply::Answer(answer) => (answer.status, answer.body),
             Reply::Events => (400, br#"{"error":"not here"}"#.to_vec()),
         }
+    }
+
+    /// [`CODE_CHECK`] `{"code"}` from another server: `{"right", "left"}`,
+    /// `left` null while no code is open here.
+    fn code_check(&self, body: &[u8]) -> (u16, Vec<u8>) {
+        let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        let Some(typed) = body["code"].as_str().filter(|c| c.len() <= MAX_CODE) else {
+            return (400, br#"{"error":"no code"}"#.to_vec());
+        };
+        let found = self.lan.check_for_another(typed, Instant::now());
+        let (right, left) = match found {
+            CodeCheck::Right => {
+                info!("window: the sign-in code was used at another server of the cluster");
+                (true, None)
+            }
+            CodeCheck::Wrong(left) => (false, Some(left)),
+            CodeCheck::NoneOpen => (false, None),
+        };
+        let answer = json!({ "right": right, "left": left });
+        (200, answer.to_string().into_bytes())
+    }
+
+    /// Whether `typed` is a sign-in code another server of the cluster
+    /// shows, all asked at once. That server has then used it.
+    fn code_elsewhere(&self, typed: &str) -> CodeCheck {
+        let hub = self.shared.computers();
+        let body = json!({ "code": typed }).to_string();
+        let ask = |id: &str| {
+            // A server before 0.6.3 refuses, as it does what it doesn't know.
+            let (status, answer) = hub
+                .forward_request(id, "POST", CODE_CHECK, body.as_bytes())
+                .ok()?;
+            let answer: Value = serde_json::from_slice(&answer).ok()?;
+            (status == 200).then_some(answer)
+        };
+        let answers: Vec<Value> = std::thread::scope(|scope| {
+            let asked: Vec<_> = hub
+                .other_servers()
+                .into_iter()
+                .filter_map(|id| {
+                    std::thread::Builder::new()
+                        .name("sign-in-code".into())
+                        .spawn_scoped(scope, move || ask(&id))
+                        .ok()
+                })
+                .collect();
+            asked
+                .into_iter()
+                .filter_map(|t| t.join().ok().flatten())
+                .collect()
+        });
+        if answers.iter().any(|a| a["right"] == true) {
+            return CodeCheck::Right;
+        }
+        answers
+            .iter()
+            .filter_map(|a| a["left"].as_u64())
+            .filter_map(|left| u8::try_from(left).ok())
+            .max()
+            .map_or(CodeCheck::NoneOpen, CodeCheck::Wrong)
     }
 
     /// The other server to pass `route` on to: it's about a node (or a
@@ -1433,13 +1505,27 @@ impl Window {
         let Ok(body) = serde_json::from_slice::<SignIn>(&request.body) else {
             return error(400, "send {\"code\": \"123456\"}");
         };
-        if body.code.len() > 16 {
+        if body.code.len() > MAX_CODE {
             return error(400, "The code is 6 digits");
         }
         let agent = header(&request.headers, "User-Agent");
-        let result = self
-            .lan
-            .sign_in(peer, &body.code, agent, Instant::now(), SystemTime::now());
+        let mut result =
+            self.lan
+                .sign_in(peer, &body.code, agent, Instant::now(), SystemTime::now());
+        // Not this server's: maybe one another server of the cluster shows.
+        // Counted here before asking, so the limits hold meanwhile.
+        if let Err(SignInError::NoCode | SignInError::Wrong(_)) = result {
+            match self.code_elsewhere(&body.code) {
+                CodeCheck::Right => {
+                    let (now, wall) = (Instant::now(), SystemTime::now());
+                    result = self.lan.sign_in_with_anothers(peer, agent, now, wall);
+                }
+                CodeCheck::Wrong(left) if result == Err(SignInError::NoCode) => {
+                    result = Err(SignInError::Wrong(left));
+                }
+                CodeCheck::Wrong(_) | CodeCheck::NoneOpen => {}
+            }
+        }
         match result {
             Ok(secret) => {
                 let mut answer = ok(&json!({ "signed_in": true }));
@@ -1475,7 +1561,7 @@ impl Window {
             }
             Err(SignInError::NoCode) => error(
                 403,
-                "No code is open. On the PC, open Blueteeth, then Network \u{2192} \u{201c}Sign in another device\u{201d}.",
+                "No code is open. On this PC or another server of its cluster, open Blueteeth, then Network \u{2192} \u{201c}Sign in another device\u{201d}.",
             ),
             Err(SignInError::Wrong(0)) => error(
                 403,

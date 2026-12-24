@@ -297,10 +297,14 @@ impl Shared {
                     shared.send_to_node(node, message);
                 }
             }),
-            Arc::new(move || {
-                weak_status
-                    .upgrade()
-                    .map_or_else(|| json!({}), |shared| shared.local_status())
+            Arc::new(move |now| {
+                let Some(shared) = weak_status.upgrade() else {
+                    return json!({});
+                };
+                if now {
+                    shared.state_changed();
+                }
+                shared.local_status()
             }),
         );
         self.computers

@@ -147,7 +147,7 @@ function signInPage() {
   return h('main', { class: 'main msgmain', 'data-key': 'signin' },
     h('section', { class: 'panel c-tl msg' },
       h('h1', { class: 'h1' }, 'Enter a sign-in code'),
-      h('p', { class: 'muted' }, 'In Blueteeth on the computer, or in any browser already signed in as an admin, open Network \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
+      h('p', { class: 'muted' }, 'In Blueteeth on the computer or another server of its cluster, or in any browser already signed in as an admin, open Network \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
       h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
         h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),

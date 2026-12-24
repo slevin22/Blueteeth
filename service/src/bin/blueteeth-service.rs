@@ -5338,6 +5338,46 @@ mod tests {
         // Only node actions are run for another server.
         let refused = hub(&desk).forward_request(&main_id, "PATCH", "/api/v1/settings", b"{}");
         assert_eq!(refused.map(|(status, _)| status), Ok(403));
+        // A sign-in code main shows signs a browser in at the desk, once.
+        for window in [&main_window, &desk_window] {
+            window.lan().set_status(
+                blueteeth::web::lan::Status {
+                    running: true,
+                    names: vec!["192.0.2.1".into()],
+                    ..blueteeth::web::lan::Status::default()
+                },
+                None,
+            );
+        }
+        let sign_in = |w: &http::Window, code: &str| {
+            let request = http::Incoming {
+                method: "POST".into(),
+                url: "/api/v1/lan/sign-in".into(),
+                headers: vec![
+                    ("Host".into(), "192.0.2.1:47801".into()),
+                    ("Origin".into(), "https://192.0.2.1:47801".into()),
+                ],
+                body: json!({ "code": code }).to_string().into_bytes(),
+                body_too_large: false,
+            };
+            match w.handle_lan(&request, "192.0.2.9".parse().unwrap()) {
+                http::Reply::Answer(a) => (a.status, String::from_utf8_lossy(&a.body).into_owned()),
+                http::Reply::Events => (0, String::new()),
+            }
+        };
+        let (status, shown) = ask(&main_window, "POST", "/api/v1/lan/code");
+        assert_eq!(status, 200, "{shown}");
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        let code = shown["code"].as_str().unwrap();
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        let (status, said) = sign_in(&desk_window, wrong);
+        assert!(status == 403 && said.contains("4 more tries"), "{said}");
+        assert_eq!(sign_in(&desk_window, code).0, 200, "main's code");
+        assert_eq!(desk_window.lan().sessions(SystemTime::now()).len(), 1);
+        assert!(main_window.lan().sessions(SystemTime::now()).is_empty());
+        let (status, said) = sign_in(&desk_window, code);
+        assert!(status == 403 && said.contains("No code is open"), "{said}");
+
         // Node homes: main lets the node go to the desk (connected), not to
         // itself or to no one.
         assert!(hub(&main).leaves_for_home(NODE_SERIAL, Some(desk_id.as_str())));
