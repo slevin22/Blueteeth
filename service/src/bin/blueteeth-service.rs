@@ -3435,13 +3435,26 @@ fn ensure_signing_key(shared: &Shared) {
     }
 }
 
-/// `--sign-release-manifest FILE`: signs a release manifest with this PC's
-/// release signing key, writing the signature into the file (docs/releases.md).
-fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
+/// `--sign-release-manifest FILE [INSTALLER...]`: signs a release manifest
+/// with this PC's release signing key, writing the signatures into the file
+/// (docs/releases.md). The installers named are put in it, with their sizes
+/// and hashes, in place of any it had for the same system.
+fn sign_release_manifest(
+    file: &std::path::Path,
+    installers: &[String],
+) -> Result<(), Box<dyn Error>> {
+    use blueteeth::updates::{self, Manifest};
     let dir = signing::default_dir().ok_or("no folder for the signing key")?;
     let key = signing::load_release(&dir)?;
     let text = std::fs::read_to_string(file)?;
-    let manifest = blueteeth::updates::sign_manifest(&text, &key)?;
+    // Windows PowerShell starts a file with a byte order mark.
+    let mut draft: Manifest = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    for installer in installers {
+        let path = std::path::Path::new(installer);
+        let (system, described) = updates::describe_installer(path, &draft.version)?;
+        draft.installers.insert(system, described);
+    }
+    let manifest = updates::sign_manifest(&serde_json::to_string(&draft)?, &key)?;
     let mut out = serde_json::to_string_pretty(&manifest)?;
     out.push('\n');
     std::fs::write(file, out)?;
@@ -3451,6 +3464,14 @@ fn sign_release_manifest(file: &std::path::Path) -> Result<(), Box<dyn Error>> {
         manifest.version,
         signing::fingerprint(&key.public())
     );
+    for system in [updates::WINDOWS, updates::RPM, updates::DEB] {
+        match manifest.installers.get(system) {
+            Some(i) => println!("  {system}: {} ({} bytes, {})", i.file, i.size, i.sha256),
+            None => println!(
+                "  {system}: none, so these servers can't be upgraded to it from the window"
+            ),
+        }
+    }
     Ok(())
 }
 
@@ -3483,6 +3504,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             info!("the Blueteeth service is removed");
             return Ok(());
         }
+        // Run as root by blueteeth-upgrade.service: before anything else is
+        // read (docs/packaging.md).
+        #[cfg(target_os = "linux")]
+        Some("--install-upgrade") => {
+            if std::env::args().len() != 2 {
+                return Err("usage: blueteeth-service --install-upgrade".into());
+            }
+            return blueteeth::upgrade::install::run().map_err(Into::into);
+        }
         _ => {}
     }
     // Before anything in the data folders is read or written: folders from
@@ -3491,8 +3521,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().map(String::as_str) == Some("--sign-release-manifest") {
         return match all.as_slice() {
-            [_, file] => sign_release_manifest(std::path::Path::new(file)),
-            _ => Err("usage: blueteeth-service --sign-release-manifest FILE".into()),
+            [_, file, installers @ ..] => {
+                sign_release_manifest(std::path::Path::new(file), installers)
+            }
+            _ => Err("usage: blueteeth-service --sign-release-manifest FILE [INSTALLER...]".into()),
         };
     }
     if all.first().map(String::as_str) == Some("--set-role") {
@@ -5408,6 +5440,21 @@ mod tests {
         assert_ne!(alone, direct, "an unknown node is answered here");
         // Only node actions are run for another server.
         let refused = hub(&desk).forward_request(&main_id, "PATCH", "/api/v1/settings", b"{}");
+        assert_eq!(refused.map(|(status, _)| status), Ok(403));
+        // Upgrading is passed on too (this test program wasn't installed, so
+        // main says it can't), but not upgrading every server.
+        wait_until("main says whether it can be upgraded", || {
+            let all = hub(&desk).remote_status();
+            all.iter()
+                .any(|(id, _, s)| *id == main_id && s["upgrade"]["why_not"].is_string())
+        });
+        let (status, said) = hub(&desk)
+            .forward_request(&main_id, "POST", "/api/v1/upgrade", b"{}")
+            .unwrap();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert_eq!(status, 409, "{said}");
+        assert!(said.contains("Blueteeth"), "{said}");
+        let refused = hub(&desk).forward_request(&main_id, "POST", "/api/v1/upgrade/all", b"{}");
         assert_eq!(refused.map(|(status, _)| status), Ok(403));
         // A sign-in code main shows signs a browser in at the desk, once.
         for window in [&main_window, &desk_window] {

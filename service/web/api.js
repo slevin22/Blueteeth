@@ -147,6 +147,8 @@ const real = {
       watch(mine); // covers the wait for the response headers too
       try {
         const r = await fetch('/api/v1/events', { credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'text/event-stream' }), signal: ctrl.signal });
+        // The new version has a new token: as Refresh would, once it's back from an upgrade.
+        if (r.status === 401 && !LAN && upgradeRestarts() && await reopenFromTray() === 'opened') { stopped = true; clearTimeout(dog); return; }
         if (r.status === 401) { stopped = true; clearTimeout(dog); await noteAccounts(r); store.unauthorized = true; onStatus(false); return; }
         if (!r.ok || !r.body) throw new HttpError(r.status);
         onStatus(true);
@@ -197,6 +199,9 @@ try { applyTheme(localStorage.getItem('blueteeth-theme') || localStorage.getItem
 // ---------- loading ----------
 function applyState(st) {
   if (pending > 0) return; // don't let a poll overwrite an edit that is still in flight
+  // Another version of the service: this page is the old one's.
+  const had = store.state?.service?.version;
+  if (had && st.service?.version && st.service.version !== had && !store.demo) { location.reload(); return; }
   store.state = st;
   const now = Date.now();
   for (const d of st.devices || []) {
@@ -540,6 +545,27 @@ export async function forgetNodeWifi(serial) {
     return false;
   }
 }
+
+// ---------- upgrading Blueteeth itself ----------
+// Tells this server, or every server of the cluster, to look for a new version and install it (docs/releases.md).
+// How it goes is in the state's `update.upgrade`.
+export async function upgrade(all) {
+  store.ui.upgradeErr = null;
+  store.ui.upgradeBusy = true;
+  emit();
+  try {
+    await backend.send('POST', all ? '/upgrade/all' : '/upgrade', {});
+    await refreshState();
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.upgradeErr = e.message;
+  }
+  store.ui.upgradeBusy = false;
+  emit();
+}
+
+// Whether this server was installing a new version when it was last heard: it restarts then.
+export const upgradeRestarts = () => store.state?.update?.upgrade?.one?.state === 'installing';
 
 // ---------- node firmware update ----------
 // Asks the service to send its firmware to the node; progress arrives in the node's `update` in the state.

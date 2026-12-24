@@ -3,6 +3,7 @@ import { DEVICE_ICONS } from './icons.js';
 const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18';
 const SHARED = '28:CD:C1:00:00:A1';
 const DESK = 'RC8A41F0C2D97E15'; // the other Blueteeth computer
+const COUCH = 'RC1B77D2095EC3A8'; // a client of the cluster
 // A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
 const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
@@ -33,7 +34,8 @@ export function createBackend() {
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
     computers: {
       this: { id: 'RC5D0E7A21C49B3F', name: 'GAMING-PC', host_name: 'GAMING-PC', role: 'main', slot: 0 },
-      joined: [{ id: DESK, name: 'DESK-PC', host_name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0, slot: 1 }],
+      joined: [{ id: DESK, name: 'DESK-PC', host_name: 'DESK-PC', address: '192.168.1.23:47130', state: 'connected', since_s: 3600, round_trip_ms: 2.8, devices: 0, slot: 1 },
+        { id: COUCH, name: 'COUCH-PC', host_name: 'COUCH-PC', client: true, address: '192.168.1.24:47130', state: 'connected', since_s: 1800, round_trip_ms: 3.4, devices: 0, slot: 2 }],
       disabled: [5],
       cluster: null,
       used_by: [],
@@ -42,6 +44,8 @@ export function createBackend() {
     // A keyboard and mouse that move together (docs/quick-switching.md).
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
       { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],
+    // Upgrading Blueteeth from the window: ?demo&upgradefails shows it failing.
+    update: { on: true, current: '0.7.0', available: null, checked: started, error: null, upgrade: { why_not: null, one: null, all: null } },
     shared_identity: SHARED,
     boot_boards: [],
     serial_boards: [{ port: 'COM9', node: null }],
@@ -234,12 +238,13 @@ export function createBackend() {
     for (const p of c.joined) p.devices = state.devices.filter((d) => d.plays_on === p.id && !d.waiting).length;
     c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
   }
+  const versions = {}; // by server id, once upgraded
   // The cluster as the service shows it (service/src/computers/cluster.rs cluster_json).
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
-    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: '0.7.0', paused: !!c.this.paused, plays_devices: !c.this.idle, unfit: false }]
-      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? '0.7.0' : null, paused: !!p.paused, plays_devices: !p.idle, unfit: false })));
+    const members = [{ id: c.this.id, name: c.this.name, host_name: c.this.host_name || c.this.name, this: true, role: 'server', slot: c.this.slot, state: 'this', address: null, round_trip_ms: null, version: versions[c.this.id] || '0.7.0', paused: !!c.this.paused, plays_devices: !c.this.idle, unfit: false }]
+      .concat(c.joined.map((p) => ({ id: p.id, name: p.name, host_name: p.host_name || p.name, this: false, role: p.client ? 'client' : 'server', slot: p.slot ?? null, state: p.state, address: p.address, host: p.host ?? null, round_trip_ms: p.round_trip_ms, version: p.state === 'connected' ? versions[p.id] || '0.7.0' : null, paused: !!p.paused, plays_devices: !p.idle, unfit: false })));
     const slots = Array.from({ length: 8 }, (_, n) => {
       const servers = members.filter((m) => m.slot === n).map((m) => m.name);
       const state = servers.length || (n === 7 && c.joined.length) ? 'in_use' : c.disabled.includes(n) ? 'disabled' : 'empty';
@@ -528,6 +533,50 @@ export function createBackend() {
     return { state, broker, connected_since: state === 'connected' ? started : null, retry_s: state === 'waiting' ? 8 : null,
       error: state === 'waiting' ? 'Can’t reach the broker: connection refused' : null, error_at: state === 'waiting' ? new Date().toISOString() : null, password };
   };
+
+  // ---------- upgrading Blueteeth (service/src/upgrade): made-up steps, about as the real ones look ----------
+  const NEWER = '0.8.0';
+  // `show(state, more)` for each step; `end` after the last.
+  function upgradeSteps(has, fails, show, end) {
+    const steps = [[0, 'checking', {}]];
+    if (has === NEWER) steps.push([1200, 'up_to_date', { version: has }]);
+    else {
+      for (let p = 0; p <= 100; p += 20) steps.push([1200 + p * 20, 'downloading', { version: NEWER, percent: p }]);
+      if (fails) steps.push([3600, 'failed', { version: NEWER, error: 'GitHub says there is nothing there (404). Blueteeth\u2019s releases may not be public now, or there is none yet: until then, install new versions by hand' }]);
+      else steps.push([3600, 'installing', { version: NEWER }], [6600, 'done', { version: NEWER }]);
+    }
+    steps.forEach(([ms, s, more], i) => setTimeout(() => {
+      show(s, { percent: null, error: null, version: null, ...more });
+      if (i === steps.length - 1) end(s !== 'failed');
+    }, ms));
+  }
+  const upgradeBusy = () => { const u = state.update.upgrade; return !!u.all?.running || (!!u.one && !['up_to_date', 'done', 'failed'].includes(u.one.state)); };
+  const nowS = () => Math.floor(Date.now() / 1000);
+  function upgradeThis(end) {
+    const from = state.update.current;
+    const u = state.update.upgrade;
+    upgradeSteps(from, asked.has('upgradefails'), (s, more) => {
+      u.one = { id: 'demo', from, state: s, at: nowS(), ...more };
+      if (s === 'done') { state.update.current = NEWER; state.update.available = null; versions[state.computers.this.id] = NEWER; }
+    }, end);
+  }
+  function upgradeAll() {
+    const c = state.computers;
+    const servers = c.joined.map((p) => ({ id: p.id, name: p.name, this: false, client: !!p.client, state: p.state === 'connected' ? 'waiting' : 'skipped', version: null, percent: null, why: p.state === 'connected' ? null : 'It is offline' }))
+      .sort((a, b) => a.client - b.client || a.name.localeCompare(b.name)).concat([{ id: c.this.id, name: c.this.name, this: true, client: false, state: 'waiting', version: null, percent: null, why: null }]);
+    const all = state.update.upgrade.all = { running: true, servers, at: nowS() };
+    const turn = () => {
+      const s = servers.find((x) => x.state === 'waiting');
+      if (!s) { all.running = false; all.at = nowS(); return; }
+      const next = (ok) => { if (ok) turn(); else { all.running = false; all.at = nowS(); } };
+      const show = (st, more) => { Object.assign(s, { state: st, version: more.version, percent: more.percent, why: more.error }); if (st === 'done') versions[s.id] = NEWER; };
+      if (!s.this) { upgradeSteps(versions[s.id] || '0.7.0', asked.has('upgradefails'), show, next); return; }
+      const follow = setInterval(() => { const o = state.update.upgrade.one; if (o) show(o.state, o); }, 100);
+      s.state = 'checking';
+      upgradeThis((ok) => { clearInterval(follow); show(state.update.upgrade.one.state, state.update.upgrade.one); next(ok); });
+    };
+    turn();
+  }
 
   const route = (path) => {
     const [p, q] = path.split('?');
@@ -995,6 +1044,12 @@ export function createBackend() {
         state.computers.cluster = clusterView();
         recompute();
         return { set: true };
+      }
+      if ((path === '/upgrade' || path === '/upgrade/all') && method === 'POST') {
+        if (upgradeBusy()) throw err(409, 'This server is being upgraded already');
+        if (path === '/upgrade') { upgradeThis(() => {}); return { upgrade: 'demo' }; }
+        upgradeAll();
+        return { started: true };
       }
       const plays = path.match(/^\/computers\/([^/]+)\/plays$/);
       if (plays && method === 'POST') {

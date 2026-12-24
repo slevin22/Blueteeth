@@ -82,7 +82,7 @@ CloseApplications=yes
 ; and the uninstaller; build-release.ps1 would sign the two programs first.
 
 [Tasks]
-Name: "autostart"; Description: "Show the Blueteeth tray icon when I sign in (the service itself always starts with Windows)"; GroupDescription: "Start-up:"
+Name: "autostart"; Description: "Show the Blueteeth tray icon when I sign in (the service itself always starts with Windows)"; GroupDescription: "Start-up:"; Check: not SelfUpgrade
 #ifdef UsbipSetup
 Name: "usbip"; Description: "Install usbip-win2 {#UsbipVersion}, which shows Blueteeth's devices in Windows. Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Check: UsbipOffer(0)
 Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an older version is installed). Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Flags: unchecked; Check: UsbipOffer(1)
@@ -118,6 +118,10 @@ Type: files; Name: "{app}\roamba-tray.exe"
 Type: files; Name: "{autoprograms}\Roamba.lnk"
 Type: files; Name: "{autoprograms}\Roamba tray icon.lnk"
 
+; Trays that a setup run by the service moved aside, once they have ended
+; (one still running stays until the next setup).
+Type: files; Name: "{app}\blueteeth-tray.old-*.exe"
+
 [Icons]
 Name: "{autoprograms}\Blueteeth"; Filename: "{app}\blueteeth-tray.exe"; Parameters: "--open"; Comment: "Open the Blueteeth window"
 Name: "{autoprograms}\Blueteeth tray icon"; Filename: "{app}\blueteeth-tray.exe"; Comment: "Blueteeth's icon in the notification area"
@@ -148,6 +152,7 @@ Filename: "{app}\blueteeth-service.exe"; Parameters: "--uninstall-service"; RunO
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; RunOnceId: "RemoveFirewallRule"; Flags: runhidden waituntilterminated
 
 [UninstallDelete]
+Type: files; Name: "{app}\blueteeth-tray.old-*.exe"
 Type: files; Name: "{app}\usbip-win2-setup.log"
 Type: dirifempty; Name: "{app}\usbip-win2"
 Type: dirifempty; Name: "{app}"
@@ -166,6 +171,17 @@ var
   TrayStartsNow: Boolean;      { this user's tray starts at sign-in now }
   TrayTaskSet: Boolean;        { the autostart task has been brought in line }
   ServiceWasStopped: Boolean;  { the service is installed, but not running }
+  ServiceTakenDown: Boolean;   { this setup stopped the service }
+  TrayAside: String;           { where it moved the running tray, if it did }
+
+{ Run by the Blueteeth service itself, as SYSTEM and with nobody to ask
+  ("Check now and upgrade" in the window; service/src/upgrade/system.rs):
+  the tray's start-up is a user's own, and usbip-win2 restarts USB devices and
+  wants a restart of Windows, so both are left exactly as they are. }
+function SelfUpgrade: Boolean;
+begin
+  Result := ExpandConstant('{param:SELFUPGRADE|0}') = '1';
+end;
 
 { The role this PC had: its role file says client, else a server. }
 function WasClient: Boolean;
@@ -208,7 +224,7 @@ end;
   line, still counts. Once, when the task list is there. }
 procedure SetTrayTask;
 begin
-  if TrayTaskSet then
+  if TrayTaskSet or SelfUpgrade then
     Exit;
   TrayTaskSet := True;
   if Upgrading and not TrayStartsNow and (ExpandConstant('{param:TASKS|}') = '') and
@@ -228,10 +244,28 @@ end;
 function UsbipOffer(State: Integer): Boolean;
 begin
 #ifdef UsbipSetup
-  Result := IsX64OS and (UsbipStateAtStart = State);
+  Result := IsX64OS and (UsbipStateAtStart = State) and not SelfUpgrade;
 #else
   Result := False;
 #endif
+end;
+
+{ Moves the tray's program aside while it runs, which Windows allows, so the
+  new one can take its place. The tray sees that and starts the new one itself,
+  as its own user (tray/src/renewal.rs), which SYSTEM has no way to do. }
+procedure MoveTrayAside;
+var
+  Tray: String;
+begin
+  Tray := ExpandConstant('{app}\blueteeth-tray.exe');
+  TrayAside := ExpandConstant('{app}\blueteeth-tray.old-') + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.exe';
+  if FileExists(Tray) then
+  begin
+    if RenameFile(Tray, TrayAside) then
+      Log('Moved the tray aside to ' + TrayAside)
+    else
+      Log('Couldn''t move the tray aside');
+  end;
 end;
 
 { Stops the Blueteeth service (the Windows service, waiting until it has; a
@@ -242,7 +276,10 @@ var
   Code: Integer;
 begin
   Exec(ExpandConstant('{sys}\net.exe'), 'stop Blueteeth', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if SelfUpgrade then
+    MoveTrayAside
+  else
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   { The programs' names from before the renames. }
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roambt-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
@@ -266,6 +303,7 @@ begin
     RegValueExists(HKEY_CURRENT_USER, '{#RunKey}', '{#OlderRunValue}');
   TrayTaskSet := False;
   ServiceWasStopped := False;
+  ServiceTakenDown := False;
   Result := True;
 end;
 
@@ -367,6 +405,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   SetTrayTask;  { a silent setup shows no pages }
   ServiceWasStopped := ServiceIsStopped;
+  ServiceTakenDown := not ServiceWasStopped;
   StopBlueteeth;
   RemovePerUserInstall;
   HandOverData;
@@ -411,6 +450,25 @@ begin
   if (CurStep = ssPostInstall) and (WizardIsTaskSelected('usbip') or WizardIsTaskSelected('usbipupdate')) then
     RunUsbipSetup;
 #endif
+end;
+
+{ A setup run by the service that didn't get to its end: nobody is there to
+  start the service again, or to miss it. }
+procedure DeinitializeSetup;
+var
+  Tray: String;
+  Code: Integer;
+begin
+  if not SelfUpgrade or not ServiceTakenDown then
+    Exit;
+  Tray := ExpandConstant('{app}\blueteeth-tray.exe');
+  if (TrayAside <> '') and FileExists(TrayAside) and not FileExists(Tray) then
+    RenameFile(TrayAside, Tray);
+  if ServiceIsStopped then
+  begin
+    Log('The service is stopped; starting it again');
+    Exec(ExpandConstant('{sys}\net.exe'), 'start Blueteeth', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
 end;
 
 function NeedRestart: Boolean;

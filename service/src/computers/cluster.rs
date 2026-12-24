@@ -247,6 +247,17 @@ pub fn members(items: &[(String, Value)]) -> BTreeMap<String, Member> {
         .collect()
 }
 
+/// Whether a passed-on request to `path` is taken from the cluster's servers
+/// only, not from a client linked to this PC: changing this PC's adapters can
+/// install a driver, a sign-in code makes an admin, and upgrading replaces
+/// the program.
+fn for_servers_only(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    ["adapters", "/lan/", "/upgrade"]
+        .iter()
+        .any(|part| path.contains(part))
+}
+
 /// A slot no server uses, other than `except`: the first empty one, else the
 /// first disabled one (it is filled with new keys, which nodes and the shared
 /// table take). Never the one every server shares ([`SHARED_SLOT`]).
@@ -1644,6 +1655,7 @@ impl Computers {
                     "name": given.get(&m.id).cloned().unwrap_or_else(|| host.clone()),
                     "host_name": host,
                     "this": this,
+                    "role": if m.client { "client" } else { "server" },
                     "paused": paused.pauses.on(&m.id),
                     "unfit": paused.unfit.contains(&m.id),
                     "plays_devices": !idle.contains(&m.id),
@@ -2355,13 +2367,7 @@ impl Computers {
         };
         let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
         let (method, path, request_body) = (text("method"), text("path"), text("body"));
-        // Changing this PC's adapters can install a driver, and a sign-in
-        // code makes an admin: for the cluster's servers, not for a client
-        // linked to it.
-        let asked = path.to_ascii_lowercase();
-        if (asked.contains("adapters") || asked.contains("/lan/"))
-            && self.current_member(from).is_none_or(|m| m.client)
-        {
+        if for_servers_only(&path) && self.current_member(from).is_none_or(|m| m.client) {
             warn!("window: refused {method} {path} from {from}: not a server of the cluster");
             self.send_to(
                 from,
@@ -2903,6 +2909,19 @@ mod tests {
         say_status(&hub, NEW, &json!({"nodes": [], "devices": []}));
         let (first, second) = (hub.remote_status(), hub.remote_status());
         assert!(Arc::ptr_eq(&first[0].2, &second[0].2));
+    }
+
+    #[test]
+    fn a_client_cant_ask_for_an_upgrade_a_code_or_an_adapter() {
+        for path in [
+            "/api/v1/upgrade",
+            "/api/v1/UPGRADE?x=1",
+            "/api/v1/lan/code-check",
+            "/api/v1/adapters/0123456789ab/use",
+        ] {
+            assert!(for_servers_only(path), "{path}");
+        }
+        assert!(!for_servers_only("/api/v1/nodes/N1/identify"));
     }
 
     #[test]

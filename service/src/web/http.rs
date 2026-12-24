@@ -202,6 +202,11 @@ pub enum Route {
     /// `DELETE /api/v1/forgotten/<address>`: drop the settings kept for a
     /// forgotten device.
     DropForgotten(String),
+    /// `POST /api/v1/upgrade`: look for a new version of Blueteeth, and
+    /// upgrade this server to it. The body is ignored.
+    Upgrade,
+    /// `POST /api/v1/upgrade/all`: every server of the cluster.
+    UpgradeAll,
     /// `GET /api/v1/adapters`: this PC's own Bluetooth adapters (the
     /// software node), only on this PC.
     Adapters,
@@ -440,6 +445,10 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     if let Err(e) = super::lan_tls::supervise(window.clone()) {
         warn!("window: can't watch \"Open this window from phones and tablets\": {e}");
     }
+    if let Some(path) = &window.shared.config_path {
+        let file = path.with_file_name(crate::upgrade::FILE);
+        window.shared.upgrades().load(file);
+    }
     let settings = window.shared.clone();
     let looked = window.updates.spawn(move || {
         let config = settings.config();
@@ -585,7 +594,14 @@ impl Window {
                 | Route::RemoveAdapter(_)
                 | Route::AdapterAction(..)
         );
-        if passed_on_about(&route(method, path)).is_none() && !pairing && !buttons && !adapters {
+        // Upgrading this server, for the cluster's servers only (the same).
+        let upgrade = matches!(route(method, path), Route::Upgrade);
+        if passed_on_about(&route(method, path)).is_none()
+            && !pairing
+            && !buttons
+            && !adapters
+            && !upgrade
+        {
             warn!(
                 "window: refused {method} {path} passed on from another server: not a node action"
             );
@@ -605,6 +621,17 @@ impl Window {
             Reply::Answer(answer) => (answer.status, answer.body),
             Reply::Events => (400, br#"{"error":"not here"}"#.to_vec()),
         }
+    }
+
+    /// What an upgrade does with the manifest it finds: the daily check
+    /// knows it too, while that is on.
+    fn found(&self) -> crate::upgrade::Found {
+        let (updates, shared) = (self.updates.clone(), self.shared.clone());
+        Box::new(move |url, manifest| {
+            if shared.config().settings.general.check_updates {
+                updates.found(url, manifest.clone(), Instant::now());
+            }
+        })
     }
 
     /// [`CODE_CHECK`] `{"code"}` from another server: `{"right", "left"}`,
@@ -1286,6 +1313,14 @@ impl Window {
                     Err(e) => error(409, &e.to_string()),
                 }
             }
+            Route::Upgrade => match self.shared.start_upgrade(self.found()) {
+                Ok(id) => ok(&json!({ "upgrade": id })),
+                Err(why) => error(409, &why),
+            },
+            Route::UpgradeAll => match self.shared.start_upgrade_all(self.found()) {
+                Ok(()) => ok(&json!({ "started": true })),
+                Err(why) => error(409, &why),
+            },
             Route::Adapters => json_answer(200, &adapters::page_json()),
             Route::UseAdapter(key) => match adapters::start_use(&key) {
                 Ok(()) => json_answer(202, &json!({ "working": true })),
@@ -1424,6 +1459,7 @@ impl Window {
             (settings.general.check_updates, settings.network.lan_window)
         };
         state["update"] = self.updates.json(looking);
+        state["update"]["upgrade"] = self.shared.upgrades().json();
         state["wifi_quiet"] = self.shared.wifi_quiet().json();
         let session = match asker {
             Asker::Pc => None,
@@ -2059,6 +2095,8 @@ pub fn route(method: &str, url: &str) -> Route {
                 only("POST", Route::ForgetNode((*serial).to_owned()))
             }
             ["serial", "flash"] => only("POST", Route::FlashSerial),
+            ["upgrade"] => only("POST", Route::Upgrade),
+            ["upgrade", "all"] => only("POST", Route::UpgradeAll),
             ["adapters"] => only("GET", Route::Adapters),
             ["adapters", key, "use"] if valid_adapter_key(key) => {
                 only("POST", Route::UseAdapter((*key).to_owned()))
@@ -3605,11 +3643,47 @@ mod tests {
         assert_eq!(status, 200);
         let (status, _) = w.forwarded("POST", "/api/v1/adapters/0123456789ab/restart", Vec::new());
         assert_eq!(status, 409);
-        // Nothing else.
+        // Upgrading it (a test program wasn't installed, so it says it can't).
+        let (status, said) = w.forwarded("POST", "/api/v1/upgrade", b"{}".to_vec());
+        assert_eq!(status, 409, "{}", String::from_utf8_lossy(&said));
+        // Nothing else: not every server from another one either.
+        let (status, _) = w.forwarded("POST", "/api/v1/upgrade/all", b"{}".to_vec());
+        assert_eq!(status, 403);
         let (status, _) = w.forwarded("PATCH", "/api/v1/settings", b"{}".to_vec());
         assert_eq!(status, 403);
         let (status, _) = w.forwarded("POST", "/api/v1/accounts", b"{}".to_vec());
         assert_eq!(status, 403);
+    }
+
+    #[test]
+    fn upgrading_is_for_admins_and_takes_nothing_from_the_request() {
+        use crate::web::lan::{lan_allowed, role_allows, Role};
+        let w = window();
+        for path in ["/api/v1/upgrade", "/api/v1/upgrade/all"] {
+            assert_eq!(route("GET", path), Route::WrongMethod);
+            let no_token = answer(w.handle(&request("POST", path, &[], "{}")));
+            assert_eq!(no_token.status, 401, "{path}");
+            assert!(lan_allowed("POST", path));
+            assert!(role_allows(Role::Admin, "POST", path));
+            assert!(!role_allows(Role::Operator, "POST", path));
+            assert!(!role_allows(Role::ReadOnly, "POST", path));
+            assert!(!client_may_ask("POST", path));
+            // Whatever the body says, the answer is about this server.
+            for body in ["", "nonsense", r#"{"url": "https://evil.example/x"}"#] {
+                let said = answer(w.handle(&request("POST", path, &[AUTH], body)));
+                assert_eq!(said.status, 409, "{path} {body}");
+            }
+        }
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        let upgrade = &state["update"]["upgrade"];
+        assert!(upgrade["why_not"].is_string());
+        assert_eq!(upgrade["one"], Value::Null);
+        assert_eq!(upgrade["all"], Value::Null);
     }
 
     #[test]

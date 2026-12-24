@@ -84,6 +84,7 @@ pub mod tls_client;
 pub mod traits;
 pub mod tunnel;
 pub mod updates;
+pub mod upgrade;
 pub mod usbip;
 pub mod web;
 pub mod wifi_quiet;

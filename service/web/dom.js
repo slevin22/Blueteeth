@@ -117,14 +117,16 @@ export function folderNotice(st) {
 }
 
 // Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Blueteeth
-// in a manifest signed by the release key (state.update.available; docs/releases.md). Nothing is downloaded.
+// in a manifest signed by the release key (state.update.available; docs/releases.md). Installing it is asked for
+// in Settings → General (pages/upgrade.js); a client's window can't.
 export function updateNotice(st) {
   const a = st?.update?.available;
   if (!a || typeof a.version !== 'string') return null;
   const link = typeof a.notes_url === 'string' && /^https:\/\//.test(a.notes_url)
     ? h('a', { class: 'link', href: a.notes_url, target: '_blank', rel: 'noopener noreferrer' }, 'What’s new') : null;
   return h('div', { class: 'notice info', role: 'note' },
-    h('span', null, 'Blueteeth ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link));
+    h('span', null, 'Blueteeth ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link,
+      st.service?.role === 'client' ? null : [link ? ' · ' : null, h('a', { class: 'link', href: '#/settings' }, 'Upgrade in Settings')]));
 }
 
 // view: the choice only changes what the page shows (a filter, a tab), so it stays usable while offline.

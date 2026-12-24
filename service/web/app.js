@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, signInAccount, retryNow, reopenFromTray, emit } from './api.js';
+import { store, init, subscribe, LAN, signIn, signInAccount, retryNow, reopenFromTray, emit, upgradeRestarts } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner } from './ask.js';
 import { pausedStrip } from './paused.js';
@@ -123,6 +123,10 @@ function clientStrip() {
 }
 
 function offlineStrip() {
+  if (upgradeRestarts()) {
+    return h('div', { class: 'notice info offline', role: 'status', 'data-key': 'offline' },
+      h('span', null, h('b', null, 'Blueteeth is restarting on the new version. '), 'This window comes back by itself, usually within a minute.'));
+  }
   return h('div', { class: 'notice warn offline', role: 'status', 'data-key': 'offline' }, triIcon(14),
     h('span', null, h('b', null, 'Lost the connection to the Blueteeth service. '), 'Reconnecting… What you see may be out of date, and changes wait until it’s back.'));
 }

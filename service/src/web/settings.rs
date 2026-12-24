@@ -38,7 +38,8 @@ pub struct General {
     /// Which notifications the tray shows.
     pub notifications: Notifications,
     /// Look for new versions of Blueteeth once a day at
-    /// `advanced.update_url` (`crate::updates`); nothing is downloaded.
+    /// `advanced.update_url` (`crate::updates`). Nothing is installed until
+    /// somebody asks for it (`crate::upgrade`).
     pub check_updates: bool,
 }
 

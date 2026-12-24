@@ -65,6 +65,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("pages/settings.js", JS),
     asset!("pages/signal.js", JS),
     asset!("pages/test.js", JS),
+    asset!("pages/upgrade.js", JS),
 ];
 
 // =============================================================================

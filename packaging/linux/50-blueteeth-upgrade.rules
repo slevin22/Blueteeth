@@ -1,0 +1,13 @@
+// Blueteeth (docs/packaging.md): the Blueteeth service, as its own `blueteeth`
+// system user, may start blueteeth-upgrade.service, and do nothing else with
+// it, without a password. That unit takes nothing from whoever starts it, and
+// installs only a newer Blueteeth signed with the release key.
+polkit.addRule(function (action, subject) {
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "blueteeth-upgrade.service" &&
+        action.lookup("verb") === "start" &&
+        subject.user === "blueteeth") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

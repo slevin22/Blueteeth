@@ -4,6 +4,7 @@ import { h, group, slider, field, row, savedBadge, notice, folderNotice, badInpu
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 import { mqttRows } from './mqtt.js';
+import { upgradeRow } from './upgrade.js';
 
 const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
 const onOff = [[true, 'On'], [false, 'Off']];
@@ -197,7 +198,8 @@ function sectionBody(sec, set) {
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
       ...notificationRows(g, p),
-      G('check_updates', 'Check for new versions of Blueteeth', onOff, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page; nothing is downloaded or installed.' + checkedText()),
+      G('check_updates', 'Check for new versions of Blueteeth', onOff, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
+      upgradeRow(store.state),
     ];
   }
   if (sec === 'controllers') {

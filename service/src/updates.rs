@@ -14,16 +14,28 @@
 //! (`firmware/signing/firmware-signing.pub`), or this PC's own
 //! (`firmware-signing.key` in its signing folder), if it has one. A newer version
 //! is then shown in the window and in the state (`update`), where the tray
-//! notices it. Nothing is ever downloaded or run.
+//! notices it. The daily look only ever says that a version exists: nothing
+//! is downloaded or installed until somebody asks for it
+//! ([`crate::upgrade`]).
 //!
-//! `blueteeth-service --sign-release-manifest <file>` signs a manifest with
-//! this PC's private key ([`sign_manifest`]).
+//! For that, a manifest also names each system's installer with its size and
+//! SHA-256, under a signature of its own ([`installers_message`]), since
+//! versions up to 0.7.0 check the first signature and must go on taking the
+//! manifest. One without that part still says a version exists, but nothing
+//! can be installed from it.
+//!
+//! `blueteeth-service --sign-release-manifest <file> [<installer>...]` signs
+//! a manifest with this PC's private key ([`sign_manifest`]).
 
 // =============================================================================
 // Imports
 // =============================================================================
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -31,6 +43,7 @@ use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::hex;
 use crate::signing::{self, SigningKey};
@@ -43,6 +56,28 @@ use crate::signing::{self, SigningKey};
 /// protocol, not branding: manifests already
 /// signed, and older versions checking new ones, depend on it.
 pub const MESSAGE_TAG: &str = "roamba-release-v1";
+
+/// What starts the signed message about a release's installers.
+pub const INSTALLERS_TAG: &str = "blueteeth-installers-v1";
+
+/// The Windows setup's name in [`Manifest::installers`].
+pub const WINDOWS: &str = "windows_x64";
+/// The `.rpm`'s.
+pub const RPM: &str = "rpm_x86_64";
+/// The `.deb`'s.
+pub const DEB: &str = "deb_amd64";
+
+/// The largest installer that is ever downloaded or signed.
+pub const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
+
+/// The most installers a manifest names.
+const MAX_INSTALLERS: usize = 16;
+
+/// The longest an installer's download may take.
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// The longest a manifest's fetch, or another short request, may take.
+const FETCH_LIMIT: Duration = Duration::from_secs(30);
 
 /// Where Blueteeth's own releases are, used while `advanced.update_url` is
 /// empty. GitHub answers 404 while the repository is private; the check
@@ -87,6 +122,25 @@ pub struct Manifest {
     /// ECDSA P-256 `r‖s` over [`canonical`], hex (128 digits).
     #[serde(default)]
     pub signature: String,
+    /// The installers, by the system each is for ([`WINDOWS`], [`RPM`],
+    /// [`DEB`]; a later version may add others). Only to be used after
+    /// [`verify_installers`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installers: BTreeMap<String, Installer>,
+    /// ECDSA P-256 `r‖s` over [`installers_message`], hex.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub installers_signature: String,
+}
+
+/// One installer of a release: what a download has to be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installer {
+    /// Its file name, beside the manifest.
+    pub file: String,
+    /// Its size, bytes.
+    pub size: u64,
+    /// Its SHA-256, hex.
+    pub sha256: String,
 }
 
 /// Why a manifest was refused.
@@ -101,6 +155,9 @@ pub enum ManifestError {
     /// The signature isn't by a release key.
     #[error("its signature isn't by the Blueteeth release key")]
     Signature,
+    /// It names no installers, or not under a release key's signature.
+    #[error("it has no signed installers")]
+    NoInstallers,
 }
 
 /// What the last check found, for the state.
@@ -162,19 +219,131 @@ pub fn verify(text: &str, keys: &[[u8; 65]]) -> Result<Manifest, ManifestError> 
     let manifest: Manifest =
         serde_json::from_str(text).map_err(|e| ManifestError::Shape(e.to_string()))?;
     check_fields(&manifest)?;
-    let signature = hex::decode(&manifest.signature)
-        .and_then(|b| Signature::from_slice(&b).ok())
-        .ok_or(ManifestError::Signature)?;
-    let message = canonical(&manifest);
-    let ok = keys.iter().any(|key| {
-        VerifyingKey::from_sec1_bytes(key)
-            .is_ok_and(|k| k.verify(message.as_bytes(), &signature).is_ok())
-    });
-    if ok {
+    if signed_by(keys, &canonical(&manifest), &manifest.signature) {
         Ok(manifest)
     } else {
         Err(ManifestError::Signature)
     }
+}
+
+/// The signed message about a manifest's installers: the tag, the version,
+/// and each installer in the order of the systems' names, each line ending
+/// `\n`:
+///
+/// ```text
+/// blueteeth-installers-v1
+/// version=<version>
+/// <system>=<file> <size> <sha256, lowercase>
+/// ```
+///
+/// The version is in it so that a release's installers can't be passed off
+/// as another's.
+#[must_use]
+pub fn installers_message(manifest: &Manifest) -> String {
+    let mut message = format!("{INSTALLERS_TAG}\nversion={}\n", manifest.version);
+    for (system, installer) in &manifest.installers {
+        message.push_str(&format!(
+            "{system}={} {} {}\n",
+            installer.file,
+            installer.size,
+            installer.sha256.to_ascii_lowercase()
+        ));
+    }
+    message
+}
+
+/// Checks the installers of a manifest that [`verify`] passed: their fields,
+/// and their own signature against `keys`.
+///
+/// # Errors
+/// [`ManifestError`]: why none of them may be used.
+pub fn verify_installers(manifest: &Manifest, keys: &[[u8; 65]]) -> Result<(), ManifestError> {
+    if manifest.installers.is_empty() || manifest.installers_signature.is_empty() {
+        return Err(ManifestError::NoInstallers);
+    }
+    check_installers(manifest)?;
+    let message = installers_message(manifest);
+    if signed_by(keys, &message, &manifest.installers_signature) {
+        Ok(())
+    } else {
+        Err(ManifestError::Signature)
+    }
+}
+
+/// The installer at `path` as a manifest of `version` names it: which system
+/// it is for, by its file name as the release scripts give it, and its size
+/// and SHA-256.
+///
+/// # Errors
+/// A sentence: a name that isn't an installer's of that version, or a file
+/// that can't be read.
+pub fn describe_installer(path: &Path, version: &str) -> Result<(String, Installer), String> {
+    let shown = path.display();
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let system = if file == format!("Blueteeth-{version}-setup.exe") {
+        WINDOWS
+    } else if file.starts_with(&format!("blueteeth-{version}-")) && file.ends_with(".x86_64.rpm") {
+        RPM
+    } else if file.starts_with(&format!("blueteeth_{version}-")) && file.ends_with("_amd64.deb") {
+        DEB
+    } else {
+        return Err(format!(
+            "{shown} isn't named as an installer of Blueteeth {version}"
+        ));
+    };
+    let mut source = File::open(path).map_err(|e| format!("{shown}: {e}"))?;
+    let (size, sha256) = copy_hashed(&mut source, &mut io::sink(), MAX_INSTALLER)
+        .map_err(|e| format!("{shown}: {e}"))?;
+    let installer = Installer {
+        file: file.to_owned(),
+        size,
+        sha256,
+    };
+    Ok((system.to_owned(), installer))
+}
+
+/// Copies `from` to `to`, at most `max` bytes, and says how many there were
+/// and their SHA-256, in hex.
+///
+/// # Errors
+/// What reading or writing says, or that there is more than `max`.
+pub fn copy_hashed(from: &mut dyn Read, to: &mut dyn Write, max: u64) -> io::Result<(u64, String)> {
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let n = match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        size += n as u64;
+        if size > max {
+            return Err(io::Error::other("it is larger than it should be"));
+        }
+        let part = buffer.get(..n).unwrap_or_default();
+        hash.update(part);
+        to.write_all(part)?;
+    }
+    Ok((size, hex::encode(&hash.finalize())))
+}
+
+/// Whether what [`copy_hashed`] found is `installer`.
+///
+/// # Errors
+/// A sentence: what differs.
+pub fn check_copy(found: &(u64, String), installer: &Installer) -> Result<(), String> {
+    if found.0 != installer.size {
+        return Err("The download isn't the size the release says it is".into());
+    }
+    if !found.1.eq_ignore_ascii_case(&installer.sha256) {
+        return Err("The download isn't the file the release was signed with".into());
+    }
+    Ok(())
 }
 
 /// `text` (a manifest without a signature, or with an old one) signed with
@@ -189,6 +358,15 @@ pub fn sign_manifest(text: &str, key: &SigningKey) -> Result<Manifest, ManifestE
     check_fields(&manifest)?;
     let signature = key.sign_bytes(canonical(&manifest).as_bytes());
     manifest.signature = hex::encode(&signature);
+    manifest.installers_signature = String::new();
+    if !manifest.installers.is_empty() {
+        for installer in manifest.installers.values_mut() {
+            installer.sha256 = installer.sha256.to_ascii_lowercase();
+        }
+        check_installers(&manifest)?;
+        let signature = key.sign_bytes(installers_message(&manifest).as_bytes());
+        manifest.installers_signature = hex::encode(&signature);
+    }
     Ok(manifest)
 }
 
@@ -240,11 +418,29 @@ pub fn address(setting: &str) -> &str {
     }
 }
 
+/// Where `file` is, beside the manifest at `manifest_url`.
+#[must_use]
+pub fn beside(manifest_url: &str, file: &str) -> String {
+    let path = manifest_url.split(['?', '#']).next().unwrap_or_default();
+    let host = path.find("://").map_or(0, |at| at + 3);
+    let folder = match path.rfind('/') {
+        Some(slash) if slash >= host => path.get(..slash).unwrap_or(path),
+        _ => path,
+    };
+    format!("{folder}/{file}")
+}
+
+/// The public key the build embeds, if it parses.
+#[must_use]
+pub fn embedded_key() -> Option<[u8; 65]> {
+    signing::parse_public(EMBEDDED_KEY)
+}
+
 /// The release keys: the one the build embeds and this PC's own release key, those
 /// that parse.
 #[must_use]
 pub fn release_keys() -> Vec<[u8; 65]> {
-    let mut keys: Vec<[u8; 65]> = signing::parse_public(EMBEDDED_KEY).into_iter().collect();
+    let mut keys = crate::upgrade::system::install_keys();
     if let Some(own) = signing::default_dir().and_then(|dir| signing::release_public_key(&dir)) {
         if !keys.contains(&own) {
             keys.push(own);
@@ -307,7 +503,6 @@ impl Checker {
         }
         let result =
             fetch(url).and_then(|text| verify(&text, &self.keys).map_err(|e| e.to_string()));
-        let mut inner = self.inner();
         match result {
             Ok(manifest) => {
                 if newer(&manifest.version, VERSION) {
@@ -317,15 +512,10 @@ impl Checker {
                         manifest.notes_url
                     );
                 }
-                inner.status = Status {
-                    available: newer(&manifest.version, VERSION).then_some(manifest),
-                    checked: Some(SystemTime::now()),
-                    error: None,
-                };
-                inner.failures = 0;
-                inner.last = Some((url.to_owned(), now, true));
+                self.found(url, manifest, now);
             }
             Err(error) => {
+                let mut inner = self.inner();
                 // Said once for each reason: being offline, or no release
                 // there yet, isn't a problem with Blueteeth.
                 if inner.status.error.as_ref() == Some(&error) {
@@ -339,6 +529,19 @@ impl Checker {
             }
         }
         true
+    }
+
+    /// Takes in a verified manifest from `url`: this check's, or one fetched
+    /// because somebody asked ([`crate::upgrade`]).
+    pub fn found(&self, url: &str, manifest: Manifest, now: Instant) {
+        let mut inner = self.inner();
+        inner.status = Status {
+            available: newer(&manifest.version, VERSION).then_some(manifest),
+            checked: Some(SystemTime::now()),
+            error: None,
+        };
+        inner.failures = 0;
+        inner.last = Some((url.to_owned(), now, true));
     }
 
     /// What the last check found.
@@ -401,13 +604,47 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
         return Err("the update address must start with https://".into());
     }
     let agent = https_agent(5)?;
-    let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
+    let mut response = agent.get(url).call().map_err(|e| explain(url, &e))?;
     response
         .body_mut()
         .with_config()
         .limit(MAX_MANIFEST)
         .read_to_string()
-        .map_err(|e| e.to_string())
+        .map_err(|e| explain(url, &e))
+}
+
+/// Downloads the installer at `url` over HTTPS, as [`fetch_https`], into
+/// `to`: never more than the `size` the signed manifest says, and within
+/// [`DOWNLOAD_LIMIT`]. `progress` is told how many bytes there are so far.
+/// What arrived still has to be checked ([`check_copy`]).
+///
+/// # Errors
+/// Why it couldn't, as a sentence.
+pub fn download_https(
+    url: &str,
+    size: u64,
+    to: &mut dyn Write,
+    progress: &dyn Fn(u64),
+) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("the update address must start with https://".into());
+    }
+    let agent = agent(5, DOWNLOAD_LIMIT)?;
+    let mut response = agent.get(url).call().map_err(|e| explain(url, &e))?;
+    // One byte more, so that a file that is too large is noticed.
+    let reader = response
+        .body_mut()
+        .with_config()
+        .limit(size.saturating_add(1))
+        .reader();
+    let mut counted = Counted {
+        inner: reader,
+        so_far: 0,
+        progress,
+    };
+    copy_hashed(&mut counted, to, size)
+        .map(|_| ())
+        .map_err(|e| format!("The download stopped: {e}"))
 }
 
 /// An HTTPS-only client with the system's trusted certificates, the
@@ -417,6 +654,51 @@ pub fn fetch_https(url: &str) -> Result<String, String> {
 /// # Errors
 /// Why not (no trusted certificates).
 pub fn https_agent(redirects: u32) -> Result<ureq::Agent, String> {
+    agent(redirects, FETCH_LIMIT)
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// A reader that says how much was read.
+struct Counted<'a, R> {
+    inner: R,
+    so_far: u64,
+    progress: &'a dyn Fn(u64),
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buffer)?;
+        self.so_far += n as u64;
+        (self.progress)(self.so_far);
+        Ok(n)
+    }
+}
+
+/// What went wrong with a request to `url`, for the window. GitHub answers
+/// 404 for everything in a private repository.
+fn explain(url: &str, error: &ureq::Error) -> String {
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or("the update address");
+    match error {
+        ureq::Error::StatusCode(404) if host == "github.com" => {
+            "GitHub says there is nothing there (404). Blueteeth's releases may not be public now, or \
+             there is none yet: until then, install new versions by hand"
+                .into()
+        }
+        ureq::Error::StatusCode(404) => {
+            format!("{host} says there is nothing at that address (404)")
+        }
+        ureq::Error::StatusCode(code) => format!("{host} answered with an error ({code})"),
+        other => format!("Can't get it from {host}: {other}"),
+    }
+}
+
+fn agent(redirects: u32, limit: Duration) -> Result<ureq::Agent, String> {
     let roots: Vec<ureq::tls::Certificate<'static>> = rustls_native_certs::load_native_certs()
         .certs
         .iter()
@@ -435,16 +717,69 @@ pub fn https_agent(redirects: u32) -> Result<ureq::Agent, String> {
         .tls_config(tls)
         .https_only(true)
         .max_redirects(redirects)
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(limit))
         .user_agent(format!("blueteeth-service/{VERSION}"))
         .build()
         .into();
     Ok(agent)
 }
 
-// =============================================================================
-// Helpers
-// =============================================================================
+/// Whether `signature` (hex) is by one of `keys` over `message`.
+fn signed_by(keys: &[[u8; 65]], message: &str, signature: &str) -> bool {
+    let Some(signature) =
+        hex::decode(signature).and_then(|bytes| Signature::from_slice(&bytes).ok())
+    else {
+        return false;
+    };
+    keys.iter().any(|key| {
+        VerifyingKey::from_sec1_bytes(key)
+            .is_ok_and(|k| k.verify(message.as_bytes(), &signature).is_ok())
+    })
+}
+
+/// Whether `file` can be an installer's name: one that means only itself in
+/// an address, a folder and [`installers_message`].
+fn file_ok(file: &str) -> bool {
+    file.len() <= 128
+        && file
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn check_installers(m: &Manifest) -> Result<(), ManifestError> {
+    let field = |text: String| Err(ManifestError::Field(text));
+    if m.installers.len() > MAX_INSTALLERS {
+        return field("it names too many installers".into());
+    }
+    for (system, installer) in &m.installers {
+        let system_ok = !system.is_empty()
+            && system.len() <= 32
+            && system
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !system_ok {
+            return field("an installer's system has a character it can't have".into());
+        }
+        if !file_ok(&installer.file) {
+            return field(format!("the file name for {system} can't be used"));
+        }
+        if installer.size == 0 || installer.size > MAX_INSTALLER {
+            return field(format!("the size for {system} can't be right"));
+        }
+        if !sha256_ok(&installer.sha256) {
+            return field(format!("the sha256 for {system} must be 64 hex digits"));
+        }
+    }
+    Ok(())
+}
+
+fn sha256_ok(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 fn check_fields(m: &Manifest) -> Result<(), ManifestError> {
     let field = |text: String| Err(ManifestError::Field(text));
@@ -464,7 +799,7 @@ fn check_fields(m: &Manifest) -> Result<(), ManifestError> {
     if parse_version(&m.firmware_version).is_none() {
         return field("firmware_version must be MAJOR.MINOR.PATCH, such as 0.11.15".into());
     }
-    if m.service_sha256.len() != 64 || !m.service_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !sha256_ok(&m.service_sha256) {
         return field("service_sha256 must be 64 hex digits".into());
     }
     if m.notes_url.is_empty() || !url_ok(&m.notes_url) {
@@ -574,6 +909,201 @@ mod tests {
             verify("not json", &keys),
             Err(ManifestError::Shape(_))
         ));
+    }
+
+    fn with_installers(version: &str) -> String {
+        let mut manifest: Value = serde_json::from_str(&unsigned(version)).unwrap();
+        manifest["installers"] = json!({
+            WINDOWS: {"file": "Blueteeth-0.8.0-setup.exe", "size": 30, "sha256": "CD".repeat(32)},
+            RPM: {"file": "blueteeth-0.8.0-1.fc45.x86_64.rpm", "size": 20, "sha256": "ef".repeat(32)},
+        });
+        manifest.to_string()
+    }
+
+    /// The manifest as versions up to 0.7.0 read it.
+    #[derive(Deserialize)]
+    struct ReadBy070 {
+        version: String,
+        notes_url: String,
+        service_sha256: String,
+        firmware_version: String,
+        #[serde(default)]
+        signature: String,
+    }
+
+    #[test]
+    fn older_versions_still_take_a_manifest_with_installers() {
+        let signed = sign_manifest(&with_installers("0.8.0"), &key()).unwrap();
+        let text = serde_json::to_string(&signed).unwrap();
+        let old: ReadBy070 = serde_json::from_str(&text).unwrap();
+        let message = format!(
+            "roamba-release-v1\nversion={}\nnotes_url={}\nservice_sha256={}\nfirmware_version={}\n",
+            old.version, old.notes_url, old.service_sha256, old.firmware_version
+        );
+        assert!(signed_by(&[key().public()], &message, &old.signature));
+        // The first signature is the same with and without them.
+        assert_eq!(
+            message,
+            canonical(&sign_manifest(&unsigned("0.8.0"), &key()).unwrap())
+        );
+    }
+
+    #[test]
+    fn installers_have_a_signature_of_their_own() {
+        let keys = [key().public()];
+        let signed = sign_manifest(&with_installers("0.8.0"), &key()).unwrap();
+        assert_eq!(
+            installers_message(&signed),
+            format!(
+                "blueteeth-installers-v1\nversion=0.8.0\n\
+                 rpm_x86_64=blueteeth-0.8.0-1.fc45.x86_64.rpm 20 {}\n\
+                 windows_x64=Blueteeth-0.8.0-setup.exe 30 {}\n",
+                "ef".repeat(32),
+                "cd".repeat(32)
+            )
+        );
+        let text = serde_json::to_string(&signed).unwrap();
+        let read = verify(&text, &keys).unwrap();
+        assert_eq!(verify_installers(&read, &keys), Ok(()));
+        let other = SigningKey::from_bytes(&[0x32; 32]).unwrap().public();
+        assert_eq!(
+            verify_installers(&read, &[other]),
+            Err(ManifestError::Signature)
+        );
+
+        // Anything changed, another release's, or one more: refused.
+        let mut changed = Vec::new();
+        for change in [
+            |i: &mut Installer| i.file = "other.exe".into(),
+            |i: &mut Installer| i.size += 1,
+            |i: &mut Installer| i.sha256 = "00".repeat(32),
+        ] {
+            let mut bad = signed.clone();
+            change(bad.installers.get_mut(WINDOWS).unwrap());
+            changed.push(bad);
+        }
+        let mut next = sign_manifest(&with_installers("0.9.0"), &key()).unwrap();
+        next.installers_signature
+            .clone_from(&signed.installers_signature);
+        changed.push(next);
+        let mut more = signed.clone();
+        more.installers
+            .insert(DEB.into(), signed.installers[RPM].clone());
+        changed.push(more);
+        for bad in changed {
+            assert_eq!(
+                verify_installers(&bad, &keys),
+                Err(ManifestError::Signature)
+            );
+        }
+        // The first signature doesn't do for the second.
+        let mut crossed = signed.clone();
+        crossed.installers_signature.clone_from(&signed.signature);
+        assert_eq!(
+            verify_installers(&crossed, &keys),
+            Err(ManifestError::Signature)
+        );
+    }
+
+    #[test]
+    fn a_manifest_without_installers_still_says_a_version_exists() {
+        let keys = [key().public()];
+        let read = verify(&signed("99.0.0"), &keys).unwrap();
+        assert_eq!(
+            verify_installers(&read, &keys),
+            Err(ManifestError::NoInstallers)
+        );
+        assert!(!signed("99.0.0").contains("installers"));
+        // Named, but not signed.
+        let mut manifest = sign_manifest(&with_installers("99.0.0"), &key()).unwrap();
+        manifest.installers_signature.clear();
+        assert_eq!(
+            verify_installers(&manifest, &keys),
+            Err(ManifestError::NoInstallers)
+        );
+    }
+
+    #[test]
+    fn installers_with_odd_names_or_sizes_are_never_signed() {
+        for (field, to) in [
+            ("file", json!("../setup.exe")),
+            ("file", json!("a/b.exe")),
+            ("file", json!("a b.exe")),
+            ("file", json!("-setup.exe")),
+            ("file", json!("a.exe\nversion=9.9.9")),
+            ("file", json!("")),
+            ("size", json!(0)),
+            ("size", json!(MAX_INSTALLER + 1)),
+            ("sha256", json!("abc")),
+        ] {
+            let mut bad: Value = serde_json::from_str(&with_installers("0.8.0")).unwrap();
+            bad["installers"][WINDOWS][field] = to.clone();
+            assert!(
+                matches!(
+                    sign_manifest(&bad.to_string(), &key()),
+                    Err(ManifestError::Field(_))
+                ),
+                "{field}={to}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_installer_is_known_by_its_name_and_measured() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-installers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, system) in [
+            ("Blueteeth-0.8.0-setup.exe", WINDOWS),
+            ("blueteeth-0.8.0-1.fc45.x86_64.rpm", RPM),
+            ("blueteeth_0.8.0-1_amd64.deb", DEB),
+        ] {
+            let path = dir.join(file);
+            std::fs::write(&path, b"abc").unwrap();
+            let (found, installer) = describe_installer(&path, "0.8.0").unwrap();
+            assert_eq!((found.as_str(), installer.size), (system, 3));
+            // SHA-256 of "abc" (FIPS 180-4's example).
+            assert!(installer.sha256.starts_with("ba7816bf8f01cfea"));
+            assert!(describe_installer(&path, "0.8.1").is_err());
+        }
+        assert!(describe_installer(&dir.join("notes.txt"), "0.8.0").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_measured_and_never_goes_past_its_size() {
+        let mut out = Vec::new();
+        let found = copy_hashed(&mut b"abc".as_slice(), &mut out, 3).unwrap();
+        assert_eq!(out, b"abc");
+        assert!(copy_hashed(&mut b"abcd".as_slice(), &mut io::sink(), 3).is_err());
+        let installer = |size, sha256: &str| Installer {
+            file: "x".into(),
+            size,
+            sha256: sha256.into(),
+        };
+        assert_eq!(check_copy(&found, &installer(3, &found.1)), Ok(()));
+        assert!(check_copy(&found, &installer(4, &found.1)).is_err());
+        assert!(check_copy(&found, &installer(3, &"0".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn installers_are_beside_the_manifest() {
+        let github = beside(DEFAULT_URL, "x.rpm");
+        assert!(github.ends_with("/releases/latest/download/x.rpm"));
+        assert_eq!(
+            beside("https://a.example/b/m.json?t=1/2#c", "x.rpm"),
+            "https://a.example/b/x.rpm"
+        );
+        assert_eq!(
+            beside("https://a.example", "x.rpm"),
+            "https://a.example/x.rpm"
+        );
+    }
+
+    #[test]
+    fn a_missing_release_on_github_is_explained() {
+        let missing = ureq::Error::StatusCode(404);
+        assert!(explain(DEFAULT_URL, &missing).contains("not be public"));
+        assert!(!explain("https://a.example/m", &missing).contains("GitHub"));
     }
 
     #[test]

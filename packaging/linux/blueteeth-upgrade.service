@@ -1,0 +1,27 @@
+# Installs a new version of Blueteeth, as root, when somebody presses "Check
+# now and upgrade" in the window (docs/packaging.md, "Upgrading from the
+# window"). The Blueteeth service, which has no privileges, leaves the download
+# in /var/lib/blueteeth/upgrade and starts this unit through the polkit rule
+# 50-blueteeth-upgrade.rules; it can't pass anything to it. The program copies
+# the download to a folder only root can enter, and installs it only if it is
+# a newer Blueteeth signed with the release key.
+#
+# No NoNewPrivileges, ProtectSystem or the like: it runs the system's package
+# manager and the package's own scripts.
+[Unit]
+Description=Blueteeth: install a downloaded new version
+Documentation=file:///usr/share/doc/blueteeth/packaging.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/blueteeth-service --install-upgrade
+Environment=RUST_LOG=info
+CacheDirectory=blueteeth-upgrade
+CacheDirectoryMode=0700
+# How it went, for the service to read, also after this has ended.
+RuntimeDirectory=blueteeth-upgrade
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+PrivateTmp=yes
+TimeoutStartSec=30min

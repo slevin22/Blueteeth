@@ -32,6 +32,8 @@ install -Dm0644 "$here/blueteeth-usbip@.service" "$dest/usr/lib/systemd/system/b
 install -Dm0644 "$here/50-blueteeth-usbip.rules" "$dest/usr/share/polkit-1/rules.d/50-blueteeth-usbip.rules"
 install -Dm0644 "$here/blueteeth-wifi-quiet@.service" "$dest/usr/lib/systemd/system/blueteeth-wifi-quiet@.service"
 install -Dm0644 "$here/50-blueteeth-wifi-quiet.rules" "$dest/usr/share/polkit-1/rules.d/50-blueteeth-wifi-quiet.rules"
+install -Dm0644 "$here/blueteeth-upgrade.service" "$dest/usr/lib/systemd/system/blueteeth-upgrade.service"
+install -Dm0644 "$here/50-blueteeth-upgrade.rules" "$dest/usr/share/polkit-1/rules.d/50-blueteeth-upgrade.rules"
 install -Dm0644 "$here/modules-load.conf" "$dest/usr/lib/modules-load.d/blueteeth.conf"
 install -Dm0644 "$here/70-blueteeth.rules" "$dest/usr/lib/udev/rules.d/70-blueteeth.rules"
 install -Dm0644 "$here/blueteeth.desktop" "$dest/usr/share/applications/blueteeth.desktop"

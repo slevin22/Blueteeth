@@ -521,7 +521,12 @@ impl Shared {
             .unwrap_or_default();
         // This server's own search, pairing and asks: every window of the
         // cluster shows them (`merge_pairing`).
-        json!({ "nodes": nodes, "devices": devices, "pairing": state["pairing"] })
+        json!({
+            "nodes": nodes,
+            "devices": devices,
+            "pairing": state["pairing"],
+            "upgrade": self.upgrades().status_json(),
+        })
     }
 
     /// Adds the other servers' nodes and devices to the state (clusters),

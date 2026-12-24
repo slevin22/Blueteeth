@@ -86,6 +86,7 @@ pub mod signal;
 pub mod time;
 pub mod token;
 pub mod tools;
+pub mod upgrade;
 
 use boards::Boards;
 use logs::LogRing;
@@ -251,6 +252,8 @@ pub struct Shared {
     computers: Arc<crate::computers::Computers>,
     /// Whether this PC's Wi-Fi scans are held off ([`crate::wifi_quiet`]).
     wifi_quiet: Mutex<crate::wifi_quiet::Status>,
+    /// Upgrading Blueteeth from the window.
+    upgrades: Arc<crate::upgrade::Upgrades>,
     /// Ends a node's session (set by the service, which runs them).
     node_stopper: Mutex<Option<node_removal::NodeStopper>>,
 }
@@ -306,6 +309,7 @@ impl Shared {
             room_sending: Mutex::new(()),
             room_wake: Mutex::new(None),
             wifi_quiet: Mutex::default(),
+            upgrades: Arc::default(),
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             quick: quick::QuickTools::default(),
