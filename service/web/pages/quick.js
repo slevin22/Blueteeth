@@ -104,6 +104,14 @@ function movesText(st, q) {
   if (q.devices.length) return q.devices.map((a) => nameOf(st, a)).join(', ');
   return 'the one it’s pressed on';
 }
+const roomOf = (st, id) => (st.rooms || []).find((r) => r.id === id);
+// The PCs of a room that can be played on.
+const roomPcs = (st, id) => members(st).filter((m) => m.room_id === id && m.plays_devices !== false);
+function toText(st, q) {
+  if (q.room === 'here') return 'the PCs in the room it’s in';
+  if (q.room) return roomOf(st, q.room) ? 'the PCs in ' + roomOf(st, q.room).name : 'the PCs in a room that was removed';
+  return q.computers.length ? q.computers.map((id) => pcName(st, id)).join(' → ') : 'every PC';
+}
 const mouseLike = (st, q) => (q.device_match ? q.device_match === 'type:mouse' : isMouse(st, q.device));
 
 function edit(q) {
@@ -111,8 +119,8 @@ function edit(q) {
   store.ui.quick = q
     ? { id: q.id, name: q.name, device: q.device, rule: q.device_match || '', except: (q.device_except || []).slice(), anyOf: !!q.device_match,
       buttons: q.buttons.slice(), hold_ms: q.hold_ms, devices: q.devices.slice(), moveRule: q.devices_match || '', moveExcept: (q.devices_except || []).slice(),
-      moves: q.devices_match ? 'kind' : q.devices.length ? 'list' : 'pressed', computers: q.computers.slice(), chosen: q.computers.length > 0 }
-    : { id: null, name: '', device: '', rule: '', except: [], anyOf: false, buttons: [], hold_ms: 0, devices: [], moveRule: '', moveExcept: [], moves: 'list', computers: [], chosen: false };
+      moves: q.devices_match ? 'kind' : q.devices.length ? 'list' : 'pressed', computers: q.computers.slice(), to: q.room ? 'room' : q.computers.length ? 'list' : 'all', room: q.room || 'here' }
+    : { id: null, name: '', device: '', rule: '', except: [], anyOf: false, buttons: [], hold_ms: 0, devices: [], moveRule: '', moveExcept: [], moves: 'list', computers: [], to: 'all', room: 'here' };
   emit();
 }
 function close() { stopQuick(); store.ui.quick = null; emit(); }
@@ -120,21 +128,22 @@ function close() { stopQuick(); store.ui.quick = null; emit(); }
 const toggled = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : arr.concat(v));
 
 // What's missing before it can be saved, or null.
-function missing(f) {
+function missing(st, f) {
   if (f.anyOf ? !f.rule : !f.device) return f.anyOf ? 'Choose which devices the buttons are on.' : 'Choose the device the buttons are on.';
   if (!f.buttons.length) return 'Set the buttons.';
   if (f.moves === 'list' && !f.devices.length) return 'Choose at least one device to move.';
   if (f.moves === 'kind' && !f.moveRule) return 'Choose which devices to move.';
-  if (f.chosen && f.computers.length < 2) return 'Choose at least two PCs, or every PC.';
+  if (f.to === 'list' && f.computers.length < 2) return 'Choose at least two PCs, or every PC.';
+  if (f.to === 'room' && f.room !== 'here' && !roomOf(st, f.room)) return 'That room was removed. Choose another.';
   return null;
 }
 
 async function save(st, f) {
-  f.error = missing(f);
+  f.error = missing(st, f);
   if (f.error) { emit(); return; }
   const body = {
     name: f.name.trim() || combo(f.buttons, formMouse(st, f)), device: f.anyOf ? '' : f.device, buttons: f.buttons, hold_ms: f.hold_ms,
-    devices: f.moves === 'list' ? f.devices : [], computers: f.chosen ? f.computers : [],
+    devices: f.moves === 'list' ? f.devices : [], computers: f.to === 'list' ? f.computers : [], room: f.to === 'room' ? f.room : '',
   };
   // Left out where nothing uses them, so a service from before them takes the rest.
   if (rulesKnown(st)) {
@@ -243,10 +252,13 @@ function form(st, f) {
         f.moves === 'kind' ? ruleBox('qs-mrule', 'Devices of a kind to move', f.moveRule, f.moveExcept, (v) => { f.moveRule = v; f.moveExcept = []; }, (v) => { f.moveExcept = v; }) : null,
         f.moves !== 'list' ? null : devs.map((d) => check(devLabel(d), f.devices.includes(d.address), () => { f.devices = toggled(f.devices, d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d))))),
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'To the next of'),
-        group({ label: 'To the next of', value: f.chosen, options: [[false, 'Every PC'], [true, 'These, in order']], onPick: (v) => { f.chosen = v; if (v && !f.computers.length) f.computers = pcs.filter((m) => !isIdle(m)).map((m) => m.id); emit(); } }),
-        f.chosen ? pcs.filter((m) => !isIdle(m)).map((m) => check(pcName(st, m.id), f.computers.includes(m.id), () => { f.computers = toggled(f.computers, m.id); emit(); },
+        group({ label: 'To the next of', value: f.to, options: [['all', 'Every PC'], ['room', 'PCs in a room'], ['list', 'These, in order']], onPick: (v) => { f.to = v; if (v === 'list' && !f.computers.length) f.computers = pcs.filter((m) => !isIdle(m)).map((m) => m.id); emit(); } }),
+        f.to === 'room' ? [choose({ id: 'qs-room', label: 'Which room', value: f.room, onPick: (v) => { f.room = v; emit(); },
+          options: [['here', 'The room the device is in']].concat((st.rooms || []).map((r) => [r.id, r.name]), f.room !== 'here' && !roomOf(st, f.room) ? [[f.room, 'A room that was removed']] : []) }),
+        h('p', { class: 'note' }, f.room === 'here' ? 'The room of the node it’s connected through.' : !roomOf(st, f.room) ? null : roomPcs(st, f.room).length ? 'Now: ' + roomPcs(st, f.room).map((m) => m.name).join(', ') + '.' : 'No PC is in that room yet. Put one there on Home.')] : null,
+        f.to === 'list' ? pcs.filter((m) => !isIdle(m)).map((m) => check(pcName(st, m.id), f.computers.includes(m.id), () => { f.computers = toggled(f.computers, m.id); emit(); },
           f.computers.includes(m.id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(m.id) + 1)) : null)) : null,
-        h('p', { class: 'note' }, 'PCs that are off' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.chosen ? ' The order is the one you tick them in.' : '')))),
+        h('p', { class: 'note' }, 'PCs that are off' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : '')))),
     h('div', null,
       h('label', { for: 'qs-name', class: 'lbl block' }, 'Name'),
       h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),
@@ -269,7 +281,7 @@ function card(st, q) {
       h('p', { class: 'strong nomar wrapany' }, q.name || 'Unnamed'),
       whole
         ? [h('p', { class: 'sm nomar' }, h('b', null, combo(q.buttons, mouse)), hold + ', on ' + pressedOn(st, q)),
-          h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to the next of ' + (q.computers.length ? q.computers.map((id) => pcName(st, id)).join(' → ') : 'every PC') + '.')]
+          h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to the next of ' + toText(st, q) + '.')]
         : h('p', { class: 'sm bad nomar' }, 'Not complete, so it does nothing. Change it or remove it.'),
       run?.state === 'saved' && Date.now() - run.at < 8000 ? h('p', { class: 'sm nomar', role: 'status' }, 'Moving to ' + run.to + '.') : null,
       run?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, run.msg) : null),

@@ -824,7 +824,8 @@ export function createBackend() {
         if (qr[1] && !q) throw err(404, "There's no such quick switch");
         if (qr[2]) {
           const all = clusterView().members.filter((m) => m.plays_devices && (m.state === 'this' || m.state === 'connected'));
-          const order = (q.computers.length ? q.computers : all.map((m) => m.id)).filter((x) => all.some((m) => m.id === x));
+          const room = q.room === 'here' ? state.devices.find((x) => x.address === (q.device || q.devices[0]))?.room_id : q.room;
+          const order = (q.computers.length ? q.computers : all.filter((m) => !q.room || m.room_id === room).map((m) => m.id)).filter((x) => all.some((m) => m.id === x));
           const moved = q.devices_match ? state.devices.filter((d) => { const [k, v] = q.devices_match.split(':'); return d.traits[k] === v && !q.devices_except.includes(d.address); }).map((d) => d.address) : q.devices;
           if (!moved.length) throw err(409, 'It moves the device its buttons are pressed on. Press them there.');
           const setting = state.devices.find((x) => x.address === (q.device || moved[0]))?.settings.computer || 'default';

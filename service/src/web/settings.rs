@@ -638,9 +638,16 @@ pub struct QuickSwitch {
     /// How long they must be held, ms (0: at once).
     pub hold_ms: u16,
     /// The ids of the computers it goes through, in order, never `this`;
-    /// empty: every one in the cluster.
+    /// empty: every one in the cluster, or in `room`.
     pub computers: Vec<String>,
+    /// Instead of `computers`: the ones in a room, by its id, or in the
+    /// room the device is in ([`ROOM_HERE`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub room: String,
 }
+
+/// [`QuickSwitch::room`]: the room the device is in when it's pressed.
+pub const ROOM_HERE: &str = "here";
 
 /// The whole settings file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1844,6 +1851,12 @@ impl QuickSwitch {
             if !crate::computers::is_computer_id(id) {
                 return Err(problem("computers", "must be computers' ids"));
             }
+        }
+        if !self.room.is_empty() {
+            if self.room != ROOM_HERE && !super::quick::valid_id(&self.room) {
+                return Err(problem("room", "must be a room's id, or here"));
+            }
+            few("computers", &self.computers, 0, 0)?;
         }
         Ok(self)
     }

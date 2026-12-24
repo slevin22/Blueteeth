@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 
 use super::pairing::Refused;
 use super::plays;
-use super::settings::{QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES};
+use super::settings::{QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES, ROOM_HERE};
 use super::Shared;
 use crate::quick_switch::{next_computer, Combination, Held};
 use crate::traits::Traits;
@@ -144,8 +144,12 @@ fn traits_of(devices: &[Value], address: &str) -> Option<Traits> {
 
 /// The computers a quick switch goes through and those online, by id, from
 /// the state's cluster `members`. Without its own list: all, by name. Never
-/// one that plays no devices.
-fn computers(switch: &QuickSwitch, members: &[Value]) -> (Vec<String>, BTreeSet<String>) {
+/// one that plays no devices. With `room`: only those in it.
+fn computers(
+    switch: &QuickSwitch,
+    members: &[Value],
+    room: Option<&str>,
+) -> (Vec<String>, BTreeSet<String>) {
     let id = |m: &Value| m["id"].as_str().map(str::to_owned);
     let members = || members.iter().filter(|m| m["plays_devices"] != false);
     let online = members()
@@ -156,6 +160,7 @@ fn computers(switch: &QuickSwitch, members: &[Value]) -> (Vec<String>, BTreeSet<
         return (switch.computers.clone(), online);
     }
     let mut named: Vec<(String, String)> = members()
+        .filter(|m| room.is_none() || m["room_id"].as_str() == room)
         .filter_map(|m| Some((m["name"].as_str()?.to_lowercase(), id(m)?)))
         .collect();
     named.sort();
@@ -354,6 +359,39 @@ impl Shared {
         Ok(moved)
     }
 
+    /// The room whose computers `switch` goes through; `None`: it doesn't go
+    /// by one. `device`: the one pressed on, or the first it moves.
+    ///
+    /// # Errors
+    /// [`Refused`], 409: that room is gone, or the device is in none.
+    fn quick_room(
+        &self,
+        switch: &QuickSwitch,
+        device: &str,
+        state: &Value,
+    ) -> Result<Option<String>, Refused> {
+        if switch.room.is_empty() {
+            return Ok(None);
+        }
+        if switch.room != ROOM_HERE {
+            if !self.config().rooms.contains_key(&switch.room) {
+                return Err(refused(409, "Its room was removed. Choose another."));
+            }
+            return Ok(Some(switch.room.clone()));
+        }
+        plays::list(&state["devices"])
+            .iter()
+            .find(|d| d["address"] == device)
+            .and_then(|d| d["room_id"].as_str())
+            .map(|room| Some(room.to_owned()))
+            .ok_or_else(|| {
+                refused(
+                    409,
+                    "The device isn't in a room. Put its node in one on Home.",
+                )
+            })
+    }
+
     /// Moves quick switch `id`'s devices from the computer `from` to the
     /// next one online, its buttons `pressed` on the device at that address
     /// (`None`: from the window). Answers `{"to"}`: its name.
@@ -384,10 +422,15 @@ impl Shared {
             }
         }
         let members = plays::list(&state["computers"]["cluster"]["members"]);
-        let (order, online) = computers(&switch, members);
+        let devices = self.quick_moved(&switch, pressed, &state)?;
+        let first = pressed.or_else(|| devices.first().map(String::as_str));
+        let room = self.quick_room(&switch, first.unwrap_or_default(), &state)?;
+        let (order, online) = computers(&switch, members, room.as_deref());
+        if order.is_empty() {
+            return Err(refused(409, "No PC that plays devices is in that room"));
+        }
         let to = next_computer(&order, &online, from)
             .ok_or_else(|| refused(409, "No other computer it goes to is online"))?;
-        let devices = self.quick_moved(&switch, pressed, &state)?;
         let here = to == self.computers().own_id();
         let computer = if here { crate::computers::THIS } else { &to };
         let patch = json!({ "computer": computer });
@@ -657,14 +700,48 @@ mod tests {
             json!({"id": "RC00000000000003", "name": "Desk", "state": "away"}),
         ];
         let mut switch = QuickSwitch::default();
-        let (order, online) = computers(&switch, &members);
+        let (order, online) = computers(&switch, &members, None);
         assert_eq!(
             order,
             ["RC00000000000002", "RC00000000000001", "RC00000000000003"]
         );
         assert!(!online.contains("RC00000000000003"));
         switch.computers = vec!["RC00000000000003".into(), "RC00000000000001".into()];
-        assert_eq!(computers(&switch, &members).0, switch.computers);
+        assert_eq!(computers(&switch, &members, None).0, switch.computers);
+    }
+
+    #[test]
+    fn a_room_goes_through_the_pcs_in_it() {
+        let members = [
+            json!({"id": "RC00000000000001", "name": "Den", "state": "this", "room_id": "0000000a"}),
+            json!({"id": "RC00000000000002", "name": "Attic", "state": "connected"}),
+            json!({"id": "RC00000000000003", "name": "Couch", "state": "connected",
+                   "room_id": "0000000a"}),
+        ];
+        let switch = QuickSwitch {
+            room: ROOM_HERE.into(),
+            ..QuickSwitch::default()
+        };
+        let (order, online) = computers(&switch, &members, Some("0000000a"));
+        assert_eq!(order, ["RC00000000000003", "RC00000000000001"]);
+        // From outside the room, the first in it.
+        assert_eq!(
+            next_computer(&order, &online, "RC00000000000002").as_deref(),
+            Some("RC00000000000003")
+        );
+        let state = json!({"devices": [{"address": PAD, "room_id": "0000000a"},
+                                       {"address": KEYS, "room_id": null}]});
+        let shared = shared();
+        let room = |device: &str| shared.quick_room(&switch, device, &state);
+        assert_eq!(room(PAD).unwrap().as_deref(), Some("0000000a"));
+        assert_eq!(room(KEYS).unwrap_err().status, 409);
+        let mut with = body();
+        with["room"] = json!("den");
+        assert_eq!(shared.add_quick_switch(&with).unwrap_err().status, 400);
+        with["room"] = json!("0000000b");
+        let id = shared.add_quick_switch(&with).unwrap()["id"].clone();
+        let gone = shared.run_quick_switch(id.as_str().unwrap()).unwrap_err();
+        assert!(gone.text.contains("removed"), "{}", gone.text);
     }
 
     #[test]
@@ -676,7 +753,7 @@ mod tests {
             json!({"id": "RC00000000000003", "name": "C", "state": "connected"}),
         ];
         let next = |switch: &QuickSwitch, from: &str| {
-            let (order, online) = computers(switch, &members);
+            let (order, online) = computers(switch, &members, None);
             next_computer(&order, &online, from)
         };
         let mut switch = QuickSwitch::default();
