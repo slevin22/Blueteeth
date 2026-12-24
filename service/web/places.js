@@ -31,11 +31,12 @@ function playPicker(st, d) {
   const saved = store.saved['device:' + d.address];
   return h('div', { class: 'playpick', role: 'group', 'aria-label': 'Where ' + devLabel(d) + ' plays' },
     all.length > 1 ? [h('p', { class: 'lbl nomar' }, d.connected ? 'Play on' : 'Play on, when it wakes'),
-      h('div', { class: 'wrap gap6' }, all.map((m) => {
+      h('div', { class: 'picklist' }, all.map((m) => {
         const chosen = d.connected ? m.id === at : d.settings?.computer === asSetting(m);
         const off = m.state !== 'this' && m.state !== 'connected';
-        return h('button', { type: 'button', class: 'chipbtn', 'aria-pressed': chosen, disabled: off, title: off ? 'It’s off or can’t be reached' : null,
-          onclick: () => { playOn(st, d, m); store.ui.playPick = null; emit(); } }, m.name, m.this ? h('span', { class: 'sm muted' }, 'this PC') : null);
+        return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': chosen, disabled: off,
+          onclick: () => { playOn(st, d, m); store.ui.playPick = null; emit(); } },
+        h('span', { class: 'ell' }, m.name), h('span', { class: 'sm muted' }, off ? 'off' : m.this ? 'this PC' : m.room_name || ''));
       }))] : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. Add another PC on the Network page to choose between them.'),
     saved?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, saved.msg) : null,
     h('a', { class: 'link nomar', href: '#/devices/' + d.address }, 'All its settings →'));

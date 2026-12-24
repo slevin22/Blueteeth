@@ -196,6 +196,7 @@ impl Shared {
         state["button_profiles"] = self.button_profiles_json();
         super::places::add_rooms(&mut state, &self.config());
         self.add_moved_away(&mut state);
+        self.add_automations(&mut state);
         for device in state["devices"].as_array_mut().into_iter().flatten() {
             device["traits"] = Traits::of_state(device).json();
         }

@@ -8,7 +8,7 @@ const STEPS = [
   ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
   ['Flash it', 'Blueteeth notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
   ['Wait for it to restart', 'About 20 seconds. It comes back as a Blueteeth node with its own, temporary Bluetooth address.'],
-  ['It joins automatically', 'When the new node connects, Blueteeth copies the shared Bluetooth address and every pairing to it. Then name its room on the Nodes page.'],
+  ['It joins automatically', 'When the new node connects, Blueteeth copies the shared Bluetooth address and every pairing to it. Then name it and choose its room on the Nodes page.'],
 ];
 
 function board() {
@@ -93,7 +93,7 @@ const ESP_STEPS = [
   ['Check the board', 'An original ESP32 (not an S2, S3, C3 or C6) with 4 MB of flash. Blueteeth has firmware for the M5Stack ATOM U so far.'],
   ['Plug it into this PC', 'Most ESP32 boards start their loader by themselves: no button to hold.'],
   ['Flash it', 'Blueteeth lists boards on USB-serial ports. Nothing is written until you say so.'],
-  ['It joins automatically', 'About 3 minutes in all. Then name its room on the Nodes page.'],
+  ['It joins automatically', 'About 3 minutes in all. Then name it and choose its room on the Nodes page.'],
 ];
 const SERIAL_STEPS = [
   ['connecting', 'Reaching the board’s loader', 'The board restarts into it.'],
@@ -242,7 +242,7 @@ export default function firmware({ chip }) {
     ota ? signingNote(st) : null,
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')
       : notice('This Blueteeth service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Blueteeth on this PC.', 'info'),
-    h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect in another room meanwhile.'));
+    h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect through another node meanwhile.'));
 
   // ESP32 boards: a second guide, only for a service that knows them (serial_boards in its state).
   const esp = Array.isArray(st.serial_boards) ? esp32Guide(st, flashing) : null;

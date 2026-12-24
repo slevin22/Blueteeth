@@ -3,7 +3,7 @@ import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
-import { h, s, group, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
+import { playPcs, playerOn, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -46,7 +46,7 @@ function computerBox(st, d, set) {
       h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
-    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Computers are added on the Network page.'));
+    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Add PCs under Network → Servers.'));
 }
 
 // What its buttons do: a button profile, and another one on certain PCs. Joy-Cons used together share theirs.
@@ -139,11 +139,12 @@ const short = (address) => '…' + String(address).slice(-5);
 function playerNote(st, d, set, kind) {
   if (kind === 'none') return 'Keyboards, mice and other devices that aren’t game controllers get no player number.';
   const slot = slotOf(st, d);
-  const pin = set.player && set.player !== 'auto';
+  const given = playerOn(d, d.plays_on || st.computers?.this?.id);
+  const pin = given !== 'auto';
   const now = slot ? 'Player ' + slot + ' now. '
     : d.connected ? 'No number now: every slot is taken. ' : pin ? 'Its slot is ' + ((store.settings?.players?.pinned_away === 'lend') ? 'lent out' : 'kept') + ' while it’s asleep. ' : '';
   const slots = st.players?.slots || 4;
-  const rule = pin && Number(set.player) > slots ? 'Pinned past the ' + slots + ' slots, so it plays as Auto. '
+  const rule = pin && Number(given) > slots ? 'Pinned past the ' + slots + ' slots, so it plays as Auto. '
     : pin ? 'Pinned: it gets this number whenever it connects. ' : 'Auto takes the lowest free slot when it connects, or the number the PC, Steam or a game gives it. ';
   const sony = d.vendor_id === 0x054c ? SONY_PADS[d.product_id] : null;
   let lights;
@@ -269,11 +270,11 @@ function moveBox(d, set) {
   const typeOn = kind ? r[kind.key] !== false : false;
   const plural = kind ? ROOM[kind.key].label : '';
   let why;
-  if (!r.handoff) why = 'No device moves now: “' + ROOM.handoff.label + '” is off in Settings → Choosing a room.';
-  else if (choice === 'never') why = 'Never: it stays in its room even when its signal stays weak.';
+  if (!r.handoff) why = 'No device moves now: “' + ROOM.handoff.label + '” is off in Settings → Choosing a node.';
+  else if (choice === 'never') why = 'Never: it stays with its node even when its signal stays weak.';
   else if (!kind) why = 'It doesn’t move until its type is known: that shows once it connects.';
-  else if (choice === 'always') why = 'Always: it moves to a nearer room when its signal stays weak' + (typeOn ? '.' : ', though ' + plural.toLowerCase() + ' don’t.');
-  else why = 'Default: ' + plural + (typeOn ? ' move, so it moves to a nearer room when its signal stays weak.' : ' stay put (Settings → Choosing a room), so it does too.');
+  else if (choice === 'always') why = 'Always: it moves to a nearer node when its signal stays weak' + (typeOn ? '.' : ', though ' + plural.toLowerCase() + ' don’t.');
+  else why = 'Default: ' + plural + (typeOn ? ' move, so it moves to a nearer node when its signal stays weak.' : ' stay put (Settings → Choosing a node), so it does too.');
   const older = d.moving?.older_nodes || [];
   const wouldMove = r.handoff && kind && (choice === 'always' || (choice === 'default' && typeOn));
   const nowhere = wouldMove && d.moving?.nowhere === true;
@@ -322,6 +323,7 @@ function detail(st, d, features, weakDbm) {
   const set = d.settings || {};
   const key = 'device:' + d.address;
   const slots = st.players?.slots || 4;
+  const numbers = Array.from({ length: slots }, (_, i) => [String(i + 1), 'Player ' + (i + 1)]);
   const joy = isJoyCon(d);
   const single = joy && set.joycon === 'single';
   const own = d.name;
@@ -384,9 +386,11 @@ function detail(st, d, features, weakDbm) {
           options: pres.options }) : null,
         h('p', { class: 'note' }, pres.note)),
       h('div', { class: 'colc' },
-        h('p', { class: 'lbl' }, 'Player'),
-        group({ label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none',
-          options: [['auto', 'Auto']].concat(Array.from({ length: slots }, (_, i) => [String(i + 1), String(i + 1)])) }),
+        h('label', { for: 'plno', class: 'lbl block' }, 'Player'),
+        choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Any free number (Auto)'], ...numbers] }),
+        pres.kind !== 'none' && playPcs(st).length > 1 ? h('details', { class: 'techbox', open: Object.keys(set.player_on || {}).length ? '' : null }, h('summary', null, 'Different on a PC'),
+          playPcs(st).map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'pn-' + m.id }, m.name),
+            choose({ id: 'pn-' + m.id, label: 'Player on ' + m.name, value: set.player_on?.[m.id] || '', onPick: (v) => patchDevice(d.address, { player_on: { [m.id]: v } }), options: [['', 'The same'], ['auto', 'Auto'], ...numbers] })))) : null,
         h('p', { class: 'note' }, playerNote(st, d, set, pres.kind)))),
     joy ? h('div', { class: 'joybox' },
       h('div', { class: 'grow' },
@@ -395,7 +399,7 @@ function detail(st, d, features, weakDbm) {
           options: [['pair', 'Together'], ['single', 'On its own']] }),
         h('p', { class: 'note' }, single
           ? 'Each half is its own controller, held sideways: SL and SR become shoulder buttons. Each takes its own player slot.'
-          : 'Both halves act as one Pro Controller, connected in the same room or two.'),
+          : 'Both halves act as one Pro Controller, connected through one node or two.'),
         single ? null : partnerBox(st, d, set)),
       joyPic(single)) : null,
     h('div', { class: 'cols' },

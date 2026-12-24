@@ -1,5 +1,5 @@
 import { store, patchSettings, emit, fetchSignal } from '../api.js';
-import { h, s, group, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad, weakPct } from '../dom.js';
+import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeBySerial, visibleDevices, isPad, weakPct } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 
@@ -148,7 +148,7 @@ export default function signal({ chip }) {
 
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
-      list.length ? group({ label: 'Device', view: true, value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
+      list.length ? choose({ label: 'Device', view: true, value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
     !f.signal ? notice('This Blueteeth service doesn’t record signal readings. Update Blueteeth on this PC.') : null,
     fwNote,
     chart(st, d, weak, !d ? 'No device connected' : waiting));
@@ -164,7 +164,7 @@ export default function signal({ chip }) {
     d ? decisions(st, d) : null,
     h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
 
-  // The same labels and hints as Settings → Choosing a room (rooms.js).
+  // The same labels and hints as Settings → Choosing a node (rooms.js).
   const knob = (key, id, min, max, val, fmt, step) => h('div', null,
     h('div', { class: 'between' }, h('label', { for: id, class: 'lbl' }, ROOM[key].label)),
     slider({ id, label: ROOM[key].label, min, max, step, value: Math.max(min, Math.min(max, val ?? min)), fmt, onCommit: (v) => P({ [key]: v }), disabled: dis }),
@@ -193,7 +193,7 @@ export default function signal({ chip }) {
     [['controllers', 'Controllers'], ['mice', 'Mice'], ['keyboards', 'Keyboards'], ['other', 'Other devices']].map(wiredRow));
 
   const rules = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'r-h' },
-    h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a room'), savedBadge(store, 'roaming')),
+    h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a node'), savedBadge(store, 'roaming')),
     choice('by_signal', r?.by_signal, (v) => P({ by_signal: v }), ROOM.by_signal.options),
     knob('window_ms', 'k-win', 50, 500, r?.window_ms, (v) => v + ' ms', 10),
     knob('margin_db', 'k-mar', 0, 20, r?.margin_db, (v) => v + ' dB'),
@@ -203,7 +203,7 @@ export default function signal({ chip }) {
     choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
     wired,
     choice('handoff', r?.handoff, (v) => P({ handoff: v })),
-    h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; } }, 'All room settings →'));
+    h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; } }, 'All of these settings →'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
 }

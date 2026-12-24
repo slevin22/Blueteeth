@@ -423,7 +423,7 @@ impl Shared {
     /// `None` when there's nothing.
     #[must_use]
     pub fn quick_wanted(&self, address: &str, traits: &Traits) -> Option<Vec<Combination>> {
-        let wanted: Vec<Combination> = self
+        let mut wanted: Vec<Combination> = self
             .config()
             .quick_switches
             .iter()
@@ -434,6 +434,7 @@ impl Shared {
                 hold: Duration::from_millis(q.hold_ms.into()),
             })
             .collect();
+        wanted.extend(self.automations_wanted(address, traits));
         let listening = self.quick.listening().contains_key(address);
         (listening || !wanted.is_empty()).then_some(wanted)
     }
@@ -465,6 +466,10 @@ impl Shared {
         let started = thread::Builder::new()
             .name("quick switch".into())
             .spawn(move || {
+                if Self::is_automation(&id) {
+                    shared.automation_pressed(&id, &address);
+                    return;
+                }
                 if crate::role::is_client() {
                     if !shared.computers().ask_quick(&id, &address) {
                         warn!("quick switch {id}: no server is connected to move its devices");
@@ -485,6 +490,10 @@ impl Shared {
     /// buttons were pressed there on the device at `pressed` (empty from one
     /// before 0.7.0). Taken only if its device plays there.
     pub fn quick_asked(&self, from: &str, id: &str, pressed: &str) {
+        if Self::is_automation(id) {
+            self.automation_pressed(id, pressed);
+            return;
+        }
         let Some(switch) = self.config().quick_switches.get(id).cloned() else {
             debug!("quick switch: {from} asked for one there isn't");
             return;

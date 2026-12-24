@@ -1,12 +1,12 @@
 import { store, patchSettings, emit, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
-import { h, group, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, hhmm } from '../dom.js';
+import { h, group, choose, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 import { mqttRows } from './mqtt.js';
 import { upgradeRow } from './upgrade.js';
 
-const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a room'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
+const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a node'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
 const onOff = [[true, 'On'], [false, 'Off']];
 
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
@@ -203,7 +203,7 @@ function sectionBody(sec, set) {
   if (sec === 'general') {
     const g = set.general, p = P('general');
     const G = (key, label, options, hint) => perServer('general/' + key, { label, hint, mine: g[key], setMine: (v) => p({ [key]: v }),
-      make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
+      make: ({ value, onPick, disabled }) => (options.length > 2 ? choose : group)({ label, value, onPick, options, disabled }) });
     return [
       G('autostart', 'Start at sign-in', onOff, 'The tray icon. The service always runs.'),
       G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
@@ -223,13 +223,13 @@ function sectionBody(sec, set) {
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
       row({ label: 'Rumble strength', forId: 's-rm', control: slider({ id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Of the strength the game asks for. 0 turns rumble off. Not for devices passed through unchanged.' }),
       row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'Where the tray icon’s low-battery notification starts, when Notifications and “A device’s battery is low” are on in General. Off still warns below 15 %.' }),
-      row({ label: 'Disconnect idle controllers after', control: group({ label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'With no button, stick or trigger moved for that long, the node disconnects it, to save its battery. Keyboards, mice and devices passed through are never disconnected. Nodes on firmware 0.11.1.' }),
+      row({ label: 'Disconnect idle controllers after', control: choose({ label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'With no button, stick or trigger moved for that long, the node disconnects it, to save its battery. Keyboards, mice and devices passed through are never disconnected. Nodes on firmware 0.11.1.' }),
     ];
   }
   if (sec === 'pairing') {
     const c = set.pairing, p = P('pairing');
     return [
-      row({ label: 'Look for devices for', control: group({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long the Pair page looks each time you press Start looking.' }),
+      row({ label: 'Look for devices for', control: choose({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long the Pair page looks each time you press Start looking.' }),
       row({ label: "Pair from a node's BOOTSEL button", control: group({ label: "Pair from a node's BOOTSEL button", value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
       row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'A device that isn’t paired is refused. With Ask me, every page shows it for 20 s with Allow and Refuse. Nodes on firmware 0.11.10.' }),
       pairingsRow(),

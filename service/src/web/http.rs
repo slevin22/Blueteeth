@@ -226,6 +226,20 @@ pub enum Route {
     DeviceButtons(String),
     /// `POST /api/v1/rooms` ([`super::places`]).
     AddRoom,
+    /// `POST /api/v1/automations` ([`super::automations`]).
+    AddAutomation,
+    /// `PATCH /api/v1/automations/<id>`.
+    PatchAutomation(String),
+    /// `DELETE /api/v1/automations/<id>`.
+    RemoveAutomation(String),
+    /// `POST /api/v1/automations/try`.
+    TryAutomation,
+    /// `POST /api/v1/automations/asks/<id>`.
+    AnswerAutomation(String),
+    /// `POST /api/v1/programs`, from this PC's tray.
+    ReportPrograms,
+    /// `POST /api/v1/programs/<PC>`.
+    ListPrograms(String),
     /// `POST /api/v1/button-profiles` ([`super::buttons`]).
     AddButtons,
     /// `PATCH /api/v1/button-profiles/<id>`.
@@ -611,7 +625,10 @@ impl Window {
         // plays on, not its node's.
         let buttons = matches!(
             route(method, path),
-            Route::DeviceButtons(_) | Route::DiagnoseDevice(_)
+            Route::DeviceButtons(_)
+                | Route::DiagnoseDevice(_)
+                | Route::AnswerAutomation(_)
+                | Route::ListPrograms(_)
         );
         // This PC's own adapters, for the cluster's servers only
         // (`computers::cluster`, run_forwarded).
@@ -1391,6 +1408,19 @@ impl Window {
                 self.device_buttons(&address, &request.body, passed_on)
             }
             Route::AddRoom => self.quick_edit(&request.body, |s, b| s.add_room(b)),
+            Route::AddAutomation => self.quick_edit(&request.body, |s, b| s.add_automation(b)),
+            Route::PatchAutomation(id) => {
+                self.quick_edit(&request.body, |s, b| s.patch_automation(&id, b))
+            }
+            Route::RemoveAutomation(id) => refusable(self.shared.remove_automation(&id), 200),
+            Route::TryAutomation => self.quick_edit(&request.body, |s, b| s.try_automation(b)),
+            Route::AnswerAutomation(id) => self.quick_edit(&request.body, |s, b| {
+                s.answer_automation(&id, b["yes"] == true, passed_on)
+            }),
+            Route::ReportPrograms => {
+                self.quick_edit(&request.body, |s, b| Ok(s.programs_reported(b)))
+            }
+            Route::ListPrograms(id) => self.list_programs(&id, passed_on),
             Route::AddButtons => self.quick_edit(&request.body, |s, b| s.add_button_profile(b)),
             Route::PatchButtons(id) => {
                 self.quick_edit(&request.body, |s, b| s.patch_button_profile(&id, b))
@@ -1670,6 +1700,15 @@ impl Window {
             Ok(body) => refusable(edit(&self.shared, &body), 200),
             Err(answer) => answer,
         }
+    }
+
+    /// The programs with a window on the PC `id`, from its own service.
+    fn list_programs(&self, id: &str, passed_on: bool) -> Answer {
+        if passed_on || id == self.shared.computers().own_id() {
+            return ok(&self.shared.list_programs());
+        }
+        let path = format!("/api/v1/programs/{id}");
+        refusable(self.shared.ask_server(id, "POST", &path, &json!({})), 200)
     }
 
     /// Listens to a device on the computer it plays on ([`super::quick`]).
@@ -2064,6 +2103,20 @@ pub fn route(method: &str, url: &str) -> Route {
                 Some(address) => only("POST", Route::DeviceButtons(address)),
                 None => Route::NotFound,
             },
+            ["automations"] => only("POST", Route::AddAutomation),
+            ["automations", "try"] => only("POST", Route::TryAutomation),
+            ["automations", "asks", id] if quick::valid_id(id) => {
+                only("POST", Route::AnswerAutomation((*id).to_owned()))
+            }
+            ["automations", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchAutomation((*id).to_owned()),
+                "DELETE" => Route::RemoveAutomation((*id).to_owned()),
+                _ => Route::WrongMethod,
+            },
+            ["programs"] => only("POST", Route::ReportPrograms),
+            ["programs", id] if crate::computers::is_computer_id(id) => {
+                only("POST", Route::ListPrograms((*id).to_owned()))
+            }
             ["button-profiles"] => only("POST", Route::AddButtons),
             ["button-profiles", id] if quick::valid_id(id) => match method {
                 "PATCH" => Route::PatchButtons((*id).to_owned()),

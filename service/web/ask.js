@@ -3,7 +3,7 @@
 // every page shows it with Allow and Refuse. Allow pairs it through that node
 // and opens the Pair page, which shows the pairing (and any passkey);
 // Refuse, or no answer within the node's 20 s, turns it away.
-import { store, emit, pairDevice, pairInput } from './api.js';
+import { store, emit, pairDevice, pairInput, answerAutomation } from './api.js';
 import { h, nodeName, triIcon } from './dom.js';
 
 const KIND = { gamepad: 'controller', keyboard: 'keyboard', mouse: 'mouse', audio: 'audio device', other: 'device' };
@@ -31,6 +31,22 @@ function nameTaken(st, ask) {
   if (!want) return false;
   return (st.devices || []).some((d) => d.address !== ask.address
     && [d.name, d.label, d.settings && d.settings.name].some((n) => plain(n) === want));
+}
+
+// What an automation asks (Ask first; docs/automations.md): the PC it's about shows a pop-up, and every window this.
+export function automationAsk() {
+  const st = store.state;
+  const a = st?.automation_asks?.[0];
+  if (!a) return null;
+  const pc = (st.computers?.cluster?.members || []).find((m) => m.id === a.pc);
+  const busy = store.ui.autoBusy === a.id;
+  return h('div', { class: 'notice ask info', 'data-key': 'auto-ask-' + a.id },
+    h('span', { class: 'askbody' }, h('span', { role: 'alert' }, h('b', null, a.title + '? '), a.text),
+      h('span', { class: 'muted' }, ' ' + a.left_s + ' s left, then ' + (a.does_it ? 'it’s done anyway' : 'nothing happens') + '.' + (pc && !pc.this ? ' Also asked on ' + pc.name + '.' : '')),
+      store.ui.autoError ? h('span', { class: 'sm block bad', role: 'alert' }, store.ui.autoError) : null),
+    h('span', { class: 'askbtns' },
+      h('button', { type: 'button', class: 'pri', disabled: busy, onclick: () => answerAutomation(a.id, true) }, 'Yes'),
+      h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => answerAutomation(a.id, false) }, 'No')));
 }
 
 // The banner for the oldest device waiting, or null. The address always shows; the name only as what the

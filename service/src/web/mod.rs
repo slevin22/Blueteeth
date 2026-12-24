@@ -53,6 +53,7 @@ use crate::tunnel::message::{DevConnected, Message};
 pub mod accounts;
 pub mod adapters;
 pub mod assets;
+pub mod automations;
 pub mod backup;
 pub mod boards;
 mod buttons;
@@ -233,6 +234,8 @@ pub struct Shared {
     device_tools: Mutex<devtools::DeviceTools>,
     /// The devices listened to for a quick switch's buttons.
     quick: quick::QuickTools,
+    /// Running the automations, and the programs this PC's tray sees.
+    automation: automations::AutomationTools,
     /// What "Steal device" took, to give back.
     stolen: Mutex<plays::Stolen>,
     /// Counts changes to the settings that decide how devices are
@@ -317,6 +320,7 @@ impl Shared {
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             quick: quick::QuickTools::default(),
+            automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),
             presentation_epoch: AtomicU64::new(0),
             live: Mutex::new(live::Live::default()),

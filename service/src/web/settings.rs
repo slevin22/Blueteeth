@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::automation::{Automation, PlayedBefore};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
 use crate::traits::{Rule, Traits};
@@ -449,6 +450,11 @@ pub struct DeviceSettings {
     /// of `buttons`: a profile's id, or `none`. Only written when set.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub buttons_on: BTreeMap<String, String>,
+    /// The button profile an automation gave it, instead of either, until
+    /// it's over or another is chosen: an id, or `none`. Only written when
+    /// set.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub buttons_now: String,
     /// Its icon in the window and Home Assistant: `auto` (by what it is)
     /// or an id from [`DEVICE_ICONS`]. Only written when not `auto`.
     #[serde(skip_serializing_if = "is_auto")]
@@ -633,6 +639,17 @@ pub struct Config {
     /// Button profiles, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub button_profiles: BTreeMap<String, ButtonProfile>,
+    /// Automations (`crate::automation`), by id. Only written when there are
+    /// any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub automations: BTreeMap<String, Automation>,
+    /// Where devices were set to play before an automation moved them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub played_before: BTreeMap<String, PlayedBefore>,
+    /// The network cards of servers and clients, by id, once an automation
+    /// wakes one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_cards: BTreeMap<String, Vec<String>>,
     /// Rooms, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rooms: BTreeMap<String, Room>,
@@ -857,6 +874,7 @@ impl Default for DeviceSettings {
             room: None,
             buttons: String::new(),
             buttons_on: BTreeMap::new(),
+            buttons_now: String::new(),
             icon: "auto".into(),
             color: String::new(),
         }
@@ -901,7 +919,10 @@ impl Config {
             by_label: c.nintendo_layout == "label",
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
             buttons: own
-                .map(|d| d.buttons_on.get(own_id).unwrap_or(&d.buttons))
+                .map(|d| match d.buttons_now.as_str() {
+                    "" => d.buttons_on.get(own_id).unwrap_or(&d.buttons),
+                    _ => &d.buttons_now,
+                })
                 .and_then(|id| self.button_profiles.get(id))
                 .map(|p| ButtonMap::new(&p.buttons))
                 .unwrap_or_default(),
@@ -984,9 +1005,13 @@ impl Config {
         }
         next.color = next.color.to_ascii_lowercase();
         next.buttons_on.retain(|_, profile| !profile.is_empty());
+        if patch.get("buttons").is_some() || patch.get("buttons_on").is_some() {
+            next.buttons_now.clear(); // chosen by hand
+        }
         let known = |id: &String| id.is_empty() || self.button_profiles.contains_key(id);
         let on = |id: &String| id == NO_PROFILE || self.button_profiles.contains_key(id);
-        if !known(&next.buttons) || !next.buttons_on.values().all(on) {
+        let now = next.buttons_now.is_empty() || on(&next.buttons_now);
+        if !known(&next.buttons) || !next.buttons_on.values().all(on) || !now {
             return Err(SettingsError::Value {
                 field: "buttons".into(),
                 problem: "there's no such button profile".into(),
@@ -1041,6 +1066,9 @@ impl Config {
         for device in self.devices.values_mut().chain(self.forgotten.values_mut()) {
             if device.buttons == id {
                 device.buttons.clear();
+            }
+            if device.buttons_now == id {
+                device.buttons_now.clear();
             }
             device.buttons_on.retain(|_, profile| profile != id);
         }
@@ -1228,7 +1256,7 @@ pub fn parse_ids(text: &str) -> Option<(u16, u16)> {
 
 /// `current` with `patch` merged in (objects field by field, anything else
 /// replaced), read back as `T`: unknown fields and wrong types are refused.
-fn merged<T: Serialize + for<'de> Deserialize<'de>>(
+pub(super) fn merged<T: Serialize + for<'de> Deserialize<'de>>(
     current: &T,
     patch: &Value,
 ) -> Result<T, SettingsError> {
@@ -1335,6 +1363,11 @@ impl Config {
         }
         changed |= self.server_rooms.remove(id).is_some();
         changed |= self.moved_away.remove(id).is_some();
+        changed |= self.server_cards.remove(id).is_some();
+        self.played_before.retain(|_, b| b.computer != id);
+        for automation in self.automations.values_mut() {
+            changed |= automation.forget_pc(id);
+        }
         for room in self.rooms.values_mut().filter(|r| r.pc == id) {
             room.pc.clear();
             changed = true;

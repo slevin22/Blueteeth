@@ -625,6 +625,12 @@ impl Computers {
             .any(|server| self.send_to(&server, request(&ask)))
     }
 
+    /// Asks `server` the same.
+    pub fn ask_quick_of(&self, server: &str, id: &str, address: &str) -> bool {
+        let ask = json!({"t": "quick", "id": id, "device": address});
+        self.send_to(server, request(&ask))
+    }
+
     /// Where window requests passed on from other servers are run (the
     /// window, once it's up).
     pub fn set_forwarded(&self, forward: Forwarded) {

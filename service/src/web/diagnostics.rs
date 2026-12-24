@@ -53,6 +53,7 @@ const SECRET_WORDS: &[&str] = &[
     "passwd",
     "secret",
     "token",
+    "cards",
     "key",
     "keys",
     "psk",

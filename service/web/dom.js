@@ -136,6 +136,15 @@ export function group({ label, options, value, onPick, disabled, view }) {
     options.map(([v, l, why]) => h('button', { type: 'button', 'aria-pressed': v === value, disabled: !!disabled || !!why, title: why || null, onclick: () => onPick(v) }, l)));
 }
 
+// A drop-down, for a choice with many, long or changing options; `group` is for a few short ones. Options as `group`
+// takes them, or [heading, [options]].
+export function choose({ label, options, value, onPick, disabled, view, id }) {
+  const flat = options.flatMap((o) => (Array.isArray(o[1]) ? o[1] : [o]));
+  const opt = (o) => h('option', { value: String(flat.indexOf(o)), selected: o[0] === value, disabled: !!o[2], title: o[2] || null }, o[1]);
+  return h('select', { id: id || null, class: 'fld choose', 'aria-label': label, disabled: !!disabled, 'data-view': view ? '' : null, onchange: (e) => onPick(flat[Number(e.target.value)][0]) },
+    options.map((o) => (Array.isArray(o[1]) ? (o[1].length ? h('optgroup', { label: o[0] }, o[1].map(opt)) : null) : opt(o))));
+}
+
 // The slider being moved: { id, value }. The page is rebuilt every second, also during a drag, and morph() keeps
 // the old elements: so the number is found by its id, and a rebuild shows this value rather than the saved one.
 let sliding = null;
@@ -255,6 +264,12 @@ export function slotOf(st, d) {
   }
   return 0;
 }
+// The number a device is given on a PC (service/src/web/settings.rs): that PC's own, else the one for every PC.
+export const playerOn = (d, pc) => d.settings?.player_on?.[pc] || d.settings?.player || 'auto';
+// The PCs that play devices, this one first.
+export const playPcs = (st) => (st.computers?.cluster?.members || []).filter((m) => m.state !== 'removed' && m.plays_devices !== false).sort((a, b) => !!b.this - !!a.this);
+// The state as the players of another PC see it.
+export const playersAt = (st, pc) => (!pc || pc === st.computers?.this?.id ? st : { ...st, players: st.players_on?.[pc] || { ...st.players, live: {}, assigned: {}, names: {}, unnumbered: [] } });
 // Who has each slot now, 1..slots: {address, addresses, name, connected, pinned, held, lent_by} or null.
 // From the service's live table; an older service only knows the pinned devices.
 export function liveSlots(st) {

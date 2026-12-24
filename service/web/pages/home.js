@@ -33,6 +33,7 @@ function setupPanel(st, boards, devs) {
       ['Put a controller in pairing mode, then look for it on the ', link('#/pair', 'Pair page'), '.']],
   ];
   if (steps.every(([done]) => done)) return null;
+  if (st.rooms) steps.push([st.rooms.length > 0, 'Put your nodes and PCs in rooms (optional)', 'Once a node is connected, press Edit rooms here. Automations and Home then know what is where.']);
   const next = steps.findIndex(([done]) => !done);
   return h('section', { class: 'panel setup', 'aria-labelledby': 'setup-h', 'data-key': 'setup' },
     h('h2', { id: 'setup-h', class: 'h2' }, 'Finish setting up'),

@@ -1,14 +1,18 @@
 import { store, emit, LAN, readControls, deviceAction } from '../api.js';
-import { h, s, notice, mark, dbm, pct, num, devLabel, visibleDevices, nodeBySerial, nodeName, isPlayer, weakPct } from '../dom.js';
+import { h, s, mark, choose, dbm, pct, num, devLabel, visibleDevices, nodeBySerial, nodeName, isPlayer, weakPct } from '../dom.js';
+import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
+import { buttonName } from './quick.js';
 
-// Controller test. A controller this browser sees is shown as the browser's Gamepad API has it, which is exactly
-// what games see. Any other of Blueteeth's, on whichever server it plays, is shown as that server reads it.
+// Test. A controller this browser sees is shown as the browser's Gamepad API has it, which is exactly what games
+// see. Any other of Blueteeth's devices, on whichever server it plays, is shown as that server reads it; movement
+// (gyro) and touchpads always are, since browsers don't tell. Keyboards and mice are read only while this page is open.
 let sel = null;          // index of the selected gamepad
 let dev = null;          // address of the selected Blueteeth device; null: a gamepad by index
 let argSeen = null;      // the #/test/<address> last acted on
 let msg = null;          // last rumble result
 let looping = false;
 let wired = false;
+const tried = new Map(); // address -> keys and buttons pressed since the page was opened
 
 function pads() {
   try { return Array.from(navigator.getGamepads ? navigator.getGamepads() : []).filter(Boolean); } catch (e) { return []; }
@@ -59,20 +63,21 @@ async function readLive(address) {
   reading = address;
   if (live?.address !== address) live = { address, pad: null, error: null, facts: null };
   while (reading === address && shown()) {
-    const before = live.pad ? 'pad' : live.error;
+    const before = live.pad ? 'pad' + !!live.motion : live.error;
     let next;
     try {
       const r = await readControls(address);
-      next = { address, facts: r, pad: r.controls ? asPad(address, r.controls) : null,
-        error: r.controls ? null : r.controls_error ? 'Its buttons couldn’t be read: ' + r.controls_error
+      const keys = r.held ? { live: true, index: address, id: address, mapping: 'keys', buttons: [], axes: [], held: r.held, moved: r.moved } : null;
+      next = { address, facts: r, pad: keys || (r.controls ? asPad(address, r.controls) : null), motion: r.motion || null, touches: r.touches || null,
+        error: keys || r.controls ? null : r.controls_error ? 'Its buttons couldn’t be read: ' + r.controls_error
           : !r.last_input_s && r.last_input_s !== 0 ? 'Press a button on it.' : 'It is passed through unchanged, so Blueteeth doesn’t read its buttons. Open this page on the PC it plays on to test it.' };
     } catch (e) {
       next = { address, pad: null, facts: null, error: e && e.status === 404 ? 'It isn’t connected now. Wake it.' : 'Its buttons couldn’t be read: ' + (e && e.message ? e.message : e) };
     }
     if (reading !== address) return;
     live = next;
-    if ((live.pad ? 'pad' : live.error) !== before) emit(); // another view
-    else if (live.pad) { const root = document.getElementById('pad-live'); if (root && root.getAttribute('data-sig') === sigOf(live.pad)) paint(root, live.pad); }
+    if ((live.pad ? 'pad' + !!live.motion : live.error) !== before) emit(); // another view
+    else if (live.pad) { const root = document.getElementById('pad-live'); if (root && root.getAttribute('data-sig') === sigOf(live.pad)) paint(root, live.pad); if (root) paintExtra(root); }
     await new Promise((done) => setTimeout(done, live.pad ? EVERY : 1000));
   }
   if (reading === address) reading = null;
@@ -133,35 +138,7 @@ function canRumble(gp) {
 }
 
 // ---------- the picture ----------
-const BTN = (i, shape, label) => s('g', { class: 'pd-b', 'data-b': i }, shape, label ? s('text', { x: shape.__x, y: shape.__y + 3.5, 'text-anchor': 'middle', 'font-size': 10, 'font-weight': 700 }, label) : null);
-function circ(cx, cy, r) { const c = s('circle', { cx, cy, r }); c.__x = cx; c.__y = cy; return c; }
-function rect(x, y, w, hh, rx = 3) { return s('rect', { x, y, width: w, height: hh, rx }); }
-
-function diagram() {
-  return s('svg', { class: 'pd-svg', viewBox: '0 0 340 210', role: 'img', 'aria-label': 'Controller diagram: buttons light up when pressed' },
-    s('path', { class: 'pd-body', d: 'M70 40H270C305 40 330 80 322 140C316 180 300 195 280 190C255 185 245 160 225 150H115C95 160 85 185 60 190C40 195 24 180 18 140C10 80 35 40 70 40Z' }),
-    BTN(6, rect(66, 4, 50, 14, 5), null), BTN(7, rect(224, 4, 50, 14, 5), null),
-    BTN(4, rect(58, 22, 66, 12, 5), null), BTN(5, rect(216, 22, 66, 12, 5), null),
-    BTN(10, circ(88, 76, 17), 'L3'), BTN(11, circ(212, 140, 17), 'R3'),
-    BTN(12, rect(122, 118, 12, 14), null), BTN(13, rect(122, 146, 12, 14), null),
-    BTN(14, rect(106, 134, 14, 12), null), BTN(15, rect(136, 134, 14, 12), null),
-    BTN(3, circ(252, 64, 9), 'Y'), BTN(0, circ(252, 104, 9), 'A'), BTN(2, circ(232, 84, 9), 'X'), BTN(1, circ(272, 84, 9), 'B'),
-    BTN(8, circ(150, 80, 6), null), BTN(9, circ(190, 80, 6), null), BTN(16, circ(170, 58, 9), null),
-    s('text', { class: 'pd-cap', x: 150, y: 98, 'text-anchor': 'middle', 'font-size': 8 }, 'Select'),
-    s('text', { class: 'pd-cap', x: 190, y: 98, 'text-anchor': 'middle', 'font-size': 8 }, 'Start'),
-    null);
-}
-
-function stickView(key, name) {
-  return h('div', { class: 'pd-stick' },
-    s('svg', { viewBox: '-50 -50 100 100', width: 110, height: 110, role: 'img', 'aria-label': name + ' stick position' },
-      s('circle', { class: 'pd-ring', cx: 0, cy: 0, r: 44 }),
-      s('path', { class: 'pd-cross', d: 'M-44 0H44M0 -44V44' }),
-      s('circle', { class: 'pd-dot', 'data-stick': key, cx: 0, cy: 0, r: 6 })),
-    h('p', { class: 'lbl nomar' }, name + ' stick'),
-    h('p', { class: 'mono sm nomar', 'data-sv': key }, 'x 0.00  y 0.00'));
-}
-
+const stickText = (key, name) => h('div', { class: 'pd-trig' }, h('span', { class: 'sm' }, name), h('span', { class: 'mono sm', 'data-sv': key }, 'x 0.00  y 0.00'));
 function trigBar(i, name) {
   return h('div', { class: 'pd-trig' },
     h('span', { class: 'sm' }, name),
@@ -171,14 +148,15 @@ function trigBar(i, name) {
     h('span', { class: 'mono sm', 'data-tv': i }, '0.00'));
 }
 
-function raw(gp) {
+const AXES = ['Left stick x', 'Left stick y', 'Right stick x', 'Right stick y'];
+function raw(gp, names) {
   return h('div', { class: 'pd-raw' },
     h('p', { class: 'lbl' }, 'Buttons (' + gp.buttons.length + ')'),
     h('div', { class: 'pd-grid' }, gp.buttons.map((b, i) =>
-      h('div', { class: 'pd-cell', 'data-rb': i }, h('span', { class: 'muted sm' }, 'B' + i), h('span', { class: 'mono sm', 'data-rbv': i }, '0.00')))),
+      h('div', { class: 'pd-cell', 'data-rb': i }, h('span', { class: 'muted sm ell' }, (names && names[i]) || 'Button ' + i), h('span', { class: 'mono sm', 'data-rbv': i }, '0.00')))),
     h('p', { class: 'lbl topgap12' }, 'Axes (' + gp.axes.length + ')'),
     h('div', { class: 'pd-grid' }, gp.axes.map((a, i) =>
-      h('div', { class: 'pd-cell', 'data-ra': i }, h('span', { class: 'muted sm' }, 'A' + i), h('span', { class: 'mono sm', 'data-rav': i }, '0.00')))));
+      h('div', { class: 'pd-cell', 'data-ra': i }, h('span', { class: 'muted sm ell' }, (names && AXES[i]) || 'Axis ' + i), h('span', { class: 'mono sm', 'data-rav': i }, '0.00')))));
 }
 
 const f2 = (v) => (v < 0 ? '−' : ' ') + Math.abs(v).toFixed(2);
@@ -188,6 +166,17 @@ function bpressed(gp, i) { const b = gp.buttons[i]; return !!b && (typeof b === 
 
 // Writes the gamepad's current values into the (already built) live view. Idempotent.
 function paint(root, gp) {
+  if (gp.held) {
+    if (!tried.has(gp.id)) tried.set(gp.id, new Set());
+    const seen = tried.get(gp.id);
+    for (const k of gp.held) seen.add(k);
+    paintHeld(root, gp.held, seen, gp.moved);
+    const now = root.querySelector('[data-now]');
+    if (now) setText(now, gp.held.length ? gp.held.map((k) => buttonName(k, gp.moved)).join(' + ') : 'Nothing pressed');
+    const count = root.querySelector('[data-count]');
+    if (count) setText(count, seen.size + ' tried');
+    return;
+  }
   const std = gp.mapping === 'standard';
   if (std) {
     // Chromium on Windows reports Back + Start held together as the Xbox
@@ -201,11 +190,10 @@ function paint(root, gp) {
     }
     for (const [key, ax, ay] of [['l', 0, 1], ['r', 2, 3]]) {
       const x = gp.axes[ax] || 0, y = gp.axes[ay] || 0;
-      const dot = root.querySelector('[data-stick="' + key + '"]');
-      if (dot) { dot.setAttribute('cx', (x * 38).toFixed(1)); dot.setAttribute('cy', (y * 38).toFixed(1)); }
       const t = root.querySelector('[data-sv="' + key + '"]');
       if (t) setText(t, 'x' + f2(x) + '  y' + f2(y));
     }
+    paintKnobs(root, gp.axes);
     for (const i of [6, 7]) {
       const v = bval(gp, i);
       const bar = root.querySelector('[data-t="' + i + '"]');
@@ -228,6 +216,9 @@ function paint(root, gp) {
     if (t) setText(t, f2(v));
   }
 }
+
+// What only the server knows: movement, and fingers on a touchpad.
+function paintExtra(root) { paintMotion(root, live?.motion); paintTouch(root, live?.touches); }
 
 // Shape of the view: when this changes the page is rebuilt (different controller, button count...).
 const sigOf = (gp) => gp.index + '|' + gp.id + '|' + gp.mapping + '|' + gp.buttons.length + '|' + gp.axes.length;
@@ -256,11 +247,21 @@ function wire() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { emit(); } });
 }
 
+// Keys typed here would press this page's buttons too: the picture takes them while it has the focus.
+function keysView(gp, isMouse) {
+  const box = h('div', { class: 'pd-keys', id: 'pd-keys', tabindex: '0', role: 'group', 'aria-label': isMouse ? 'Mouse test' : 'Keyboard test. Shift and Escape together leave it.',
+    onkeydown: (e) => { if (e.key === 'Escape' && e.shiftKey) { e.currentTarget.blur(); return; } e.preventDefault(); }, oncontextmenu: (e) => e.preventDefault() }, isMouse ? mouse() : keyboard());
+  return [h('div', { class: 'between wrap' }, h('p', { class: 'strong nomar', 'data-now': '' }, ''), h('span', { class: 'inl' }, h('span', { class: 'sm muted', 'data-count': '' }, ''),
+    h('button', { type: 'button', class: 'act', onclick: () => { tried.delete(gp.id); emit(); } }, 'Start over'))), box,
+  h('p', { class: 'note' }, isMouse ? 'Buttons light up while pressed and stay marked once tried. The line shows how it moves, the arrow the wheel.'
+    : 'Click the keyboard first, so what you type does nothing on this page; Shift+Esc leaves it. What you press is shown here only, and never kept or logged.')];
+}
+
 export default function test({ route, chip }) {
   wire();
   const list = pads();
   const st = store.state;
-  const mine = st ? visibleDevices(st).filter((d) => d.connected && (isPlayer(d) || d.kind === 'controller')) : [];
+  const mine = st ? visibleDevices(st).filter((d) => d.connected && (isPlayer(d) || ['controller', 'keyboard', 'mouse'].includes(d.kind))) : [];
   // From a device's Test button, whichever half of a pair it was.
   if (route.arg !== argSeen) { argSeen = route.arg; if (route.arg) dev = route.arg; }
   const find = (a) => mine.find((d) => d.address === a || (!!d.pair_with && d.pair_with === a));
@@ -274,34 +275,34 @@ export default function test({ route, chip }) {
   else if (!dev) { gp = current(list); d = gp ? match(gp, list) : null; }
   if (gp) sel = gp.index;
   const fromServer = !!d && !gp;
-  if (fromServer) { readLive(d.address); if (live?.address === d.address) gp = live.pad; } else reading = null;
+  if (d) readLive(d.address); else reading = null;
+  if (fromServer && live?.address === d.address) gp = live.pad;
+  const motion = !!d && live?.address === d.address && !!live.motion;
   const where = d ? d.plays_on_name || d.held_by?.name || (LAN ? st.computers?.this?.name || 'the PC' : 'this PC') : '';
 
-  const pick = (on, onclick, ...kids) => h('button', { type: 'button', class: 'chipbtn pd-pick', 'aria-pressed': on, onclick }, ...kids);
   const others = list.filter((g) => !match(g, list));
+  const say = (x) => devLabel(x) + (x.plays_on_name || x.held_by ? ', plays on ' + (x.plays_on_name || x.held_by.name) : '');
+  const of = (kind) => mine.filter((x) => (x.kind === 'keyboard' || x.kind === 'mouse' ? x.kind : 'controller') === kind).map((x) => ['d' + x.address, say(x)]);
+  const at = d && mine.some((x) => x.address === d.address) ? 'd' + d.address : gp ? 'g' + gp.index : '';
   const head = h('header', { class: 'panel c-tl phead2' },
-    h('div', { class: 'phead' }, h('h1', { class: 'h1' }, 'Test'), chip(),
-      h('span', { class: 'muted' }, 'Any connected controller, whichever PC it plays on.')),
-    mine.length
-      ? h('div', { class: 'wrap gap6', role: 'group', 'aria-label': 'Blueteeth’s controllers' }, mine.map((x) =>
-        pick(!!d && x.address === d.address, () => { dev = x.address; msg = null; emit(); },
-          h('span', { class: 'strong500 ell' }, devLabel(x)),
-          x.plays_on_name || x.held_by ? h('span', { class: 'sm muted' }, 'plays on ' + (x.plays_on_name || x.held_by.name)) : null)))
-      : null,
-    others.length
-      ? h('div', { class: 'wrap gap6', role: 'group', 'aria-label': 'Other controllers this browser sees' },
-        h('span', { class: 'sm muted' }, LAN ? 'Connected to this phone or tablet:' : mine.length ? 'As this browser sees them:' : 'This browser sees:'),
-        others.map((g) => pick(!dev && !!gp && g.index === gp.index, () => { dev = null; sel = g.index; msg = null; emit(); },
-          h('span', { class: 'mono sm' }, '#' + g.index), h('span', { class: 'strong500 ell' }, g.id))))
-      : null);
+    h('div', { class: 'phead wrap' }, h('h1', { class: 'h1' }, 'Test'), chip(),
+      mine.length + others.length ? h('label', { class: 'inl push' }, h('span', { class: 'sm muted' }, 'Device'), choose({ label: 'Device to test', view: true, value: at,
+        options: [...(at ? [] : [['', 'Choose a device']]), ['Controllers', of('controller')], ['Keyboards', of('keyboard')], ['Mice', of('mouse')],
+          [LAN ? 'On this phone or tablet' : 'Others this browser sees', others.map((g) => ['g' + g.index, g.id])]],
+        onPick: (v) => { if (v[0] === 'd') dev = v.slice(1); else if (v) { dev = null; sel = Number(v.slice(1)); } msg = null; emit(); } })) : null),
+    h('p', { class: 'muted nomar' }, 'Any connected controller, keyboard or mouse, whichever PC it plays on.'));
 
   let body;
   if (!d && !gp) {
     body = h('section', { class: 'panel c-br grow pd-main', 'aria-labelledby': 'pd-h' },
-      h('h2', { id: 'pd-h', class: 'h2' }, asked ? devLabel(asked) + ' is asleep' : 'No controller connected'),
-      h('p', { class: 'muted' }, asked ? 'Wake it, and it appears here.' : 'Wake a controller that is paired with Blueteeth, or press any button on one connected to this ' + (LAN ? 'phone or tablet' : 'PC') + ' another way.'));
+      h('h2', { id: 'pd-h', class: 'h2' }, asked ? devLabel(asked) + ' is asleep' : 'No device connected'),
+      h('p', { class: 'muted' }, asked ? 'Wake it, and it appears here.' : 'Wake a device that is paired with Blueteeth, or press any button on a controller connected to this ' + (LAN ? 'phone or tablet' : 'PC') + ' another way.'));
   } else {
     const std = !!gp && gp.mapping === 'standard';
+    const keys = !!gp?.held;
+    const family = keys ? null : familyOf(d, gp?.id);
+    const info = familyInfo(family);
+    const isMouse = d?.kind === 'mouse';
     const rumbleOk = !fromServer && canRumble(gp);
     const idBusy = !!d && store.saved['identify:' + d.address]?.state === 'saving';
     body = h('section', { class: 'panel c-br grow pd-main', 'aria-labelledby': 'pd-h' },
@@ -310,15 +311,15 @@ export default function test({ route, chip }) {
         h('span', { class: 'sm muted' }, fromServer ? 'As ' + where + ' reads it' : 'As this browser and games see it · index ' + gp.index)),
       d ? connection(st, d) : null,
       gp ? h('div', { id: 'pad-live', class: 'pd-live', 'data-sig': sigOf(gp), 'data-server': fromServer ? '' : null },
-        h('div', { class: 'cols' },
-          std ? h('div', { class: 'colc pd-left' },
-            diagram(),
-            h('div', { class: 'pd-sticks' }, stickView('l', 'Left'), stickView('r', 'Right')),
-            h('div', { class: 'pd-trigs' }, trigBar(6, 'Left trigger'), trigBar(7, 'Right trigger')))
-            : h('div', { class: 'colc' }, notice('This controller does not use the standard mapping, so there is no picture of it. The raw list shows every button and axis as the browser reports them.', 'info')),
-          h('div', { class: 'colc' }, raw(gp))))
+        keys ? keysView(gp, isMouse) : h('div', { class: 'cols' },
+          h('div', { class: 'colc pd-left' },
+            std ? [controller(family), h('p', { class: 'sm muted center nomar' }, family ? info.name : 'Blueteeth doesn’t know this controller, so this is a general picture.')]
+              : h('p', { class: 'sm muted nomar' }, 'This controller has no standard layout, so there’s no picture. The list shows all its buttons and sticks.'),
+            std ? h('div', { class: 'pd-trigs' }, stickText('l', info.side ? 'Stick' : 'Left stick'), info.side ? null : stickText('r', 'Right stick'), info.side ? null : [trigBar(6, info.names[6]), trigBar(7, info.names[7])]) : null,
+            motion ? motionView() : null),
+          h('div', { class: 'colc' }, raw(gp, std ? info.names : null))))
         : h('p', { class: 'nomar', role: 'status' }, (live?.address === d.address && live.error) || 'Reading its buttons…'),
-      fromServer ? h('div', { class: 'actions' },
+      keys ? null : fromServer ? h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'act', disabled: !d.identify || idBusy, title: d.identify ? null : 'Blueteeth can’t rumble this device', onclick: () => deviceAction(d.address, 'identify') }, 'Rumble'))
         : h('div', { class: 'actions' },
         h('span', { class: 'lbl nomar' }, 'Rumble'),
@@ -330,6 +331,6 @@ export default function test({ route, chip }) {
   }
 
   const main = h('main', { class: 'main', 'data-view': '' }, head, body); // the browser's own controllers: works offline
-  if (gp) { paint(main, gp); if (!fromServer) ensureLoop(); }
+  if (gp) { paint(main, gp); if (live?.address === d?.address) paintExtra(main); if (!fromServer) ensureLoop(); }
   return main;
 }

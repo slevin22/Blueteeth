@@ -1,10 +1,10 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // The Play page's Quick switches tab.
-import { store, emit, saveQuick, removeQuick, runQuick, listenQuick, stopQuick } from '../api.js';
-import { h, group, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
+import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick } from '../api.js';
+import { h, group, choose, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
 
 const MAX = 16;
-const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
+export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
 
 // ---------- button names ----------
 // The settings' text for a button (service/src/quick_switch.rs) as a person knows it.
@@ -28,7 +28,7 @@ function keyName(hex) {
   if (n >= 0x68 && n <= 0x73) return 'F' + (n - 0x5B);
   return KEYS[hex] || 'Key ' + hex;
 }
-function buttonName(b, mouse) {
+export function buttonName(b, mouse) {
   const [kind, name] = String(b).split(':');
   if (kind === 'key') return keyName(name);
   if (kind === 'media') return MEDIA[name] || 'Media key ' + name;
@@ -38,7 +38,7 @@ function buttonName(b, mouse) {
 // Modifiers first, as people say them.
 const isModifier = (b) => /^key:E[0-7]$/.test(b);
 const inOrder = (list) => list.slice().sort((a, b) => isModifier(b) - isModifier(a));
-const combo = (list, mouse) => inOrder(list).map((b) => buttonName(b, mouse)).join(' + ');
+export const combo = (list, mouse) => inOrder(list).map((b) => buttonName(b, mouse)).join(' + ');
 
 // One ordinary key or button, at once: it would also fire in ordinary use. F keys, Pause, Scroll Lock and the like,
 // a mouse's side buttons and the Guide button are what people keep for this.
@@ -64,14 +64,14 @@ const CONSOLES = { playstation: 'PlayStation', xbox: 'Xbox', switch: 'Nintendo S
 const MAKERS = { '8bitdo': '8BitDo', apple: 'Apple', google: 'Google', keychron: 'Keychron', logitech: 'Logitech', microsoft: 'Microsoft', nintendo: 'Nintendo', razer: 'Razer', sony: 'Sony', valve: 'Valve' };
 const split = (rule) => { const at = rule.indexOf(':'); return [rule.slice(0, at), rule.slice(at + 1)]; };
 const traitOf = (d, what) => d.traits?.[what] ?? null;
-function inRule(d, rule) {
+export function inRule(d, rule) {
   if (!rule) return false;
   const [what, value] = split(rule);
   const has = traitOf(d, what);
   return !!has && (what === 'model' ? has.toLowerCase() === value.toLowerCase() : has === value);
 }
 // 'all PlayStation controllers', 'all Logitech devices'…
-function ruleName(rule) {
+export function ruleName(rule) {
   const [what, value] = split(rule);
   if (what === 'type') return TYPES[value] || value;
   if (what === 'console') return (CONSOLES[value] || value) + ' controllers';
@@ -79,7 +79,7 @@ function ruleName(rule) {
   return '“' + value + '” devices';
 }
 // The rules to choose from: every type and console, and the models and makers of the devices there are.
-function ruleChoices(st, now) {
+export function ruleChoices(st, now) {
   const seen = (what) => Array.from(new Set(st.devices.map((d) => traitOf(d, what)).filter(Boolean))).sort((a, b) => a.localeCompare(b));
   const groups = [
     ['Type', Object.keys(TYPES).map((t) => ['type:' + t, 'All ' + TYPES[t]])],
@@ -284,6 +284,34 @@ function card(st, q) {
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + q.name, onclick: () => { store.ui.confirmQuick = q.id; emit(); } }, 'Remove…')));
 }
 
+// ---------- the pop-up (docs/quick-switching.md) ----------
+// A small list of the PCs, with the one just chosen lit, drawn by each PC's tray icon over whatever is there.
+const SHOW_ON = [['all', 'Every PC that plays devices'], ['ends', 'The PC they leave and the one they go to'], ['from', 'Only the PC they leave'], ['to', 'Only the PC they go to'], ['list', 'Only the PCs I choose'], ['off', 'No PC (off)']];
+const CORNERS = [['top', 'Top, in the middle'], ['bottom', 'Bottom, in the middle'], ['top_left', 'Top left'], ['top_right', 'Top right'], ['bottom_left', 'Bottom left'], ['bottom_right', 'Bottom right']];
+export function popupPicture(pcs, now, what) {
+  return h('div', { class: 'swpop', role: 'img', 'aria-label': 'The pop-up: ' + what + ' goes to ' + (pcs[now]?.name || '') },
+    h('p', { class: 'sm muted nomar' }, what), h('ul', { class: 'plain' }, pcs.map((m, i) => h('li', { class: i === now ? 'on' : null }, h('span', { class: 'swdot', 'aria-hidden': 'true' }), m.name))));
+}
+function popupPanel(st) {
+  const set = store.settings?.quick_popup;
+  if (!set) return null;
+  const p = (o) => patchSettings({ quick_popup: o }, 'popup');
+  const pcs = members(st).filter((m) => m.plays_devices !== false);
+  const play = store.ui.popPreview || 0;
+  return h('section', { class: 'panel c-br', 'aria-labelledby': 'pop-h' },
+    h('div', { class: 'between' }, h('h2', { id: 'pop-h', class: 'h2' }, 'Pop-up'), savedBadge(store, 'popup')),
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc stackg' },
+        h('p', { class: 'nomar' }, 'When you switch, a small list shows your PCs, with the one the devices go to lit. Press the buttons again to go on to the next.'),
+        h('div', null, h('label', { for: 'pop-on', class: 'lbl block' }, 'Show it on'), choose({ id: 'pop-on', label: 'Show the pop-up on', value: set.show_on, options: SHOW_ON, onPick: (v) => p(v === 'list' && !set.computers.length ? { show_on: v, computers: pcs.map((m) => m.id) } : { show_on: v }) })),
+        set.show_on === 'list' ? h('fieldset', { class: 'qsset' }, h('legend', { class: 'sr' }, 'PCs that show it'), pcs.map((m) => h('label', { class: 'check' },
+          h('input', { type: 'checkbox', checked: set.computers.includes(m.id), onchange: () => p({ computers: toggled(set.computers, m.id) }) }), h('span', null, pcName(st, m.id))))) : null,
+        set.show_on !== 'off' ? h('div', null, h('label', { for: 'pop-at', class: 'lbl block' }, 'Where on the screen'), choose({ id: 'pop-at', label: 'Where on the screen', value: set.corner, options: CORNERS, onPick: (v) => p({ corner: v }) })) : null,
+        h('p', { class: 'note' }, 'It never takes the keyboard, mouse or controller from a game: you can’t click it, and it goes away after 2 seconds. A game in exclusive full screen simply hides it.')),
+      set.show_on !== 'off' && pcs.length > 1 ? h('div', { class: 'colc popcol' }, popupPicture(pcs, play % pcs.length, st.quick_switches?.[0]?.name || 'Desk set'),
+        h('button', { type: 'button', class: 'act', 'data-view': '', onclick: () => { store.ui.popPreview = play + 1; emit(); } }, 'Press again')) : null));
+}
+
 export default function quick({ chip }) {
   const st = store.state;
   const all = list(st);
@@ -296,5 +324,6 @@ export default function quick({ chip }) {
     all.length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),
     f ? form(st, f)
       : h('div', null, h('button', { type: 'button', class: 'pri', disabled: all.length >= MAX, onclick: () => edit(null) }, 'Add a quick switch'),
-        all.length >= MAX ? h('p', { class: 'note' }, 'There can be ' + MAX + '. Remove one first.') : null)));
+        all.length >= MAX ? h('p', { class: 'note' }, 'There can be ' + MAX + '. Remove one first.') : null)),
+  alone ? null : popupPanel(st));
 }

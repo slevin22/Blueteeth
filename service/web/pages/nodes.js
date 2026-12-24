@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode } from '../api.js';
-import { h, mark, notice, num, triIcon, group, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
+import { h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, realNodes, badInput, inputNote } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -125,7 +125,7 @@ function identitySection(st, n) {
   else if (id.push && id.push.status === 'refused') status = h('p', { class: 'sm bad', role: 'alert' }, "The node couldn't store the shared Bluetooth address. Try again, or restart it.");
   let body;
   if (id.shared === true) {
-    body = h('p', { class: 'sm strong' }, 'Shared Bluetooth address. Devices paired in any room connect here too.');
+    body = h('p', { class: 'sm strong' }, 'Shared Bluetooth address. Devices paired through any node connect here too.');
   } else if (id.shared === null) {
     body = h('p', { class: 'sm muted' }, "Blueteeth doesn't have the shared Bluetooth address yet. It takes it from the first node that has one.");
   } else if (id.own_bonds === 0) {
@@ -174,7 +174,7 @@ export function updateAsk(st, n) {
   const name = n.name || 'this node';
   const wifi = n.link === 'wifi';
   const why = [];
-  if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
+  if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect through another node meanwhile.');
   return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Update ' + name + (wifi ? ' over Wi-Fi' : '') + '?', 'aria-describedby': 'upd-why-' + n.serial },
     h('span', { id: 'upd-why-' + n.serial }, h('b', null, 'Update ' + name + ' to ' + availFor(st, n) + (wifi ? ' over Wi-Fi' : '') + '? '), why.join(' ')),
     h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.updateAsk = null; updateNode(n.serial); } }, wifi ? 'Update over Wi-Fi' : 'Update'),
@@ -188,7 +188,7 @@ function backAsk(st, n) {
   const avail = availFor(st, n);
   const wifi = n.link === 'wifi';
   const why = ['It replaces ' + n.firmware + ' with older firmware: fixes and features added since ' + avail + ' stop working on this node until you update it again.'];
-  if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect in another room meanwhile.');
+  if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect through another node meanwhile.');
   return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Go back to ' + avail + ' on ' + name + '?', 'aria-describedby': 'back-why-' + n.serial },
     h('span', { id: 'back-why-' + n.serial }, h('b', null, 'Go back to ' + avail + ' on ' + name + '? '), why.join(' ')),
     h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.backAsk = null; updateNode(n.serial, true); } }, 'Go back to ' + avail),
@@ -459,14 +459,14 @@ function fittedLight(n, ns, save) {
   };
   const level = ns.light_level ?? 100;
   return h('div', null, h('p', { class: 'lbl' }, 'Light fitted'),
-    group({ label: 'Light fitted', value: shown.kind, onPick: pick, options: LIGHT_KINDS }),
+    choose({ label: 'Light fitted', value: shown.kind, onPick: pick, options: LIGHT_KINDS }),
     labels.length ? h('div', { class: 'lightpins' },
       labels.map((l, i) => h('label', { class: 'sm' }, l + ' GPIO ',
         field({ id: 'lp-' + n.serial + '-' + i, mono: true, type: 'number', min: 2, max: 46, width: 64, label: l + ' GPIO',
           value: shown.pins[i] ?? '', onCommit: (v) => { const d = edit(); const x = Number(v); d.pins[i] = v.trim() !== '' && Number.isInteger(x) ? x : undefined; emit(); } }))),
       shown.kind === 'ws2812'
-        ? group({ label: 'Colour order', value: shown.rgb_order ? 'rgb' : 'grb', onPick: (v) => { edit().rgb_order = v === 'rgb'; emit(); }, options: [['grb', 'Green, red, blue (most)'], ['rgb', 'Red, green, blue']] })
-        : group({ label: 'Lit when the pin is', value: shown.inverted ? 'low' : 'high', onPick: (v) => { edit().inverted = v === 'low'; emit(); }, options: [['high', 'Lit when high'], ['low', 'Lit when low (common anode)']] }),
+        ? choose({ label: 'Colour order', value: shown.rgb_order ? 'rgb' : 'grb', onPick: (v) => { edit().rgb_order = v === 'rgb'; emit(); }, options: [['grb', 'Green, red, blue (most)'], ['rgb', 'Red, green, blue']] })
+        : choose({ label: 'Lit when the pin is', value: shown.inverted ? 'low' : 'high', onPick: (v) => { edit().inverted = v === 'low'; emit(); }, options: [['high', 'Lit when high'], ['low', 'Lit when low (common anode)']] }),
       draft ? h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'act primary', disabled: !pinsOk, onclick: use }, 'Use this light'),
         h('button', { type: 'button', class: 'act', onclick: () => { ui.lightDraft = null; emit(); } }, 'Cancel'),
@@ -494,7 +494,7 @@ function statusPage(n, ns, on, save) {
   const old = ns.supported === false || (ns.supported === true && !listed);
   return h('div', null, h('p', { class: 'lbl' }, 'Status page'),
     group({ label: 'Status page', value: pageOn ? 'on' : 'off', disabled: !enabled, onPick: (v) => save({ status_page: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] }),
-    h('p', { class: 'note' }, 'A small read-only page' + (url ? ' at ' + url : '') + ' showing this node’s room, Wi-Fi and devices.'),
+    h('p', { class: 'note' }, 'A small read-only page' + (url ? ' at ' + url : '') + ' showing this node’s name, Wi-Fi and devices.'),
     old ? h('p', { class: 'sm muted' }, 'Needs node firmware ' + STATUS_PAGE_FIRMWARE + ' — update it from the Firmware page.') : null,
     enabled && pageOn && url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ' + url) : null);
 }
@@ -507,7 +507,7 @@ function homeRow(st, n, save) {
   // A node on USB always stays with the PC it's plugged into (owner, 2026-12-17).
   const usb = n.plugged_in && n.link === 'usb';
   return h('div', null, h('p', { class: 'lbl' }, 'Home server'),
-    group({ label: 'Home server', value: usb ? '' : n.home || '', disabled: usb, onPick: (v) => save({ home: v || null }),
+    choose({ label: 'Home server', value: usb ? '' : n.home || '', disabled: usb, onPick: (v) => save({ home: v || null }),
       options: [['', 'Any server'], ...servers.map((m) => [m.id, m.this ? 'This PC' : m.name])] }),
     h('p', { class: 'note' }, usb
       ? 'Not available for nodes on USB: it stays with the PC it’s plugged into.'
@@ -528,7 +528,7 @@ function restAfter(n, ns, save) {
         } }),
       h('span', { class: 'sm muted' }, 'seconds')),
     inputNote(store.ui.portErr, id),
-    h('p', { class: 'note' }, 'When this node can’t reach any server for this long, it lets its devices go so they connect in another room. It turns Bluetooth on again as soon as a server is back. 0: never.'));
+    h('p', { class: 'note' }, 'When this node can’t reach any server for this long, it lets its devices go so they connect through another node. It turns Bluetooth on again as soon as a server is back. 0: never.'));
 }
 
 // Name, room and signal correction are kept by the service; the rest are the node's own, shown only when it lists them.
@@ -565,7 +565,7 @@ function settingsSection(st, n, f) {
         h('p', { class: 'note' }, 'Added to what this node hears when Blueteeth picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
       homeRow(st, n, save),
       on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
-        group({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
+        choose({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
         h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null,
       on && has(REST_AFTER_KEY) ? restAfter(n, ns, save) : null),
     h('div', { class: 'colc stackg' },
@@ -642,9 +642,9 @@ function adaptersOf(server, name) {
       ? h('span', { class: 'block sm ' + (/^(not started|can’t|can't|ended|its node)/.test(a.status) ? 'bad' : 'muted') }, 'The program: ' + a.status + '.') : null;
     const buttons = a.used
       ? [a.stopped
-          ? h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => adapterRun(server, a.key, 'start') }, 'Start')
+          ? h('button', { type: 'button', class: 'act solid', disabled: busy, onclick: () => adapterRun(server, a.key, 'start') }, 'Start')
           : h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => adapterRun(server, a.key, 'stop') }, 'Stop'),
-        a.stopped ? null : h('button', { type: 'button', class: 'act', disabled: busy, title: 'Ends the software node’s program and starts it again, also when it’s stuck', onclick: () => adapterRun(server, a.key, 'restart') }, 'Restart'),
+        a.stopped ? h('span', { class: 'adgap' }) : h('button', { type: 'button', class: 'act', disabled: busy, title: 'Ends the software node’s program and starts it again, also when it’s stuck', onclick: () => adapterRun(server, a.key, 'restart') }, 'Restart'),
         h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => removeAdapter(server, a.key, false) }, 'Stop using'),
         a.plugged_in ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: () => { store.ui.adapterBackAsk = id(a.key); emit(); } }, 'Give back to ' + system) : null]
       : [h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => {
@@ -670,7 +670,7 @@ function adaptersOf(server, name) {
         h('div', { class: 'adwhat' }, h('span', { class: 'block strong' }, a.description || 'Bluetooth adapter'),
           h('span', { class: 'block sm muted' }, 'Realtek RTL8761B. ' + state),
           runner),
-        h('div', { class: 'adbtns' }, buttons)),
+        h('div', { class: 'adbtns' + (a.used ? ' four' : '') }, buttons)),
       confirmUse, confirmBack, result);
   });
   return part(system,

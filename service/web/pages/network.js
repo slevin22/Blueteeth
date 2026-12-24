@@ -191,7 +191,7 @@ function computers(st, set) {
     added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Joined the cluster through ' + added.name + '.') : null);
 
   const pick = h('div', { class: 'wrap gap12' },
-    h('div', null, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on'),
+    h('div', { class: 'gapabove' }, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on'),
       h('select', { id: 'cdef', class: 'fld', disabled: !comp, onchange: (e) => patchSettings({ computers: { default: e.target.value } }, 'computers') },
         h('option', { value: 'this', selected: comp?.default === 'this' }, 'This PC (' + c.this.name + ')'),
         others.map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name))),

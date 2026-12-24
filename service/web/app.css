@@ -115,7 +115,8 @@ select.fld{background:var(--panel)}
 .grp>:first-child{border-radius:12px 6px 6px 12px}
 .grp>:last-child{border-radius:6px 12px 12px 6px}
 .grp>:only-child{border-radius:12px}
-.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);font-weight:600}
+/* Heavier without getting wider, so nothing beside it moves. */
+.grp>button[aria-pressed="true"]{background:var(--text);color:var(--page);text-shadow:0 0 .7px currentColor}
 .grp>button:not(:disabled):not([aria-pressed="true"]):hover{background:var(--line)}
 .slider{display:flex;align-items:center;gap:10px}
 .slider input{width:220px;max-width:60vw;accent-color:var(--live)}
@@ -172,6 +173,57 @@ button.dev{width:100%}
 .newroom{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
 /* Button profiles */
+.gapabove{margin-top:20px}
+/* Automations */
+.choose{width:240px;min-width:0;max-width:100%}
+.inl>.choose{width:auto}
+.detail .colc>select.fld{width:240px}
+.trow select{width:168px}
+.listp .grp{flex-wrap:nowrap}
+.listp .grp>button{padding:0 9px;white-space:nowrap}
+.actions>.sm{line-height:20px}
+.colc>.note+.lbl,.colc>div>.note+.lbl,.colc>div>.note+div>.lbl:first-child{margin-top:16px}
+.autopart{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:8px;min-width:0}
+.autopart>legend{padding:0;margin-bottom:8px}
+.autopart .note{margin:0}
+.autorow{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr) auto;gap:10px 16px;align-items:start;padding:12px;border-radius:10px;background:var(--raised)}
+.autorow .act{background:none;box-shadow:inset 0 0 0 1px var(--edge)}
+.autokind{display:flex;flex-direction:column;gap:6px;padding-top:22px}
+.autorow>.act{margin-top:22px}
+.qsform.autoform .autorow select,.qsform.autoform .autorow input.fld{width:100%;max-width:none}
+.qsform.autoform .autofields .inl select{width:auto}
+.autofields{display:flex;flex-wrap:wrap;gap:10px 16px;min-width:0}
+.autofld{display:flex;flex-direction:column;gap:2px;flex:0 1 230px;min-width:0}
+.autofld .fld+.fld{margin-top:4px}
+.autofld.wide{flex:1 1 320px}
+.autofld.wide .wrap>.fld{flex:1 1 160px;width:auto}
+.subset.autofields{margin-left:26px}
+.autopart .check{align-items:flex-start}
+.autopart .check input{margin-top:3px}
+.days{border:0;padding:0;margin:20px 0 0;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;min-height:32px}
+.autoword{display:inline-block;width:56px;flex:none}
+.autocard .grow>.sm{display:flex}
+.readylist,.runs,.plain{list-style:none;margin:0;padding:0}
+.readylist{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;margin-top:8px}
+.ready{display:flex;flex-direction:column;gap:4px;width:100%;height:100%;padding:12px 14px;border-radius:10px;background:var(--raised);text-align:left}
+.ready:hover{background:var(--line)}
+.runs{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.runs li{display:grid;grid-template-columns:48px minmax(0,1fr);gap:10px}
+.tried{display:flex;flex-direction:column;gap:4px}
+@media (max-width:760px){.autorow{grid-template-columns:minmax(0,1fr)}.autokind,.autorow>.act{padding-top:0;margin-top:0}.autofld{flex:1 1 100%}.days{margin-top:0}}
+/* A list to pick one from */
+.picklist{display:flex;flex-direction:column;gap:2px}
+.pickrow{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:32px;padding:0 12px;border-radius:8px;background:var(--panel);width:100%}
+.pickrow:hover:not(:disabled){background:var(--line)}
+.pickrow[aria-pressed="true"]{background:var(--text);color:var(--page);text-shadow:0 0 .7px currentColor}
+.pickrow[aria-pressed="true"] .muted{color:inherit}
+/* The quick switch pop-up, as the tray draws it */
+.popcol{display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center}
+.swpop{width:260px;padding:14px;border-radius:14px;background:var(--page);box-shadow:inset 0 0 0 1px var(--edge);display:flex;flex-direction:column;gap:8px}
+.swpop li{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;border-radius:8px}
+.swpop li.on{background:var(--brand);color:var(--page);font-weight:600}
+.swdot{width:8px;height:8px;border-radius:50%;background:var(--edge)}
+.swpop .on .swdot{background:var(--page)}
 .btnmap{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:6px 20px}
 .btnrow{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:10px;align-items:center;min-height:44px;padding:4px 8px;border-radius:8px}
 .btnrow.changed{background:var(--raised)}
@@ -314,6 +366,9 @@ button.dev{width:100%}
 .adrow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between}
 .adwhat{flex:1 1 260px;min-width:0}
 .adbtns{display:flex;flex-wrap:wrap;gap:8px}
+/* The same four columns on every adapter, so the buttons line up below one another. */
+.adbtns.four{display:grid;grid-template-columns:80px 88px 108px 176px}
+.adbtns.four .act{justify-content:center;padding:0 8px;white-space:nowrap}
 /* A section apart from the nodes: outlined rather than filled, a box for each server. */
 .adpanel{display:flex;flex-direction:column;gap:12px;margin-top:12px;background:none;box-shadow:inset 0 0 0 1px var(--edge)}
 .adserver{display:flex;flex-direction:column;gap:12px;padding:16px 18px;border-radius:12px;background:var(--panel)}
@@ -555,6 +610,27 @@ button.dev{width:100%}
 .pd-signal{display:flex;flex-direction:column;gap:6px}
 .pd-pick .ell{max-width:340px}
 .pd-svg{width:100%;max-width:380px;display:block;margin:0 auto}
+.pd-touch rect{fill:var(--raised);stroke:var(--edge);stroke-width:1.5}
+.pd-touch circle{fill:var(--live)}
+.pd-shape{fill:var(--panel);stroke:var(--edge);stroke-width:1}
+.pd-knob{pointer-events:none}
+.pd-b.pd-well>circle:first-of-type{fill:var(--panel)}
+.pd-b.pd-well.on>circle{fill:var(--live)}
+.pd-motion{display:grid;grid-template-columns:150px minmax(0,1fr);gap:16px;align-items:center;margin-top:16px}
+.pd-tilt{width:100%;display:block}
+.pd-tilt polygon{fill:var(--raised);stroke:var(--live);stroke-width:2}
+.pd-tilt line{stroke:var(--live);stroke-width:2}
+.pd-turns{display:flex;flex-direction:column;gap:6px}
+.pd-turn{display:grid;grid-template-columns:minmax(0,1fr) minmax(60px,1fr) 64px;gap:10px;align-items:center}
+.pd-turn .mono{text-align:right}
+.pd-keys{padding:14px;border-radius:12px;background:var(--page);overflow-x:auto}
+.pd-kb{width:100%;min-width:560px;display:block}
+.pd-mouse{width:180px;max-width:100%;display:block;margin:0 auto}
+.pd-b path{fill:var(--raised);stroke:var(--edge);stroke-width:1.5}
+.pd-b.tried rect,.pd-b.tried path{stroke:var(--ok);stroke-width:2.5}
+.pd-b.on path{fill:var(--live);stroke:var(--text)}
+.pd-b.on rect{fill:var(--live)}
+.pd-move{stroke:var(--live);stroke-width:3;stroke-linecap:round}
 .pd-body{fill:var(--page);stroke:var(--edge);stroke-width:2}
 .pd-b rect,.pd-b circle{fill:var(--raised);stroke:var(--edge);stroke-width:1.5}
 .pd-b text{fill:var(--text);pointer-events:none;font-family:Inter,system-ui,sans-serif}
@@ -570,7 +646,7 @@ button.dev{width:100%}
 .pd-trig{display:grid;grid-template-columns:96px minmax(0,1fr) 44px;gap:10px;align-items:center}
 .pd-track{fill:var(--line)}
 .pd-fill{fill:var(--live)}
-.pd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:4px}
+.pd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:4px}
 .pd-cell{display:flex;justify-content:space-between;gap:8px;padding:3px 8px;border-radius:6px;background:var(--raised)}
 .pd-cell.on{background:var(--live);color:var(--page)}
 .pd-cell.on .muted{color:var(--page)}
@@ -669,3 +745,15 @@ button.dev{width:100%}
 /* Signal: prefer plugged-in nodes, per kind */
 .wiredrow{padding:6px 0;border-top:1px solid var(--line,#8882)}
 .checkline{display:flex;gap:8px;align-items:center;cursor:pointer}
+/* Room between a boxed part and the fields after it */
+.wifibox+.cols{margin-top:20px}
+.note+.colc,.colc>.lbl[for="bprof"]{margin-top:14px}
+@media (max-width:640px){
+  .adbtns.four{grid-template-columns:1fr 1fr;width:100%}
+  .adbtns.four .adgap{display:none}
+  .inl.push{width:100%;margin-left:0}
+  .inl.push>.choose{flex:1 1 0;width:0}
+  .pd-motion{grid-template-columns:minmax(0,1fr)}
+  .pd-motion>svg{width:150px;margin:0 auto}
+  .gpage{overflow-x:clip}
+}

@@ -483,6 +483,31 @@ async function listEdit(key, method, path, body) {
 }
 export const saveButtons = (id, body) => listEdit('buttons', id ? 'PATCH' : 'POST', '/button-profiles' + (id ? '/' + id : ''), body);
 export const removeButtons = (id) => listEdit('buttons', 'DELETE', '/button-profiles/' + id);
+// ---------- automations (docs/automations.md) ----------
+export const saveAutomation = (id, body) => listEdit('automation', id ? 'PATCH' : 'POST', '/automations' + (id ? '/' + id : ''), body);
+export const removeAutomation = (id) => listEdit('automation', 'DELETE', '/automations/' + id);
+export async function tryAutomation(body) {
+  try { return await backend.send('POST', '/automations/try', body); } catch (e) { return { error: failed(e) }; }
+}
+export async function answerAutomation(id, yes) {
+  store.ui.autoBusy = id; store.ui.autoError = null; emit();
+  try { await backend.send('POST', '/automations/asks/' + id, { yes }); await refreshState(); } catch (e) { store.ui.autoError = failed(e); }
+  store.ui.autoBusy = null; emit();
+}
+// The programs open on a PC, for the part `part` of the form: its tray needs a moment to list them.
+export async function listPrograms(part, pc) {
+  const mine = { part, pc, busy: true, list: null, error: null };
+  store.ui.programs = mine; emit();
+  try {
+    for (let i = 0; i < 8 && store.ui.programs === mine; i++) {
+      const r = await backend.send('POST', '/programs/' + pc, {});
+      if (r.programs.length || (i === 7 && r.tray)) { mine.list = r.programs; break; }
+      if (i === 7) mine.error = 'Blueteeth’s tray icon isn’t running there, so its programs can’t be listed.';
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+  } catch (e) { mine.error = failed(e); }
+  mine.busy = false; emit();
+}
 
 export async function removeQuick(id) {
   setSaved('quick', { state: 'saving' });

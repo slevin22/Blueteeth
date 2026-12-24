@@ -50,6 +50,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod attach_driver;
+pub mod automation;
 pub mod computers;
 pub mod demo_devices;
 pub mod descriptors;
@@ -64,6 +65,7 @@ pub mod hid_report;
 pub mod host_player;
 pub mod latency;
 pub mod linux_attach;
+pub mod local_time;
 pub mod migrate;
 pub mod mqtt;
 pub mod ota;
@@ -86,6 +88,7 @@ pub mod tunnel;
 pub mod updates;
 pub mod upgrade;
 pub mod usbip;
+pub mod wake;
 pub mod web;
 pub mod wifi_quiet;
 pub mod wifi_scan;

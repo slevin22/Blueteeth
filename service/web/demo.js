@@ -44,6 +44,14 @@ export function createBackend() {
       join: { open_s: null, locked_s: null, address: '192.168.1.20', port: 47130 },
     },
     // A keyboard and mouse that move together (docs/quick-switching.md).
+    automations: fresh ? [] : [
+      { id: '0c0c0c01', name: 'Follow the game', on: true, ask: true, wait_s: 30, on_time_out: 'nothing', undo: true, when: [{ kind: 'program_starts', program: 'eldenring.exe' }], only_if: [], do: [{ kind: 'play_on', devices: ['type:controller'], pc: 'here' }] },
+      { id: '0c0c0c02', name: 'Couch mode', on: true, ask: false, wait_s: 30, on_time_out: 'nothing', undo: false, when: [{ kind: 'device_connects', devices: ['type:controller'], room: '0a0a0a01' }], only_if: [{ kind: 'time_between', value: '18:00-23:30' }], do: [{ kind: 'wake', pc: 'room:here' }, { kind: 'play_on', devices: ['it'], pc: 'room:here' }] },
+      { id: '0c0c0c03', name: 'Time for bed', on: false, ask: false, wait_s: 30, on_time_out: 'nothing', undo: false, when: [{ kind: 'time', value: '22:30' }], only_if: [{ kind: 'weekday', value: '1,2,3,4,5' }], do: [{ kind: 'notify', value: 'School tomorrow' }] }],
+    automation_asks: fresh ? [] : [{ id: '0d0d0d01', automation: '0c0c0c01', pc: DESK, title: 'Follow the game', text: 'Eldenring started on DESK-PC. Play DualSense on DESK-PC.', left_s: 30, does_it: false }],
+    automation_runs: fresh ? [] : [
+      { at: new Date(Date.now() - 9 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'DualSense connected', outcome: 'done', text: 'Play DualSense on GAMING-PC.' },
+      { at: new Date(Date.now() - 41 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'Xbox Wireless Controller connected', outcome: 'conditions', text: 'Not done: it needs that it is between 18:00 and 23:30.' }],
     button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
@@ -96,6 +104,7 @@ export function createBackend() {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
     controllers: { presentation: 'native', nintendo_layout: 'position', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
+    quick_popup: { show_on: 'all', computers: [], corner: 'top' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
     computers: { default: 'this', when_away: 'fallback' },
@@ -107,21 +116,21 @@ export function createBackend() {
   const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
   const log = [
     [3, 'info', 'Service', 'Blueteeth service started.'],
-    [3, 'info', 'Living room', 'Node ready: firmware 0.7.1, shared Bluetooth address.'],
+    [3, 'info', 'TV shelf', 'Node ready: firmware 0.7.1, shared Bluetooth address.'],
     [3, 'info', 'Bedroom', 'Node ready: firmware 0.5.1, shared Bluetooth address.'],
     [3, 'info', 'Service', 'usbip-win2 found. Listening on 127.0.0.1:3240 and :47800.'],
-    [2, 'info', 'Living room', 'DualSense connected. Presented as DualSense, player 1 (pinned).'],
-    [2, 'info', 'Living room', 'TH80 keyboard connected.'],
+    [2, 'info', 'TV shelf', 'DualSense connected. Presented as DualSense, player 1 (pinned).'],
+    [2, 'info', 'TV shelf', 'TH80 keyboard connected.'],
     [2, 'info', 'Bedroom', 'MX Master 3S connected (the node it used last; TV shelf within 6 dB).'],
     [1, 'error', 'Office', 'Node unplugged. Its devices: none connected.'],
-    [1, 'info', 'Living room', 'DualSense battery 20 %, charging.'],
-    [1, 'info', 'Living room', 'Joy-Con (L) connected.'],
-    [1, 'info', 'Living room', 'Joy-Con (R) connected.'],
-    [1, 'info', 'Bedroom', 'Joy-Con (R) connected again in Bedroom; together with Joy-Con (L) in Living room again.'],
+    [1, 'info', 'TV shelf', 'DualSense battery 20 %, charging.'],
+    [1, 'info', 'TV shelf', 'Joy-Con (L) connected.'],
+    [1, 'info', 'TV shelf', 'Joy-Con (R) connected.'],
+    [1, 'info', 'Bedroom', 'Joy-Con (R) connected again through Bedroom; together with Joy-Con (L) on TV shelf again.'],
     [0, 'info', 'Service', 'Joy-Con (L) and Joy-Con (R) merged as one Pro Controller, player 2.'],
-    [0, 'warn', 'Living room', 'Xbox Wireless Controller: link -83 dBm for 1.5 s, let go. Refusing it here for 10 s.'],
-    [0, 'info', 'Bedroom', 'Xbox Wireless Controller connected (-62 dBm; Living room -71). Presented as Xbox controller, player 3.'],
-  ].map(([m, level, source, text], i) => ({ seq: i + 1, time: ago(m * 20 / 3 + 1, i), level, source, text }));
+    [0, 'warn', 'TV shelf', 'Xbox Wireless Controller: link -83 dBm for 1.5 s, let go. Refusing it here for 10 s.'],
+    [0, 'info', 'Bedroom', 'Xbox Wireless Controller connected (−62 dBm; TV shelf −71). Presented as Xbox controller, player 3.'],
+  ].map(([m, level, source, text], i) => ({ seq: i + 1, time: ago(m * 20 / 3 + 1, -i), level, source, text }));
 
   const isMouseKb = (d) => /keyboard|mouse|master/i.test(d.family + ' ' + d.name);
   const joySide = (d) => { const m = /^Joy-Con (?:2 )?\((L|R)\)/.exec(d.name || ''); return m ? (m[1] === 'L' ? 'left' : 'right') : null; };
@@ -160,14 +169,22 @@ export function createBackend() {
   // slot; Auto ones keep theirs, or take the lowest free one in connect order; `close` moves Auto
   // players down into gaps; `hold` keeps an away pinned device's slot empty, `lend` doesn't.
   // A Joy-Con pair (one bus ID) is one player; keyboards and mice are none.
-  const table = { players: [], next: 0 };
+  const tables = {};
   function settlePlayers() {
+    state.players_on = {};
+    for (const p of state.computers.joined) state.players_on[p.id] = settleOn(p.id);
+    state.players = settleOn(null);
+  }
+  function settleOn(pc) {
+    const table = (tables[pc] ||= { players: [], next: 0 });
+    const me = pc || state.computers.this.id;
+    const given = (d) => d?.settings.player_on?.[me] || d?.settings.player;
     const { slots, on_leave, pinned_away } = settings.players;
     const byAddr = (a) => state.devices.find((x) => x.address === a);
-    const pinOf = (a) => { const n = Number(byAddr(a)?.settings.player); return n >= 1 && n <= slots ? n : null; };
+    const pinOf = (a) => { const n = Number(given(byAddr(a))); return n >= 1 && n <= slots ? n : null; };
     const groups = [], bus = {};
     for (const d of state.devices) {
-      if (!d.connected || isMouseKb(d) || d.plays_on) continue;
+      if (!d.connected || isMouseKb(d) || (d.plays_on || null) !== pc) continue;
       if (d.busid && bus[d.busid] != null) groups[bus[d.busid]].push(d.address);
       else { if (d.busid) bus[d.busid] = groups.length; groups.push([d.address]); }
     }
@@ -209,7 +226,7 @@ export function createBackend() {
     const label = (a) => { const d = byAddr(a); return d ? d.label || d.settings.name || d.name : a; };
     const pl = { slots, on_leave, pinned_away, assigned: {}, names: {}, live: {}, unnumbered: [] };
     for (let n = 1; n <= slots; n++) {
-      const pin = state.devices.find((d) => d.settings.player === String(n));
+      const pin = state.devices.find((d) => given(d) === String(n));
       pl.assigned[n] = pin ? pin.address : null;
       if (pin) pl.names[n] = pin.settings.name || pin.name;
       const p = players.find((x) => x.slot === n);
@@ -222,8 +239,8 @@ export function createBackend() {
       } else pl.live[n] = null;
     }
     pl.unnumbered = players.filter((p) => !p.slot).map((p) => ({ address: p.members[0], name: label(p.members[0]), connected: true }));
-    state.players = pl;
-    for (const d of state.devices) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
+    for (const d of state.devices) if ((d.plays_on || null) === pc) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
+    return pl;
   }
   // Where each connected device plays (service/src/computers): its own `computer` setting, else the default;
   // a computer that's away has its devices play here (fallback) or nowhere (wait).
@@ -249,7 +266,7 @@ export function createBackend() {
   function inRooms() {
     const real = (id) => state.rooms.find((r) => r.id === id) || null;
     const put = (x, id) => { const r = real(id); x.room_id = r ? r.id : null; x.room_name = r ? r.name : null; };
-    for (const m of state.computers.cluster?.members || []) put(m, serverRooms[m.id]);
+    for (const m of state.computers.cluster?.members || []) { put(m, serverRooms[m.id]); m.can_wake = true; m.sees_programs = m.id !== COUCH; }
     for (const n of state.nodes) put(n, n.room_wanted);
     for (const d of state.devices) put(d, d.connected ? state.nodes.find((n) => n.serial === d.node)?.room_id : d.settings.room);
     for (const r of state.rooms) {
@@ -258,6 +275,10 @@ export function createBackend() {
     }
   }
   // The cluster as the service shows it (service/src/computers/cluster.rs cluster_json).
+  function ran(ask, outcome, text) {
+    state.automation_asks = state.automation_asks.filter((x) => x !== ask);
+    state.automation_runs.unshift({ at: new Date().toISOString(), automation: ask.automation, name: ask.title, why: 'Eldenring started on DESK-PC', outcome, text });
+  }
   function clusterView() {
     const c = state.computers;
     const print = (n) => (n * 2654435761 >>> 0).toString(16).padStart(8, '0') + '5a3c91e0';
@@ -356,6 +377,8 @@ export function createBackend() {
   state.computers.cluster = clusterView();
 
   function tick() {
+    for (const a of state.automation_asks) a.left_s -= 1;
+    for (const a of state.automation_asks.filter((x) => x.left_s <= 0)) ran(a, 'unanswered', 'Nobody answered. Play DualSense on DESK-PC.');
     readSignal();
     scanTick();
     for (const n of state.nodes) if (n.plugged_in) n.frames_per_s = Math.round((n.frames_per_s + (Math.random() - 0.5) * 8) * 10) / 10;
@@ -633,15 +656,24 @@ export function createBackend() {
         const d = state.devices.find((x) => x.address === dg[1]);
         if (!d || !d.connected) throw Object.assign(new Error("That device isn't connected"), { status: 404 });
         const n = state.nodes.find((x) => x.serial === d.node);
-        // A pad being played: the left stick circles, A and RT pulse. Keyboards and mice aren't read.
+        // A pad being played: the left stick circles, buttons take turns. A keyboard types, a mouse moves.
         const t = Date.now() / 1000;
         const pad = d.identify;
         const held = Math.sin(t * 3) > 0.3;
+        const wave = (speed, size) => Math.sin(t * speed) * size;
+        const sony = /dualsense/i.test(d.name), nintendo = /joy-con|switch/i.test(d.name);
+        const step = Math.floor(t * 3);
+        const typed = ['0B', '08', '0F', '0F', '12', '2C', '1A', '12', '15', '0F', '07'];
+        const face = ['A', 'B', 'X', 'Y', 'Up', 'Right', 'LB', 'RB'][step % 8];
         return Object.assign(clone(d), {
           node_name: n ? n.name : null, link: n ? n.link : null, round_trip_ms: n ? n.round_trip_ms : null,
-          last_input_s: pad ? (held ? 0 : 0.4) : 12,
-          controls: pad ? { buttons: held ? ['A'] : [], left_x: Math.round(Math.cos(t) * 24000), left_y: Math.round(Math.sin(t) * 24000), right_x: 0, right_y: 0,
+          last_input_s: pad ? (held ? 0 : 0.4) : 0,
+          controls: pad ? { buttons: held ? [face] : [], left_x: Math.round(Math.cos(t) * 24000), left_y: Math.round(Math.sin(t) * 24000), right_x: 0, right_y: Math.round(wave(1.3, 16000)),
             left_trigger: 0, right_trigger: Math.round((Math.sin(t * 2) + 1) * 127) } : null,
+          motion: pad && (sony || nintendo) ? { gyro: [wave(1.1, 140), wave(0.7, 90), wave(1.6, 200)], accel: [Math.sin(wave(0.8, 0.5)), Math.cos(wave(0.8, 0.5)), wave(0.6, 0.4)] } : null,
+          touches: sony && Math.sin(t) > 0 ? [{ x: 0.5 + wave(1.4, 0.4), y: 0.5 + wave(2.1, 0.35) }] : [],
+          held: d.kind === 'keyboard' ? (step % 2 ? ['key:' + typed[(step >> 1) % typed.length]] : []) : d.kind === 'mouse' ? (step % 4 === 1 ? ['button:' + (1 + (step >> 2) % 5)] : []) : null,
+          moved: d.kind === 'mouse' ? { x: wave(1.7, 30), y: wave(2.3, 22), wheel: step % 7 === 3 ? 1 : step % 7 === 5 ? -1 : 0 } : null,
         });
       }
       throw Object.assign(new Error('Not found'), { status: 404 });
@@ -741,6 +773,24 @@ export function createBackend() {
         const t = Date.now() - (listening[qb[1]] || 0);
         return { listening: t < 3200, held: t < 1600 || t > 3000 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed, pressed: t < 1600 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed };
       }
+      const ask = path.match(/^\/automations\/asks\/([0-9a-f]{8})$/);
+      if (ask) {
+        const a = state.automation_asks.find((x) => x.id === ask[1]);
+        if (!a) throw err(404, 'It isn’t asked any more');
+        if (body.yes) { state.devices.find((d) => d.name === 'DualSense').settings.computer = DESK; recompute(); }
+        ran(a, body.yes ? 'done' : 'refused', (body.yes ? '' : 'Refused. ') + 'Play DualSense on DESK-PC.');
+        return {};
+      }
+      if (path === '/automations/try') return { why: 'Eldenring started on DESK-PC', conditions: [], do: body.do.map((a) => (a.kind === 'play_on' ? 'Play DualSense and Xbox Wireless Controller on DESK-PC' : a.kind === 'notify' ? 'Say “' + a.value + '”' : a.kind === 'wake' ? 'Wake COUCH-PC' : 'Do the rest')), not: [] };
+      const au = path.match(/^\/automations(?:\/([0-9a-f]{8}))?$/);
+      if (au) {
+        const a = state.automations.find((x) => x.id === au[1]);
+        if (!au[1]) state.automations.push({ id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), ...clone(body) });
+        else if (method === 'DELETE') state.automations = state.automations.filter((x) => x !== a);
+        else Object.assign(a, clone(body));
+        return {};
+      }
+      if (/^\/programs\/./.test(path)) return { tray: true, programs: [{ name: 'eldenring.exe', title: 'ELDEN RING' }, { name: 'rocketleague.exe', title: 'Rocket League' }, { name: 'steam.exe', title: 'Steam' }, { name: 'firefox.exe', title: 'Firefox' }] };
       const bp = path.match(/^\/button-profiles(?:\/([0-9a-f]{8}))?$/);
       if (bp) {
         const all = state.button_profiles, p = all.find((x) => x.id === bp[1]);

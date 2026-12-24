@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair } from '../api.js';
-import { h, group, notice, nodeName, weakPct, realNodes } from '../dom.js';
+import { h, group, choose, notice, nodeName, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -23,7 +23,7 @@ const RESULT = {
   busy: 'That node is busy pairing something else. Wait a moment and try again.',
   bluetooth_off: 'That node has Bluetooth off. Turn it on from the Nodes page.',
   cancelled: 'Pairing was cancelled.',
-  table_full: 'That node has no room for another device. Forget one you no longer use from Devices, then try again.',
+  table_full: 'That node can’t hold another device. Forget one you no longer use from Devices, then try again.',
   node_gone: 'The node went offline while pairing. Check it is connected and try again.',
   failed: 'Pairing failed. Try again.',
 };
@@ -51,7 +51,7 @@ function resultRow(st, r, which, busy) {
   return h('div', { class: 'res', role: 'listitem', 'data-key': r.address },
     h('span', { class: 'strong ell' }, name),
     h('span', { class: 'sm muted' }, sub, again ? h('span', { class: 'block' }, 'Pairing it again replaces the old pairing. Its name, icon and settings stay.') : null),
-    h('span', { class: 'sigs', 'aria-label': 'Signal by room' }, r.signals.map((s) => signalRow(st, r, s))),
+    h('span', { class: 'sigs', 'aria-label': 'Signal by node' }, r.signals.map((s) => signalRow(st, r, s))),
     h('button', { type: 'button', class: 'pri pairbtn', disabled: busy, 'aria-label': 'Pair ' + name + (again ? ' again' : ''),
       onclick: () => { pairDevice(r.address, which === 'all' ? null : which); } }, again ? 'Pair again' : 'Pair'));
 }
@@ -160,7 +160,7 @@ function pairPanel(st, job) {
     let copies;
     if (job.no_bond) copies = 'Switch 2 controllers work on every node already: nothing to copy.';
     else if (job.copying) copies = 'Copying it to the other nodes…';
-    else if (job.copied_to > 0) copies = 'Copied to ' + job.copied_to + ' other ' + (job.copied_to === 1 ? 'node' : 'nodes') + ', so it works in every room.';
+    else if (job.copied_to > 0) copies = 'Copied to ' + job.copied_to + ' other ' + (job.copied_to === 1 ? 'node' : 'nodes') + ', so it works with all of them.';
     else if (job.nodes_total > 1) copies = 'The other nodes get it when they next connect.';
     else copies = 'Nodes you add later get it when they join.';
     return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'done-h' },
@@ -170,7 +170,7 @@ function pairPanel(st, job) {
         h('span', { class: 'muted' }, 'Address'), h('span', { class: 'mono' }, job.device || job.address),
         h('span', { class: 'muted' }, 'Paired through'), h('span', null, via),
         h('span', { class: 'muted' }, 'Other nodes'), h('span', { role: 'status' }, copies)),
-      job.full_on && job.full_on.length ? notice('No room on ' + job.full_on.map((n) => nodeName(st, n)).join(', ') + ': forget a device you no longer use there.') : null,
+      job.full_on && job.full_on.length ? notice('No space left on ' + job.full_on.map((n) => nodeName(st, n)).join(', ') + ': forget a device you no longer use there.') : null,
       h('div', { class: 'wrap gap8 topgap' },
         h('button', { type: 'button', class: 'pri', onclick: () => { dismissPair(); } }, 'Pair another'),
         h('a', { class: 'act', href: '#/devices/' + (job.device || job.address) }, 'Set it up')));
@@ -236,9 +236,9 @@ export default function pair({ chip }) {
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('p', { class: 'lbl' }, 'Where to look'),
-      group({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); },
-        options: [['all', 'All rooms']].concat(able.map((n) => [n.serial, n.name || '…' + String(n.serial || '').slice(-4)])) }),
-      h('p', { class: 'note' }, 'In all rooms, the node that hears it best pairs it. It works in every room afterwards.'),
+      choose({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); },
+        options: [['all', 'Every node']].concat(able.map((n) => [n.serial, n.name || '…' + String(n.serial || '').slice(-4)])) }),
+      h('p', { class: 'note' }, 'With every node, the one that hears it best pairs it. It works with all of them afterwards.'),
       old.length && able.length ? h('p', { class: 'note' }, names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to look.') : null),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
     why);

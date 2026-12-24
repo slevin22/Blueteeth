@@ -1,10 +1,13 @@
 import { store, patchDevice, patchSettings, emit } from '../api.js';
-import { h, group, savedBadge, devLabel, nodeName, visibleDevices, isPlayer, liveSlots, mark, notice } from '../dom.js';
+import { h, group, choose, savedBadge, devLabel, nodeName, visibleDevices, isPlayer, liveSlots, playPcs, playersAt, notice } from '../dom.js';
 
 // The service's player slots (service/src/players.rs): pinned devices own their slot, Auto ones
 // take the lowest free one when they connect. Choosing a slot then a device pins it there.
 export default function players({ chip }) {
-  const st = store.state;
+  // Each PC counts its own players: which one this page shows.
+  const pcs = playPcs(store.state);
+  const pc = pcs.find((m) => m.id === store.ui.playersPc) || pcs[0] || null;
+  const st = playersAt(store.state, pc?.id);
   const set = store.settings;
   const slots = st.players?.slots || 4;
   const assigned = st.players?.assigned || {};
@@ -23,7 +26,9 @@ export default function players({ chip }) {
   const usedElsewhere = new Set(Object.entries(assigned).filter(([k, v]) => v && Number(k) !== sel).map(([, v]) => v));
 
   // Pinning moves the number: the service makes the device that had it Auto.
-  const put = (d) => patchDevice(d.address, { player: String(sel) });
+  const several = pcs.length > 1;
+  const patch = (value) => (several ? { player_on: { [pc.id]: value } } : { player: value });
+  const put = (address) => patchDevice(address, patch(String(sel)));
   const pool = devs.filter((d) => isPlayer(d) && !usedElsewhere.has(d.address));
 
   const slotEls = live.map((p, i) => {
@@ -52,21 +57,20 @@ export default function players({ chip }) {
   });
 
   const hereAuto = here && !here.pinned && !here.held;
-  const freeLabel = pinnedHere ? 'Unpin ' + pinnedName(sel) : 'Leave it free';
   const top = h('section', { class: 'panel c-tl pl-top', 'aria-labelledby': 'p-h' },
-    h('div', { class: 'phead wrap' }, h('h1', { id: 'p-h', class: 'h1' }, 'Players'), chip(), h('span', { class: 'muted' }, 'Choose a slot, then the device that should be that player.'),
+    h('div', { class: 'phead wrap' }, h('h1', { id: 'p-h', class: 'h1' }, 'Players'), chip(),
+      several ? h('label', { class: 'inl' }, h('span', { class: 'sm muted' }, 'On'), choose({ label: 'Players on which PC', view: true, value: pc.id, options: pcs.map((m) => [m.id, m.name + (m.this ? ' (this PC)' : m.state === 'connected' ? '' : ' (off)')]), onPick: (v) => { store.ui.playersPc = v; store.ui.slot = 1; emit(); } })) : null,
+      h('span', { class: 'muted' }, several ? 'Each PC has its own players.' : 'Choose a slot, then the device that should be that player.'),
       h('span', { class: 'push' }, savedBadge(store, Object.keys(store.saved).filter((k) => k.startsWith('device:') && store.saved[k]).sort((a, b) => store.saved[b].at - store.saved[a].at)[0] || 'none'))),
     h('div', { class: 'slots', style: { '--cols': slots } }, slotEls),
     h('div', { class: 'baseline', 'aria-hidden': 'true' }),
     unnumbered.length ? notice('More players than slots: ' + unnumbered.map((p) => p.name).join(', ') + (unnumbered.length === 1 ? ' has' : ' have') + ' no number until a slot frees up' + (slots < 8 ? ', or choose 8 slots under Rules.' : '.'), 'warn') : null,
     h('div', { class: 'putbox' },
-      h('p', { class: 'lbl' }, 'Pin a device to slot ' + sel),
-      h('div', { class: 'wrap gap6' },
-        pool.map((d) => h('button', { type: 'button', class: 'chipbtn', onclick: () => put(d), 'aria-pressed': d.address === pinnedHere || (!!here && inSlot(d, here) && !hereAuto) },
-          mark(d.connected ? 'live' : 'asleep'), devLabel(d), h('span', { class: 'sm muted' }, d.connected ? nodeName(st, d.node) : 'asleep'))),
-        h('button', { type: 'button', class: 'chipbtn dashedbtn', disabled: !pinnedHere, onclick: () => pinnedHere && patchDevice(pinnedHere, { player: 'auto' }) }, freeLabel)),
-      !pool.length ? h('p', { class: 'sm muted' }, 'No controllers to place.') : null,
-      !pinnedHere ? h('p', { class: 'sm muted' }, 'Nothing is pinned to slot ' + sel + ', so it is already free for Auto players.') : null,
+      h('label', { for: 'pl-pin', class: 'lbl block' }, 'Player ' + sel + (several ? ' on ' + pc.name : '') + ' is'),
+      choose({ id: 'pl-pin', label: 'The device pinned to slot ' + sel, value: pinnedHere || '', disabled: !pool.length && !pinnedHere,
+        options: [['', 'Whoever connects first (Auto)'], ['Pin a device', pool.map((d) => [d.address, devLabel(d) + (d.connected ? ', on ' + nodeName(st, d.node) : ', asleep')])],
+          ...(pinnedHere && !pool.some((d) => d.address === pinnedHere) ? [[pinnedHere, pinnedName(sel)]] : [])],
+        onPick: (v) => { if (v) put(v); else if (pinnedHere) patchDevice(pinnedHere, patch('auto')); } }),
       hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s asleep' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.') : null));
 
   const dis = !set;

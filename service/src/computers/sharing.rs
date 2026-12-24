@@ -117,6 +117,9 @@ const ENTRIES: &[&str] = &[
     "server_rooms",
     "moved_away",
     "button_profiles",
+    "automations",
+    "played_before",
+    "server_cards",
 ];
 /// Whether `key` (a [`SETTINGS`] item) is about rooms, which a settings file
 /// from before them can't have.

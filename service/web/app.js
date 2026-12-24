@@ -1,6 +1,6 @@
 import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
-import { askBanner } from './ask.js';
+import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
 
 // The bar's pages (docs/rooms.md, Pages). One with several parts shows them as tabs; each part keeps its own address,
@@ -8,7 +8,7 @@ import { pausedStrip } from './paused.js';
 const NAV = [
   ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', [['home', 'Home']]],
   ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01', [['devices', 'All devices'], ['pair', 'Pair']]],
-  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['quick', 'Quick switches'], ['buttons', 'Buttons']]],
+  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['quick', 'Quick switches'], ['buttons', 'Buttons'], ['automations', 'Automations']]],
   ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6', [['nodes', 'Nodes'], ['firmware', 'Firmware']]],
   ['diagnose', 'Diagnose', '#/diagnose', 'M3 12h4l3-8 4 16 3-8h4', [['diagnose', 'What happened'], ['test', 'Test'], ['signal', 'Signal'], ['log', 'Log']]],
   ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Servers'], ['wifi', 'Wi-Fi'], ['phones', 'Phones']]],
@@ -19,9 +19,9 @@ const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
 const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
 const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
-  quick: ['computers', 'Other computers and phones'], buttons: ['players', 'Players'], diagnose: ['trouble', 'When something’s wrong'],
-  pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between rooms'],
-  network: ['computers', 'Other computers and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between rooms'], log: ['trouble', 'When something’s wrong'] };
+  quick: ['computers', 'Other computers and phones'], buttons: ['players', 'Players'], automations: ['computers', 'Other computers and phones'], diagnose: ['trouble', 'When something’s wrong'],
+  pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between nodes'],
+  network: ['computers', 'Other computers and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other computers and phones'], settings: ['rooms', 'Moving between nodes'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && n[0] !== 'network' ? n[1] : label])));
 // A client (docs/clustering.md, Clients) shows these, and changes nothing but joining and leaving.
 const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
@@ -255,6 +255,8 @@ function build() {
     // An unknown device waiting for Allow or Refuse shows on every page.
     const ask = isClient() ? null : askBanner();
     if (ask) main.insertBefore(ask, main.firstChild);
+    const auto = isClient() ? null : automationAsk();
+    if (auto) main.insertBefore(auto, main.firstChild);
     // This PC paused: said on every page, since its changes stay here until it's resumed.
     const paused = pausedStrip();
     if (paused) main.insertBefore(paused, main.firstChild);

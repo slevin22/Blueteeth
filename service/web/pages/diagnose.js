@@ -4,6 +4,7 @@ import { store, emit } from '../api.js';
 import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, nodeName, realNodes, visibleDevices } from '../dom.js';
 import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
+import { runList } from './automations.js';
 
 const SPANS = [[10, '10 min'], [60, '1 hour'], [0, 'Everything']];
 
@@ -70,6 +71,7 @@ export default function diagnose({ chip }) {
     h('select', { class: 'fld', 'data-view': '', 'aria-label': 'About which device', onchange: (e) => { ui.diagDev = e.target.value || null; emit(); } },
       h('option', { value: '', selected: !about }, 'Everything'), devs.map((d) => h('option', { value: d.address, selected: d === about }, devLabel(d)))));
 
+  const runs = about ? [] : (st.automation_runs || []).filter((r) => new Date(r.at).getTime() >= since);
   return h('main', { class: 'main' },
     h('section', { class: 'panel c-tl', 'aria-labelledby': 'dg-h' },
       h('div', { class: 'phead wrap' }, h('h1', { id: 'dg-h', class: 'h1' }, 'What happened'), chip(), h('span', { class: 'push' }, pick)),
@@ -82,5 +84,6 @@ export default function diagnose({ chip }) {
       lines.length ? h('ol', { class: 'tl' }, lines.map(({ l, say }) => h('li', { 'data-key': 'l' + l.seq },
         h('span', { class: 'mono sm muted' }, hhmmss(l.time)), mark(say.kind),
         h('div', null, h('p', { class: 'nomar wrapany' }, l.text), say.advice ? h('p', { class: 'sm muted nomar' }, say.advice) : null))))
-        : h('p', { class: 'sm muted' }, 'Nothing about ' + (about ? devLabel(about) : 'devices or nodes') + ' in this time.')));
+        : h('p', { class: 'sm muted' }, 'Nothing about ' + (about ? devLabel(about) : 'devices or nodes') + ' in this time.')),
+    runs.length ? h('section', { class: 'panel', 'aria-labelledby': 'ar-h' }, h('h2', { id: 'ar-h', class: 'h2' }, 'Automations'), runList(runs)) : null);
 }

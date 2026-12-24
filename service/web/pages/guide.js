@@ -6,7 +6,7 @@ import { h, s } from '../dom.js';
 export const SECTIONS = [
   ['how', 'How Blueteeth works'],
   ['add', 'Add a controller'],
-  ['rooms', 'Moving between rooms'],
+  ['rooms', 'Moving between nodes'],
   ['players', 'Players'],
   ['nodes', 'Nodes'],
   ['computers', 'Other computers and phones'],
@@ -139,14 +139,14 @@ function body(id) {
         ['Paired, but it won’t connect? Put it in pairing mode and pair it again: the new pairing replaces the old one, and its name, icon and settings stay.']),
     ];
     case 'rooms': return [
-      flow('Moving between rooms: a controller wakes near two rooms. The nodes listen for a moment and the strongest room wins. It connects there and stays connected while you move. If it drops, it has a while to come back in any room.',
-        ['A controller wakes near two rooms', 'The nodes listen for a moment', 'The strongest room wins (or the one it used last)', 'It connects there and stays while you move', 'If it drops, it can come back in any room in time']),
+      flow('Moving between nodes: a controller wakes near two nodes. The nodes listen for a moment and the strongest one wins. It connects there and stays connected while you move. If it drops, it has a while to come back through any node.',
+        ['A controller wakes near two nodes', 'The nodes listen for a moment', 'The strongest one wins (or the one it used last)', 'It connects there and stays while you move', 'If it drops, it can come back through any node in time']),
       ul(
-        ['A paired device that isn’t connected is ', b('asleep'), '. Press a button on it (often the home button) and it connects in whichever room hears it.'],
-        ['Bluetooth LE devices, such as newer Xbox controllers, go to the room with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the room they call.'],
-        [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back in any room in time, the PC and games see a pause, not an unplug.'],
-        [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer room takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
-        ['These live in ', b('Settings → Choosing a room'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.']),
+        ['A paired device that isn’t connected is ', b('asleep'), '. Press a button on it (often the home button) and it connects through whichever node hears it.'],
+        ['Bluetooth LE devices, such as newer Xbox controllers, go to the node with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the node they call.'],
+        [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back through any node in time, the PC and games see a pause, not an unplug.'],
+        [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer node takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
+        ['These live in ', b('Settings → Choosing a node'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.']),
     ];
     case 'players': return [
       ul(
@@ -157,8 +157,8 @@ function body(id) {
         ['Keyboards and mice get no number.']),
     ];
     case 'nodes': return [
-      flow('Set up a new node: hold BOOTSEL and plug it into this PC. On the Firmware page press Flash Blueteeth. It restarts in about 20 seconds. It gets the shared Bluetooth address and every pairing. Then name its room on the Nodes page.',
-        ['Hold BOOTSEL and plug it into this PC', 'Firmware page: Flash Blueteeth', 'It restarts (about 20 seconds)', 'It gets the shared Bluetooth address and every pairing', 'Name its room on the Nodes page']),
+      flow('Set up a new node: hold BOOTSEL and plug it into this PC. On the Firmware page press Flash Blueteeth. It restarts in about 20 seconds. It gets the shared Bluetooth address and every pairing. Then name it and choose its room on the Nodes page.',
+        ['Hold BOOTSEL and plug it into this PC', 'Firmware page: Flash Blueteeth', 'It restarts (about 20 seconds)', 'It gets the shared Bluetooth address and every pairing', 'Name it and choose its room on the Nodes page']),
       ul(
         [b('New node'), ': a Pimoroni Pico Plus 2 W (the one we suggest, above all for controllers), a Raspberry Pi Pico 2 W or a Raspberry Pi Pico W. The ', go('#/firmware', 'Firmware'), ' page walks you through it and shows where BOOTSEL is.'],
         [b('ESP32 boards'), ': an original ESP32 (not an S2, S3, C3 or C6) with 4 MB of flash and a USB-serial chip works too; Blueteeth has firmware for the M5Stack ATOM U so far. It does decently for mice and keyboards, but isn’t ideal for controllers: on Wi-Fi it still holds their input up now and then. For controllers, get a Pimoroni Pico Plus 2 W. Plug it in and press ', b('Flash Blueteeth'), ' under ', b('Set up or reflash an ESP32 node'), ' on the ', go('#/firmware', 'Firmware'), ' page: no button to hold. A node that won’t take an update can be reflashed there too, and keeps its pairings and settings. Compared with a Pico it has less memory, so fewer devices at once; on Wi-Fi under load its reports can come late; and an update over USB takes about 3 minutes. Its Bluetooth software is free for non-commercial use only on the ESP32.'],
@@ -171,7 +171,8 @@ function body(id) {
     case 'computers': return [
       ul(
         [b('Play on another PC'), ': run Blueteeth there too and make the two PCs one cluster. On this PC, open ', b('Network → Servers → Add a server'), ' to show a code. On the other PC, choose ', b('Network → Servers → Join a cluster'), ' and type the code and this PC\u2019s address. Every server then shares settings and pairings. Pick where each device plays with ', b('Plays on'), ' in Devices. To take one over quickly, right-click the Blueteeth tray icon on the PC you\u2019re at: ', b('Devices'), ', the device, ', b('Steal device'), '. Servers and nodes can be changed later from any server: ', b('Network → Servers → ⋯ → Rename'), ' gives a server a name (its host name still finds it), and a node\u2019s page has ', b('Remove node'), ', which takes it off every server; plug it into a PC by USB once to use it again.'],
-        [b('Quick switching'), ': move a device, or a keyboard and mouse together, to your next PC with a button. Open ', go('#/devices/quick', 'Quick switching'), ' under your devices, press ', b('Add a quick switch'), ', choose the device and press ', b('Set the buttons'), '. With ', b('Any of a kind'), ', the same buttons work on every controller, or on those of one console, model or maker, and each moves itself. The buttons still reach the PC, so pick ones that do nothing there, or a hold.'],
+        [b('Quick switching'), ': move a device, or a keyboard and mouse together, to your next PC with a button. Open ', go('#/quick', 'Play → Quick switches'), ', press ', b('Add a quick switch'), ', choose the device and press ', b('Set the buttons'), '. With ', b('Any of a kind'), ', the same buttons work on every controller, or on those of one console, model or maker, and each moves itself. The buttons still reach the PC, so pick ones that do nothing there, or a hold.'],
+        [b('Automations'), ': on ', go('#/automations', 'Play → Automations'), ', choose when something happens, only if what, and what to do: when a game starts, take your controllers to it; when you carry one to another room, play it on the PC there. ', b('Ask first'), ' shows a pop-up before anything is done, and ', b('Try it'), ' says what would happen without doing it. ', go('#/diagnose', 'Diagnose'), ' lists what ran, and why something didn’t.'],
         [b('A server nobody sits at'), ': ', b('Network → Servers → ⋯ → Play no devices'), ' keeps devices from playing on it, and quick switches skip it. Its nodes work as usual.'],
         [b('Upgrade Blueteeth'), ': open ', go('#/settings', 'Settings → General'), ' and press ', b('Check now and upgrade'), ', or ', b('Check now and upgrade all servers'), ' to do the whole cluster, its clients too: the other servers one at a time, then the clients, and this server last. Controllers drop for a moment while a server restarts. It stops at the first that fails, and names any it skipped because they were off or too old. A client has no such button of its own.'],
         [b('Upgrade several PCs by hand'), ': pause one first, under ', b('Network → Servers → ⋯ → Pause'), '. It then shares nothing with the others until you resume it, so different versions don’t mix.'],

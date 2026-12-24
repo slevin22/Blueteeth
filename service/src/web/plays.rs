@@ -145,6 +145,7 @@ impl Shared {
                 .map(|(id, q)| json!({"id": id, "name": q.name}))
                 .collect();
         }
+        self.add_automations_status(&mut status);
         status
     }
 

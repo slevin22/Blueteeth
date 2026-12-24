@@ -537,6 +537,11 @@ impl Shared {
                     .collect()
             })
             .unwrap_or_default();
+        // The latest runs will do for the others: this goes out each second.
+        let mut automations = self.automations_status();
+        if let Some(runs) = automations["runs"].as_array_mut() {
+            runs.truncate(10);
+        }
         // This server's own search, pairing and asks: every window of the
         // cluster shows them (`merge_pairing`).
         json!({
@@ -544,6 +549,7 @@ impl Shared {
             "devices": devices,
             "pairing": state["pairing"],
             "upgrade": self.upgrades().status_json(),
+            "automations": automations,
         })
     }
 
