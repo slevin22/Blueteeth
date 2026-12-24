@@ -228,8 +228,14 @@ const tasks=[
 ['done','Software node: pulling the adapter out on Windows no longer leaves its program hanging'],
 ['done','Blueteeth 0.5.0 released on GitHub (firmware 0.13.2): Windows installer, .deb, .rpm'],
 ['done','0.5.0: release manifest signed and attached'],
+['done','Blueteeth 0.6.0 pre-release on GitHub (firmware 0.14.7): .deb and .rpm'],
+['done','A sign-in code works at every server of the cluster (needs 0.6.3 on each)'],
+['done','Fixed: a node that had just connected could wait 10 s or more for the other servers\' keys (0.6.3)'],
+['done','Windows installer 0.6.3 added to the 0.6.0 pre-release'],
+['wait','0.6.3 for Linux (.deb and .rpm)'],
 ['wait','Later: Test page for a device playing on another server']];
 const tests=[
+['Sign-in code on another server','With 0.6.3 on both servers: show a code on one (Network → Sign in another device), type it at the other\'s address'],
 ['Software node on Linux','Install the .deb or .rpm, plug in a supported adapter, Nodes → Use as a node, pair a controller; then Give back to Linux'],
 ['Software node: unplug (Windows)','Pull the adapter out and put it back in the same port: its node comes back by itself'],
 ['Icons and colours','After installing: give a controller an icon and a colour on its page; check the Devices list and Home Assistant (State icon, Colour sensor)'],
@@ -268,6 +274,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['e1aa776','A sign-in code works at every server of the cluster (0.6.3)'],
 ['4d97591','Release 0.5.0'],
 ['2d7723c','Software node on Linux; seven more USB IDs; the chip is checked first'],
 ['09c7c71','Nothing is sent before the service\'s first frame (firmware 0.13.2)'],
