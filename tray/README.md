@@ -51,6 +51,7 @@ Nodes    ▸   Node A: plugged in, 2 devices
 Open Blueteeth
 Add device…
 ──────────
+✓ Disable playing on this PC
 ✓ Start tray icon at sign-in
 Quit tray icon
 ```

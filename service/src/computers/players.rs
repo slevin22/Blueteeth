@@ -69,6 +69,13 @@ impl Computers {
         !self.idle_servers().contains(&id)
     }
 
+    /// Whether another server of the cluster plays devices, so that this one
+    /// needn't.
+    #[must_use]
+    pub fn others_play(&self) -> bool {
+        self.other_player(&self.own_id()).is_some()
+    }
+
     /// Has server `id` (this one, or another member) play devices or not.
     /// Answers where devices without a choice of their own can go instead of
     /// it: this server if it plays, else the first that does, by name, one
@@ -159,7 +166,9 @@ mod tests {
         let now = Instant::now();
         let target = |config: &Config, at| hub.target(config, &PAD, at);
 
+        assert!(hub.others_play());
         let instead = hub.set_plays_devices(OTHER, false).unwrap();
+        assert!(!hub.others_play());
         assert_eq!(instead, THIS);
         assert!(!hub.plays_devices(OTHER) && hub.plays_devices(THIS));
         assert_eq!(target(&playing(OTHER, "fallback"), now), Target::Here);

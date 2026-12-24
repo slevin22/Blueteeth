@@ -167,10 +167,11 @@ fn make_item(entry: &Entry) -> Result<Box<dyn IsMenuItem>, tray_icon::menu::Erro
             action,
             label,
             checked,
+            enabled,
         } => Box::new(CheckMenuItem::with_id(
             action.id(),
             label,
-            true,
+            *enabled,
             *checked,
             None,
         )),
@@ -417,6 +418,36 @@ impl App {
                     info!("steal device {address}: {title}");
                     if let Err(e) = platform::show_notification(&title, &body) {
                         warn!("couldn't show a notification: {e}");
+                    }
+                });
+            }
+            Action::TogglePlaying => {
+                // The click moved the tick by itself: back to what is set,
+                // until the service says it changed.
+                if let Err(e) = self.refresh() {
+                    error!("couldn't update the tray icon: {e}");
+                }
+                let ServiceState::Running(status) = &self.state else {
+                    return;
+                };
+                let Some(playing) = status.playing.clone() else {
+                    return;
+                };
+                let (client, proxy) = (Arc::clone(&self.client), self.proxy.clone());
+                thread::spawn(move || {
+                    let what = if playing.disabled { "on" } else { "off" };
+                    match client.set_plays(&playing.server, playing.disabled) {
+                        Ok(()) => {
+                            info!("playing on this PC: {what}");
+                            let _ = proxy.send_event(UserEvent::State(client.fetch()));
+                        }
+                        Err(why) => {
+                            warn!("couldn't turn playing on this PC {what}: {why}");
+                            let title = format!("Playing on this PC wasn't turned {what}");
+                            if let Err(e) = platform::show_notification(&title, &why) {
+                                warn!("couldn't show a notification: {e}");
+                            }
+                        }
                     }
                 });
             }

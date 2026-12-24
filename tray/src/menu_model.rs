@@ -13,6 +13,7 @@
 //! Add device…
 //! Service  ▸                              start, stop, restart (installed service only)
 //! ──────────
+//! ✓ Disable playing on this PC
 //! ✓ Start tray icon at sign-in
 //! Quit tray icon                          the service keeps running
 //! ```
@@ -50,6 +51,8 @@ pub enum Action {
     StopService,
     /// Restart the Windows service.
     RestartService,
+    /// Have devices play on this PC, or not.
+    TogglePlaying,
     /// Turn starting the tray at sign-in on or off.
     ToggleAutostart,
     /// Close the tray icon (not the service).
@@ -80,6 +83,8 @@ pub enum Entry {
         label: String,
         /// Whether the tick shows.
         checked: bool,
+        /// Whether it can be changed now.
+        enabled: bool,
     },
     /// An item that opens a further list.
     Submenu {
@@ -96,12 +101,13 @@ pub enum Entry {
 // Constants
 // =============================================================================
 
-const ACTIONS: [(Action, &str); 7] = [
+const ACTIONS: [(Action, &str); 8] = [
     (Action::Open, "open"),
     (Action::AddDevice, "add-device"),
     (Action::StartService, "service-start"),
     (Action::StopService, "service-stop"),
     (Action::RestartService, "service-restart"),
+    (Action::TogglePlaying, "playing"),
     (Action::ToggleAutostart, "autostart"),
     (Action::Quit, "quit"),
 ];
@@ -260,6 +266,27 @@ fn service_entries(state: &ServiceState) -> Vec<Entry> {
     ]
 }
 
+/// "Disable playing on this PC", ticked while no device plays here; greyed out
+/// with the reason where it can't be changed.
+fn playing_entry(running: Option<&Status>, why_not: &str) -> Entry {
+    let playing = running.and_then(|s| s.playing.as_ref());
+    let why = match (running, playing) {
+        (None, _) => why_not.to_owned(),
+        (Some(_), None) => " (update the service)".to_owned(),
+        (Some(_), Some(p)) => p
+            .fixed
+            .as_ref()
+            .map(|why| format!(" ({why})"))
+            .unwrap_or_default(),
+    };
+    Entry::Check {
+        action: Action::TogglePlaying,
+        enabled: why.is_empty(),
+        label: format!("Disable playing on this PC{why}"),
+        checked: playing.is_some_and(|p| p.disabled),
+    }
+}
+
 /// Every line of the menu, top to bottom; with `service`, the Windows
 /// service's Start, Stop and Restart.
 #[must_use]
@@ -307,10 +334,12 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -
     }
     entries.extend([
         Entry::Separator,
+        playing_entry(running, why_not),
         Entry::Check {
             action: Action::ToggleAutostart,
             label: "Start tray icon at sign-in".to_owned(),
             checked: autostart,
+            enabled: true,
         },
         Entry::Item {
             action: Action::Quit,
@@ -450,6 +479,7 @@ mod tests {
                 plugged_in: true,
             }],
             devices: vec![],
+            playing: None,
         };
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(info(submenu(&menu, "Devices")), ["No devices paired yet"]);
@@ -470,6 +500,7 @@ mod tests {
                 plays_on: None,
                 can_steal: false,
             }],
+            playing: None,
         };
         let menu = build(&ServiceState::Running(status), false, false, false);
         assert_eq!(
@@ -495,7 +526,36 @@ mod tests {
             action: Action::ToggleAutostart,
             label: "Start tray icon at sign-in".to_owned(),
             checked: true,
+            enabled: true,
         }));
+    }
+
+    #[test]
+    fn playing_here_is_ticked_when_off_and_greyed_out_when_fixed() {
+        let line = |change: &dyn Fn(&mut Status)| {
+            let mut status = Status::demo();
+            change(&mut status);
+            let menu = build(&ServiceState::Running(status), false, false, false);
+            menu.into_iter()
+                .find_map(|e| match e {
+                    Entry::Check {
+                        action: Action::TogglePlaying,
+                        label,
+                        checked,
+                        enabled,
+                    } => Some((label, checked, enabled)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let name = "Disable playing on this PC".to_owned();
+        assert_eq!(line(&|_| ()), (name.clone(), false, true));
+        let off = line(&|s| s.playing.as_mut().unwrap().disabled = true);
+        assert_eq!(off, (name.clone(), true, true));
+        let fixed = line(&|s| s.playing.as_mut().unwrap().fixed = Some("why".to_owned()));
+        assert_eq!(fixed, (format!("{name} (why)"), false, false));
+        assert!(!line(&|s| s.playing = None).2);
+        assert_eq!(Action::from_id("playing"), Some(Action::TogglePlaying));
     }
 
     #[test]

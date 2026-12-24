@@ -107,9 +107,21 @@ impl Shared {
     #[must_use]
     pub fn status_json(&self) -> Value {
         let state = self.recent_state();
-        let may_play =
-            !crate::role::is_client() && self.computers().plays_devices(crate::computers::THIS);
-        status_of(&state, &self.computers().own_id(), may_play)
+        let computers = self.computers();
+        let own = computers.own_id();
+        let client = crate::role::is_client();
+        let plays = computers.plays_devices(crate::computers::THIS);
+        let mut status = status_of(&state, &own, !client && plays);
+        // For the tray's "Disable playing on this PC".
+        let fixed = if client {
+            Some("set it on a server")
+        } else if plays && !computers.others_play() {
+            Some("no other server to play on")
+        } else {
+            None
+        };
+        status["playing"] = json!({ "server": own, "disabled": !plays, "fixed": fixed });
+        status
     }
 
     /// Refuses `computer` (a server's id, `this` or `default`) as a place to

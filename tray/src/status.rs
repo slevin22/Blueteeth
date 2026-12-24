@@ -53,6 +53,17 @@ pub struct Device {
     pub can_steal: bool,
 }
 
+/// Whether devices play on this PC, and whether that can be changed here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Playing {
+    /// This PC's id in the cluster.
+    pub server: String,
+    /// Whether it is set to play no devices.
+    pub disabled: bool,
+    /// Why it can't be changed here, if it can't.
+    pub fixed: Option<String>,
+}
+
 /// The service's status reply.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Status {
@@ -60,6 +71,9 @@ pub struct Status {
     pub nodes: Vec<Node>,
     /// Every paired device, in the service's order.
     pub devices: Vec<Device>,
+    /// Whether devices play here (none from a service up to 0.8.0).
+    #[serde(default)]
+    pub playing: Option<Playing>,
 }
 
 /// What the tray knows about the service.
@@ -138,6 +152,11 @@ impl Status {
                 device("MX Master 3", Some("2307530000006681"), None),
                 device("TH80 keyboard", None, None),
             ],
+            playing: Some(Playing {
+                server: "RC00000000000000".to_owned(),
+                disabled: false,
+                fixed: None,
+            }),
         }
     }
 }

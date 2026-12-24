@@ -185,8 +185,12 @@ window, for any server. It lasts over restarts and updates, until somebody press
 ## A server that plays no devices (owner, 2026-12-24)
 
 **Network → Servers → ⋯ → Play no devices**, or `blueteeth-setup play-devices off` on the server itself, is
-for a headless server: it holds nodes and shares everything as before, but no device ever plays on it.
-**Play devices** turns it back. Any server's window can set it for any server, also one that is off.
+for a headless server, or a PC nobody should play on for now: it holds nodes and shares everything as
+before, but no device ever plays on it. **Play devices** turns it back. Any server's window can set it for
+any server, also one that is off.
+
+On the PC itself, the tray icon's menu has it as **Disable playing on this PC**, ticked while it plays none.
+It is greyed out, with the reason, on a client and on the last server that plays.
 
 - It's no choice in **Plays on**, in Home Assistant's select or for **Steal device**, and the API refuses it
   (409). Quick switches skip it, also when it's in their list.

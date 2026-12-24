@@ -25,9 +25,9 @@ const TOKEN_HEADER: &str = "X-Blueteeth-Token";
 /// The service is on this machine, so anything slower means it's stuck.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Stealing a device saves the settings and shares them, which can take
-/// longer than reading.
-const STEAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Stealing a device, and playing none here, save the settings and share
+/// them, which can take longer than reading.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The window's settings: the tray reads those it acts on, and writes
 /// "Start with Windows".
@@ -45,6 +45,11 @@ struct AutostartPatch {
 #[derive(Debug, serde::Serialize)]
 struct AutostartGeneral {
     autostart: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct PlaysBody {
+    on: bool,
 }
 
 // =============================================================================
@@ -202,26 +207,44 @@ impl Client {
     /// # Errors
     /// Why not, in the service's words where it gave any.
     pub fn steal(&self, address: &str) -> Result<Stolen, String> {
+        self.post(&format!("/api/v1/devices/{address}/play-here"), None)?
+            .read_json()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Has devices play on `server` (this PC, by its id), or not.
+    ///
+    /// # Errors
+    /// Why not, in the service's words where it gave any.
+    pub fn set_plays(&self, server: &str, on: bool) -> Result<(), String> {
+        let path = format!("/api/v1/computers/{server}/plays");
+        self.post(&path, Some(&PlaysBody { on })).map(|_| ())
+    }
+
+    /// Posts `body` to `path`, and answers the reply's body.
+    fn post(&self, path: &str, body: Option<&PlaysBody>) -> Result<ureq::Body, String> {
         let gone = || "The Blueteeth service isn't answering".to_owned();
-        let path = format!("/api/v1/devices/{address}/play-here");
-        let (url, token) = self.url(&path).ok_or_else(gone)?;
-        let mut reply = self
+        let (url, token) = self.url(path).ok_or_else(gone)?;
+        let request = self
             .agent
             .post(&url)
             .config()
-            .timeout_global(Some(STEAL_TIMEOUT))
+            .timeout_global(Some(CHANGE_TIMEOUT))
             .http_status_as_error(false) // a refusal says why
             .build()
-            .header(TOKEN_HEADER, &token)
-            .send_empty()
-            .map_err(|e| {
-                debug!("steal request failed: {e}");
-                self.forget_token();
-                gone()
-            })?;
+            .header(TOKEN_HEADER, &token);
+        let sent = match body {
+            Some(body) => request.send_json(body),
+            None => request.send_empty(),
+        };
+        let mut reply = sent.map_err(|e| {
+            debug!("request to {path} failed: {e}");
+            self.forget_token();
+            gone()
+        })?;
         let status = reply.status();
         if status.is_success() {
-            return reply.body_mut().read_json().map_err(|e| e.to_string());
+            return Ok(reply.into_body());
         }
         Err(reply
             .body_mut()
