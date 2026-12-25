@@ -266,12 +266,15 @@ const tasks=[
 ['done','Radio plan step A: Windows gets every event of a USB read (0.9.3)'],
 ['done','A node on a server with older firmware: the Firmware page says so and can take it for the update, then give it back (0.9.3)'],
 ['done','0.9.3 released'],
+['done','Bug check: what a device’s own PC knows (pair, player, Identify) shows on every server; whatever is done to a Joy-Con pair reaches both halves (0.9.4)'],
+['done','Borrowed devices and nodes go back even after Blueteeth is killed; no rumble or lights left behind (0.9.4)'],
 ['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
-['Joy-Con pair (after 0.9.3)','Test page: both halves’ gyro bars move and turn the right way; both show the same player number after pairing the second; a pair playing on another PC is drawn as a pair'],
+['Joy-Con pair (0.9.4)','Test page: both halves’ gyro bars move and turn the right way; both show the same player number after pairing the second; a pair playing on another PC is drawn as a pair'],
 ['Nearest node (0.9.2)','Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why'],
+['Pair playing on another PC (0.9.4)','Shown as one pair with its player number on every server; Identify and Reconnect work from any window; Forget and Disconnect Bluetooth reach both halves'],
 ['Radio page (0.9.3)','Diagnose → Radio for a PC’s own adapter, a Pico and an ESP32: does it fill, do adverts fall when controllers connect, and is input as fast with the page open?'],
 ['Take a node to update it (0.9.3)','Firmware page on a PC with newer firmware than the node’s server: Take it to update; it should come over, update and go back within a few minutes'],
 ['Borrow for a test (0.9.3)','Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back'],
