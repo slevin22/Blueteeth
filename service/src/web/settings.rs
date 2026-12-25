@@ -165,6 +165,8 @@ pub struct Roaming {
     /// How much longer a node that hasn't reported is waited for while the
     /// device is heard only weakly, ms (0-3000; 0: not).
     pub weak_wait_ms: u16,
+    /// "Weakly" there: the best signal is below this, dBm (-100 to -40).
+    pub weak_wait_dbm: i8,
     /// How much better another node must be than the last one, dB (0-20).
     pub margin_db: u8,
     /// Prefer the node a device used last.
@@ -824,6 +826,7 @@ impl Default for Roaming {
             by_signal: true,
             window_ms: 150,
             weak_wait_ms: 1500,
+            weak_wait_dbm: -75,
             margin_db: 6,
             prefer_last: true,
             weak_dbm: -85,
@@ -1685,6 +1688,7 @@ impl Settings {
         let r = &self.roaming;
         within("roaming.window_ms", r.window_ms, 50, 500)?;
         within("roaming.weak_wait_ms", r.weak_wait_ms, 0, 3000)?;
+        within("roaming.weak_wait_dbm", r.weak_wait_dbm, -100, -40)?;
         within("roaming.margin_db", r.margin_db, 0, 20)?;
         within("roaming.weak_dbm", r.weak_dbm, -127, 0)?;
         within("roaming.check_ms", r.check_ms, 250, 10_000)?;
@@ -2031,6 +2035,7 @@ fn settings_applies(patch: &Value) -> Applies {
                         "by_signal"
                         | "window_ms"
                         | "weak_wait_ms"
+                        | "weak_wait_dbm"
                         | "margin_db"
                         | "prefer_last"
                         | "weak_dbm"
@@ -2400,6 +2405,7 @@ mod tests {
             json!({"advanced": {"passthrough": ["nope"]}}),
             json!({"roaming": {"window_ms": 501}}),
             json!({"roaming": {"weak_wait_ms": 3001}}),
+            json!({"roaming": {"weak_wait_dbm": -39}}),
             json!({"roaming": {"margin_db": 21}}),
             json!({"roaming": {"weak_dbm": 1}}),
             json!({"roaming": {"deny_s": 0}}),

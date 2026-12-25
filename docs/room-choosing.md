@@ -38,13 +38,15 @@ connections, never mid-session.
   not refusing it), otherwise after 150 ms (configurable 50–500 ms). A device may advertise
   for under half a second per press, so waiting longer than needed costs connections. Use the average of each node's readings in the window, plus that node's
   "signal correction for this spot" (Nodes page).
-- **Only weak readings when the window ends** (best below −75 dBm after corrections, while a node
+- **Only weak readings when the window ends** (best below `weak_wait_dbm`, default −75, after corrections, while a node
   that could take the device hasn't reported): wait up to `weak_wait_ms` more (0–3000, default 1500; 0: off), and decide at once when a
-  node hears it at −75 dBm or better or all have reported. A node may miss a few adverts, more so
+  node hears it that well or better or all have reported. A node may miss a few adverts, more so
   while it serves other devices, and a far node then won as "the only one" (seen 2026-12-25: a
   controller beside a busy adapter node went to a Pico rooms away). If a choice made that late
   times out and no other node heard the device meanwhile, its next presses use the usual window
   for 30 s, as it may advertise only briefly. Not while a node chosen by hand is waited for.
+- A server that is sent `adv` while another chooses for its own nodes decides for the senders'
+  nodes only: two servers that reach it may not reach each other.
 - In a cluster one server chooses for every node. It waits for the other servers' nodes too, by the
   status they send, also when those haven't reported for a while.
 - Prefer the node the device used last unless another is better by the margin (default
@@ -200,10 +202,12 @@ where this hardware or BTstack forced something close but different:
   for its seconds; `CONNECT_FAILED` for 10 s) is skipped; a node that handed it off is not.
 - **After `CONNECT_FAILED`** the next best node from the same decision is tried at once if it
   reported the device in the last 1.5 s; otherwise the next burst decides. A `CONNECT` with no
-  answer in 7 s is given up. While a `CONNECT` is out, or the device is connected anywhere,
+  answer in 7 s is given up, and sooner when the chosen node reports the device again 1.5 s or more
+  after the `CONNECT`: it doesn't listen while it connects, so its link came up and was lost before
+  the device was ready, of which a node says nothing (seen 2026-12-25 at −92 to −96 dBm). While a `CONNECT` is out, or the device is connected anywhere,
   readings go only to the Signal page.
 - **Settings** are service-wide (`config.toml` `[settings.roaming]`): `window_ms` 50–500,
-  `weak_wait_ms` 0–3000 (1500; 0 = off),
+  `weak_wait_ms` 0–3000 (1500; 0 = off), `weak_wait_dbm` −100..−40 (−75),
   `margin_db` 0–20, `prefer_last`, `weak_dbm` −127..0 (0 = never, default −85), `deny_s`
   1–255, `handoff` with `handoff_dbm` (−80), `handoff_s` (3), `handoff_cooldown_s` (30), and
   `grace_s` 0–30 (5). Keys 0x04–0x08 are sent to each 0.11 node that lists them, when it

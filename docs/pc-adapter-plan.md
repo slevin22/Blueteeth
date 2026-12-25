@@ -331,3 +331,46 @@ The same program with a second platform layer, `firmware/pc/linux/`. What differ
 
 **Tested** in WSL 2 with an emulated RTL8761B on `vhci-hcd`, with the kernel's own `btusb` and `btrtl`
 bound to it first. **Not tested:** a real adapter, and any controller.
+
+## 15. Hearing better while it serves devices (plan, 2026-12-25; not built)
+
+**What was seen.** A node on Windows with two or three devices connected gave no reading within
+150 ms in 7 of 7 automatic choices for a controller beside it (about -50 dBm when it was heard). The
+service now waits longer for a silent node (`docs/room-choosing.md`); this is about hearing it sooner.
+Against a deaf radio: a keyboard was heard within the window while three others were connected.
+
+**Possible causes, none measured:**
+
+1. **The radio is kept busy by idle devices.** `hid_le.c` asks for a 7.5 ms interval, latency 0, for
+   every device on this node, also a mouse or keyboard nobody touches. Three devices are 400 radio
+   appointments a second, and the adapter listens only in between. How the RTL8761B shares its time
+   isn't documented.
+2. **Heard, but lost on the way (Windows only).** When one USB read holds several events, BTstack gets
+   only the first; Linux passes on all (§14). `pc usb` counts these; the count isn't known here.
+3. **Crowded out.** The node listens actively and to everyone: each stranger's advert is reported,
+   asked for more, and its answer reported too, over an event pipe that carries small packets. In a
+   home with many Bluetooth devices the adapter may drop some.
+
+**Measure first, without anyone pressing anything.** Strangers' adverts arrive all day. Once a minute
+the node logs: adverts and different senders heard per second, devices connected and their intervals,
+reads with several events, events lost. Falling adverts as devices connect mean 1; lost events mean 2;
+a high steady count that doesn't fall means 3.
+
+**Then, in this order, one at a time:**
+
+| Step | Change | Helps | Risk |
+|---|---|---|---|
+| A | Windows: pass on every event in a read, as Linux does | 2 | Low: the code exists for Linux |
+| B | Listen passively unless someone is searching or pairing | 3, some of 1 | Low: names come from pairing |
+| C | Only paired devices reported (the adapter's filter list), unless searching | 3 | Medium: devices with changing addresses need all adverts, so not while one of those is paired |
+| D | Slower interval (15 to 30 ms) for mice and keyboards idle for some seconds, back to 7.5 ms at the first input | 1 | Medium: the first movement may lag; some devices refuse or ask again |
+| E | Listening gets a share by force: skip some appointments of idle links | 1 | High: depends on the adapter's firmware |
+
+A and the measuring go in together: A is a fault whatever the cause. B next, then C or D by what the
+numbers say. E only if nothing else does.
+
+**Without code:** a second adapter or a Pico in the same place, serving few devices, would hear while
+the first is busy. Not advised for Classic devices: both nodes answer the shared address (§3).
+
+**Done when** a controller beside the node with three devices connected is heard within 150 ms in 9 of
+10 presses, and input rates of the connected devices stay as they were.

@@ -469,7 +469,7 @@ impl Model {
         self.devices.iter_mut().find(|d| d.address == address)
     }
 
-    fn device_at(&mut self, serial: &str, dev: u8) -> Option<&mut DeviceState> {
+    pub(crate) fn device_at(&mut self, serial: &str, dev: u8) -> Option<&mut DeviceState> {
         let node = self.nodes.iter().find(|n| n.serial == serial)?;
         let address = node.devs.get(&dev)?.clone();
         self.device_mut(&address)

@@ -91,9 +91,11 @@ pub const STILL_ADVERTISING: Duration = Duration::from_millis(1500);
 /// is given up (the node's own limit is 5 s).
 pub const CONNECT_GIVE_UP: Duration = Duration::from_secs(7);
 
-/// While the best reading (after corrections) is below this, dBm, the device
-/// is probably near a node that hasn't reported yet.
-pub const WEAK_READING: i16 = -75;
+/// A chosen node that reports the device this long after its `CONNECT` was
+/// sent has no link to it: it doesn't listen while it connects, and a
+/// connected device doesn't advertise. (Longer than a reading takes over
+/// Wi-Fi, or a cancel the `CONNECT` had to wait for.)
+pub const HEARD_AGAIN: Duration = Duration::from_millis(1500);
 
 /// After a choice made that late came to nothing, the device's next presses
 /// are decided at the usual window for this long: it may advertise too
@@ -125,9 +127,12 @@ pub struct Rules {
     /// How long readings are collected.
     pub window: Duration,
     /// How much longer than that a node that hasn't reported is waited for
-    /// while there are only readings below [`WEAK_READING`]. A node may miss
+    /// while there are only readings below `weak_level`. A node may miss
     /// adverts in a row, more so while it serves other devices.
     pub weak_wait: Duration,
+    /// While the best reading (after corrections) is below this, dBm, the
+    /// device is probably near a node that hasn't reported yet.
+    pub weak_level: i16,
     /// How much better another node must be than the last one, dB.
     pub margin_db: i16,
     /// Prefer the last node.
@@ -360,6 +365,9 @@ pub struct Rooms {
     remote: BTreeMap<String, (String, NodeView, Instant)>,
     /// `CONNECT`s given up on since the last look: device and node.
     gave_up: Vec<(Address, String)>,
+    /// `CONNECT`s whose link didn't hold, since the last look: device, node
+    /// and how long after it the node heard the device again.
+    fell_through: Vec<(Address, String, Duration)>,
     /// Wishes given up since the last look, for the other servers.
     missed: Vec<(Address, String)>,
     /// Nodes that heard a device too late to be chosen, since the last look.
@@ -388,6 +396,7 @@ impl Rules {
             by_signal: roaming.by_signal,
             window: Duration::from_millis(u64::from(roaming.window_ms)),
             weak_wait: Duration::from_millis(u64::from(roaming.weak_wait_ms)),
+            weak_level: i16::from(roaming.weak_wait_dbm),
             margin_db: i16::from(roaming.margin_db),
             prefer_last: roaming.prefer_last,
             wired: Wired {
@@ -603,6 +612,16 @@ impl Rooms {
         if connected {
             return false;
         }
+        // The link came up and was lost before the device was ready: a node
+        // says nothing of that, but it hears the device again.
+        let again = device
+            .pending
+            .take_if(|p| p.node == node && now.saturating_duration_since(p.sent) >= HEARD_AGAIN);
+        if let Some(pending) = again {
+            device.wait_was_in_vain(&pending, now);
+            let after = now.saturating_duration_since(pending.sent);
+            self.fell_through.push((address, pending.node, after));
+        }
         if let Some(pending) = &mut device.pending {
             let known = pending.heard.iter().any(|h| h.node == node)
                 || pending.late.iter().any(|n| n == node);
@@ -729,7 +748,7 @@ impl Rooms {
                             usable.then(|| average(readings) + i16::from(view.offset_db))
                         })
                         .max();
-                    if best.is_none_or(|best| best >= WEAK_READING) {
+                    if best.is_none_or(|best| best >= rules.weak_level) {
                         return true;
                     }
                     let until = *b
@@ -939,6 +958,11 @@ impl Rooms {
     /// The `CONNECT`s given up on since the last call: device and node.
     pub fn take_gave_up(&mut self) -> Vec<(Address, String)> {
         std::mem::take(&mut self.gave_up)
+    }
+
+    /// The `CONNECT`s whose link didn't hold since the last call.
+    pub fn take_fell_through(&mut self) -> Vec<(Address, String, Duration)> {
+        std::mem::take(&mut self.fell_through)
     }
 
     /// The nodes that heard a device too late since the last call.
@@ -1431,13 +1455,21 @@ impl Shared {
         self.look_elsewhere(now);
         self.wishes_met(now);
         let rules = self.room_rules();
-        let views = self.node_views();
-        let (decided, gave_up, missed, late, next) = {
+        let mut views = self.node_views();
+        if self.computers().room_chooser().is_some() {
+            // This server's nodes are another's to choose. Only a server
+            // that can't reach that one asks here, for its own nodes.
+            let own = self.outputs();
+            views.retain(|node, _| !own.contains_key(node));
+        }
+        let (decided, gave_up, fell_through, missed, late, next) = {
             let mut rooms = self.rooms();
             let decided = rooms.tick(now, &rules, &views);
             let (gave_up, missed) = (rooms.take_gave_up(), rooms.take_missed());
             let late = rooms.take_late();
-            (decided, gave_up, missed, late, rooms.next_due(&rules))
+            let fell_through = rooms.take_fell_through();
+            let next = rooms.next_due(&rules);
+            (decided, gave_up, fell_through, missed, late, next)
         };
         // Before the CONNECTs, so that no server drops what they connect.
         for (address, node) in missed {
@@ -1451,6 +1483,16 @@ impl Shared {
                 "rooms: {} didn't connect through {name} within {} s, and the node said nothing; given up",
                 self.device_label(&address),
                 CONNECT_GIVE_UP.as_secs()
+            );
+        }
+        for (address, node, after) in fell_through {
+            let name = views
+                .get(&node)
+                .map_or_else(|| node.clone(), |v| v.name.clone());
+            info!(
+                "rooms: {}: its link through {name} didn't hold ({name} heard it calling again after {} ms); choosing again",
+                self.device_label(&address),
+                after.as_millis()
             );
         }
         for late in late {
@@ -1617,10 +1659,13 @@ impl Shared {
     /// first, as the only one there.
     fn node_views(&self) -> BTreeMap<String, NodeView> {
         let mut views = self.own_node_views();
+        // Whoever reports here asks this server to choose, also while it
+        // isn't the one that chooses for its own nodes: two servers that
+        // reach this one may not reach each other.
+        for (node, view) in self.rooms().remote_views(Instant::now()) {
+            views.entry(node).or_insert(view);
+        }
         if self.computers().room_chooser().is_none() {
-            for (node, view) in self.rooms().remote_views(Instant::now()) {
-                views.entry(node).or_insert(view);
-            }
             let status = self.computers().remote_status();
             let listed = status
                 .iter()
@@ -1639,7 +1684,13 @@ impl Shared {
 
     /// What's known of every connected node of this server.
     fn own_node_views(&self) -> BTreeMap<String, NodeView> {
-        let connected: Vec<String> = self.outputs().keys().cloned().collect();
+        let connected: Vec<String> = self
+            .outputs()
+            .keys()
+            // A link to another server is kept like a node, but hears nothing.
+            .filter(|serial| !crate::computers::is_computer_id(serial))
+            .cloned()
+            .collect();
         self.views_of(&connected)
     }
 
@@ -1694,10 +1745,18 @@ impl Shared {
             .collect()
     }
 
-    /// A device's name for the log: its remembered or bond name, else its
-    /// address.
-    fn device_label(&self, address: &Address) -> String {
+    /// A device's name for the log: the owner's, else its remembered or
+    /// bond name, else its address.
+    pub fn device_label(&self, address: &Address) -> String {
         let text = address_text(address);
+        let named = {
+            let config = self.config();
+            let named = config.devices.get(&text).and_then(|d| d.name.clone());
+            named.filter(|name| !name.trim().is_empty())
+        };
+        if let Some(name) = named {
+            return name;
+        }
         if let Some(name) = self.model().remembered.get(&text) {
             return name.clone();
         }
@@ -1706,6 +1765,15 @@ impl Shared {
             .map(|e| e.name.clone())
             .filter(|n| !n.is_empty())
             .unwrap_or(text)
+    }
+
+    /// The name of device `dev` on `node` for the start of a log line
+    /// (`"Name" `), or nothing if it isn't known.
+    pub fn name_at(&self, node: &str, dev: u8) -> String {
+        let address = self.model().device_at(node, dev).map(|d| d.address.clone());
+        address
+            .and_then(|text| crate::hex::address(&text))
+            .map_or_else(String::new, |a| format!("\"{}\" ", self.device_label(&a)))
     }
 
     /// A node said `HELLO`: one on 0.11+ is put in mode 1 (unless choosing
@@ -2116,6 +2184,7 @@ mod tests {
             by_signal: true,
             window: Duration::from_millis(150),
             weak_wait: Duration::from_millis(1500),
+            weak_level: -75,
             margin_db: 6,
             prefer_last: true,
             wired: Wired::default(),
@@ -2655,6 +2724,24 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_node_that_hears_the_device_again_has_lost_it() {
+        let r = rules();
+        let (mut rooms, v, start) = far_and_near();
+        rooms.advert("FAR", 0, PAD, -70, false, start);
+        assert_eq!(rooms.tick(start + ms(150), &r, &v).len(), 1);
+        // A reading that was still on its way says nothing.
+        assert!(!rooms.advert("FAR", 0, PAD, -70, false, start + ms(400)));
+        assert!(rooms.take_fell_through().is_empty());
+        // Later, it does: chosen again without waiting to give up.
+        let again = start + ms(2150);
+        assert!(rooms.advert("FAR", 0, PAD, -70, false, again));
+        let lost = rooms.take_fell_through();
+        assert_eq!(lost, vec![(PAD, "FAR".to_owned(), ms(2000))]);
+        assert_eq!(rooms.tick(again + ms(150), &r, &v).len(), 1);
+        assert!(rooms.take_gave_up().is_empty());
+    }
+
+    #[test]
     fn a_node_that_timed_out_is_skipped_only_from_the_second_time_in_a_row() {
         let t0 = Instant::now();
         let r = rules();
@@ -2833,8 +2920,24 @@ mod tests {
         }
         shared.config().set_node_name("B2", Some("Den"));
         shared.config().set_node_signal_offset("B2", -3);
+        // A link to another server isn't a node that could take a device.
+        let (link, _) = mpsc::channel();
+        shared.node_attached("RCE221F333038B00", link);
         let all = shared.own_node_views();
         assert_eq!(all.len(), 2);
+        // The owner's name tells two of the same controller apart.
+        shared
+            .model()
+            .remembered
+            .insert(address_text(&PAD), "Xbox".into());
+        assert_eq!(shared.device_label(&PAD), "Xbox");
+        shared
+            .config()
+            .devices
+            .entry(address_text(&PAD))
+            .or_default()
+            .name = Some("Galaxy".into());
+        assert_eq!(shared.device_label(&PAD), "Galaxy");
         assert_eq!(shared.connected_view("B2").as_ref(), all.get("B2"));
         assert_eq!(all["B2"].offset_db, -3);
         assert_eq!(shared.connected_view("C3"), None, "not connected");

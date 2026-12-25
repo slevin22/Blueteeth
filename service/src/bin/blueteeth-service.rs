@@ -534,6 +534,7 @@ impl Attach {
 
 /// Exports and attaches one announced device.
 fn add_device(
+    label: &str,
     server: &Server,
     attach: &Attach,
     node: &str,
@@ -547,7 +548,7 @@ fn add_device(
         "node {node} dev {}: {} \"{}\" ({:04x}:{:04x}, {} byte descriptor) exported as {} ({})",
         dev.dev,
         address(&dev.address),
-        dev.name,
+        label,
         dev.vendor_id,
         dev.product_id,
         dev.descriptor.len(),
@@ -856,7 +857,7 @@ impl Presenting {
                     "node {node} dev {}: {} \"{}\" joined {} ({}){}",
                     dev.dev,
                     address(&dev.address),
-                    dev.name,
+                    options.shared.device_label(&dev.address),
                     handle.busid(),
                     converter.family(),
                     partner.map_or_else(String::new, |p| format!(" with {}", address(&p)))
@@ -869,7 +870,15 @@ impl Presenting {
             }
         }
         let relay = Relay::new(outputs.clone(), dev.dev);
-        match add_device(server, &options.attach, node, dev, relay.sender(), &choices) {
+        match add_device(
+            &options.shared.device_label(&dev.address),
+            server,
+            &options.attach,
+            node,
+            dev,
+            relay.sender(),
+            &choices,
+        ) {
             Ok(added) => {
                 if let (Some(member), Some(pair)) = (member, added.1.pair()) {
                     book.add(member, pair, added.0.clone());
@@ -1380,14 +1389,14 @@ impl Routing {
                 "node {node} dev {}: {} \"{}\" waits for {name}, which is away",
                 dev.dev,
                 address(&dev.address),
-                dev.name
+                options.shared.device_label(&dev.address)
             );
         } else {
             info!(
                 "node {node} dev {}: {} \"{}\" plays on {name}",
                 dev.dev,
                 address(&dev.address),
-                dev.name
+                options.shared.device_label(&dev.address)
             );
         }
         options
@@ -2330,7 +2339,8 @@ fn run_session(
                 }
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
-                info!("node {node} dev {dev}: disconnected (reason 0x{reason:02x})");
+                let name = options.shared.name_at(node, dev);
+                info!("node {node} dev {dev}: {name}disconnected (reason 0x{reason:02x})");
                 routing.note_right(options, dev, None);
                 if routing.take(options, dev, reason).is_some() {
                     options.shared.model().device_disconnected(node, dev);

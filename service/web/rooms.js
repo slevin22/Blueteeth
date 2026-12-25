@@ -3,7 +3,8 @@
 export const ROOM = {
   by_signal: { label: 'When a device wakes near two nodes', hint: 'Bluetooth LE devices, with every node on firmware 0.11. Classic Bluetooth devices go to the node they call.', options: [[true, 'Strongest signal'], [false, 'First to answer']] },
   window_ms: { label: 'Listen for', hint: 'How long to compare nodes before connecting. Longer is surer and slower.' },
-  weak_wait_ms: { label: 'If the signal is weak, wait up to', hint: 'When only far nodes hear a device (below −75 dBm), how much longer to wait for a nearer one. A strong signal never waits.' },
+  weak_wait_ms: { label: 'If the signal is weak, wait up to', hint: 'When only far nodes hear a device, how much longer to wait for a nearer one. A strong signal never waits.' },
+  weak_wait_dbm: { label: 'Count it as weak below', hint: 'If the best signal is weaker than this, wait for a nearer node. Closer to 0 waits more often.' },
   margin_db: { label: 'Better by at least', hint: 'Another node must beat the last one by this much.' },
   prefer_last: { label: 'Prefer the node it used last', hint: 'On: another node must beat the last one by “Better by at least” to take it.' },
   weak_on: { label: 'Drop a weak new Classic Bluetooth link', hint: 'A node lets go of a Classic Bluetooth device whose new link is weak, so its next try reaches another node.', off: 'Off: weak Classic Bluetooth links are never dropped.' },

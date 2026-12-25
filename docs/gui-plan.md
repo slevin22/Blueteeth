@@ -430,6 +430,7 @@ From plan §3.4.
 | When a device wakes near two rooms (Bluetooth LE): Strongest signal · First to answer | G | on · off (first come) | on |
 | Listen for | G | 50-500 ms | 150 ms |
 | If the signal is weak, wait up to | G | Off, 0.1-3 s | 1.5 s |
+| Count it as weak below | G | −100 to −40 dBm | −75 dBm |
 | Better by at least | G | 0-20 dB | 6 dB |
 | Prefer the room it used last | G | on · off | on |
 | Drop a weak new Classic Bluetooth link / Weak means below | G | off · -100 to -50 dBm (stored -127..0, 0 = off) | -85 dBm |
