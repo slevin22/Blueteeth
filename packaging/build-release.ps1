@@ -376,7 +376,8 @@ try {
                 $folder = "esp32_$board"
                 $build = Join-Path $Builds "firmware-$folder"
                 Remove-ForeignBuild $build (Join-Path $Repo 'firmware\esp32')
-                $command = ". '$export' *> `$null; idf.py -B '$build' -DBLUETEETH_ESP32_BOARD=$board build"
+                # idf.py is a function there: without "exit" its failure is lost.
+                $command = ". '$export' *> `$null; idf.py -B '$build' -DBLUETEETH_ESP32_BOARD=$board build; exit `$LASTEXITCODE"
                 Start-Step "firmware $folder" (Join-Path $Logs "firmware-$folder.log") (Join-Path $Repo 'firmware\esp32') @(
                     @{ Exe = 'powershell'; Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command) })
             }

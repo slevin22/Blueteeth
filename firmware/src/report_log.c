@@ -22,7 +22,11 @@
 // =============================================================================
 
 enum {
+#if BLUETEETH_ESP32
+    REPORT_LOG_MAX_SOURCES = 10,  // as below; the ESP32's static RAM is full
+#else
     REPORT_LOG_MAX_SOURCES = 12,  // up to 8 devices, with room for reconnects
+#endif
     REPORT_LOG_INTERVAL_MS = 500, // at most two lines a second per device
     REPORT_LOG_MAX_BYTES   = 24,  // bytes shown per sampled report
     REPORT_LOG_MAX_LINE    = 160, // the text before them, and three characters each
