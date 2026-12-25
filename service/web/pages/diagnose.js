@@ -1,7 +1,7 @@
 // Diagnose → What happened (docs/rooms.md, Pages): what's wrong now with advice, and one timeline of connections, weak
 // links, moves and stutters, told from the service's log.
 import { store, emit } from '../api.js';
-import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, batteryOf, nodeName, nodeLabel, nodeOf, realNodes, visibleDevices, weakLevel } from '../dom.js';
+import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, batteryOf, halves, sideOf, weakest, nodeName, nodeLabel, nodeOf, realNodes, visibleDevices, weakLevel } from '../dom.js';
 import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
 import { runList } from './automations.js';
@@ -44,8 +44,10 @@ function findings(st, weakDbm) {
     if (!d.connected) continue;
     const to = '#/devices/' + d.address;
     if (d.waiting) add(devLabel(d) + ' plays nowhere', 'It waits for ' + (d.plays_on_name || 'its PC') + ', which is offline. Choose another PC for it on Home.', '#/', 'Home', { device: d.address });
-    if (typeof d.rssi === 'number' && d.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + dbm(d.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, nodeOf(d)) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Its page', { device: d.address });
-    if (d.battery != null && d.battery <= 10) add(devLabel(d) + '’s battery is at ' + Math.round(d.battery) + ' %', 'A low battery weakens its signal, and it soon switches off.', to, 'Its page', { device: d.address });
+    const pair = halves(st, d), low = weakest(st, d);
+    const flat = pair.filter((x) => x.connected && x.battery != null).sort((a, b) => a.battery - b.battery)[0];
+    if (low && low.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + (pair.length > 1 ? sideOf(low) + ', ' : '') + dbm(low.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, nodeOf(low)) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Its page', { device: d.address });
+    if (flat && flat.battery <= 10) add(devLabel(d) + '’s battery is at ' + Math.round(flat.battery) + ' %' + (pair.length > 1 ? ' (' + sideOf(flat) + ')' : ''), 'A low battery weakens its signal, and it soon switches off.', to, 'Its page', { device: d.address });
   }
   return out;
 }

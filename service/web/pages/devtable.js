@@ -1,7 +1,7 @@
 // The Devices page's table (docs/gui-plan.md): every device a row, with search, filters and sorting by column. A row
 // opens the device's details beside it; the table then keeps its first three columns.
 import { store, emit } from '../api.js';
-import { h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark } from '../dom.js';
+import { h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest } from '../dom.js';
 import { deviceIcon } from '../icons.js';
 import { choices, asSetting, playOn, wishLine } from '../places.js';
 
@@ -58,9 +58,10 @@ function row(st, d, weakDbm) {
   const room = roomOf(st, d);
   const node = d.connected && nodeOf(d) ? nodeName(st, nodeOf(d)) : '';
   const server = d.connected && st.computers?.cluster?.in_cluster ? d.via?.server || d.held_by?.name || '' : '';
-  const weak = d.connected && typeof d.rssi === 'number' && d.rssi <= weakDbm;
+  const rssi = d.connected ? weakest(st, d)?.rssi ?? null : null;
+  const weak = rssi != null && rssi <= weakDbm;
   const status = !d.connected ? 'Asleep' : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') : 'Connected';
-  return { d, pc, room, node, server, weak, status, name: devLabel(d), battery: lowest(st, d), slot: slotOf(st, d) };
+  return { d, pc, room, node, server, rssi, weak, status, name: devLabel(d), battery: lowest(st, d), slot: slotOf(st, d) };
 }
 
 // ---------- filters ----------
@@ -88,7 +89,7 @@ const COLUMNS = [
   ['battery', 'Battery', (r) => r.battery, (a, b) => a.battery - b.battery],
   ['pc', 'Plays on', (r) => r.pc?.name, text((r) => r.pc.name)],
   ['node', 'Node and room', (r) => r.node || r.room?.name, text((r) => r.node || r.room.name)],
-  ['signal', 'Signal', (r) => (r.d.connected ? r.d.rssi : null), (a, b) => b.d.rssi - a.d.rssi],
+  ['signal', 'Signal', (r) => r.rssi, (a, b) => b.rssi - a.rssi],
 ];
 
 // The addresses in the order last sorted. It holds while the page is open, so that no row moves under the pointer when
@@ -137,9 +138,9 @@ function line(st, r, cur, weakDbm, withPcs) {
     withPcs ? h('td', { class: 'dc-pc' }, playCell(st, r)) : null,
     h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'block wrapany' }, r.node), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
       : r.room ? h('span', { class: 'muted wrapany', title: 'Its home room' }, r.room.name) : h('span', { class: 'muted' }, '—')),
-    h('td', { class: 'dc-signal' }, d.connected && d.rssi != null
-      ? [h('span', { class: 'bar thin', 'aria-hidden': 'true' }, h('span', { class: 'fill' + (r.weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } })),
-        h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, dbm(d.rssi) + (r.weak ? ', weak' : ''))]
+    h('td', { class: 'dc-signal' }, r.rssi != null
+      ? [h('span', { class: 'bar thin', 'aria-hidden': 'true' }, h('span', { class: 'fill' + (r.weak ? ' weak' : ''), style: { width: weakPct(r.rssi) + '%' } })),
+        h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, dbm(r.rssi) + (r.weak ? ', weak' : ''))]
       : h('span', { class: 'muted' }, '—')));
 }
 

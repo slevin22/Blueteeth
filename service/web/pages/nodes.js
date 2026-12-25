@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode, borrowNode } from '../api.js';
-import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar } from '../dom.js';
+import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -707,7 +707,9 @@ function removeSection(st, n) {
   }
   const usb = n.plugged_in && n.link === 'usb';
   const asking = ui.removeNodeAsk === n.serial;
-  const devices = (st.devices || []).filter((d) => d.connected && nodeOf(d) === n.serial).map((d) => d.label || d.name || d.address);
+  const on = (st.devices || []).filter((d) => d.connected && nodeOf(d) === n.serial);
+  const shown = visibleDevices(st); // a Joy-Con pair with both halves here is named once
+  const devices = on.filter((d) => shown.includes(d) || !on.some((x) => x.address === d.pair_with)).map((d) => d.label || d.name || d.address);
   const busy = saved?.state === 'saving';
   const drops = devices.length
     ? 'Devices connected through it disconnect now: ' + devices.join(', ') + '. Their pairings are kept, and they work through your other nodes.'

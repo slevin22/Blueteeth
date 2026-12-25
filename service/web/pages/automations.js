@@ -277,7 +277,7 @@ function devicesField(st, f, what, p, any) {
   const options = (now, first) => [
     ...(first ? [['', first]] : []),
     ...(what === 'when' ? [] : [['it', 'The device that set it off'], ['room:here', 'Every device in the room where it happened']]),
-    ['Devices', visibleDevices(st).map((d) => [d.address, devLabel(d)])],
+    ['Devices', visibleDevices(st).map((d) => [now && d.pair_with === now ? now : d.address, devLabel(d)])], // a saved address can be either half of a Joy-Con pair
     ...ruleChoices(st, /^(type|console|model|maker):/.test(now) ? now : null),
     ...(what === 'when' ? [] : [['Devices in a room', (st.rooms || []).map((r) => ['room:' + r.id, 'Every device in ' + r.name])]]),
   ];
@@ -289,7 +289,7 @@ function devicesField(st, f, what, p, any) {
 }
 
 function pressField(st, f, p) {
-  const all = visibleDevices(st).filter((d) => d.connected && (!p.devices?.length || p.devices.some((s) => s === d.address || (/^(type|console|model|maker):/.test(s) && inRule(d, s)))));
+  const all = visibleDevices(st).filter((d) => d.connected && (!p.devices?.length || p.devices.some((s) => s === d.address || s === d.pair_with || (/^(type|console|model|maker):/.test(s) && inRule(d, s)))));
   const dev = all.find((d) => d.address === p.sample) || all.find((d) => d.kind === 'controller') || all[0];
   const l = store.ui.quickListen;
   const on = l && dev && l.address === dev.address && !l.error;

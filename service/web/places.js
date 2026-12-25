@@ -3,7 +3,7 @@
 // and puts nodes and PCs in them; dragging one into another room does the same.
 import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode, looksOnly } from './api.js';
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
-import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt } from './dom.js';
+import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt } from './dom.js';
 
 const NODE = 'M7 3h10v18H7zM10 7h4M12 17h.01';
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
@@ -90,7 +90,8 @@ const target = (key, takes, drop) => ({
 
 // ---------- what's in a room ----------
 function deviceCard(st, d, weakDbm, many) {
-  const weak = d.connected && typeof d.rssi === 'number' && d.rssi <= weakDbm;
+  const rssi = d.connected ? weakest(st, d)?.rssi ?? null : null;
+  const weak = rssi != null && rssi <= weakDbm;
   const slot = d.connected ? slotOf(st, d) : 0;
   const open = store.ui.playPick === d.address;
   const extra = [];
@@ -105,9 +106,9 @@ function deviceCard(st, d, weakDbm, many) {
   const inside = [
     h('span', { class: 'disc ' + (!d.connected ? 'off' : weak ? 'weak' : slot ? 'on' : 'ring'), 'aria-hidden': 'true' }, slot || ''),
     h('span', { class: 'devbody' },
-      h('span', { class: 'between' }, h('span', { class: 'devname' }, slot ? h('span', { class: 'sr' }, 'Player ' + slot + ': ') : null, devLabel(d)), d.connected ? h('span', { class: 'mono muted sm' }, dbm(d.rssi)) : null),
+      h('span', { class: 'between' }, h('span', { class: 'devname' }, slot ? h('span', { class: 'sr' }, 'Player ' + slot + ': ') : null, devLabel(d)), d.connected ? h('span', { class: 'mono muted sm' }, dbm(rssi)) : null),
       d.connected ? h('span', { class: 'bar' },
-        d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
+        rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(rssi) + '%' } }) : null,
         h('span', { class: 'tick', style: { left: weakPct(weakDbm) + '%' } })) : null,
       h('span', { class: 'between sm muted' }, h('span', null, where + (via ? ' · through ' + via : '')), h('span', null, (weak ? ['weak signal'] : []).concat(extra).join(' · '))), wishLine(d), playSaved(st, d))];
   // Where nothing can be changed, its cards open the device's page.

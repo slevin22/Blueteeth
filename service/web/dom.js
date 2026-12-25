@@ -154,6 +154,16 @@ export function batteryOf(d) {
 
 export const battSaid = (b) => b.percent + ' %' + (b.old ? ', ' + b.old : '');
 
+// Joy-Cons used together are two devices behind one row: both halves, left first. Any other device is just itself.
+export const sideOf = (d) => d.joycon?.side || (/\(L\)/.test(d.name || '') ? 'left' : 'right');
+export function halves(st, d) {
+  const mate = d.settings?.joycon === 'pair' && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
+  return !mate ? [d] : sideOf(d) === 'left' ? [d, mate] : [mate, d];
+}
+export const sideName = (st, d) => devLabel(d) + (halves(st, d).length > 1 ? ', ' + sideOf(d) : '');
+// The connected half with the weaker signal (null: no reading), which speaks for the row.
+export const weakest = (st, d) => halves(st, d).filter((x) => x.connected && typeof x.rssi === 'number').sort((a, b) => a.rssi - b.rssi)[0] || null;
+
 // The batteries behind one row: [text, level], both halves of Joy-Cons used together, left first.
 export function batteries(st, d) {
   const mate = d.settings?.joycon === 'pair' && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;

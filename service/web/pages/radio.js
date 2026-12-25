@@ -1,7 +1,7 @@
 // What a node's Bluetooth radio does with its time, hears and carries, second by second (service: web/radio.rs;
 // firmware/src/radio_watch.c). A node reports only while this page asks for it.
 import { store, emit, fetchRadio } from '../api.js';
-import { h, s, choose, notice, devLabel, nodeLabel, errorLine } from '../dom.js';
+import { h, s, choose, notice, sideName, nodeLabel, errorLine } from '../dom.js';
 import { isSoftware } from '../wifi.js';
 
 const EVERY = 1000;     // ms between asking for the new seconds
@@ -170,7 +170,7 @@ function band(st, p) {
       d && typeof d.rssi === 'number' ? 'signal −' + Math.abs(d.rssi) + ' dBm' : null];
     const avoids = l.avoided ? (off.size ? 'avoids ' + off.size + ' of ' + count + ' channels' : 'uses all ' + count + ' channels') : 'channels not known';
     return h('div', { class: 'bandrow', key: l.address || 'x' },
-      h('div', { class: 'between wrap' }, h('strong', null, d ? devLabel(d) : 'A device'), h('span', { class: 'sm' }, avoids)),
+      h('div', { class: 'between wrap' }, h('strong', null, d ? sideName(st, d) : 'A device'), h('span', { class: 'sm' }, avoids)),
       l.avoided ? s('svg', { viewBox: '0 0 ' + SPAN + ' 10', preserveAspectRatio: 'none', class: 'bandstrip', role: 'img', 'aria-label': avoids }, s('path', { d: on || 'M0 0', fill: 'var(--live)' }), s('path', { d: out || 'M0 0', fill: 'var(--failed)' })) : null,
       h('p', { class: 'sm muted nomar' }, facts.filter(Boolean).join(' · ')));
   };

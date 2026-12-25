@@ -224,6 +224,8 @@ function form(st, f) {
       gone.map((a) => check(nameOf(st, a), false, () => { out(except.filter((x) => x !== a)); emit(); })),
     ];
   };
+  // A saved address can be either half of a Joy-Con pair.
+  const is = (d, a) => d.address === a || (!!d.pair_with && d.pair_with === a);
   const idle = idleServers(st);
   const isIdle = (m) => idle.includes(m.this ? 'this' : m.id);
   const rules = rulesKnown(st);
@@ -243,8 +245,8 @@ function form(st, f) {
         f.anyOf ? null : h('label', { for: 'qs-dev', class: 'sr' }, 'Device'),
         f.anyOf ? null : h('select', { id: 'qs-dev', class: 'fld', onchange: (e) => pickDevice(e.target.value) },
           h('option', { value: '', selected: !f.device }, 'Choose a device'),
-          devs.map((d) => h('option', { value: d.address, selected: d.address === f.device }, devLabel(d) + (d.connected ? '' : ' (asleep)'))),
-          f.device && !devs.some((d) => d.address === f.device) ? h('option', { value: f.device, selected: true }, nameOf(st, f.device)) : null),
+          devs.map((d) => h('option', { value: is(d, f.device) ? f.device : d.address, selected: is(d, f.device) }, devLabel(d) + (d.connected ? '' : ' (asleep)'))),
+          f.device && !devs.some((d) => is(d, f.device)) ? h('option', { value: f.device, selected: true }, nameOf(st, f.device)) : null),
         h('p', { class: 'note' }, 'A controller, keyboard or mouse. Sticks, movement and the wheel don’t count.')),
       buttonsBox(st, f)),
     h('div', null,
@@ -259,8 +261,8 @@ function form(st, f) {
           options: (f.anyOf ? [['pressed', 'The one pressed on']] : []).concat([['list', 'Chosen devices'], ['kind', 'All of a kind']]) }) : null,
         f.moves === 'pressed' ? h('p', { class: 'note' }, 'Each device moves only itself.') : null,
         f.moves === 'kind' ? ruleBox('qs-mrule', 'Devices of a kind to move', f.moveRule, f.moveExcept, (v) => { f.moveRule = v; f.moveExcept = []; }, (v) => { f.moveExcept = v; }) : null,
-        f.moves !== 'list' ? null : [devs.map((d) => check(devLabel(d), f.devices.includes(d.address), () => { f.devices = toggled(f.devices, d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d)))),
-          f.devices.filter((a) => !devs.some((d) => d.address === a)).map((a) => check(nameOf(st, a), true, () => { f.devices = toggled(f.devices, a); emit(); }))]),
+        f.moves !== 'list' ? null : [devs.map((d) => check(devLabel(d), f.devices.some((a) => is(d, a)), () => { f.devices = f.devices.some((a) => is(d, a)) ? f.devices.filter((a) => !is(d, a)) : f.devices.concat(d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d)))),
+          f.devices.filter((a) => !devs.some((d) => is(d, a))).map((a) => check(nameOf(st, a), true, () => { f.devices = toggled(f.devices, a); emit(); }))]),
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'To the next of'),
         group({ label: 'To the next of', value: f.to, options: [['all', 'Every PC'], ['room', 'PCs in a room'], ['list', 'These, in order']], onPick: (v) => { f.to = v; if (v === 'list' && !f.computers.length) f.computers = pcs.filter((m) => !isIdle(m)).map((m) => m.id); emit(); } }),
         f.to === 'room' ? [choose({ id: 'qs-room', label: 'Which room', value: f.room, onPick: (v) => { f.room = v; emit(); },

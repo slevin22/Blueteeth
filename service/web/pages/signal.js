@@ -1,5 +1,5 @@
 import { store, patchSettings, emit, fetchSignal } from '../api.js';
-import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
+import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, halves, sideName, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 
@@ -40,7 +40,7 @@ function chart(st, d, weak, note) {
     return s('polyline', { points: mine.map((p) => (X0 + (1 - (now - p.t) / WINDOW) * (X1 - X0)).toFixed(1) + ',' + y(Math.max(-100, Math.min(-40, p.v))).toFixed(1)).join(' '),
       fill: 'none', stroke: col, 'stroke-width': 2.5, 'stroke-dasharray': dash || null });
   });
-  const label = d ? (pts.length ? devLabel(d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n)).join(' and ') : devLabel(d) + ': no signal readings') : 'No device chosen';
+  const label = d ? (pts.length ? sideName(st, d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n)).join(' and ') : sideName(st, d) + ': no signal readings') : 'No device chosen';
   const chartEl = s('svg', { viewBox: '0 0 640 260', role: 'img', 'aria-label': label, class: 'chart' },
     s('g', { 'font-size': 11, fill: 'var(--muted)' },
       [[-40, 24], [-60, 84], [-80, 144], [-100, 204]].map(([t, yy]) => s('text', { x: 0, y: yy }, '−' + Math.abs(t))),
@@ -117,7 +117,7 @@ function decisions(st, d) {
   const mate = d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
   const names = [devLabel(d), d.name, d.address, mate && mate.name, mate && mate.address].filter(Boolean).map((x) => x.toLowerCase());
   const mine = store.log.filter((l) => /^rooms:|connected|let go|refus/i.test(l.text) && names.some((n) => l.text.toLowerCase().includes(n)));
-  if (!mine.length) return h('p', { class: 'sm muted' }, 'No recent log lines about ' + devLabel(d) + '.');
+  if (!mine.length) return h('p', { class: 'sm muted' }, 'No recent log lines about ' + sideName(st, d) + '.');
   return mine.slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, hhmm(l.time)), h('span', null, l.text)));
 }
 
@@ -127,7 +127,8 @@ export default function signal({ chip }) {
   const set = store.settings;
   const r = set?.roaming;
   // Every connected device can be picked, controllers first: keyboards and mice roam too.
-  const all = visibleDevices(st).filter((d) => d.connected);
+  // Each half of a Joy-Con pair has its own signal, so each can be picked.
+  const all = [...new Set(visibleDevices(st).flatMap((d) => halves(st, d)))].filter((d) => d.connected);
   const list = all.filter(isPad).concat(all.filter((d) => !isPad(d)));
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
   const weak = weakLevel({ roaming: r });
@@ -147,7 +148,7 @@ export default function signal({ chip }) {
 
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
-      list.length ? choose({ label: 'Device', view: true, value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, devLabel(x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
+      list.length ? choose({ label: 'Device', view: true, value: d && d.address, onPick: (v) => { store.ui.signalDev = v; emit(); }, options: list.map((x) => [x.address, sideName(st, x)]) }) : h('span', { class: 'muted' }, 'No device connected.')),
     !f.signal ? notice('This Blueteeth service doesn’t record signal readings. Update Blueteeth on this PC.') : null,
     fwNote,
     chart(st, d, weak, !d ? 'No device connected' : waiting));
@@ -157,7 +158,7 @@ export default function signal({ chip }) {
     h('h2', { id: 'dec-h', class: 'h2' }, 'Why it connected where it did'),
     room ? [h('p', { class: 'nomar' }, (d.connected ? 'Connected through ' : 'Last chose ') + d.room.node_name + ': ' + d.room.why + '.'), choiceTable(st, d)]
       : h('p', { class: 'sm muted' }, !d ? 'Connect a device to see which node was chosen for it, and why.'
-        : d.transport === 'classic' ? devLabel(d) + ' uses Classic Bluetooth: it picks its node itself, and only that node hears it. There are no signals from the other nodes to compare.'
+        : d.transport === 'classic' ? sideName(st, d) + ' uses Classic Bluetooth: it picks its node itself, and only that node hears it. There are no signals from the other nodes to compare.'
           : 'No choice recorded yet. It’s made when a Bluetooth LE device connects while its nodes have firmware 0.11.'),
     d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
     d ? decisions(st, d) : null,
