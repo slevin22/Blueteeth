@@ -5,6 +5,8 @@ ARG RUST_VERSION
 RUN dnf -y install --setopt=install_weak_deps=False cmake gcc git libusb1-devel make pkgconf-pkg-config rpm-build python3 findutils curl \
     && dnf clean all
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+# rustfmt and clippy aren't used here, but the crates' rust-toolchain.toml names
+# them: without them rustup would download them in every build's container.
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
     && rustup toolchain install "$RUST_VERSION" --profile minimal -c rustfmt -c clippy \
     && rustup default "$RUST_VERSION"

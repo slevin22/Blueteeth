@@ -3,14 +3,16 @@
 # critical tests on them (docs/packaging.md, "Container tests"). Release work
 # only: nothing that runs day to day calls this.
 #
-#   packaging/test-release.sh [--engine podman|docker] [--upgrade-test]
-#                             [--firmware DIR] [--out DIR]
+#   packaging/test-release.sh --firmware DIR | --no-firmware
+#                             [--engine podman|docker] [--upgrade-test] [--out DIR]
 #
 #   --engine        podman (preferred when both are there) or docker.
 #   --upgrade-test  also test upgrading from the window. Needed when upgrading
 #                   itself changed (packaging/build-release.ps1 says so).
 #   --firmware      a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to
 #                   bundle, as build-release.ps1 leaves in its output's firmware/.
+#   --no-firmware   build packages with no node firmware in them (not for a
+#                   release). One of these two must be given.
 #   --out           where the packages and logs go
 #                   (default: $BLUETEETH_DIST or ~/.cache/blueteeth/dist/linux).
 #
@@ -22,13 +24,14 @@
 # signed or isn't newer (containers/upgrade/).
 #
 # Cargo's downloads and build output are kept in volumes (blueteeth-cargo-*,
-# blueteeth-target-*) so a second run is quick. Exits 1 if anything failed.
+# blueteeth-target-rpm and -deb) so a second run is quick. Exits 1 if anything failed.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 engine=""
 upgrade=""
 firmware=""
+no_firmware=""
 out=${BLUETEETH_DIST:-$HOME/.cache/blueteeth/dist/linux}
 
 while (($#)); do
@@ -36,11 +39,21 @@ while (($#)); do
     --engine) engine=$2; shift 2 ;;
     --upgrade-test) upgrade=1; shift ;;
     --firmware) firmware=$(cd "$2" && pwd); shift 2 ;;
+    --no-firmware) no_firmware=1; shift ;;
     --out) out=$2; shift 2 ;;
-    -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+
+if [[ -n $firmware && -n $no_firmware ]] || [[ -z $firmware && -z $no_firmware ]]; then
+    echo "give one of --firmware DIR (build-release.ps1's firmware/) or --no-firmware (see --help)" >&2
+    exit 2
+fi
+if [[ -n $firmware && ! -f $firmware/pimoroni/blueteeth_m4.uf2 ]]; then
+    echo "no firmware images in $firmware" >&2
+    exit 2
+fi
 
 if [[ -z $engine ]]; then
     if command -v podman >/dev/null; then engine=podman
@@ -95,14 +108,14 @@ fi
 find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.py' -o -name '*.lock' -o -name rapi \) \
     -exec sed -i 's/\r$//' {} +
 fw_mount=()
-fw_arg=()
+fw_arg=(--no-firmware)
 if [[ -n $firmware ]]; then
     fw_mount=(-v "$firmware:/firmware:ro")
     fw_arg=(/firmware)
 fi
 
 # build_package deb|rpm SOURCE OUT_DIR TARGET_VOLUME: builds the builder image
-# and the package in it. Builds that run at once each have their own volume.
+# and the package in it. Builds that run at once each need their own volume.
 build_package() {
     local format=$1 source=$2 to=$3 target=$4
     $engine build -t "blueteeth-build-$format" -f "$containers/Containerfile.build-$format" \
@@ -145,20 +158,24 @@ newer_source() {
 # --- Each package, and its test as soon as it is there -------------------------------
 echo "== building and testing (logs in $out/logs)"
 expected=(build-rpm fedora build-deb debian)
-{
-    record build-rpm build_package rpm "$src" "$out/rpm" blueteeth-target-rpm &&
-        record fedora smoke rpm "$(rpm_file "$out/rpm")"
-} &
-{
-    record build-deb build_package deb "$src" "$out/deb" blueteeth-target-deb &&
-        record debian smoke deb "$(deb_file "$out/deb")"
-} &
 if [[ -n $upgrade ]]; then
     expected+=(build-rpm-newer build-deb-newer upgrade)
     newer_source
-    record build-rpm-newer build_package rpm "$work/newer" "$out/newer/rpm" blueteeth-target-rpm-newer &
-    record build-deb-newer build_package deb "$work/newer" "$out/newer/deb" blueteeth-target-deb-newer &
 fi
+# build_and_test rpm|deb DISTRO. The upgrade test's newer package is built in the
+# same target volume, so only Blueteeth's own crates compile again: after the
+# normal one, and beside its test.
+build_and_test() {
+    local format=$1 distro=$2
+    record "build-$format" build_package "$format" "$src" "$out/$format" "blueteeth-target-$format" || return 0
+    if [[ -n $upgrade ]]; then
+        record "build-$format-newer" build_package "$format" "$work/newer" "$out/newer/$format" "blueteeth-target-$format" &
+    fi
+    record "$distro" smoke "$format" "$("${format}_file" "$out/$format")" || true
+    wait
+}
+build_and_test rpm fedora &
+build_and_test deb debian &
 wait
 
 passed() { [[ $(cat "$work/results/$1" 2>/dev/null) == PASS ]]; }
@@ -181,4 +198,7 @@ done
 # Named only if this run built them: an older one may still be in the folder.
 passed build-rpm && echo "  rpm: $(rpm_file "$out/rpm")"
 passed build-deb && echo "  deb: $(deb_file "$out/deb")"
+if [[ -n $no_firmware ]]; then
+    echo "  WARNING: --no-firmware: these packages have NO node firmware in them; don't release them"
+fi
 exit $failed

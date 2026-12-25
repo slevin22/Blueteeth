@@ -180,8 +180,8 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
   the only known way. **Decided by the owner (2026-12-17): ship this way**, with the shipped
   files unmodified and the changed copy made only on the user's PC.
 - The pinned version is 0x09A98A6B (commit `45dc5f0b8e2f`), what every passing test ran.
-  `build-release.ps1` builds the node only once `firmware/pc` is committed (until then it's
-  skipped, with a note), with the C runtime built in (`/MT`), so no runtime is installed.
+  `build-release.ps1` builds the node with the C runtime built in (`/MT`), so no runtime is
+  installed.
 - **BTstack** allows personal, non-commercial use only (its clause 4), so the software node does
   too; `LICENSE-EXCEPTION.txt` lets it be combined with Blueteeth. Its notice and Realtek's are in
   `software-node\THIRD-PARTY-LICENSES.txt` and on the installer's licence page.
@@ -193,7 +193,8 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
 
 - **On Linux** `packaging/linux/software-node.sh` builds it inside the package's build container and
   puts it, with the same two Realtek files, in `/usr/libexec/blueteeth/software-node/`. BTstack is
-  fetched by commit (the Pico SDK 2.2.0's) and Realtek's files by the same lock file. It links to
+  fetched by commit (the Pico SDK 2.2.0's) and Realtek's files by the same lock file. Its build
+  folder is kept in the package's target volume. It links to
   the distribution's libusb-1.0. The script stops if the adapters in `firmware/pc/pc_adapter.h` and
   in `70-blueteeth.rules` differ. No driver is installed: the program detaches `btusb` through
   usbfs, which needs only the right to open the device.
@@ -332,25 +333,37 @@ installed (else `xdg-open`), notifications use `notify-send`, start at sign-in i
    reported in the summary, the rest go on), the installer, `SHA256SUMS.txt`, and an unsigned
    `release-manifest.json` draft. Needs Inno Setup 6 (per user:
    `winget install JRSoftware.InnoSetup --scope user`).
+   - What it needs (tools, the Pico SDK, ESP-IDF, the signing public key, the lock files) is
+     checked first, and everything missing is listed at once. With `-AllowMissingBoards`, ESP-IDF
+     may be missing.
+   - The service, tray, software node and every board's firmware build at the same time.
+   - The crates go to `%USERPROFILE%\.cache\blueteeth\target-release`, or `BLUETEETH_RELEASE_TARGET`
+     if set (not `CARGO_TARGET_DIR`, which is for day-to-day builds). The software node and
+     blueteeth-winusb are built in `%USERPROFILE%\.cache\blueteeth\build\`, kept between releases.
+   - The firmware images have their version in `firmware\firmware-version.txt`. `-FirmwareFrom`
+     takes only images whose file names the source tree's firmware version.
 2. In WSL (or any Linux with podman or docker): `packaging/test-release.sh --firmware
    <OutDir>/firmware` builds the `.deb` and `.rpm` with that firmware and runs the container tests
    (below). Packages go to `~/.cache/blueteeth/dist/linux` unless `--out` says otherwise.
-3. Set the manifest's `notes_url`, sign it with the new build's program, naming the setup, the
-   `.rpm` and the `.deb` (`docs/releases.md`; the script prints the command), and publish them together.
+3. Check the manifest's `notes_url` (filled in as the version's GitHub release page), sign it with the
+   new build's program, naming the setup, the `.rpm` and the `.deb` (`docs/releases.md`; the script
+   prints the command), and publish them together.
 
 Servers upgrade themselves to it when asked in the window ([releases.md](releases.md)), so the
 manifest has to name every installer, signed, and be published with those very files.
 
 ## Container tests
 
-`packaging/test-release.sh [--engine podman|docker] [--upgrade-test]`, one command, under WSL (Fedora
-with podman) or any Linux. Cargo's downloads and build output are kept in volumes
+`packaging/test-release.sh --firmware DIR | --no-firmware [--engine podman|docker]
+[--upgrade-test]`, one command, under WSL (Fedora with podman) or any Linux. `--firmware` is
+`build-release.ps1`'s `firmware` folder; `--no-firmware` builds packages without node firmware (not
+for a release), and the summary warns of it. Cargo's downloads and build output are kept in volumes
 (`blueteeth-cargo-*`, `blueteeth-target-*`), so later runs are quick. It builds from a copy of the
 working tree (`service`, `tray`, `packaging`, `protocol`, `firmware/signing`, the brand mark and this
 file), uncommitted changes included: run it from a clean checkout for a release. Logs go to
 `<out>/logs`; the script exits non-zero if anything failed. From Windows:
 `wsl -d FedoraLinux-45 -u root -- bash -c 'cd "/mnt/c/…/Bluetooth roaming project" && bash
-packaging/test-release.sh'`.
+packaging/test-release.sh --firmware "/mnt/c/…/dist/<version>/firmware"'`.
 
 What doesn't depend on each other runs at the same time: the `.rpm` and the `.deb`, in each of them
 the service, the tray and the software node, and each package's test as soon as it is there.
@@ -392,7 +405,7 @@ version or publisher in it at all.
 
 - **Every program says what it is**: name, version, publisher and licence, under Properties → Details
   (`packaging/windows/version_info.rs`, included by the two `build.rs`).
-- **`build-release.ps1` scans** the service, the tray and the setup, changing nothing. If Defender
-  flags one, the build fails: don't release it. Report it as a wrong detection at
+- **`build-release.ps1` scans** the service, the tray, the software node, blueteeth-winusb and the
+  setup, changing nothing. If Defender flags one, the build fails: don't release it. Report it as a wrong detection at
   <https://www.microsoft.com/en-us/wdsi/filesubmission>, and never tell people to turn Defender off.
 - A clean scan isn't a promise: Defender also judges a program while it runs, and its rules change.

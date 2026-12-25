@@ -3,7 +3,7 @@
 # a builder container (packaging/containers/Containerfile.build-*), at
 # release time only (packaging/test-release.sh).
 #
-#   build-packages.sh deb|rpm OUT_DIR [FIRMWARE_DIR]
+#   build-packages.sh deb|rpm OUT_DIR FIRMWARE_DIR|--no-firmware
 #
 # Writes OUT_DIR/blueteeth_<version>-1_amd64.deb or
 # OUT_DIR/blueteeth-<version>-1.<dist>.x86_64.rpm. The service, the tray and the
@@ -12,7 +12,13 @@ set -euo pipefail
 
 format=$1
 out=$2
-firmware=${3:-}
+firmware=${3:?a firmware folder, or --no-firmware}
+if [[ $firmware == --no-firmware ]]; then
+    firmware=""
+elif [[ ! -d $firmware ]]; then
+    echo "no firmware folder $firmware" >&2
+    exit 1
+fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 here="$repo/packaging/linux"
 target=x86_64-unknown-linux-gnu
@@ -51,7 +57,8 @@ start() { # NAME COMMAND...
 }
 start service build_crate service blueteeth-service blueteeth-setup
 start tray build_crate tray blueteeth-tray
-start software-node "$here/software-node.sh" "$repo" "$bin/software-node"
+# Its build folder is kept with the crates' (test-release.sh's target volume).
+start software-node "$here/software-node.sh" "$repo" "$bin/software-node" "$CARGO_TARGET_DIR/software-node"
 failed=""
 for name in service tray software-node; do
     wait "${running[$name]}" || failed+=" $name"
@@ -67,8 +74,8 @@ python3 "$repo/packaging/third-party-licenses.py" --target "$target" \
 
 stage="$work/stage"
 "$here/stage.sh" "$stage" "$bin" "$repo" "$firmware"
-if [[ -z $firmware || ! -d $firmware ]]; then
-    echo "== no firmware folder given: the package has no UF2 files (build-release.ps1 makes them)"
+if [[ -z $firmware ]]; then
+    echo "== WARNING: --no-firmware: the package has no UF2 files (build-release.ps1 makes them)"
 fi
 
 summary="Bluetooth controllers that roam between rooms"

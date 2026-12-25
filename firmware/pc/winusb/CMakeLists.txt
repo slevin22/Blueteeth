@@ -22,7 +22,9 @@ endif()
 # The C runtime built in: nothing else to install.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
-# libwdi 1.5.1, pinned by its commit.
+# libwdi 1.5.1, pinned by its commit. Not a shallow clone: CMake can't be relied
+# on to fetch a bare commit hash shallowly, and a tag, which it could, can be
+# moved. The release keeps this build folder, so it is cloned once.
 include(FetchContent)
 FetchContent_Declare(libwdi
     GIT_REPOSITORY https://github.com/pbatard/libwdi.git

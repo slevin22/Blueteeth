@@ -135,7 +135,8 @@ before it is updated, and keep a copy of the key file. Only its public key count
 
 On the PC that holds the private key (made by `blueteeth-service --make-signing-key`):
 
-1. Take the `release-manifest.json` draft `build-release.ps1` made and set its `notes_url`.
+1. Take the `release-manifest.json` draft `build-release.ps1` made and check its `notes_url`: it is
+   filled in as `https://github.com/slevin22/Blueteeth/releases/tag/v<version>`.
 2. Run, with every installer of the release:
 
    ```text

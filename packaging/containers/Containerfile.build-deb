@@ -7,6 +7,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
         build-essential ca-certificates cmake curl dpkg-dev git libusb-1.0-0-dev pkg-config python3 \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+# rustfmt and clippy aren't used here, but the crates' rust-toolchain.toml names
+# them: without them rustup would download them in every build's container.
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
     && rustup toolchain install "$RUST_VERSION" --profile minimal -c rustfmt -c clippy \
     && rustup default "$RUST_VERSION"

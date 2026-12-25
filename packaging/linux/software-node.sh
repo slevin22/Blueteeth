@@ -3,8 +3,9 @@
 # docs/software-node.md) for Linux, with Realtek's firmware beside it. Run by
 # build-packages.sh in a builder container.
 #
-#   software-node.sh REPO OUT_DIR
+#   software-node.sh REPO OUT_DIR [BUILD_DIR]
 #
+# BUILD_DIR is kept for the next run; without it the build is a temporary one.
 # BTstack and Realtek's files aren't in the repository: they are fetched at
 # pinned versions (BTstack by commit, Realtek's files by SHA-256 from
 # packaging/windows/realtek-firmware.lock) and kept in $BLUETEETH_SOURCES.
@@ -12,6 +13,7 @@ set -euo pipefail
 
 repo=$1
 out=$2
+build=${3:-}
 # The version the Pico SDK 2.2.0 carries, as the Windows build uses.
 btstack_commit=501e6d2b86e6c92bfb9c390bcf55709938e25ac1
 btstack_url=https://github.com/bluekitchen/btstack.git
@@ -66,12 +68,22 @@ realtek licence "$out/.realtek-licence"
 flock -u 9
 
 echo "== software node: building"
-build=$(mktemp -d)
+temporary=""
+if [[ -z $build ]]; then
+    build=$(mktemp -d)
+    temporary=1
+fi
+# A kept folder is only good for the tools that made it: a newer builder image
+# (compiler, CMake or libraries) starts again.
+tools=$(cc --version | head -n 1; cmake --version | head -n 1; ldd --version | head -n 1; pkg-config --modversion libusb-1.0)
+[[ -f $build/.tools && $(cat "$build/.tools") == "$tools" ]] || rm -rf "$build"
+mkdir -p "$build"
+echo "$tools" > "$build/.tools"
 cmake -S "$repo/firmware/pc" -B "$build" -DCMAKE_BUILD_TYPE=Release \
     -DBTSTACK_ROOT="$btstack" -DBLUETEETH_PC_TUNNEL=ON > "$build/configure.log" || { cat "$build/configure.log"; exit 1; }
 cmake --build "$build" -j "$(nproc)" --target blueteeth-pc > "$build/build.log" 2>&1 || { tail -n 40 "$build/build.log"; exit 1; }
 strip -o "$out/blueteeth-pc" "$build/blueteeth-pc"
-rm -rf "$build"
+[[ -z $temporary ]] || rm -rf "$build"
 
 rule=$(printf '=%.0s' {1..78})
 {

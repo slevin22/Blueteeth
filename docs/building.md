@@ -29,9 +29,9 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 
 **Releases:**
 - `packaging/build-release.ps1` builds the installer and the firmware for every board.
-- `packaging/test-release.sh` builds the Linux packages in Podman or Docker containers, and checks
-  that each installs and runs.
-- Other boards and Linux are built only for releases. See [docs/packaging.md](docs/packaging.md).
+- `packaging/test-release.sh --firmware <build-release's firmware folder>` builds the Linux
+  packages in Podman or Docker containers, and checks that each installs and runs.
+- Other boards and Linux are built only for releases. See [packaging.md](packaging.md).
 
 ## Where things are
 
