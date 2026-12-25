@@ -30,7 +30,8 @@ export function createBackend() {
     // ?demo&lan shows the window as in a browser signed in over the network;
     // with &operator as an Operator (else an admin);
     // ?demo&client a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
-    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: [], session: 's1', account: 'ana via Authentik', role: asked.has('operator') ? 'operator' : 'admin' } } : {}),
+    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: ['https://DESK-PC:47801', 'https://192.168.1.20:47801', 'https://10.0.0.4:47801'], session: 's1', account: 'ana via Authentik', role: asked.has('operator') ? 'operator' : 'admin', fingerprint: 'AB:CD:EF:01:23:45',
+      ...(asked.has('operator') ? {} : { sessions: [{ id: 's1', agent: 'Safari on iPhone', ip: '192.168.1.31', signed_in: started, last_seen: started, role: 'admin' }] }) } } : {}),
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     wifi_quiet: { state: 'off', error: null },
     features: { quiet_wifi: true, scan_clear: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
@@ -67,7 +68,7 @@ export function createBackend() {
     firmware_available: '0.11.18',
     pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, name: 'TV shelf', room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
+      { serial: A, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
       { serial: B, name: 'Bedroom', room_wanted: '0a0a0a02', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
       { serial: C, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
       { serial: E, name: 'Garage', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
@@ -637,6 +638,7 @@ export function createBackend() {
     return { p, q: new URLSearchParams(q || '') };
   };
 
+  const radioStart = Math.floor(Date.now() / 1000) - 300; // the demo's adapter has reported for five minutes
   return {
     seedHistory() {
       const out = {};
@@ -651,6 +653,22 @@ export function createBackend() {
       if (p === '/mqtt') return mqttView();
       if (p === '/adapters') return clone(adapters);
       if (/^\/computers\/[^/]+\/adapters$/.test(p)) return clone(otherAdapters);
+      if (p === '/radio') {
+        const after = Number(q.get('after') || 0), last = Math.floor(Date.now() / 1000) - radioStart;
+        const its = state.devices.filter((d) => d.connected && d.node === q.get('node'));
+        const points = [];
+        for (let i = Math.max(after + 1, last - 299, 1); i <= last; i++) {
+          const wave = (n) => Math.sin(i / n) + Math.sin(i / 3.7) * 0.4;
+          const adverts = Math.round(38 + wave(29) * 9 - its.length * 3);
+          const links = its.map((d, k) => {
+            const le = d.transport !== 'classic', much = Math.round((k === 0 ? 118 : 60) + wave(17 + k) * 22);
+            return { address: d.address, interval_ms: le ? [7.5, 15, 30][k % 3] : null, packets_in: much, packets_out: Math.round(much / 9), bytes_in: much * (le ? 27 : 62), bytes_out: Math.round(much / 9) * 40,
+              avoided: le ? [11, 12, 13, 14, 15, 16, 17, 18, 19].slice(0, k === 1 ? 5 : 9) : [...Array(20).keys()].map((c) => c + 25) };
+          });
+          points.push({ number: i, ago_ms: (last - i) * 1000 + Date.now() % 1000, period_ms: 1000, listening: true, scan_interval_ms: 60, scan_window_ms: 30, adverts, senders: 9 + (i % 5), silence_ms: Math.round(90 + Math.abs(wave(11)) * 120), events: adverts + 140, events_behind: Math.round(8 + wave(7) * 4), links });
+        }
+        return { last, points };
+      }
       if (p === '/signal') {
         const a = sig[(q.get('device') || '').toUpperCase()] || [];
         const nodes = [];
@@ -867,6 +885,16 @@ export function createBackend() {
         const made = { id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), ...clone(body) };
         state.quick_switches.push(made);
         return { id: made.id };
+      }
+      const loan = path.match(/^\/devices\/([^/]+)\/(borrow|borrow\/keep|give-back)$/);
+      if (loan && method === 'POST') {
+        const d = state.devices.find((x) => x.address === loan[1]);
+        if (!d) throw err(404, "That device isn't connected now");
+        if (loan[2] === 'borrow') { d.lent = { computer: d.settings.computer, held_by: d.held_by }; d.settings.computer = 'this'; d.held_by = null; d.busid = d.busid || '1-9'; }
+        else if (!d.lent) throw err(404, "It isn't borrowed any more");
+        else if (loan[2] === 'give-back') { d.settings.computer = d.lent.computer; d.held_by = d.lent.held_by; d.lent = null; }
+        recompute();
+        return { name: d.name };
       }
       const id = path.match(/^\/devices\/([^/]+)\/identify$/);
       if (id && method === 'POST') {

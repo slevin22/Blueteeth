@@ -1,4 +1,4 @@
-import { store, emit, LAN, readControls, deviceAction, role } from '../api.js';
+import { store, emit, LAN, readControls, deviceAction, role, lend } from '../api.js';
 import { h, s, mark, choose, dbm, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct, weakLevel, errorLine } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
@@ -21,31 +21,77 @@ function current(list) {
   return list.find((g) => g.index === sel) || list[0] || null;
 }
 
-// What this gamepad claims to be, from its id: 'switch' (057e:2009), 'xbox360' or null.
+// What this gamepad claims to be, from its id: 'xbox360', the vendor and product of another ('054c:0ce6'), or null.
 function presented(id) {
   const m = /vendor:\s*([0-9a-f]{4})[^]*?product:\s*([0-9a-f]{4})/i.exec(id || '');
-  if (m && m[1].toLowerCase() === '057e' && m[2].toLowerCase() === '2009') return 'switch';
-  if (/xbox 360|xinput/i.test(id || '')) return 'xbox360';
-  return null;
+  const ids = m ? (m[1] + ':' + m[2]).toLowerCase() : null;
+  if (ids === '045e:028e' || (!ids && /xbox 360|xinput/i.test(id || ''))) return 'xbox360';
+  return ids;
 }
-// What the PC sees for a Blueteeth device, from its settings and family.
+// What the PC sees for a Blueteeth device (service/src/profile/mod.rs, build): most are an Xbox 360 controller to it,
+// Xbox ones among them. The rest are told by their own ids; Joy-Con and Switch controllers are all a Pro Controller.
 function devicePresented(d) {
   const p = d.settings?.presentation;
-  if (p === 'xbox360') return 'xbox360';
-  if (p === 'passthrough') return d.vendor_id === 0x057e && d.product_id === 0x2009 ? 'switch' : null;
-  return /switch pro|joy-con/i.test((d.family || '') + ' ' + (d.name || '')) ? 'switch' : null;
+  const own = d.vendor_id == null || d.product_id == null ? null : [d.vendor_id, d.product_id].map((v) => v.toString(16).padStart(4, '0')).join(':');
+  if (p === 'passthrough') return own;
+  if (p === 'xbox360' || d.xbox360 === 'native') return 'xbox360';
+  return /switch|joy-con/i.test((d.family || '') + ' ' + (d.name || '')) ? '057e:2009' : own;
 }
-// Only an unambiguous match: one gamepad of that type, one attached Blueteeth device of that type.
+// Whether it plays on the PC this browser is on.
+function playsHere(d) {
+  if (LAN || !d.connected || d.waiting) return false;
+  return d.plays_on ? d.plays_on === store.state.computers?.this?.id : !!d.busid && !d.held_by;
+}
+// Gamepads told apart by what was pressed (tell): index -> {id, address}.
+const told = new Map();
+function toldOf(gp) {
+  const t = told.get(gp.index);
+  const d = t && t.id === gp.id ? store.state?.devices.find((x) => x.address === t.address) : null;
+  return d && playsHere(d) ? d : null;
+}
+// The Blueteeth device a gamepad is: the one told apart, else the only one left of its type if it's the only gamepad
+// left of it. Over the network these are the phone's own controllers.
 function match(gp, list) {
   const type = presented(gp.id);
-  if (LAN || !type || !store.state) return null; // over the network these are the phone's own controllers
-  if (list.filter((g) => presented(g.id) === type).length !== 1) return null;
-  const c = visibleDevices(store.state).filter((d) => d.connected && d.busid && devicePresented(d) === type);
+  if (LAN || !type || !store.state) return null;
+  const known = toldOf(gp);
+  if (known) return known;
+  const taken = list.map(toldOf).filter(Boolean).map((d) => d.address);
+  if (list.filter((g) => presented(g.id) === type && !toldOf(g)).length !== 1) return null;
+  const c = visibleDevices(store.state).filter((d) => playsHere(d) && !taken.includes(d.address) && devicePresented(d) === type);
   return c.length === 1 ? c[0] : null;
+}
+// Two of one type look the same to a browser. While the server's reading of a device shows something pressed, the
+// one gamepad of its type that shows the same is it: seen twice, on readings that differ or a moment apart.
+let guess = null; // {address, index, at}
+function tell(address, pad) {
+  const d = store.state?.devices.find((x) => x.address === address);
+  if (!d || !playsHere(d)) return;
+  const type = devicePresented(d), list = pads();
+  const held = (g) => ORDER.map((name, i) => (name && name !== 'Guide' && bpressed(g, i) ? name : '')).join(' ').trim();
+  const its = held(pad);
+  if (!its) return;
+  const same = list.filter((g) => g.mapping === 'standard' && presented(g.id) === type && !toldOf(g) && held(g) === its);
+  if (same.length !== 1) { guess = null; return; }
+  const now = performance.now();
+  if (guess?.address !== address || guess.index !== same[0].index) { guess = { address, index: same[0].index, at: now }; return; }
+  if (now - guess.at < 40) return;
+  guess = null;
+  told.set(same[0].index, { id: same[0].id, address });
+  emit(); // from now on as the browser sees it
 }
 
 // ---------- live, from the server it plays on ----------
-const EVERY = 60;        // ms between readings
+// ms from one reading to the next, or as long as one takes: of a device here, of one on another server, and of one the
+// browser shows itself, for what only the server knows (movement, touchpad) or in case there comes to be any.
+const EVERY = { here: 16, away: 30, extra: 30, none: 1000 };
+function pause(address) {
+  if (!live.pad) return 1000;
+  const root = document.getElementById('pad-live');
+  if (root && !root.hasAttribute('data-server')) return live.motion || live.touches?.length ? EVERY.extra : EVERY.none;
+  const d = store.state?.devices.find((x) => x.address === address);
+  return d && playsHere(d) ? EVERY.here : EVERY.away;
+}
 const ORDER = ['A', 'B', 'X', 'Y', 'LB', 'RB', null, null, 'Back', 'Start', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Guide'];
 let live = null;         // {address, pad, error, facts}
 let reading = null;      // {address}: the loop reading now; another one, or null, ends it
@@ -63,6 +109,7 @@ async function readLive(address) {
   const me = reading = { address };
   if (live?.address !== address) live = { address, pad: null, error: null, facts: null };
   while (reading === me && shown()) {
+    const began = performance.now();
     const before = live.pad ? 'pad' + !!live.motion : live.error;
     let next;
     try {
@@ -78,9 +125,58 @@ async function readLive(address) {
     live = next;
     if ((live.pad ? 'pad' + !!live.motion : live.error) !== before) emit(); // another view
     else if (live.pad) { const root = document.getElementById('pad-live'); if (root && root.getAttribute('data-sig') === sigOf(live.pad)) paint(root, live.pad); if (root) paintExtra(root); }
-    await new Promise((done) => setTimeout(done, live.pad ? EVERY : 1000));
+    if (live.pad && !live.pad.held && document.getElementById('pad-live')?.hasAttribute('data-server')) tell(address, live.pad);
+    const wait = pause(address);
+    await new Promise((done) => setTimeout(done, wait >= 1000 ? wait : Math.max(4, wait - (performance.now() - began))));
   }
   if (reading === me) reading = null;
+}
+
+// ---------- borrowed from another PC for the test ----------
+// The service gives it back by itself once this page is silent about it (service: plays.rs), so closing the browser
+// is enough; leaving the page or choosing another device does it at once.
+const KEEP = 3000;       // ms between saying the page is open
+let loan = null;         // {address, from, state: 'asking' | 'on' | 'over' | 'failed', msg, hash}
+async function borrow(d, from) {
+  const mine = loan = { address: d.address, from, state: 'asking', hash: location.hash };
+  emit();
+  try { await lend(d.address, 'borrow'); } catch (e) {
+    if (loan === mine) { mine.state = 'failed'; mine.msg = e && e.message ? e.message : String(e); emit(); }
+    return;
+  }
+  if (loan !== mine) { lend(d.address, 'give-back').catch(() => {}); return; } // left meanwhile
+  mine.state = 'on';
+  emit();
+  while (loan === mine && mine.state === 'on') {
+    await new Promise((done) => setTimeout(done, KEEP));
+    if (loan !== mine || mine.state !== 'on') return;
+    if (!shown()) continue; // hidden: it goes back unless the page is seen again soon
+    try { await lend(d.address, 'borrow/keep'); } catch (e) {
+      if (e && e.status === 404 && loan === mine) { mine.state = 'over'; emit(); }
+    }
+  }
+}
+function giveBack() {
+  const it = loan;
+  loan = null;
+  if (it?.state === 'on') lend(it.address, 'give-back').catch(() => {});
+}
+// Where it plays, if that isn't this PC, and borrowing it.
+function elsewhere(d, where) {
+  const it = loan?.address === d.address || (d.pair_with && loan?.address === d.pair_with) ? loan : null;
+  if (it?.state === 'on') {
+    return h('div', { class: 'raisedbox between wrap gap12', role: 'status' },
+      h('span', null, 'Borrowed from ' + it.from + ' for this test. It goes back when you leave, hide or close this page.'),
+      h('button', { type: 'button', class: 'act', onclick: () => { giveBack(); emit(); } }, 'Give it back now'));
+  }
+  if (playsHere(d) || (LAN && !d.plays_on && !d.held_by)) return null;
+  if (d.waiting) return h('p', { class: 'raisedbox nomar' }, 'It waits for ' + where + ', which is offline.');
+  const can = !LAN && store.state.service?.role !== 'client';
+  return h('div', { class: 'raisedbox between wrap gap12' },
+    h('span', null, 'It plays on ' + where + ', so this shows what that PC reads, a little later.' + (can ? ' Borrow it to test it on this PC: ' + where + ' does without it until you leave this page.' : ''),
+      it?.state === 'over' ? h('span', { class: 'block sm muted', role: 'status' }, 'It went back because this page was hidden, or because it was moved.') : null,
+      it?.state === 'failed' ? errorLine('Couldn’t borrow it', it.msg, '') : null),
+    can ? h('button', { type: 'button', class: 'act', disabled: it?.state === 'asking', onclick: () => borrow(d, where) }, it?.state === 'asking' ? 'Borrowing…' : 'Borrow for this test') : null);
 }
 
 // ---------- how it's connected ----------
@@ -241,7 +337,8 @@ function wire() {
   if (wired) return;
   wired = true;
   window.addEventListener('gamepadconnected', (e) => { if (sel == null && !dev && e.gamepad) sel = e.gamepad.index; emit(); });
-  window.addEventListener('gamepaddisconnected', (e) => { if (e.gamepad && sel === e.gamepad.index) { sel = null; msg = null; } emit(); });
+  window.addEventListener('gamepaddisconnected', (e) => { if (e.gamepad) told.delete(e.gamepad.index); if (e.gamepad && sel === e.gamepad.index) { sel = null; msg = null; } emit(); });
+  window.addEventListener('hashchange', () => { if (loan && location.hash !== loan.hash) giveBack(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { emit(); } });
 }
 
@@ -287,7 +384,7 @@ export default function test({ route, chip }) {
       mine.length + others.length ? h('label', { class: 'inl push' }, h('span', { class: 'sm muted' }, 'Device'), choose({ label: 'Device to test', view: true, value: at,
         options: [...(at ? [] : [['', 'Choose a device']]), ['Controllers', of('controller')], ['Keyboards', of('keyboard')], ['Mice', of('mouse')],
           [LAN ? 'On this phone or tablet' : 'Others this browser sees', others.map((g) => ['g' + g.index, g.id])]],
-        onPick: (v) => { if (v[0] === 'd') dev = v.slice(1); else if (v) { dev = null; sel = Number(v.slice(1)); } msg = null; emit(); } })) : null),
+        onPick: (v) => { giveBack(); if (v[0] === 'd') dev = v.slice(1); else if (v) { dev = null; sel = Number(v.slice(1)); } msg = null; emit(); } })) : null),
     h('p', { class: 'muted nomar' }, 'Any connected controller, keyboard or mouse, whichever PC it plays on.'));
 
   let body;
@@ -308,6 +405,7 @@ export default function test({ route, chip }) {
       h('div', { class: 'between wrap' },
         h('h2', { id: 'pd-h', class: 'h2' }, d ? h('a', { class: 'link nomar', href: '#/devices/' + d.address }, devLabel(d)) : gp.id),
         h('span', { class: 'sm muted' }, fromServer ? 'As ' + where + ' reads it' : 'As this browser and games see it · index ' + gp.index)),
+      d ? elsewhere(d, where) : null,
       d ? connection(st, d) : null,
       gp ? h('div', { id: 'pad-live', class: 'pd-live', 'data-sig': sigOf(gp), 'data-server': fromServer ? '' : null },
         keys ? keysView(gp, isMouse) : h('div', { class: 'cols' },

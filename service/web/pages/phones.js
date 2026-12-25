@@ -1,4 +1,4 @@
-// Network → Phones: the window over the network (docs/lan-window.md), and the devices signed in to it.
+// Network → Remote access: the window over the network (docs/lan-window.md), and the devices signed in to it.
 import { store, patchSettings, emit, LAN, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { copyButton } from '../tools.js';
@@ -8,13 +8,13 @@ export default function phones({ chip }) {
   const st = store.state;
   const set = store.settings;
   const lanWindow = scoped('network/lan_window', set?.network?.lan_window, (v) => patchSettings({ network: { lan_window: v } }, 'network'));
-  const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Phones and tablets'), chip(),
-    h('span', { class: 'muted' }, 'Use this window from other devices on your network, after signing in.'));
+  const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Remote access'), chip(),
+    h('span', { class: 'muted' }, 'Use this window from a phone, tablet or another PC on your network, after signing in.'));
   const choose = h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'pset-h' },
     h('div', { class: 'between' }, h('h2', { id: 'pset-h', class: 'h2' }, 'Network window'), savedBadge(store, 'network')),
     scopePicker('network'),
-    h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
-      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at an address shown here, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
+    h('div', null, h('p', { class: 'lbl' }, 'Open this window from other PCs, phones and tablets'), group({ label: 'Open this window from other PCs, phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
+      h('p', { class: 'note' }, 'Off by default. On: other PCs, phones and tablets on your network can open Blueteeth at an address shown here, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
   return h('main', { class: 'main' }, head, choose, lanPanel(st));
 }
 
@@ -27,12 +27,12 @@ function lanPanel(st) {
   const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Sign in and devices');
   if (!l.on) {
     return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
-      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from phones and tablets\u201d under Network window on this page to use Blueteeth from a phone or tablet on your network.'));
+      h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from other PCs, phones and tablets\u201d under Network window on this page to use Blueteeth from another PC, a phone or a tablet on your network.'));
   }
   const where = l.running
     ? h('div', { class: 'stack6' },
       h('p', { class: 'sm' }, 'On a phone, tablet or PC on the same network, open this in a browser:'),
-      h('div', { class: 'stack6' }, (l.urls || []).map((u, i) => {
+      h('div', { class: 'urls' }, (l.urls || []).map((u, i) => {
         const qr = lanQrImage(u);
         return h('div', { class: 'urlrow' },
           h('span', { class: 'mono strong wrapany', id: 'lanurl-' + i }, u), copyButton(u, 'lanurl-' + i),
@@ -40,7 +40,7 @@ function lanPanel(st) {
       })),
       h('p', { class: 'note' }, 'The first time, the browser warns that the connection isn\u2019t private: the certificate is made by this PC, not by a company browsers know. Check that the fingerprint the warning page shows (under the certificate\u2019s details) is the one below, then choose to go on. It asks again only if this PC\u2019s address changes.'),
       h('div', null, h('span', { class: 'lbl block' }, 'Certificate fingerprint (SHA-256)'), h('span', { class: 'mono sm wrapany' }, l.fingerprint || '—')))
-    : notice(l.error ? 'Can\u2019t open to phones and tablets: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
+    : notice(l.error ? 'Can\u2019t open to other devices: ' + l.error : 'Starting\u2026', l.error ? 'warn' : 'info');
 
   // Another device's browser: an admin's shows codes and the signed-in devices as this PC's window does.
   const away = l.here === 'lan';

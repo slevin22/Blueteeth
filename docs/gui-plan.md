@@ -82,6 +82,7 @@ the slim bar into a bottom row.
 | **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
 | **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load |
 | **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version (a node newer than this PC's firmware shows "Newer than this PC's"; the Nodes page offers **Go back to x.y.z**, always confirmed first, node firmware 0.11.25+, docs/ota.md §9) |
+| **Radio** | What does this PC's adapter do with its time, and what does it hear? | Software nodes only: an estimate of each second (LE, Classic, listening), adverts, silence, traffic, USB events, and the channels each connection avoids (owner, 2026-12-25; `service/web/pages/radio.js`) |
 | **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in (built, §6.3) |
 | **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
 | **Settings** | Everything global: startup, look, presentation defaults, advanced | One-column form groups |
@@ -106,7 +107,7 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **asleep** | A paired device that isn't connected. Players: "held for DualSense (asleep)". | "away", "not connected" |
 | **offline: <reason>** | A node (or PC) that can't be reached: "Offline: not plugged in", "Offline: can't reach it over Wi-Fi" (from the node's last link, which a node known only from the cluster has too). | "unreachable", "not reachable", a bare "Not plugged in" |
 | **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
-| **phones and tablets** | What opens the window over the network: panel "Phone access", setting "Open this window from phones and tablets", list "Signed-in phones and tablets". | "other devices" |
+| **Remote access** | Opening the window from another PC, a phone or a tablet on the network (owner, 2026-12-25: it isn't only phones): Network → Remote access, setting "Open this window from other PCs, phones and tablets", list "Signed-in devices". | "Phones", "Phone access" |
 | **PC** | Another PC running Blueteeth: "Plays on", "a removed PC". **This PC** is this one's name. | "computer", "machine" for another one |
 | **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**. | "identity" |
 | **On / Off** | Every two-way setting. | "Yes / No" |
@@ -513,7 +514,7 @@ quality, temperature if available.
 | Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
 | Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home; what inputs really take, and stutters, are in docs/wifi-latency.md) |
 | On network loss | G | keep devices for N seconds · drop at once | keep 5 s (the Network page points to Choosing a room's grace setting, which does this) |
-| Open this window from phones and tablets (Network → Phone access) | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; "Signed-in phones and tablets" listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
+| Open this window from other PCs, phones and tablets (Network → Remote access) | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; "Signed-in phones and tablets" listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
 
 ### 5.7 General
 
@@ -1027,6 +1028,11 @@ The Network page and node "Connection" setting above are its UI.
 - **The controller Test page with a device playing on another server (owner, 2026-12-17; built
   2026-12-24).** It lists Blueteeth's connected controllers, wherever they play. One this browser sees
   itself is shown as the browser has it, as games do; any other as the server it plays on reads it
-  (`GET /api/v1/devices/<address>/diagnose`, passed on to that server, some 10 times a second). With
+  (`GET /api/v1/devices/<address>/diagnose`, passed on to that server, up to 60 times a second for one
+  on this PC and 30 for another's). Two controllers of one type are the same to a browser: the page
+  tells them apart by what is pressed, and until then shows the service's reading (2026-12-25). With
   each: its node and link, Bluetooth type, where it plays, signal, battery and reports. Phones and
   tablets have it too. A device passed through unchanged has no picture there: nothing decodes it.
+  A device that plays on another PC says so, and **Borrow for this test** has it play here until the
+  page is left, hidden or closed (owner, 2026-12-25; `service/src/web/plays.rs`: the service gives it
+  back 10 s after it last heard from the page, and when it stops; not after a crash or a power cut).

@@ -7,6 +7,11 @@
 //! Devices page does, so it lasts until somebody changes it. The server
 //! whose node holds the device follows the setting and moves it at once. A
 //! Joy-Con pair plays where one of its halves says, so both are set.
+//!
+//! The Test page borrows a device the same way
+//! (`POST /api/v1/devices/<address>/borrow`), but only while it is open: it
+//! says so every few seconds (`…/borrow/keep`), and a loan it is silent
+//! about for [`LOAN_FOR`] ends by itself, whatever became of the page.
 
 // =============================================================================
 // Imports
@@ -14,6 +19,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -21,8 +27,18 @@ use super::pairing::Refused;
 use super::Shared;
 
 // =============================================================================
+// Constants
+// =============================================================================
+
+/// How long a borrowed device stays after the page last said it's open.
+const LOAN_FOR: Duration = Duration::from_secs(10);
+
+// =============================================================================
 // Types
 // =============================================================================
+
+/// Devices borrowed for a test, each with when it goes back.
+pub(super) type Loans = HashMap<String, Instant>;
 
 /// Per stolen device: it and the other half of its pair, each with the
 /// computer it was set to play on before.
@@ -245,9 +261,64 @@ impl Shared {
             })
         })?;
         self.stolen().remove(address);
+        self.loans().remove(address);
         log::info!("give back: {address} plays where it did before");
         self.presentation_changed();
         Ok(json!({}))
+    }
+
+    /// The Test page borrows the device at `address`: [`Self::play_here`],
+    /// until the page is closed.
+    ///
+    /// # Errors
+    /// As [`Self::play_here`].
+    pub fn borrow_device(&self, address: &str) -> Result<Value, Refused> {
+        let taken = self.play_here(address)?;
+        self.loans()
+            .insert(address.to_owned(), Instant::now() + LOAN_FOR);
+        log::info!("test: {address} is borrowed while the Test page is open");
+        Ok(taken)
+    }
+
+    /// The Test page is still open on the device it borrowed.
+    ///
+    /// # Errors
+    /// [`Refused`]: 404 if the loan is over.
+    pub fn keep_loan(&self, address: &str) -> Result<Value, Refused> {
+        let moved = self.config().device(address).computer != crate::computers::THIS;
+        let mut loans = self.loans();
+        if moved {
+            loans.remove(address);
+        }
+        let until = loans.get_mut(address).ok_or_else(|| Refused {
+            status: 404,
+            text: "It isn't borrowed any more".into(),
+        })?;
+        *until = Instant::now() + LOAN_FOR;
+        Ok(json!({}))
+    }
+
+    /// Gives back what was borrowed by a page that is gone by `now`; `None`:
+    /// everything, as the service stops.
+    pub fn end_loans(&self, now: Option<Instant>) {
+        let over: Vec<String> = self
+            .loans()
+            .iter()
+            .filter(|(_, until)| now.is_none_or(|now| **until <= now))
+            .map(|(address, _)| address.clone())
+            .collect();
+        for address in over {
+            // Moved again meanwhile, or its PC plays no devices now: then
+            // it stays where it is.
+            if let Err(why) = self.give_back(&address) {
+                log::warn!("test: {address} isn't given back: {}", why.text);
+            }
+            self.loans().remove(&address);
+        }
+    }
+
+    fn loans(&self) -> MutexGuard<'_, Loans> {
+        self.loans.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn stolen(&self) -> MutexGuard<'_, Stolen> {
@@ -335,6 +406,34 @@ mod tests {
         let client = status_of(&state, HERE, false);
         assert_eq!(client["devices"][0]["plays_on"], "DESK-PC");
         assert_eq!(client["devices"][0]["can_steal"], false);
+    }
+
+    #[test]
+    fn a_borrowed_device_goes_back_once_the_page_is_silent() {
+        let logs = std::sync::Arc::new(crate::web::logs::LogRing::default());
+        let shared = Shared::new(crate::web::settings::Config::default(), None, logs);
+        let plays_on = || shared.config().device(PAD).computer;
+        let lend = |until: Instant| {
+            let here = json!({"computer": crate::computers::THIS});
+            shared.config().patch_device(PAD, &here).unwrap();
+            let before = vec![(PAD.to_owned(), crate::computers::DEFAULT.to_owned())];
+            shared.stolen().insert(PAD.into(), before);
+            shared.loans().insert(PAD.into(), until);
+        };
+        let start = Instant::now();
+        lend(start);
+        // The page is open: kept past what it had.
+        shared.keep_loan(PAD).unwrap();
+        shared.end_loans(Some(start + LOAN_FOR / 2));
+        assert_eq!(plays_on(), crate::computers::THIS);
+        // It's gone.
+        shared.end_loans(Some(start + LOAN_FOR * 2));
+        assert_eq!(plays_on(), crate::computers::DEFAULT);
+        assert_eq!(shared.keep_loan(PAD).unwrap_err().status, 404);
+        // The service stops: at once.
+        lend(start + LOAN_FOR);
+        shared.end_loans(None);
+        assert_eq!(plays_on(), crate::computers::DEFAULT);
     }
 
     #[test]

@@ -226,7 +226,7 @@ It is greyed out, with the reason, on a client and on the last server that plays
   other when they reconnect. A cluster split in two (a network fault) keeps working on both
   sides and merges when it heals.
 - **Per-server settings: a shared default, overridable per server** (owner,
-  2026-12-17). Settings that can differ between servers (the window's port, "Phone access",
+  2026-12-17). Settings that can differ between servers (the window's port, "Remote access",
   starting with the PC, and any other setting that is about one server rather than the
   cluster) have one **cluster default**, shared like everything else. Each server can **enter
   its own value** to override the default; **clearing the field** goes back to the default. A

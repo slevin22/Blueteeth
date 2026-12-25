@@ -869,6 +869,7 @@ impl Shared {
                         *lock(&shared.automation.cards) = crate::wake::own_cards();
                     }
                     if !crate::role::is_client() {
+                        shared.end_loans(Some(Instant::now()));
                         shared.automations_tick(&mut clock);
                     }
                     thread::sleep(Duration::from_secs(1));

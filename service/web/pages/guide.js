@@ -191,7 +191,7 @@ function body(id) {
         [b('A server nobody sits at'), ': ', b('Network → Servers → ⋯ → Play no devices'), ' keeps devices from playing on it, and quick switches skip it. Its nodes work as usual.'],
         [b('Upgrade Blueteeth'), ': open ', go('#/settings/general', 'Settings → General'), ' and press ', b('Check now and upgrade…'), ', or ', b('Check now and upgrade all servers…'), ' to do the whole cluster, its clients too: the other servers one at a time, then the clients, and this server last. Controllers drop for a moment while a server restarts. It stops at the first that fails, and names any it skipped because they were offline or too old. A client has no such button of its own.'],
         [b('Upgrade several PCs by hand'), ': pause one first, under ', b('Network → Servers → ⋯ → Pause'), '. It then shares nothing with the others until you resume it, so different versions don’t mix.'],
-        [b('Use a phone or tablet'), ': turn on ', b('Open this window from phones and tablets'), ' under ', go('#/phones', 'Network → Phones'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Show a sign-in code'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days. A PC’s browser signs in the same way, and any browser signed in as an admin can show a code for the next one.'],
+        [b('Use a phone, tablet or another PC'), ': turn on ', b('Open this window from other PCs, phones and tablets'), ' under ', go('#/phones', 'Network → Remote access'), '. Open the address it shows on the other device. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Show a sign-in code'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days. A PC’s browser signs in the same way, and any browser signed in as an admin can show a code for the next one.'],
         [b('A server without a screen'), ': on Linux, run ', b('blueteeth-setup join'), ' with the code and this PC\u2019s name in its terminal. ', b('blueteeth-setup'), ' alone lists what else it does.'],
         [b('Home Assistant'), ': to see Blueteeth in Home Assistant, turn it on under ', b('Settings → Home Assistant'), '.']),
     ];
@@ -216,7 +216,7 @@ function body(id) {
         [b('Admins'), ': full control.'],
         [b('Operators'), ': devices (their settings, pairing and forgetting, and moving them), button profiles, quick switches (only an admin can set their buttons) and rooms: add, rename, order and remove them, and move nodes and PCs between them. Not a node’s or PC’s own settings, the server’s settings, or accounts.'],
         [b('Read only'), ': can look, not change anything.']),
-      p('Name admins and operators under ', b('Settings → Sign-in → Roles'), ', by account or group:<name> (OpenID Connect groups, or LDAP groups by their common name). Everyone else who may sign in is read only. While both lists are empty, everyone is an admin. A device signed in with the code shown on a PC is always an admin, and so is the window on the PC itself. A role is set at sign-in: to change one at once, remove that device on the ', go('#/phones', 'Network → Phones'), ' page so it signs in again.'),
+      p('Name admins and operators under ', b('Settings → Sign-in → Roles'), ', by account or group:<name> (OpenID Connect groups, or LDAP groups by their common name). Everyone else who may sign in is read only. While both lists are empty, everyone is an admin. A device signed in with the code shown on a PC is always an admin, and so is the window on the PC itself. A role is set at sign-in: to change one at once, remove that device on the ', go('#/phones', 'Network → Remote access'), ' page so it signs in again.'),
     ];
     case 'trouble': return [
       p('Start on ', go('#/diagnose', 'Diagnose → What happened'), ': it lists what is wrong now and what to do. For one device that won’t connect, pick it under ', b('About'), '.'),
@@ -228,6 +228,7 @@ function body(id) {
       ul(
         [b('Live view'), ', on a device’s page in Devices, shows what Blueteeth knows about it and what the PC gets from it.'],
         ['The ', go('#/test', 'Test'), ' page shows any connected controller, keyboard or mouse, whichever PC it plays on: its buttons or keys, sticks, movement and touchpad, with its node, connection and signal.'],
+        ['The ', go('#/radio', 'Radio'), ' page shows, live, how a PC’s own Bluetooth adapter spends its time, how well it hears, and which channels it avoids because of interference.'],
         ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics'), ' there downloads a text file, from any server or all of them at once, to send with a bug report.'],
         ['If Home says ', b('driver not found'), ': Blueteeth needs it to hand controllers to the PC. On Windows, install usbip-win2, then restart the PC. On Linux, install the ', b('usbip'), ' package (', b('linux-tools-generic'), ' on Ubuntu).']),
     ];

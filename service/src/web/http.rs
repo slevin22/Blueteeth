@@ -303,6 +303,14 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`super::plays`]).
     PlayHere(String),
+    /// `GET /api/v1/radio?node=<serial>&after=<number>`: what a software
+    /// node's adapter heard and carried, each second after that one.
+    Radio(String, u64),
+    /// `POST /api/v1/devices/<address>/borrow`: that, for as long as the
+    /// Test page says it's open.
+    Borrow(String),
+    /// `POST /api/v1/devices/<address>/borrow/keep`: it is.
+    KeepLoan(String),
     /// `POST /api/v1/devices/<address>/give-back`: undoes that.
     GiveBack(String),
     /// `POST /api/v1/devices/<address>/node` `{"node"}`: connect it through
@@ -374,7 +382,8 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::IdentifyNode(s)
         | Route::RestartNode(s)
         | Route::NodeIdentity(s)
-        | Route::ForgetNode(s) => Some(About::Node(s)),
+        | Route::ForgetNode(s)
+        | Route::Radio(s, _) => Some(About::Node(s)),
         Route::ReconnectBluetooth(a) | Route::DisconnectBluetooth(a) | Route::IdentifyDevice(a) => {
             Some(About::Device(a))
         }
@@ -563,7 +572,7 @@ pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
     let lan = Arc::new(Lan::new(KeyStore::default_dir(), lan_port(port)));
     let window = Arc::new(Window::with_lan(shared, token, port, lan));
     if let Err(e) = super::lan_tls::supervise(window.clone()) {
-        warn!("window: can't watch \"Open this window from phones and tablets\": {e}");
+        warn!("window: can't watch \"Open this window from other PCs, phones and tablets\": {e}");
     }
     if let Some(path) = &window.shared.config_path {
         let file = path.with_file_name(crate::upgrade::FILE);
@@ -1506,6 +1515,7 @@ impl Window {
             }
             Route::Events => return Reply::Events,
             Route::Signal(Some(address)) => self.signal(&address, passed_on),
+            Route::Radio(node, after) => self.radio(&node, after),
             Route::Signal(None) => error(400, "give the device: ?device=AA:BB:CC:DD:EE:FF"),
             Route::SetNodeWifi(serial) => self.set_node_wifi(&serial, &request.body),
             Route::ForgetNodeWifi(serial) => self.send_wifi(
@@ -1627,6 +1637,8 @@ impl Window {
             Route::RemoveQuickSwitch(id) => refusable(self.shared.remove_quick_switch(&id), 200),
             Route::RunQuickSwitch(id) => refusable(self.shared.run_quick_switch(&id), 200),
             Route::PlayHere(address) => refusable(self.shared.play_here(&address), 200),
+            Route::Borrow(address) => refusable(self.shared.borrow_device(&address), 200),
+            Route::KeepLoan(address) => refusable(self.shared.keep_loan(&address), 200),
             Route::GiveBack(address) => refusable(self.shared.give_back(&address), 200),
             Route::ConnectThrough(address) => self.quick_edit(&request.body, |shared, body| {
                 shared.connect_through(&address, body)
@@ -2003,6 +2015,14 @@ impl Window {
         ok(&all)
     }
 
+    fn radio(&self, serial: &str, after: u64) -> Answer {
+        let model = self.shared.model();
+        match model.nodes.iter().find(|n| n.serial == serial) {
+            Some(node) => ok(&node.radio.json(after, Instant::now())),
+            None => error(404, "there is no such node"),
+        }
+    }
+
     /// The facts another server has of a device; with the keys held if the
     /// asker may see them and that server reads them (since 0.9.0).
     fn ask_diagnose(&self, server: &str, address: &str, keys: bool) -> Result<Value, Refused> {
@@ -2319,6 +2339,13 @@ pub fn route(method: &str, url: &str) -> Route {
             ["status"] => only("GET", Route::Status),
             ["state"] => only("GET", Route::State),
             ["events"] => only("GET", Route::Events),
+            ["radio"] => {
+                let after = query_param(query, "after").and_then(|a| a.parse().ok());
+                match query_param(query, "node").filter(|s| valid_serial(s)) {
+                    Some(node) => only("GET", Route::Radio(node.to_owned(), after.unwrap_or(0))),
+                    None => Route::NotFound,
+                }
+            }
             ["signal"] => {
                 let device = query_param(query, "device")
                     .map(|d| d.replace("%3A", ":").replace("%3a", ":"))
@@ -2402,6 +2429,14 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["devices", address, "play-here"] => match parse_address(address) {
                 Some(address) => only("POST", Route::PlayHere(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "borrow"] => match parse_address(address) {
+                Some(address) => only("POST", Route::Borrow(address)),
+                None => Route::NotFound,
+            },
+            ["devices", address, "borrow", "keep"] => match parse_address(address) {
+                Some(address) => only("POST", Route::KeepLoan(address)),
                 None => Route::NotFound,
             },
             ["devices", address, "give-back"] => match parse_address(address) {

@@ -2517,6 +2517,12 @@ fn run_session(
                     routing.forward(options, dev, Message::DevDropped { address, status });
                 }
             }
+            Ok(Message::RadioStats(stats)) => {
+                options
+                    .shared
+                    .model()
+                    .radio_stats(node, stats, Instant::now());
+            }
             Ok(Message::LinkQuality { dev, rssi }) => {
                 routing.forward(options, dev, Message::LinkQuality { dev, rssi });
                 options.shared.model().link_quality(
@@ -3740,6 +3746,8 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
         thread::sleep(NODE_SCAN_INTERVAL);
     }
     info!("Blueteeth service stopping");
+    // What the Test page borrowed: the next start knows nothing of it.
+    shared.end_loans(None);
     if !options.attach.plugs.wait_unplugged(UNPLUG_AT_END) {
         // The next start clears what is left (`Attach::clear_leftovers`).
         warn!("some virtual devices are still being unplugged");

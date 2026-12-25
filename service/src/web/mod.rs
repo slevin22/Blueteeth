@@ -82,6 +82,7 @@ pub mod places;
 pub mod plays;
 pub mod popup;
 pub mod quick;
+pub mod radio;
 pub mod reconnect;
 pub mod reset;
 pub mod rooms;
@@ -253,6 +254,8 @@ pub struct Shared {
     automation: automations::AutomationTools,
     /// What "Steal device" took, to give back.
     stolen: Mutex<plays::Stolen>,
+    /// Of those, what the Test page borrowed.
+    loans: Mutex<plays::Loans>,
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
@@ -341,6 +344,7 @@ impl Shared {
             testing: testing::Testing::default(),
             automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),
+            loans: Mutex::default(),
             presentation_epoch: AtomicU64::new(0),
             live: Mutex::new(live::Live::default()),
             state_changes: AtomicU64::new(0),

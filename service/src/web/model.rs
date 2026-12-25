@@ -211,6 +211,8 @@ pub struct NodeState {
     pub checks: DelayWindow,
     /// Stalls and stutters of its inputs (Wi-Fi nodes only).
     pub stalls: StallTracker,
+    /// What its adapter hears and carries (software nodes only).
+    pub radio: super::radio::RadioHistory,
     /// Its device indexes and their addresses.
     pub devs: BTreeMap<u8, String>,
     /// Whether its Bluetooth is on, from its last `BLUETOOTH_STATE`.
@@ -444,6 +446,7 @@ impl NodeState {
             delay: DelayWindow::default(),
             checks: DelayWindow::default(),
             stalls: StallTracker::default(),
+            radio: super::radio::RadioHistory::default(),
             devs: BTreeMap::new(),
             bluetooth: None,
             bluetooth_refused: false,
@@ -987,6 +990,18 @@ impl Model {
         }
         if let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) {
             node.devs.remove(&dev);
+        }
+    }
+
+    /// A software node sent `RADIO_STATS`.
+    pub fn radio_stats(
+        &mut self,
+        serial: &str,
+        stats: crate::tunnel::message::RadioStats,
+        now: Instant,
+    ) {
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.serial == serial) {
+            node.radio.record(stats, &node.devs, now);
         }
     }
 
@@ -1839,6 +1854,7 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "max_devices": n.max_devices,
         "frames_per_s": n.frames.per_s(now),
         "dropped": n.dropped,
+        "radio": n.plugged_in && n.radio.reporting(now),
         "round_trip_ms": n.round_trip_us.map(micros_to_ms),
         "delay": delay_json(n, now),
         "stutter": n.stalls.view(now).map(|v| stutter_json(&v)),

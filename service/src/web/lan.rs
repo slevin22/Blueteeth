@@ -382,7 +382,7 @@ impl Lan {
         if !inner.status.running {
             return Err(refused(
                 409,
-                "Turn on \u{201c}Open this window from phones and tablets\u{201d} first",
+                "Turn on \u{201c}Open this window from other PCs, phones and tablets\u{201d} first",
             ));
         }
         if let Some(left) = paused_s(&inner, now) {
@@ -817,6 +817,8 @@ pub fn local_only(path: &str) -> bool {
     PREFIXES.iter().any(|p| lower.starts_with(p))
         || lower.ends_with("/play-here") // "here" is this PC, not the phone
         || lower.ends_with("/give-back")
+        || lower.ends_with("/borrow")
+        || lower.ends_with("/borrow/keep")
         || lower.contains("signing")
         || lower.contains("key")
 }

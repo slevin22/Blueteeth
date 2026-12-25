@@ -409,6 +409,19 @@ button.dev{width:100%}
 .legend{display:flex;flex-wrap:wrap;gap:18px;margin:8px 0 0 40px;font-size:12px;color:var(--muted)}
 .decision{display:grid;grid-template-columns:48px minmax(0,1fr);gap:10px;min-height:26px;border-top:1px solid var(--line);font-size:13px;padding:4px 0}
 
+/* Radio */
+.radiogrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:inherit}
+.rgraph{display:block;width:100%;height:90px;touch-action:pan-y}
+.rgraph.tall{height:150px}
+.timeparts{list-style:none;margin:12px 0 4px;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px;font-size:13px}
+.timeparts li{display:inline-flex;align-items:center;gap:8px}
+.partmark{width:12px;height:12px;border-radius:3px;flex:none}
+.wifimarks{position:relative;height:24px;margin-top:14px;font-size:12px;color:var(--muted)}
+.wifimarks span{position:absolute;top:0;text-align:center;border-bottom:2px solid var(--edge);white-space:nowrap}
+.bandrow{padding:10px 0;border-top:1px solid var(--line)}
+.wifimarks+.bandrow{border-top:0}
+.bandstrip{display:block;width:100%;height:26px;margin:4px 0}
+
 /* Network */
 .links{display:grid;grid-template-columns:100px minmax(0,1fr) 210px;gap:10px 0;align-items:center;margin:8px 0 0}
 .pcbox{height:36px;display:grid;place-items:center;border-radius:10px 0 0 10px;background:var(--raised);font-weight:600}
@@ -690,7 +703,10 @@ button.dev{width:100%}
 .facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 0;list-style:none;margin:0;padding:0}
 .facts>li{display:inline-flex;align-items:center;gap:6px}
 .facts>li:not(:last-child)::after{content:"\00b7";color:var(--muted);margin:0 10px}
-.urlrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.urls{display:grid;grid-template-columns:minmax(0,max-content) auto auto;justify-content:start;align-items:center;gap:12px}
+.urlrow{display:contents}
+.urlrow>:first-child{grid-column:1}
+@media (max-width:600px){.urls{grid-template-columns:minmax(0,1fr) auto}.urlrow>img{grid-column:1/-1}}
 .techbox{margin-top:6px}
 .techbox summary{cursor:pointer;font-size:12px;color:var(--muted);min-height:28px;display:list-item}
 .pkhalf{margin-right:.35em}

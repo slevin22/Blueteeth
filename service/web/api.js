@@ -555,6 +555,9 @@ export async function fetchSignal(address) {
   }
 }
 
+// What a software node's adapter heard and carried, each second after number `after`.
+export const fetchRadio = (node, after) => backend.get('/radio?node=' + encodeURIComponent(node) + '&after=' + after);
+
 // A connected device's live facts and controls, from the server it plays on.
 export const readControls = (address) => backend.get('/devices/' + address + '/diagnose');
 
@@ -994,6 +997,14 @@ export async function connectThrough(address, node) {
 // §16). The service answers 202 at once; a Bluetooth reconnect's progress is the device's `bluetooth_reconnect`.
 export const deviceAction = async (address, action) => !!await act(action + ':' + address, 'POST', '/devices/' + address + '/' + action, {});
 
+// The Test page borrows a device from the PC it plays on: what 'borrow' (it plays here), 'borrow/keep' (the page is
+// still open) or 'give-back'. Throws what the service says.
+export async function lend(address, what) {
+  const r = await backend.send('POST', '/devices/' + address + '/' + what, {});
+  if (what !== 'borrow/keep') await refreshState();
+  return r;
+}
+
 // ---------- node settings (service: tunnel §13) ----------
 // partial: { name, signal_offset_db } kept by the service (the name also goes to 0.11.15 nodes for their own page);
 // { max_devices, status_light ('on' | 'quiet' | 'off'), tx_power_dbm, status_page } sent to the node,
@@ -1194,7 +1205,7 @@ export async function removeAccount(user) {
   store.ui.accountsErr = null;
   try {
     await backend.send('DELETE', '/accounts/' + encodeURIComponent(user));
-    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed under Network → Phones.';
+    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed under Network → Remote access.';
   } catch (e) {
     store.ui.accountsErr = failed(e);
   }
@@ -1213,7 +1224,7 @@ export async function removeLanSession(id) {
   }
 }
 
-// ---------- the phone address's QR code ----------
+// ---------- the network address's QR code ----------
 // Drawn by the service as SVG (only for the addresses it lists), fetched with the token like the rest of the
 // API and shown as a data: image, which the page's rules allow. Kept per address; none in the demo or over
 // the network (only this PC shows it). Values: a data: URL, 'loading', or 'failed'.

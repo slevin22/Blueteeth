@@ -49,6 +49,7 @@ pub mod kind {
     pub const ERROR: u8 = 0x23;
     pub const LINK_QUALITY: u8 = 0x24;
     pub const NODE_BOARD: u8 = 0x25;
+    pub const RADIO_STATS: u8 = 0x26;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -341,6 +342,68 @@ pub struct WifiNetwork {
     pub secured: bool,
     /// The 2.4 GHz channel.
     pub channel: u8,
+}
+
+/// What a PC node's adapter heard and carried in about a second
+/// (`RADIO_STATS`, §11).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RadioStats {
+    /// It listened for adverts, at least for a part of it.
+    pub listening: bool,
+    /// How long it was, ms.
+    pub period_ms: u16,
+    /// It listens for `scan_window` of every `scan_interval`, 0.625 ms each;
+    /// 0: not known.
+    pub scan_interval: u16,
+    /// See `scan_interval`.
+    pub scan_window: u16,
+    /// Adverts heard.
+    pub adverts: u16,
+    /// About how many devices sent them.
+    pub senders: u16,
+    /// The longest time without one, ms.
+    pub silence_ms: u16,
+    /// Events the adapter sent over USB.
+    pub events: u16,
+    /// Of those, the ones that came behind another in the same read.
+    pub events_behind: u16,
+    /// Its connected devices.
+    pub links: Vec<RadioLink>,
+}
+
+/// One connected device in [`RadioStats`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RadioLink {
+    /// The node's index for it.
+    pub dev: u8,
+    /// What `map` is: 0 not known, 1 the 37 LE channels, 2 the 79 Classic.
+    pub map_kind: u8,
+    /// LE: how often they meet, 1.25 ms each; 0 for Classic.
+    pub interval: u16,
+    /// Packets from the device.
+    pub packets_in: u16,
+    /// Packets to it.
+    pub packets_out: u16,
+    /// Bytes from it, headers included.
+    pub bytes_in: u16,
+    /// Bytes to it.
+    pub bytes_out: u16,
+    /// A bit per channel in use.
+    pub map: [u8; 10],
+}
+
+impl RadioLink {
+    /// The channels it doesn't use; `None` if the map isn't known.
+    #[must_use]
+    pub fn avoided(&self) -> Option<Vec<u8>> {
+        let channels = match self.map_kind {
+            1 => 37,
+            2 => 79,
+            _ => return None,
+        };
+        let used = |c: &u8| self.map[usize::from(c / 8)] & (1 << (c % 8)) != 0;
+        Some((0..channels).filter(|c| !used(c)).collect())
+    }
 }
 
 /// One device heard by a node's scan (`SCAN_RESULT`, §12).
@@ -769,6 +832,8 @@ pub enum Message {
         /// when it has none (see [`Message::link_quality_dbm`]).
         rssi: i8,
     },
+    /// PC node → service, once a second (`protocol/tunnel.md` §11).
+    RadioStats(RadioStats),
     /// Service → node: look for devices to pair for `seconds` (1–60; 0 is
     /// the node's default, 20) (firmware 0.10, §12).
     ScanStart {
@@ -1118,6 +1183,69 @@ impl<'a> Cursor<'a> {
     }
 }
 
+impl RadioStats {
+    fn decode(c: &mut Cursor<'_>) -> Result<Self, MessageError> {
+        let mut stats = Self {
+            listening: c.u8()? & 1 != 0,
+            period_ms: c.u16()?,
+            scan_interval: c.u16()?,
+            scan_window: c.u16()?,
+            adverts: c.u16()?,
+            senders: c.u16()?,
+            silence_ms: c.u16()?,
+            events: c.u16()?,
+            events_behind: c.u16()?,
+            links: Vec::new(),
+        };
+        for _ in 0..c.u8()? {
+            stats.links.push(RadioLink {
+                dev: c.u8()?,
+                map_kind: c.u8()?,
+                interval: c.u16()?,
+                packets_in: c.u16()?,
+                packets_out: c.u16()?,
+                bytes_in: c.u16()?,
+                bytes_out: c.u16()?,
+                map: c.array()?,
+            });
+        }
+        Ok(stats)
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        let count = u8::try_from(self.links.len())
+            .map_err(|_| invalid(kind::RADIO_STATS, "over 255 devices"))?;
+        out.push(u8::from(self.listening));
+        for value in [
+            self.period_ms,
+            self.scan_interval,
+            self.scan_window,
+            self.adverts,
+            self.senders,
+            self.silence_ms,
+            self.events,
+            self.events_behind,
+        ] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.push(count);
+        for link in &self.links {
+            out.extend_from_slice(&[link.dev, link.map_kind]);
+            for value in [
+                link.interval,
+                link.packets_in,
+                link.packets_out,
+                link.bytes_in,
+                link.bytes_out,
+            ] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out.extend_from_slice(&link.map);
+        }
+        Ok(())
+    }
+}
+
 impl Transport {
     fn from_byte(byte: u8) -> Self {
         match byte {
@@ -1397,6 +1525,7 @@ impl Message {
             Self::BluetoothSet { .. } => kind::BLUETOOTH_SET,
             Self::BluetoothState { .. } => kind::BLUETOOTH_STATE,
             Self::LinkQuality { .. } => kind::LINK_QUALITY,
+            Self::RadioStats(_) => kind::RADIO_STATS,
             Self::NodeBoard { .. } => kind::NODE_BOARD,
             Self::ScanStart { .. } => kind::SCAN_START,
             Self::ScanStop => kind::SCAN_STOP,
@@ -1674,6 +1803,7 @@ impl Message {
                 dev: c.u8()?,
                 rssi: i8::from_le_bytes([c.u8()?]),
             },
+            kind::RADIO_STATS => Self::RadioStats(RadioStats::decode(&mut c)?),
             kind::SCAN_START => Self::ScanStart { seconds: c.u8()? },
             kind::SCAN_STOP => Self::ScanStop,
             kind::SCAN_RESULT => {
@@ -2170,6 +2300,7 @@ impl Message {
                 out.push(*dev);
                 out.extend_from_slice(&rssi.to_le_bytes());
             }
+            Self::RadioStats(stats) => stats.encode(&mut out)?,
             Self::ScanStart { seconds } => out.push(*seconds),
             Self::ScanStop | Self::BondsGet | Self::IdentityGet => {}
             Self::ScanResult(result) => {
@@ -2641,6 +2772,33 @@ mod tests {
         let mut odd = payload[..14].to_vec();
         odd.extend_from_slice(&[3, b'.', b'.', b'/']);
         assert!(Message::decode(kind::NODE_BOARD, &odd).is_err());
+    }
+
+    #[test]
+    fn radio_stats_match_the_node() {
+        // The bytes firmware/tests/test_pc_hearing.c expects of the node.
+        #[rustfmt::skip]
+        let bytes = [
+            1, 0xE8, 3, 0x60, 0, 0x30, 0, 3, 0, 2, 0, 0xF4, 1, 3, 0, 1, 0, 1,
+            2, 1, 6, 0, 2, 0, 1, 0, 50, 0, 0x2C, 1, 0xFF, 0x01, 0xFE, 0xFF, 0x1F, 0, 0, 0, 0, 0,
+        ];
+        let message = Message::decode(kind::RADIO_STATS, &bytes).unwrap();
+        assert_eq!(message.encode().unwrap(), bytes);
+        let Message::RadioStats(stats) = message else {
+            panic!("not radio stats")
+        };
+        assert!(stats.listening);
+        assert_eq!(
+            (stats.period_ms, stats.adverts, stats.senders),
+            (1000, 3, 2)
+        );
+        assert_eq!((stats.scan_interval, stats.scan_window), (96, 48));
+        let link = &stats.links[0];
+        assert_eq!((link.dev, link.interval), (2, 6));
+        assert_eq!((link.packets_in, link.bytes_out), (2, 300));
+        assert_eq!(link.avoided(), Some((9..17).collect()));
+        // A device it says more of than the message holds.
+        assert!(Message::decode(kind::RADIO_STATS, &bytes[..39]).is_err());
     }
 
     #[test]
