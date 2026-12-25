@@ -270,6 +270,7 @@ const tasks=[
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
+['Joy-Con pair (after 0.9.3)','Test page: both halves’ gyro bars move and turn the right way; both show the same player number after pairing the second; a pair playing on another PC is drawn as a pair'],
 ['Nearest node (0.9.2)','Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why'],
 ['Radio page (0.9.3)','Diagnose → Radio for a PC’s own adapter, a Pico and an ESP32: does it fill, do adverts fall when controllers connect, and is input as fast with the page open?'],
 ['Take a node to update it (0.9.3)','Firmware page on a PC with newer firmware than the node’s server: Take it to update; it should come over, update and go back within a few minutes'],
@@ -316,6 +317,8 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['baf64e2','Joy-Con gyro stays on; both halves on the Test page and with the same player number'],
+['bfd8952','A Joy-Con pair playing on another PC is shown as a pair'],
 ['0f87796','Devices are a table with search, filters and sorting'],
 ['4dedf05','Less work while nothing changes; servers say how they are when it changes'],
 ['d5240a5','Certificate renewal, sign-in names, limits and saved files'],
