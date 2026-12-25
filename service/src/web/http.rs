@@ -303,8 +303,8 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`super::plays`]).
     PlayHere(String),
-    /// `GET /api/v1/radio?node=<serial>&after=<number>`: what a software
-    /// node's adapter heard and carried, each second after that one.
+    /// `GET /api/v1/radio?node=<serial>&after=<number>`: what a node's
+    /// radio heard and carried, each second after that one; keeps it reporting.
     Radio(String, u64),
     /// `POST /api/v1/devices/<address>/borrow`: that, for as long as the
     /// Test page says it's open.
@@ -2016,11 +2016,27 @@ impl Window {
     }
 
     fn radio(&self, serial: &str, after: u64) -> Answer {
-        let model = self.shared.model();
-        match model.nodes.iter().find(|n| n.serial == serial) {
-            Some(node) => ok(&node.radio.json(after, Instant::now())),
-            None => error(404, "there is no such node"),
+        let now = Instant::now();
+        let (answer, ask) = {
+            let mut model = self.shared.model();
+            let Some(node) = model.nodes.iter_mut().find(|n| n.serial == serial) else {
+                return error(404, "there is no such node");
+            };
+            let knows = node.plugged_in
+                && node
+                    .firmware
+                    .is_some_and(|f| f >= super::radio::RADIO_FIRMWARE);
+            (
+                ok(&node.radio.json(after, now)),
+                knows && node.radio.looked_at(now),
+            )
+        };
+        if ask {
+            let seconds = super::radio::WATCH_SECONDS;
+            self.shared
+                .send_to_node(serial, Message::RadioWatch { seconds });
         }
+        answer
     }
 
     /// The facts another server has of a device; with the keys held if the

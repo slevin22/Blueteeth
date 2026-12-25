@@ -98,6 +98,7 @@ set(SHARED_SOURCES
     ${SHARED}/identity.c
     ${SHARED}/node_settings.c
     ${SHARED}/radio.c
+    ${SHARED}/radio_counts.c
     ${SHARED}/report_log.c
     ${SHARED}/report_stats.c
     ${SHARED}/storage.c
@@ -109,7 +110,6 @@ set(PC_SOURCES
     pc_connect.c
     pc_hearing.c
     pc_main.c
-    pc_radio.c
     pc_stdin.c
     pc_trace.c
     pc_transport.c
@@ -123,6 +123,7 @@ if(BLUETEETH_PC_TUNNEL)
         ${SHARED}/tunnel_frame.c
         ${SHARED}/tunnel_msg.c
         ${SHARED}/tunnel_node.c
+        ${SHARED}/radio_watch.c
         ${SHARED}/pairing.c
         ${SHARED}/room.c
         ${SHARED}/hid_kind.c)

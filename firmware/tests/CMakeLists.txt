@@ -41,10 +41,15 @@ target_include_directories(test_tx_power PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT
 target_compile_options(test_tx_power PRIVATE ${TEST_WARNINGS})
 add_test(NAME tx_power COMMAND test_tx_power)
 
-add_executable(test_pc_hearing test_pc_hearing.c ${FIRMWARE_SRC}/../pc/pc_hearing.c)
-target_include_directories(test_pc_hearing PRIVATE ${FIRMWARE_SRC}/../pc ${CMAKE_CURRENT_LIST_DIR})
+add_executable(test_pc_hearing test_pc_hearing.c ${FIRMWARE_SRC}/../pc/pc_hearing.c ${FIRMWARE_SRC}/radio_counts.c)
+target_include_directories(test_pc_hearing PRIVATE ${FIRMWARE_SRC} ${FIRMWARE_SRC}/../pc ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_pc_hearing PRIVATE ${TEST_WARNINGS})
 add_test(NAME pc_hearing COMMAND test_pc_hearing)
+
+add_executable(test_radio_counts test_radio_counts.c ${FIRMWARE_SRC}/radio_counts.c)
+target_include_directories(test_radio_counts PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_radio_counts PRIVATE ${TEST_WARNINGS})
+add_test(NAME radio_counts COMMAND test_radio_counts)
 
 add_executable(test_link_room test_link_room.c ${FIRMWARE_SRC}/tunnel_frame.c)
 target_include_directories(test_link_room PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})

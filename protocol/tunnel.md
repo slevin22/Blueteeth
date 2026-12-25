@@ -127,7 +127,8 @@ than its layout is an error.
 | `0x22` | `LOG` | node → service | 1 |
 | `0x23` | `ERROR` | either | 1 |
 | `0x25` | `NODE_BOARD` | node → service | 1 (firmware 0.11.16) |
-| `0x26` | `RADIO_STATS` | node → service | 1 (software nodes only, §11) |
+| `0x26` | `RADIO_STATS` | node → service | 1 (firmware 0.15.0, §11) |
+| `0x27` | `RADIO_WATCH` | service → node | 1 (firmware 0.15.0, §11) |
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
@@ -566,9 +567,12 @@ when a node's `BLUETOOTH_STATE` disagrees with it.
 for that connection; 127 = not available). Once a second for each connected device, from
 BTstack's `gap_read_rssi`. Feeds the window's Signal page. Older services ignore it.
 
-`RADIO_STATS` (0x26), node → service, once a second from a software node (a PC's own adapter;
-Pico and ESP32 nodes don't send it). Feeds the window's Radio page. Older services ignore it.
-Counts only: no address of a device that isn't connected, and no content.
+`RADIO_WATCH` (0x27), service → node: seconds u8. The node sends `RADIO_STATS` once a second for that
+long, from now; 0 stops it. The service repeats it while somebody has the window's Radio page open.
+Without it the node counts nothing. Older nodes answer `ERROR` (unknown type), so the service sends it
+from firmware 0.15.0 only.
+
+`RADIO_STATS` (0x26), node → service, about once a second while asked. Older services ignore it. Counts only: no address of a device that isn't connected, and no content.
 
 | Field | Size | Meaning |
 |---|---|---|
@@ -577,7 +581,7 @@ Counts only: no address of a device that isn't connected, and no content.
 | scan interval, scan window | u16 × 2 | it listens for the window of every interval, 0.625 ms each; 0 not known |
 | adverts, senders | u16 × 2 | adverts heard (scan responses left out), and about how many devices sent them |
 | silence | u16 | the longest time without an advert, ms |
-| events, events behind | u16 × 2 | HCI events, and those after another in the same USB read |
+| events, events behind | u16 × 2 | HCI events, and those after another in the same USB read (PC nodes; else 0) |
 | count | u8 | connected devices; for each: |
 | dev, map kind | u8 × 2 | the node's index; 0 no map, 1 the 37 LE channels, 2 the 79 Classic ones |
 | interval | u16 | LE: the connection interval, 1.25 ms each; Classic: 0 |

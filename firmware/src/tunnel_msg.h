@@ -47,7 +47,8 @@ enum {
     TUNNEL_TYPE_ERROR            = 0x23,
     TUNNEL_TYPE_LINK_QUALITY = 0x24, // node → service: dev u8, rssi i8 dBm (§11)
     TUNNEL_TYPE_NODE_BOARD   = 0x25, // node → service: features u8, board name (§4.1)
-    TUNNEL_TYPE_RADIO_STATS  = 0x26, // PC node → service: what its adapter hears and carries (§11)
+    TUNNEL_TYPE_RADIO_STATS  = 0x26, // node → service: what its radio hears and carries (§11)
+    TUNNEL_TYPE_RADIO_WATCH  = 0x27, // service → node: send RADIO_STATS for this many seconds, u8 (0 stop)
     TUNNEL_TYPE_GET_REPORT       = 0x60,
     TUNNEL_TYPE_REPORT_REPLY     = 0x61,
 

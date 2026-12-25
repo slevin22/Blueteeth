@@ -1,6 +1,10 @@
-//! What each PC adapter (software node) hears and carries, second by second,
-//! over the last five minutes (`RADIO_STATS`, `protocol/tunnel.md` §11), for
-//! the window's Radio page. Kept in memory only.
+//! What each node's radio hears and carries, second by second, over the last
+//! five minutes (`RADIO_STATS`, `protocol/tunnel.md` §11), for the window's
+//! Radio page. Kept in memory only.
+//!
+//! A node reports only while the page is open: the page asks for the new
+//! seconds once a second, and that keeps the node reporting. When nobody has
+//! asked for [`WATCH_SECONDS`] it stops by itself.
 
 // =============================================================================
 // Imports
@@ -20,8 +24,14 @@ use crate::tunnel::message::{RadioLink, RadioStats};
 /// Seconds kept: one report a second for five minutes.
 const MAX_POINTS: usize = 300;
 
-/// A node that reported within this long is reporting now.
-const FRESH: Duration = Duration::from_secs(5);
+/// The first node firmware that reports.
+pub const RADIO_FIRMWARE: [u8; 3] = [0, 15, 0];
+
+/// How long a node goes on after it was last asked to report.
+pub const WATCH_SECONDS: u8 = 10;
+
+/// It's asked again at most this often, however many pages are open.
+const ASK_EVERY: Duration = Duration::from_secs(3);
 
 // =============================================================================
 // Types
@@ -41,6 +51,8 @@ struct Point {
 pub struct RadioHistory {
     count: u64,
     points: VecDeque<Point>,
+    /// When the node was last asked to report.
+    asked: Option<Instant>,
 }
 
 // =============================================================================
@@ -67,12 +79,20 @@ impl RadioHistory {
         });
     }
 
-    /// Whether the node is reporting.
-    #[must_use]
-    pub fn reporting(&self, now: Instant) -> bool {
-        self.points
-            .back()
-            .is_some_and(|p| now.saturating_duration_since(p.at) < FRESH)
+    /// A page is looking: whether the node is to be asked to go on now.
+    pub fn looked_at(&mut self, now: Instant) -> bool {
+        let due = self
+            .asked
+            .is_none_or(|at| now.saturating_duration_since(at) >= ASK_EVERY);
+        if due {
+            self.asked = Some(now);
+        }
+        due
+    }
+
+    /// The node connected again: it knows nothing of what it was asked.
+    pub fn forget_asking(&mut self) {
+        self.asked = None;
     }
 
     /// The seconds after number `after` (0: all of them), oldest first.
@@ -141,6 +161,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_node_is_asked_now_and_then_while_a_page_looks() {
+        let mut history = RadioHistory::default();
+        let start = Instant::now();
+        let asked: Vec<u64> = (0..8)
+            .filter(|s| history.looked_at(start + Duration::from_secs(*s)))
+            .collect();
+        assert_eq!(asked, [0, 3, 6]);
+        assert!(ASK_EVERY.as_secs() * 2 < u64::from(WATCH_SECONDS));
+        // It was unplugged and is back.
+        history.forget_asking();
+        assert!(history.looked_at(start + Duration::from_secs(8)));
+    }
+
+    #[test]
     fn a_page_gets_only_what_is_new_to_it() {
         let mut history = RadioHistory::default();
         let start = Instant::now();
@@ -159,8 +193,6 @@ mod tests {
             history.record(stats, &devs, start + Duration::from_secs(second.into()));
         }
         let now = start + Duration::from_secs(399);
-        assert!(history.reporting(now));
-        assert!(!history.reporting(now + FRESH));
         let all = history.json(0, now);
         assert_eq!(all["points"].as_array().unwrap().len(), MAX_POINTS);
         let new = history.json(398, now);

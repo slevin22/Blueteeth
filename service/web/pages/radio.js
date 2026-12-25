@@ -1,7 +1,8 @@
-// What a PC's Bluetooth adapter does with its time, hears and carries, second by second (service: web/radio.rs;
-// firmware/pc/pc_radio.c). Only software nodes report it.
+// What a node's Bluetooth radio does with its time, hears and carries, second by second (service: web/radio.rs;
+// firmware/src/radio_watch.c). A node reports only while this page asks for it.
 import { store, emit, fetchRadio } from '../api.js';
 import { h, s, choose, notice, devLabel, nodeLabel, errorLine } from '../dom.js';
+import { isSoftware } from '../wifi.js';
 
 const EVERY = 1000;     // ms between asking for the new seconds
 const WINDOW = 300;     // s in the graphs
@@ -85,7 +86,7 @@ function pointed(chart, now) {
 const axis = (left) => h('div', { class: 'between sm muted' }, h('span', null, left), h('span', null, 'now'));
 const cross = (chart, span) => (hover?.chart === chart ? s('path', { d: 'M' + (W * (1 - hover.ago / span)).toFixed(1) + ' 0V' + H, stroke: 'var(--text)', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke' }) : null);
 
-function timeChart(now) {
+function timeChart(now, wifi) {
   const { p, when } = pointed('time', now);
   const at = spent(p);
   const width = W / TIME_WINDOW;
@@ -105,7 +106,7 @@ function timeChart(now) {
   }
   return h('section', { class: 'panel', 'aria-labelledby': 'rt-h' },
     h('h2', { id: 'rt-h', class: 'h2' }, 'How it spends each second'),
-    h('p', { class: 'sm muted nomar' }, 'Worked out from each device’s connection and its packets: adapters don’t report it. Repeats after interference aren’t in it.'),
+    h('p', { class: 'sm muted nomar' }, 'Worked out from each device’s connection and its packets: the radio doesn’t report it. Repeats after interference aren’t in it' + (wifi ? ', nor is this node’s Wi-Fi, which shares the antenna.' : '.')),
     h('ul', { class: 'timeparts' }, PARTS.map(([k, label, col]) => h('li', null, h('span', { class: 'partmark', style: { background: col }, 'aria-hidden': 'true' }),
       h('span', null, label), h('strong', { class: 'mono' }, Math.round(at[k] / 10) + ' %')))),
     h('p', { class: 'sm muted nomar', 'aria-hidden': 'true' }, 'Each column is one second. Figures: ' + when + '.'),
@@ -175,20 +176,20 @@ function band(st, p) {
   };
   return h('section', { class: 'panel', 'aria-labelledby': 'rb-h' },
     h('h2', { id: 'rb-h', class: 'h2' }, 'Noise: the channels it avoids'),
-    h('p', { class: 'sm muted nomar' }, 'Adapters don’t report a noise level. They do drop channels where they met interference, most often from Wi-Fi: a low red mark is a channel this connection avoids now. Some adapters say they use them all whatever they meet.'),
+    h('p', { class: 'sm muted nomar' }, 'Bluetooth radios don’t report a noise level. They do drop channels where they met interference, most often from Wi-Fi: a low red mark is a channel this connection avoids now. Some radios say they use them all whatever they meet.'),
     known.length ? h('div', { class: 'wifimarks', 'aria-hidden': 'true' }, WIFI.map(([n, from]) => h('span', { style: { left: pc(from), width: (20 / SPAN * 100).toFixed(2) + '%' } }, 'Wi-Fi ' + n))) : null,
-    p.links.length ? p.links.map(row) : h('p', { class: 'sm muted' }, 'No device is connected through this adapter, so there is no connection whose channels could be shown.'));
+    p.links.length ? p.links.map(row) : h('p', { class: 'sm muted' }, 'No device is connected through this node, so there is no connection whose channels could be shown.'));
 }
 
 // ---------- the numbers ----------
-function numbers(now) {
+function numbers(now, usb) {
   const rows = data.points.slice(-10).reverse();
   const cell = (v) => h('td', { class: 'mono' }, v);
   return h('details', { class: 'by-hand' }, h('summary', null, 'The last 10 seconds as numbers'),
     h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
-      h('thead', null, h('tr', null, ['When', 'Adverts/s', 'From about', 'Longest silence', 'Packets/s in', 'Packets/s out', 'KB/s', 'Events behind another'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('thead', null, h('tr', null, ['When', 'Adverts/s', 'From about', 'Longest silence', 'Packets/s in', 'Packets/s out', 'KB/s', usb ? 'Events behind another' : null].filter(Boolean).map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', null, rows.map((p) => h('tr', null, cell(Math.round((now - p.t) / 1000) + ' s ago'), cell(num(rate(p, p.adverts))), cell(p.senders + ' devices'), cell(p.listening ? p.silence_ms + ' ms' : 'not listening'),
-        cell(num(rate(p, sum(p, 'packets_in')))), cell(num(rate(p, sum(p, 'packets_out')))), cell(num(rate(p, sum(p, 'bytes_in') + sum(p, 'bytes_out')) / 1000)), cell(p.events_behind + ' of ' + p.events)))))));
+        cell(num(rate(p, sum(p, 'packets_in')))), cell(num(rate(p, sum(p, 'packets_out')))), cell(num(rate(p, sum(p, 'bytes_in') + sum(p, 'bytes_out')) / 1000)), usb ? cell(p.events_behind + ' of ' + p.events) : null))))));
 }
 
 export default function radio({ chip }) {
@@ -201,19 +202,20 @@ export default function radio({ chip }) {
   const live = p && now - p.t < 5000;
   const head = h('section', { class: 'panel c-tl', 'aria-labelledby': 'r-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 'r-h', class: 'h1' }, 'Radio'), chip(),
-      nodes.length > 1 ? choose({ label: 'Adapter', view: true, value: n.serial, onPick: (v) => { store.ui.radioNode = v; emit(); }, options: nodes.map((x) => [x.serial, nodeLabel(x)]) }) : null),
-    h('p', { class: 'sm muted nomar' }, n ? 'What ' + nodeLabel(n) + '’s Bluetooth adapter does, once a second.' : 'What a PC’s own Bluetooth adapter does, once a second.'),
-    n ? h('p', { class: 'sm muted nomar' }, 'Only PCs whose own Bluetooth adapter works as a node report here, each once it has this version of Blueteeth. Pico and ESP32 nodes don’t.') : null,
-    !n ? notice('No adapter reports this now. A PC whose own Bluetooth adapter works as a node does, once that PC has this version of Blueteeth. Pico nodes don’t.', 'info') : null,
+      nodes.length > 1 ? choose({ label: 'Node', view: true, value: n.serial, onPick: (v) => { store.ui.radioNode = v; emit(); }, options: nodes.map((x) => [x.serial, nodeLabel(x)]) }) : null),
+    h('p', { class: 'sm muted nomar' }, n ? 'What the Bluetooth radio of ' + nodeLabel(n) + ' does, once a second.' : 'What a node’s Bluetooth radio does, once a second.'),
+    h('p', { class: 'sm muted nomar' }, 'Nodes report here from firmware 0.15.0, and only while this page is open.'),
+    !n ? notice('No node that is online has firmware 0.15.0 yet. Update nodes on the Firmware page; a PC’s own adapter gets it with Blueteeth itself.', 'info') : null,
     n && data.error ? errorLine('Couldn’t read it', data.error, '') : null,
     n && !data.error && !live ? h('p', { class: 'sm muted', role: 'status' }, 'Waiting for its next report…') : null);
-  if (!n || !p) return h('main', { class: 'main' }, head);
-  return h('main', { class: 'main' }, head, timeChart(now),
+  if (!n || !live) return h('main', { class: 'main' }, head);
+  const usb = isSoftware(n);
+  return h('main', { class: 'main' }, head, timeChart(now, n.link === 'wifi'),
     h('div', { class: 'radiogrid' },
-      graph('adverts', 'Adverts heard', 'a second', 'From any device around, yours or not. If it falls when devices connect, the adapter hears less while it’s busy.', [['', 'var(--live)', '', (x) => (x.listening ? rate(x, x.adverts) : null)]], now),
+      graph('adverts', 'Adverts heard', 'a second', 'From any device around, yours or not. If it falls when devices connect, the node hears less while it’s busy.', [['', 'var(--live)', '', (x) => (x.listening ? rate(x, x.adverts) : null)]], now),
       graph('silence', 'Longest silence', 'ms', 'The longest it went without hearing any advert. Not drawn while it doesn’t listen.', [['', 'var(--live)', '', (x) => (x.listening ? x.silence_ms : null)]], now),
       graph('traffic', 'Traffic', 'packets a second', 'What your connected devices send, and what goes to them.', [['in', 'var(--live)', '', (x) => rate(x, sum(x, 'packets_in'))], ['out', 'var(--brand)', '7 4', (x) => rate(x, sum(x, 'packets_out'))]], now),
-      graph('events', 'Events over USB', 'a second', 'What the adapter tells the PC. Those right behind another in one USB read were lost on Windows up to 0.9.2.', [['all', 'var(--live)', '', (x) => rate(x, x.events)], ['behind another', 'var(--brand)', '7 4', (x) => rate(x, x.events_behind)]], now)),
+      usb && graph('events', 'Events over USB', 'a second', 'What the adapter tells the PC. Those right behind another in one USB read were lost on Windows up to 0.9.2.', [['all', 'var(--live)', '', (x) => rate(x, x.events)], ['behind another', 'var(--brand)', '7 4', (x) => rate(x, x.events_behind)]], now)),
     band(st, p),
-    h('section', { class: 'panel' }, numbers(now)));
+    h('section', { class: 'panel' }, numbers(now, usb)));
 }

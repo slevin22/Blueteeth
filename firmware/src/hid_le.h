@@ -77,4 +77,7 @@ bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
 // tunnel_node_device_got_report.
 uint8_t hid_le_get_report(uint16_t hids_cid, uint8_t report_type, uint8_t report_id);
 
+// Whether it looks for adverts now, and for how much of the time (0.625 ms each).
+bool hid_le_scanning(uint16_t *interval, uint16_t *window);
+
 #endif // HID_LE_H

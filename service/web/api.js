@@ -555,7 +555,7 @@ export async function fetchSignal(address) {
   }
 }
 
-// What a software node's adapter heard and carried, each second after number `after`.
+// What a node's radio heard and carried, each second after number `after`; it reports while this is asked for.
 export const fetchRadio = (node, after) => backend.get('/radio?node=' + encodeURIComponent(node) + '&after=' + after);
 
 // A connected device's live facts and controls, from the server it plays on.

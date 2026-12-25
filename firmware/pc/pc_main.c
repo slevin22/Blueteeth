@@ -33,7 +33,6 @@
 #include "pc_connect.h"
 #include "pc_hearing.h"
 #include "pc_os.h"
-#include "pc_radio.h"
 #include "pc_storage.h"
 #include "pc_stdin.h"
 #include "pc_trace.h"
@@ -346,7 +345,6 @@ static void pc_on_poll(btstack_timer_source_t *timer)
         return;
     }
     pc_report_hearing();
-    pc_radio_poll(pc_poll_count * PC_POLL_MS);
 #if BLUETEETH_USB_LINK
     if (pc_tunnel && !pc_link_started && pc_poll_count * PC_POLL_MS >= PC_LINK_WAIT_MS) {
         pc_start_link(); // the radio is off or slow: the service is still waiting

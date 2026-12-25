@@ -359,10 +359,9 @@ minutes, and whenever the number of connected devices changes (after 30 s at lea
 line that begins with "hearing" (`firmware/pc/pc_hearing.c`): devices connected, adverts a second,
 about how many senders, the longest silence, and how many adverts came right behind another event in
 one USB read (those Windows used to lose). The window's Radio page (Diagnose) shows the
-same live, with the traffic and the channels each connection avoids (`firmware/pc/pc_radio.c`). Falling
-adverts as devices connect mean 1; many right behind
-another event mean 2;
-a high steady count that doesn't fall means 3.
+same live, for Pico and ESP32 nodes too, with the traffic and the channels each connection avoids
+(`firmware/src/radio_watch.c`; it runs only while the page is open). Falling adverts as devices
+connect mean 1; many right behind another event mean 2; a high steady count that doesn't fall means 3.
 
 **Then, in this order, one at a time:**
 

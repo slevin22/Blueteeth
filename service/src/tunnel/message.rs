@@ -50,6 +50,7 @@ pub mod kind {
     pub const LINK_QUALITY: u8 = 0x24;
     pub const NODE_BOARD: u8 = 0x25;
     pub const RADIO_STATS: u8 = 0x26;
+    pub const RADIO_WATCH: u8 = 0x27;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -344,7 +345,7 @@ pub struct WifiNetwork {
     pub channel: u8,
 }
 
-/// What a PC node's adapter heard and carried in about a second
+/// What a node's radio heard and carried in about a second
 /// (`RADIO_STATS`, §11).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RadioStats {
@@ -365,7 +366,8 @@ pub struct RadioStats {
     pub silence_ms: u16,
     /// Events the adapter sent over USB.
     pub events: u16,
-    /// Of those, the ones that came behind another in the same read.
+    /// Of those, the ones that came behind another in the same USB read (PC
+    /// nodes only).
     pub events_behind: u16,
     /// Its connected devices.
     pub links: Vec<RadioLink>,
@@ -832,8 +834,14 @@ pub enum Message {
         /// when it has none (see [`Message::link_quality_dbm`]).
         rssi: i8,
     },
-    /// PC node → service, once a second (`protocol/tunnel.md` §11).
+    /// Node → service, once a second after `RADIO_WATCH` (firmware 0.15.0,
+    /// `protocol/tunnel.md` §11).
     RadioStats(RadioStats),
+    /// Service → node: send `RADIO_STATS` for `seconds` (0: stop).
+    RadioWatch {
+        /// How long, unless asked again.
+        seconds: u8,
+    },
     /// Service → node: look for devices to pair for `seconds` (1–60; 0 is
     /// the node's default, 20) (firmware 0.10, §12).
     ScanStart {
@@ -1526,6 +1534,7 @@ impl Message {
             Self::BluetoothState { .. } => kind::BLUETOOTH_STATE,
             Self::LinkQuality { .. } => kind::LINK_QUALITY,
             Self::RadioStats(_) => kind::RADIO_STATS,
+            Self::RadioWatch { .. } => kind::RADIO_WATCH,
             Self::NodeBoard { .. } => kind::NODE_BOARD,
             Self::ScanStart { .. } => kind::SCAN_START,
             Self::ScanStop => kind::SCAN_STOP,
@@ -1804,6 +1813,7 @@ impl Message {
                 rssi: i8::from_le_bytes([c.u8()?]),
             },
             kind::RADIO_STATS => Self::RadioStats(RadioStats::decode(&mut c)?),
+            kind::RADIO_WATCH => Self::RadioWatch { seconds: c.u8()? },
             kind::SCAN_START => Self::ScanStart { seconds: c.u8()? },
             kind::SCAN_STOP => Self::ScanStop,
             kind::SCAN_RESULT => {
@@ -2301,7 +2311,7 @@ impl Message {
                 out.extend_from_slice(&rssi.to_le_bytes());
             }
             Self::RadioStats(stats) => stats.encode(&mut out)?,
-            Self::ScanStart { seconds } => out.push(*seconds),
+            Self::ScanStart { seconds } | Self::RadioWatch { seconds } => out.push(*seconds),
             Self::ScanStop | Self::BondsGet | Self::IdentityGet => {}
             Self::ScanResult(result) => {
                 let name_length = u8::try_from(result.name.len())

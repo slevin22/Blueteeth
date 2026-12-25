@@ -30,6 +30,7 @@
 #include "pico/time.h"
 #include "pico/unique_id.h"
 #include "radio.h"
+#include "radio_watch.h"
 #include "room.h"
 #include "switch2.h"
 #include "usb_link.h"
@@ -176,6 +177,7 @@ void tunnel_node_log_info(const char *text)
 {
     tunnel_node_send_log(TUNNEL_LOG_INFO, text);
 }
+#endif
 
 bool tunnel_node_link(uint8_t dev, tunnel_node_link_t *link)
 {
@@ -194,7 +196,6 @@ bool tunnel_node_link(uint8_t dev, tunnel_node_link_t *link)
     link->interval = classic ? 0 : found->le_connection_interval;
     return true;
 }
-#endif
 
 static void tunnel_node_send_error(uint8_t code, const tunnel_frame_t *cause)
 {
@@ -1342,6 +1343,13 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         if (frame->length == 1 && frame->payload[0] <= 1) {
             radio_set_enabled(frame->payload[0] == 1);
             tunnel_node_send_radio(); // answers even when nothing changed
+        } else {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        break;
+    case TUNNEL_TYPE_RADIO_WATCH:
+        if (frame->length >= 1) {
+            radio_watch(frame->payload[0]);
         } else {
             tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
         }

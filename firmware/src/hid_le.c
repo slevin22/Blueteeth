@@ -226,21 +226,32 @@ static void hid_le_read_name(hid_le_link_t *link);
 // Helpers: scanning and connecting
 // =============================================================================
 
+// Interval and window of each level.
+static const uint16_t HID_LE_SCAN_LEVELS[][2] = {
+    [HID_LE_SCAN_FULL]  = {HID_LE_SCAN_INTERVAL, HID_LE_SCAN_WINDOW},
+    [HID_LE_SCAN_LIGHT] = {HID_LE_SCAN_INTERVAL_LIGHT, HID_LE_SCAN_WINDOW_LIGHT},
+    [HID_LE_SCAN_RARE]  = {HID_LE_SCAN_INTERVAL_RARE, HID_LE_SCAN_WINDOW_RARE},
+};
+static bool hid_le_scan_on; // asked of BTstack, which pauses it by itself while it connects
+
 static void hid_le_set_scan(void)
 {
-    static const uint16_t levels[][2] = {
-        [HID_LE_SCAN_FULL]  = {HID_LE_SCAN_INTERVAL, HID_LE_SCAN_WINDOW},
-        [HID_LE_SCAN_LIGHT] = {HID_LE_SCAN_INTERVAL_LIGHT, HID_LE_SCAN_WINDOW_LIGHT},
-        [HID_LE_SCAN_RARE]  = {HID_LE_SCAN_INTERVAL_RARE, HID_LE_SCAN_WINDOW_RARE},
-    };
-    gap_set_scan_params(HID_LE_SCAN_ACTIVE, levels[hid_le_scan_level][0],
-                        levels[hid_le_scan_level][1], HID_LE_SCAN_FILTER);
+    gap_set_scan_params(HID_LE_SCAN_ACTIVE, HID_LE_SCAN_LEVELS[hid_le_scan_level][0],
+                        HID_LE_SCAN_LEVELS[hid_le_scan_level][1], HID_LE_SCAN_FILTER);
 }
 
 static void hid_le_start_scan(void)
 {
     hid_le_set_scan();
     gap_start_scan();
+    hid_le_scan_on = true;
+}
+
+bool hid_le_scanning(uint16_t *interval, uint16_t *window)
+{
+    *interval = HID_LE_SCAN_LEVELS[hid_le_scan_level][0];
+    *window   = HID_LE_SCAN_LEVELS[hid_le_scan_level][1];
+    return hid_le_scan_on;
 }
 
 // Returns the Bluetooth status of starting the connection (0: connecting).
@@ -262,6 +273,7 @@ static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bo
     memcpy(target, address, BD_ADDR_LEN);
 
     gap_stop_scan();
+    hid_le_scan_on = false;
 #if BLUETEETH_PC
     // The PC node connects by the method chosen at run time (firmware/pc/pc_connect.c).
     uint8_t status = pc_connect_start((bd_addr_type_t)address_type, target);

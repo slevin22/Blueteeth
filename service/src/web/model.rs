@@ -211,7 +211,7 @@ pub struct NodeState {
     pub checks: DelayWindow,
     /// Stalls and stutters of its inputs (Wi-Fi nodes only).
     pub stalls: StallTracker,
-    /// What its adapter hears and carries (software nodes only).
+    /// What its radio hears and carries, while a page looks.
     pub radio: super::radio::RadioHistory,
     /// Its device indexes and their addresses.
     pub devs: BTreeMap<u8, String>,
@@ -532,6 +532,7 @@ impl Model {
         node.firmware = Some(firmware);
         node.board = None; // its NODE_BOARD follows, if it sends one
         node.hello_at = Some(now);
+        node.radio.forget_asking();
         node.protocol = Some(protocol);
         node.max_devices = max_devices;
         node.bluetooth_sent = None;
@@ -993,7 +994,7 @@ impl Model {
         }
     }
 
-    /// A software node sent `RADIO_STATS`.
+    /// A node sent `RADIO_STATS`.
     pub fn radio_stats(
         &mut self,
         serial: &str,
@@ -1854,7 +1855,7 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "max_devices": n.max_devices,
         "frames_per_s": n.frames.per_s(now),
         "dropped": n.dropped,
-        "radio": n.plugged_in && n.radio.reporting(now),
+        "radio": n.plugged_in && n.firmware.is_some_and(|f| f >= super::radio::RADIO_FIRMWARE),
         "round_trip_ms": n.round_trip_us.map(micros_to_ms),
         "delay": delay_json(n, now),
         "stutter": n.stalls.view(now).map(|v| stutter_json(&v)),

@@ -138,15 +138,15 @@ int tunnel_node_device_list(tunnel_node_device_info_t *out, int max);
 #if BLUETEETH_PC
 // A line for the service's log (the PC node's own, pc_main.c).
 void tunnel_node_log_info(const char *text);
+#endif
 
-// The connection of the device with index `dev`, if there is one (pc_radio.c).
+// The connection of the device with index `dev`, if there is one (radio_watch.c).
 typedef struct {
     bool     classic;
     uint16_t handle;
     uint16_t interval; // LE: the connection interval, 1.25 ms each
 } tunnel_node_link_t;
 bool tunnel_node_link(uint8_t dev, tunnel_node_link_t *link);
-#endif
 
 // Sends one message to the service (pairing.c's §12 messages). A
 // BOND_RECORD's bytes are wiped from the node's buffers once it's sent.

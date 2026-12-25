@@ -19,10 +19,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "btstack_run_loop.h"
 #include "pc_adapter.h"
 #include "pc_hearing.h"
 #include "pc_os.h"
 #include "pc_transport.h"
+#include "radio_counts.h"
 
 // =============================================================================
 // Wrapped calls
@@ -40,7 +42,7 @@ static void pc_transport_note_command(const uint8_t *command, uint32_t length)
         return;
     }
     pc_transport_commands_sent++;
-    pc_hearing_command(command, length);
+    radio_counts_command(command, length);
     if (pc_transport_usb_log) {
         char stamp[16];
         pc_os_time_of_day(stamp, sizeof stamp);
@@ -237,6 +239,7 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
             }
         }
         pc_hearing_event(piece, length, pieces > 0, pc_os_ticks_ms());
+        radio_counts_event(piece, length, pieces > 0, btstack_run_loop_get_time_ms());
         size_t used = strlen(text);
         if (pc_transport_usb_log && used + 40 < sizeof text) {
             snprintf(text + used, sizeof text - used, "%s", pieces > 0 ? " + " : "");
@@ -292,7 +295,7 @@ static void pc_transport_logging_handler(uint8_t packet_type, uint8_t *packet, u
         pc_transport_note(packet, size);
     }
     if (packet_type == HCI_ACL_DATA_PACKET) {
-        pc_hearing_packet(false, packet, size);
+        radio_counts_acl(false, packet, size);
     }
     if (!pc_transport_upper_handler) {
         return;
@@ -330,7 +333,7 @@ static int pc_transport_send(uint8_t packet_type, uint8_t *packet, int size)
 {
     // Before it goes: BTstack may have the buffer back afterwards.
     if (packet_type == HCI_ACL_DATA_PACKET && size > 0) {
-        pc_hearing_packet(true, packet, (uint32_t)size);
+        radio_counts_acl(true, packet, (uint32_t)size);
     }
     return pc_transport_lower_send(packet_type, packet, size);
 }
