@@ -197,14 +197,20 @@ pub fn write_answer<W: Write>(out: &mut W, answer: Answer, keep: bool) -> io::Re
     if let Some(kind) = answer.content_type {
         head.push_str(&format!("Content-Type: {kind}\r\n"));
     }
-    head.push_str(&format!("Content-Length: {}\r\n", answer.body.len()));
+    // "Not Modified" has no body, and says nothing of the length of one.
+    if answer.status != 304 {
+        head.push_str(&format!("Content-Length: {}\r\n", answer.body.len()));
+    }
     for (name, value) in &answer.headers {
         if !value.contains(['\r', '\n']) {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
     }
     for (name, value) in SECURITY_HEADERS {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        // The answer's own word on caching (the page's files) goes instead.
+        if !answer.headers.iter().any(|(own, _)| own == name) {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
     }
     head.push_str(if keep {
         "Connection: keep-alive\r\n\r\n"
@@ -392,6 +398,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         202 => "Accepted",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",

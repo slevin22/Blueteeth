@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 
 use super::serial_flash::esp32_boards;
 use super::Shared;
+use crate::firmware;
 use crate::traits::Traits;
-use crate::{firmware, signing};
 
 // =============================================================================
 // Constants
@@ -122,10 +122,7 @@ impl Shared {
                 .ok()
                 .map(|image| image.version_text()),
             boards,
-            signing: self
-                .signing_dir()
-                .and_then(|dir| signing::public_key(&dir))
-                .map(|key| signing::fingerprint(&key)),
+            signing: self.signing_fingerprint(),
         }
     }
 }

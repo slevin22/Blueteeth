@@ -273,6 +273,16 @@ pub fn load_release(dir: &Path) -> Result<SigningKey, SigningError> {
     load_first(dir, [KEY_FILE, SLOT_KEY_FILE])
 }
 
+/// What shows whether the slot key in `dir` is still the one read before:
+/// the length and time of each file it may be in. Reads no key.
+#[must_use]
+pub fn stamp(dir: &Path) -> [Option<(u64, std::time::SystemTime)>; 2] {
+    [SLOT_KEY_FILE, KEY_FILE].map(|file| {
+        let found = std::fs::metadata(dir.join(file)).ok()?;
+        Some((found.len(), found.modified().ok()?))
+    })
+}
+
 /// The slot key's public key. `None` if there's no key.
 #[must_use]
 pub fn public_key(dir: &Path) -> Option<[u8; 65]> {

@@ -200,6 +200,10 @@ struct FirmwareCache {
     problem: String,
 }
 
+/// The signing folder, its key files' length and time, and the fingerprint
+/// of the key they held.
+type SigningSeen = (PathBuf, [Option<(u64, SystemTime)>; 2], Option<String>);
+
 /// Everything the window and the node threads share.
 pub struct Shared {
     model: Mutex<Model>,
@@ -211,6 +215,8 @@ pub struct Shared {
     signing_dir: Mutex<Option<PathBuf>>,
     /// The firmware file, read when it changes.
     firmware: Mutex<FirmwareCache>,
+    /// The signing key's fingerprint, worked out when its file changes.
+    signing_seen: Mutex<Option<SigningSeen>>,
     /// Boards in boot mode and the flash of one.
     boards: Mutex<Boards>,
     /// USB-serial ports (ESP32 boards), their nodes, and the flash of one.
@@ -314,6 +320,7 @@ impl Shared {
             update_requests: Mutex::new(HashMap::new()),
             signing_dir: Mutex::new(signing::default_dir()),
             firmware: Mutex::new(FirmwareCache::default()),
+            signing_seen: Mutex::new(None),
             boards: Mutex::new(Boards::default()),
             serial_ports: Mutex::new(serial_flash::SerialPorts::default()),
             radio: Mutex::new(Radio::default()),
@@ -388,6 +395,16 @@ impl Shared {
     /// inconsistent enough to matter, so a poisoned lock is used anyway.
     pub fn model(&self) -> MutexGuard<'_, Model> {
         self.model.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The live model if nobody holds it now: for what can wait rather than
+    /// stand in the way of input ([`model::Later`]).
+    pub fn model_if_free(&self) -> Option<MutexGuard<'_, Model>> {
+        match self.model.try_lock() {
+            Ok(model) => Some(model),
+            Err(std::sync::TryLockError::Poisoned(held)) => Some(held.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     /// Changes a device's settings (`patch`, as the window's
@@ -614,6 +631,24 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The fingerprint of this PC's signing key, if it has one. The key is
+    /// read only when its file changed: the state asks every second.
+    #[must_use]
+    pub fn signing_fingerprint(&self) -> Option<String> {
+        let dir = self.signing_dir()?;
+        let stamp = signing::stamp(&dir);
+        let mut seen = self
+            .signing_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, _, fingerprint)) = seen.as_ref().filter(|s| s.0 == dir && s.1 == stamp) {
+            return fingerprint.clone();
+        }
+        let fingerprint = signing::public_key(&dir).map(|key| signing::fingerprint(&key));
+        *seen = Some((dir, stamp, fingerprint.clone()));
+        fingerprint
     }
 
     /// Uses another folder for the signing key (tests).

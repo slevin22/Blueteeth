@@ -1518,6 +1518,12 @@ impl Computers {
         }
         let name = peer.name.clone();
         drop(inner);
+        // What it said of its nodes and devices goes with the link.
+        if was_connected {
+            self.status_gone(id);
+        } else if state == LinkState::Connected {
+            self.status_wanted();
+        }
         match state {
             LinkState::Connected => info!("computers: linked to {name}"),
             _ if was_connected => info!("computers: the link to {name} is down; reconnecting"),

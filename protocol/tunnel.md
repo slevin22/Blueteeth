@@ -1364,7 +1364,7 @@ Wi-Fi passwords: never logged.**
 | `code_for` | the server that added a new one → the new one | `for`: the member to introduce | `code` (`for`, `code`, `port`: its listener) or `busy` (a code is open: ask again) |
 | `introduce` | that server → each other member | `id`, `name`, `address` (ip:port), `code` | none; the member joins the new server as from the window (§19.1) |
 | `rotate` | any member → a member | — | none; the member makes new keys |
-| `status` | each server → every connected member, every 2 s | `nodes`, `devices`: the server's own connected nodes and the devices connected through them, as in its `GET /api/v1/state` | none; the others show them with "held by" for 6 s after the last one |
+| `status` | each server → every connected member: when it changes (at most every 2 s), when a link comes up, and every 30 s, to a member whose own status has `keeps_status: true` (since 0.9.1); every 2 s to any other (0.8.0 and 0.9.0 forget a server 6 s after its last status) | `nodes`, `devices`: the server's own connected nodes and the devices connected through them, as in its `GET /api/v1/state`; `keeps_status` | none; since 0.9.1 the others show them with "held by" for as long as the link is up (a link that hears nothing for 5 s is taken down), before that for 6 s after the last one |
 | `http` | a server → the server holding a node | `n` (number), `method`, `path`, `body` (text): a window request about that node, or a device connected through it | `http_answer` (`n`, `status`, `body`) within 15 s. Run as if asked in the holder's window, and never passed on again |
 
 The shared items it relies on (§21.4 keys): `members/<id>` = `{name, slot, since, join,

@@ -464,7 +464,9 @@ changes it has seen; deleted markers keep items deleted; unknown items survive a
 - Any window can change any shared setting; it's saved there and sent to the others.
 - Actions on a node (pair, Bluetooth on/off, node settings, reconnect, update, flash over USB)
   go to the node's holder, which runs them; the window shows the result as today.
-  Built (2026-12-17): each server sends the others its own nodes and their devices every 2 s
+  Built (2026-12-17): each server sends the others its own nodes and their devices (every 2 s; since
+  0.9.1 only when they change, to servers that say they keep the last status, and whether a server is
+  there is its link's to say rather than a 6 s timer's)
   (`status`, tunnel.md §21.5), shown with "Held by"; a node request (Wi-Fi, scan, update,
   Bluetooth, settings, identify, restart, identity) or a device's reconnect-Bluetooth,
   identify or diagnose for a node another server holds is passed on to it (`http`) and its

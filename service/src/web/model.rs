@@ -294,6 +294,73 @@ pub struct Presented<'a> {
     pub busid: &'a str,
 }
 
+/// What a node's thread keeps back while the model is in use (the state is
+/// being put together for the window), so that input isn't held up behind
+/// it: the counts and facts each frame and report add. Nothing else of a
+/// node waits, and it is all taken in ([`Model::take_in`]) before anything
+/// else of that node is, so the order within a node stays.
+#[derive(Debug, Default)]
+pub struct Later {
+    noted: Vec<Noted>,
+}
+
+#[derive(Debug)]
+enum Noted {
+    Frame(Instant),
+    Report {
+        dev: u8,
+        at: Instant,
+        latency_us: Option<i64>,
+        battery: Option<u8>,
+        /// What it came to, and whether a control really changed.
+        controls: Option<(xbox360::State, bool)>,
+    },
+}
+
+impl Later {
+    /// How long anything waits: a state takes a few milliseconds to build.
+    const AT_MOST: Duration = Duration::from_millis(50);
+
+    /// A frame came.
+    pub fn frame(&mut self, at: Instant) {
+        self.noted.push(Noted::Frame(at));
+    }
+
+    /// An input report came ([`Model::input_report`],
+    /// [`Model::device_controls`]).
+    pub fn report(
+        &mut self,
+        dev: u8,
+        at: Instant,
+        latency_us: Option<i64>,
+        battery: Option<u8>,
+        controls: Option<(xbox360::State, bool)>,
+    ) {
+        self.noted.push(Noted::Report {
+            dev,
+            at,
+            latency_us,
+            battery,
+            controls,
+        });
+    }
+
+    /// Whether anything is kept back.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        !self.noted.is_empty()
+    }
+
+    /// Whether the oldest has waited as long as it may at `now`.
+    #[must_use]
+    pub fn overdue(&self, now: Instant) -> bool {
+        self.noted.first().is_some_and(|first| {
+            let (Noted::Frame(at) | Noted::Report { at, .. }) = first;
+            now.saturating_duration_since(*at) >= Self::AT_MOST
+        })
+    }
+}
+
 /// Everything live.
 #[derive(Debug, Clone, Default)]
 pub struct Model {
@@ -987,6 +1054,28 @@ impl Model {
     pub fn device_can_identify(&mut self, serial: &str, dev: u8, identify: bool) {
         if let Some(device) = self.device_at(serial, dev) {
             device.identify = identify;
+        }
+    }
+
+    /// Takes in what a node's thread kept back ([`Later`]), in the order it
+    /// came.
+    pub fn take_in(&mut self, serial: &str, later: &mut Later) {
+        for noted in later.noted.drain(..) {
+            match noted {
+                Noted::Frame(at) => self.node_frame(serial, at),
+                Noted::Report {
+                    dev,
+                    at,
+                    latency_us,
+                    battery,
+                    controls,
+                } => {
+                    self.input_report(serial, dev, at, latency_us, battery);
+                    if let Some((controls, changed)) = controls {
+                        self.device_controls(serial, dev, controls, changed, at);
+                    }
+                }
+            }
         }
     }
 

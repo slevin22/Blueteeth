@@ -319,6 +319,23 @@ fn lock_joycons(joycons: &Joycons) -> MutexGuard<'_, Partners<DeviceHandle>> {
     joycons.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Gives the model what a node's thread kept back for it: now if `must`
+/// (something else of the node is about to use the model) or it has waited
+/// its time, otherwise only if the model is free.
+fn settle(options: &Options, node: &str, later: &mut blueteeth::web::model::Later, must: bool) {
+    if !later.any() {
+        return;
+    }
+    let model = if must || later.overdue(Instant::now()) {
+        Some(options.shared.model())
+    } else {
+        options.shared.model_if_free()
+    };
+    if let Some(mut model) = model {
+        model.take_in(node, later);
+    }
+}
+
 fn lock_sync(sync: &Mutex<ClockSync>) -> std::sync::MutexGuard<'_, ClockSync> {
     // A panic elsewhere can't leave ClockSync inconsistent; keep going.
     sync.lock()
@@ -1760,6 +1777,7 @@ fn run_session(
         // A new connection: its share messages start afresh.
         options.shared.computers().forget_link(node, false);
     }
+    let mut later = blueteeth::web::model::Later::default();
     let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
     let mut next_ping = Instant::now();
     let mut next_stats = Instant::now() + STATS_INTERVAL;
@@ -2018,6 +2036,13 @@ fn run_session(
             (a, b) => a.or(b),
         };
         let wait = wake.map_or(wait, |at| wait.min(at.max(now)));
+        // What input left for the model, as soon as it's free.
+        let wait = if later.any() {
+            settle(options, node, &mut later, false);
+            wait.min(now + Duration::from_millis(10))
+        } else {
+            wait
+        };
         let frame = match reader.next(wait) {
             Ok(Some(frame)) => frame,
             Ok(None) => continue,
@@ -2025,8 +2050,15 @@ fn run_session(
         };
         let received = host_us();
         last_frame = Instant::now();
-        options.shared.model().node_frame(node, last_frame);
+        later.frame(last_frame);
         let message = Message::decode(frame.kind, &frame.payload);
+        // Only input waits for the model; anything else finds it up to date.
+        settle(
+            options,
+            node,
+            &mut later,
+            !matches!(message, Ok(Message::InputReport { .. })),
+        );
         if let (Ok(message), Some(updater)) = (&message, update.as_mut()) {
             let actions = updater.on_message(message, Instant::now());
             apply_update(node, &mut update, actions, &outputs, &options.shared);
@@ -2315,10 +2347,7 @@ fn run_session(
                 let tunnel = lock_sync(&sync)
                     .to_host(frame.timestamp)
                     .map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
-                options
-                    .shared
-                    .model()
-                    .input_report(node, dev, Instant::now(), tunnel, None);
+                later.report(dev, Instant::now(), tunnel, None, None);
             }
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
@@ -2363,17 +2392,18 @@ fn run_session(
                     }
                     let battery = converter.battery();
                     let now = Instant::now();
-                    let mut model = options.shared.model();
-                    model.input_report(node, dev, now, tunnel, battery);
-                    if let Some(controls) = controls {
+                    let controls = controls.map(|controls| {
                         let changed = idle
                             .activity
                             .entry(dev)
                             .or_insert_with(|| Activity::new(now))
                             .input(&controls, now);
-                        let shown = converter.remapped(&controls, &tuning);
-                        model.device_controls(node, dev, shown, changed, now);
-                    }
+                        (converter.remapped(&controls, &tuning), changed)
+                    });
+                    // After the report went to the PC, and never waiting for
+                    // the window's state to be built.
+                    later.report(dev, now, tunnel, battery, controls);
+                    settle(options, node, &mut later, false);
                 }
                 None => debug!("node {node}: report for unknown dev {dev}"),
             },

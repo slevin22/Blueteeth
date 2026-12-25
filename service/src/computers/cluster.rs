@@ -410,10 +410,21 @@ type AnswerTx = mpsc::Sender<(u16, Vec<u8>)>;
 const MAX_JOINED: usize = 1 << 20;
 /// A part's body: the most a frame carries, less version and flags.
 const PART: usize = 2048 - 2;
-/// How often a server sends the others its nodes and devices.
+/// How often, at most, a server sends the others its nodes and devices; and
+/// how often it does to a server that doesn't say [`KEEPS_STATUS`] (0.8.0
+/// and 0.9.0 forget a server 6 s after its last status).
 const STATUS_EVERY: Duration = Duration::from_secs(2);
-/// How long another server's status counts without a new one.
-const STATUS_FRESH: Duration = Duration::from_secs(6);
+/// How often a status goes, unchanged, to a server that keeps it: nothing
+/// depends on it, it only bounds how long a mistake here could last.
+const STATUS_AGAIN: Duration = Duration::from_secs(30);
+/// In a status: this server keeps the sender's last status for as long as
+/// the link is up, so it need only be sent when it changes. Whether the
+/// other server is there is the link's to say (a link that hears nothing
+/// for 5 s is taken down), not a timer's on its statuses.
+const KEEPS_STATUS: &str = "keeps_status";
+/// In the status kept of a server whose link went down: its nodes and
+/// devices are no longer known, only what kind of server it is.
+const GONE: &str = "gone";
 /// How often the share digest is sent after a pause begins or ends, once a
 /// second: longer than a status takes to be heard.
 const GREETINGS: u8 = 6;
@@ -479,8 +490,15 @@ pub(crate) struct State {
     quick: Option<QuickAsked>,
     popup: Option<PopupShown>,
     room: Option<RoomHandler>,
-    /// The other servers' nodes and devices, and when they came.
+    /// The other servers' nodes and devices, and when they came. Of one
+    /// whose link went down, only what kind of server it is ([`GONE`]).
     pub(super) remote: HashMap<String, (Instant, Arc<Value>)>,
+    /// This server's status as last sent to anyone (less what says how the
+    /// links are), and how many times it has changed.
+    status_text: (String, u64),
+    /// What each server was last sent: on which link (when it came up),
+    /// when, and which change of the status.
+    status_told: HashMap<String, (Instant, Instant, u64)>,
     /// Whom this server was paused towards at the last look.
     paused_links: Option<PausedLinks>,
     /// Times the share digest is still to be sent after a pause changed.
@@ -687,19 +705,62 @@ impl Computers {
         lock(&self.cluster).forward = Some(forward);
     }
 
-    /// The other servers' last status, those that count still, by server id.
-    /// Not copied: a window or a status message may still hold one. A server
-    /// removed since may be among them.
+    /// The other servers' last status, of those that are there: the link to
+    /// them is up, and they have said how they are since it came up. By
+    /// server id. Not copied: a window or a status message may still hold
+    /// one. A server removed since may be among them.
     fn fresh_status(&self) -> Vec<(String, Arc<Value>)> {
-        let now = Instant::now();
+        let linked = self.linked();
         let mut out: Vec<(String, Arc<Value>)> = lock(&self.cluster)
             .remote
             .iter()
-            .filter(|(_, (at, _))| now.duration_since(*at) < STATUS_FRESH)
+            .filter(|(id, (_, status))| status[GONE] != true && linked.contains(id))
             .map(|(id, (_, status))| (id.clone(), status.clone()))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// The servers and clients the link is up to now, by id.
+    fn linked(&self) -> Vec<String> {
+        let inner = self.inner();
+        inner
+            .joined
+            .iter()
+            .filter(|(_, peer)| peer.state == LinkState::Connected)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The members of the cluster the link is up to now, by id: who a
+    /// message can be sent to, whether or not it has sent its status yet.
+    #[must_use]
+    pub fn linked_members(&self) -> Vec<String> {
+        let mut linked = self.linked();
+        linked.retain(|id| self.current_member(id).is_some());
+        linked.sort();
+        linked
+    }
+
+    /// The link to `id` went down: what it said of its nodes and devices
+    /// counts no longer, and the next link starts with a status to it.
+    pub(super) fn status_gone(&self, id: &str) {
+        let mut cluster = lock(&self.cluster);
+        cluster.status_told.remove(id);
+        if let Some((_, status)) = cluster.remote.get_mut(id) {
+            let mut kept = json!({ GONE: true });
+            for fact in ["version", "oldest", "automations", KEEPS_STATUS] {
+                if !status[fact].is_null() {
+                    kept[fact] = status[fact].clone();
+                }
+            }
+            *status = Arc::new(kept);
+        }
+    }
+
+    /// The link to a server came up: it is told how this one is at once.
+    pub(super) fn status_wanted(&self) {
+        lock(&self.cluster).status_sent = None;
     }
 
     /// The other servers' nodes and devices, fresh ones only: (server id,
@@ -805,13 +866,14 @@ impl Computers {
         }
         let mut status = status_out(now);
         self.remember_nodes(&status);
-        let ids: Vec<String> = {
+        // Each with when its link came up.
+        let ids: Vec<(String, Instant)> = {
             let inner = self.inner();
             inner
                 .joined
                 .iter()
                 .filter(|(_, p)| p.state == LinkState::Connected)
-                .map(|(id, _)| id.clone())
+                .map(|(id, p)| (id.clone(), p.since))
                 .collect()
         };
         if ids.is_empty() {
@@ -820,6 +882,7 @@ impl Computers {
         status["t"] = json!("status");
         status["version"] = json!(pause::VERSION);
         status["oldest"] = json!(pause::OLDEST);
+        status[KEEPS_STATUS] = json!(true);
         status["paused"] = self.pauses().say();
         status["links"] = {
             let inner = self.inner();
@@ -831,10 +894,47 @@ impl Computers {
                 .collect::<serde_json::Map<_, _>>()
                 .into()
         };
-        let parts = request(&status);
-        for id in ids {
-            self.send_to(&id, parts.clone());
+        let due = self.status_due(&status.to_string(), &ids, Instant::now());
+        if due.is_empty() {
+            return;
         }
+        let parts = request(&status);
+        for id in due {
+            if !self.send_to(&id, parts.clone()) {
+                lock(&self.cluster).status_told.remove(&id);
+            }
+        }
+    }
+
+    /// Which of `linked` (each with when its link came up) get this
+    /// server's status, `text`, now: one that keeps it ([`KEEPS_STATUS`])
+    /// only when it changed, on a new link, or after [`STATUS_AGAIN`]; any
+    /// other, every time. Notes them as told.
+    fn status_due(&self, text: &str, linked: &[(String, Instant)], now: Instant) -> Vec<String> {
+        let mut cluster = lock(&self.cluster);
+        if cluster.status_text.0 != text {
+            cluster.status_text = (text.to_owned(), cluster.status_text.1.wrapping_add(1));
+        }
+        let change = cluster.status_text.1;
+        let mut due = Vec::new();
+        for (id, since) in linked {
+            let keeps = cluster
+                .remote
+                .get(id)
+                .is_some_and(|(_, said)| said[KEEPS_STATUS] == true && said[GONE] != true);
+            let told = cluster.status_told.get(id).is_some_and(|told| {
+                told.0 == *since
+                    && told.2 == change
+                    && now.saturating_duration_since(told.1) < STATUS_AGAIN
+            });
+            if !(keeps && told) {
+                cluster
+                    .status_told
+                    .insert(id.clone(), (*since, now, change));
+                due.push(id.clone());
+            }
+        }
+        due
     }
 
     /// Records the nodes in `status` (this server's) that the cluster
@@ -2912,8 +3012,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Server `id`'s status, as it arrives.
+    /// Server `id`'s status, as it arrives: on a link that is up.
     fn say_status(hub: &Arc<Computers>, id: &str, status: &Value) {
+        if !hub.inner().joined.contains_key(id) {
+            let mut peer = Computers::new_peer(id.into(), "127.0.0.1:1".parse().unwrap());
+            peer.state = LinkState::Connected;
+            hub.inner().joined.insert(id.into(), peer);
+        }
         let mut status = status.clone();
         status["t"] = json!("status");
         for part in request(&status) {
@@ -2987,6 +3092,80 @@ mod tests {
             assert!(for_servers_only(path), "{path}");
         }
         assert!(!for_servers_only("/api/v1/nodes/N1/identify"));
+    }
+
+    #[test]
+    fn a_server_is_there_while_its_link_is_up_not_while_its_statuses_are_new() {
+        let hub = member_hub();
+        let mut peer = Computers::new_peer(OTHER.into(), "127.0.0.1:1".parse().unwrap());
+        peer.state = LinkState::Connecting;
+        hub.inner().joined.insert(OTHER.into(), peer);
+        let said = json!({"nodes": [{"serial": "N1", "plugged_in": true}], "devices": [],
+            "version": "0.9.0", "automations": {}, KEEPS_STATUS: true});
+        // Said long ago: 0.9.0 forgot a server 6 s after its last status.
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        lock(&hub.cluster)
+            .remote
+            .insert(OTHER.into(), (long_ago, Arc::new(said)));
+        assert!(hub.fresh_status().is_empty(), "no link yet");
+        hub.set_state(OTHER, LinkState::Connected);
+        let fresh = hub.fresh_status();
+        assert_eq!(fresh.len(), 1, "the link is up, however old the status");
+        assert_eq!(fresh[0].1["nodes"][0]["serial"], "N1");
+        // The link goes: its nodes go with it, what kind of server it is stays.
+        hub.set_state(OTHER, LinkState::Connecting);
+        assert!(hub.fresh_status().is_empty());
+        hub.set_state(OTHER, LinkState::Connected);
+        assert!(
+            hub.fresh_status().is_empty(),
+            "what it said on the last link says nothing of now"
+        );
+        let cluster = lock(&hub.cluster);
+        let kept = &cluster.remote[OTHER].1;
+        assert_eq!(kept["version"], "0.9.0");
+        assert!(kept["automations"].is_object());
+        assert!(kept["nodes"].is_null());
+    }
+
+    #[test]
+    fn a_status_goes_every_time_to_an_older_server_and_on_change_to_one_that_keeps_it() {
+        let hub = member_hub();
+        let up = Instant::now();
+        let linked = vec![(OTHER.to_owned(), up), (NEW.to_owned(), up)];
+        let says = |id: &str, status: Value| {
+            let said = (Instant::now(), Arc::new(status));
+            lock(&hub.cluster).remote.insert(id.into(), said);
+        };
+        // Neither has said anything yet: both are told.
+        assert_eq!(hub.status_due("a", &linked, up), [OTHER, NEW]);
+        says(OTHER, json!({"version": "0.9.0"}));
+        says(NEW, json!({"version": "0.9.1", KEEPS_STATUS: true}));
+        let t = |secs| up + Duration::from_secs(secs);
+        // Unchanged: only the older one, which would forget this server.
+        assert_eq!(hub.status_due("a", &linked, t(2)), [OTHER]);
+        assert_eq!(hub.status_due("a", &linked, t(4)), [OTHER]);
+        // Changed: both; and unchanged again.
+        assert_eq!(hub.status_due("b", &linked, t(6)), [OTHER, NEW]);
+        assert_eq!(hub.status_due("b", &linked, t(8)), [OTHER]);
+        // A new link to the one that keeps it: it has nothing of this one.
+        let again = vec![(OTHER.to_owned(), up), (NEW.to_owned(), t(9))];
+        assert_eq!(hub.status_due("b", &again, t(10)), [OTHER, NEW]);
+        assert_eq!(hub.status_due("b", &again, t(12)), [OTHER]);
+        // Now and then all the same.
+        let late = t(12) + STATUS_AGAIN;
+        assert_eq!(hub.status_due("b", &again, late), [OTHER, NEW]);
+        // Its link went down: until it speaks on the next, it's told each time.
+        hub.status_gone(NEW);
+        assert_eq!(
+            hub.status_due("b", &again, late + Duration::from_secs(2)),
+            [OTHER, NEW]
+        );
+        assert_eq!(
+            hub.status_due("b", &again, late + Duration::from_secs(4)),
+            [OTHER, NEW]
+        );
     }
 
     #[test]

@@ -88,14 +88,17 @@ function authHeaders(more) {
 // One server-sent event frame ("event: x" and "data: ..." lines) to its handler.
 function dispatch(frame, handlers) {
   let event = 'message';
-  const data = [];
-  for (const line of frame.split('\n')) {
+  let data = [];
+  // The service's word for "the state is as I last sent it".
+  if (frame === ':same' && handlers.last !== null) { event = 'state'; data = [handlers.last]; }
+  else for (const line of frame.split('\n')) {
     if (line.startsWith('event:')) event = line.slice(6).trim();
     else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
   const f = handlers[event];
   if (!f || !data.length) return;
   const text = data.join('\n');
+  if (event === 'state') handlers.last = text; // also one not taken (an edit was in flight): it's taken when it comes again
   // The state comes every second, mostly as it was: then it isn't parsed again.
   if (event === 'state' && text === handlers.shown) { if (handlers.same) handlers.same(); return; }
   try { if (f(JSON.parse(text)) !== false && event === 'state') handlers.shown = text; } catch (err) { /* ignore a bad frame */ }
@@ -148,7 +151,7 @@ const real = {
   // The live stream, read with fetch so it can send the token header (EventSource can't). Reconnects after
   // 1 s, doubling to 15 s while it keeps failing; stops for good on 401 (a new token is needed).
   events(onState, onLog, onStatus) {
-    const handlers = { state: onState, log: onLog, same: sameState, shown: null };
+    const handlers = { state: onState, log: onLog, same: sameState, shown: null, last: null };
     let stopped = false;
     let ctrl = null;
     let timer = null;

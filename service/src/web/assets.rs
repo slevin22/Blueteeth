@@ -17,6 +17,34 @@ pub struct Asset {
 }
 
 // =============================================================================
+// Public API
+// =============================================================================
+
+/// What names this build's files, as an `ETag`: the browser keeps them and
+/// asks whether they still are these, instead of fetching 40 files on every
+/// load. One for all, from all their text: a page from two builds would not
+/// fit together.
+#[must_use]
+pub fn tag() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| {
+        let mut hash = Sha256::new();
+        for asset in ASSETS {
+            hash.update(asset.path.as_bytes());
+            hash.update([0]);
+            hash.update(asset.body.as_bytes());
+            hash.update([0]);
+        }
+        let hex: String = hash.finalize()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("\"{hex}\"")
+    })
+}
+
+// =============================================================================
 // Constants
 // =============================================================================
 

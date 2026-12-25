@@ -387,9 +387,11 @@ impl Shared {
         })
     }
 
-    /// Sends a "room" message to every server connected now.
+    /// Sends a "room" message to every server connected now: those the link
+    /// is up to, also one that has just come back and hasn't said how it is
+    /// yet (it would otherwise never hear of a wish made meanwhile).
     fn tell_servers(&self, body: &Value) {
-        for (id, _, _) in self.computers().remote_status() {
+        for id in self.computers().linked_members() {
             self.computers().send_room(&id, body);
         }
     }

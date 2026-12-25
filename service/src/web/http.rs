@@ -172,6 +172,23 @@ pub enum Reply {
     Events,
 }
 
+/// Whether a request may have changed what the state shows, so that the
+/// state kept for up to a second must be built again. Not a `GET`, not one
+/// that was refused, and not the two that only report or ask and come
+/// several times a second or every 2 s for as long as a tray runs: the
+/// tray's list of programs and a window listening for a device's buttons.
+/// Each rebuild holds the lock input reports need.
+fn changes_state(method: &str, path: &str, reply: &Reply) -> bool {
+    if method == "GET" {
+        return false;
+    }
+    if matches!(reply, Reply::Answer(answer) if answer.status >= 400) {
+        return false;
+    }
+    !(path == "/api/v1/programs"
+        || (path.starts_with("/api/v1/devices/") && path.ends_with("/buttons")))
+}
+
 /// Where a request goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -1344,7 +1361,7 @@ impl Window {
     /// Answers a request that passed its checks.
     fn dispatch(&self, request: &Incoming, asker: &Asker) -> Reply {
         let reply = self.answer(request, asker);
-        if request.method != "GET" {
+        if changes_state(&request.method, path_of(&request.url), &reply) {
             // Whatever it did, no stream shows the state from before it.
             self.shared.state_changed();
         }
@@ -1407,14 +1424,11 @@ impl Window {
             return Reply::Answer(answer);
         }
         Reply::Answer(match route {
-            Route::Asset(asset) => Answer {
-                status: 200,
-                content_type: Some(asset.content_type),
-                headers: Vec::new(),
-                body: asset.body.as_bytes().to_vec(),
-            },
+            Route::Asset(asset) => asset_answer(asset, &request.headers),
             Route::Status => ok(&self.shared.status_json()),
-            Route::State => ok(&self.state_json_for(asker)),
+            // Up to a second old, unless something was changed through the
+            // window since (see `changes_state`): the tray asks every 2 s.
+            Route::State => ok(&self.recent_state_for(asker)),
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
             Route::GetSettings => ok(&json!(self.shared.config().settings)),
             Route::PatchSettings => self.patch_settings(&request.body, asker),
@@ -1832,7 +1846,8 @@ impl Window {
             Ok(request) => request,
             Err(answer) => return answer,
         };
-        let Some(at) = self.shared.device_plays_at(address) else {
+        // Asked five times a second while somebody listens: not built anew.
+        let Some(at) = self.shared.device_played_lately_at(address) else {
             return error(404, "That device isn't connected now. Wake it first.");
         };
         if at == self.shared.computers().own_id() {
@@ -2468,6 +2483,29 @@ pub fn sse_frame(event: &str, data: &str) -> String {
     frame
 }
 
+/// One of the page's files, or "you have it" (304) to a browser that holds
+/// this build's. `no-cache`: kept, but asked about each time, so a new
+/// version of the service is never shown with an old page. They hold no
+/// data, so keeping them tells nobody anything.
+fn asset_answer(asset: &assets::Asset, headers: &[(String, String)]) -> Answer {
+    let tag = assets::tag();
+    let has = header(headers, "If-None-Match")
+        .is_some_and(|held| held.split(',').any(|one| one.trim() == tag));
+    Answer {
+        status: if has { 304 } else { 200 },
+        content_type: Some(asset.content_type),
+        headers: vec![
+            ("ETag", tag.to_owned()),
+            ("Cache-Control", "no-cache".into()),
+        ],
+        body: if has {
+            Vec::new()
+        } else {
+            asset.body.as_bytes().to_vec()
+        },
+    }
+}
+
 /// The HTTP head that starts an event stream.
 #[must_use]
 pub fn sse_head() -> String {
@@ -2645,6 +2683,9 @@ fn local_connection(window: &Window, stream: TcpStream, limits: Limits) -> io::R
 /// Sends the state about once a second and each new log line, until the
 /// client goes away (or, for another device, its session ends or the
 /// window is closed to the network).
+/// Sent on the event stream in place of a state that is as the last one was.
+const SAME_STATE: &str = ":same\n\n";
+
 pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, asker: &Asker) {
     let send = |out: &mut Box<dyn Write + Send>, text: &str| {
         out.write_all(text.as_bytes()).and_then(|()| out.flush())
@@ -2655,6 +2696,9 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
     let logs = window.shared.logs.clone();
     let mut seq = logs.last_seq();
     let mut next_state = Instant::now();
+    // The state as last sent: an unchanged one goes as a short comment (the
+    // page then knows it's as it was, and that the stream is alive).
+    let mut sent = String::new();
     loop {
         if let Asker::Lan(id) = asker {
             if !window.lan.alive(id, SystemTime::now()) || !window.lan.status().running {
@@ -2662,10 +2706,16 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
             }
         }
         if Instant::now() >= next_state {
-            let frame = sse_frame("state", &window.recent_state_for(asker).to_string());
+            let state = window.recent_state_for(asker).to_string();
+            let frame = if state == sent {
+                SAME_STATE.to_owned()
+            } else {
+                sse_frame("state", &state)
+            };
             if send(&mut out, &frame).is_err() {
                 return;
             }
+            sent = state;
             next_state = Instant::now() + STATE_INTERVAL;
         }
         let lines = logs.wait_after(seq, next_state.saturating_duration_since(Instant::now()));
@@ -2696,6 +2746,38 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_that_holds_the_pages_files_isnt_sent_them_again() {
+        let asset = assets::find("/app.js").unwrap();
+        let first = asset_answer(asset, &[]);
+        assert_eq!(first.status, 200);
+        assert!(!first.body.is_empty());
+        assert!(first
+            .headers
+            .contains(&("Cache-Control", "no-cache".into())));
+        let held = vec![("if-none-match".to_owned(), assets::tag().to_owned())];
+        let again = asset_answer(asset, &held);
+        assert_eq!((again.status, again.body.len()), (304, 0));
+        let other = vec![("If-None-Match".to_owned(), "\"0000\"".to_owned())];
+        assert_eq!(asset_answer(asset, &other).status, 200);
+    }
+
+    #[test]
+    fn only_what_may_change_the_state_has_it_built_again() {
+        let fine = Reply::Answer(ok(&json!({})));
+        let refused = Reply::Answer(error(409, "no"));
+        assert!(changes_state("PATCH", "/api/v1/settings", &fine));
+        assert!(changes_state("POST", "/api/v1/rooms", &fine));
+        assert!(!changes_state("GET", "/api/v1/state", &fine));
+        assert!(!changes_state("PATCH", "/api/v1/settings", &refused));
+        assert!(!changes_state("POST", "/api/v1/programs", &fine));
+        assert!(!changes_state(
+            "POST",
+            "/api/v1/devices/AA:BB:CC:DD:EE:FF/buttons",
+            &fine
+        ));
+    }
 
     #[test]
     fn a_clients_window_only_looks_joins_and_leaves() {
@@ -4125,6 +4207,8 @@ mod tests {
         let url = "/api/v1/nodes/N1/update";
         let post = || answer(w.handle(&request("POST", url, &[AUTH], "")));
         let state = || {
+            // As it is now: what the test changes doesn't come by the window.
+            shared.state_changed();
             body(&answer(w.handle(&request(
                 "GET",
                 "/api/v1/state",
