@@ -30,11 +30,11 @@ use std::time::{Duration, Instant};
 
 use log::{info, warn};
 
-use super::playstation::lock;
 use super::tuning::TuningCell;
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
+use crate::sync::lock;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 
@@ -509,6 +509,7 @@ impl DeviceHandler for Handler {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use crate::profile::test_support::sent;
     use std::sync::mpsc;
 
     use super::*;
@@ -527,15 +528,6 @@ mod tests {
             name: name.to_owned(),
             descriptor: vec![0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0],
         }
-    }
-
-    fn sent(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
-        rx.try_iter()
-            .map(|m| match m {
-                Message::OutputReport { report, .. } => report,
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect()
     }
 
     fn writer(tx: Sender<Message>) -> Writer {

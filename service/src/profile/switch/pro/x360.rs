@@ -30,7 +30,7 @@ use super::{sideways, Half, Pad, StickCal, LEFT_SHARED, RIGHT_SHARED, SIDE_BUTTO
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
-use crate::profile::playstation::lock;
+use crate::sync::lock;
 use crate::tunnel::message::DevConnected;
 use crate::xbox360::{self, button, Output, State};
 
@@ -240,6 +240,7 @@ impl DeviceHandler for XboxHandler {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use crate::profile::test_support::sent;
     use std::sync::mpsc;
 
     use super::super::super::link::{answer, Link};
@@ -254,15 +255,6 @@ mod tests {
         pad: Pad,
         now: Instant,
         links: Vec<Played>,
-    }
-
-    fn sent(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
-        rx.try_iter()
-            .map(|m| match m {
-                Message::OutputReport { report, .. } => report,
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect()
     }
 
     /// Flash with stick calibration: the left stick (0x603D, order above,

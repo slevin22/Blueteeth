@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde_json::{json, Value};
 
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::plays;
 use super::settings::{QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES, ROOM_HERE};
 use super::Shared;
@@ -117,13 +117,6 @@ impl QuickTools {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 fn unknown() -> Refused {
     refused(404, "There's no such quick switch")

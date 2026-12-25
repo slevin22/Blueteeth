@@ -30,7 +30,7 @@ use log::info;
 use serde_json::{json, Value};
 
 use super::model::address_text;
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::plays;
 use super::reconnect::can_drop;
 use super::Shared;
@@ -167,13 +167,6 @@ impl Wish {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 /// Why `node` (as the state lists it) can't take `more` devices, if so.
 fn cant_take(node: &Value, more: usize) -> Option<&'static str> {

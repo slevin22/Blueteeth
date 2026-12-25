@@ -28,7 +28,7 @@ use log::info;
 use serde_json::{json, Value};
 
 use super::model::Link;
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::Shared;
 use crate::computers::is_computer_id;
 use crate::computers::removal::NodeFollow;
@@ -62,13 +62,6 @@ pub struct Follower(pub Weak<Shared>);
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 // =============================================================================
 // Public API

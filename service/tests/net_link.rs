@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use blueteeth::hex;
 use blueteeth::tunnel::frame::{Frame, Reader};
 use blueteeth::tunnel::keys::KeyStore;
 use blueteeth::tunnel::link;
@@ -45,10 +46,6 @@ fn hex32(text: &str) -> [u8; 32] {
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
         .collect();
     bytes.try_into().unwrap()
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // =============================================================================
@@ -125,7 +122,7 @@ impl FakeNode {
         assert_eq!(hello.len(), 37);
         let secret = StaticSecret::from(hex32(V2_NODE_SECRET));
         let node_public = PublicKey::from(&secret).to_bytes();
-        assert_eq!(to_hex(&node_public), V2_NODE_PUBLIC);
+        assert_eq!(hex::encode(&node_public), V2_NODE_PUBLIC);
         if version == 2 {
             hello.extend_from_slice(&node_public);
         }
@@ -434,7 +431,7 @@ fn the_node_side_meets_a_fake_service_with_the_vectors() {
         );
         // With the vectors' node side too, the keys are the vectors'.
         let vector_shared = secret.diffie_hellman(&PublicKey::from(hex32(V2_NODE_PUBLIC)));
-        assert_eq!(to_hex(vector_shared.as_bytes()), V2_SHARED);
+        assert_eq!(hex::encode(vector_shared.as_bytes()), V2_SHARED);
         let (vector_n2s, vector_s2n) = derive_v2(
             &node_key,
             &[0xA0; 16],
@@ -443,8 +440,8 @@ fn the_node_side_meets_a_fake_service_with_the_vectors() {
             &hex32(V2_NODE_PUBLIC),
             &service_public,
         );
-        assert_eq!(to_hex(&vector_n2s), V2_N2S);
-        assert_eq!(to_hex(&vector_s2n), V2_S2N);
+        assert_eq!(hex::encode(&vector_n2s), V2_N2S);
+        assert_eq!(hex::encode(&vector_s2n), V2_S2N);
 
         // A PING to the node side; it answers PONG (the link's reader and
         // writer are driven by the test thread below).

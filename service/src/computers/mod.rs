@@ -33,7 +33,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::share::Adopting;
+use crate::sync::lock;
 use crate::tunnel::keys::{self, KeyStore};
 use crate::tunnel::message::{DevConnected, Message};
 use crate::tunnel::net::{self, NodeKey};
@@ -435,10 +436,6 @@ pub fn parse_address(text: &str, port: u16) -> Option<SocketAddr> {
     }
     let ip: std::net::IpAddr = text.trim_matches(['[', ']']).parse().ok()?;
     Some(SocketAddr::new(ip, port))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `message` with its device number set to `dev`, for the messages of a

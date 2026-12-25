@@ -37,10 +37,10 @@ use std::time::Instant;
 
 use log::warn;
 
-use super::playstation::lock;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::profile::tuning::{Tuning, TuningCell};
+use crate::sync::lock;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360;
 use link::{Event, Purpose, FULL_LEN};

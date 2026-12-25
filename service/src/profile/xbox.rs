@@ -43,8 +43,8 @@ use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 
 use super::pad::{self, axis, consumer, simulation, usage};
-use super::playstation::lock;
 use super::tuning::TuningCell;
+use crate::sync::lock;
 
 // =============================================================================
 // Constants

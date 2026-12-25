@@ -17,6 +17,7 @@ use std::net::{Ipv4Addr, UdpSocket};
 const MAX_CARDS: usize = 8;
 /// "Discard", where these packets go.
 const PORT: u16 = 9;
+/// Starts a process with no console window.
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

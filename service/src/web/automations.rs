@@ -25,14 +25,14 @@
 // =============================================================================
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use serde_json::{json, Value};
 
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::quick::new_id;
 use super::time::rfc3339;
 use super::Shared;
@@ -43,6 +43,7 @@ use crate::automation::{
 };
 use crate::local_time::LocalClock;
 use crate::quick_switch::Combination;
+use crate::sync::lock;
 use crate::traits::Traits;
 
 // =============================================================================
@@ -166,20 +167,9 @@ pub struct AutomationTools {
     cards: Mutex<Vec<String>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 fn unknown() -> Refused {
     refused(404, "There's no such automation")

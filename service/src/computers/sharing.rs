@@ -29,13 +29,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use log::{debug, info, warn};
 use serde_json::Value;
 
 use crate::private_files;
 use crate::share::{self, Adopting, Change, Clock, Fields, Loaded, Session, Share, Table};
+use crate::sync::lock;
 use crate::tunnel::message::{Message, SharedIdentity};
 use crate::web::settings::Config;
 
@@ -352,10 +353,6 @@ pub struct Received {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The field at `path` in `doc`, removed.
 fn take(doc: &mut Value, path: &str) -> Option<Value> {

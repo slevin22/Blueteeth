@@ -25,9 +25,8 @@ pub mod dualsense;
 // Imports
 // =============================================================================
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 use super::pad::dpad;
+use crate::sync::lock;
 use crate::xbox360::{button, State};
 
 // =============================================================================
@@ -186,12 +185,6 @@ fn stick(value: u8, invert: bool) -> i16 {
     let centred = i32::from(value) - 128;
     let centred = if invert { -centred } else { centred };
     (centred * 32767 / 127).clamp(-32768, 32767) as i16
-}
-
-/// Locks shared profile state, even if a thread panicked holding it: the
-/// data is plain bytes and stays usable.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // =============================================================================

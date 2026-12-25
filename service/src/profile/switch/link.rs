@@ -462,18 +462,10 @@ pub(crate) fn answer(bt: &[u8], flash: impl Fn(u32) -> u8, device_type: u8) -> O
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use crate::profile::test_support::sent;
     use std::sync::mpsc;
 
     use super::*;
-
-    fn sent(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
-        rx.try_iter()
-            .map(|m| match m {
-                Message::OutputReport { report, .. } => report,
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect()
-    }
 
     /// The controller's 0x21 reply to subcommand `sub` with `data`.
     fn reply(sub: u8, ack_byte: u8, data: &[u8]) -> Vec<u8> {

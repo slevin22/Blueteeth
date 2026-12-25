@@ -196,8 +196,8 @@ fn run_helper(arguments: &[&OsStr]) -> Result<Vec<Value>, String> {
     command.args(arguments);
     #[cfg(windows)]
     {
+        use crate::wake::CREATE_NO_WINDOW;
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let output = command

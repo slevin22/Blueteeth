@@ -68,10 +68,6 @@ function Show-BlueteethItem($item) {
 Show-BlueteethItem (Get-Item -LiteralPath $env:BLUETEETH_CHECK_DIR -Force)
 ";
 
-/// Starts a process with no console window.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 // =============================================================================
 // State
 // =============================================================================
@@ -487,8 +483,9 @@ mod windows {
 
     use super::{
         icacls_protect_args, icacls_reset_args, parse_owners, parse_whoami, set_aside,
-        trusted_owner, untrusted, CREATE_NO_WINDOW, OWNER_SCRIPT, UNTRUSTED_MARK,
+        trusted_owner, untrusted, OWNER_SCRIPT, UNTRUSTED_MARK,
     };
+    use crate::wake::CREATE_NO_WINDOW;
 
     fn system32(name: &str) -> PathBuf {
         let root = std::env::var_os("SystemRoot")

@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::time::{Duration, Instant};
 
+use blueteeth::hex;
 use blueteeth::tunnel::frame::Frame;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{kind, Message, Transport};
@@ -66,10 +67,6 @@ struct Rate {
 fn percentile_us(sorted: &[Duration], fraction: f64) -> u128 {
     let index = ((sorted.len() - 1) as f64 * fraction).round() as usize;
     sorted[index].as_micros()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn address(bytes: &[u8; 6]) -> String {
@@ -233,7 +230,7 @@ fn watch(
             println!(
                 "  dev {dev}: {:.1} reports/s, last {}",
                 rate.count as f64 / RATE_INTERVAL.as_secs_f64(),
-                hex(shown)
+                hex::encode(shown)
             );
             rate.count = 0;
         }

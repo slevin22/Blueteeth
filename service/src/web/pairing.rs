@@ -294,7 +294,8 @@ pub struct Refused {
 // Helpers
 // =============================================================================
 
-fn refused(status: u16, text: impl Into<String>) -> Refused {
+/// A [`Refused`] with `status` and `text`.
+pub(crate) fn refused(status: u16, text: impl Into<String>) -> Refused {
     Refused {
         status,
         text: text.into(),

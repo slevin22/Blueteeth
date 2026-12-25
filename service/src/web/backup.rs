@@ -58,7 +58,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use thiserror::Error;
 
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::pbkdf2::derive;
 use super::tools::{date_stamp, exports_dir, write_new};
 use super::Shared;
@@ -348,7 +348,7 @@ impl Shared {
             );
             refused(
                 500,
-                &format!("Couldn't write the file in {}: {e}", dir.display()),
+                format!("Couldn't write the file in {}: {e}", dir.display()),
             )
         })?;
         let count = pairings.bonds.len();
@@ -439,13 +439,6 @@ impl Drop for Secret {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
         bytes.fill(0);
         std::hint::black_box(&mut bytes);
-    }
-}
-
-fn refused(status: u16, text: &str) -> Refused {
-    Refused {
-        status,
-        text: text.to_owned(),
     }
 }
 

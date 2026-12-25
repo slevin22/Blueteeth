@@ -816,16 +816,6 @@ pub fn lan_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-/// Reads a new connection's hello (within [`HANDSHAKE_TIMEOUT`]).
-///
-/// # Errors
-/// An I/O error or timeout, or a bad hello.
-pub fn read_hello(stream: &mut TcpStream) -> Result<NodeHello, NetError> {
-    let mut hello = [0; HELLO_LEN];
-    read_exact_by(stream, &mut hello, Instant::now() + HANDSHAKE_TIMEOUT)?;
-    parse_hello(&hello)
-}
-
 /// Reads exactly `buffer.len()` bytes by `deadline` (for the join
 /// exchange, §19, which has one deadline for all its steps).
 ///
@@ -949,12 +939,6 @@ impl Incoming {
     #[must_use]
     pub fn serial(&self) -> &str {
         &self.hello.serial
-    }
-
-    /// The link version of its hello.
-    #[must_use]
-    pub fn link_version(&self) -> u8 {
-        self.hello.version
     }
 
     /// Where it connected from.
@@ -1469,16 +1453,13 @@ impl Drop for Listener {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use crate::hex;
 
     fn hex(text: &str) -> Vec<u8> {
         (0..text.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
             .collect()
-    }
-
-    fn to_hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// The test vectors in protocol/tunnel.md §8.1.
@@ -1532,7 +1513,7 @@ mod tests {
             PLAIN,
             RECORD_0,
             RECORD_1,
-            &to_hex(&KEY),
+            &hex::encode(&KEY),
             V2_NODE_SECRET,
             V2_NODE_PUBLIC,
             V2_SERVICE_SECRET,
@@ -1555,7 +1536,7 @@ mod tests {
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(b"Jefe").unwrap();
         mac.update(b"what do ya want for nothing?");
         assert_eq!(
-            to_hex(&mac.finalize().into_bytes()),
+            hex::encode(&mac.finalize().into_bytes()),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
@@ -1563,8 +1544,8 @@ mod tests {
     #[test]
     fn session_keys_match_the_vectors() {
         let keys = SessionKeys::derive(&NodeKey::from_bytes(KEY), &NODE_NONCE, &SERVICE_NONCE);
-        assert_eq!(to_hex(keys.node_to_service()), N2S);
-        assert_eq!(to_hex(keys.service_to_node()), S2N);
+        assert_eq!(hex::encode(keys.node_to_service()), N2S);
+        assert_eq!(hex::encode(keys.service_to_node()), S2N);
         assert_ne!(keys.node_to_service(), keys.service_to_node());
         let other = SessionKeys::derive(&NodeKey::from_bytes(KEY), &SERVICE_NONCE, &NODE_NONCE);
         assert_ne!(
@@ -1578,12 +1559,12 @@ mod tests {
     fn version_2_keys_match_the_vectors_from_both_sides() {
         let node = Ephemeral::from_secret(bytes32(V2_NODE_SECRET));
         let service = Ephemeral::from_secret(bytes32(V2_SERVICE_SECRET));
-        assert_eq!(to_hex(node.public()), V2_NODE_PUBLIC);
-        assert_eq!(to_hex(service.public()), V2_SERVICE_PUBLIC);
+        assert_eq!(hex::encode(node.public()), V2_NODE_PUBLIC);
+        assert_eq!(hex::encode(service.public()), V2_SERVICE_PUBLIC);
         let (node_public, service_public) = (*node.public(), *service.public());
         let at_node = node.agree(&service_public).unwrap();
         let at_service = service.agree(&node_public).unwrap();
-        assert_eq!(to_hex(&*at_node), V2_SHARED);
+        assert_eq!(hex::encode(&*at_node), V2_SHARED);
         assert_eq!(at_node, at_service);
         let key = NodeKey::from_bytes(KEY);
         let keys = SessionKeys::derive_v2(
@@ -1594,8 +1575,8 @@ mod tests {
             &node_public,
             &service_public,
         );
-        assert_eq!(to_hex(keys.node_to_service()), V2_N2S);
-        assert_eq!(to_hex(keys.service_to_node()), V2_S2N);
+        assert_eq!(hex::encode(keys.node_to_service()), V2_N2S);
+        assert_eq!(hex::encode(keys.service_to_node()), V2_S2N);
         let v1 = SessionKeys::derive(&key, &NODE_NONCE, &SERVICE_NONCE);
         assert_ne!(
             v1.node_to_service(),
@@ -1603,7 +1584,7 @@ mod tests {
             "versions differ"
         );
         assert_eq!(
-            to_hex(
+            hex::encode(
                 &Sealer::new(keys.node_to_service())
                     .seal(&hex(PLAIN))
                     .unwrap()
@@ -1611,7 +1592,7 @@ mod tests {
             V2_RECORD_N2S
         );
         assert_eq!(
-            to_hex(
+            hex::encode(
                 &Sealer::new(keys.service_to_node())
                     .seal(&hex(PLAIN))
                     .unwrap()
@@ -1671,8 +1652,8 @@ mod tests {
         let mut sealer = Sealer::new(keys.node_to_service());
         let first = sealer.seal(&hex(PLAIN)).unwrap();
         let second = sealer.seal(&hex(PLAIN)).unwrap();
-        assert_eq!(to_hex(&first), RECORD_0);
-        assert_eq!(to_hex(&second), RECORD_1);
+        assert_eq!(hex::encode(&first), RECORD_0);
+        assert_eq!(hex::encode(&second), RECORD_1);
         assert_ne!(first, second, "the counter changes the nonce");
 
         let mut opener = Opener::new(keys.node_to_service());
@@ -1946,8 +1927,8 @@ mod tests {
                     &bytes32(service_public),
                     slot,
                 );
-                assert_eq!(to_hex(keys.node_to_service()), *n2s, "{line}");
-                assert_eq!(to_hex(keys.service_to_node()), *s2n, "{line}");
+                assert_eq!(hex::encode(keys.node_to_service()), *n2s, "{line}");
+                assert_eq!(hex::encode(keys.service_to_node()), *s2n, "{line}");
                 let other = SessionKeys::derive_v3(
                     &NodeKey::from_bytes(bytes32(key)),
                     &hex(node_nonce).try_into().unwrap(),

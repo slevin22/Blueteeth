@@ -151,12 +151,11 @@ mod windows {
     use log::info;
 
     use super::{setup_line, Files, System};
+    use crate::wake::CREATE_NO_WINDOW;
     use crate::{private_files, updates, winservice};
 
     /// `FILE_SHARE_READ`: nobody else may write or delete it meanwhile.
     const SHARE_READ: u32 = 1;
-    /// `CREATE_NO_WINDOW`.
-    const NO_WINDOW: u32 = 0x0800_0000;
     /// The setup's log, in the data folder.
     const LOG: &str = "upgrade-setup.log";
 
@@ -218,7 +217,7 @@ mod windows {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .creation_flags(NO_WINDOW)
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(why)?;
             drop(held);

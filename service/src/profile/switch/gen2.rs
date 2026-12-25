@@ -746,6 +746,7 @@ impl Link {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use crate::profile::test_support::sent;
     #[test]
     fn battery_percent_follows_the_curve() {
         assert_eq!(super::battery_percent(0), 0);
@@ -761,15 +762,6 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-
-    fn sent(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
-        rx.try_iter()
-            .map(|m| match m {
-                Message::OutputReport { report, .. } => report,
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect()
-    }
 
     /// A controller's response to a command report, framed with 14 zero
     /// bytes first as on the second response characteristic; flash reads

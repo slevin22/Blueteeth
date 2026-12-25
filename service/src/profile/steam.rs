@@ -34,11 +34,11 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::playstation::lock;
 use super::tuning::TuningCell;
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
+use crate::sync::lock;
 use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360::{self, button, Output, State};
 

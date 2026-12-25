@@ -48,7 +48,7 @@ use serde_json::{json, Value};
 
 use super::http::{refusable, Answer};
 use super::model::Link;
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::settings::Config;
 use super::time::rfc3339;
 use super::Shared;
@@ -81,13 +81,6 @@ fn latest_runs(runs: &mut Vec<Value>) {
         runs.swap(LATEST - 1, at);
     }
     runs.truncate(LATEST);
-}
-
-fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
 }
 
 /// The server id in `/<id><suffix>`, if `rest` is one.

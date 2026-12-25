@@ -11,7 +11,7 @@
 use log::info;
 use serde_json::{json, Value};
 
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::quick::new_id;
 use super::Shared;
 
@@ -25,13 +25,6 @@ const MAX_PROFILES: usize = 64;
 // =============================================================================
 // Public API
 // =============================================================================
-
-fn refused(status: u16, text: &str) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 impl Shared {
     /// The button profiles, as the state lists them.

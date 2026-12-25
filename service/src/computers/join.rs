@@ -779,14 +779,11 @@ pub fn serve(
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+    use crate::hex;
     use std::io::Read;
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::thread;
-
-    fn to_hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
 
     /// The test vectors in protocol/tunnel.md §19.3.
     const CODE: &[u8; 20] = b"KQ7M2XPA9RTVHC4DW8NB";
@@ -868,15 +865,15 @@ mod tests {
             .agree(&hellos.main_public)
             .unwrap();
         for vector in [
-            to_hex(&hellos.main_public),
-            to_hex(&hellos.joined_public),
-            to_hex(&*shared),
-            to_hex(&main),
-            to_hex(&joined),
-            to_hex(&m2j),
-            to_hex(&j2m),
-            to_hex(&offer),
-            to_hex(&accepted),
+            hex::encode(&hellos.main_public),
+            hex::encode(&hellos.joined_public),
+            hex::encode(&*shared),
+            hex::encode(&main),
+            hex::encode(&joined),
+            hex::encode(&m2j),
+            hex::encode(&j2m),
+            hex::encode(&offer),
+            hex::encode(&accepted),
         ] {
             assert!(
                 text.contains(&vector),

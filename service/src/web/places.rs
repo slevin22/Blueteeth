@@ -21,7 +21,7 @@ use std::time::Duration;
 use log::info;
 use serde_json::{json, Value};
 
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::plays;
 use super::settings::{Config, Room};
 use super::Shared;
@@ -43,13 +43,6 @@ const WAIT_CLUSTER: Duration = Duration::from_secs(60);
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 /// The room `body` names: `None` for no room.
 ///

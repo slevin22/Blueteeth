@@ -36,6 +36,8 @@ pub mod playstation;
 pub mod remap;
 pub mod steam;
 pub mod switch;
+#[cfg(test)]
+mod test_support;
 pub mod tuning;
 pub mod wii;
 pub mod xbox;

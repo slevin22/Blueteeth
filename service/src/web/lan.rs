@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::http::{route, Route};
-use super::pairing::Refused;
+use super::pairing::{refused, Refused};
 use super::time::rfc3339;
 use crate::hex;
 use crate::private_files;
@@ -386,7 +386,7 @@ impl Lan {
             ));
         }
         if let Some(left) = paused_s(&inner, now) {
-            return Err(refused(429, &paused_text(left)));
+            return Err(refused(429, paused_text(left)));
         }
         let digits = random_code().ok_or_else(|| refused(500, "no random numbers"))?;
         inner.code = Some(Code {
@@ -1001,13 +1001,6 @@ fn failed(inner: &mut Inner, now: Instant, error: SignInError) -> SignInError {
         PAUSE.as_secs() / 60
     );
     SignInError::Paused(PAUSE.as_secs())
-}
-
-fn refused(status: u16, text: &str) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
 }
 
 fn seconds(time: SystemTime) -> u64 {

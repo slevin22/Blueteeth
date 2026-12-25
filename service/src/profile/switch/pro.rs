@@ -42,8 +42,8 @@ use super::{ack, pack, report, sub, unpack, Backend, Role, NINTENDO_VENDOR_ID, P
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
-use crate::profile::playstation::lock;
 use crate::profile::tuning::{self, Tuning, TuningCell};
+use crate::sync::lock;
 use crate::tunnel::message::DevConnected;
 use crate::xbox360;
 
@@ -1025,6 +1025,7 @@ impl DeviceHandler for Handler {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use crate::profile::test_support::sent;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -1141,15 +1142,6 @@ mod tests {
         pad: Pad,
         now: Instant,
         links: Vec<Played>,
-    }
-
-    fn sent(rx: &mpsc::Receiver<Message>) -> Vec<Vec<u8>> {
-        rx.try_iter()
-            .map(|m| match m {
-                Message::OutputReport { report, .. } => report,
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect()
     }
 
     #[test]
