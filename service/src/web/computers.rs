@@ -585,7 +585,11 @@ impl Shared {
                 for entry in theirs {
                     let mut entry = entry.clone();
                     entry["held_by"] = held_by.clone();
-                    match ours.iter_mut().find(|o| o[key] == entry[key]) {
+                    let mut known = ours.iter_mut().find(|o| o[key] == entry[key]);
+                    if let Some(o) = known.as_mut().filter(|o| o[live] == true) {
+                        tell_pair(o, &entry);
+                    }
+                    match known {
                         // Playing here through a link from the server whose
                         // node holds it: that server knows if it can rumble,
                         // and which node that is.
@@ -867,6 +871,22 @@ impl Shared {
                 }
             }
         }
+    }
+}
+
+/// Tells `ours`, a connected device as listed so far, what `theirs`, another
+/// server's entry for it, knows of its Joy-Con pair: only the server a pair
+/// plays on knows the halves are one.
+fn tell_pair(ours: &mut Value, theirs: &Value) {
+    if theirs["connected"] != true || theirs["pair_with"].is_null() {
+        return;
+    }
+    // Played here, this server knows best; with a mate, it's told already.
+    if !ours["busid"].is_null() || !ours["pair_with"].is_null() {
+        return;
+    }
+    for field in ["pair_with", "label", "family"] {
+        ours[field] = theirs[field].clone();
     }
 }
 
@@ -1186,6 +1206,32 @@ mod pairing_merge_tests {
         let same = runs.clone();
         latest_runs(&mut runs);
         assert_eq!(runs, same);
+    }
+
+    #[test]
+    fn a_pair_playing_elsewhere_is_a_pair_here_too() {
+        let alone = json!({"connected": true, "busid": null, "pair_with": null,
+            "label": "Joy-Con 2 (R)", "family": "", "rssi": -60});
+        let theirs = json!({"connected": true, "busid": "1-1", "pair_with": "L",
+            "label": "Joy-Con 2 (L) + (R)", "family": "Switch", "rssi": null});
+        let mut ours = alone.clone();
+        tell_pair(&mut ours, &theirs);
+        assert_eq!(
+            ours,
+            json!({"connected": true, "busid": null, "pair_with": "L",
+                "label": "Joy-Con 2 (L) + (R)", "family": "Switch", "rssi": -60})
+        );
+        // Not from one that has it no more, nor over what plays here.
+        let mut gone = theirs.clone();
+        gone["connected"] = json!(false);
+        let mut ours = alone.clone();
+        tell_pair(&mut ours, &gone);
+        assert_eq!(ours, alone);
+        let mut here = alone.clone();
+        here["busid"] = json!("1-2");
+        let before = here.clone();
+        tell_pair(&mut here, &theirs);
+        assert_eq!(here, before);
     }
 
     #[test]
