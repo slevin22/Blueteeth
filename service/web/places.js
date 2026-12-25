@@ -116,7 +116,7 @@ function pcRow(st, m, room) {
   const key = 'pc-' + m.id;
   const can = !looksOnly();
   const takes = (x) => x.kind === 'device' && m.plays_devices !== false && !off;
-  return h('div', { class: 'pcrow' + (held ? ' paused' : '') + (over === key ? ' over' : ''), 'data-key': key, ...(can ? drag('pc', m.id) : {}),
+  return h('div', { class: 'pcrow' + (held ? ' paused' : '') + (over === key ? ' dropping' : ''), 'data-key': key, ...(can ? drag('pc', m.id) : {}),
     ...(can ? target(key, takes, (x) => { const d = st.devices.find((y) => y.address === x.id); if (d) playOn(st, d, m); }) : {}) },
     icon(PC, 20, { class: 'kindicon' }),
     h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, m.name), h('div', { class: 'sm muted' }, say)),
@@ -127,7 +127,7 @@ function nodeRow(st, n, bluetoothInfo) {
   const can = !looksOnly();
   const key = 'node-' + n.serial;
   const takes = (x) => { const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id); return !!d && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial); };
-  return h('a', { class: 'pcrow' + (over === key ? ' over' : ''), ...(can ? target(key, takes, (x) => connectThrough(x.id, n.serial)) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(can ? drag('node', n.serial) : {}) },
+  return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, (x) => connectThrough(x.id, n.serial)) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(can ? drag('node', n.serial) : {}) },
     icon(NODE, 20, { class: 'kindicon' }),
     h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, n.name || '…' + n.serial.slice(-4)),
       h('div', { class: 'sm muted' }, n.plugged_in ? 'Node · ' + linkName(n) + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
@@ -174,7 +174,7 @@ function placeCard(st, room, at, has, weakDbm, bluetoothInfo) {
   const takes = (x) => x.kind !== 'device';
   const drop = (x) => { if (x.kind === 'pc') placeServer(x.id, room ? room.id : null); else placeNode(x.id, room ? room.id : null); };
   const awake = devs.filter((d) => d.connected).length;
-  return h('section', { class: 'place' + (over === key ? ' over' : ''), 'data-key': key, 'aria-label': room ? room.name : 'No room', ...(looksOnly() ? {} : target(key, takes, drop)) },
+  return h('section', { class: 'place' + (over === key ? ' dropping' : ''), 'data-key': key, 'aria-label': room ? room.name : 'No room', ...(looksOnly() ? {} : target(key, takes, drop)) },
     h('div', { class: 'placehead' },
       editing && room
         ? h('input', { class: 'fld grow0', value: room.name, maxlength: 64, 'aria-label': 'Name of ' + room.name, onchange: (e) => { const v = e.target.value.trim(); if (v && v !== room.name) patchRoom(room.id, { name: v }); else { e.target.value = room.name; } } })
