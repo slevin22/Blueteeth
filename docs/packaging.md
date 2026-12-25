@@ -232,8 +232,10 @@ and the distribution's own tools compute the library dependencies.
 | `LICENSE.txt`, `LICENSE-EXCEPTION.txt`, `THIRD-PARTY-LICENSES.txt`, `THIRD-PARTY-LICENSES-firmware.txt` | `/usr/share/licenses/blueteeth/` | GPL 3.0 and its additional permission for the firmware, the firmware's libraries, and every crate built in with its licence files (`packaging/third-party-licenses.py`) |
 
 Dependencies: `usbip` (Debian, Fedora) or `linux-tools-generic` (Ubuntu, which has no `usbip`
-package), `polkitd`/`polkit`, `systemd`, `kmod`; recommended `libnotify-bin`/`libnotify` (for
-`notify-send`) and `xdg-utils`. The tray uses the StatusNotifierItem tray (`tray-icon`'s `ksni`
+package), `polkitd`/`polkit`, `systemd`, `kmod`, and the X libraries the tray loads by name
+(libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11: dependency tools can't see those);
+recommended `libnotify-bin`/`libnotify` (for `notify-send`), `xdg-utils` and
+`x11-utils`/`xprop` (automations: programs with a window, and full screen). The tray uses the StatusNotifierItem tray (`tray-icon`'s `ksni`
 backend, no GTK): KDE, Cinnamon, Xfce and Ubuntu's GNOME show it; plain GNOME (Fedora
 Workstation) needs the AppIndicator extension.
 

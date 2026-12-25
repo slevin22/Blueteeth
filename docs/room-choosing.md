@@ -58,7 +58,7 @@ the device better, while it hears the device at `roaming.wired_<kind>_dbm` or be
 signal correction; −100 to −30, default −75). The usual rules (margin, the last room) choose among
 the plugged-in nodes that qualify; the Wi-Fi nodes follow them, in order, if a connect fails. If no
 plugged-in node hears it that well, nothing changes. The device's kind is the one it had when it
-last connected; a device not seen yet counts as other. The decision says "plugged into a computer
+last connected; a device not seen yet counts as other. The decision says "plugged into a PC
 and heard well enough; preferred over <room> on Wi-Fi". Like all room choosing, this is for
 Bluetooth LE devices: a Classic device reconnects to whichever node it reaches first.
 

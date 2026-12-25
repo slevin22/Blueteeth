@@ -155,7 +155,11 @@ pub fn report(watch: &Watch, seen: &Seen) -> Value {
         }
     }
     let listed: Vec<Value> = listed.into_values().collect();
-    json!({ "running": running, "full_screen": full, "windows": listed })
+    // What was looked for: a program that isn't among them may run all the same.
+    json!({
+        "running": running, "full_screen": full, "windows": listed,
+        "looked_for": watch.programs, "looked_full": watch.full_screen,
+    })
 }
 
 // =============================================================================
@@ -404,6 +408,10 @@ fn windows_now() -> Vec<Window> {
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let Some(all) = xprop(&["-root", "_NET_CLIENT_LIST"]) else {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| {
+            log::warn!("can't see programs' windows or full screen: xprop isn't installed");
+        });
         return Vec::new();
     };
     all.split(|c: char| !c.is_ascii_alphanumeric())
@@ -470,7 +478,8 @@ mod tests {
         assert!(!watch.windows());
         assert_eq!(
             report(&watch, &seen),
-            json!({"running": ["game"], "full_screen": [], "windows": []})
+            json!({"running": ["game"], "full_screen": [], "windows": [],
+                   "looked_for": ["game", "other.exe"], "looked_full": false})
         );
         watch.full_screen = true;
         assert_eq!(report(&watch, &seen)["full_screen"], json!(["game"]));

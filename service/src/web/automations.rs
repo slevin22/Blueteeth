@@ -65,6 +65,9 @@ const QUIET: Duration = Duration::from_secs(30);
 const QUIET_WAKE: Duration = Duration::from_secs(300);
 /// A tray that reported this long ago is gone.
 const PROGRAMS_FRESH: Duration = Duration::from_secs(12);
+/// A battery level heard of this long ago (seconds) still counts: a steady one
+/// is noted every 5 minutes.
+const BATTERY_FRESH_S: u64 = 10 * 60;
 /// The tray lists programs this long after the window asked.
 const LIST_FOR: Duration = Duration::from_secs(20);
 /// Trays show a notification that is up this long.
@@ -98,6 +101,8 @@ struct Ask {
     /// The PC it's shown on.
     pc: Option<String>,
     event: Event,
+    /// The automation as it was then: what the answer is about.
+    asked: Automation,
     todo: Vec<Do>,
     title: String,
     text: String,
@@ -122,6 +127,8 @@ struct Order {
     name: String,
     why: String,
     todo: Vec<Do>,
+    /// Why some of it isn't done.
+    why_not: Vec<String>,
     /// What set it off.
     event: Event,
     undoing: bool,
@@ -181,6 +188,40 @@ fn unknown() -> Refused {
 fn sentence(todo: &[Do], world: &World) -> String {
     let all: Vec<String> = todo.iter().map(|d| d.text(world)).collect();
     format!("{}.", all.join(". "))
+}
+
+/// Why nothing is done, for Diagnose.
+fn nothing(why_not: &[String]) -> String {
+    if why_not.is_empty() {
+        "Everything is so already.".to_owned()
+    } else {
+        format!("{}.", why_not.join(". "))
+    }
+}
+
+/// What a tray says of its programs, as it or a PC's status has it.
+fn programs_of(said: &Value) -> Programs {
+    Programs {
+        running: strings(&said["running"]),
+        full_screen: strings(&said["full_screen"]),
+        looked_for: said["looked_for"]
+            .is_array()
+            .then(|| strings(&said["looked_for"])),
+        looked_full: said["looked_full"].as_bool(),
+    }
+}
+
+/// A connected device's battery. Only the PC it plays on reads it; from
+/// another one it's the level last heard of.
+fn battery_of(device: &Value) -> Option<u8> {
+    let last = &device["last_battery"];
+    let lately = device["connected"] == true
+        && last["ago_s"]
+            .as_u64()
+            .is_some_and(|ago| ago <= BATTERY_FRESH_S);
+    let heard = last["percent"].as_u64().filter(|_| lately);
+    let percent = device["battery"].as_u64().or(heard)?;
+    u8::try_from(percent).ok()
 }
 
 fn strings(value: &Value) -> BTreeSet<String> {
@@ -257,6 +298,9 @@ impl Runner {
                 && left(&world.away, address)
                 && !left(&self.away, address))
                 || (from(&self.away) && !from(&world.away));
+            if by_one {
+                self.by_hand.remove(address);
+            }
             if !by_one && !by_pc {
                 self.by_hand.insert(address.clone());
                 moved.push(address.clone());
@@ -312,15 +356,17 @@ impl Runner {
     ) -> Vec<Order> {
         let device = event.device.as_ref().and_then(|a| world.devices.get(a));
         let node = device.and_then(|d| d.node.clone());
+        // A woken PC comes on; what else happens there is news.
+        let pc = event.pc.as_ref().filter(|_| event.kind.starts_with("pc_"));
         let of_room = event.kind.starts_with("room_");
         let room = event.room.as_ref().filter(|_| of_room);
         let room = room.map(|r| format!("room:{r}"));
-        let places = [&event.pc, &event.device, &node, &room];
+        let places = [pc, event.device.as_ref(), node.as_ref(), room.as_ref()];
         let from_us = self
             .quiet
             .iter()
-            .any(|(about, _)| places.iter().any(|a| a.as_ref() == Some(about)));
-        if from_us && !matches!(event.kind, "buttons" | "time") && !event.kind.contains("program") {
+            .any(|(about, _)| places.contains(&Some(about)));
+        if from_us && event.kind != "buttons" {
             return Vec::new();
         }
         let mut orders = Vec::new();
@@ -351,12 +397,7 @@ impl Runner {
             }
             let (todo, why_not) = automation.plan(event, world);
             if todo.is_empty() {
-                let text = if why_not.is_empty() {
-                    "Everything is so already.".to_owned()
-                } else {
-                    format!("{}.", why_not.join(". "))
-                };
-                self.note(id, &automation.name, &why, "nothing", &text);
+                self.note(id, &automation.name, &why, "nothing", &nothing(&why_not));
                 continue;
             }
             if automation.ask {
@@ -367,6 +408,7 @@ impl Runner {
                     name: automation.name.clone(),
                     why,
                     todo,
+                    why_not,
                     event: event.clone(),
                     undoing: false,
                 });
@@ -401,6 +443,7 @@ impl Runner {
             title: automation.name.clone(),
             text: format!("{}. {}", event.text(world), sentence(&todo, world)),
             event: event.clone(),
+            asked: automation.clone(),
             todo,
             until: now + Duration::from_secs(automation.wait_s.into()),
             on_time_out: automation.on_time_out,
@@ -427,13 +470,39 @@ impl Runner {
             } else if now < ask.until {
                 self.asks.push(ask);
             } else if ask.on_time_out == TimeOut::Do {
-                orders.push(ask.order(world));
+                if let Some(unmet) = ask.asked.unmet(&ask.event, world) {
+                    let text = format!("Not done: it needs that {unmet}.");
+                    self.note(&ask.automation, &ask.name, &why, "conditions", &text);
+                } else {
+                    orders.extend(self.answered(ask, world));
+                }
             } else {
                 let text = format!("Nobody answered. {}", sentence(&ask.todo, world));
                 self.note(&ask.automation, &ask.name, &why, "unanswered", &text);
             }
         }
         orders
+    }
+
+    /// What there is to do about `ask` now that it's to be done: a device
+    /// moved by hand since stays, and one that's asleep by now does too.
+    fn answered(&mut self, ask: Ask, world: &World) -> Option<Order> {
+        let why = ask.event.text(world);
+        let (todo, why_not) = ask.asked.plan(&ask.event, world);
+        if todo.is_empty() {
+            let text = nothing(&why_not);
+            self.note(&ask.automation, &ask.name, &why, "nothing", &text);
+            return None;
+        }
+        Some(Order {
+            automation: ask.automation,
+            name: ask.name,
+            why,
+            todo,
+            why_not,
+            event: ask.event,
+            undoing: false,
+        })
     }
 
     /// What to put back of automations that are over, turned off or removed.
@@ -474,24 +543,12 @@ impl Runner {
                 } else {
                     Vec::new()
                 },
+                why_not: Vec::new(),
                 event: Event::default(),
                 undoing: true,
             });
         }
         orders
-    }
-}
-
-impl Ask {
-    fn order(self, world: &World) -> Order {
-        Order {
-            why: self.event.text(world),
-            automation: self.automation,
-            name: self.name,
-            todo: self.todo,
-            event: self.event,
-            undoing: false,
-        }
     }
 }
 
@@ -667,10 +724,7 @@ impl Shared {
         let windows = plays::list(&body["windows"]).iter().take(MAX_PROGRAMS);
         *lock(&self.automation.reported) = Some(Reported {
             at: Instant::now(),
-            programs: Programs {
-                running: strings(&body["running"]),
-                full_screen: strings(&body["full_screen"]),
-            },
+            programs: programs_of(body),
             windows: windows.cloned().collect(),
         });
         json!({})
@@ -732,9 +786,12 @@ impl Shared {
         let programs = lock(&self.automation.reported)
             .as_ref()
             .filter(|r| r.at.elapsed() < PROGRAMS_FRESH)
-            .map(
-                |r| json!({ "running": r.programs.running, "full_screen": r.programs.full_screen }),
-            );
+            .map(|r| {
+                json!({
+                    "running": r.programs.running, "full_screen": r.programs.full_screen,
+                    "looked_for": r.programs.looked_for, "looked_full": r.programs.looked_full,
+                })
+            });
         let cards = lock(&self.automation.cards).clone();
         let runner = lock(&self.automation.runner);
         let asks: Vec<Value> = runner
@@ -839,7 +896,16 @@ impl Shared {
             (c.automations.clone(), idle)
         };
         if all.is_empty() && idle {
-            *lock(&self.automation.runner) = Runner::default();
+            // It has been running since then, whenever the first one comes.
+            let mut runner = lock(&self.automation.runner);
+            let since = *runner.since.get_or_insert_with(Instant::now);
+            *runner = Runner {
+                since: Some(since),
+                runs: std::mem::take(&mut runner.runs),
+                tells: std::mem::take(&mut runner.tells),
+                ..Runner::default()
+            };
+            runner.tells.retain(|t| Instant::now() < t.until);
             return;
         }
         let mut world = self.world();
@@ -853,14 +919,21 @@ impl Shared {
         }
         self.keep_cards(&all);
         let runs = self.runs_automations();
-        let (orders, by_hand) = {
+        let orders = {
             let mut runner = lock(&self.automation.runner);
-            let moved = runner.see_hands(&world);
+            runner.see_hands(&world);
             world.by_hand.clone_from(&runner.by_hand);
-            (runner.step(&all, &mut world, Instant::now(), runs), moved)
+            runner.step(&all, &mut world, Instant::now(), runs)
         };
-        // Moved by hand: there's no going back to where it was before.
-        if runs && by_hand.iter().any(|a| world.before.contains_key(a)) {
+        // Moved by hand, also while another server ran them: there's no going
+        // back to where it was before.
+        let by_hand: BTreeSet<String> = world
+            .before
+            .iter()
+            .filter(|(a, b)| world.by_hand.contains(*a) || !world.still_moved(a, b))
+            .map(|(a, _)| a.clone())
+            .collect();
+        if runs && !by_hand.is_empty() {
             self.edit_settings_anyway(|c| c.played_before.retain(|a, _| !by_hand.contains(a)));
             world.before.retain(|a, _| !by_hand.contains(a));
         }
@@ -905,7 +978,7 @@ impl Shared {
                 node: text(&d["via"]["node"]).or_else(|| text(&d["node"])),
                 plays,
                 set_to,
-                battery: d["battery"].as_u64().and_then(|b| u8::try_from(b).ok()),
+                battery: battery_of(d),
                 mate: text(&d["pair_with"]),
                 traits: Traits::of_state(d),
                 player,
@@ -938,10 +1011,7 @@ impl Shared {
                 on: matches!(m["state"].as_str(), Some("this" | "connected")),
                 plays: m["plays_devices"] != false,
                 room: text(&m["room_id"]),
-                programs: programs.filter(Value::is_object).map(|p| Programs {
-                    running: strings(&p["running"]),
-                    full_screen: strings(&p["full_screen"]),
-                }),
+                programs: programs.filter(Value::is_object).map(|p| programs_of(&p)),
             };
             world.pcs.insert(id, pc);
         }
@@ -1001,7 +1071,7 @@ impl Shared {
         } else {
             sentence(&done, world)
         };
-        for why in &failed {
+        for why in failed.iter().chain(&order.why_not) {
             text = format!("{text} {why}.").trim().to_owned();
         }
         let outcome = match (failed.is_empty(), order.undoing) {
@@ -1138,10 +1208,10 @@ impl Shared {
                 }
             }
             Do::Wake { pc } => {
-                quiet(pc, QUIET_WAKE);
                 let cards = self.config().server_cards.get(pc).cloned();
                 let cards = cards.unwrap_or_default();
                 crate::wake::wake(&cards).map_err(|e| refused(500, e.to_string()))?;
+                quiet(pc, QUIET_WAKE);
             }
             Do::Bluetooth { node, on } => {
                 let state = self.recent_state();
@@ -1169,11 +1239,14 @@ impl Shared {
                 }
             }
             Do::Notify { pc, text } => {
+                let off = |pc: &&Pc| !pc.on;
+                if let Some(pc) = pc.as_ref().and_then(|p| world.pcs.get(p)).filter(off) {
+                    return Err(refused(409, format!("{} is off", pc.name)));
+                }
                 let id = new_id()?;
-                let on = |pc: &String| world.pcs.get(pc).is_some_and(|p| p.on);
                 lock(&self.automation.runner).tells.push(Tell {
                     id,
-                    pc: pc.clone().filter(on),
+                    pc: pc.clone(),
                     title: order.name.clone(),
                     text: text.clone(),
                     until: Instant::now() + TELL_FOR,
@@ -1238,9 +1311,17 @@ impl Shared {
             }
             return Err(refused(404, "It isn't asked any more"));
         };
-        let world = self.world();
+        let mut world = self.world();
         if yes {
-            self.run_order(&ask.order(&world), &world);
+            let order = {
+                let mut runner = lock(&self.automation.runner);
+                world.by_hand.clone_from(&runner.by_hand);
+                runner.answered(ask, &world)
+            };
+            if let Some(order) = order {
+                self.run_order(&order, &world);
+            }
+            self.state_changed();
         } else {
             let text = format!("Refused. {}", sentence(&ask.todo, &world));
             let why = ask.event.text(&world);
@@ -1413,6 +1494,121 @@ mod tests {
     }
 
     #[test]
+    fn a_device_moved_by_hand_while_it_asks_stays() {
+        let night = json!([{"kind": "time_between", "value": "20:00-23:00"}]);
+        let all = follow(&json!({"on_time_out": "do", "only_if": night}));
+        let ask = || {
+            let mut world = world();
+            world.time = Some((22 * 60, 3));
+            let (mut runner, now) = settled(&all, &mut world);
+            game(true, &mut world);
+            assert_eq!(runner.step(&all, &mut world, now, true), []);
+            assert_eq!(runner.asks.len(), 1);
+            (world, runner, now + Duration::from_secs(30))
+        };
+        let (mut world, mut runner, later) = ask();
+        assert_eq!(runner.step(&all, &mut world, later, true).len(), 1);
+
+        let (mut world, mut runner, later) = ask();
+        world.by_hand.insert(PAD.into());
+        assert_eq!(runner.step(&all, &mut world, later, true), []);
+        assert_eq!(runner.runs[0]["outcome"], "nothing");
+
+        let (mut world, mut runner, _) = ask();
+        world.time = Some((23 * 60, 3));
+        let yes = runner.asks.remove(0);
+        assert!(runner.answered(yes, &world).is_some(), "they decided");
+        let (_, mut runner, later) = ask();
+        assert_eq!(runner.step(&all, &mut world, later, true), []);
+        assert_eq!(runner.runs[0]["outcome"], "conditions");
+    }
+
+    #[test]
+    fn a_woken_pc_is_quiet_only_about_coming_on() {
+        let body = json!({"name": "News", "ask": false,
+                          "when": [{"kind": "pc_on"}, {"kind": "room_empty"}],
+                          "do": [{"kind": "notify", "value": "News"}]});
+        let mut config = Config::default();
+        config.patch_automation("0000000a", &body).unwrap();
+        let (world, now) = (world(), Instant::now());
+        let mut runner = Runner::default();
+        runner.quiet.push((TV.into(), now + QUIET_WAKE));
+        for (kind, orders) in [("pc_on", 0), ("room_empty", 1)] {
+            let event = Event {
+                kind,
+                pc: Some(TV.into()),
+                ..Event::default()
+            };
+            let done = runner.happened(&config.automations, &event, &world, now);
+            assert_eq!(done.len(), orders, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_battery_is_also_known_where_the_device_doesnt_play() {
+        let last = |ago: u64| json!({"percent": 15, "ago_s": ago});
+        let at = |battery: Value, connected: bool, ago: u64| {
+            battery_of(&json!({"battery": battery, "connected": connected,
+                               "last_battery": last(ago)}))
+        };
+        assert_eq!(at(json!(60), true, 5), Some(60));
+        assert_eq!(at(Value::Null, true, 300), Some(15));
+        assert_eq!(at(Value::Null, true, 3600), None, "from before it slept");
+        assert_eq!(at(Value::Null, false, 5), None);
+        assert_eq!(battery_of(&json!({"connected": true})), None);
+    }
+
+    #[test]
+    fn whats_moved_by_hand_isnt_put_back_after_another_server_took_over() {
+        let mut world = world();
+        let before = PlayedBefore {
+            computer: DESK.into(),
+            by: "0000000a".into(),
+            to: TV.into(),
+        };
+        world.before.insert(PAD.into(), before);
+        let active = crate::automation::Active::default();
+        let mut back = |set_to: &str, plays: bool, by_hand: bool| {
+            world.devices.get_mut(PAD).unwrap().set_to = set_to.into();
+            world.pcs.get_mut(TV).unwrap().plays = plays;
+            world.by_hand = by_hand.then(|| PAD.to_owned()).into_iter().collect();
+            active.put_back("0000000a", &world).len()
+        };
+        assert_eq!(back(TV, true, false), 1);
+        assert_eq!(back("default", false, false), 1, "its PC plays none");
+        assert_eq!(back("default", true, false), 0);
+        assert_eq!(back(DESK, true, false), 0);
+        assert_eq!(back(TV, true, true), 0);
+    }
+
+    #[test]
+    fn a_notification_for_a_pc_that_is_off_is_shown_nowhere() {
+        let shared = Shared::new(Config::default(), None, Arc::default());
+        let mut world = world();
+        world.pcs.get_mut(TV).unwrap().on = false;
+        let order = |pc: &str| Order {
+            automation: "0000000a".into(),
+            name: "Say".into(),
+            why: "Test".into(),
+            todo: vec![Do::Notify {
+                pc: Some(pc.into()),
+                text: "Bed".into(),
+            }],
+            why_not: Vec::new(),
+            event: Event::default(),
+            undoing: false,
+        };
+        shared.run_order(&order(TV), &world);
+        let said = shared.automations_status();
+        assert_eq!(said["tells"], json!([]));
+        assert_eq!(said["runs"][0]["outcome"], "failed");
+        let text = said["runs"][0]["text"].as_str().unwrap().to_owned();
+        assert!(text.contains("TV-PC is off"), "{text}");
+        shared.run_order(&order(DESK), &world);
+        assert_eq!(shared.automations_status()["tells"][0]["pc"], DESK);
+    }
+
+    #[test]
     fn it_runs_once_on_one_server_and_a_question_ends_with_the_game() {
         let all = follow(&json!({"ask": false}));
         let mut world = world();
@@ -1453,6 +1649,7 @@ mod tests {
             to: TV.into(),
         };
         world.before.insert(PAD.into(), before);
+        world.devices.get_mut(PAD).unwrap().set_to = TV.into();
         let active = orders[0].event.active("Follow the game").unwrap();
         world.active.insert("0000000a".into(), active);
         assert_eq!(runner.step(&all, &mut world, now, true), []);
@@ -1567,6 +1764,7 @@ mod tests {
                 program: Some("game.exe".into()),
                 ..Event::default()
             },
+            why_not: Vec::new(),
             undoing: false,
         };
         shared.run_order(&order, &world);
@@ -1619,6 +1817,7 @@ mod tests {
             name: "Couch".into(),
             why: "Test".into(),
             todo: vec![todo],
+            why_not: Vec::new(),
             event: Event::default(),
             undoing: false,
         };

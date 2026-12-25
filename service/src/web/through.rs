@@ -175,16 +175,21 @@ fn refused(status: u16, text: impl Into<String>) -> Refused {
     }
 }
 
-/// Why `node` (as the state lists it) can't take another device, if so.
-fn cant_take(node: &Value) -> Option<&'static str> {
+/// Why `node` (as the state lists it) can't take `more` devices, if so.
+fn cant_take(node: &Value, more: usize) -> Option<&'static str> {
     if node["plugged_in"] != true {
         return Some("is offline");
     }
     if node["bluetooth"]["enabled"] == false || node["bluetooth"]["wanted"] == false {
         return Some("has its Bluetooth off");
     }
-    let full = node["devices"].as_u64() >= node["max_devices"].as_u64();
-    (full && node["max_devices"].is_u64()).then_some("has as many devices as it can take")
+    let most = node["max_devices"].as_u64()?;
+    let has = node["devices"].as_u64().unwrap_or_default();
+    let more = u64::try_from(more).unwrap_or(u64::MAX);
+    if has >= most {
+        return Some("has as many devices as it can take");
+    }
+    (has.saturating_add(more) > most).then_some("has no room for both halves")
 }
 
 /// The devices to move to `node`, and which of them are connected now.
@@ -234,7 +239,7 @@ fn check(
             format!("It's already connected through {name}"),
         ));
     }
-    match cant_take(target) {
+    match cant_take(target, addresses.len() - there) {
         Some(why) => Err(refused(409, format!("{name} {why}"))),
         None => Ok((name, drop)),
     }
@@ -316,7 +321,15 @@ impl Shared {
             let found = model.nodes.iter().find(|n| n.serial == node);
             found.and_then(|n| n.firmware)
         };
-        let can = can_drop(firmware);
+        // One it can't get to any more: it stays where it is.
+        let wished = self.rooms().wished(address);
+        let gone = wished.filter(|w| w != node).is_some_and(|wished| {
+            let state = self.recent_state();
+            let mut nodes = plays::list(&state["nodes"]).iter();
+            let target = nodes.find(|n| n["serial"] == wished.as_str());
+            target.is_none_or(|n| cant_take(n, 1).is_some())
+        });
+        let can = can_drop(firmware) && !gone;
         let came = self
             .rooms()
             .wish_connected(node, address, can, Instant::now());
@@ -441,6 +454,9 @@ mod tests {
             let found = model.nodes.iter_mut().find(|n| n.serial == node);
             found.unwrap().firmware = Some(firmware);
         }
+        shared.model().node_found("DEN", Link::Usb);
+        shared.wish_made(PAD, "GONE");
+        assert!(!shared.wished_elsewhere("NEW", &pad), "it can't get there");
         shared.wish_made(PAD, "DEN");
         assert!(shared.wished_elsewhere("NEW", &pad));
         assert!(!shared.wished_elsewhere("OLD", &pad), "it can't let go");
@@ -472,5 +488,10 @@ mod tests {
             assert!(why.text.contains(words), "{}", why.text);
         }
         assert_eq!(to("GONE").unwrap_err().status, 404);
+        // A pair needs two places.
+        assert_eq!(cant_take(&node("DEN", true, 0), 2), None);
+        assert!(cant_take(&node("DEN", true, 1), 2)
+            .unwrap()
+            .contains("both"));
     }
 }

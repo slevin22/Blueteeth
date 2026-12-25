@@ -472,6 +472,7 @@ fn put_question(client: &Client, ask: &Ask, open: &Mutex<BTreeSet<String>>) {
 /// Looks at the programs while an automation goes by them, for as long as the
 /// tray runs. Without any, the service only hears that this tray could.
 fn watch_programs(client: &Client, watch: &Mutex<Option<Watch>>, screens: &Mutex<Vec<Area>>) {
+    #[allow(clippy::default_constructed_unit_structs)] // it keeps things on Windows
     let mut looker = Looker::default();
     let mut warned = false;
     loop {
@@ -550,10 +551,26 @@ fn quiet_window(
     window
 }
 
+/// Set for a tray that is to do without X ([`start_without_x`]).
+const NO_X_VAR: &str = "BLUETEETH_TRAY_NO_X";
+
 /// Whether a window can be put above the others here: not by a Wayland
 /// program without an X server.
 fn can_show_popup() -> bool {
-    !cfg!(target_os = "linux") || std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    !cfg!(target_os = "linux") || (set("DISPLAY") && !set(NO_X_VAR))
+}
+
+/// Starts the tray once more, without X: its icon needs none, and an event
+/// loop can't be made twice in one program.
+#[cfg(target_os = "linux")]
+fn start_without_x(claim: Option<platform::TrayClaim>) -> Result<(), Box<dyn Error>> {
+    drop(claim); // the next one shows the icon
+    std::process::Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1).filter(|a| a != "--open"))
+        .env(NO_X_VAR, "1")
+        .spawn()?;
+    Ok(())
 }
 
 impl PopupWindow {
@@ -1012,7 +1029,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
     }
-    let event_loop = builder.build()?;
+    let event_loop = match builder.build() {
+        Ok(event_loop) => event_loop,
+        #[cfg(target_os = "linux")]
+        Err(e) if can_show_popup() => {
+            warn!("no pop-ups: can't use X ({e})");
+            return start_without_x(claim);
+        }
+        Err(e) => return Err(e.into()),
+    };
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();

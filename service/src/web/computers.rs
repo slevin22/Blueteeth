@@ -72,6 +72,17 @@ fn default_id(config: &super::settings::Config, own_id: &str) -> String {
     }
 }
 
+/// Keeps the latest of `runs`, newest first, and among them the last that did
+/// something: Home Assistant shows that one.
+fn latest_runs(runs: &mut Vec<Value>) {
+    const LATEST: usize = 10;
+    let did = runs.iter().position(crate::mqtt::snapshot::did_something);
+    if let Some(at) = did.filter(|at| *at >= LATEST) {
+        runs.swap(LATEST - 1, at);
+    }
+    runs.truncate(LATEST);
+}
+
 fn refused(status: u16, text: impl Into<String>) -> Refused {
     Refused {
         status,
@@ -543,7 +554,7 @@ impl Shared {
         // The latest runs will do for the others: this goes out each second.
         let mut automations = self.automations_status();
         if let Some(runs) = automations["runs"].as_array_mut() {
-            runs.truncate(10);
+            latest_runs(runs);
         }
         // This server's own search, pairing and asks: every window of the
         // cluster shows them (`merge_pairing`).
@@ -684,6 +695,7 @@ impl Shared {
     /// [`Refused`]: 409 as [`computers::Computers::set_plays_devices`], or
     /// why the settings can't be changed.
     pub fn set_server_plays(&self, id: &str, on: bool) -> Result<Value, Refused> {
+        let played = self.computers.plays_devices(id);
         let instead = self
             .computers
             .set_plays_devices(id, on)
@@ -696,9 +708,12 @@ impl Shared {
                 if moved.default_to == computers::THIS {
                     moved.default_to.clone_from(&own_id);
                 }
-                // Asked for twice: the first time's stays.
+                // Asked for twice: the first time's stays. What was offered
+                // from an earlier time goes.
                 if moved != super::settings::MovedAway::default() {
                     c.moved_away.insert(id.to_owned(), moved);
+                } else if played {
+                    c.moved_away.remove(id);
                 }
                 Ok(())
             })?;
@@ -1163,6 +1178,21 @@ pub fn merge_pairing(
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod pairing_merge_tests {
     use super::*;
+
+    #[test]
+    fn the_last_run_that_did_something_goes_to_the_others() {
+        let run = |outcome: &str, n: usize| json!({"outcome": outcome, "n": n});
+        let mut runs: Vec<Value> = (0..12).map(|n| run("conditions", n)).collect();
+        runs.push(run("done", 12));
+        runs.push(run("done", 13));
+        latest_runs(&mut runs);
+        assert_eq!(runs.len(), 10);
+        assert_eq!((&runs[8]["n"], &runs[9]["n"]), (&json!(8), &json!(12)));
+        runs[3] = run("failed", 3);
+        let same = runs.clone();
+        latest_runs(&mut runs);
+        assert_eq!(runs, same);
+    }
 
     #[test]
     fn every_servers_search_is_one_list() {

@@ -221,7 +221,8 @@ impl Shared {
     /// [`Refused`]: 404 if it wasn't stolen, 409 if it was moved since, or
     /// why the settings can't be changed.
     pub fn give_back(&self, address: &str) -> Result<Value, Refused> {
-        let before = self.stolen().remove(address).ok_or_else(|| Refused {
+        let before = self.stolen().get(address).cloned();
+        let before = before.ok_or_else(|| Refused {
             status: 404,
             text: "That device wasn't taken from another PC".into(),
         })?;
@@ -231,10 +232,19 @@ impl Shared {
                 text: "It was moved again since".into(),
             });
         }
-        for (one, computer) in before {
-            self.check_plays(&computer)?;
-            self.patch_device(&one, &json!({ "computer": computer }), "give back")?;
+        for (_, computer) in &before {
+            self.check_plays(computer)?;
         }
+        // Both halves of a pair or neither.
+        self.edit_settings(|c| {
+            before.iter().try_for_each(|(one, computer)| {
+                let patch = json!({ "computer": computer });
+                c.patch_device(one, &patch).map(|_| ())
+            })
+        })?;
+        self.stolen().remove(address);
+        log::info!("give back: {address} plays where it did before");
+        self.presentation_changed();
         Ok(json!({}))
     }
 

@@ -95,7 +95,7 @@ $no.Add_Click({ $global:said = 11; $w.Close() })
 $w.Content = $all
 $say = { $count.Text = $env:BLUETEETH_ASK_AFTER.Replace('{s}', [string]$global:left) }
 & $say
-$w.Add_ContentRendered({ $a = [System.Windows.SystemParameters]::WorkArea; $w.Left = $a.Right - $w.ActualWidth - 16; $w.Top = $a.Bottom - $w.ActualHeight - 16 })
+$w.Add_ContentRendered({ $a = [System.Windows.SystemParameters]::WorkArea; $w.Left = $a.Right - $w.ActualWidth - 16; $w.Top = [Math]::Max($a.Top, $a.Bottom - $w.ActualHeight - 16 - 200 * [int]$env:BLUETEETH_ASK_PLACE) })
 $t = New-Object System.Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromSeconds(1) }
 $t.Add_Tick({ $global:left--; if ($global:left -le 0) { $w.Close() } else { & $say } })
 $t.Start()
@@ -203,6 +203,32 @@ impl Open {
 impl Drop for Open {
     fn drop(&mut self) {
         OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A question's place on the screen, counted from the bottom, so that two at
+/// once don't cover each other.
+#[cfg(target_os = "windows")]
+struct Place(usize);
+
+#[cfg(target_os = "windows")]
+static PLACES: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+
+#[cfg(target_os = "windows")]
+impl Place {
+    /// The lowest one free; with all taken, above them.
+    fn take() -> Self {
+        let free = PLACES.iter().position(|p| !p.swap(true, Ordering::AcqRel));
+        Self(free.unwrap_or(PLACES.len()))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some(place) = PLACES.get(self.0) {
+            place.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -785,6 +811,7 @@ pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
     let still = &|| !ENDING.load(Ordering::Acquire) && still();
     #[cfg(target_os = "windows")]
     {
+        let place = Place::take();
         let mut child = powershell(OFFER_SCRIPT)
             .env("BLUETEETH_ASK_TITLE", offer.title)
             .env("BLUETEETH_ASK_TEXT", offer.text)
@@ -792,6 +819,7 @@ pub fn offer(offer: &Offer<'_>, still: &dyn Fn() -> bool) -> io::Result<Said> {
             .env("BLUETEETH_ASK_NO", offer.no)
             .env("BLUETEETH_ASK_AFTER", offer.after)
             .env("BLUETEETH_ASK_SECONDS", offer.seconds.to_string())
+            .env("BLUETEETH_ASK_PLACE", place.0.to_string())
             .spawn()?;
         let status = loop {
             if let Some(status) = child.try_wait()? {

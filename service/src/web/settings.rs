@@ -1058,6 +1058,15 @@ impl Config {
                 problem: "there's no such button profile".into(),
             });
         }
+        // One removed since is no reason to refuse another change.
+        next.room = next.room.filter(|room| !room.is_empty());
+        let there = |id: &String| self.rooms.contains_key(id);
+        if next.room != current.room && !next.room.as_ref().is_none_or(there) {
+            return Err(SettingsError::Value {
+                field: "room".into(),
+                problem: "there's no such room".into(),
+            });
+        }
         next.check(address)?;
         if next.player != "auto" && next.player != current.player {
             for (other, settings) in &mut self.devices {
@@ -1148,7 +1157,7 @@ impl Config {
         own_name: Option<&str>,
     ) -> bool {
         let settings = self.devices.remove(address);
-        self.played_before.remove(address);
+        let before = self.played_before.remove(address);
         if completely {
             return settings.is_some() | self.forgotten.remove(address).is_some();
         }
@@ -1160,6 +1169,22 @@ impl Config {
         };
         if kept.name.is_none() {
             kept.name = own_name.map(|n| n.chars().take(64).collect());
+        }
+        // What an automation changed for now isn't kept: by the time it's
+        // paired again nothing puts it back.
+        if let Some(b) = before.filter(|b| self.automations_active.contains_key(&b.by)) {
+            kept.computer = b.computer;
+        }
+        let mut backs = self.automations_active.values().flat_map(|a| &a.back);
+        if let Some(back) =
+            backs.find(|b| b.what == "buttons" && b.about == address && b.set == kept.buttons_now)
+        {
+            let there = back.was == NO_PROFILE || self.button_profiles.contains_key(&back.was);
+            kept.buttons_now = if there {
+                back.was.clone()
+            } else {
+                String::new()
+            };
         }
         self.forgotten.insert(address.to_owned(), kept);
         true
@@ -2485,6 +2510,48 @@ mod tests {
             .is_err());
         assert!(config.forget_computer(DEN));
         assert!(config.device("A").player_on.is_empty());
+    }
+
+    #[test]
+    fn a_devices_room_must_be_one_there_is() {
+        let mut config = Config::default();
+        config.rooms.insert("0000000a".into(), Room::default());
+        assert!(config
+            .patch_device("A", &json!({"room": "nowhere"}))
+            .is_err());
+        assert!(config.devices.is_empty());
+        config
+            .patch_device("A", &json!({"room": "0000000a"}))
+            .unwrap();
+        config.rooms.clear();
+        config.patch_device("A", &json!({"rumble": 40})).unwrap();
+        config.patch_device("A", &json!({"room": ""})).unwrap();
+        assert_eq!(config.device("A").room, None);
+    }
+
+    #[test]
+    fn a_forgotten_device_doesnt_keep_what_an_automation_did() {
+        const TV: &str = "RC00000000000002";
+        let mut config = Config::default();
+        let swap = json!({"name": "Swap", "buttons": {"A": "B"}});
+        config.patch_button_profile("0000000b", &swap).unwrap();
+        let moved = json!({"computer": TV, "buttons_now": "0000000b"});
+        config.patch_device("A", &moved).unwrap();
+        let before = json!({"computer": "default", "by": "0000000c", "to": TV});
+        let before: PlayedBefore = serde_json::from_value(before).unwrap();
+        config.played_before.insert("A".into(), before);
+        // One that puts nothing back moved it for good.
+        let mut stays = config.clone();
+        stays.forget_device("A", false, None);
+        assert_eq!(stays.forgotten["A"].computer, TV);
+        let back =
+            json!({"back": [{"what": "buttons", "about": "A", "was": "", "set": "0000000b"}]});
+        let active: Active = serde_json::from_value(back).unwrap();
+        config.automations_active.insert("0000000c".into(), active);
+        config.forget_device("A", false, None);
+        assert!(config.restore_device("A"));
+        assert_eq!(config.devices["A"].computer, "default");
+        assert_eq!(config.devices["A"].buttons_now, "");
     }
 
     #[test]

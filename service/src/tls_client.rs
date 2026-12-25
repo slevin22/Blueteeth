@@ -19,7 +19,7 @@ pub fn config(ca_file: &str) -> Result<rustls::ClientConfig, String> {
             let _ = roots.add(cert); // some system certificates don't parse
         }
         if roots.is_empty() {
-            return Err("no trusted certificates on this computer; set a CA file".into());
+            return Err("no trusted certificates on this PC; set a CA file".into());
         }
     } else {
         let certs = CertificateDer::pem_file_iter(ca_file)

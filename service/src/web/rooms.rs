@@ -887,6 +887,13 @@ impl Rooms {
         device.wish = Some(Wish::new(node, now));
     }
 
+    /// The node the device at `address` was last wished onto, if any.
+    #[must_use]
+    pub fn wished(&self, address: &Address) -> Option<String> {
+        let wish = self.devices.get(address)?.wish.as_ref()?;
+        Some(wish.node.clone())
+    }
+
     /// The device connected through `node`, which can drop it again or not
     /// (`can_drop`): what its wish says of that; `None` without one.
     pub fn wish_connected(
@@ -1181,7 +1188,7 @@ fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
             name(best)
         ),
         Why::Wired { best } => format!(
-            "plugged into a computer and heard well enough; preferred over {} on Wi-Fi",
+            "plugged into a PC and heard well enough; preferred over {} on Wi-Fi",
             name(best)
         ),
         Why::Next => "the first choice failed; next best".into(),

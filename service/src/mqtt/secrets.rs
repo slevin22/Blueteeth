@@ -82,8 +82,8 @@ pub struct IdKey([u8; 32]);
 /// Why the password wasn't stored.
 #[derive(Debug, thiserror::Error)]
 pub enum PasswordError {
-    /// No secrets folder on this computer.
-    #[error("there's no secrets folder on this computer")]
+    /// No secrets folder on this PC.
+    #[error("there's no secrets folder on this PC")]
     NoFolder,
     /// Too long.
     #[error("the password is at most {MAX_PASSWORD} bytes")]

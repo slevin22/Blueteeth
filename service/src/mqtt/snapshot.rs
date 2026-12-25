@@ -152,6 +152,13 @@ pub fn read_state(shared: &Shared) -> Value {
     state
 }
 
+/// Whether `run`, one of the state's `automation_runs`, did something or
+/// tried to: that's the last automation shown.
+#[must_use]
+pub fn did_something(run: &Value) -> bool {
+    matches!(run["outcome"].as_str(), Some("done" | "undone" | "failed"))
+}
+
 /// Adds the devices that pair without a bond and haven't connected since the
 /// service started: nothing else in the state shows they're still paired.
 fn add_unbonded(shared: &Shared, state: &mut Value, config: &Config, now: Instant) {
@@ -213,7 +220,7 @@ impl Snapshot {
             computers
                 .iter()
                 .find(|(i, _)| i == id)
-                .map_or_else(|| "a removed computer".to_owned(), |(_, n)| n.clone())
+                .map_or_else(|| "a removed PC".to_owned(), |(_, n)| n.clone())
         };
         let default_choice = format!(
             "{DEFAULT_WORD} ({})",
@@ -346,7 +353,7 @@ impl Snapshot {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|r| matches!(r["outcome"].as_str(), Some("done" | "undone" | "failed")))
+                .find(|r| did_something(r))
                 .and_then(|r| Some((text(&r["name"])?, text(&r["text"]).unwrap_or_default()))),
         }
     }

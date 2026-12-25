@@ -364,7 +364,7 @@ pub fn run(command: &Command, snap: &Snapshot, actions: &dyn Actions, origin: &s
                     } else {
                         snap.plays_on_setting(choice)
                             .map(|computer| json!({ "computer": computer }))
-                            .ok_or_else(|| format!("No computer called {choice}"))
+                            .ok_or_else(|| format!("No PC called {choice}"))
                     };
                     let result = patch.and_then(|p| actions.patch_device(&address, &p));
                     (format!("set {what} of {name} to {choice}"), result)

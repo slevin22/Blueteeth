@@ -40,7 +40,7 @@ use log::warn;
 use super::playstation::lock;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
-use crate::profile::tuning::TuningCell;
+use crate::profile::tuning::{Tuning, TuningCell};
 use crate::tunnel::message::{DevConnected, IdSource, Message};
 use crate::xbox360;
 use link::{Event, Purpose, FULL_LEN};
@@ -244,14 +244,19 @@ impl Pair {
 
     /// Adds `dev` as `role`, as [`Self::join`] does. The pair stays
     /// presented as its first half chose: if `xbox360` (this half's own
-    /// choice) differs, that is logged and the pair's kept.
+    /// choice) differs, that is logged and the pair's kept. It goes by the
+    /// right half's `tuning`, whichever came first.
     pub fn join_as(
         &self,
         dev: &DevConnected,
         role: Role,
         outputs: Sender<Message>,
         xbox360: bool,
+        tuning: TuningCell,
     ) -> Converter {
+        if role == Role::Right {
+            lock(&self.0).set_tuning(tuning);
+        }
         let pair_xbox360 = lock(&self.0).is_xbox360();
         if pair_xbox360 != xbox360 {
             let name = |x: bool| if x { "Xbox 360" } else { "native" };
@@ -293,6 +298,11 @@ impl Converter {
         }
         pad.input(self.role, bt, Instant::now())
             .map(|usb| (pro::IN_ENDPOINT, usb))
+    }
+
+    /// The presented controller's tuning.
+    pub fn tuning(&self) -> Tuning {
+        lock(&self.pad).tuning()
     }
 
     /// Sends what is due to the controller.
@@ -542,7 +552,7 @@ fn unpack(b: &[u8]) -> [u16; 2] {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::profile::tuning::TuningCell;
+    use crate::profile::tuning::{Tuning, TuningCell};
     use crate::tunnel::message::Transport;
 
     pub fn switch_dev(dev: u8, product_id: u16, name: &str) -> DevConnected {
@@ -732,7 +742,13 @@ mod tests {
         )
         .unwrap();
         let pair = converter.pair().unwrap();
-        let joined = pair.join_as(&right, Role::Right, tx, false);
+        let own = TuningCell::default();
+        own.set(Tuning {
+            deadzone: 7,
+            ..Tuning::default()
+        });
+        let joined = pair.join_as(&right, Role::Right, tx, false, own);
+        assert_eq!(joined.tuning().deadzone, 7, "the right half's");
         assert!(pair.is_xbox360());
         assert_eq!(joined.family(), "Xbox 360 controller, from Joy-Con");
         assert_eq!(pro::IN_ENDPOINT, crate::xbox360::IN_ENDPOINT);

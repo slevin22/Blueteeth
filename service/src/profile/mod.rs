@@ -176,7 +176,7 @@ impl Converter {
         let layout = match self {
             _ if self.presents_xbox360() => {
                 if let Some(state) = xbox360::State::parse(report) {
-                    *report = tuning.buttons.state(&state).report().to_vec();
+                    *report = self.remapped(&state, tuning).report().to_vec();
                 }
                 return;
             }
@@ -186,6 +186,30 @@ impl Converter {
         };
         if let Some(state) = self.controls(report) {
             tuning.buttons.playstation(report, layout, &state);
+        }
+    }
+
+    /// `state` ([`Self::controls`]) with each button doing what `tuning`
+    /// says. A profile goes by where a button is, so a Nintendo controller's
+    /// face buttons that go by label are put back in their places for it.
+    #[must_use]
+    pub fn remapped(&self, state: &xbox360::State, tuning: &Tuning) -> xbox360::State {
+        let nintendo = matches!(self, Self::Switch(_) | Self::Wii(_));
+        if !(nintendo && tuning.by_label && self.presents_xbox360()) {
+            return tuning.buttons.state(state);
+        }
+        let swapped = |state: &xbox360::State| xbox360::State {
+            buttons: tuning::swap_face_buttons(state.buttons),
+            ..*state
+        };
+        swapped(&tuning.buttons.state(&swapped(state)))
+    }
+
+    /// The tuning it goes by, if that isn't its own: a Joy-Con pair has one.
+    pub fn shared_tuning(&self) -> Option<Tuning> {
+        match self {
+            Self::Switch(c) => Some(c.tuning()),
+            _ => None,
         }
     }
 
@@ -731,6 +755,20 @@ mod tests {
         });
         assert_eq!(by_label.buttons, xbox360::button::A, "A is A");
         assert_eq!(by_label.left_x, 0, "inside the dead zone");
+        // A profile goes by where the button is, by label or not: B, the
+        // right one, does nothing.
+        let none = [("B".to_owned(), remap::NOTHING.to_owned())].into();
+        for by_label in [false, true] {
+            let tuning = Tuning {
+                by_label,
+                buttons: remap::ButtonMap::new(&none),
+                ..Tuning::default()
+            };
+            let (_, mut out) = presented.converter.input(report.clone(), tuning).unwrap();
+            presented.converter.remap(&mut out, &tuning);
+            let state = xbox360::State::parse(&out).unwrap();
+            assert_eq!(state.buttons, 0, "by label: {by_label}");
+        }
         // Nothing to read in a passed-through device.
         let keyboard = dev(0x046D, 0xB35B, "Keyboard", &KEYBOARD);
         let mut through = presented_passthrough(&keyboard);

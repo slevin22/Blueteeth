@@ -36,6 +36,8 @@ const ASLEEP_AFTER: Duration = Duration::from_secs(10);
 const OFF_AFTER: Duration = Duration::from_secs(30);
 /// Minutes caught up with after a pause, for set times.
 const CATCH_UP: u16 = 5;
+/// A clock set back by up to this many minutes doesn't bring set times again.
+const SET_BACK: u16 = 60;
 /// The most parts of each sort in one automation.
 const MAX_PARTS: usize = 8;
 /// The most devices or rules one part names.
@@ -264,6 +266,10 @@ pub struct Programs {
     pub running: BTreeSet<String>,
     /// Those in full screen.
     pub full_screen: BTreeSet<String>,
+    /// Those looked for; `None` from a tray that doesn't say.
+    pub looked_for: Option<BTreeSet<String>>,
+    /// Whether full screen was looked for; `None` the same.
+    pub looked_full: Option<bool>,
 }
 
 /// A PC of the cluster now.
@@ -391,7 +397,7 @@ pub enum Do {
     },
     /// A notification.
     Notify {
-        /// The PC, by id.
+        /// The PC, by id; `None`: every one.
         pc: Option<String>,
         /// What it says.
         text: String,
@@ -455,6 +461,12 @@ fn on_off(on: bool) -> &'static str {
     }
 }
 
+/// Whether `program` is among `all`, whichever way it's named.
+fn among(all: &BTreeSet<String>, program: &str) -> bool {
+    all.iter()
+        .any(|p| same_program(p, program) || same_program(program, p))
+}
+
 fn any_program<'a>(wanted: &str, mut all: impl Iterator<Item = &'a String>) -> bool {
     all.any(|p| wanted.is_empty() || same_program(wanted, p))
 }
@@ -496,7 +508,52 @@ pub fn program_name(file: &str) -> String {
     })
 }
 
+impl Programs {
+    /// Whether it would have said that `program` runs.
+    fn looked_for(&self, program: &str) -> bool {
+        self.looked_for.as_ref().is_none_or(|l| among(l, program))
+    }
+
+    /// What started, ended or went full screen between `before` and this. A
+    /// program that's only looked for from now on, or no longer, did neither.
+    fn news(&self, before: &Self) -> Vec<(&'static str, String)> {
+        let more = |now: &BTreeSet<String>, then: &BTreeSet<String>| -> Vec<String> {
+            now.iter().filter(|p| !among(then, p)).cloned().collect()
+        };
+        let mut started = more(&self.running, &before.running);
+        started.retain(|p| before.looked_for(p));
+        let mut ended = more(&before.running, &self.running);
+        ended.retain(|p| self.looked_for(p));
+        let mut full = more(&self.full_screen, &before.full_screen);
+        full.retain(|_| before.looked_full != Some(false));
+        let all = [
+            ("program_starts", started),
+            ("program_ends", ended),
+            ("full_screen", full),
+        ];
+        all.into_iter()
+            .flat_map(|(kind, programs)| programs.into_iter().map(move |p| (kind, p)))
+            .collect()
+    }
+}
+
 impl World {
+    /// Whether the device at `address` is still where an automation set it to
+    /// play (`before`), or where that PC left it when it was set to play no
+    /// devices. Else it was moved by hand since.
+    #[must_use]
+    pub fn still_moved(&self, address: &str, before: &PlayedBefore) -> bool {
+        let Some(device) = self.devices.get(address) else {
+            return true; // it can't be told
+        };
+        let left = || {
+            let away = self.away.get(&before.to);
+            away.is_some_and(|d| d.contains(address))
+                || self.pcs.get(&before.to).is_none_or(|p| !p.plays)
+        };
+        device.set_to == before.to || (device.set_to == crate::computers::DEFAULT && left())
+    }
+
     fn device_name(&self, address: &str) -> String {
         self.devices
             .get(address)
@@ -731,16 +788,11 @@ impl Tracker {
             // What ran when it was first heard didn't start now.
             let before = seen.programs.replace(programs.clone());
             let before = before.as_ref().unwrap_or(&programs);
-            for (kind, more, less) in [
-                ("program_starts", &programs.running, &before.running),
-                ("program_ends", &before.running, &programs.running),
-                ("full_screen", &programs.full_screen, &before.full_screen),
-            ] {
-                events.extend(more.difference(less).map(|p| Event {
-                    program: Some(p.clone()),
-                    ..event(kind)
-                }));
-            }
+            let news = programs.news(before).into_iter();
+            events.extend(news.map(|(kind, program)| Event {
+                program: Some(program),
+                ..event(kind)
+            }));
             if off {
                 seen.programs = None;
             }
@@ -749,9 +801,13 @@ impl Tracker {
 
     fn time(&mut self, world: &World, events: &mut Vec<Event>) {
         let Some((now, _)) = world.time else { return };
-        let Some(last) = self.minute.replace(now) else {
+        let last = *self.minute.get_or_insert(now);
+        // Set back, by a little or for the end of summer time: those minutes
+        // have been.
+        if (1..=SET_BACK).contains(&((last + 1440 - now) % 1440)) {
             return;
-        };
+        }
+        self.minute = Some(now);
         let passed = (now + 1440 - last) % 1440;
         // After a sleep or a change of the clock, what was missed stays so.
         for back in (0..passed.min(CATCH_UP)).rev() {
@@ -779,8 +835,8 @@ impl Tracker {
             seen.programs.as_ref().filter(|_| lately)
         };
         match active.kind.as_str() {
-            "program_starts" => programs().is_some_and(|p| p.running.contains(&active.program)),
-            "full_screen" => programs().is_some_and(|p| p.full_screen.contains(&active.program)),
+            "program_starts" => programs().is_some_and(|p| among(&p.running, &active.program)),
+            "full_screen" => programs().is_some_and(|p| among(&p.full_screen, &active.program)),
             "room_first" => self.occupied.contains(&active.room),
             _ => false,
         }
@@ -943,6 +999,8 @@ impl Part {
             if found.is_none() {
                 skip(if self.pc.starts_with(ROOM) {
                     "The room has no PC".to_owned()
+                } else if self.pc == HERE {
+                    "It didn't happen on a PC".to_owned()
                 } else {
                     "There's no such PC".to_owned()
                 });
@@ -1027,7 +1085,8 @@ impl Part {
                 let pc = if self.pc.is_empty() {
                     None
                 } else {
-                    world.pc(&self.pc, event)
+                    let Some(pc) = pc() else { return };
+                    Some(pc)
                 };
                 out.push(Do::Notify {
                     pc,
@@ -1203,7 +1262,10 @@ impl Active {
     #[must_use]
     pub fn put_back(&self, id: &str, world: &World) -> Vec<Do> {
         let mut out = Vec::new();
-        let moved = world.before.iter().filter(|(_, b)| b.by == id);
+        let moved = world
+            .before
+            .iter()
+            .filter(|(a, b)| b.by == id && !world.by_hand.contains(*a) && world.still_moved(a, b));
         let devices: Vec<String> = moved.map(|(a, _)| a.clone()).collect();
         if !devices.is_empty() {
             out.push(Do::SendBack { devices });
@@ -1268,8 +1330,18 @@ impl Automation {
     #[must_use]
     pub fn plan(&self, event: &Event, world: &World) -> (Vec<Do>, Vec<String>) {
         let (mut out, mut why_not) = (Vec::new(), Vec::new());
+        // A PC that plays devices again can have some played on it next.
+        let mut then: Option<World> = None;
         for action in &self.actions {
-            action.plan(event, world, &mut out, &mut why_not);
+            let before = out.len();
+            let now = then.as_ref().unwrap_or(world);
+            action.plan(event, now, &mut out, &mut why_not);
+            if let Some(Do::Plays { pc, on }) = out.get(before) {
+                let next = then.get_or_insert_with(|| world.clone());
+                if let Some(pc) = next.pcs.get_mut(pc) {
+                    pc.plays = *on;
+                }
+            }
         }
         (out, why_not)
     }
@@ -1661,6 +1733,54 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_ran_before_it_was_looked_for_didnt_start() {
+        let (mut world, mut tracker) = (world(), Tracker::default());
+        let now = Instant::now();
+        let mut said = |running: &[&str], looked_for: &[&str], full: bool| {
+            let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            world.pcs.get_mut(TV).unwrap().programs = Some(Programs {
+                running: set(running),
+                full_screen: BTreeSet::from(["video.exe".to_owned()]),
+                looked_for: Some(set(looked_for)),
+                looked_full: Some(full),
+            });
+            let events = tracker.look(&world, now);
+            events.iter().map(|e| e.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(said(&[], &["other.exe"], false), [""; 0]);
+        let both = ["other.exe", "game.exe"];
+        assert_eq!(said(&["game.exe"], &both, true), [""; 0]);
+        assert_eq!(said(&[], &both, true), ["program_ends"]);
+        assert_eq!(said(&["game.exe"], &both, true), ["program_starts"]);
+        let again = ["other.exe", "game.exe", "game"];
+        assert_eq!(said(&["game.exe", "game"], &again, true), [""; 0]);
+        assert_eq!(said(&[], &["other.exe"], true), [""; 0], "not looked for");
+    }
+
+    #[test]
+    fn a_pc_that_plays_again_can_have_devices_played_on_it_next() {
+        let mut world = world();
+        world.pcs.get_mut(TV).unwrap().plays = false;
+        let mut automation = follow_the_game();
+        automation.actions[0].pc = TV.into();
+        let event = Event {
+            kind: "program_starts",
+            pc: Some(DESK.into()),
+            ..Event::default()
+        };
+        assert_eq!(automation.plan(&event, &world).0, []);
+        let on = Part {
+            pc: TV.into(),
+            value: "on".into(),
+            ..part("plays")
+        };
+        automation.actions.insert(0, on);
+        let (plan, why_not) = automation.plan(&event, &world);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(why_not, [""; 0]);
+    }
+
+    #[test]
     fn a_kind_of_device_goes_to_sleep() {
         let mut world = world();
         world.devices.get_mut(PAD).unwrap().connected = false;
@@ -1815,6 +1935,11 @@ mod tests {
         assert_eq!(at(1438), [0; 0]);
         assert_eq!(at(1), [1439, 0, 1]);
         assert_eq!(at(700).len(), 5, "asleep since: only the last few");
+        assert_eq!(at(699), [0; 0], "set back");
+        assert_eq!(at(700), [0; 0], "it has been");
+        assert_eq!(at(701), [701]);
+        assert_eq!(at(641), [0; 0], "summer time is over");
+        assert_eq!(at(702), [702]);
     }
 
     #[test]

@@ -77,8 +77,10 @@ deb)
         echo "Conflicts: roambt, roamba"
         echo "Provides: roambt, roamba"
         echo "Installed-Size: $(du -sk --exclude=DEBIAN "$pkg" | cut -f1)"
-        echo "Depends: $shlibs, systemd, polkitd | policykit-1, usbip | linux-tools-generic, kmod"
-        echo "Recommends: libnotify-bin, xdg-utils"
+        # The X libraries are loaded by name when the tray starts, which
+        # dpkg-shlibdeps can't see. xprop (x11-utils) is for automations.
+        echo "Depends: $shlibs, systemd, polkitd | policykit-1, usbip | linux-tools-generic, kmod, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0"
+        echo "Recommends: libnotify-bin, xdg-utils, x11-utils"
         echo "Section: utils"
         echo "Priority: optional"
         echo "Description: $summary"

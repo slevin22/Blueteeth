@@ -1,6 +1,6 @@
 # Rooms
 
-Status: designed 2026-12-24 with the owner; being built. Until then a "room" is a node's name.
+Status: built 2026-12-24 (0.9.0). Before that, a "room" was a node's name.
 
 A **room** is a place that holds nodes, PCs (servers and clients) and devices. It has a name of its own.
 

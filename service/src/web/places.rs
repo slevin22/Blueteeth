@@ -51,6 +51,18 @@ fn refused(status: u16, text: impl Into<String>) -> Refused {
     }
 }
 
+/// The room `body` names: `None` for no room.
+///
+/// # Errors
+/// [`Refused`] 400 if it says neither.
+fn room_in(body: &Value) -> Result<Option<&str>, Refused> {
+    match body.get("room") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(room)) => Ok(Some(room)),
+        _ => Err(refused(400, "room must be a room's id, or null")),
+    }
+}
+
 fn unknown() -> Refused {
     refused(404, "There's no such room")
 }
@@ -374,7 +386,7 @@ impl Shared {
             return self.place_node(node, body);
         }
         let server = body["server"].as_str().unwrap_or_default();
-        let room = body["room"].as_str();
+        let room = room_in(body)?;
         let known = server == self.computers().own_id()
             || self
                 .computers()
@@ -401,11 +413,7 @@ impl Shared {
     /// Puts node `serial` in the room `body` says. The cluster shares the
     /// setting, so it doesn't matter which server holds the node.
     fn place_node(&self, serial: &str, body: &Value) -> Result<Value, Refused> {
-        let room = match body.get("room") {
-            Some(Value::Null) => None,
-            Some(Value::String(room)) => Some(room.as_str()),
-            _ => return Err(refused(400, "room must be a room's id, or null")),
-        };
+        let room = room_in(body)?;
         // One held by another server, or known only from the cluster, too.
         let known = plays::list(&self.state_now()["nodes"])
             .iter()

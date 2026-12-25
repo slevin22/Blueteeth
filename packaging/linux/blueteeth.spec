@@ -21,7 +21,15 @@ Requires:       polkit
 Requires:       usbip
 Requires:       kmod
 # libusb, for the software node, is found by rpmbuild.
+# The tray loads these by name when it starts, which rpmbuild can't see.
+Requires:       libX11
+Requires:       libX11-xcb
+Requires:       libXcursor
+Requires:       libXi
+Requires:       libxkbcommon-x11
 Recommends:     libnotify
+# Automations: which programs have a window, and which is in full screen.
+Recommends:     xprop
 Recommends:     xdg-utils
 
 %description

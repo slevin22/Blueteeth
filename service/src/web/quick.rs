@@ -427,10 +427,15 @@ impl Shared {
         let room = self.quick_room(&switch, first.unwrap_or_default(), &state)?;
         let (order, online) = computers(&switch, members, room.as_deref());
         if order.is_empty() {
-            return Err(refused(409, "No PC that plays devices is in that room"));
+            let why = if room.is_some() {
+                "No PC that plays devices is in that room"
+            } else {
+                "No PC plays devices now"
+            };
+            return Err(refused(409, why));
         }
         let to = next_computer(&order, &online, from)
-            .ok_or_else(|| refused(409, "No other computer it goes to is online"))?;
+            .ok_or_else(|| refused(409, "No other PC it goes to is online"))?;
         let here = to == self.computers().own_id();
         let computer = if here { crate::computers::THIS } else { &to };
         let patch = json!({ "computer": computer });

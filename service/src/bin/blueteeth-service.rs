@@ -825,7 +825,13 @@ impl Presenting {
         let mut book = lock_joycons(&options.joycons);
         if let Some(member) = &member {
             if let Some((pair, handle)) = book.plan(member) {
-                let converter = pair.join_as(dev, member.side, outputs.clone(), choices.xbox360);
+                let converter = pair.join_as(
+                    dev,
+                    member.side,
+                    outputs.clone(),
+                    choices.xbox360,
+                    choices.tuning.clone(),
+                );
                 book.add(member.clone(), pair, handle.clone());
                 let partner = book.partner(&dev.address);
                 drop(book);
@@ -2316,10 +2322,10 @@ fn run_session(
             }
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
-                    let tuning = presenting
-                        .announced
-                        .get(&dev)
-                        .map(|(_, choices)| choices.tuning.get())
+                    let announced = presenting.announced.get(&dev);
+                    let tuning = converter
+                        .shared_tuning()
+                        .or_else(|| announced.map(|(_, choices)| choices.tuning.get()))
                         .unwrap_or_default();
                     let mut controls = None;
                     let pressed = quick.watch.raw(dev, &report);
@@ -2365,7 +2371,7 @@ fn run_session(
                             .entry(dev)
                             .or_insert_with(|| Activity::new(now))
                             .input(&controls, now);
-                        let shown = tuning.buttons.state(&controls);
+                        let shown = converter.remapped(&controls, &tuning);
                         model.device_controls(node, dev, shown, changed, now);
                     }
                 }

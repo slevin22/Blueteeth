@@ -21,19 +21,24 @@ or everything in a room.
 - **Wait for**: 30 seconds unless changed.
 - **On time out**: **Do nothing** (the default) or **Do it anyway**. A pop-up that can't be shown, as on a
   server nobody is signed in to, counts as a time-out.
+- What it does is worked out again when it's answered or its time is up: a device moved by hand meanwhile stays.
+  On a time-out its conditions have to hold still; after a Yes they don't.
 
 ## Rules
 
 - **Once:** one server runs the automations for the cluster: the connected one with the lowest id, of those
   that know automations, 0.9.0 and later (`Computers::automation_runner`). Another takes over when it is offline.
 - **No loops:** what an automation changes starts no other automation, and each waits a moment before it can
-  run again. After a node's Bluetooth was turned on or off, that goes for its devices and its room too.
+  run again. After a node's Bluetooth was turned on or off, that goes for its devices and its room too. A PC that
+  was woken sets nothing off by coming on for 5 minutes; what else happens there does.
+- **Only what happens:** a program that ran already when an automation first looked for it didn't start, and a
+  clock set back doesn't bring a set time again.
 - **People win:** a device moved by hand is left alone by automations until it next goes to sleep. What an
   automation moved, on any server, isn't by hand (`played_before` says where it moved it).
 - **Put everything back** goes by what set it off that time: until that program ends, or that room is empty.
   Turning the automation off or removing it puts everything back too. What was changed by hand meanwhile stays.
   A PC that can't be reached, or whose tray icon says nothing, is taken to be as it was for 30 seconds; and
-  nothing is put back in the first 30 seconds after the service starts.
+  in the first 30 seconds after the service starts nothing is put back, and only buttons set anything off.
 - **Send back** goes to where the device was set to play before the last automation that moved it. While one
   that puts everything back is active, that's where it was before that one.
 - **Try it** says what an automation would do, and does nothing. Diagnose lists each run, and why one didn't.
@@ -43,8 +48,8 @@ or everything in a room.
 
 The PC's tray icon looks at the programs, since a service can't see the desktop. It looks every 2 seconds, and
 only while an automation goes by a program or full screen; it tells the service only which of the programs
-asked for run, and which are in full screen. The programs with a window are listed only while you choose one
-in the window.
+asked for run, which are in full screen, and what it looked for. The programs with a window are listed only while
+you choose one in the window.
 
 - **Windows:** its own PowerShell stays open meanwhile (about 100 MB of memory). A window counts as full
   screen when it fills a whole screen exactly, with or without a border; a maximized one doesn't.
@@ -52,7 +57,7 @@ in the window.
   seen for X11 windows, which most games use under Wayland too.
 
 Questions open in a corner without taking the keyboard or the focus from a game, and close when they're
-answered anywhere: in the window too, on any PC or phone signed in. They also close when their time is up or the
+answered anywhere: in the window too, on any PC, or on a phone signed in as an admin. They also close when their time is up or the
 tray icon ends. On Linux they're notifications with buttons, closed with `gdbus` or `busctl`; without either, one
 can stay until it's dismissed. Where `notify-send` is too old for buttons (before 0.8), a plain notification says to
 answer in the Blueteeth window.
@@ -66,6 +71,8 @@ answer in the Blueteeth window.
 - The tray: `tray/src/programs.rs`, and the questions in `tray/src/main.rs`. Its status has `watch`
   (`programs`, `full_screen`, `list`), `asks` and `tells`; it answers with `POST /api/v1/programs` and
   `POST /api/v1/automations/asks/<id>`.
+- Only the PC a device plays on reads its battery. The others go by the level it says, for up to 10 minutes.
+- A notification for one PC fails while that PC is off; it isn't shown on the others.
 - Home Assistant has a **Last automation** sensor, with what it did in the attribute `did`.
 
 ## Limits

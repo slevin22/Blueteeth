@@ -161,7 +161,8 @@ pub struct Pad {
     xbox360: bool,
     /// The host's Xbox 360 rumble as one actuator's HD rumble frame.
     xbox_rumble: [u8; 4],
-    /// Dead zone and rumble strength (the first controller's, for a pair).
+    /// Dead zone, rumble strength and buttons (a pair's right half's, once
+    /// it is there).
     tuning: TuningCell,
     /// Identify is rumbling the controllers.
     identifying: bool,
@@ -221,6 +222,11 @@ impl Pad {
     #[must_use]
     pub fn with_tuning(self, tuning: TuningCell) -> Self {
         Self { tuning, ..self }
+    }
+
+    /// Goes by `tuning` from now on.
+    pub fn set_tuning(&mut self, tuning: TuningCell) {
+        self.tuning = tuning;
     }
 
     /// Its dead zone and rumble strength now.

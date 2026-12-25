@@ -63,7 +63,8 @@ you let go, or after 20 seconds, and the log says that it began. Which keys were
 logged, and nothing but the combination you save is kept. Otherwise only devices with a quick switch are
 watched, for its buttons only.
 
-Anyone who may change devices in the window can do this, including a phone signed in as an Operator.
+Anyone who may change devices in the window can do this, including a phone signed in as an
+Operator. Only setting the buttons takes an admin there, since it listens to what is pressed.
 
 ## How it works
 

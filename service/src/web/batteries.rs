@@ -39,6 +39,10 @@ const NOTE_AGAIN_S: u64 = 5 * 60;
 /// one it doesn't know then is of a forgotten one.
 const ALL_KNOWN: Duration = Duration::from_secs(120);
 
+/// Another server's clock may be ahead by this much (seconds). A level from
+/// further ahead would count as the newest until then.
+const AHEAD_S: u64 = 10;
+
 /// How many devices' levels are kept: those read last.
 const KEPT: usize = 100;
 
@@ -83,6 +87,14 @@ fn note(levels: &mut BTreeMap<String, Level>, address: &str, level: Level) -> bo
         levels.remove(&oldest);
     }
     news
+}
+
+/// `level`, as another server said it at `now`, if it can be placed in time.
+fn theirs(level: Level, now: u64) -> Option<Level> {
+    (level.at <= now + AHEAD_S).then(|| Level {
+        percent: level.percent.min(100),
+        at: level.at.min(now),
+    })
 }
 
 fn seconds(time: SystemTime) -> u64 {
@@ -148,18 +160,16 @@ impl Shared {
                 })
                 .collect()
         };
+        // What is read here is newer than anything they say of it.
+        let here: BTreeSet<String> = read.iter().map(|(address, _)| address.clone()).collect();
         for (_, _, status) in self.computers().remote_status() {
-            let theirs = status["batteries"].as_object().into_iter().flatten();
-            read.extend(theirs.filter_map(|(address, level)| {
+            let said = status["batteries"].as_object().into_iter().flatten();
+            read.extend(said.filter_map(|(address, level)| {
+                if here.contains(address) || !known.contains(address.as_str()) {
+                    return None;
+                }
                 let level: Level = serde_json::from_value(level.clone()).ok()?;
-                // Its clock may be ahead.
-                let level = Level {
-                    percent: level.percent.min(100),
-                    at: level.at.min(at),
-                };
-                known
-                    .contains(address.as_str())
-                    .then(|| (address.clone(), level))
+                Some((address.clone(), theirs(level, at)?))
             }));
         }
         let news = {
@@ -232,6 +242,14 @@ mod tests {
         }
         assert_eq!(levels.len(), KEPT);
         assert!(!levels.contains_key(PAD), "the oldest goes");
+    }
+
+    #[test]
+    fn a_level_from_a_clock_far_ahead_is_left_out() {
+        let level = |percent, at| Level { percent, at };
+        assert_eq!(theirs(level(80, 900), 1000), Some(level(80, 900)));
+        assert_eq!(theirs(level(120, 1005), 1000), Some(level(100, 1000)));
+        assert_eq!(theirs(level(80, 1600), 1000), None);
     }
 
     #[test]
