@@ -2075,9 +2075,12 @@ impl Computers {
     }
 
     /// How long two servers are seen without a link before they are
-    /// introduced again (for tests).
+    /// introduced again (for tests). Counts from now, also for a pair seen
+    /// unlinked before: its next try was set by the wait until then.
     pub fn set_mend_after(&self, after: Duration) {
-        lock(&self.cluster).mend_after = Some(after);
+        let mut cluster = lock(&self.cluster);
+        cluster.mend_after = Some(after);
+        cluster.mending = mend::Mending::default();
     }
 
     /// A node this computer holds reported its slots: what to send it now
