@@ -8,6 +8,7 @@ export const SECTIONS = [
   ['add', 'Add a controller'],
   ['rooms', 'Moving between nodes'],
   ['players', 'Players'],
+  ['buttons', 'Button profiles'],
   ['nodes', 'Nodes'],
   ['computers', 'Other PCs and phones'],
   ['signin', 'Signing in with accounts'],
@@ -126,7 +127,10 @@ function body(id) {
       flow('How Blueteeth works: your controller connects to the nearest node, in its room. The node passes it to this PC by USB cable or Wi-Fi. Blueteeth gives it to the PC, which sees a normal controller.',
         ['Your controller', 'The nearest node, in its room', 'This PC, by USB cable or Wi-Fi', 'Blueteeth', 'The PC sees a normal controller']),
       p('A ', b('node'), ' is a small board that listens for Bluetooth in one room. Your controller connects to the node nearest to it. The node sends everything on to Blueteeth on this PC, and Blueteeth hands it to the PC as if the controller were plugged in, so games need no setup. All nodes use one ', b('shared Bluetooth address'), ', so your controllers see them as one Bluetooth adapter: pair once, play in any room.'),
-      p(go('#/', 'Home'), ' shows each room and the devices connected there now.'),
+      p(go('#/', 'Home'), ' shows each room, and the devices connected there now.'),
+      ul(
+        [b('Rooms'), ': on Home, press ', b('Edit rooms'), ' to add, rename, order or remove rooms, and to put your nodes and PCs in them. You can also drag a node or a PC into another room.'],
+        [b('Choose where a device plays'), ': on Home, click it and pick a PC, or a node to connect through. Or drag it onto one.']),
     ];
     case 'add': return [
       flow('Add a controller: put it in pairing mode. On the Pair page press Start looking, or briefly press a node’s BOOTSEL button. Blueteeth lists what it finds. Pick it and press Pair. It’s paired, and every node knows it.',
@@ -135,6 +139,7 @@ function body(id) {
         ['The ', go('#/pair', 'Pair'), ' page shows how to put common controllers in pairing mode. Many stop after a minute: start again if nothing shows up.'],
         ['Without the window: briefly press the ', b('BOOTSEL'), ' button on a running node. It pairs the first controller, keyboard or mouse in pairing mode, and its light blinks fast meanwhile. Turn this on in ', b('Settings → Pairing'), '.'],
         ['Joy-Con: the two halves play ', b('together'), ' as one controller. To use each ', b('on its own'), ', change it on the device’s page in ', go('#/devices', 'Devices'), '.'],
+        [b('Battery'), ': the list in Devices shows each device’s battery. A dim one is the last level known.'],
         ['To remove a device, open it in Devices and choose ', b('Forget device…'), ' It then needs pairing mode to connect again.'],
         ['Paired, but it won’t connect? Put it in pairing mode and pair it again: the new pairing replaces the old one, and its name, icon and settings stay.']),
     ];
@@ -156,6 +161,15 @@ function body(id) {
         [b('Lights'), ': Switch controllers show the number on their player lights; PlayStation controllers on the light bar. For Xbox-style controllers the PC gives the numbers; Blueteeth keeps the order when it can.'],
         ['Keyboards and mice get no number.']),
     ];
+    case 'buttons': return [
+      p('A button profile changes what a controller’s buttons do: swap two, or turn one off.'),
+      ul(
+        [b('Make one'), ': open ', go('#/buttons', 'Play → Buttons'), ', press ', b('Add a button profile'), ' and choose what each button does.'],
+        [b('Use it'), ': choose it under ', b('Buttons'), ' on a device’s page in ', go('#/devices', 'Devices'), '. ', b('Different on a PC'), ' there sets another one for a certain PC.'],
+        [b('While a game runs'), ': an ', go('#/automations', 'automation'), ' can set a profile, and put the usual one back when the game ends.'],
+        ['Joy-Cons used together go by the right half’s profile. A controller passed through unchanged takes none.'],
+        [b('Nintendo buttons'), ': a Switch or Wii U controller shown as Xbox 360 goes by label, so A stays A. To go by position instead, open ', b('Settings → Controller defaults'), '.']),
+    ];
     case 'nodes': return [
       flow('Set up a new node: hold BOOTSEL and plug it into this PC. On the Firmware page press Flash Blueteeth. It restarts in about 20 seconds. It gets the shared Bluetooth address and every pairing. Then name it and choose its room on the Nodes page.',
         ['Hold BOOTSEL and plug it into this PC', 'Firmware page: Flash Blueteeth', 'It restarts (about 20 seconds)', 'It gets the shared Bluetooth address and every pairing', 'Name it and choose its room on the Nodes page']),
@@ -166,15 +180,15 @@ function body(id) {
         [b('Wi-Fi'), ': turn on ', b('Allow nodes over Wi-Fi'), ' under ', go('#/network', 'Network → Servers'), '. Then, with the node plugged in, enter your Wi-Fi on its page in ', go('#/nodes', 'Nodes'), '. Unplug it and power it from any USB charger.'],
         [b('Its own page'), ': a node on Wi-Fi shows a small read-only page at its address (the link is on its Nodes page; ', b('Status page'), ' turns it off). With no working Wi-Fi, hold its BOOTSEL button 5 seconds: it opens the network ', b('Blueteeth-setup-<last 4 of its serial>'), ' for 10 minutes, where a phone can enter your Wi-Fi. That network is open, so setting up over USB is safer.'],
         [b('Updates'), ': the Firmware page shows each node’s version and an ', b('Update'), ' button. Updates are signed by this PC, and nodes take no others. Updating over USB is safest.'],
-        [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b("Offline: can't reach it over Wi-Fi"), ': check it has power and your Wi-Fi works. On the Nodes page, an offline node also says when, by which server and where (its Wi-Fi address, or its USB port) it was last connected.']),
+        [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: can’t reach it over Wi-Fi'), ': check it has power and your Wi-Fi works. On the Nodes page, an offline node also says when, by which server and where (its Wi-Fi address, or its USB port) it was last connected.']),
     ];
     case 'computers': return [
       ul(
-        [b('Play on another PC'), ': run Blueteeth there too and make the two PCs one cluster. On this PC, open ', b('Network → Servers → Add a server'), ' to show a code. On the other PC, choose ', b('Network → Servers → Join a cluster'), ' and type the code and this PC\u2019s address. Every server then shares settings and pairings. Pick where each device plays with ', b('Plays on'), ' in Devices. To take one over quickly, right-click the Blueteeth tray icon on the PC you\u2019re at: ', b('Devices'), ', the device, ', b('Steal device'), '. Servers and nodes can be changed later from any server: ', b('Network → Servers → ⋯ → Rename'), ' gives a server a name (its host name still finds it), and a node\u2019s page has ', b('Remove node'), ', which takes it off every server; plug it into a PC by USB once to use it again.'],
+        [b('Play on another PC'), ': run Blueteeth there too and make the two PCs one cluster. On this PC, open ', b('Network → Servers → Add a server'), ' to show a code. On the other PC, choose ', b('Network → Servers → Join a cluster'), ' and type the code and this PC\u2019s name or address. Every server then shares settings and pairings. Pick where each device plays with ', b('Plays on'), ' in Devices. To take one over quickly, right-click the Blueteeth tray icon on the PC you\u2019re at: ', b('Devices'), ', the device, ', b('Steal device'), '. Servers and nodes can be changed later from any server: ', b('Network → Servers → ⋯ → Rename…'), ' gives a server a name (its host name still finds it), and a node\u2019s page has ', b('Remove node…'), ', which takes it off every server; plug it into a PC by USB once to use it again.'],
         [b('Quick switching'), ': move a device, or a keyboard and mouse together, to your next PC with a button. Open ', go('#/quick', 'Play → Quick switches'), ', press ', b('Add a quick switch'), ', choose the device and press ', b('Set the buttons'), '. With ', b('Any of a kind'), ', the same buttons work on every controller, or on those of one console, model or maker, and each moves itself. The buttons still reach the PC, so pick ones that do nothing there, or a hold.'],
         [b('Automations'), ': on ', go('#/automations', 'Play → Automations'), ', choose when something happens, only if what, and what to do: when a game starts, take your controllers to it; when you carry one to another room, play it on the PC there. ', b('Ask first'), ' shows a pop-up before anything is done, and ', b('Try it'), ' says what would happen without doing it. ', go('#/diagnose', 'Diagnose'), ' lists what ran, and why something didn’t.'],
         [b('A server nobody sits at'), ': ', b('Network → Servers → ⋯ → Play no devices'), ' keeps devices from playing on it, and quick switches skip it. Its nodes work as usual.'],
-        [b('Upgrade Blueteeth'), ': open ', go('#/settings', 'Settings → General'), ' and press ', b('Check now and upgrade'), ', or ', b('Check now and upgrade all servers'), ' to do the whole cluster, its clients too: the other servers one at a time, then the clients, and this server last. Controllers drop for a moment while a server restarts. It stops at the first that fails, and names any it skipped because they were offline or too old. A client has no such button of its own.'],
+        [b('Upgrade Blueteeth'), ': open ', go('#/settings', 'Settings → General'), ' and press ', b('Check now and upgrade…'), ', or ', b('Check now and upgrade all servers…'), ' to do the whole cluster, its clients too: the other servers one at a time, then the clients, and this server last. Controllers drop for a moment while a server restarts. It stops at the first that fails, and names any it skipped because they were offline or too old. A client has no such button of its own.'],
         [b('Upgrade several PCs by hand'), ': pause one first, under ', b('Network → Servers → ⋯ → Pause'), '. It then shares nothing with the others until you resume it, so different versions don’t mix.'],
         [b('Use a phone or tablet'), ': turn on ', b('Open this window from phones and tablets'), ' under ', go('#/phones', 'Network → Phones'), '. Open the address it shows on the phone. The first time, the browser warns: check the fingerprint matches the one on this PC, then go on. Press ', b('Show a sign-in code'), ' here and type the 6-digit code on the phone. It stays signed in for 30 days. A PC’s browser signs in the same way, and any browser signed in as an admin can show a code for the next one.'],
         [b('A server without a screen'), ': on Linux, run ', b('blueteeth-setup join'), ' with the code and this PC\u2019s name in its terminal. ', b('blueteeth-setup'), ' alone lists what else it does.'],
@@ -209,8 +223,8 @@ function body(id) {
         'Devices → the device → Diagnose, then the Log'),
       ul(
         [b('Diagnose'), ', on a device’s page in Devices, shows what Blueteeth knows about it and what the PC gets from it.'],
-        ['The ', go('#/test', 'Test'), ' page shows any connected controller\u2019s buttons and sticks, whichever PC it plays on, with its node, connection and signal.'],
-        ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics…'), ' there writes a text file to send with a bug report.'],
+        ['The ', go('#/test', 'Test'), ' page shows any connected controller, keyboard or mouse, whichever PC it plays on: its buttons or keys, sticks, movement and touchpad, with its node, connection and signal.'],
+        ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics'), ' there writes a text file to send with a bug report.'],
         ['If Home says ', b('driver not found'), ': Blueteeth needs it to hand controllers to the PC. On Windows, install usbip-win2, then restart the PC. On Linux, install the ', b('usbip'), ' package (', b('linux-tools-generic'), ' on Ubuntu).']),
     ];
     default: return [];

@@ -1,7 +1,7 @@
 // Play → Buttons (docs/button-profiles.md): what each button of a controller does. A profile is a list of changes; a
 // device takes one on its own page, and a different one per PC. Automations can set one while a game runs.
 import { store, emit, saveButtons, removeButtons } from '../api.js';
-import { h, savedBadge, devLabel, visibleDevices, notice } from '../dom.js';
+import { h, savedBadge, saveFailed, devLabel, visibleDevices, notice } from '../dom.js';
 
 const MAX = 64;
 // The buttons by position, with what they are on the other controllers.
@@ -33,9 +33,11 @@ const edit = (p) => { store.ui.buttons = p ? { id: p.id, name: p.name, buttons: 
 const close = () => { store.ui.buttons = null; emit(); };
 
 async function save(f) {
-  f.error = f.name.trim() ? null : 'Give it a name.';
+  const name = f.name.trim();
+  const taken = profiles(store.state).some((p) => p.id !== f.id && p.name.toLowerCase() === name.toLowerCase());
+  f.error = !name ? 'Give it a name.' : taken ? 'Another button profile has that name.' : null;
   if (f.error) { emit(); return; }
-  if (await saveButtons(f.id, { name: f.name.trim(), buttons: f.buttons })) close();
+  if (await saveButtons(f.id, { name, buttons: f.buttons })) close();
 }
 
 function form(f) {
@@ -58,7 +60,7 @@ function form(f) {
         BUTTONS.filter(([b]) => b !== id).map(([b, l]) => h('option', { value: b, selected: f.buttons[id] === b }, l)),
         h('option', { value: 'none', selected: f.buttons[id] === 'none' }, 'Nothing'))))),
     lost.length ? notice('No button does ' + lost.join(', ') + ' any more.', 'info') : null,
-    f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : null,
+    f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : saveFailed(store, 'buttons'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
       h('button', { type: 'button', class: 'act', onclick: close }, 'Cancel')));
@@ -74,7 +76,7 @@ function card(st, p) {
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + p.name + '?' },
         h('span', null, h('b', null, 'Remove ' + p.name + '? '), used.length ? 'The buttons of devices that use it do their own work again.' : 'No device uses it.'),
         h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmButtons = null; removeButtons(p.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmButtons = null; emit(); } }, 'Keep'))
+        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmButtons = null; emit(); } }, 'Cancel'))
       : h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + p.name, onclick: () => edit(p) }, 'Change'),
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + p.name, onclick: () => { store.ui.confirmButtons = p.id; emit(); } }, 'Remove…')));
@@ -85,7 +87,7 @@ export default function buttons({ chip }) {
   const all = profiles(st);
   const f = store.ui.buttons;
   return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'bp-h' },
-    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'bp-h', class: 'h1' }, 'Button profiles'), chip(), h('span', { class: 'push' }, savedBadge(store, 'buttons'))),
+    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'bp-h', class: 'h1' }, 'Button profiles'), chip(), h('span', { class: 'push' }, f && store.saved.buttons?.state === 'error' ? null : savedBadge(store, 'buttons'))),
     h('p', { class: 'nomar' }, 'What a controller’s buttons do. Make a profile here, then choose it on a device’s page, for every PC or a certain one. Automations can set one while a game runs. Not for controllers passed through unchanged.'),
     all.length ? h('ul', { class: 'qslist' }, all.map((p) => card(st, p))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No button profiles yet.'),
     f ? form(f) : h('div', null, h('button', { type: 'button', class: 'pri', disabled: all.length >= MAX, onclick: () => edit(null) }, 'Add a button profile'))));

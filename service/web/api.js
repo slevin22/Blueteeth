@@ -8,7 +8,7 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: 'all', pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null, serialAsk: null, portErr: {} },
+  ui: { slot: 1, devFilter: 'all', node: null, pairNode: null, pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null, serialAsk: null, portErr: {} },
   demo: false,
   live: false,        // event stream connected
   offlineSince: null, // when the event stream dropped (null: up, or not started yet)
@@ -36,6 +36,13 @@ export function emit() {
 export const LAN = location.protocol === 'https:';
 const CREDENTIALS = LAN ? 'same-origin' : 'omit';
 export const ONLY_HERE = 'Only on this PC';
+// What a browser signed in over the network may do (service: web/lan.rs role_allows): 'admin', 'operator' or
+// 'read_only'; null on the PC itself, which may do everything.
+export const role = () => store.state?.lan?.role || null;
+export const isAdmin = () => !role() || role() === 'admin';
+// Nothing here can be changed: on a client's own window, or signed in as read-only.
+export const looksOnly = () => store.state?.service?.role === 'client' || role() === 'read_only';
+export const ONLY_ADMIN = 'Only an admin can change this';
 
 // ---------- the window token ----------
 // The tray opens this page as /#t=<token> (then &r=<route>, such as /add). The token is never in a cookie (cookies
@@ -255,7 +262,8 @@ let retryTimer = null;
 let retries = 0;
 
 function setOffline(up) {
-  if (up && store.offlineSince) reloadLog();
+  // The settings aren't in the live state: they may have changed meanwhile.
+  if (up && store.offlineSince) { reloadLog(); refreshSettings(); }
   store.live = up;
   if (up) store.offlineSince = null;
   else if (!store.offlineSince) store.offlineSince = Date.now();
@@ -306,8 +314,18 @@ export function retryNow() {
 export async function refreshState() {
   try { store.state = await backend.get('/state'); emit(); } catch (e) { /* the next event will fix it */ }
 }
+let settingsEdits = 0; // goes up as an edit of the settings starts and ends
+let settingsPending = 0;
 export async function refreshSettings() {
-  try { store.settings = await backend.get('/settings'); applyTheme(store.settings.general?.theme); emit(); } catch (e) { /* keep old */ }
+  const seen = settingsEdits;
+  try {
+    const got = await backend.get('/settings');
+    // Changed here meanwhile: what was read may be from before that, and the edit's own answer is newer.
+    if (settingsPending || seen !== settingsEdits) return;
+    store.settings = got;
+    applyTheme(got.general?.theme);
+    emit();
+  } catch (e) { /* keep old */ }
 }
 
 function setSaved(key, v) {
@@ -317,6 +335,16 @@ function setSaved(key, v) {
 }
 
 // ---------- edits ----------
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+// Takes back a refused edit: only what it changed, so another edit made meanwhile stays.
+function restore(now, before, changed) {
+  for (const [k, v] of Object.entries(changed)) {
+    if (isObject(v) && isObject(before?.[k]) && isObject(now[k])) restore(now[k], before[k], v);
+    else if (before && k in before) now[k] = before[k];
+    else delete now[k];
+  }
+}
+
 export async function patchDevice(address, partial) {
   const d = store.state.devices.find((x) => x.address === address);
   if (!d) return;
@@ -329,11 +357,14 @@ export async function patchDevice(address, partial) {
   setSaved(key, { state: 'saving' });
   try {
     const r = await backend.send('PATCH', '/devices/' + address, partial);
-    const i = store.state.devices.findIndex((x) => x.address === address);
-    if (i >= 0 && r.device) store.state.devices[i] = r.device;
+    const cur = store.state.devices.find((x) => x.address === address);
+    // Only its settings: the answer leaves out what the state adds to a device, such as its name for the window. While
+    // another edit is on its way, the answer doesn't have that one yet; the state read at the end has both.
+    if (cur && r.device?.settings && pending === 1) cur.settings = r.device.settings;
     setSaved(key, { state: 'saved', applies: r.applies });
   } catch (e) {
-    d.settings = before;
+    const cur = store.state.devices.find((x) => x.address === address);
+    if (cur) restore(cur.settings, before, partial);
     if (e.status === 401) store.unauthorized = true;
     setSaved(key, { state: 'error', msg: e.message });
   } finally {
@@ -354,19 +385,24 @@ export async function patchSettings(partial, key = 'settings') {
   merge(store.settings, partial);
   if (partial.general && partial.general.theme) applyTheme(partial.general.theme);
   pending++;
+  settingsPending++;
+  settingsEdits++;
   setSaved(key, { state: 'saving' });
   try {
     const r = await backend.send('PATCH', '/settings', partial);
-    if (r.settings) store.settings = r.settings;
+    // While another edit is on its way, this answer doesn't have it yet; that one's answer has both.
+    if (r.settings && settingsPending === 1) store.settings = r.settings;
     applyTheme(store.settings.general?.theme);
     setSaved(key, { state: 'saved', applies: r.applies });
   } catch (e) {
-    store.settings = before;
-    applyTheme(before.general?.theme);
+    restore(store.settings, before, partial);
+    applyTheme(store.settings.general?.theme);
     if (e.status === 401) store.unauthorized = true;
     setSaved(key, { state: 'error', msg: e.message });
   } finally {
     pending--;
+    settingsPending--;
+    settingsEdits++;
     if (pending === 0 && partial.players) await refreshState();
     emit();
   }
@@ -788,6 +824,8 @@ export async function clearScan() {
 
 // node: null for the node that hears it best.
 export async function pairDevice(address, node) {
+  if (store.ui.pairBusy) return false;
+  store.ui.pairBusy = address;
   store.ui.pairError = null;
   store.ui.pairPasskey = '';
   emit();
@@ -797,8 +835,10 @@ export async function pairDevice(address, node) {
     return true;
   } catch (e) {
     store.ui.pairError = failed(e);
-    emit();
     return false;
+  } finally {
+    store.ui.pairBusy = null;
+    emit();
   }
 }
 

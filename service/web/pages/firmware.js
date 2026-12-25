@@ -1,6 +1,6 @@
 import { store, emit, flashBoard, flashSerial, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, nodeName, realNodes } from '../dom.js';
-import { newestFirmware, isOlder, updateInfo, updateButton, updateAsk, availFor, boardUpdates } from './nodes.js';
+import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, availFor, boardUpdates } from './nodes.js';
 import { offlineText, isSoftware } from '../wifi.js';
 
 const STEPS = [
@@ -109,10 +109,12 @@ function serialProgress(st, job) {
   return h('ol', { class: 'flsteps', 'aria-label': 'Flashing progress' }, SERIAL_STEPS.map(([k, t, sub], i) => {
     const done = i < at || job.state === 'done';
     const cur = i === at && job.state !== 'done';
-    const title = k === 'writing' && job.version ? t + ' ' + job.version + (cur ? ' (' + pct + ' %)' : '') : k === 'done' && job.serial ? 'Done: ' + nodeName(st, job.serial) + ' is a Blueteeth node' : t;
+    const title = k === 'writing' && job.version ? t + ' ' + job.version : k === 'done' && job.serial ? 'Done: ' + nodeName(st, job.serial) + ' is a Blueteeth node' : t;
     return h('li', { class: 'flstep' + (cur ? ' cur' : done ? ' did' : ''), 'aria-current': cur ? 'step' : null },
       h('span', { class: 'sn' + (done ? ' done' : '') }, done ? checkIcon() : i + 1),
-      h('span', null, h('span', { class: 'block' }, title + (cur ? '…' : '')),
+      h('span', null, h('span', { class: 'block' }, title + (cur ? '…' : ''),
+        // Not read out each time it changes: the bar below says it when asked.
+        cur && k === 'writing' ? h('span', { 'aria-hidden': 'true' }, ' ' + pct + ' %') : null),
         cur && k === 'writing' ? h('span', { class: 'bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'Written' }, h('span', { class: 'fill', style: { width: pct + '%' } })) : null,
         cur && sub ? h('span', { class: 'block sm muted' }, sub) : null));
   }));
@@ -159,11 +161,11 @@ function serialArea(st) {
       out.push(h('div', { class: 'confirm topgap12', role: 'alertdialog', 'aria-label': title, 'aria-describedby': 'ser-why-' + p.port },
         h('span', { id: 'ser-why-' + p.port }, h('b', null, title + ' '), why),
         h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.serialAsk = null; flashSerial(p.port, as, p.node); } }, p.node ? 'Reflash it' : 'Replace it and flash'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.serialAsk = null; emit(); } }, 'Not now')));
+        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.serialAsk = null; emit(); } }, 'Cancel')));
       continue;
     }
     out.push(h('button', { type: 'button', class: (p.node ? 'act' : 'pri') + ' topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { store.ui.serialAsk = { port: p.port, node: p.node || null }; emit(); } },
-      busy && local?.port === p.port ? 'Starting…' : p.node ? 'Reflash ' + who : 'Flash Blueteeth onto ' + p.port));
+      busy && local?.port === p.port ? 'Starting…' : p.node ? 'Reflash ' + who + '…' : 'Flash Blueteeth onto ' + p.port + '…'));
   }
   if (!ports.length && !busy) out.push(h('span', { class: 'block sm muted topgap12' }, 'Waiting for an ESP32 board on a USB-serial port…'));
   if (LAN) out.push(h('span', { class: 'block sm muted' }, ONLY_HERE + ': flash a board from Blueteeth on the PC it is plugged into.'));
@@ -234,7 +236,7 @@ export default function firmware({ chip }) {
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
           h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
-          u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, u.text) : null),
+          u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, updateText(u)) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
           : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
         ask);

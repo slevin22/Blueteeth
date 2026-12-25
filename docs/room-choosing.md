@@ -127,7 +127,7 @@ can choose which devices move.
   Pointer → mouse; else other. A device not yet classified (its descriptor not read) is
   never moved. The node does it in `firmware/src/hid_kind.c` (pure, host-tested), the service
   in `service/src/hid_kind.rs` with the same rules, both tested against
-  `protocol/hid-kind-vectors.txt`. The device's page shows "Type: Controller".
+  `protocol/hid-kind-vectors.txt`.
 - **Each device.** A device's page has "Move mid-session: Default · Always · Never",
   saved in the service's device settings (`handoff`, left out when Default). Default follows
   its type's switch; Always moves it even if its type doesn't; Never keeps it. The main

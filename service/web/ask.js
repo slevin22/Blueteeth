@@ -3,7 +3,7 @@
 // every page shows it with Allow and Refuse. Allow pairs it through that node
 // and opens the Pair page, which shows the pairing (and any passkey);
 // Refuse, or no answer within the node's 20 s, turns it away.
-import { store, emit, pairDevice, pairInput, answerAutomation } from './api.js';
+import { store, emit, pairDevice, pairInput, answerAutomation, role, isAdmin } from './api.js';
 import { h, nodeName, triIcon } from './dom.js';
 
 const KIND = { gamepad: 'controller', keyboard: 'keyboard', mouse: 'mouse', audio: 'audio device', other: 'device' };
@@ -42,8 +42,7 @@ export function automationAsk() {
   const busy = store.ui.autoBusy === a.id;
   const failed = store.ui.autoError?.id === a.id ? store.ui.autoError.text : null;
   // Over the network, only an admin's answer is taken. On the PC itself there's no role.
-  const role = st.lan?.role;
-  const mayAnswer = !role || role === 'admin';
+  const mayAnswer = isAdmin();
   return h('div', { class: 'notice ask info', 'data-key': 'auto-ask-' + a.id },
     h('span', { class: 'askbody' }, h('span', { role: 'alert' }, h('b', null, a.title + '? '), a.text),
       h('span', { class: 'muted' }, ' ' + a.left_s + ' s left, then ' + (a.does_it ? 'it’s done anyway' : 'nothing happens') + '.' + (pc && !pc.this ? ' Also asked on ' + pc.name + '.' : '')),
@@ -81,5 +80,6 @@ export function askBanner() {
         taken ? h('b', { class: 'block clash' }, triIcon(14), ' A device you’ve paired already uses this name — make sure it’s yours.') : null),
       h('span', { class: 'muted' }, ' ' + a.seconds_left + ' s left' + (asks.length > 1 ? ' · ' + (asks.length - 1) + ' more waiting' : '')),
       store.ui.askError ? h('span', { class: 'sm block bad', role: 'alert' }, store.ui.askError) : null),
-    h('span', { class: 'askbtns' }, careful ? [refuse, allow] : [allow, refuse]));
+    role() === 'read_only' ? h('span', { class: 'sm muted' }, 'An operator or an admin can answer this.')
+      : h('span', { class: 'askbtns' }, careful ? [refuse, allow] : [allow, refuse]));
 }

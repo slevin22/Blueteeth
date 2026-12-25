@@ -851,7 +851,7 @@ export function createBackend() {
           const setting = state.devices.find((x) => x.address === (q.device || moved[0]))?.settings.computer || 'default';
           const from = setting === 'default' || setting === 'this' ? state.computers.this.id : setting;
           const to = order[(order.indexOf(from) + 1) % order.length];
-          if (!to || to === from) throw err(409, 'No other computer it goes to is online');
+          if (!to || to === from) throw err(409, 'No other PC it goes to is online');
           for (const a of moved) { const d = state.devices.find((x) => x.address === a); if (d) d.settings.computer = to === state.computers.this.id ? 'this' : to; }
           recompute();
           return { to: all.find((m) => m.id === to).name };

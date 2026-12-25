@@ -3,6 +3,27 @@ import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, 
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, field, badInput, inputNote, savedBadge, notice, num } from '../dom.js';
 
+// A server's ⋯ menu closes when something else is clicked or tabbed to.
+const closeMenu = (e) => { if (store.ui.serverMenu && !e.target.closest?.('.srvmenu')) { store.ui.serverMenu = null; emit(); } };
+document.addEventListener('click', closeMenu);
+document.addEventListener('focusin', closeMenu);
+const moreId = (x) => 'srvmore-' + x.id;
+function menuKeys(e, x) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    store.ui.serverMenu = null;
+    document.getElementById(moreId(x))?.focus();
+    emit();
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const items = Array.from(e.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+  if (!items.length) return;
+  const n = items.length, i = items.indexOf(document.activeElement);
+  items[e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : e.key === 'ArrowDown' ? (i + 1) % n : (i <= 0 ? n : i) - 1].focus();
+}
+
 export default function network({ chip }) {
   const st = store.state;
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Servers'), chip(),
@@ -26,7 +47,7 @@ function netSettings(st, set) {
         h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: wifiNodes.value, onPick: wifiNodes.onPick, options: [[false, 'Off'], [true, 'On']] }), wifiNodes.tag, h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
         h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: port.value, label: 'Port nodes and servers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, 'port', v.trim() !== '' && x >= 1024 && x <= 65535, 'Use a number from 1024 to 65535.')) port.onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'port'), port.tag)),
       h('div', { class: 'colc stackg' },
-        h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can\'t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
+        h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can’t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
         st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: !set, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
           h('p', { class: 'note' }, 'For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
           quietNote(st.wifi_quiet)) : null)));
@@ -108,20 +129,25 @@ function computers(st, set) {
       h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
       h('button', { type: 'button', class: 'act', onclick: () => { ui.editName = null; emit(); } }, 'Cancel'))));
   };
+  const confirmBox = (kind, x) => {
+    const [title, text, yes, go] = CONFIRM[kind](x);
+    return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },
+      h('span', null, h('b', null, title + ' '), text),
+      h('button', { type: 'button', class: 'act danger', onclick: () => { ui.confirmComputer = null; go(); } }, yes),
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmComputer = null; emit(); } }, 'Cancel'));
+  };
   const confirmRow = (x) => {
     const kind = asking(x);
+    // What was just asked for comes before a question that waits.
+    const form = kind ? null : addressRow(x) || nameRow(x);
+    if (form) return form;
     if (!kind && x.moved_away && !LAN) {
       return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'group', 'aria-label': 'Bring devices back to ' + x.name },
         h('span', null, h('b', null, 'Play these on ' + x.name + ' again? '), x.moved_away.join(', ') + ' played there before it was set to play no devices.'),
         h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, true) }, 'Bring them back'),
         h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, false) }, 'Leave them'))));
     }
-    if (!kind) return addressRow(x) || nameRow(x);
-    const [title, text, yes, go] = CONFIRM[kind](x);
-    return h('tr', null, h('td', { colspan: 6 }, h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },
-      h('span', null, h('b', null, title + ' '), text),
-      h('button', { type: 'button', class: 'act danger', onclick: () => { ui.confirmComputer = null; go(); } }, yes),
-      h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmComputer = null; emit(); } }, 'Keep'))));
+    return kind ? h('tr', null, h('td', { colspan: 6 }, confirmBox(kind, x))) : null;
   };
   const actions = (x) => {
     if (asking(x)) return null;
@@ -150,8 +176,13 @@ function computers(st, set) {
     ];
     return h('span', { class: 'srvacts' }, err(x),
       h('span', { class: 'srvmenu' },
-        h('button', { type: 'button', class: 'act srvmore', 'aria-haspopup': 'menu', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), title: 'Actions', onclick: () => { ui.serverMenu = open ? null : x.id; emit(); } }, '⋯'),
-        open ? h('span', { class: 'srvpop', role: 'menu', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), onkeydown: (e) => { if (e.key === 'Escape') { ui.serverMenu = null; emit(); } } }, items) : null));
+        h('button', { type: 'button', id: moreId(x), class: 'act srvmore', 'aria-haspopup': 'menu', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), title: 'Actions', onclick: () => {
+          ui.serverMenu = open ? null : x.id;
+          emit();
+          // Once it's drawn, the arrow keys start at its first choice.
+          if (!open) requestAnimationFrame(() => { const m = document.querySelector('.srvpop'); (m?.querySelector('button:not(:disabled)') || m)?.focus(); });
+        } }, '⋯'),
+        open ? h('span', { class: 'srvpop', role: 'menu', tabindex: '-1', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), onkeydown: (e) => menuKeys(e, x) }, items) : null));
   };
 
   const list = h('div', { class: 'tablewrap srvwrap' }, h('table', { class: 'tbl srvtbl' },
@@ -160,7 +191,7 @@ function computers(st, set) {
       const [m, text] = serverState(x);
       const good = (x.this || x.state === 'connected') && !x.paused && !x.unfit;
       return [h('tr', null,
-        h('td', null, h('span', { class: 'inl srvname' }, mark(m), h('span', { class: 'strong' }, x.name), x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null, x.plays_devices === false ? h('span', { class: 'pill btbadge' }, 'Plays no devices') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
+        h('td', null, h('span', { class: 'inl srvname' }, mark(m), h('span', { class: 'strong' }, x.name), x.role === 'client' ? h('span', { class: 'pill quiet' }, 'Client') : null, x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null, x.plays_devices === false ? h('span', { class: 'pill btbadge' }, 'Plays no devices') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
           x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null),
         h('td', { class: 'mono', 'data-l': 'Address' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
         h('td', { class: good ? 'muted' : 'bad' }, text),
@@ -224,7 +255,9 @@ function computers(st, set) {
     h('div', { class: 'gapabove' }, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on by default'),
       h('select', { id: 'cdef', class: 'fld', disabled: !comp, onchange: (e) => patchSettings({ computers: { default: e.target.value } }, 'computers') },
         h('option', { value: 'this', selected: comp?.default === 'this' }, 'This PC (' + c.this.name + ')'),
-        others.map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name))),
+        // One that plays no devices is no choice, but shows while it's the one chosen.
+        others.filter((x) => x.plays_devices !== false || comp?.default === x.id).map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name + (x.plays_devices === false ? ' (plays no devices)' : ''))),
+        comp?.default && comp.default !== 'this' && !others.some((x) => x.id === comp.default) ? h('option', { value: comp.default, selected: true }, 'A PC that was removed') : null),
       h('p', { class: 'note' }, 'Unless a device picks its own on the Devices page. Changes apply at once.')),
     h('div', null, h('p', { class: 'lbl' }, 'When a server is offline'),
       group({ label: 'When a server is offline', disabled: !comp, value: comp?.when_away, onPick: (v) => patchSettings({ computers: { when_away: v } }, 'computers'),
@@ -237,7 +270,8 @@ function computers(st, set) {
       savedBadge(store, 'computers')),
     cl.removed ? notice('Another server removed this PC from the cluster. Leave the cluster to go on alone, then join again if you want it back.', 'warn') : null,
     pausedNote(members, cl),
-    cl.removed ? h('button', { type: 'button', class: 'act danger self', disabled: LAN, onclick: () => leaveCluster() }, 'Leave the cluster') : null,
+    !cl.removed ? null : asking({ id: 'removed' }) ? confirmBox('leave')
+      : h('button', { type: 'button', class: 'act danger self', disabled: LAN || busy({ id: c.this.id }), title: LAN ? ONLY_HERE : null, onclick: () => ask({ id: 'removed' }, 'leave') }, 'Leave the cluster…'),
     h('p', { class: 'sm' }, cl.in_cluster
       ? 'Every server in the cluster shares settings and pairings, and any of them can manage the nodes. Each has its own key slot on every node.'
       : 'Only this PC. To share the nodes with another PC: on the PC that already has your nodes and pairings, Add a server; on the other, Join a cluster. The PC that joins takes the cluster’s settings and pairings.'),

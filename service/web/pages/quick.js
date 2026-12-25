@@ -1,7 +1,7 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // The Play page's Quick switches tab.
-import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick } from '../api.js';
-import { spent, h, group, choose, notice, savedBadge, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
+import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick, isAdmin, ONLY_ADMIN } from '../api.js';
+import { spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
 
 const MAX = 16;
 export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
@@ -55,6 +55,9 @@ const list = (st) => st.quick_switches || [];
 const members = (st) => st.computers?.cluster?.members || [];
 const nameOf = (st, address) => { const d = st.devices.find((x) => x.address === address); return d ? devLabel(d) : 'A forgotten device (' + address.slice(-5) + ')'; };
 const pcName = (st, id) => { const m = members(st).find((x) => x.id === id); return m ? m.name + (m.this ? ' (this PC)' : '') : 'A removed PC'; };
+// Whether a device or a PC a quick switch names is still there.
+const isDevice = (st, address) => st.devices.some((d) => d.address === address);
+const isPc = (st, id) => members(st).some((m) => m.id === id && m.state !== 'removed');
 const isMouse = (st, address) => st.devices.find((x) => x.address === address)?.kind === 'mouse';
 
 // ---------- devices of a kind ----------
@@ -108,9 +111,9 @@ const roomOf = (st, id) => (st.rooms || []).find((r) => r.id === id);
 // The PCs of a room that can be played on.
 const roomPcs = (st, id) => members(st).filter((m) => m.room_id === id && m.plays_devices !== false);
 function toText(st, q) {
-  if (q.room === 'here') return 'the PCs in the room it’s in';
-  if (q.room) return roomOf(st, q.room) ? 'the PCs in ' + roomOf(st, q.room).name : 'the PCs in a room that was removed';
-  return q.computers.length ? q.computers.map((id) => pcName(st, id)).join(' → ') : 'every PC';
+  if (q.room === 'here') return 'the next PC in the room it’s in';
+  if (q.room) return roomOf(st, q.room) ? 'the next PC in ' + roomOf(st, q.room).name : 'a room that was removed';
+  return q.computers.length ? 'the next of ' + q.computers.map((id) => pcName(st, id)).join(' → ') : 'the next PC';
 }
 const mouseLike = (st, q) => (q.device_match ? q.device_match === 'type:mouse' : isMouse(st, q.device));
 
@@ -121,6 +124,7 @@ function edit(q) {
       buttons: q.buttons.slice(), hold_ms: q.hold_ms, devices: q.devices.slice(), moveRule: q.devices_match || '', moveExcept: (q.devices_except || []).slice(),
       moves: q.devices_match ? 'kind' : q.devices.length ? 'list' : 'pressed', computers: q.computers.slice(), to: q.room ? 'room' : q.computers.length ? 'list' : 'all', room: q.room || 'here' }
     : { id: null, name: '', device: '', rule: '', except: [], anyOf: false, buttons: [], hold_ms: 0, devices: [], moveRule: '', moveExcept: [], moves: 'list', computers: [], to: 'all', room: 'here' };
+  store.saved.quick = undefined;
   emit();
 }
 function close() { stopQuick(); store.ui.quick = null; emit(); }
@@ -130,10 +134,13 @@ const toggled = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : arr.
 // What's missing before it can be saved, or null.
 function missing(st, f) {
   if (f.anyOf ? !f.rule : !f.device) return f.anyOf ? 'Choose which devices the buttons are on.' : 'Choose the device the buttons are on.';
+  if (!f.anyOf && !isDevice(st, f.device)) return 'The device the buttons are on was forgotten. Choose another.';
   if (!f.buttons.length) return 'Set the buttons.';
   if (f.moves === 'list' && !f.devices.length) return 'Choose at least one device to move.';
+  if (f.moves === 'list' && f.devices.some((a) => !isDevice(st, a))) return 'Untick the forgotten device under “Move these”.';
   if (f.moves === 'kind' && !f.moveRule) return 'Choose which devices to move.';
   if (f.to === 'list' && f.computers.length < 2) return 'Choose at least two PCs, or every PC.';
+  if (f.to === 'list' && f.computers.some((id) => !isPc(st, id))) return 'Untick the removed PC under “To the next of”.';
   if (f.to === 'room' && f.room !== 'here' && !roomOf(st, f.room)) return 'That room was removed. Choose another.';
   return null;
 }
@@ -151,7 +158,7 @@ async function save(st, f) {
       devices_match: f.moves === 'kind' ? f.moveRule : '', devices_except: f.moves === 'kind' ? f.moveExcept : [] });
   }
   const ok = await saveQuick(f.id, body);
-  if (ok) close(); // its error shows in the saved badge
+  if (ok) close();
 }
 
 const rulesKnown = (st) => !st.devices.length || st.devices.some((d) => d.traits);
@@ -182,16 +189,17 @@ function buttonsBox(st, f) {
     h('div', { class: 'wrap gap8' },
       on && !l.error
         ? h('button', { type: 'button', class: 'act', onclick: () => { stopQuick(); emit(); } }, 'Stop')
-        : h('button', { type: 'button', class: 'act', disabled: !dev || !dev.connected, onclick: start }, f.buttons.length ? 'Set again' : 'Set the buttons')),
+        : h('button', { type: 'button', class: 'act', disabled: !dev || !dev.connected || !isAdmin(), title: isAdmin() ? null : ONLY_ADMIN, onclick: start }, f.buttons.length ? 'Set again' : 'Set the buttons')),
     on && l.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, l.error) : null,
     h('p', { class: 'note' }, !dev ? (f.anyOf ? (f.rule ? 'None of these devices is here now.' : 'Choose the devices first.') : 'Choose the device first.')
       : !dev.connected ? 'Wake ' + devLabel(dev) + ' to set its buttons.'
+        : !isAdmin() ? 'Only an admin can set the buttons: Blueteeth listens to the device for it.'
         : 'Up to 4 together. Blueteeth listens only until you let go, and keeps nothing but these.'));
 }
 
 function form(st, f) {
   const devs = visibleDevices(st);
-  const pcs = members(st);
+  const pcs = members(st).filter((m) => m.state !== 'removed');
   const saving = store.saved.quick?.state === 'saving';
   const kind = (d) => (d.kind === 'mouse' || d.kind === 'keyboard' ? d.kind : isPlayer(d) ? 'controller' : 'device');
   const pickDevice = (address) => {
@@ -235,7 +243,8 @@ function form(st, f) {
         f.anyOf ? null : h('label', { for: 'qs-dev', class: 'sr' }, 'Device'),
         f.anyOf ? null : h('select', { id: 'qs-dev', class: 'fld', onchange: (e) => pickDevice(e.target.value) },
           h('option', { value: '', selected: !f.device }, 'Choose a device'),
-          devs.map((d) => h('option', { value: d.address, selected: d.address === f.device }, devLabel(d) + (d.connected ? '' : ' (asleep)')))),
+          devs.map((d) => h('option', { value: d.address, selected: d.address === f.device }, devLabel(d) + (d.connected ? '' : ' (asleep)'))),
+          f.device && !devs.some((d) => d.address === f.device) ? h('option', { value: f.device, selected: true }, nameOf(st, f.device)) : null),
         h('p', { class: 'note' }, 'A controller, keyboard or mouse. Sticks, movement and the wheel don’t count.')),
       buttonsBox(st, f)),
     h('div', null,
@@ -250,19 +259,20 @@ function form(st, f) {
           options: (f.anyOf ? [['pressed', 'The one pressed on']] : []).concat([['list', 'Chosen devices'], ['kind', 'All of a kind']]) }) : null,
         f.moves === 'pressed' ? h('p', { class: 'note' }, 'Each device moves only itself.') : null,
         f.moves === 'kind' ? ruleBox('qs-mrule', 'Devices of a kind to move', f.moveRule, f.moveExcept, (v) => { f.moveRule = v; f.moveExcept = []; }, (v) => { f.moveExcept = v; }) : null,
-        f.moves !== 'list' ? null : devs.map((d) => check(devLabel(d), f.devices.includes(d.address), () => { f.devices = toggled(f.devices, d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d))))),
+        f.moves !== 'list' ? null : [devs.map((d) => check(devLabel(d), f.devices.includes(d.address), () => { f.devices = toggled(f.devices, d.address); emit(); }, h('span', { class: 'sm muted' }, kind(d)))),
+          f.devices.filter((a) => !devs.some((d) => d.address === a)).map((a) => check(nameOf(st, a), true, () => { f.devices = toggled(f.devices, a); emit(); }))]),
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'To the next of'),
         group({ label: 'To the next of', value: f.to, options: [['all', 'Every PC'], ['room', 'PCs in a room'], ['list', 'These, in order']], onPick: (v) => { f.to = v; if (v === 'list' && !f.computers.length) f.computers = pcs.filter((m) => !isIdle(m)).map((m) => m.id); emit(); } }),
         f.to === 'room' ? [choose({ id: 'qs-room', label: 'Which room', value: f.room, onPick: (v) => { f.room = v; emit(); },
           options: [['here', 'The room the device is in']].concat((st.rooms || []).map((r) => [r.id, r.name]), f.room !== 'here' && !roomOf(st, f.room) ? [[f.room, 'A room that was removed']] : []) }),
         h('p', { class: 'note' }, f.room === 'here' ? 'The room of the node it’s connected through.' : !roomOf(st, f.room) ? null : roomPcs(st, f.room).length ? 'Now: ' + roomPcs(st, f.room).map((m) => m.name).join(', ') + '.' : 'No PC is in that room yet. Put one there on Home.')] : null,
-        f.to === 'list' ? pcs.filter((m) => !isIdle(m)).map((m) => check(pcName(st, m.id), f.computers.includes(m.id), () => { f.computers = toggled(f.computers, m.id); emit(); },
-          f.computers.includes(m.id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(m.id) + 1)) : null)) : null,
+        f.to === 'list' ? pcs.filter((m) => !isIdle(m)).map((m) => m.id).concat(f.computers.filter((id) => !isPc(st, id) || pcs.some((m) => m.id === id && isIdle(m)))).map((id) => check(pcName(st, id), f.computers.includes(id), () => { f.computers = toggled(f.computers, id); emit(); },
+          f.computers.includes(id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(id) + 1)) : null)) : null,
         h('p', { class: 'note' }, 'PCs that are offline' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : '')))),
     h('div', null,
       h('label', { for: 'qs-name', class: 'lbl block' }, 'Name'),
       h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),
-    f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : null,
+    f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : saveFailed(store, 'quick'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
       h('button', { type: 'button', class: 'act', onclick: close }, 'Cancel')));
@@ -281,7 +291,7 @@ function card(st, q) {
       h('p', { class: 'strong nomar wrapany' }, q.name || 'Unnamed'),
       whole
         ? [h('p', { class: 'sm nomar' }, h('b', null, combo(q.buttons, mouse)), hold + ', on ' + pressedOn(st, q)),
-          h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to the next of ' + toText(st, q) + '.')]
+          h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to ' + toText(st, q) + '.')]
         : h('p', { class: 'sm bad nomar' }, 'Not complete, so it does nothing. Change it or remove it.'),
       run?.state === 'saved' ? h('p', { class: 'sm nomar' + spent(run.at), role: 'status' }, 'Moving to ' + run.to + '.') : null,
       run?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, run.msg) : null),
@@ -289,7 +299,7 @@ function card(st, q) {
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + q.name + '?' },
         h('span', null, h('b', null, 'Remove ' + q.name + '? '), 'The devices stay where they are.'),
         h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmQuick = null; removeQuick(q.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmQuick = null; emit(); } }, 'Keep'))
+        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmQuick = null; emit(); } }, 'Cancel'))
       : h('div', { class: 'wrap gap8' },
         byItself ? null : h('button', { type: 'button', class: 'act', disabled: !whole || run?.state === 'saving', 'aria-label': 'Switch now: ' + q.name, onclick: () => runQuick(q.id) }, 'Switch now'),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + q.name, onclick: () => edit(q) }, 'Change'),
@@ -310,15 +320,17 @@ function popupPanel(st) {
   const p = (o) => patchSettings({ quick_popup: o }, 'popup');
   const pcs = members(st).filter((m) => m.plays_devices !== false);
   const play = store.ui.popPreview || 0;
+  const disabled = !isAdmin();
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'pop-h' },
     h('div', { class: 'between' }, h('h2', { id: 'pop-h', class: 'h2' }, 'Pop-up'), savedBadge(store, 'popup')),
     h('div', { class: 'cols' },
       h('div', { class: 'colc stackg' },
         h('p', { class: 'nomar' }, 'When you switch, a small list shows your PCs, with the one the devices go to lit. Press the buttons again to go on to the next.'),
-        h('div', null, h('label', { for: 'pop-on', class: 'lbl block' }, 'Show it on'), choose({ id: 'pop-on', label: 'Show the pop-up on', value: set.show_on, options: SHOW_ON, onPick: (v) => p(v === 'list' && !set.computers.length ? { show_on: v, computers: pcs.map((m) => m.id) } : { show_on: v }) })),
+        disabled ? h('p', { class: 'note nomar' }, ONLY_ADMIN + '.') : null,
+        h('div', null, h('label', { for: 'pop-on', class: 'lbl block' }, 'Show it on'), choose({ id: 'pop-on', label: 'Show the pop-up on', value: set.show_on, options: SHOW_ON, disabled, onPick: (v) => p(v === 'list' && !set.computers.length ? { show_on: v, computers: pcs.map((m) => m.id) } : { show_on: v }) })),
         set.show_on === 'list' ? h('fieldset', { class: 'qsset' }, h('legend', { class: 'sr' }, 'PCs that show it'), pcs.map((m) => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', checked: set.computers.includes(m.id), onchange: () => p({ computers: toggled(set.computers, m.id) }) }), h('span', null, pcName(st, m.id))))) : null,
-        set.show_on !== 'off' ? h('div', null, h('label', { for: 'pop-at', class: 'lbl block' }, 'Where on the screen'), choose({ id: 'pop-at', label: 'Where on the screen', value: set.corner, options: CORNERS, onPick: (v) => p({ corner: v }) })) : null,
+          h('input', { type: 'checkbox', disabled, checked: set.computers.includes(m.id), onchange: () => p({ computers: toggled(set.computers, m.id) }) }), h('span', null, pcName(st, m.id))))) : null,
+        set.show_on !== 'off' ? h('div', null, h('label', { for: 'pop-at', class: 'lbl block' }, 'Where on the screen'), choose({ id: 'pop-at', label: 'Where on the screen', value: set.corner, options: CORNERS, disabled, onPick: (v) => p({ corner: v }) })) : null,
         h('p', { class: 'note' }, 'It never takes the keyboard, mouse or controller from a game: you can’t click it, and it goes away after 2 seconds. A game in exclusive full screen simply hides it.')),
       set.show_on !== 'off' && pcs.length > 1 ? h('div', { class: 'colc popcol' }, popupPicture(pcs, play % pcs.length, st.quick_switches?.[0]?.name || 'Desk set'),
         h('button', { type: 'button', class: 'act', 'data-view': '', onclick: () => { store.ui.popPreview = play + 1; emit(); } }, 'Press again')) : null));
@@ -330,7 +342,7 @@ export default function quick({ chip }) {
   const f = store.ui.quick;
   const alone = members(st).length < 2;
   return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'qs-h' },
-    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'qs-h', class: 'h1' }, 'Quick switches'), chip(), h('span', { class: 'push' }, savedBadge(store, 'quick'))),
+    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'qs-h', class: 'h1' }, 'Quick switches'), chip(), h('span', { class: 'push' }, f && store.saved.quick?.state === 'error' ? null : savedBadge(store, 'quick'))),
     h('p', { class: 'nomar' }, 'Press buttons on a controller, keyboard or mouse to move it, or a group of devices, to your next PC. The same buttons can work on every device of a kind. Press again to go on to the one after.'),
     alone ? notice('It needs a second PC running Blueteeth. Add one under Network → Servers.', 'info') : null,
     all.length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),

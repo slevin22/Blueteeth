@@ -1,7 +1,7 @@
 // Play → Automations (docs/automations.md): when something happens, only if conditions hold, do things. The parts and
 // what they need are the service's (service/src/automation.rs); it checks them again.
-import { store, emit, saveAutomation, removeAutomation, tryAutomation, listPrograms, listenQuick, stopQuick } from '../api.js';
-import { h, group, choose, notice, savedBadge, devLabel, visibleDevices, realNodes, hhmm } from '../dom.js';
+import { store, emit, saveAutomation, removeAutomation, tryAutomation, listPrograms, listenQuick, stopQuick, LAN, ONLY_HERE } from '../api.js';
+import { h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm } from '../dom.js';
 import { combo, ruleChoices, ruleName, inRule, HOLDS } from './quick.js';
 import { profiles } from './buttons.js';
 
@@ -137,7 +137,29 @@ function edit(a) {
 function close() { stopQuick(); store.ui.automation = null; emit(); }
 
 const NEEDS = { program: 'the program', devices: 'the devices', pc: 'the PC', room: 'the room', press: 'the buttons', node: 'the node', text: 'what it says' };
-function missing(f) {
+// What a part names that has been removed or forgotten since, or null. It stays chosen until another is.
+function goneRoom(st, id) { return id && id !== 'here' && !(st.rooms || []).some((r) => r.id === id) ? 'A room that was removed' : null; }
+function gonePc(st, pc) {
+  if (!pc || pc === 'here' || pc === 'room:here') return null;
+  if (pc.startsWith('room:')) return goneRoom(st, pc.slice(5)) && 'The PC of a room that was removed';
+  return members(st).some((m) => m.id === pc && m.state !== 'removed') ? null : 'A PC that was removed';
+}
+const goneNode = (st, serial) => (serial && !realNodes(st).some((n) => n.serial === serial) ? 'A node that was removed' : null);
+const goneProfile = (st, id) => (id && id !== 'none' && !profiles(st).some((x) => x.id === id) ? 'A button profile that was removed' : null);
+function goneDevice(st, s) {
+  if (!s || s === 'it' || s === 'room:here' || /^(type|console|model|maker):/.test(s)) return null;
+  if (s.startsWith('room:')) return goneRoom(st, s.slice(5)) && 'Every device in a room that was removed';
+  return st.devices.some((d) => d.address === s) ? null : 'A device that was forgotten';
+}
+const goneIn = (st, what, p) => goneRoom(st, p.room) || gonePc(st, p.pc) || goneNode(st, p.node) || (what === 'do' && p.kind === 'buttons' ? goneProfile(st, p.value) : null)
+  || (p.devices || []).map((s) => goneDevice(st, s)).find(Boolean) || null;
+// The options with the one chosen among them, whatever became of it: a drop-down would else show the first instead.
+function withChosen(options, value, text) {
+  const all = options.flatMap((o) => (Array.isArray(o[1]) ? o[1] : [o]));
+  return !value || all.some(([v]) => v === value) ? options : [...options, [value, text]];
+}
+
+function missing(st, f) {
   if (!f.name.trim()) return 'Give it a name.';
   if (!f.when.length) return 'Choose when it runs.';
   if (!f.do.length) return 'Choose what it does.';
@@ -147,18 +169,21 @@ function missing(f) {
       for (const need of KINDS[what][p.kind]?.slice(1) || []) {
         if (need in NEEDS && !has[need]) return '“' + KINDS[what][p.kind][0] + '”: choose ' + NEEDS[need] + '.';
       }
+      const gone = goneIn(st, what, p);
+      if (gone) return '“' + KINDS[what][p.kind][0] + '”: “' + gone + '” is still chosen. Choose another.';
+      if (p.kind === 'time_between' && p.value.split('-')[0] === p.value.split('-')[1]) return '“' + KINDS[what][p.kind][0] + '”: choose two different times.';
     }
   }
   return null;
 }
 const bodyOf = (f) => ({ name: f.name.trim(), on: f.on, ask: f.ask, wait_s: f.wait_s, on_time_out: f.on_time_out, undo: f.undo && lasting(f), when: f.when, only_if: f.only_if, do: f.do });
 async function save(f) {
-  f.error = missing(f);
+  f.error = missing(store.state, f);
   if (f.error) { emit(); return; }
   if (await saveAutomation(f.id, bodyOf(f))) close();
 }
 async function attempt(f) {
-  f.error = missing(f);
+  f.error = missing(store.state, f);
   f.tried = null;
   emit();
   if (f.error) return;
@@ -187,8 +212,8 @@ function fresh(what, kind, f) {
 
 function field(st, f, what, p, need, id) {
   const set = (k, v) => { if (v === '' || v == null) delete p[k]; else p[k] = v; f.tried = null; emit(); };
-  const sel = (label, value, options, pick) => h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, label),
-    choose({ label, value: value ?? '', options, onPick: pick }));
+  const sel = (label, value, options, pick, gone) => h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, label),
+    choose({ label, value: value ?? '', options: gone ? withChosen(options, value, gone) : options, onPick: pick }));
   const rooms = (st.rooms || []).map((r) => [r.id, r.name]);
   const here = what !== 'when';
   switch (need) {
@@ -198,11 +223,11 @@ function field(st, f, what, p, need, id) {
     case 'pcAny':
     case 'pcAll': {
       const first = need === 'pcAny' ? [['', 'Any PC']] : need === 'pcAll' ? [['', 'Every PC']] : p.pc ? [] : [['', 'Choose a PC']];
-      const where = here ? [['here', 'The PC where it happened'], ['room:here', 'The PC of the room where it happened']] : [];
-      return sel('PC', p.pc, [...first, ...where, ['PCs', members(st).map((m) => [m.id, m.name])], ['The PC of a room', (st.rooms || []).map((r) => ['room:' + r.id, roomPc(r)])]], (v) => set('pc', v));
+      const where = here ? [['here', 'The PC where it happened'], ['room:here', 'That room’s PC']] : [];
+      return sel('PC', p.pc, [...first, ...where, ['PCs', members(st).filter((m) => m.state !== 'removed').map((m) => [m.id, m.name])], ['The PC of a room', (st.rooms || []).map((r) => ['room:' + r.id, roomPc(r)])]], (v) => set('pc', v), gonePc(st, p.pc));
     }
-    case 'room': return sel('Room', p.room, [...(p.room ? [] : [['', 'Choose a room']]), ...(here ? [['here', 'The room where it happened']] : []), ...rooms], (v) => set('room', v));
-    case 'roomAny': return sel('Room', p.room, [['', 'Any room'], ...rooms], (v) => set('room', v));
+    case 'room': return sel('Room', p.room, [...(p.room ? [] : [['', 'Choose a room']]), ...(here ? [['here', 'The room where it happened']] : []), ...rooms], (v) => set('room', v), goneRoom(st, p.room));
+    case 'roomAny': return sel('Room', p.room, [['', 'Any room'], ...rooms], (v) => set('room', v), goneRoom(st, p.room));
     case 'devices':
     case 'devicesAny': return devicesField(st, f, what, p, need === 'devicesAny');
     case 'press': return pressField(st, f, p);
@@ -222,10 +247,10 @@ function field(st, f, what, p, need, id) {
         } }), h('span', null, d.slice(0, 3)))));
     }
     case 'number': return sel('Player', p.value, [['auto', 'Auto'], ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), 'Player ' + n])], (v) => set('value', v));
-    case 'profile': return h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, 'Profile'), choose({ label: 'Profile', value: p.value || '', options: [['', 'Same as usual'], ['none', 'None'], ...profiles(st).map((x) => [x.id, x.name])], onPick: (v) => set('value', v) }));
+    case 'profile': return h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, 'Profile'), choose({ label: 'Profile', value: p.value || '', options: withChosen([['', 'Same as usual'], ['none', 'None'], ...profiles(st).map((x) => [x.id, x.name])], p.value, goneProfile(st, p.value)), onPick: (v) => set('value', v) }));
     case 'plays': return sel('Then it', p.value, [['on', 'plays devices again'], ['off', 'plays no devices']], (v) => set('value', v));
     case 'onoff': return sel('Bluetooth', p.value, [['on', 'On'], ['off', 'Off']], (v) => set('value', v));
-    case 'node': return sel('Node', p.node, [...(p.node ? [] : [['', 'Choose a node']]), ...realNodes(st).map((n) => [n.serial, n.name || n.serial.slice(-4)])], (v) => set('node', v));
+    case 'node': return sel('Node', p.node, [...(p.node ? [] : [['', 'Choose a node']]), ...realNodes(st).map((n) => [n.serial, n.name || n.serial.slice(-4)])], (v) => set('node', v), goneNode(st, p.node));
     case 'text': return h('label', { class: 'autofld wide' }, h('span', { class: 'sm muted' }, 'It says'), h('input', { class: 'fld', value: p.value || '', maxlength: 200, placeholder: 'Such as Time for bed', oninput: (e) => { p.value = e.target.value; } }));
     default: return null;
   }
@@ -238,7 +263,8 @@ function programField(st, p, set, any, id) {
   return h('div', { class: 'autofld wide' }, h('label', { class: 'sm muted', for: 'pg-' + id }, any ? 'Program (empty: any)' : 'Program'),
     h('div', { class: 'wrap gap8' },
       h('input', { id: 'pg-' + id, class: 'fld', value: p.program || '', maxlength: 128, autocomplete: 'off', spellcheck: 'false', placeholder: 'Such as game.exe', onchange: (e) => set('program', e.target.value.trim()) }),
-      h('button', { type: 'button', class: 'act', disabled: mine && got.busy, onclick: () => listPrograms(id, pc) }, mine && got.busy ? 'Looking…' : 'Choose an open one')),
+      h('button', { type: 'button', class: 'act', disabled: LAN || (mine && got.busy), title: LAN ? ONLY_HERE : null, onclick: () => listPrograms(id, pc) }, mine && got.busy ? 'Looking…' : 'Choose an open one'),
+      LAN ? h('span', { class: 'sm muted' }, ONLY_HERE) : null),
     mine && got.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, got.error) : null,
     mine && got.list ? (got.list.length
       ? choose({ label: 'Open on ' + pcName(st, got.pc), value: p.program || '', options: [...(got.list.some((x) => x.name === p.program) ? [] : [[p.program || '', 'Open on ' + pcName(st, got.pc) + ' now']]), ...got.list.map((x) => [x.name, x.title && x.title !== x.name ? x.title + ' (' + x.name + ')' : x.name])], onPick: (v) => set('program', v) })
@@ -256,7 +282,7 @@ function devicesField(st, f, what, p, any) {
     ...(what === 'when' ? [] : [['Devices in a room', (st.rooms || []).map((r) => ['room:' + r.id, 'Every device in ' + r.name])]]),
   ];
   const label = what === 'when' ? 'Device' : 'Devices';
-  const one = (i, first) => choose({ label, value: chosen[i] || '', options: options(chosen[i], first), onPick: (v) => put(i, v) });
+  const one = (i, first) => choose({ label, value: chosen[i] || '', options: withChosen(options(chosen[i], first), chosen[i], goneDevice(st, chosen[i]) || deviceText(st, chosen[i] || '')), onPick: (v) => put(i, v) });
   return h('div', { class: 'autofld' }, h('span', { class: 'sm muted' }, label),
     chosen.map((_, i) => one(i, i || any ? (i ? 'Remove this one' : 'Any device') : null)),
     chosen.length ? (chosen.length < 8 ? one(chosen.length, 'And another…') : null) : one(0, any ? 'Any device' : 'Choose devices'));
@@ -300,7 +326,9 @@ function hints(st, f) {
   if (wakes.length) out.push('A PC has to allow Wake-on-LAN, in its firmware settings and for its network card. A server that stays on wakes it.');
   const cant = members(st).filter((m) => m.can_wake === false && wakes.some((p) => p.pc === m.id));
   if (cant.length) out.push(cant.map((m) => m.name).join(', ') + ' has to be on once more before Blueteeth can wake it.');
-  const roomless = (st.rooms || []).filter((r) => !r.pc);
+  // Only the rooms it can happen in: every one, unless each trigger names its own.
+  const about = f.when.every((p) => p.room) ? f.when.map((p) => p.room) : null;
+  const roomless = (st.rooms || []).filter((r) => !r.pc && (!about || about.includes(r.id)));
   if (f.do.some((p) => p.pc === 'room:here') && roomless.length) out.push('No PC is in ' + roomless.map((r) => r.name).join(', ') + ' yet, so nothing happens there.');
   return out.map((t) => notice(t, 'info'));
 }
@@ -313,7 +341,7 @@ function triedBox(t) {
     h('p', { class: 'strong nomar' }, 'What it would do now'),
     t.why ? h('p', { class: 'sm nomar' }, 'If: ' + t.why + '.') : null,
     fails.length ? h('p', { class: 'sm nomar' }, 'Nothing now: it needs that ' + fails.map((c) => c.text).join(', and that ') + '.') : null,
-    t.do.length ? h('ul', { class: 'plain sm' }, t.do.map((d) => h('li', null, (fails.length ? 'Otherwise: ' : '') + d + '.'))) : null,
+    t.do.length ? h('ul', { class: 'plain sm' }, t.do.map((d) => h('li', null, (fails.length ? 'If it were so: ' : '') + d + '.'))) : null,
     t.not.map((n) => h('p', { class: 'sm muted nomar' }, n + '.')),
     h('p', { class: 'sm muted nomar' }, 'Nothing was changed.'));
 }
@@ -338,7 +366,7 @@ function form(st, f) {
       lasting(f) ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.undo, onchange: () => { f.undo = !f.undo; emit(); } }),
         h('span', null, h('span', { class: 'strong500' }, 'Put everything back when it’s over'), h('span', { class: 'block sm muted' }, 'When the program ends, or the room is empty. A device you moved by hand stays.'))) : null),
     hints(st, f), triedBox(f.tried),
-    f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : null,
+    f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : saveFailed(store, 'automation'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
       h('button', { type: 'button', class: 'act', onclick: () => attempt(f) }, 'Try it'),
@@ -358,11 +386,11 @@ function card(st, a) {
       a.only_if.length ? line('Only if', capital(a.only_if.map((p) => partText(st, 'only_if', p)).join(', and '))) : null,
       line('Do', capital(a.do.map((p) => partText(st, 'do', p)).join(', then ')) || 'Nothing is left to do'),
       h('p', { class: 'sm muted nomar' }, (a.ask ? 'Asks first' + (a.on_time_out === 'do' ? ', then does it after ' + a.wait_s + ' s' : '') : 'Doesn’t ask') + (a.undo ? ' · puts everything back' : '')
-        + (run ? ' · ' + hhmm(run.at) + ' ' + OUTCOME[run.outcome]?.toLowerCase() : ''))),
+        + (run ? ' · ' + hhmm(run.at) + ' ' + (OUTCOME[run.outcome] || run.outcome).toLowerCase() : ''))),
     asking
       ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + a.name + '?' }, h('b', null, 'Remove ' + a.name + '?'),
         h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmAutomation = null; removeAutomation(a.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmAutomation = null; emit(); } }, 'Keep'))
+        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmAutomation = null; emit(); } }, 'Cancel'))
       : h('div', { class: 'wrap gap8' },
         group({ label: a.name, value: a.on, options: [[true, 'On'], [false, 'Off']], onPick: (v) => saveAutomation(a.id, { on: v }) }),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + a.name, onclick: () => edit(a) }, 'Change'),
@@ -376,7 +404,7 @@ export default function automations({ chip }) {
   const full = all.length >= MAX;
   const runs = (st.automation_runs || []).slice(0, 5);
   return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'au-h' },
-    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'au-h', class: 'h1' }, 'Automations'), chip(), h('span', { class: 'push' }, savedBadge(store, 'automation'))),
+    h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'au-h', class: 'h1' }, 'Automations'), chip(), h('span', { class: 'push' }, f && store.saved.automation?.state === 'error' ? null : savedBadge(store, 'automation'))),
     h('p', { class: 'nomar' }, 'When something happens, Blueteeth can move devices, switch button profiles, wake a PC and more. A device you moved by hand is left alone until it has slept.'),
     f ? form(st, f) : [
       all.length ? h('ul', { class: 'qslist' }, all.map((a) => card(st, a))) : h('p', { class: 'sm muted nomar' }, 'No automations yet.'),

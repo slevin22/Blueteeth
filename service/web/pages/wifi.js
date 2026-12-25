@@ -37,7 +37,7 @@ export default function wifi({ chip }) {
   // Every Blueteeth service with this window sets up Wi-Fi from the Nodes page (features.wifi_setup).
   const move = h('div', { class: 'raisedbox' },
     h('h3', { class: 'h3' }, 'Move a node to Wi-Fi'),
-    h('p', { class: 'sm muted' }, 'Do this while it\'s still plugged in by USB: the network name and password go over the cable to the node.'),
+    h('p', { class: 'sm muted' }, 'Do this while it’s still plugged in by USB: the network name and password go over the cable to the node.'),
     h('a', { class: 'pri self', href: '#/nodes' }, 'Set up on the Nodes page'));
 
   const left = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
@@ -52,7 +52,7 @@ export default function wifi({ chip }) {
 
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
     h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'When Wi-Fi is weak'), savedBadge(store, 'network')),
-    h('div', null, h('p', { class: 'lbl' }, "If a node's Wi-Fi drops"), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
+    h('div', null, h('p', { class: 'lbl' }, 'If a node’s Wi-Fi drops'), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
       h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a node → \u201cKeep a dropped controller for\u201d'))),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')));
 

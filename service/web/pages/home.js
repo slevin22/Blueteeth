@@ -1,4 +1,4 @@
-import { store } from '../api.js';
+import { store, looksOnly } from '../api.js';
 import { roomsPanel } from '../places.js';
 import { bluetoothInfo } from './nodes.js';
 import { h, s, checkIcon, triIcon, updateNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes } from '../dom.js';
@@ -77,7 +77,7 @@ export default function home({ chip }) {
       st.service.usbip
         ? h('li', { class: 'muted' }, checkIcon(), driverName(st))
         : h('li', { class: 'warnt' }, triIcon(12), driverName(st) + ' not found')),
-    h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
+    looksOnly() ? null : h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
 
   const rooms = roomsPanel(st, devs, weakDbm, bluetoothInfo);
 

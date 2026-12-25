@@ -38,7 +38,7 @@ export function scopePicker(where) {
   const id = 'scope-' + where;
   return h('div', { class: 'scope' },
     h('label', { for: id, class: 'lbl' }, 'Change settings for'),
-    h('select', { id, class: 'fld', onchange: (e) => { store.ui.scope = e.target.value; emit(); } },
+    h('select', { id, class: 'fld', 'data-view': '', onchange: (e) => { store.ui.scope = e.target.value; emit(); } },
       h('option', { value: DEFAULT, selected: s === DEFAULT }, 'The whole cluster'),
       members(cl).map((x) => h('option', { value: x.id, selected: s === x.id },
         (x.this ? 'This PC (' + x.name + ')' : x.name) + (x.state === 'away' ? ', offline' : '')))),

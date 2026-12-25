@@ -32,7 +32,7 @@ async function savePassword(remove) {
     if (input) input.value = '';
     asked = 0;
   } catch (e) {
-    ui().pwMsg = "Couldn't save: " + (e.message || String(e));
+    ui().pwMsg = 'Couldn’t save: ' + (e.message || String(e));
   } finally {
     ui().busy = false; emit();
   }
@@ -41,17 +41,18 @@ async function savePassword(remove) {
 // "Connected to 192.168.1.10:1883 since 14:02", "Trying again in 8 s", …
 function statusLine(m, v) {
   if (LAN) return null;
-  if (!v) return h('p', { class: 'note nomar' }, ui().error ? "Couldn't ask the service: " + ui().error : 'Asking the service…');
+  if (!v) return h('p', { class: 'note nomar' }, ui().error ? 'Couldn’t ask the service: ' + ui().error : 'Asking the service…');
   const broker = v.broker || (m.host ? m.host + ':' + m.port : '');
   const text = {
     off: 'Off. Turn on “Connect to an MQTT broker” to start.',
     no_broker: 'Set the broker’s address.',
     connecting: 'Connecting to ' + broker + '…',
     connected: 'Connected to ' + broker + (v.connected_since ? ' since ' + hhmm(v.connected_since) : '') + '.',
-    waiting: 'Not connected to ' + broker + '.' + (v.retry_s != null ? ' Trying again in ' + v.retry_s + ' s.' : ''),
+    waiting: 'Not connected to ' + broker + '.',
     standby: (v.by || 'Another server') + ' connects to ' + broker + ' for the cluster. This PC takes over if it goes offline.',
   }[v.state] || v.state;
-  const lines = [h('p', { class: 'nomar', role: 'status', 'aria-live': 'polite' }, h('b', null, 'Connection: '), text)];
+  const lines = [h('p', { class: 'nomar' }, h('span', { role: 'status' }, h('b', null, 'Connection: '), text),
+    v.state === 'waiting' && v.retry_s != null ? ' Trying again in ' + v.retry_s + ' s.' : null)];
   if (v.error && v.state !== 'connected' && v.state !== 'off' && v.state !== 'standby') {
     lines.push(h('p', { class: 'note nomar' }, h('b', null, 'Last error' + (v.error_at ? ' (' + hhmm(v.error_at) + ')' : '') + ': '), v.error));
   }
@@ -92,7 +93,7 @@ export function mqttRows(set) {
     row({ label: 'TLS', control: group({ label: 'TLS', value: !!m.tls, onPick: (x) => p(Object.assign({ tls: x }, x && m.port === 1883 ? { port: 8883 } : !x && m.port === 8883 ? { port: 1883 } : {})), options: onOff }),
       hint: 'Encrypts the connection and checks the broker’s certificate against the ones this PC trusts, or a CA file you give.' }),
     m.tls ? row({ label: 'CA file', forId: 'mq-ca', hint: 'Only for a broker with its own certificate authority: its PEM file on this PC. Empty trusts the certificates this PC trusts.' + (store.state?.computers?.cluster?.in_cluster ? ' Each server keeps its own: set it on each.' : ''),
-      control: field({ id: 'mq-ca', mono: true, value: m.ca_file, label: 'CA file', width: 260, placeholder: 'C:\\certs\\broker-ca.pem', onCommit: (x) => p({ ca_file: x.trim() }) }) }) : null,
+      control: field({ id: 'mq-ca', mono: true, value: m.ca_file, label: 'CA file', width: 260, placeholder: store.state?.service?.system === 'Linux' ? '/etc/ssl/broker-ca.pem' : 'C:\\certs\\broker-ca.pem', onCommit: (x) => p({ ca_file: x.trim() }) }) }) : null,
     row({ label: 'User name', forId: 'mq-user', hint: 'If the broker wants one. In Home Assistant’s Mosquitto add-on, a Home Assistant user.',
       control: field({ id: 'mq-user', value: m.username, label: 'User name', width: 180, onCommit: (x) => p({ username: x }) }) }),
     passwordRow(v),

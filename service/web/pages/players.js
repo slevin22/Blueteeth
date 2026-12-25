@@ -1,4 +1,4 @@
-import { store, patchDevice, patchSettings, emit } from '../api.js';
+import { store, patchDevice, patchSettings, emit, isAdmin, ONLY_ADMIN } from '../api.js';
 import { h, group, choose, savedBadge, devLabel, nodeName, nodeOf, visibleDevices, isPlayer, liveSlots, playPcs, playersAt, notice } from '../dom.js';
 
 // The service's player slots (service/src/players.rs): pinned devices own their slot, Auto ones
@@ -75,13 +75,14 @@ export default function players({ chip }) {
       hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s asleep' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.')
         : pinnedHere ? null : h('p', { class: 'sm muted' }, 'Auto: the next controller to connect takes the lowest free number.')));
 
-  const dis = !set;
+  const dis = !set || !isAdmin();
   const rules = h('section', { class: 'panel col2', 'aria-labelledby': 'r-h' },
     h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Rules'), savedBadge(store, 'players')),
+    isAdmin() ? null : h('p', { class: 'note nomar' }, ONLY_ADMIN + '.'),
     h('div', null, h('p', { class: 'lbl' }, 'Slots'), group({ label: 'Slots', disabled: dis, value: set?.players.slots, onPick: (v) => patchSettings({ players: { slots: v } }, 'players'), options: [[4, '4'], [8, '8']] })),
     h('div', null, h('p', { class: 'lbl' }, 'When a player disconnects'), group({ label: 'When a player disconnects', disabled: dis, value: set?.players.on_leave, onPick: (v) => patchSettings({ players: { on_leave: v } }, 'players'), options: [['keep', 'Keep the numbers'], ['close', 'Close the gap']] }),
       h('p', { class: 'note' }, set?.players.on_leave === 'close' ? 'Auto players above the gap move down. Pinned players never move.' : 'Everyone keeps their number; the next to connect fills the gap.')),
-    h('div', null, h('p', { class: 'lbl' }, "A pinned device's slot, while it's asleep"), group({ label: "A pinned device's slot, while it's asleep", disabled: dis, value: set?.players.pinned_away, onPick: (v) => patchSettings({ players: { pinned_away: v } }, 'players'), options: [['hold', 'Hold it'], ['lend', 'Lend it out']] }),
+    h('div', null, h('p', { class: 'lbl' }, 'A pinned device’s slot, while it’s asleep'), group({ label: 'A pinned device’s slot, while it’s asleep', disabled: dis, value: set?.players.pinned_away, onPick: (v) => patchSettings({ players: { pinned_away: v } }, 'players'), options: [['hold', 'Hold it'], ['lend', 'Lend it out']] }),
       h('p', { class: 'note' }, set?.players.pinned_away === 'lend' ? 'An Auto player may use it. When the pinned device wakes, that player moves to the lowest free slot.' : 'Nobody else gets it, so the number is waiting when the device wakes.')));
 
   const what = h('section', { class: 'panel c-br col2', 'aria-labelledby': 'w-h' },

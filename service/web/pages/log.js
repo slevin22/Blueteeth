@@ -8,6 +8,15 @@ const ICON = {
   error: ['M3 3l8 8M11 3l-8 8', 'none', 'var(--failed)', 'problem'],
 };
 
+// The newest line for a screen reader, at most every few seconds: a busy log read out as it comes would never end.
+const SAY_MS = 5000;
+let said = null; // { seq, text, at }
+function newest(l) {
+  if (!said) said = { seq: l ? l.seq : null, text: '', at: Date.now() }; // what was there already isn't news
+  else if (l && l.seq !== said.seq && Date.now() - said.at >= SAY_MS) said = { seq: l.seq, text: l.text, at: Date.now() };
+  return said.text;
+}
+
 export default function log({ chip }) {
   const f = store.ui.logFilter, q = store.ui.logQuery.trim().toLowerCase();
   const pass = (l) => {
@@ -22,8 +31,9 @@ export default function log({ chip }) {
         group({ label: 'Filter', view: true, value: f, onPick: (v) => { store.ui.logFilter = v; emit(); }, options: [['all', 'Everything'], ['conn', 'Connections'], ['problems', 'Problems']] }),
         h('input', { class: 'fld grow2', type: 'search', 'data-view': '', 'aria-label': 'Search the log', placeholder: 'Search the log', value: store.ui.logQuery,
           oninput: (e) => { store.ui.logQuery = e.target.value; emit(); } }),
-        diagnosticsButton('Save diagnostics…'), diagnosticsLine()),
-      h('div', { role: 'log', 'aria-label': 'Log lines', class: 'loglist' },
+        diagnosticsButton('Save diagnostics'), diagnosticsLine()),
+      h('p', { class: 'sr', role: 'status' }, newest(lines[0])),
+      h('div', { role: 'group', 'aria-label': 'Log lines', class: 'loglist' },
         lines.length ? lines.map((l) => {
           const [d, fill, stroke, kind] = ICON[l.level] || ICON.info;
           return h('div', { class: 'ln', 'data-key': 'l' + l.seq }, h('span', { class: 'muted' }, hhmmss(l.time)),

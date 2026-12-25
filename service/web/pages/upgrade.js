@@ -22,21 +22,23 @@ function oneText(one) {
   switch (one.state) {
     case 'checking': return 'Checking for a new version…';
     case 'up_to_date': return 'Up to date: Blueteeth ' + one.from + ' is the newest version.';
-    case 'downloading': return 'Downloading ' + v + '… ' + (one.percent || 0) + ' %';
+    case 'downloading': return 'Downloading ' + v + '…';
     case 'installing': return 'Installing ' + v + '. Blueteeth restarts, and this window comes back by itself.';
     case 'done': return 'Upgraded from Blueteeth ' + one.from + ' to ' + one.version + '.';
     default: return 'Not upgraded. ' + sentence(one.error || 'It failed');
   }
 }
 
+// Beside what is read out, not in it: it changes every second.
+const percent = (n) => (n == null ? null : h('span', { 'aria-hidden': 'true' }, ' ' + n + ' %'));
+
 const sentence = (text) => (/[.!?…]$/.test(text) ? text : text + '.');
 
 function serverLine(s, running) {
-  const word = s.state === 'waiting' && !running ? 'Not upgraded' : s.state === 'downloading' && s.percent != null ? 'Downloading… ' + s.percent + ' %'
-    : s.state === 'done' && s.version ? 'Upgraded to ' + s.version : WORDS[s.state] || s.state;
+  const word = s.state === 'waiting' && !running ? 'Not upgraded' : s.state === 'done' && s.version ? 'Upgraded to ' + s.version : WORDS[s.state] || s.state;
   const bad = s.state === 'failed';
   return h('li', { 'data-key': s.id }, h('b', null, s.name + (s.this ? ' (this server)' : s.client ? ' (client)' : '')), ': ',
-    h('span', { class: bad ? 'bad' : null }, word + (s.why ? '. ' + sentence(s.why) : '')));
+    h('span', { class: bad ? 'bad' : null }, word + (s.why ? '. ' + sentence(s.why) : '')), s.state === 'downloading' ? percent(s.percent) : null);
 }
 
 function allStatus(all) {
@@ -59,7 +61,7 @@ function ask(which, members) {
     h('span', { id: 'upgrade-why' }, h('b', null, title + ' '), text + DROPS + '.',
       all && members.length ? ' Besides this server: ' + members.map((m) => m.name + (m.role === 'client' ? ' (client)' : '')).join(', ') + '.' : null),
     h('button', { type: 'button', class: 'act danger', onclick: () => { close(); upgrade(all); } }, all ? 'Upgrade all servers' : 'Upgrade'),
-    h('button', { type: 'button', class: 'act', onclick: () => { close(); emit(); } }, 'Not now'));
+    h('button', { type: 'button', class: 'act', onclick: () => { close(); emit(); } }, 'Cancel'));
 }
 
 export function upgradeRow(st) {
@@ -78,12 +80,12 @@ export function upgradeRow(st) {
     hint: 'Checks now, also while the daily check is off, and installs a newer version signed by Blueteeth’s release key. Settings and pairings are kept.',
     control: h('div', { class: 'stack6' },
       h('div', { class: 'wrap gap8' },
-        h('button', { type: 'button', class: 'act', disabled: busy || !!u.why_not, title: u.why_not || null, onclick: open('one') }, 'Check now and upgrade'),
-        cluster ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: open('all') }, 'Check now and upgrade all servers') : null),
+        h('button', { type: 'button', class: 'act', disabled: busy || !!u.why_not, title: u.why_not || null, onclick: open('one') }, 'Check now and upgrade…'),
+        cluster ? h('button', { type: 'button', class: 'act', disabled: busy, onclick: open('all') }, 'Check now and upgrade all servers…') : null),
       cluster ? h('p', { class: 'note nomar' }, 'All servers includes the cluster’s clients.') : null,
       asking ? ask(asking, members) : null,
       u.why_not ? notice('This server can’t upgrade itself: ' + sentence(u.why_not) + ' Upgrade it by hand.', 'info') : null,
       store.ui.upgradeErr ? h('p', { class: 'bad sm nomar', role: 'alert' }, sentence(store.ui.upgradeErr)) : null,
-      inRound ? allStatus(all) : one ? h('p', { class: 'sm nomar' + (one.state === 'failed' ? ' bad' : ''), role: 'status' }, oneText(one)) : null,
+      inRound ? allStatus(all) : one ? h('p', { class: 'sm nomar' + (one.state === 'failed' ? ' bad' : ''), role: 'status' }, oneText(one), one.state === 'downloading' ? percent(one.percent || 0) : null) : null,
       one?.state === 'downloading' ? bar(one.percent, 'Downloaded') : null) });
 }

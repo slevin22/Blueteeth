@@ -10,8 +10,8 @@ export function linkName(n) { return n.link === 'wifi' ? 'Wi-Fi' : isSoftware(n)
 export function isSoftware(n) { return !!(n && ((n.board && (n.board.software || n.board.sdk === 'pc')) || (n.last_seen && n.last_seen.link === 'adapter'))); }
 
 // A node that can't be reached, with the likely reason, from the link it had: "Offline: not plugged in" for USB,
-// "Offline: can't reach it over Wi-Fi", "Offline: not running" for a PC's own adapter.
-export function offlineText(n) { return 'Offline: ' + (n.link === 'wifi' ? "can't reach it over Wi-Fi" : isSoftware(n) ? 'not running' : 'not plugged in'); }
+// "Offline: can’t reach it over Wi-Fi", "Offline: not running" for a PC's own adapter.
+export function offlineText(n) { return 'Offline: ' + (n.link === 'wifi' ? 'can’t reach it over Wi-Fi' : isSoftware(n) ? 'not running' : 'not plugged in'); }
 
 // ---------- when and where an offline node was last connected (state `last_seen`; null or missing: never known) ----------
 const MIN = 60e3;
@@ -79,7 +79,7 @@ export function wifiInfo(n) {
       if (TUNNEL[w.net]) parts.push(TUNNEL[w.net]);
       return { kind: 'ok', text: parts.join(' · '), short: 'connected' };
     }
-    case 'failed': return { kind: 'bad', text: "Couldn't join " + net, short: "couldn't join" };
+    case 'failed': return { kind: 'bad', text: 'Couldn’t join ' + net, short: 'couldn’t join' };
     case 'not_found': return { kind: 'bad', text: net + ' was not found', short: 'network not found' };
     case 'wrong_password': return { kind: 'bad', text: 'Wrong password for ' + net, short: 'wrong password' };
     case 'down': return { kind: 'bad', text: 'Wi-Fi is down' + (w.ssid ? ' (' + w.ssid + ')' : ''), short: 'down' };

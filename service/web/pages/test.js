@@ -1,5 +1,5 @@
-import { store, emit, LAN, readControls, deviceAction } from '../api.js';
-import { h, s, mark, choose, dbm, pct, num, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct } from '../dom.js';
+import { store, emit, LAN, readControls, deviceAction, role } from '../api.js';
+import { h, s, mark, choose, dbm, num, batteryText, refusal, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
 
@@ -96,9 +96,9 @@ function connection(st, d) {
   const facts = [
     ['Node', (nodeName(st, node) || '—') + (link ? ', on ' + link : '')],
     cluster ? ['Node’s server', holder || st.computers.this.name + ' (this PC)'] : null,
-    ['Bluetooth', d.transport === 'le' ? 'Low Energy' : 'Classic'],
+    ['Connection', d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth'],
     cluster ? ['Plays on', d.plays_on_name ? (d.waiting ? 'Waiting for ' : '') + d.plays_on_name : d.held_by?.name || st.computers.this.name + ' (this PC)'] : null,
-    ['Battery', d.battery == null ? '—' : pct(d.battery)],
+    ['Battery', batteryText(st, d)],
     ['Reports', num(d.reports_per_s, '/s', 0)],
   ].filter(Boolean);
   return h('div', { class: 'pd-conn', role: 'group', 'aria-label': 'How ' + devLabel(d) + ' is connected' },
@@ -127,7 +127,7 @@ async function rumble(kind) {
     } else if (gp.hapticActuators && gp.hapticActuators[0] && typeof gp.hapticActuators[0].pulse === 'function') {
       await gp.hapticActuators[0].pulse(Math.max(fx.weakMagnitude, fx.strongMagnitude), fx.duration);
       msg = null;
-    } else msg = "This controller doesn't report rumble to the browser";
+    } else msg = 'This controller doesn’t report rumble to the browser';
   } catch (e) { msg = 'The rumble was refused: ' + (e && e.message ? e.message : e); }
   emit();
 }
@@ -303,7 +303,8 @@ export default function test({ route, chip }) {
     const info = familyInfo(family);
     const isMouse = d?.kind === 'mouse';
     const rumbleOk = !fromServer && canRumble(gp);
-    const idBusy = !!d && store.saved['identify:' + d.address]?.state === 'saving';
+    const id = d ? store.saved['identify:' + d.address] : null;
+    const idWhy = !d ? null : !d.identify ? 'Blueteeth can’t rumble this device' : role() === 'read_only' ? 'You’re signed in as read-only' : null;
     body = h('section', { class: 'panel c-br grow pd-main', 'aria-labelledby': 'pd-h' },
       h('div', { class: 'between wrap' },
         h('h2', { id: 'pd-h', class: 'h2' }, d ? h('a', { class: 'link nomar', href: '#/devices/' + d.address }, devLabel(d)) : gp.id),
@@ -319,13 +320,14 @@ export default function test({ route, chip }) {
           h('div', { class: 'colc' }, raw(gp, std ? info.names : null))))
         : h('p', { class: 'nomar', role: 'status' }, (live?.address === d.address && live.error) || 'Reading its buttons…'),
       keys ? null : fromServer ? h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'act', disabled: !d.identify || idBusy, title: d.identify ? null : 'Blueteeth can’t rumble this device', onclick: () => deviceAction(d.address, 'identify') }, 'Rumble'))
+        h('button', { type: 'button', class: 'act', disabled: !!idWhy || id?.state === 'saving', title: idWhy || 'Rumbles it for a moment and flashes its lights where it has them', onclick: () => deviceAction(d.address, 'identify') }, 'Identify'),
+        id?.state === 'error' ? h('span', { class: 'sm bad', role: 'alert' }, 'Couldn’t identify it: ' + refusal(id.msg)) : null)
         : h('div', { class: 'actions' },
         h('span', { class: 'lbl nomar' }, 'Rumble'),
         h('button', { type: 'button', class: 'act', disabled: !rumbleOk, onclick: () => rumble('weak') }, 'Weak, short'),
         h('button', { type: 'button', class: 'act', disabled: !rumbleOk, onclick: () => rumble('strong') }, 'Strong, short'),
         h('button', { type: 'button', class: 'act', disabled: !rumbleOk, onclick: () => rumble('both') }, 'Both, 1 s'),
-        !rumbleOk ? h('span', { class: 'sm muted', role: 'status' }, "This controller doesn't report rumble to the browser")
+        !rumbleOk ? h('span', { class: 'sm muted', role: 'status' }, 'This controller doesn’t report rumble to the browser')
           : msg ? h('span', { class: 'sm bad', role: 'status' }, msg) : null));
   }
 

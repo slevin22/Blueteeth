@@ -346,7 +346,7 @@ override the defaults; face buttons are only global.
   N minutes the service sends `DEV_DROP` once per connection (node firmware 0.11.1; older nodes
   are logged once); the disconnect is released normally, not held for the grace period.
 
-- **Identify (rumble):** `POST /api/v1/devices/{addr}/identify` → 202 `{"identifying": true,
+- **Identify:** `POST /api/v1/devices/{addr}/identify` → 202 `{"identifying": true,
   "ms": 300}`, 404 if not connected, 409 if Blueteeth can't rumble it (passthrough, generic
   gamepads; the device's `identify` in the state). The node's thread rumbles it for 300 ms at
   a fixed strength (200/255) through its own output path, native or Xbox 360, and lights what

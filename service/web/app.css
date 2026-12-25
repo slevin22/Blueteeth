@@ -72,6 +72,7 @@ body:has(.over:not(:empty)){padding-bottom:120px}
 .phead{display:flex;flex-wrap:wrap;align-items:baseline;gap:12px;margin-bottom:14px}
 .between{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .wrap{display:flex;flex-wrap:wrap}
+.wrap:has(>.pri):not(.endalign){align-items:center}
 .gap6{gap:6px}.gap8{gap:8px}.gap12{gap:12px}
 .push{margin-left:auto}
 .grow{flex:1 1 0}
@@ -569,12 +570,7 @@ button.dev{width:100%}
   .slot{min-height:170px;padding:12px 8px 16px;gap:8px}
   .bignum{font-size:40px;line-height:40px}
   .bigdisc{width:40px;height:40px}
-  /* Touch targets at least 44 px tall */
-  .act,.pri,.grp>button,.grp>.grpa,.chipbtn,.step{height:auto;min-height:44px}
-  .sbtn,.lrow,.netrow,.prow,.moremenu a{min-height:44px}
-  .fld{height:44px}
-  .act,.grp>button{min-width:44px}
-  .lookbox summary{min-height:44px;line-height:44px}
+  .step{height:auto;min-height:44px}
   /* Pair: the search and what it finds before the reminders */
   .pairrow>.grow2{order:-1}
   .pairbtn{height:auto;min-height:44px}
@@ -743,7 +739,6 @@ button.dev{width:100%}
 .flabel{fill:var(--muted);font-weight:600}
 .farrow{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 @media (max-width:640px){
-  .help{width:36px;height:36px}
   .gtoc{position:static;align-self:stretch}
   .gpage{gap:24px}
   .flow-h{display:none}
@@ -782,4 +777,18 @@ button.dev{width:100%}
   .pd-motion{grid-template-columns:minmax(0,1fr)}
   .pd-motion>svg{width:150px;margin:0 auto}
   .gpage{overflow-x:clip}
+}
+/* Touch targets at least 44 px, on a phone and wherever a finger is the pointer. A link in a sentence stays as it is. */
+@media (max-width:640px),(pointer:coarse){
+  .act,.pri,.grp>button,.grp>.grpa,.chipbtn{height:auto;min-height:44px}
+  .sbtn,.lrow,.netrow,.prow,.moremenu a,.moremenu button,.srvitem,.pickrow,.check,.checkline,a.pill,.offfact{min-height:44px}
+  .fld{height:44px}
+  .act,.grp>button{min-width:44px}
+  .tabs>a,.linkbtn{height:auto;min-height:44px}
+  .help,.plus,.swatch{width:44px;height:44px}
+  .icongrid{grid-template-columns:repeat(auto-fill,minmax(44px,1fr))}
+  .iconpick{height:44px}
+  .lookbox summary,.techbox summary,.keptbox summary,.by-hand summary{min-height:44px;line-height:44px}
+  .slider input{height:44px}
+  .link:not(:is(p,span,h2) .link){display:inline-flex;align-items:center;min-height:44px}
 }

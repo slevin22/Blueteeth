@@ -2,7 +2,7 @@
 // save a diagnostics file, reset settings. The service writes and reads the files; the page only ever
 // sends a passphrase (and, to import, the encrypted file) and shows a path and counts. No key reaches it.
 import { store, emit, post, refreshSettings, LAN, ONLY_HERE } from './api.js';
-import { h, row, notice } from './dom.js';
+import { h, row, notice, refusal } from './dom.js';
 
 const MIN_PASS = 8;
 const MAX_FILE = 1024 * 1024;
@@ -17,6 +17,7 @@ const ui = {
   diag: null,      // { kind, text } shared by the Settings and Log pages
   diagBusy: false,
   resetAsk: false,
+  resetBusy: false,
   resetMsg: null,
 };
 
@@ -28,7 +29,7 @@ function closePairForm(msg) {
 
 function failure(key) {
   const st = store.saved[key];
-  return (st && st.msg) || 'Something went wrong';
+  return refusal(st && st.msg);
 }
 
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
@@ -39,7 +40,7 @@ async function doExport() {
   const r = await post('/pairings/export', { passphrase: ui.pass1 }, 'tools:export');
   if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:export') }; emit(); return; }
   const what = plural(r.count, 'pairing', 'pairings') + (r.identity ? ' and the shared Bluetooth address' : '');
-  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Blueteeth can\'t recover it.' });
+  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Blueteeth can’t recover it.' });
 }
 
 async function doImport() {
@@ -48,9 +49,9 @@ async function doImport() {
   if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:import') }; emit(); return; }
   const parts = [];
   if (r.added) parts.push(plural(r.added, 'pairing', 'pairings') + ' added');
-  if (r.replaced) parts.push(plural(r.replaced, 'pairing', 'pairings') + ' replaced by the file\'s');
+  if (r.replaced) parts.push(plural(r.replaced, 'pairing', 'pairings') + ' replaced by the file’s');
   if (r.unchanged) parts.push(plural(r.unchanged, 'was', 'were') + ' already here');
-  const id = { adopted: 'Took the shared Bluetooth address from the file.', kept: 'Kept this PC\'s shared Bluetooth address.', none: '' }[r.identity] || '';
+  const id = { adopted: 'Took the shared Bluetooth address from the file.', kept: 'Kept this PC’s shared Bluetooth address.', none: '' }[r.identity] || '';
   const text = (parts.length ? parts.join(', ') + '.' : 'The file had no pairings.') + (id ? ' ' + id : '') +
     (r.added || r.replaced ? ' Connected nodes get them now, the others when they next connect.' : '');
   closePairForm({ kind: 'ok', text: 'Imported: ' + text });
@@ -69,7 +70,7 @@ function pickFile(e) {
   if (!f) { ui.file = null; emit(); return; }
   if (f.size > MAX_FILE) { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file is too big to be a Blueteeth pairings file.' }; emit(); return; }
   f.arrayBuffer().then((buf) => { ui.file = { name: f.name, size: f.size, data: toBase64(buf) }; emit(); })
-    .catch(() => { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file couldn\'t be read.' }; emit(); });
+    .catch(() => { ui.file = null; ui.pairMsg = { kind: 'bad', text: 'That file couldn’t be read.' }; emit(); });
 }
 
 const passField = (id, label, key, auto) => h('div', { class: 'toolfld' },
@@ -90,7 +91,7 @@ function exportForm() {
       passField('tp-2', 'Passphrase again', 'pass2', 'new-password')),
     short ? h('p', { class: 'sm bad nomar', role: 'status' }, 'At least 8 characters.') : null,
     differ ? h('p', { class: 'sm bad nomar', role: 'status' }, 'The two passphrases are different.') : null,
-    h('p', { class: 'sm muted nomar' }, 'Blueteeth can\'t recover a forgotten passphrase. The file holds the keys that let your devices connect: keep it private.'),
+    h('p', { class: 'sm muted nomar' }, 'Blueteeth can’t recover a forgotten passphrase. The file holds the keys that let your devices connect: keep it private.'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'act solid', disabled: !ok || ui.busy }, ui.busy ? 'Saving…' : 'Save the file'),
       h('button', { type: 'button', class: 'act', disabled: ui.busy, onclick: () => closePairForm() }, 'Cancel')));
@@ -99,7 +100,7 @@ function exportForm() {
 function importForm() {
   const ok = ui.file && ui.pass1.length > 0;
   return h('form', { class: 'toolbox', 'aria-label': 'Import pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doImport(); } },
-    h('p', { class: 'sm nomar' }, 'Adds the pairings in a Blueteeth pairings file (.blueteeth, or .roambt or .roamba from before it was renamed) to this PC. A device already paired here takes the file\'s pairing.'),
+    h('p', { class: 'sm nomar' }, 'Adds the pairings in a Blueteeth pairings file (.blueteeth, or .roambt or .roamba from before it was renamed) to this PC. A device already paired here takes the file’s pairing.'),
     h('div', { class: 'toolfld' },
       h('label', { for: 'tp-f', class: 'lbl block' }, 'Pairings file'),
       h('input', { id: 'tp-f', class: 'fld filefld', type: 'file', accept: '.blueteeth,.roambt,.roamba' /* .roamba: saved before the rename to Blueteeth */, 'data-keep': '', onchange: pickFile })),
@@ -134,27 +135,29 @@ async function saveDiagnostics() {
   ui.diagBusy = true; ui.diag = null; emit();
   const r = await post('/diagnostics', {}, 'tools:diag');
   ui.diagBusy = false;
-  ui.diag = r ? { kind: 'ok', text: 'Saved to ' + r.path } : { kind: 'bad', text: 'Couldn\'t save diagnostics: ' + failure('tools:diag') };
+  ui.diag = r ? { kind: 'ok', text: 'Saved to ' + r.path } : { kind: 'bad', text: 'Couldn’t save diagnostics: ' + failure('tools:diag') };
   emit();
 }
 
+// Allowed for every role (service: web/lan.rs role_allows).
 export function diagnosticsButton(label) {
-  return h('button', { type: 'button', class: 'act', disabled: ui.diagBusy, onclick: saveDiagnostics }, ui.diagBusy ? 'Saving…' : label);
+  return h('button', { type: 'button', class: 'act', 'data-anyrole': '', disabled: ui.diagBusy, onclick: saveDiagnostics }, ui.diagBusy ? 'Saving…' : label);
 }
 
 // The "Saved to …" line (null until a file is saved).
 export function diagnosticsLine() { return message(ui.diag); }
 
 export function diagnosticsRow() {
-  return row({ label: 'Diagnostics', control: h('div', { class: 'toolcol' }, h('div', null, diagnosticsButton('Save a diagnostics file…')), diagnosticsLine()),
+  return row({ label: 'Diagnostics', control: h('div', { class: 'toolcol' }, h('div', null, diagnosticsButton('Save diagnostics')), diagnosticsLine()),
     hint: 'A text file in your Documents folder for a bug report: nodes, devices, settings and the log. No keys or passwords.' });
 }
 
 // ---------- reset ----------
 async function doReset() {
-  ui.resetAsk = false; ui.resetMsg = null; emit();
+  ui.resetAsk = false; ui.resetMsg = null; ui.resetBusy = true; emit();
   const r = await post('/settings/reset', {}, 'tools:reset');
-  if (!r) { ui.resetMsg = { kind: 'bad', text: 'Couldn\'t reset: ' + failure('tools:reset') }; emit(); return; }
+  ui.resetBusy = false;
+  if (!r) { ui.resetMsg = { kind: 'bad', text: 'Couldn’t reset: ' + failure('tools:reset') }; emit(); return; }
   await refreshSettings();
   const restart = (r.restart || []).map((x) => x.label + ' (' + x.from + ' → ' + x.to + ')');
   ui.resetMsg = { kind: 'ok', text: 'Settings are back to their defaults.' + (restart.length ? ' Restart the Blueteeth service for these to apply: ' + restart.join(', ') + '.' : '') };
@@ -169,8 +172,8 @@ export function resetRow() {
         h('span', { id: 'rs-why' }, h('b', null, 'Reset all settings to defaults? '),
           'Pairings, Wi-Fi setups and node keys are kept. Room names, player slots and device settings go back to defaults.'),
         h('button', { type: 'button', class: 'act danger', onclick: doReset }, 'Reset settings'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.resetAsk = false; emit(); } }, 'Keep'))
-      : h('div', null, h('button', { type: 'button', class: 'act danger', onclick: () => { ui.resetAsk = true; ui.resetMsg = null; emit(); } }, 'Reset settings to defaults…')),
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.resetAsk = false; emit(); } }, 'Cancel'))
+      : h('div', null, h('button', { type: 'button', class: 'act danger', disabled: ui.resetBusy, onclick: () => { ui.resetAsk = true; ui.resetMsg = null; emit(); } }, ui.resetBusy ? 'Resetting…' : 'Reset settings to defaults…')),
     message(ui.resetMsg));
   return row({ label: 'Start over', control, hint: ui.resetAsk ? null : 'Pairings, Wi-Fi setups and node keys are kept.' });
 }

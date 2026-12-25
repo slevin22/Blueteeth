@@ -1,9 +1,9 @@
-import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, LAN } from '../api.js';
+import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, looksOnly } from '../api.js';
 import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
-import { spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
+import { spent, refusal, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -50,24 +50,37 @@ function computerBox(st, d, set) {
     h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Add PCs under Network → Servers.'));
 }
 
+// The addresses a choice is saved for: both halves of Joy-Cons used together, which go by the right one's. The other
+// half is the one it's with, else the one chosen for it; not known while an automatic pair is asleep.
+function halves(st, d, set) {
+  if (!isJoyCon(d) || set.joycon === 'single') return { all: [d.address], unknown: false };
+  const mate = [d.pair_with, set.joycon_partner].find((a) => a && st.devices.some((x) => x.address === a));
+  return { all: mate ? [d.address, mate] : [d.address], unknown: !mate };
+}
+const RIGHT_HALF = 'Joy-Cons used together go by the right half’s.';
+
 // What its buttons do: a button profile, and another one on certain PCs. Joy-Cons used together share theirs.
 function buttonsBox(st, d, set, pres) {
   const all = profiles(st);
-  const both = set.joycon === 'pair' && d.pair_with ? [d.address, d.pair_with] : [d.address];
-  const save = (patch) => { for (const a of both) patchDevice(a, patch); };
+  const both = halves(st, d, set);
+  const save = (patch) => { for (const a of both.all) patchDevice(a, patch); };
   const passed = set.presentation === 'passthrough';
   const on = set.buttons_on || {};
   const pcs = ownChoicePcs(st, on);
   const pick = (id, label, value, first, onPick) => h('select', { id, class: 'fld', 'aria-label': label, onchange: (e) => onPick(e.target.value) },
     first.map(([v, t]) => h('option', { value: v, selected: v === value }, t)), all.map((p) => h('option', { value: p.id, selected: p.id === value }, p.name)));
-  // What counts now: the PC's own choice, else the one for every PC.
-  const now = all.find((p) => p.id === (on[playsAt(st, d) || st.computers?.this?.id] || set.buttons));
+  // What counts now: an automation's while it lasts ('none': no profile), else the PC's own choice, else the one for every PC.
+  const lent = set.buttons_now;
+  const now = all.find((p) => p.id === (lent || on[playsAt(st, d) || st.computers?.this?.id] || set.buttons));
   if (pres.kind === 'none') return null;
   return h('div', { class: 'colc' },
     h('label', { for: 'bprof', class: 'lbl block' }, 'Buttons'),
     all.length ? pick('bprof', 'Button profile', set.buttons || '', [['', 'None']], (v) => save({ buttons: v })) : null,
     h('p', { class: 'note' }, passed ? 'Passed through unchanged, so a profile does nothing.' : now ? mapText(now.buttons) + '.' : all.length ? 'Every button does its own work.' : 'Every button does its own work. Make a button profile to change that.'),
-    all.length && pcs.length ? h('details', { class: 'techbox', open: Object.values(on).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
+    // It comes and goes by itself, so it keeps its room.
+    all.length ? h('p', { class: 'note' + (lent && !passed ? '' : ' spent') }, 'Set by an automation until it’s over.') : null,
+    all.length && both.unknown ? h('p', { class: 'note' }, RIGHT_HALF) : null,
+    all.length && pcs.length ? h('details', { class: 'techbox', 'data-key': 'bpc-' + d.address, open: Object.values(on).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
       pcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'bp-' + m.id }, m.name),
         pick('bp-' + m.id, 'Button profile on ' + m.name, on[m.id] || '', [['', 'Same as usual'], ['none', 'None']], (v) => save({ buttons_on: { [m.id]: v } }))))) : null,
     h('a', { class: 'link', href: '#/buttons' }, all.length ? 'Button profiles →' : 'Make a button profile →'));
@@ -193,11 +206,11 @@ const TUNE = [
   ['idle_minutes', 'Disconnect after idle', [0, 5, 15, 30, 60], (v) => (v ? v + ' min' : 'never')],
 ];
 
-function tuneSelect(d, set, ctl, [key, label, values, fmt]) {
+function tuneSelect(d, set, save, ctl, [key, label, values, fmt]) {
   const own = set[key] ?? null;
   const opts = own == null || values.includes(own) ? values : values.concat([own]).sort((a, b) => a - b);
   return h('select', { class: 'fld tsel', 'aria-label': label + ' for ' + devLabel(d),
-    onchange: (e) => patchDevice(d.address, { [key]: e.target.value === '' ? null : Number(e.target.value) }) },
+    onchange: (e) => save({ [key]: e.target.value === '' ? null : Number(e.target.value) }) },
   h('option', { value: '', selected: own == null }, 'Default (' + fmt(ctl[key]) + ')'),
   opts.map((v) => h('option', { value: String(v), selected: own === v }, fmt(v))));
 }
@@ -205,24 +218,26 @@ function tuneSelect(d, set, ctl, [key, label, values, fmt]) {
 // The tray's battery warning, as the tray works it out (tray/src/settings.rs battery_threshold).
 function batteryWarning(ctl) {
   const n = store.settings?.general?.notifications || {};
-  if (!n.on || !n.battery) return 'off (Notifications)';
+  if (!n.on || !n.battery) return 'Off (Settings → General)';
   return (ctl.battery_warning || 15) + ' %';
 }
 
-function tuningBox(d, set, pres) {
+function tuningBox(st, d, set, pres) {
   const ctl = store.settings?.controllers;
   if (!ctl) return [h('p', { class: 'note' }, 'The service didn’t send its settings.')];
   if (pres.kind === 'none') return [h('p', { class: 'note' }, 'Keyboards, mice and other devices that aren’t game controllers are passed on as they are: no dead zone, rumble or idle disconnect.')];
   const through = set.presentation === 'passthrough';
+  const both = halves(st, d, set);
+  const save = (patch) => { for (const a of both.all) patchDevice(a, patch); };
   const nintendo = /Switch|Joy-Con|Wii U/i.test((d.family || '') + ' ' + (d.name || ''));
   return [
-    TUNE.map((t) => h('div', { class: 'trow' }, h('span', null, t[1]), tuneSelect(d, set, ctl, t))),
+    TUNE.map((t) => h('div', { class: 'trow' }, h('span', null, t[1]), tuneSelect(d, set, save, ctl, t))),
     nintendo ? h('div', { class: 'trow muted' }, h('span', null, 'Face buttons as Xbox 360'), h('span', null, ctl.nintendo_layout === 'label' ? 'by label' : 'by position')) : null,
     h('div', { class: 'trow muted' }, h('span', null, 'Warn at battery'), h('span', null, batteryWarning(ctl))),
     through
       ? h('p', { class: 'note' }, 'Passed through unchanged, so none of these apply to it now.')
       : h('p', { class: 'note' }, 'Each applies at once. Default follows ', h('a', { class: 'link', href: '#/settings' }, 'Settings'),
-        nintendo ? ', where face buttons and the battery warning are set for every controller.' : ', where the battery warning is set for every controller.'),
+        nintendo ? ', where face buttons and the battery warning are set for every controller.' : ', where the battery warning is set for every controller.', both.unknown ? ' ' + RIGHT_HALF : null),
   ];
 }
 
@@ -243,7 +258,7 @@ function trigger(v, label) {
 function diagnosePanel(d) {
   const r = store.diagnose[d.address];
   const close = h('button', { type: 'button', class: 'act', onclick: () => { stopDiagnose(); emit(); } }, 'Close');
-  if (!r || r.error) return h('div', { class: 'diag', role: 'region', 'aria-label': 'Diagnose' }, h('div', { class: 'between' }, h('p', { class: 'sm nomar' }, r ? r.error : 'Reading…'), close));
+  if (!r || r.error) return h('div', { class: 'diag', role: 'region', 'data-view': '', 'aria-label': 'Diagnose' }, h('div', { class: 'between' }, h('p', { class: 'sm nomar' }, r ? r.error : 'Reading…'), close));
   const ago = r.last_input_s == null ? '—' : r.last_input_s < 1 ? 'just now' : num(r.last_input_s, 's ago', 0);
   const facts = [
     ['Reports', num(r.reports_per_s, '/s', 0)], ['Last input', ago],
@@ -252,7 +267,7 @@ function diagnosePanel(d) {
     ['Signal', dbm(r.rssi)], ['Battery', r.battery == null ? '—' : pct(r.battery)],
   ];
   const c = r.controls;
-  return h('div', { class: 'diag', role: 'region', 'aria-label': 'Diagnose ' + devLabel(d) },
+  return h('div', { class: 'diag', role: 'region', 'data-view': '', 'aria-label': 'Diagnose ' + devLabel(d) },
     h('div', { class: 'between' }, h('p', { class: 'lbl nomar' }, 'Diagnose · live'), close),
     h('div', { class: 'dgrid' }, facts.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))),
     c ? h('div', { class: 'dctl' },
@@ -284,7 +299,6 @@ function moveBox(d, set) {
     h('p', { class: 'lbl' }, 'Move mid-session'),
     group({ label: 'Move mid-session', value: choice, onPick: (v) => patchDevice(d.address, { handoff: v }),
       options: [['default', 'Default'], ['always', 'Always'], ['never', 'Never']] }),
-    h('p', { class: 'sm nomar' }, 'Type: ' + (kind ? kind.word : 'Not known yet')),
     h('p', { class: 'note' }, why),
     nowhere ? h('p', { class: 'note' }, 'It stays for now: no other node that is connected with Bluetooth on could take it.') : null,
     r.handoff && older.length ? h('p', { class: 'note' }, older.join(' and ') + (older.length === 1 ? ' has' : ' have') + ' older node firmware that moves every device whatever this says. Update to 0.11.18 from the Firmware page.') : null);
@@ -298,25 +312,27 @@ const RECONNECT_BT_HINT = 'Drops the Bluetooth link so it connects again. Some c
 const BT_PHASE = {
   asked: 'Reconnecting…',
   dropped: 'Reconnecting… waiting for it to connect again.',
-  away: "It hasn't come back. If it switched off, press its home button.",
+  away: 'It hasn’t come back. If it switched off, press its home button.',
   back: 'Connected again.',
   not_connected: 'The node says it wasn’t connected there, so nothing was dropped.',
 };
 
-// "Reconnect" and "Reconnect Bluetooth": what each is doing, or how it went.
+// Replug, Reconnect Bluetooth, Disconnect Bluetooth and Identify: what each is doing, or how it went.
 function reconnectStatus(d) {
   const rc = store.saved['reconnect:' + d.address];
   const rb = store.saved['reconnect-bluetooth:' + d.address];
   const line = (text, bad, at) => h('p', { class: 'sm nomar ' + (bad ? 'bad' : 'muted') + (at ? spent(at) : ''), role: bad ? 'alert' : 'status' }, text);
   const out = [];
   const db = store.saved['disconnect-bluetooth:' + d.address];
-  if (db && db.state === 'error') out.push(line("Couldn't disconnect: " + db.msg, true));
+  if (db && db.state === 'error') out.push(line('Couldn’t disconnect: ' + db.msg, true));
   else if (db && db.state === 'saved') out.push(line('Disconnected. Wake it to connect again.', false, db.at));
+  const id = store.saved['identify:' + d.address];
+  if (id && id.state === 'error') out.push(line('Couldn’t identify it: ' + refusal(id.msg), true));
   if (rc && rc.state === 'saving') out.push(line('Replugging…'));
-  else if (rc && rc.state === 'error') out.push(line("Couldn't replug: " + rc.msg, true));
+  else if (rc && rc.state === 'error') out.push(line('Couldn’t replug: ' + rc.msg, true));
   else if (rc && rc.state === 'saved') out.push(line('Plugged back in.', false, rc.at));
   if (rb && rb.state === 'saving') out.push(line('Reconnecting…'));
-  else if (rb && rb.state === 'error') out.push(line("Couldn't reconnect Bluetooth: " + rb.msg, true));
+  else if (rb && rb.state === 'error') out.push(line('Couldn’t reconnect Bluetooth: ' + rb.msg, true));
   else if (BT_PHASE[d.bluetooth_reconnect]) out.push(line(BT_PHASE[d.bluetooth_reconnect], d.bluetooth_reconnect === 'away'));
   return out;
 }
@@ -361,6 +377,7 @@ function detail(st, d, features, weakDbm) {
   const diagOpen = store.ui.diagnose === d.address;
   const canForget = features.forget;
   const askForget = store.ui.confirmForget === d.address;
+  const busy = store.saved[key]?.state === 'saving'; // also while it's being forgotten
   const nNodes = d.paired ? d.paired.of : st.nodes.length;
   const where = nNodes === 1 ? 'the node' : nNodes > 1 ? 'all ' + nNodes + ' nodes' : 'every node';
 
@@ -391,7 +408,7 @@ function detail(st, d, features, weakDbm) {
       h('div', { class: 'colc' },
         h('label', { for: 'plno', class: 'lbl block' }, 'Player'),
         choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Auto'], ...numbers] }),
-        pres.kind !== 'none' && ownPcs.length ? h('details', { class: 'techbox', open: Object.values(set.player_on || {}).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
+        pres.kind !== 'none' && ownPcs.length ? h('details', { class: 'techbox', 'data-key': 'ppc-' + d.address, open: Object.values(set.player_on || {}).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
           ownPcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'pn-' + m.id }, m.name),
             choose({ id: 'pn-' + m.id, label: 'Player on ' + m.name, value: set.player_on?.[m.id] || '', onPick: (v) => patchDevice(d.address, { player_on: { [m.id]: v } }), options: [['', 'Same as usual'], ['auto', 'Auto'], ...numbers] })))) : null,
         h('p', { class: 'note' }, playerNote(st, d, set, pres.kind)))),
@@ -415,7 +432,7 @@ function detail(st, d, features, weakDbm) {
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Tuning'),
-        tuningBox(d, set, pres),
+        tuningBox(st, d, set, pres),
         buttonsBox(st, d, set, pres)),
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'Right now'),
@@ -423,7 +440,7 @@ function detail(st, d, features, weakDbm) {
           h('div', { class: 'between sm muted' }, h('span', null, 'Signal, last minutes'), h('span', { class: 'mono text' }, dbm(d.rssi))),
           sp || h('p', { class: 'sm muted nomar' }, d.connected ? 'No signal readings yet. They need node firmware 0.9.5.' : 'Asleep.')),
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))),
-        h('details', { class: 'techbox' }, h('summary', null, 'Details'),
+        h('details', { class: 'techbox', 'data-key': 'tech-' + d.address }, h('summary', null, 'Details'),
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
     lookBox(d, set),
     h('div', { class: 'actions' },
@@ -435,15 +452,15 @@ function detail(st, d, features, weakDbm) {
       h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'disconnect-bluetooth') }, 'Disconnect Bluetooth'),
       h('button', { type: 'button', class: 'act', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
-        onclick: () => deviceAction(d.address, 'identify') }, 'Identify (rumble)'),
-      h('button', { type: 'button', class: 'act', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
+        onclick: () => deviceAction(d.address, 'identify') }, 'Identify'),
+      h('button', { type: 'button', class: 'act', 'data-view': '', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
         onclick: () => { if (diagOpen) { stopDiagnose(); emit(); } else watchDiagnose(d.address); } }, 'Diagnose'),
       askForget
         ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
           h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '. Forget keeps its name, icon and settings, so it comes back as it was if you pair it again; Forget completely removes them too.'),
-          h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget'),
-          h('button', { type: 'button', class: 'act danger', onclick: async () => { const r = await forgetDevice(d.address, true); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget completely'),
-          h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Keep'))
+          h('button', { type: 'button', class: 'act danger', disabled: busy, onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget'),
+          h('button', { type: 'button', class: 'act danger', disabled: busy, onclick: async () => { const r = await forgetDevice(d.address, true); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget completely'),
+          h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Cancel'))
         : h('button', { type: 'button', class: 'act danger right', disabled: !canForget, title: canForget ? null : 'Needs a newer Blueteeth service',
           onclick: () => { store.ui.confirmForget = d.address; emit(); } },
           icon('M6 6l12 12M18 6 6 18', 14), 'Forget device…'),
@@ -472,7 +489,7 @@ function lookBox(d, set) {
     style: c ? { background: c } : null, onclick: () => patchDevice(d.address, { color: c }),
   });
   const custom = color && !DEVICE_COLORS.some(([c]) => c === color);
-  return h('details', { class: 'lookbox', 'data-key': 'look' },
+  return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address },
     h('summary', null, 'Icon and colour'),
     h('p', { class: 'lbl' }, 'Icon'),
     h('div', { class: 'icongrid', role: 'group', 'aria-label': 'Icon' },
@@ -496,7 +513,7 @@ function forgottenBox(st) {
     h('summary', { class: 'sm muted' }, 'Forgotten, settings kept (' + kept.length + ')'),
     h('p', { class: 'note' }, 'Pair one of these again and its name, icon and settings come back.'),
     kept.map((f) => h('div', { class: 'between sm srow' },
-      h('span', { class: 'iconrow' }, deviceIcon({ name: f.name || '' }, 18, f), h('span', null, f.name || f.address)),
+      h('span', { class: 'iconrow' }, deviceIcon({ name: f.name || '' }, 18, f), h('span', { class: 'wrapany' }, f.name || f.address)),
       h('button', { type: 'button', class: 'act sm', title: 'Forget its settings too', onclick: () => dropForgotten(f.address) }, 'Remove'))));
 }
 
@@ -517,7 +534,7 @@ export default function devices({ route, chip }) {
 
   const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
     h('div', { class: 'between pad8' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),
-      h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
+      looksOnly() ? null : h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
     h('div', { class: 'pad8' }, group({ label: 'Show', view: true, value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
       options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
     shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'),

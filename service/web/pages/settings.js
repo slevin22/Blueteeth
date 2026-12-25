@@ -98,11 +98,12 @@ function localRows(o, p) {
     if (!user || !password) { ui.accountsErr = 'Type a user name and a password.'; emit(); return; }
     saveAccount(user, password).then((ok) => { if (ok) u.value = ''; });
   };
-  const item = (a) => h('li', { class: 'wrap gap12 center' }, h('b', null, a.user),
+  const item = (a) => h('li', { class: 'wrap gap12 center' }, h('b', { class: 'wrapany' }, a.user),
     ui.confirmAccount === a.user
-      ? [h('span', { class: 'sm' }, 'Remove ' + a.user + '?'),
+      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + a.user + '?' },
+        h('b', null, 'Remove ' + a.user + '?'),
         h('button', { type: 'button', class: 'act danger', onclick: () => removeAccount(a.user) }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = null; emit(); } }, 'Keep')]
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = null; emit(); } }, 'Cancel'))
       : h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = a.user; emit(); } }, 'Remove\u2026'));
   return [
     h('h3', { class: 'h3' }, 'Blueteeth accounts'),
@@ -230,7 +231,7 @@ function sectionBody(sec, set) {
     const c = set.pairing, p = P('pairing');
     return [
       row({ label: 'Look for devices for', control: choose({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long the Pair page looks each time you press Start looking.' }),
-      row({ label: "Pair from a node's BOOTSEL button", control: group({ label: "Pair from a node's BOOTSEL button", value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
+      row({ label: 'Pair from a node’s BOOTSEL button', control: group({ label: 'Pair from a node’s BOOTSEL button', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
       row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'A device that isn’t paired is refused. With Ask me, every page shows it for 20 s with Allow and Refuse. Nodes on firmware 0.11.10.' }),
       pairingsRow(),
     ];
@@ -253,11 +254,11 @@ function sectionBody(sec, set) {
   const top = [
     port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Blueteeth restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
     port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from phones and tablets” on (Network → Phones), phones and tablets use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
-    row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated. Same as --passthrough today.',
+    row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),
     A('log_detail', 'Log detail', [['normal', 'Normal'], ['detailed', 'Detailed']], 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.'),
-    A('keep_logs_days', 'Keep logs for', [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']], 'A file a day in %ProgramData%\\Blueteeth\\logs; older ones are deleted. The Log page always shows the last 500 lines.'),
+    A('keep_logs_days', 'Keep logs for', [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']], 'A file a day in ' + (store.state?.service?.system === 'Linux' ? '/var/lib/blueteeth/.config/blueteeth/logs' : '%ProgramData%\\Blueteeth\\logs') + '; older ones are deleted. The Log page always shows the last 500 lines.'),
     A('tray_only', 'Only open from the tray icon', onOff, 'On: this window opens only from the Blueteeth tray icon. Off: http://127.0.0.1:' + a.window_port + ' opens in any browser on this PC. Other websites can’t reach it either way. Phones and tablets sign in either way.'),
     perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
       mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
@@ -279,6 +280,6 @@ export default function settings({ chip }) {
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     folderNotice(store.state),
     sec === 'general' || sec === 'advanced' ? scopePicker('settings') : null,
-    set ? h('div', { class: 'setlist' }, sectionBody(sec, set)) : notice("The service didn't send its settings. Try reloading this page."));
+    set ? h('div', { class: 'setlist' }, sectionBody(sec, set)) : notice('The service didn’t send its settings. Try reloading this page.'));
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, navp, body));
 }

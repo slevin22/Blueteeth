@@ -158,7 +158,7 @@ export function notice(text, kind = 'warn') {
 // (state.security.folder_protected).
 export function folderNotice(st) {
   if (!st || !st.security || st.security.folder_protected !== false) return null;
-  return notice('Blueteeth couldn’t make its data folder (`%ProgramData%\\Blueteeth`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
+  return notice('Blueteeth couldn’t make its data folder (`' + (st.service?.system === 'Linux' ? '/var/lib/blueteeth' : '%ProgramData%\\Blueteeth') + '`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
 }
 
 // Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Blueteeth
@@ -238,6 +238,22 @@ export function row({ label, forId, control, hint }) {
 // For what is said a while after something was done: then hidden, but it keeps its room, so nothing moves.
 export const spent = (at) => (Date.now() - at < 8000 ? '' : ' spent');
 
+// The service's refusal as a sentence: it says which setting it is about first, by the name in the file ("name: another
+// button profile has that name").
+export function refusal(msg) {
+  const m = /^([a-z_]+(?:[.[][a-z0-9_\]]+)*): (.+)$/s.exec(String(msg || ''));
+  if (!m) return String(msg || 'Something went wrong');
+  const what = m[1].split(/[.[]/).filter((p) => !/^\d+\]?$/.test(p)).pop().replace(/_/g, ' ');
+  // "isn't right for this" needs to say what isn't; "another button profile has that name" doesn't.
+  const text = /^(is|isn['’]t|must|can|can['’]t|has|needs?|should|may)\b/.test(m[2]) ? 'the ' + what + ' ' + m[2] : m[2];
+  return (text.charAt(0).toUpperCase() + text.slice(1)).replace(/(\p{L})'(\p{L})/gu, '$1’$2');
+}
+// Why a form's Save failed, by its buttons (the badge beside the page's heading may be out of sight).
+export function saveFailed(store, key) {
+  const st = store.saved[key];
+  return st?.state === 'error' ? h('p', { class: 'sm bad nomar wrapany', role: 'alert' }, 'Couldn’t save: ' + refusal(st.msg)) : null;
+}
+
 function savedText(st) {
   if (st.applies === 'stored') return 'Saved · not used yet';
   if (st.applies === 'service_restart') return 'Saved · applies on restart';
@@ -252,7 +268,7 @@ export function savedBadge(store, key, idleText) {
   const idle = idleText ?? '';
   let kind = 'ok', text = idle, mark = idle ? checkIcon() : null, space = null;
   if (st && st.state === 'saving') { kind = 'busy'; text = 'Saving…'; mark = h('span', { class: 'spin', 'aria-hidden': 'true' }); }
-  else if (st && st.state === 'error') { kind = 'bad'; text = "Couldn't save: " + st.msg; mark = triIcon(14); }
+  else if (st && st.state === 'error') { kind = 'bad'; text = 'Couldn’t save: ' + refusal(st.msg); mark = triIcon(14); }
   else if (st && st.state === 'saved' && Date.now() - st.at < 8000) {
     mark = checkIcon();
     text = savedText(st);

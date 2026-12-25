@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts } from './api.js';
+import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
@@ -19,7 +19,7 @@ const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
 const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
 const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
-  quick: ['computers', 'Other PCs and phones'], buttons: ['players', 'Players'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
+  quick: ['computers', 'Other PCs and phones'], buttons: ['buttons', 'Button profiles'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between nodes'],
   network: ['computers', 'Other PCs and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other PCs and phones'], settings: ['rooms', 'Moving between nodes'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && n[0] !== 'network' ? n[1] : label])));
@@ -27,6 +27,10 @@ const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [
 const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
 const clientPage = (page) => page !== 'pair' && CLIENT_NAV.includes(partOf(page)[0]);
 const isClient = () => store.state?.service?.role === 'client';
+// What a role changes (service: web/lan.rs role_allows): an admin everything, an operator these pages, and on these
+// others there's nothing an operator can't do; read-only changes nothing.
+const OPERATOR_PAGES = ['home', 'devices', 'pair', 'players', 'quick', 'buttons', 'diagnose', 'test', 'log', 'guide'];
+const lookOnly = (page) => role() === 'read_only' || (role() === 'operator' && !OPERATOR_PAGES.includes(page));
 const navPages = () => (isClient() ? NAV.filter((n) => CLIENT_NAV.includes(n[0])) : NAV);
 const loaders = Object.fromEntries(PAGES.map((p) => [p, () => import('./pages/' + p + '.js')]));
 const modules = {};
@@ -142,6 +146,13 @@ function clientStrip() {
     h('span', null, h('b', null, 'This PC is a Blueteeth client. '), 'It plays controllers and runs its nodes, but changes are made from one of the cluster’s servers.'));
 }
 
+// Signed in with a role that can't change this page: there as long as the page is, so it may push the rest down.
+function roleStrip() {
+  const all = role() === 'read_only';
+  return h('div', { class: 'notice info', role: 'note', 'data-key': 'role' },
+    h('span', null, h('b', null, 'You can look, but not change anything' + (all ? '. ' : ' on this page. ')), all ? 'This browser is signed in as read-only.' : 'You’re signed in as an operator; an admin can change it.'));
+}
+
 function offlineStrip() {
   if (upgradeRestarts()) {
     return h('div', { class: 'notice info offline', role: 'status', 'data-key': 'offline' },
@@ -151,11 +162,20 @@ function offlineStrip() {
     h('span', null, h('b', null, 'Lost the connection to the Blueteeth service. '), 'Reconnecting… What you see may be out of date, and changes wait until it’s back.'));
 }
 
-// Controls that change something are disabled while offline; the ones that only change the view (data-view) stay.
-function holdEdits(main) {
+// Controls that change something are disabled while offline, on a client and for a role that may not; the ones that only
+// change the view (data-view) stay. `but`: an element left alone too; `free`: a selector for more of them.
+function holdEdits(main, but = null, free = null) {
   for (const el of main.querySelectorAll('button, input, select, textarea')) {
-    if (!el.closest('[data-view]')) el.setAttribute('disabled', '');
+    if (el !== but && !el.closest('[data-view]') && !(free && el.closest(free))) el.setAttribute('disabled', '');
   }
+}
+
+// In the page being built, the text field someone is typing in now: disabling it would throw the text away.
+function typingIn(main) {
+  const a = document.activeElement;
+  if (!a || !root.contains(a) || !a.matches('textarea, input') || ['checkbox', 'radio', 'range', 'color', 'file'].includes(a.type)) return null;
+  const k = focusKey(a);
+  return Array.from(main.querySelectorAll(a.nodeName)).filter((e) => (k.id ? e.id === k.id : labelOf(e) === k.label))[k.id ? 0 : k.nth] || null;
 }
 
 // Another device without a session (docs/lan-window.md): the code the PC shows signs it in.
@@ -256,6 +276,11 @@ function build() {
     // going would otherwise rebuild the page below it, and lose what is being typed there.
     const banners = h('div', { class: 'banners', 'data-key': 'banners' });
     main.prepend(banners);
+    // Before what shows over the page: an operator may answer what is asked there.
+    if (lookOnly(route.page) && !main.classList.contains('msgmain')) {
+      holdEdits(main, null, '[data-anyrole]');
+      banners.prepend(roleStrip());
+    }
     // What comes and goes by itself shows over the page, so nobody loses their place while reading.
     const over = h('div', { class: 'over', 'data-key': 'over' });
     main.append(over);
@@ -273,7 +298,7 @@ function build() {
       banners.prepend(clientStrip());
     }
     if (!store.demo && !store.live && store.offlineSince) {
-      holdEdits(main);
+      holdEdits(main, typingIn(main));
       over.prepend(offlineStrip());
     }
   }
@@ -361,15 +386,14 @@ function redirect() {
 
 async function go() {
   if (redirect()) return; // the hashchange that follows comes back here
+  const from = route.page;
   route = parseRoute();
   routeChanged = true;
   moreOpen = false;
   if (!modules[route.page]) modules[route.page] = await loaders[route.page]();
-  if (route.page === 'settings' || route.page === 'signal' || route.page === 'players') {
-    // settings can change behind our back (tray, other window): refresh when entering
-    const { refreshSettings } = await import('./api.js');
-    if (!store.demo && store.settings) refreshSettings();
-  }
+  // Settings can change behind our back (the tray, another window or server) and aren't in the live state: read again
+  // on the way into a page. The page is rebuilt around what is being typed or chosen there (dom.js morph).
+  if (!store.demo && store.state && route.page !== from) refreshSettings();
   render();
 }
 

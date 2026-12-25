@@ -1,5 +1,5 @@
 // Network → Phones: the window over the network (docs/lan-window.md), and the devices signed in to it.
-import { store, patchSettings, emit, LAN, ONLY_HERE, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+import { store, patchSettings, emit, LAN, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, group, savedBadge, notice } from '../dom.js';
 
@@ -13,12 +13,12 @@ export default function phones({ chip }) {
     h('div', { class: 'between' }, h('h2', { id: 'pset-h', class: 'h2' }, 'Network window'), savedBadge(store, 'network')),
     scopePicker('network'),
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from phones and tablets'), group({ label: 'Open this window from phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
-      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at the address below, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
+      h('p', { class: 'note' }, 'Off by default. On: phones and tablets on your network can open Blueteeth at an address shown here, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
   return h('main', { class: 'main' }, head, choose, lanPanel(st));
 }
 
 const mmssL = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
-const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }); };
 
 // Copies an address for pasting into a message to the phone. Without clipboard access (an unfocused window,
 // say) it tries the older copy command, and failing that selects the address so Ctrl+C copies it.
@@ -106,7 +106,7 @@ function lanPanel(st) {
       return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + x.agent + '?' },
         h('span', null, h('b', null, 'Remove ' + x.agent + '? '), 'It is signed out at once and needs to sign in again to come back.'),
         h('button', { type: 'button', class: 'act danger', onclick: () => removeLanSession(x.id) }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmLan = null; emit(); } }, 'Keep'));
+        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmLan = null; emit(); } }, 'Cancel'));
     }
     return h('span', { class: 'wrap gap8' }, err, h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + x.agent + ' at ' + x.ip,
       disabled: store.saved[key]?.state === 'saving', onclick: () => { ui.confirmLan = x.id; emit(); } }, 'Remove\u2026'));
@@ -114,7 +114,7 @@ function lanPanel(st) {
   const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
     h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, sessions.map((x) => h('tr', null,
-      h('td', { class: 'strong' }, x.agent, x.id === l.session ? ' (this browser)' : null, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role].filter(Boolean).join(' · ')) : null),
+      h('td', { class: 'strong wrapany' }, x.agent, x.id === l.session ? ' (this browser)' : null, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role === 'read_only' ? 'read only' : x.role].filter(Boolean).join(' · ')) : null),
       h('td', { class: 'mono' }, x.ip),
       h('td', { class: 'muted' }, when(x.signed_in)),
       h('td', { class: 'muted' }, when(x.last_seen)),
